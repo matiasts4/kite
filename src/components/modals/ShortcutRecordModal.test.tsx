@@ -1,9 +1,18 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import { ShortcutRecordModal } from './ShortcutRecordModal';
 import { ShortcutItem } from '../../lib/shortcuts/types';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 
 describe('ShortcutRecordModal', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests('es');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
+
   const dummyShortcut: ShortcutItem = {
     id: 'toggle-sidebar',
     category: 'Navigation',
@@ -128,5 +137,28 @@ describe('ShortcutRecordModal', () => {
 
     expect(onReset).toHaveBeenCalledWith('toggle-sidebar');
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it('renders English by default and switches live to Spanish', () => {
+    resetAppLocaleForTests('en');
+    render(
+      <ShortcutRecordModal
+        isOpen={true}
+        shortcut={dummyShortcut}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+        onReset={vi.fn()}
+        platform="windows"
+      />
+    );
+
+    expect(screen.getByText('Edit keyboard shortcut')).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Save shortcut' })).toBeDefined();
+
+    act(() => {
+      setAppLocale('es');
+    });
+    expect(screen.getByText('Editar atajo de teclado')).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Guardar atajo' })).toBeDefined();
   });
 });

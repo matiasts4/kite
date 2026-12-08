@@ -33,13 +33,16 @@ import { modAllowsDock } from '../../lib/mods/modRegistry';
 import { useRegionModsForSlot } from '../../lib/mods/useRegionMods';
 import type { AgentProfile } from '../../types';
 import { Icon } from '../ui/Icon';
+import { useMessages } from '../../lib/i18n';
+import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 import './commandPalette.css';
 
 export interface CommandPaletteItem {
   id: string;
   label: string;
   subtitle?: string;
-  category: 'Spawn Agent' | 'Agents' | 'Modes' | 'Navigation' | 'Terminal' | 'Voice' | 'Mods';
+  category: string;
+  isSpawn?: boolean;
   shortcutId?: string;
   iconUrl?: string | null;
   glyph?: React.ReactNode;
@@ -104,6 +107,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onSaveFile,
   platform: propPlatform,
 }) => {
+  const { t } = useMessages(rightDockChromeMessages);
   const platform = propPlatform || getPlatform();
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -124,9 +128,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       const aliases = ENGINE_SEARCH_ALIASES[engine.wireId] || [];
       list.push({
         id: `spawn-${engine.wireId}`,
-        label: `Spawn ${engine.displayName}`,
-        subtitle: `${engine.vendor} · Start agent session in workspace`,
-        category: 'Spawn Agent',
+        label: t('paletteSpawnLabel', { name: engine.displayName }),
+        subtitle: t('paletteSpawnSubtitle', { vendor: engine.vendor }),
+        category: t('paletteCategorySpawn'),
+        isSpawn: true,
         iconUrl: engineLogo(engine.wireId),
         keywords: [
           engine.wireId,
@@ -145,9 +150,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     for (const agent of agents) {
       list.push({
         id: `agent-${agent.id}`,
-        label: `Open agent ${agent.name}`,
-        subtitle: `${agent.engine} · ${agent.purpose || 'Saved agent'}`,
-        category: 'Agents',
+        label: t('paletteOpenAgentLabel', { name: agent.name }),
+        subtitle: `${agent.engine} · ${agent.purpose || t('paletteSavedAgentFallback')}`,
+        category: t('paletteCategoryAgents'),
         iconUrl: agent.avatar || engineLogo(agent.engine),
         keywords: [agent.name.toLowerCase(), agent.engine.toLowerCase(), (agent.purpose || '').toLowerCase()],
         run: () => {
@@ -160,115 +165,115 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     list.push(
       {
         id: 'mode-agent',
-        label: 'Switch to Agent Mode',
-        subtitle: 'Agents and orchestration inside Thread mode',
-        category: 'Modes',
+        label: t('paletteModeAgentLabel'),
+        subtitle: t('paletteModeAgentSubtitle'),
+        category: t('paletteCategoryModes'),
         shortcutId: 'mode-agent',
         glyph: <Icon icon={Bot} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
-        keywords: ['agent', 'agents', 'mode'],
+        keywords: ['agent', 'agents', 'mode', 'agente', 'agentes', 'modo'],
         run: () => onSelectMode?.('agent'),
       },
       {
         id: 'mode-code',
-        label: 'Switch to Code Workspace Mode',
-        subtitle: 'Multi-pane workspace with terminals and editor',
-        category: 'Modes',
+        label: t('paletteModeCodeLabel'),
+        subtitle: t('paletteModeCodeSubtitle'),
+        category: t('paletteCategoryModes'),
         shortcutId: 'mode-code',
         glyph: <Icon icon={Terminal} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
-        keywords: ['code', 'workspace', 'panes', 'terminals'],
+        keywords: ['code', 'workspace', 'panes', 'terminals', 'código', 'espacio'],
         run: () => onSelectMode?.('code'),
       },
       {
         id: 'mode-chat',
-        label: 'Switch to Chat Mode',
-        subtitle: 'Conversational thread and model query mode',
-        category: 'Modes',
+        label: t('paletteModeChatLabel'),
+        subtitle: t('paletteModeChatSubtitle'),
+        category: t('paletteCategoryModes'),
         shortcutId: 'mode-chat',
         glyph: <Icon icon={Sparkles} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
-        keywords: ['chat', 'conversation', 'thread'],
+        keywords: ['chat', 'conversation', 'thread', 'conversación', 'hilo'],
         run: () => onSelectMode?.('chat'),
       },
       {
         id: 'stage-command-center',
-        label: 'Open Command Center Stage',
-        subtitle: 'Live subagents, provider quotas, and active threads overview',
-        category: 'Modes',
+        label: t('paletteStageCommandCenterLabel'),
+        subtitle: t('paletteStageCommandCenterSubtitle'),
+        category: t('paletteCategoryModes'),
         glyph: <Icon icon={Radar} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
-        keywords: ['command center', 'stage', 'mission', 'overview', 'subagents', 'quotas'],
+        keywords: ['command center', 'stage', 'mission', 'overview', 'subagents', 'quotas', 'centro de mando'],
         run: () => openWorkspaceStage('command-center'),
       },
       {
         id: 'stage-plans-board',
-        label: 'Open Plans & Tasks Board Stage',
-        subtitle: 'Kanban board over workspace tasks and ODD specifications',
-        category: 'Modes',
+        label: t('paletteStagePlansBoardLabel'),
+        subtitle: t('paletteStagePlansBoardSubtitle'),
+        category: t('paletteCategoryModes'),
         glyph: <Icon icon={Kanban} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
-        keywords: ['plans', 'board', 'kanban', 'tasks', 'odd', 'stage'],
+        keywords: ['plans', 'board', 'kanban', 'tasks', 'odd', 'stage', 'planes', 'tareas', 'tablero'],
         run: () => openWorkspaceStage('plans-board'),
       },
       {
         id: 'open-dock-quotas',
-        label: 'Open Quotas & Cost Telemetry Panel',
-        subtitle: 'Inspect provider quota gauges and reset countdowns in Dock',
-        category: 'Navigation',
+        label: t('paletteDockQuotasLabel'),
+        subtitle: t('paletteDockQuotasSubtitle'),
+        category: t('paletteCategoryNavigation'),
         glyph: <Icon icon={Gauge} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
-        keywords: ['quotas', 'cost', 'telemetry', 'usage', 'gauges', 'panel'],
+        keywords: ['quotas', 'cost', 'telemetry', 'usage', 'gauges', 'panel', 'cuotas', 'telemetría'],
         run: () => dispatchPanelCommand({ type: 'panel.open', panelId: 'quotas' }),
       },
       {
         id: 'open-dock-skills',
-        label: 'Open Skills & Quick Actions Panel',
-        subtitle: 'Search installed plugin skills and quick workspace actions in Dock',
-        category: 'Navigation',
+        label: t('paletteDockSkillsLabel'),
+        subtitle: t('paletteDockSkillsSubtitle'),
+        category: t('paletteCategoryNavigation'),
         glyph: <Icon icon={Sparkles} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
-        keywords: ['skills', 'quick actions', 'plugins', 'prompts', 'panel'],
+        keywords: ['skills', 'quick actions', 'plugins', 'prompts', 'panel', 'habilidades'],
         run: () => dispatchPanelCommand({ type: 'panel.open', panelId: 'skills' }),
       },
       {
         id: 'toggle-sidebar',
-        label: 'Toggle Lateral Sidebar',
-        subtitle: 'Show or hide the left sidebar',
-        category: 'Navigation',
+        label: t('paletteToggleSidebarLabel'),
+        subtitle: t('paletteToggleSidebarSubtitle'),
+        category: t('paletteCategoryNavigation'),
         shortcutId: 'toggle-sidebar',
         glyph: <Icon icon={PanelLeft} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
-        keywords: ['sidebar', 'left', 'panel', 'lateral'],
+        keywords: ['sidebar', 'left', 'panel', 'lateral', 'barra lateral'],
         run: () => onToggleSidebar?.(),
       },
       {
         id: 'toggle-dock',
-        label: 'Toggle Right Dock / Browser',
-        subtitle: 'Show or hide the right dock and web browser',
-        category: 'Modes',
+        label: t('paletteToggleDockLabel'),
+        subtitle: t('paletteToggleDockSubtitle'),
+        category: t('paletteCategoryModes'),
         shortcutId: 'toggle-dock',
         glyph: <Icon icon={PanelRight} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
-        keywords: ['dock', 'browser', 'right panel'],
+        keywords: ['dock', 'browser', 'right panel', 'navegador'],
         run: () => onToggleDock?.(),
       },
       {
         id: 'toggle-operator',
-        label: 'Toggle Voice & Operations Assistant',
-        subtitle: 'Open or minimize the floating voice and operations assistant',
-        category: 'Voice',
+        label: t('paletteToggleOperatorLabel'),
+        subtitle: t('paletteToggleOperatorSubtitle'),
+        category: t('paletteCategoryVoice'),
         shortcutId: 'toggle-operator',
         glyph: <Icon icon={Sparkles} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
-        keywords: ['zed', 'assistant', 'operator', 'voice', 'orb'],
+        keywords: ['zed', 'assistant', 'operator', 'voice', 'orb', 'voz', 'asistente'],
         run: () => onToggleOperator?.(),
       },
       {
         id: 'dictation-toggle',
-        label: 'Toggle Voice Dictation',
-        subtitle: 'Start or stop voice-to-text recording',
-        category: 'Voice',
+        label: t('paletteToggleVoiceLabel'),
+        subtitle: t('paletteToggleVoiceSubtitle'),
+        category: t('paletteCategoryVoice'),
         shortcutId: 'dictation-toggle',
         glyph: <Icon icon={Mic} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
-        keywords: ['voice', 'dictation', 'microphone'],
+        keywords: ['voice', 'dictation', 'microphone', 'voz', 'dictado', 'micrófono'],
         run: () => onToggleVoice?.(),
       },
       {
         id: 'open-marketplace',
-        label: 'Abrir Galería de Layouts y Mods',
-        subtitle: 'Explorar e instalar layouts y mods interactivos para tu espacio',
-        category: 'Navigation',
+        label: t('paletteOpenMarketplaceLabel'),
+        subtitle: t('paletteOpenMarketplaceSubtitle'),
+        category: t('paletteCategoryNavigation'),
         glyph: (
           <Icon
             icon={LayoutGrid}
@@ -277,33 +282,33 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             className="command-palette-item__glyph"
           />
         ),
-        keywords: ['galeria', 'galería', 'marketplace', 'layouts', 'mods', 'templates', 'themes'],
+        keywords: ['galeria', 'galería', 'gallery', 'marketplace', 'layouts', 'mods', 'templates', 'themes'],
         run: () => openMarketplace(),
       },
       {
         id: 'open-settings',
-        label: 'Open Settings',
-        subtitle: 'Open the global settings panel',
-        category: 'Navigation',
+        label: t('paletteOpenSettingsLabel'),
+        subtitle: t('paletteOpenSettingsSubtitle'),
+        category: t('paletteCategoryNavigation'),
         shortcutId: 'open-settings',
         glyph: <Icon icon={Settings} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
-        keywords: ['settings', 'preferences', 'options'],
+        keywords: ['settings', 'preferences', 'options', 'configuración', 'preferencias'],
         run: () => onOpenSettings?.(),
       },
       {
         id: 'open-shortcuts',
-        label: 'Open Keyboard Shortcuts',
-        subtitle: 'View and customize all keyboard shortcuts',
-        category: 'Navigation',
+        label: t('paletteOpenShortcutsLabel'),
+        subtitle: t('paletteOpenShortcutsSubtitle'),
+        category: t('paletteCategoryNavigation'),
         glyph: <Icon icon={Settings} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
-        keywords: ['shortcuts', 'keybindings', 'keyboard', 'keys'],
+        keywords: ['shortcuts', 'keybindings', 'keyboard', 'keys', 'atajos', 'teclado'],
         run: () => onOpenSettings?.('keybindings'),
       },
       {
         id: 'new-terminal',
-        label: 'Open New Terminal Session',
-        subtitle: 'Open a new PowerShell/Bash terminal in the active workspace',
-        category: 'Terminal',
+        label: t('paletteNewTerminalLabel'),
+        subtitle: t('paletteNewTerminalSubtitle'),
+        category: t('paletteCategoryTerminal'),
         shortcutId: 'new-terminal',
         glyph: <Icon icon={Terminal} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
         keywords: ['terminal', 'console', 'shell', 'bash', 'powershell'],
@@ -311,42 +316,42 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       },
       {
         id: 'split-vertical',
-        label: 'Split Pane Vertically',
-        subtitle: 'Split the focused pane into two side-by-side columns',
-        category: 'Terminal',
+        label: t('paletteSplitVerticalLabel'),
+        subtitle: t('paletteSplitVerticalSubtitle'),
+        category: t('paletteCategoryTerminal'),
         shortcutId: 'split-vertical',
         glyph: <Icon icon={Columns2} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
-        keywords: ['split', 'vertical', 'column'],
+        keywords: ['split', 'vertical', 'column', 'dividir', 'columna'],
         run: () => onSplitPane?.('vertical'),
       },
       {
         id: 'split-horizontal',
-        label: 'Split Pane Horizontally',
-        subtitle: 'Split the focused pane into top and bottom rows',
-        category: 'Terminal',
+        label: t('paletteSplitHorizontalLabel'),
+        subtitle: t('paletteSplitHorizontalSubtitle'),
+        category: t('paletteCategoryTerminal'),
         shortcutId: 'split-horizontal',
         glyph: <Icon icon={Rows2} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
-        keywords: ['split', 'horizontal', 'row'],
+        keywords: ['split', 'horizontal', 'row', 'dividir', 'fila'],
         run: () => onSplitPane?.('horizontal'),
       },
       {
         id: 'close-pane',
-        label: 'Close Active Pane',
-        subtitle: 'Close the focused terminal or editor pane',
-        category: 'Terminal',
+        label: t('paletteClosePaneLabel'),
+        subtitle: t('paletteClosePaneSubtitle'),
+        category: t('paletteCategoryTerminal'),
         shortcutId: 'close-pane',
         glyph: <Icon icon={X} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
-        keywords: ['close', 'pane', 'panel'],
+        keywords: ['close', 'pane', 'panel', 'cerrar'],
         run: () => onClosePane?.(),
       },
       {
         id: 'save-file',
-        label: 'Save Active File',
-        subtitle: 'Save changes to the active file in FilesView',
-        category: 'Terminal',
+        label: t('paletteSaveFileLabel'),
+        subtitle: t('paletteSaveFileSubtitle'),
+        category: t('paletteCategoryTerminal'),
         shortcutId: 'save-file',
         glyph: <Icon icon={Save} size={14} strokeWidth={1.75} className="command-palette-item__glyph" />,
-        keywords: ['save', 'file'],
+        keywords: ['save', 'file', 'guardar', 'archivo'],
         run: () => onSaveFile?.(),
       }
     );
@@ -387,7 +392,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             id: `mod-${manifest.id}-${widget.id}`,
             label: cmdLabel,
             subtitle: `${manifest.name} · ${widget.label !== cmdLabel ? widget.label : manifest.description}`,
-            category: 'Mods',
+            category: t('paletteCategoryMods'),
             glyph: (
               <Icon
                 icon={Puzzle}
@@ -417,9 +422,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         if (contributed === 0 && !hiddenByShowWhen && modAllowsDock(manifest)) {
           list.push({
             id: `mod-${manifest.id}-open`,
-            label: `Open ${manifest.name}`,
+            label: t('paletteOpenModLabel', { name: manifest.name }),
             subtitle: `${manifest.name} · ${manifest.description}`,
-            category: 'Mods',
+            category: t('paletteCategoryMods'),
             glyph: (
               <Icon
                 icon={Puzzle}
@@ -448,6 +453,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
     return list;
   }, [
+    t,
     agents,
     isOpen,
     paletteMods,
@@ -558,7 +564,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       }}
       role="dialog"
       aria-modal="true"
-      aria-label="Command palette and agent launcher"
+      aria-label={t('paletteDialogLabel')}
     >
       <div className="command-palette-card">
         <div className="command-palette-search-wrapper">
@@ -572,7 +578,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             ref={inputRef}
             type="text"
             className="command-palette-input"
-            placeholder="Type a command or agent provider (e.g. antigravity, claude, opencode)…"
+            placeholder={t('palettePlaceholder')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
@@ -582,7 +588,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         <div className="command-palette-list" ref={listRef} role="listbox">
           {filtered.length === 0 ? (
             <div className="px-4 py-6 text-center" style={{ color: 'var(--text-faint)' }}>
-              No agents or commands found for &ldquo;{query}&rdquo;.
+              {t('paletteNoResults', { query })}
             </div>
           ) : (
             filtered.map((item, idx) => {
@@ -591,7 +597,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 : undefined;
               const keys = shortcut ? shortcut.customKeys || shortcut.defaultKeys : [];
               const isSelected = idx === selectedIndex;
-              const isSpawn = item.category === 'Spawn Agent';
+              const isSpawn = Boolean(item.isSpawn);
 
               return (
                 <button
@@ -667,16 +673,16 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         <div className="command-palette-footer">
           <div className="command-palette-footer-hints">
             <span>
-              <kbd className="command-palette-kbd">↑</kbd> <kbd className="command-palette-kbd">↓</kbd> Navigate
+              <kbd className="command-palette-kbd">↑</kbd> <kbd className="command-palette-kbd">↓</kbd> {t('paletteHintNavigate')}
             </span>
             <span>
-              <kbd className="command-palette-kbd">↵</kbd> Run / Spawn
+              <kbd className="command-palette-kbd">↵</kbd> {t('paletteHintRun')}
             </span>
             <span>
-              <kbd className="command-palette-kbd">Esc</kbd> Close
+              <kbd className="command-palette-kbd">Esc</kbd> {t('paletteHintClose')}
             </span>
           </div>
-          <span>Kite Command & Agent Dispatcher</span>
+          <span>{t('paletteFooterBrand')}</span>
         </div>
       </div>
     </div>

@@ -2,6 +2,8 @@ import React, { useState, useEffect, useCallback, useId } from 'react';
 import { createPortal } from 'react-dom';
 import { invokeCommand } from '../../lib/ipc';
 import { BrandLogo } from '../ui/BrandLogo';
+import { useMessages } from '../../lib/i18n';
+import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 
 export interface AgentResumeEntry {
   paneId: string;
@@ -18,29 +20,8 @@ export interface ResumePromptResponse {
   total: number;
 }
 
-const REASON_COPY: Record<
-  ResumePromptResponse['reason'],
-  { title: string; body: string }
-> = {
-  update: {
-    title: 'Resume agents after the update?',
-    body: 'The update stopped these agents. Each one can reopen its last conversation in the folder it ran in.',
-  },
-  restart: {
-    title: 'Resume agents after the restart?',
-    body: 'Kite or your computer restarted, and these agents stopped. Each one can reopen its last conversation in the folder it ran in.',
-  },
-  quit: {
-    title: 'Resume agents?',
-    body: 'These agents stopped when you quit. Each one can reopen its last conversation in the folder it ran in.',
-  },
-  endedSessions: {
-    title: 'Resume agents?',
-    body: 'You ended these agents when you quit. Each one can reopen its last conversation in the folder it ran in.',
-  },
-};
-
 export const ResumeHost: React.FC = () => {
+  const { t } = useMessages(rightDockChromeMessages);
   const [prompt, setPrompt] = useState<ResumePromptResponse | null>(null);
   const [alwaysResume, setAlwaysResume] = useState(false);
   const [submitting, setSubmitting] = useState<'resumeAll' | 'startFresh' | null>(null);
@@ -85,7 +66,25 @@ export const ResumeHost: React.FC = () => {
     return null;
   }
 
-  const { title, body } = REASON_COPY[prompt.reason] || REASON_COPY.quit;
+  const reasonCopy: Record<ResumePromptResponse['reason'], { title: string; body: string }> = {
+    update: {
+      title: t('resumeReasonUpdateTitle'),
+      body: t('resumeReasonUpdateBody'),
+    },
+    restart: {
+      title: t('resumeReasonRestartTitle'),
+      body: t('resumeReasonRestartBody'),
+    },
+    quit: {
+      title: t('resumeReasonQuitTitle'),
+      body: t('resumeReasonQuitBody'),
+    },
+    endedSessions: {
+      title: t('resumeReasonEndedTitle'),
+      body: t('resumeReasonEndedBody'),
+    },
+  };
+  const { title, body } = reasonCopy[prompt.reason] || reasonCopy.quit;
   const overflow = Math.max(0, prompt.total - prompt.agents.length);
 
   const modal = (
@@ -149,7 +148,7 @@ export const ResumeHost: React.FC = () => {
 
         <ul
           className="agent-resume-list"
-          aria-label="Agents to resume"
+          aria-label={t('agentsToResume')}
           style={{
             listStyle: 'none',
             margin: '0 0 16px 0',
@@ -225,7 +224,7 @@ export const ResumeHost: React.FC = () => {
                 padding: '6px 12px',
               }}
             >
-              {overflow === 1 ? 'and 1 more agent' : `and ${overflow} more agents`}
+              {overflow === 1 ? t('andOneMoreAgent') : t('andMoreAgents', { count: overflow })}
             </li>
           )}
         </ul>
@@ -239,8 +238,7 @@ export const ResumeHost: React.FC = () => {
             lineHeight: 1.4,
           }}
         >
-          Start fresh opens new conversations and keeps these under Resume
-          Previous Conversation in each pane's menu.
+          {t('resumeSheetNote')}
         </p>
 
         <div
@@ -263,7 +261,7 @@ export const ResumeHost: React.FC = () => {
               userSelect: 'none',
             }}
           >
-            Always resume automatically
+            {t('alwaysResumeAutomatically')}
           </label>
           <input
             id={checkboxId}
@@ -290,7 +288,7 @@ export const ResumeHost: React.FC = () => {
               margin: '0 0 12px 0',
             }}
           >
-            Couldn't save your answer. Try again.
+            {t('resumeSaveAnswerError')}
           </p>
         )}
 
@@ -316,7 +314,7 @@ export const ResumeHost: React.FC = () => {
               cursor: submitting !== null ? 'not-allowed' : 'pointer',
             }}
           >
-            Start fresh
+            {t('startFresh')}
           </button>
           <button
             type="button"
@@ -332,7 +330,7 @@ export const ResumeHost: React.FC = () => {
               cursor: submitting === 'startFresh' ? 'not-allowed' : 'pointer',
             }}
           >
-            {submitting === 'resumeAll' ? 'Resuming…' : 'Resume all'}
+            {submitting === 'resumeAll' ? t('resuming') : t('resumeAll')}
           </button>
         </div>
       </div>

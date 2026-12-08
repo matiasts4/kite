@@ -1,5 +1,6 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { act, cleanup, render, screen, fireEvent } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import { ErrorBoundary } from './ErrorBoundary';
 
 const ThrowingComponent: React.FC<{ shouldThrow?: boolean }> = ({ shouldThrow = true }) => {
@@ -10,6 +11,15 @@ const ThrowingComponent: React.FC<{ shouldThrow?: boolean }> = ({ shouldThrow = 
 };
 
 describe('ErrorBoundary Component', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetAppLocaleForTests();
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetAppLocaleForTests();
+  });
   it('renders children when no error occurs', () => {
     render(
       <ErrorBoundary name="TestBoundary">
@@ -65,6 +75,33 @@ describe('ErrorBoundary Component', () => {
 
     fireEvent.click(retryBtn);
 
+    spy.mockRestore();
+  });
+
+  it('switches fallback heading and Retry button live between en and es', () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    render(
+      <ErrorBoundary name="TestView">
+        <ThrowingComponent />
+      </ErrorBoundary>
+    );
+
+    expect(screen.getByText('TestView failed to display')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('No se pudo mostrar TestView')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reintentar' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('TestView failed to display')).toBeInTheDocument();
     spy.mockRestore();
   });
 });

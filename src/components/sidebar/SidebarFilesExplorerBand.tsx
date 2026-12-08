@@ -13,6 +13,8 @@ import { ensureFilesResource, listFilesDirectory } from '../../lib/ipc/files';
 import { readWorkspaceChanges, type WorkspaceFileChange } from '../../lib/ipc/git';
 import { isTauriEnvironment } from '../../lib/ipc';
 import { OPEN_RIGHT_DOCK_FILE_EVENT } from '../../lib/filePreviewNav';
+import { useMessages } from '../../lib/i18n/react';
+import { sidebarNavigationMessages } from '../../lib/i18n/messages/sidebarNavigation';
 import type { FilesEntry } from '../../types';
 import './sidebar-files-explorer.css';
 
@@ -37,6 +39,7 @@ export const SidebarFilesExplorerBand: React.FC<SidebarFilesExplorerBandProps> =
   const [branch, setBranch] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
+  const { t } = useMessages(sidebarNavigationMessages);
 
   const loadRoot = useCallback(async () => {
     if (!workspaceId || !isTauriEnvironment()) {
@@ -146,7 +149,7 @@ export const SidebarFilesExplorerBand: React.FC<SidebarFilesExplorerBandProps> =
     <div className="sfe-band" data-testid="sidebar-files-explorer-band">
       <div className="sfe-head">
         <div className="sfe-head__meta">
-          <span className="sfe-head__title">{workspaceName || 'Archivos'}</span>
+          <span className="sfe-head__title">{workspaceName || t('files')}</span>
           {branch && (
             <span className="sfe-head__branch">
               <GitBranch aria-hidden="true" size={10} />
@@ -156,7 +159,7 @@ export const SidebarFilesExplorerBand: React.FC<SidebarFilesExplorerBandProps> =
         </div>
         <div className="sfe-head__actions">
           <button
-            aria-label="Actualizar explorador"
+            aria-label={t('refreshExplorer')}
             className="sfe-icon-btn"
             disabled={loading}
             onClick={() => void loadRoot()}
@@ -171,7 +174,7 @@ export const SidebarFilesExplorerBand: React.FC<SidebarFilesExplorerBandProps> =
               onClick={onSwitchToThreads}
               type="button"
             >
-              Hilos
+              {t('threadsHeading')}
             </button>
           )}
         </div>
@@ -180,10 +183,10 @@ export const SidebarFilesExplorerBand: React.FC<SidebarFilesExplorerBandProps> =
       <label className="sfe-search">
         <Search aria-hidden="true" size={12} />
         <input
-          aria-label="Filtrar archivos del workspace"
+          aria-label={t('filterWorkspaceFilesAria')}
           className="sfe-search__input"
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Buscar archivo..."
+          placeholder={t('searchFilePlaceholder')}
           type="search"
           value={query}
         />
@@ -191,7 +194,7 @@ export const SidebarFilesExplorerBand: React.FC<SidebarFilesExplorerBandProps> =
 
       {changes.length > 0 && (
         <div className="sfe-changes">
-          <span className="sfe-section-label">Cambios ({changes.length})</span>
+          <span className="sfe-section-label">{t('changesCount', { count: changes.length })}</span>
           {changes.slice(0, 5).map((file) => (
             <button
               key={file.path}
@@ -208,12 +211,12 @@ export const SidebarFilesExplorerBand: React.FC<SidebarFilesExplorerBandProps> =
       )}
 
       <div className="sfe-tree" data-testid="sidebar-files-tree">
-        <span className="sfe-section-label">Explorador</span>
+        <span className="sfe-section-label">{t('explorerHeading')}</span>
         {rootId ? (
           renderTree(rootId, '', 0)
         ) : (
           <div className="sfe-empty">
-            {workspaceId ? 'Cargando archivos...' : 'Selecciona un workspace para explorar archivos.'}
+            {workspaceId ? t('loadingFiles') : t('selectWorkspaceToExplore')}
           </div>
         )}
       </div>

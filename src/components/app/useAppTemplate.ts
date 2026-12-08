@@ -23,6 +23,8 @@ import {
   type LayoutPreferencesChangedDetail,
   type TemplateChangedEventDetail,
 } from '../../lib/templates/templateRuntime';
+import { translate } from '../../lib/i18n';
+import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 
 export interface UseAppTemplateOptions {
   /**
@@ -116,7 +118,11 @@ export function useAppTemplate(options: UseAppTemplateOptions = {}): UseAppTempl
   const [previewTemplateManifest, setPreviewTemplateManifest] =
     useState<KiteTemplateManifest | null>(() => getActiveTemplateState().previewTemplateManifest);
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(
-    () => (initialBootRef.current?.fellBack ? initialBootRef.current.fallbackReason ?? 'Restored default template.' : null)
+    () =>
+      initialBootRef.current?.fellBack
+        ? initialBootRef.current.fallbackReason ??
+          translate(rightDockChromeMessages, 'templateRestoredDefault')
+        : null
   );
   const [scopeRevision, setScopeRevision] = useState(0);
   const manifestCacheRef = useRef<Map<string, KiteTemplateManifest>>(new Map());
@@ -224,7 +230,9 @@ export function useAppTemplate(options: UseAppTemplateOptions = {}): UseAppTempl
           applyTemplateToDocument(DEFAULT_KITE_TEMPLATE);
           setActiveTemplate(DEFAULT_KITE_TEMPLATE);
           setFallbackNotice(
-            `Scoped layout "${resolvedScopedTemplateId}" could not be loaded; restored default layout.`
+            translate(rightDockChromeMessages, 'templateScopedCouldNotLoad', {
+              id: resolvedScopedTemplateId,
+            })
           );
           broadcastTemplateChange(DEFAULT_KITE_TEMPLATE, false);
           return;
@@ -239,7 +247,9 @@ export function useAppTemplate(options: UseAppTemplateOptions = {}): UseAppTempl
         applyTemplateToDocument(DEFAULT_KITE_TEMPLATE);
         setActiveTemplate(DEFAULT_KITE_TEMPLATE);
         setFallbackNotice(
-          `Scoped layout "${resolvedScopedTemplateId}" failed to load; restored default layout.`
+          translate(rightDockChromeMessages, 'templateScopedFailedLoad', {
+            id: resolvedScopedTemplateId,
+          })
         );
         broadcastTemplateChange(DEFAULT_KITE_TEMPLATE, false);
       }
@@ -267,7 +277,7 @@ export function useAppTemplate(options: UseAppTemplateOptions = {}): UseAppTempl
           applyTemplateToDocument(DEFAULT_KITE_TEMPLATE);
           setActiveTemplate(DEFAULT_KITE_TEMPLATE);
           setFallbackNotice(
-            `Saved template "${savedId}" could not be loaded; restored default layout.`
+            translate(rightDockChromeMessages, 'templateSavedCouldNotLoad', { id: savedId })
           );
           await persistBackend(DEFAULT_KITE_TEMPLATE.id);
           broadcastTemplateChange(DEFAULT_KITE_TEMPLATE, false);
@@ -284,7 +294,7 @@ export function useAppTemplate(options: UseAppTemplateOptions = {}): UseAppTempl
         applyTemplateToDocument(DEFAULT_KITE_TEMPLATE);
         setActiveTemplate(DEFAULT_KITE_TEMPLATE);
         setFallbackNotice(
-          `Saved template "${savedId}" failed to load; restored default layout.`
+          translate(rightDockChromeMessages, 'templateSavedFailedLoad', { id: savedId })
         );
       }
     })();
@@ -338,14 +348,16 @@ export function useAppTemplate(options: UseAppTemplateOptions = {}): UseAppTempl
           clearStoredActiveTemplate();
           setActiveTemplate(DEFAULT_KITE_TEMPLATE);
           setFallbackNotice(
-            `Template "${targetId}" is not installed; restored default layout.`
+            translate(rightDockChromeMessages, 'templateNotInstalled', { id: targetId })
           );
           await persistBackend(DEFAULT_KITE_TEMPLATE.id);
           broadcastTemplateChange(DEFAULT_KITE_TEMPLATE, false);
           return {
             ok: false,
             fellBack: true,
-            errors: [`No manifest loader available for template "${targetId}"`],
+            errors: [
+              translate(rightDockChromeMessages, 'templateNoLoaderError', { id: targetId }),
+            ],
           };
         }
 
@@ -353,12 +365,15 @@ export function useAppTemplate(options: UseAppTemplateOptions = {}): UseAppTempl
           const loaded = await loader(targetId);
           const validation = loaded ? validateTemplateManifest(loaded) : null;
           if (!validation || !validation.ok) {
-            const errors = validation?.ok === false ? validation.errors : ['Template not found'];
+            const errors =
+              validation?.ok === false
+                ? validation.errors
+                : [translate(rightDockChromeMessages, 'templateNotFoundError')];
             applyTemplateToDocument(DEFAULT_KITE_TEMPLATE);
             clearStoredActiveTemplate();
             setActiveTemplate(DEFAULT_KITE_TEMPLATE);
             setFallbackNotice(
-              `Template "${targetId}" is missing or invalid; restored default layout.`
+              translate(rightDockChromeMessages, 'templateMissingOrInvalid', { id: targetId })
             );
             await persistBackend(DEFAULT_KITE_TEMPLATE.id);
             broadcastTemplateChange(DEFAULT_KITE_TEMPLATE, false);
@@ -381,14 +396,18 @@ export function useAppTemplate(options: UseAppTemplateOptions = {}): UseAppTempl
           clearStoredActiveTemplate();
           setActiveTemplate(DEFAULT_KITE_TEMPLATE);
           setFallbackNotice(
-            `Failed to load template "${targetId}"; restored default layout.`
+            translate(rightDockChromeMessages, 'templateFailedToLoad', { id: targetId })
           );
           await persistBackend(DEFAULT_KITE_TEMPLATE.id);
           broadcastTemplateChange(DEFAULT_KITE_TEMPLATE, false);
           return {
             ok: false,
             fellBack: true,
-            errors: [error instanceof Error ? error.message : 'Failed to load template'],
+            errors: [
+              error instanceof Error
+                ? error.message
+                : translate(rightDockChromeMessages, 'templateGenericLoadError'),
+            ],
           };
         }
       }
@@ -399,7 +418,7 @@ export function useAppTemplate(options: UseAppTemplateOptions = {}): UseAppTempl
         setActiveTemplate(DEFAULT_KITE_TEMPLATE);
         setIsPreviewing(false);
         setPreviewTemplateManifest(null);
-        setFallbackNotice('Template manifest failed validation; restored default layout.');
+        setFallbackNotice(translate(rightDockChromeMessages, 'templateValidationFailed'));
         await persistBackend(DEFAULT_KITE_TEMPLATE.id);
         broadcastTemplateChange(DEFAULT_KITE_TEMPLATE, false);
         return { ok: false, fellBack: true, errors: applied.errors };

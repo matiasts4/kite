@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ZedProvidersSection } from './ZedProvidersSection';
 import {
@@ -7,6 +7,7 @@ import {
   type OperatorConfig,
 } from '../../../../lib/operator/operatorConfig';
 import { listZedChatConnections } from '../../../../lib/operator/operatorProviders';
+import { resetAppLocaleForTests, setAppLocale } from '../../../../lib/i18n';
 
 vi.mock('../../../../lib/operator/operatorProviders', () => ({
   listZedChatConnections: vi.fn().mockResolvedValue([]),
@@ -48,7 +49,13 @@ const providerGroup = () => screen.getByRole('group', { name: 'Proveedores del a
 
 describe('ZedProvidersSection selector + single panel', () => {
   beforeEach(() => {
+    localStorage.clear();
+    resetAppLocaleForTests('es');
     vi.mocked(listZedChatConnections).mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('renders the provider chips in one selector row and only the active panel', async () => {
@@ -103,5 +110,23 @@ describe('ZedProvidersSection selector + single panel', () => {
 
     expect(screen.getByText(/no usa red ni credenciales/i)).toBeInTheDocument();
     expect(screen.queryByText(/API Key/i)).not.toBeInTheDocument();
+  });
+
+  it('switches provider labels and descriptions live between en and es', async () => {
+    resetAppLocaleForTests('en');
+    render(
+      <ZedProvidersSection {...buildProps({ ...DEFAULT_OPERATOR_CONFIG, activeProvider: 'local' })} />
+    );
+    await waitFor(() => expect(listZedChatConnections).toHaveBeenCalled());
+
+    expect(screen.getByRole('group', { name: 'Assistant providers' })).toBeInTheDocument();
+    expect(screen.getByText(/uses no network or credentials/i)).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('group', { name: 'Proveedores del asistente' })).toBeInTheDocument();
+    expect(screen.getByText(/no usa red ni credenciales/i)).toBeInTheDocument();
   });
 });

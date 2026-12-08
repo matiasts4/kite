@@ -1,7 +1,12 @@
-import React, { Suspense, lazy, useState, useEffect, useCallback } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, useReducedMotion } from 'motion/react';
 import { springs, tweens } from '../../motion/standard/tokens';
+import { translate, useMessages } from '../../lib/i18n';
+import {
+  settingsCoreMessages,
+  type SettingsCoreMessageKey,
+} from '../../lib/i18n/messages/settingsCore';
 import {
   ChevronLeftIcon,
   SettingsIcon,
@@ -125,7 +130,7 @@ const DEFAULT_DICTATION_AVAILABILITY: DictationAvailability = {
   state: 'unavailable',
   canRequestPermission: false,
   canStart: false,
-  guidance: 'No hay ningún motor de transcripción local instalado y listo.',
+  guidance: translate(settingsCoreMessages, 'voiceNoLocalEngineGuidance'),
   localEngines: [],
 };
 
@@ -244,57 +249,68 @@ async function loadDictationSnapshot(): Promise<DictationCacheState> {
   return dictationLoadInFlight;
 }
 
-const SettingsTabFallback: React.FC = () => (
-  <div
-    className="settings-tab-fallback"
-    role="status"
-    aria-busy="true"
-    aria-label="Cargando sección de configuración"
-  >
-    <div className="settings-tab-fallback__card" aria-hidden="true">
-      <span className="settings-tab-fallback__line settings-tab-fallback__line--title" />
-      <span className="settings-tab-fallback__line" />
-      <span className="settings-tab-fallback__line settings-tab-fallback__line--short" />
+const SettingsTabFallback: React.FC = () => {
+  const { t } = useMessages(settingsCoreMessages);
+  return (
+    <div
+      className="settings-tab-fallback"
+      role="status"
+      aria-busy="true"
+      aria-label={t('loadingSectionAria')}
+    >
+      <div className="settings-tab-fallback__card" aria-hidden="true">
+        <span className="settings-tab-fallback__line settings-tab-fallback__line--title" />
+        <span className="settings-tab-fallback__line" />
+        <span className="settings-tab-fallback__line settings-tab-fallback__line--short" />
+      </div>
     </div>
-  </div>
-);
+  );
+};
 
-const SETTINGS_TABS: SettingsTabConfig[] = [
-  { id: 'general', label: 'General', blurb: 'Apariencia, autoguardado y actualizaciones de software.', icon: SettingsIcon },
+interface SettingsTabDef {
+  id: SettingsTabId;
+  labelKey: SettingsCoreMessageKey;
+  blurbKey: SettingsCoreMessageKey;
+  icon: SettingsTabConfig['icon'];
+  hasDividerBefore?: boolean;
+}
+
+const SETTINGS_TAB_DEFS: SettingsTabDef[] = [
+  { id: 'general', labelKey: 'tabGeneralLabel', blurbKey: 'tabGeneralBlurb', icon: SettingsIcon },
   {
     id: 'customizations',
-    label: 'Personalización',
-    blurb: 'Temas visuales, fondos de escenario, figuras, vidrio esmerilado e importar/exportar.',
+    labelKey: 'tabCustomizationsLabel',
+    blurbKey: 'tabCustomizationsBlurb',
     icon: PaletteIcon,
   },
   {
     id: 'layouts-mods',
-    label: 'Layouts y Mods',
-    blurb: 'Disposiciones de ventana, mods interactivos, alcances por modo y limpieza de packs.',
+    labelKey: 'tabLayoutsModsLabel',
+    blurbKey: 'tabLayoutsModsBlurb',
     icon: LayoutTemplateIcon,
   },
-  { id: 'terminal', label: 'Terminal', blurb: 'Apariencia, tipografía, motor de renderizado, shell y enlaces web.', icon: SquareTerminalIcon },
-  { id: 'browser', label: 'Navegador', blurb: 'Reglas de dominios, ejecución JS, descargas, enlaces web y datos de sesión.', icon: GlobeIcon },
-  { id: 'notifications', label: 'Notificaciones', blurb: 'Avisos y alertas sonoras de agentes.', icon: BellIcon },
-  { id: 'chat', label: 'Chat', blurb: 'Visibilidad de las acciones del hilo.', icon: MessageSquareIcon },
+  { id: 'terminal', labelKey: 'tabTerminalLabel', blurbKey: 'tabTerminalBlurb', icon: SquareTerminalIcon },
+  { id: 'browser', labelKey: 'tabBrowserLabel', blurbKey: 'tabBrowserBlurb', icon: GlobeIcon },
+  { id: 'notifications', labelKey: 'tabNotificationsLabel', blurbKey: 'tabNotificationsBlurb', icon: BellIcon },
+  { id: 'chat', labelKey: 'tabChatLabel', blurbKey: 'tabChatBlurb', icon: MessageSquareIcon },
   {
     id: 'subagents',
-    label: 'Subagentes',
-    blurb: 'Stack de modelos, modelo de delegación por defecto, política de cambios y perfiles de rol.',
+    labelKey: 'tabSubagentsLabel',
+    blurbKey: 'tabSubagentsBlurb',
     icon: UsersIcon,
   },
-  { id: 'voice', label: 'Voz y Dictado', blurb: 'Dictado por voz, micrófono y transcripción.', icon: MicIcon, hasDividerBefore: true },
-  { id: 'zed', label: 'Asistente Zed', blurb: 'Personalidad de Zed, síntesis de voz, pasarela multi-modelo, latencia y memoria.', icon: AudioWaveformIcon },
-  { id: 'quotas', label: 'Cuentas y Proveedores', blurb: 'Bóveda de credenciales, cuentas CLI y límites de cuota.', icon: GaugeIcon },
-  { id: 'plugins', label: 'Plugins', blurb: 'Herramientas y servicios para los agentes.', icon: PuzzleIcon },
+  { id: 'voice', labelKey: 'tabVoiceLabel', blurbKey: 'tabVoiceBlurb', icon: MicIcon, hasDividerBefore: true },
+  { id: 'zed', labelKey: 'tabZedLabel', blurbKey: 'tabZedBlurb', icon: AudioWaveformIcon },
+  { id: 'quotas', labelKey: 'tabQuotasLabel', blurbKey: 'tabQuotasBlurb', icon: GaugeIcon },
+  { id: 'plugins', labelKey: 'tabPluginsLabel', blurbKey: 'tabPluginsBlurb', icon: PuzzleIcon },
   {
     id: 'remote',
-    label: 'Control Remoto',
-    blurb: 'Emparejamiento móvil por QR, pasarela WebSocket y voz remota.',
+    labelKey: 'tabRemoteLabel',
+    blurbKey: 'tabRemoteBlurb',
     icon: SmartphoneIcon,
   },
-  { id: 'keybindings', label: 'Atajos', blurb: 'Atajos de teclado y comandos rápidos.', icon: SquareTerminalIcon },
-  { id: 'changelog', label: 'Novedades', blurb: 'Novedades y notas de cada versión.', icon: ScrollTextIcon, hasDividerBefore: true },
+  { id: 'keybindings', labelKey: 'tabKeybindingsLabel', blurbKey: 'tabKeybindingsBlurb', icon: SquareTerminalIcon },
+  { id: 'changelog', labelKey: 'tabChangelogLabel', blurbKey: 'tabChangelogBlurb', icon: ScrollTextIcon, hasDividerBefore: true },
 ];
 
 export interface SettingsViewProps {
@@ -337,12 +353,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   embedded = false,
   initialTab,
 }) => {
+  const { t } = useMessages(settingsCoreMessages);
+  const settingsTabs = useMemo<SettingsTabConfig[]>(
+    () =>
+      SETTINGS_TAB_DEFS.map((tab) => ({
+        id: tab.id,
+        label: t(tab.labelKey),
+        blurb: t(tab.blurbKey),
+        icon: tab.icon,
+        hasDividerBefore: tab.hasDividerBefore,
+      })),
+    [t]
+  );
+
   const [activeTab, setActiveTab] = useState<SettingsTabId>(() => {
     if (initialTab) return initialTab;
     try {
       const savedTabRaw = readKitePref('settingsTab');
       const savedTab = normalizeLegacySettingsTabId(savedTabRaw);
-      if (savedTab && SETTINGS_TABS.some((t) => t.id === savedTab)) {
+      if (savedTab && SETTINGS_TAB_DEFS.some((t) => t.id === savedTab)) {
         return savedTab as SettingsTabId;
       }
     } catch {
@@ -470,7 +499,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         const savedTabRaw = readKitePref('settingsTab');
         const savedTab = normalizeLegacySettingsTabId(savedTabRaw);
         if (savedTab && savedTab !== savedTabRaw) writeKitePref('settingsTab', savedTab);
-        if (savedTab && SETTINGS_TABS.some((t) => t.id === savedTab)) {
+        if (savedTab && SETTINGS_TAB_DEFS.some((t) => t.id === savedTab)) {
           setActiveTab(savedTab as SettingsTabId);
         }
       }
@@ -806,12 +835,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   // Determine current display tab and metadata
   const currentTab =
-    SETTINGS_TABS.find((t) => t.id === activeTab) || {
+    settingsTabs.find((tab) => tab.id === activeTab) || {
       id: activeTab,
       label: activeTab.charAt(0).toUpperCase() + activeTab.slice(1),
-      blurb: 'Administra la configuración y preferencias de Kite.',
+      blurb: t('fallbackBlurb'),
       icon: SettingsIcon,
     };
+
+  const resolvedDictationAvailability =
+    dictationAvailability === DEFAULT_DICTATION_AVAILABILITY
+      ? { ...dictationAvailability, guidance: t('voiceNoLocalEngineGuidance') }
+      : dictationAvailability;
 
   const ActiveIcon = currentTab.icon;
 
@@ -830,22 +864,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <section aria-labelledby="settings-heading" className="sidebar__primary">
           <div className="sidebar__section-heading">
             <h1 className="settings-rail__title" id="settings-heading">
-              Configuración
+              {t('settingsTitle')}
             </h1>
             <button
               className="settings-rail__back"
               onClick={handleClose}
-              title="Cerrar (Esc)"
+              title={t('closeTitle')}
               type="button"
-              aria-label="Cerrar configuración"
+              aria-label={t('closeSettingsAria')}
             >
               <ChevronLeftIcon aria-hidden="true" size={12} strokeWidth={2.2} />
-              Cerrar
+              {t('close')}
             </button>
           </div>
 
-          <nav aria-label="Secciones de configuración" className="sidebar__list settings-rail">
-            {SETTINGS_TABS.map((tab) => {
+          <nav aria-label={t('settingsSectionsAria')} className="sidebar__list settings-rail">
+            {settingsTabs.map((tab) => {
               const isSelected = activeTab === tab.id;
               const TabIcon = tab.icon;
               return (
@@ -871,16 +905,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         return;
                       }
                       event.preventDefault();
-                      const index = SETTINGS_TABS.findIndex((item) => item.id === tab.id);
+                      const index = settingsTabs.findIndex((item) => item.id === tab.id);
                       const nextIndex =
                         event.key === 'Home'
                           ? 0
                           : event.key === 'End'
-                            ? SETTINGS_TABS.length - 1
+                            ? settingsTabs.length - 1
                             : event.key === 'ArrowDown'
-                              ? Math.min(index + 1, SETTINGS_TABS.length - 1)
+                              ? Math.min(index + 1, settingsTabs.length - 1)
                               : Math.max(index - 1, 0);
-                      const next = SETTINGS_TABS[nextIndex];
+                      const next = settingsTabs[nextIndex];
                       if (!next || next.id === tab.id) return;
                       handleSelectTab(next.id);
                       const rail = event.currentTarget.closest('.settings-rail');
@@ -945,8 +979,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 type="button"
                 className="settings-modal-close"
                 onClick={handleClose}
-                aria-label="Cerrar modal de configuración"
-                title="Cerrar (Esc)"
+                aria-label={t('closeModalAria')}
+                title={t('closeTitle')}
               >
                 <svg
                   width="14"
@@ -1017,7 +1051,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 {(activeTab === 'voice' || (activeTab as string) === 'dictation') && (
                   <VoiceTab
-                    dictationAvailability={dictationAvailability}
+                    dictationAvailability={resolvedDictationAvailability}
                     dictationDevices={dictationDevices}
                     dictationSettings={dictationSettings}
                     onChooseWhisperModel={handleChooseWhisperModel}

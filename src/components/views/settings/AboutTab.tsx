@@ -10,6 +10,8 @@ import {
 import type { UpdateCheckResult, ReleaseItem, TelemetryPrefs, TelemetryIdentity } from './types';
 import { CURRENT_APP_VERSION } from '../../../hooks/useAppUpdater';
 import { getReleases } from '../../../lib/changelogData';
+import { useMessages } from '../../../lib/i18n';
+import { settingsCoreMessages } from '../../../lib/i18n/messages/settingsCore';
 
 interface AboutTabProps {
   updateInfo: UpdateCheckResult | null;
@@ -38,7 +40,22 @@ export const AboutTab: React.FC<AboutTabProps> = ({
   onToggleTelemetry,
   onOpenWhatsNew,
 }) => {
+  const { t } = useMessages(settingsCoreMessages);
   const releases = getReleases(currentVersion, updateInfo);
+  const getKindLabel = (kind: ReleaseItem['kind']) => {
+    switch (kind) {
+      case 'added':
+        return t('releaseKindAdded');
+      case 'changed':
+        return t('releaseKindChanged');
+      case 'fixed':
+        return t('releaseKindFixed');
+      case 'security':
+        return t('releaseKindSecurity');
+      default:
+        return kind;
+    }
+  };
   const renderKindIcon = (kind: ReleaseItem['kind']) => {
     switch (kind) {
       case 'added':
@@ -72,12 +89,12 @@ export const AboutTab: React.FC<AboutTabProps> = ({
   return (
     <>
       <section className="settings-group">
-        <h2 className="settings-group__title">Aplicación</h2>
+        <h2 className="settings-group__title">{t('aboutAppSection')}</h2>
         <div className="ui-card">
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
               <h3 className="settings-row__title">Kite Code</h3>
-              <p>Edición Studio · Versión {currentVersion} (Nativa de producción)</p>
+              <p>{t('aboutStudioEdition', { version: currentVersion })}</p>
             </div>
             <div className="settings-row__control">
               <span className="settings-badge" data-tone="running">v{currentVersion}</span>
@@ -86,8 +103,8 @@ export const AboutTab: React.FC<AboutTabProps> = ({
 
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Entorno de ejecución</h3>
-              <p>Demonio nativo ConPTY, WebView2 y renderizado acelerado por hardware.</p>
+              <h3 className="settings-row__title">{t('aboutRuntimeTitle')}</h3>
+              <p>{t('aboutRuntimeDescription')}</p>
             </div>
             <div className="settings-row__control">
               <span className="settings-badge">Tauri 2.0</span>
@@ -96,18 +113,18 @@ export const AboutTab: React.FC<AboutTabProps> = ({
 
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Actualización de software</h3>
+              <h3 className="settings-row__title">{t('aboutSoftwareUpdateTitle')}</h3>
               <p>
                 {updateError ? (
                   <span style={{ color: 'var(--danger-fill, #ef4444)' }}>
                     {updateError}
                   </span>
                 ) : updateInfo?.available ? (
-                  `La versión ${updateInfo.version} está disponible para instalar.`
+                  t('aboutUpdateAvailable', { version: updateInfo.version ?? '' })
                 ) : updateChecked ? (
-                  `Kite Code v${currentVersion} está actualizado.`
+                  t('aboutUpdateUpToDate', { version: currentVersion })
                 ) : (
-                  'Ejecutando la última compilación oficial.'
+                  t('aboutUpdateOfficialBuild')
                 )}
               </p>
             </div>
@@ -123,7 +140,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({
                     fontWeight: 600,
                   }}
                 >
-                  Actualizar y reiniciar
+                  {t('aboutUpdateAndRestart')}
                 </button>
               )}
               <button
@@ -135,10 +152,10 @@ export const AboutTab: React.FC<AboutTabProps> = ({
                 {isCheckingUpdate ? (
                   <>
                     <RefreshCwIcon className="animate-spin" size={13} />
-                    Buscando…
+                    {t('checkingUpdates')}
                   </>
                 ) : (
-                  'Buscar actualizaciones'
+                  t('checkForUpdates')
                 )}
               </button>
             </div>
@@ -147,17 +164,17 @@ export const AboutTab: React.FC<AboutTabProps> = ({
       </section>
 
       <section className="settings-group">
-        <h2 className="settings-group__title">Telemetría sin conexión y privacidad</h2>
+        <h2 className="settings-group__title">{t('aboutOfflineTelemetrySection')}</h2>
         <div className="ui-card">
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Analítica de producto</h3>
-              <p>Guarda el uso de funciones localmente en el dispositivo. Nunca se realizan envíos de telemetría por red.</p>
+              <h3 className="settings-row__title">{t('aboutAnalyticsTitle')}</h3>
+              <p>{t('aboutAnalyticsDescription')}</p>
             </div>
             <div className="settings-row__control">
               <button
                 aria-checked={telemetryPrefs.analytics}
-                aria-label="Analítica de producto"
+                aria-label={t('aboutAnalyticsTitle')}
                 className="ui-switch"
                 onClick={() => onToggleTelemetry('analytics')}
                 role="switch"
@@ -170,13 +187,13 @@ export const AboutTab: React.FC<AboutTabProps> = ({
 
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Diagnósticos de fallos</h3>
-              <p>Registros locales redactados de fallos conservados en este equipo para depuración sin conexión.</p>
+              <h3 className="settings-row__title">{t('aboutCrashDiagnosticsTitle')}</h3>
+              <p>{t('aboutCrashDiagnosticsDescription')}</p>
             </div>
             <div className="settings-row__control">
               <button
                 aria-checked={telemetryPrefs.diagnostics}
-                aria-label="Diagnósticos de fallos"
+                aria-label={t('aboutCrashDiagnosticsTitle')}
                 className="ui-switch"
                 onClick={() => onToggleTelemetry('diagnostics')}
                 role="switch"
@@ -189,31 +206,29 @@ export const AboutTab: React.FC<AboutTabProps> = ({
 
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Identificador del dispositivo</h3>
+              <h3 className="settings-row__title">{t('aboutDeviceIdTitle')}</h3>
               <p>
                 {telemetryIdentity?.id
                   ? `${telemetryIdentity.id.slice(0, 32)}…`
-                  : 'Firma local de hardware generada en el dispositivo.'}
+                  : t('aboutDeviceIdFallback')}
               </p>
             </div>
             <div className="settings-row__control">
               <span className="settings-badge" data-tone={telemetryIdentity?.ready ? 'running' : 'accent'}>
-                Sin conexión
+                {t('aboutOfflineBadge')}
               </span>
             </div>
           </div>
         </div>
-        <p className="settings-note">
-          Kite funciona completamente sin conexión para telemetría. Ningún paquete de diagnóstico o uso sale de este equipo.
-        </p>
+        <p className="settings-note">{t('aboutOfflineNote')}</p>
       </section>
 
       <section className="settings-group">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 'var(--space-3)' }}>
-          <h2 className="settings-group__title">Novedades en {currentVersion}</h2>
+          <h2 className="settings-group__title">{t('aboutWhatsNewHeading', { version: currentVersion })}</h2>
           {onOpenWhatsNew ? (
             <button className="settings-control ui-button" onClick={onOpenWhatsNew} type="button">
-              Abrir notas completas de la versión
+              {t('aboutOpenFullNotes')}
             </button>
           ) : null}
         </div>
@@ -224,9 +239,9 @@ export const AboutTab: React.FC<AboutTabProps> = ({
             className="settings-changelog__release"
           >
             <h3 className="settings-changelog__heading">
-              <span>Versión {rel.version}</span>
+              <span>{t('aboutVersionLabel', { version: rel.version })}</span>
               {rel.date ? <span className="settings-changelog__date">{rel.date}</span> : null}
-              {rel.isCurrent ? <span className="settings-changelog__current">Instalada</span> : null}
+              {rel.isCurrent ? <span className="settings-changelog__current">{t('releaseInstalled')}</span> : null}
             </h3>
             <div className="settings-changelog__card">
               <ul className="whats-new__items">
@@ -236,7 +251,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({
                     className="whats-new__item"
                     style={{ '--kind-ink': `var(${getKindColorVar(item.kind)})` } as React.CSSProperties}
                   >
-                    <span className="whats-new__tile" title={item.kind}>
+                    <span className="whats-new__tile" title={getKindLabel(item.kind)}>
                       {renderKindIcon(item.kind)}
                     </span>
                     <span className="whats-new__text">{item.description}</span>
@@ -248,7 +263,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({
         ))}
       </section>
 
-      <p className="settings-note settings-footer">Kite Code · Compilación 2026.10.14</p>
+      <p className="settings-note settings-footer">{t('aboutBuildFooter')}</p>
     </>
   );
 };

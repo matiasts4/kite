@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import { invokeCommand } from '../../../lib/ipc';
 import { usePresence } from '../../../motion/usePresence';
 import { motionSurfaceClass } from '../../../motion/surface';
+import { useMessages } from '../../../lib/i18n';
+import { ticketsPromptsWorkspacesMessages } from '../../../lib/i18n/messages/ticketsPromptsWorkspaces';
 import './usageDashboard.css';
 
 export interface UsageDashboardModalProps {
@@ -163,6 +165,7 @@ const EngineLogo: React.FC<{ engine: string; size?: number }> = ({ engine, size 
 };
 
 export const UsageDashboardModal: React.FC<UsageDashboardModalProps> = ({ isOpen, onClose }) => {
+  const { locale, t } = useMessages(ticketsPromptsWorkspacesMessages);
   const layerPresence = usePresence(isOpen);
   const [snapshot, setSnapshot] = useState<AgentUsageSnapshot | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -188,31 +191,35 @@ export const UsageDashboardModal: React.FC<UsageDashboardModalProps> = ({ isOpen
   const handleRescan = useCallback(async () => {
     try {
       setScanning(true);
-      setStatusMessage('Rescanning local agent logs…');
+      setStatusMessage(t('usageRescanningStatus'));
       const res = await invokeCommand<AgentUsageSnapshot>('agent_usage_snapshot');
       if (res) {
         setSnapshot(res);
       }
-      setStatusMessage('Log rescan completed.');
+      setStatusMessage(t('usageRescanComplete'));
       setTimeout(() => setStatusMessage(null), 3000);
     } catch (err) {
       console.warn('[UsageDashboardModal] Error rescanning:', err);
-      setStatusMessage('Rescan failed.');
+      setStatusMessage(t('usageRescanFailed'));
       setTimeout(() => setStatusMessage(null), 3000);
     } finally {
       setScanning(false);
     }
-  }, []);
+  }, [t]);
 
   const handleSaveCard = async (period: 'today' | 'week') => {
     setShareOpen(false);
     try {
-      setStatusMessage('Saving usage share card…');
+      setStatusMessage(t('usageSavingCard'));
       await invokeCommand('agent_usage_save_card', { period });
-      setStatusMessage(`Usage card saved for ${period === 'today' ? 'today' : 'last 7 days'}.`);
+      setStatusMessage(
+        t('usageCardSaved', {
+          period: period === 'today' ? t('usagePeriodToday') : t('usagePeriodWeek'),
+        })
+      );
       setTimeout(() => setStatusMessage(null), 3500);
     } catch {
-      setStatusMessage('Card could not be saved to desktop.');
+      setStatusMessage(t('usageCardSaveFailed'));
       setTimeout(() => setStatusMessage(null), 3000);
     }
   };
@@ -344,10 +351,10 @@ export const UsageDashboardModal: React.FC<UsageDashboardModalProps> = ({ isOpen
         <form className="ui-sheet__form" onSubmit={(e) => e.preventDefault()}>
           <header className="ui-sheet__heading">
             <h2 className="ui-sheet__title" id="usage-dash-title">
-              Token usage
+              {t('usageTitle')}
             </h2>
             <div className="ui-sheet__description" id="usage-dash-desc">
-              Scanned from your coding agents’ local logs · this machine
+              {t('usageSubtitle')}
             </div>
           </header>
 
@@ -376,7 +383,7 @@ export const UsageDashboardModal: React.FC<UsageDashboardModalProps> = ({ isOpen
                 >
                   <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
                 </svg>
-                Scanning…
+                {t('usageScanningShort')}
               </span>
             )}
 
@@ -387,7 +394,7 @@ export const UsageDashboardModal: React.FC<UsageDashboardModalProps> = ({ isOpen
               disabled={loading}
               onClick={() => setShareOpen((v) => !v)}
               ref={shareBtnRef}
-              title="Save a shareable PNG of your usage"
+              title={t('usageShareTitle')}
               type="button"
             >
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
@@ -395,7 +402,7 @@ export const UsageDashboardModal: React.FC<UsageDashboardModalProps> = ({ isOpen
                 <path d="m16 6-4-4-4 4" />
                 <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" />
               </svg>
-              Share
+              {t('usageShareBtn')}
             </button>
 
             {shareOpen && (
@@ -424,7 +431,7 @@ export const UsageDashboardModal: React.FC<UsageDashboardModalProps> = ({ isOpen
                   className="settings-rail__row"
                   style={{ height: '28px', fontSize: '12px' }}
                 >
-                  Save today’s card
+                  {t('usageSaveTodayCard')}
                 </button>
                 <button
                   type="button"
@@ -432,7 +439,7 @@ export const UsageDashboardModal: React.FC<UsageDashboardModalProps> = ({ isOpen
                   className="settings-rail__row"
                   style={{ height: '28px', fontSize: '12px' }}
                 >
-                  Save last 7 days card
+                  {t('usageSaveWeekCard')}
                 </button>
               </div>
             )}
@@ -441,7 +448,8 @@ export const UsageDashboardModal: React.FC<UsageDashboardModalProps> = ({ isOpen
               className="settings-rail__back"
               disabled={scanning || loading}
               onClick={handleRescan}
-              title="Rescan agent logs"
+              title={t('usageRescanTitle')}
+              aria-label={t('usageRescanTitle')}
               type="button"
               style={{ padding: '0 8px' }}
             >
@@ -454,7 +462,8 @@ export const UsageDashboardModal: React.FC<UsageDashboardModalProps> = ({ isOpen
             <button
               className="settings-rail__back"
               onClick={onClose}
-              title="Close"
+              title={t('commonClose')}
+              aria-label={t('commonClose')}
               type="button"
               style={{ padding: '0 8px' }}
             >
@@ -479,52 +488,54 @@ export const UsageDashboardModal: React.FC<UsageDashboardModalProps> = ({ isOpen
                 <svg className="animate-spin" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true" style={{ marginRight: '6px' }}>
                   <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
                 </svg>
-                Scanning agent logs — the first scan can take a minute…
+                {t('usageLoadingFirstScan')}
               </p>
             ) : (
               <div className="usage-dash__scroll scroll-quiet">
                 {snapshot?.refreshIncomplete && (
                   <p className="usage-dash__partial" role="status">
-                    Showing a bounded partial refresh after scanning {snapshot.scannedFiles.toLocaleString()} files.
+                    {t('usagePartialRefresh', {
+                      count: snapshot.scannedFiles.toLocaleString(locale === 'es' ? 'es' : 'en-US'),
+                    })}
                   </p>
                 )}
 
                 {/* Metric Summary Tiles */}
                 <div className="usage-dash__tiles">
                   <div className="usage-dash__tile">
-                    <span className="usage-dash__tile-label">Lifetime</span>
+                    <span className="usage-dash__tile-label">{t('usageTileLifetime')}</span>
                     <span className="usage-dash__tile-value">{compactTokenLabel(lifetimeTotal)}</span>
                     <span className="usage-dash__tile-detail">
-                      {firstDay ? `since ${firstDay}` : 'no usage found yet'}
+                      {firstDay ? t('usageSinceDate', { date: firstDay }) : t('usageNoUsageYet')}
                     </span>
                   </div>
 
                   <div className="usage-dash__tile">
-                    <span className="usage-dash__tile-label">Today</span>
+                    <span className="usage-dash__tile-label">{t('usageTileToday')}</span>
                     <span className="usage-dash__tile-value">{compactTokenLabel(todayTotal)}</span>
-                    <span className="usage-dash__tile-detail">all agents</span>
+                    <span className="usage-dash__tile-detail">{t('usageAllAgents')}</span>
                   </div>
 
                   <div className="usage-dash__tile">
-                    <span className="usage-dash__tile-label">Best day</span>
+                    <span className="usage-dash__tile-label">{t('usageTileBestDay')}</span>
                     <span className="usage-dash__tile-value">{compactTokenLabel(bestDay?.total ?? 0)}</span>
                     <span className="usage-dash__tile-detail">{bestDay?.day ?? '—'}</span>
                   </div>
 
                   <div className="usage-dash__tile">
-                    <span className="usage-dash__tile-label">Active days</span>
+                    <span className="usage-dash__tile-label">{t('usageTileActiveDays')}</span>
                     <span className="usage-dash__tile-value">{activeDaysCount}</span>
-                    <span className="usage-dash__tile-detail">with any usage</span>
+                    <span className="usage-dash__tile-detail">{t('usageWithAnyUsage')}</span>
                   </div>
                 </div>
 
                 {/* 26 Weeks Daily Activity Heatmap */}
                 <section className="usage-dash__card">
                   <h2>
-                    Daily activity <span>last 26 weeks</span>
+                    {t('usageDailyActivity')} <span>{t('usageLast26Weeks')}</span>
                   </h2>
                   <div className="usage-dash__heatmap-wrap">
-                    <div className="usage-dash__heatmap" role="img" aria-label="Daily activity, last 26 weeks">
+                    <div className="usage-dash__heatmap" role="img" aria-label={t('usageHeatmapAria')}>
                       {heatmapCols.map((col, colIdx) => (
                         <div key={colIdx} className="usage-dash__heat-col">
                           {col.map((cell, rowIdx) =>
@@ -537,7 +548,10 @@ export const UsageDashboardModal: React.FC<UsageDashboardModalProps> = ({ isOpen
                                   cell.total,
                                   maxDayVal
                                 )}`}
-                                title={`${cell.day} — ${compactTokenLabel(cell.total)} tokens`}
+                                title={t('usageDayTokensTitle', {
+                                  day: cell.day,
+                                  tokens: compactTokenLabel(cell.total),
+                                })}
                               />
                             )
                           )}
@@ -546,11 +560,11 @@ export const UsageDashboardModal: React.FC<UsageDashboardModalProps> = ({ isOpen
                     </div>
 
                     <div aria-hidden="true" className="usage-dash__heat-legend">
-                      less
+                      {t('usageLegendLess')}
                       {[0, 1, 2, 3, 4].map((lvl) => (
                         <i key={lvl} className={`usage-dash__heat-cell usage-dash__heat-cell--${lvl}`} />
                       ))}
-                      more
+                      {t('usageLegendMore')}
                     </div>
                   </div>
                 </section>
@@ -558,15 +572,18 @@ export const UsageDashboardModal: React.FC<UsageDashboardModalProps> = ({ isOpen
                 {/* 30 Days Bar Chart */}
                 <section className="usage-dash__card">
                   <h2>
-                    Last 30 days <span>tokens per day by agent</span>
+                    {t('usageLast30Days')} <span>{t('usageTokensPerDayByAgent')}</span>
                   </h2>
                   <div className="usage-dash__chart-wrap">
-                    <div className="usage-dash__chart" role="img" aria-label="Tokens per day, last 30 days">
+                    <div className="usage-dash__chart" role="img" aria-label={t('usageChartAria')}>
                       {days30.map((d) => (
                         <div
                           key={d.day}
                           className="usage-dash__bar"
-                          title={`${d.day} — ${compactTokenLabel(d.total)} tokens`}
+                          title={t('usageDayTokensTitle', {
+                            day: d.day,
+                            tokens: compactTokenLabel(d.total),
+                          })}
                         >
                           {d.segments.map((seg) => (
                             <i
@@ -581,7 +598,9 @@ export const UsageDashboardModal: React.FC<UsageDashboardModalProps> = ({ isOpen
 
                     <div className="usage-dash__chart-meta">
                       <span>{days30[0]?.day}</span>
-                      <span className="usage-dash__chart-max">peak {compactTokenLabel(peak30Days)}</span>
+                      <span className="usage-dash__chart-max">
+                        {t('usagePeakLabel', { value: compactTokenLabel(peak30Days) })}
+                      </span>
                       <span>{days30[days30.length - 1]?.day}</span>
                     </div>
 
@@ -599,7 +618,7 @@ export const UsageDashboardModal: React.FC<UsageDashboardModalProps> = ({ isOpen
                 {/* Breakdown By Agent All Time */}
                 <section className="usage-dash__card">
                   <h2>
-                    By agent <span>all time</span>
+                    {t('usageByAgent')} <span>{t('usageAllTime')}</span>
                   </h2>
                   <ul className="usage-dash__agents">
                     {ENGINES.map((eng) => {
@@ -626,9 +645,12 @@ export const UsageDashboardModal: React.FC<UsageDashboardModalProps> = ({ isOpen
                             </div>
 
                             <span className="usage-dash__agent-breakdown">
-                              in {compactTokenLabel(allTime?.input ?? 0)} · out{' '}
-                              {compactTokenLabel(allTime?.output ?? 0)} · cache{' '}
-                              {compactTokenLabel(cacheTotal)} · {agent?.activeDays ?? 0} active days
+                              {t('usageAgentBreakdown', {
+                                input: compactTokenLabel(allTime?.input ?? 0),
+                                output: compactTokenLabel(allTime?.output ?? 0),
+                                cache: compactTokenLabel(cacheTotal),
+                                days: agent?.activeDays ?? 0,
+                              })}
                             </span>
                           </div>
                         </li>

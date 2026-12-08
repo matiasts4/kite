@@ -1,10 +1,16 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import { SidebarQuickNav } from './SidebarQuickNav';
 
 describe('SidebarQuickNav', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests('en');
+  });
+
   afterEach(() => {
     cleanup();
+    resetAppLocaleForTests();
   });
 
   it('renders recessed command search trigger and fires onOpenCommandPalette', () => {
@@ -105,5 +111,33 @@ describe('SidebarQuickNav', () => {
 
     expect(container.firstChild).toBeNull();
     expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+  });
+
+  it('switches quick navigation labels live between en and es', () => {
+    render(<SidebarQuickNav mode="agent" needsYouCount={1} groupRoomsCount={2} campaignsReadyCount={1} />);
+
+    expect(screen.getByText('Search…')).toBeInTheDocument();
+    expect(screen.getByText('Needs You')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Routines' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Campaigns' })).toBeInTheDocument();
+    expect(screen.getByText('Templates')).toBeInTheDocument();
+    expect(screen.getByText('Group Rooms')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Buscar…')).toBeInTheDocument();
+    expect(screen.getByText('Requiere tu atención')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Rutinas' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Campañas' })).toBeInTheDocument();
+    expect(screen.getByText('Plantillas')).toBeInTheDocument();
+    expect(screen.getByText('Salas grupales')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('Needs You')).toBeInTheDocument();
   });
 });

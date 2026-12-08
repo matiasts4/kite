@@ -9,6 +9,8 @@ import {
 import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
 import { toast } from '../../../lib/toast';
 import { MicCalibrationCard } from './voice/MicCalibrationCard';
+import { useMessages } from '../../../lib/i18n';
+import { settingsVoiceArgosMessages } from '../../../lib/i18n/messages/settingsVoiceArgos';
 
 interface VoiceTabProps {
   dictationSettings: DictationSettings;
@@ -64,6 +66,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   onChooseWhisperModel,
   onRequestMicrophone,
 }) => {
+  const { t } = useMessages(settingsVoiceArgosMessages);
   const initialCfgRef = useRef<OperatorConfig | null>(null);
   if (initialCfgRef.current === null) {
     initialCfgRef.current = loadOperatorConfig();
@@ -135,11 +138,11 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
       const updated = saveOperatorConfig({ grokTranscriptionApiKey: trimmed });
       setOperatorCfg(updated);
       setSavedBadge(true);
-      toast.success('Clave API guardada', 'Configuración de dictado y transcripción actualizada en bóveda SQLite.');
+      toast.success(t('voiceTabGrokToastTitle'), t('voiceTabGrokToastBody'));
       if (savedBadgeTimerRef.current) clearTimeout(savedBadgeTimerRef.current);
       savedBadgeTimerRef.current = setTimeout(() => setSavedBadge(false), 2000);
     } catch {
-      toast.error('Error al guardar', 'No se pudo guardar la clave API en almacenamiento local.');
+      toast.error(t('saveErrorTitle'), t('voiceTabGrokErrorBody'));
     }
   };
 
@@ -157,26 +160,26 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
       });
       setOperatorCfg(updated);
       setSavedElevenBadge(true);
-      toast.success('Clave de ElevenLabs guardada', 'Síntesis de voz (Texto a Voz) guardada en bóveda SQLite.');
+      toast.success(t('voiceTabElevenToastTitle'), t('voiceTabElevenToastBody'));
       if (savedElevenTimerRef.current) clearTimeout(savedElevenTimerRef.current);
       savedElevenTimerRef.current = setTimeout(() => setSavedElevenBadge(false), 2000);
     } catch {
-      toast.error('Error al guardar', 'No se pudo guardar la clave de ElevenLabs.');
+      toast.error(t('saveErrorTitle'), t('voiceTabElevenErrorBody'));
     }
   };
 
   return (
     <>
       <section className="settings-group">
-        <h2 className="settings-group__title">Voz a texto</h2>
+        <h2 className="settings-group__title">{t('voiceTabSttHeading')}</h2>
         <div className="ui-card">
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Transcripción de voz</h3>
-              <p>Elige dónde se transcribe cada grabación.</p>
+              <h3 className="settings-row__title">{t('voiceTabTranscriptionTitle')}</h3>
+              <p>{t('voiceTabTranscriptionDesc')}</p>
             </div>
             <div className="settings-row__control">
-              <fieldset aria-label="Transcripción de voz" className="ui-segmented">
+              <fieldset aria-label={t('voiceTabTranscriptionTitle')} className="ui-segmented">
                 <button
                   aria-pressed={dictationSettings.mode === 'local'}
                   className="ui-segmented__item"
@@ -186,7 +189,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                   {dictationSettings.mode === 'local' && (
                     <SegmentedIndicator group="settings-voice-transcription" />
                   )}
-                  <span>En esta PC</span>
+                  <span>{t('voiceTabTranscriptionOnPc')}</span>
                 </button>
                 <button
                   aria-pressed={dictationSettings.mode === 'cloud'}
@@ -197,7 +200,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                   {dictationSettings.mode === 'cloud' && (
                     <SegmentedIndicator group="settings-voice-transcription" />
                   )}
-                  <span>En la nube</span>
+                  <span>{t('voiceTabTranscriptionCloud')}</span>
                 </button>
               </fieldset>
             </div>
@@ -205,12 +208,12 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
 
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Privacidad de voz</h3>
+              <h3 className="settings-row__title">{t('voiceTabPrivacyTitle')}</h3>
               <p>
                 {dictationAvailability.guidance ||
                   (dictationSettings.mode === 'cloud'
-                    ? 'La transcripción en la nube no está disponible en este estudio local.'
-                    : 'No hay ningún motor de transcripción local instalado y listo.')}
+                    ? t('voiceTabPrivacyCloudUnavailable')
+                    : t('voiceTabPrivacyLocalMissing'))}
               </p>
             </div>
             <div className="settings-row__control">
@@ -218,7 +221,9 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                 className="settings-badge"
                 data-tone={dictationSettings.mode === 'local' ? 'running' : 'accent'}
               >
-                {dictationSettings.mode === 'local' ? 'Local' : 'En la nube'}
+                {dictationSettings.mode === 'local'
+                  ? t('voiceTabBadgeLocal')
+                  : t('voiceTabBadgeCloud')}
               </span>
             </div>
           </div>
@@ -226,12 +231,14 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
               <h3 className="settings-row__title">
-                {dictationSettings.mode === 'local' ? 'Motor local en el dispositivo' : 'Modelo en la nube'}
+                {dictationSettings.mode === 'local'
+                  ? t('voiceTabLocalEngineTitle')
+                  : t('voiceTabCloudModelTitle')}
               </h3>
               <p>
                 {dictationSettings.mode === 'local'
-                  ? 'Solo se pueden seleccionar motores instalados. Si falla el modo local, nunca se envía audio a la nube.'
-                  : 'La transcripción en la nube no está disponible en este estudio local. El audio no se envía a ningún servidor.'}
+                  ? t('voiceTabLocalEngineDesc')
+                  : t('voiceTabCloudModelDesc')}
               </p>
             </div>
             <div className="settings-row__control">
@@ -241,11 +248,11 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                   onClick={onChooseWhisperModel}
                   type="button"
                 >
-                  Elegir modelo Whisper…
+                  {t('voiceTabChooseWhisper')}
                 </button>
               ) : (
                 <span className="settings-badge" data-tone="warning">
-                  No disponible
+                  {t('unavailable')}
                 </span>
               )}
             </div>
@@ -253,27 +260,27 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
 
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Idioma</h3>
-              <p>Automático detecta el idioma hablado en cada grabación.</p>
+              <h3 className="settings-row__title">{t('voiceTabLanguageTitle')}</h3>
+              <p>{t('voiceTabLanguageDesc')}</p>
             </div>
             <div className="settings-row__control">
-              <span className="settings-badge">Automático (detectar)</span>
+              <span className="settings-badge">{t('voiceTabLanguageAuto')}</span>
             </div>
           </div>
         </div>
       </section>
 
       <section className="settings-group">
-        <h2 className="settings-group__title">Dictado</h2>
+        <h2 className="settings-group__title">{t('voiceTabDictationHeading')}</h2>
         <div className="ui-card">
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Atajo de dictado</h3>
-              <p>Inicia el dictado en el compositor donde estés trabajando cuando Kite esté en primer plano. Pulsa de nuevo para transcribir.</p>
+              <h3 className="settings-row__title">{t('voiceTabShortcutTitle')}</h3>
+              <p>{t('voiceTabShortcutDesc')}</p>
             </div>
             <div className="settings-row__control">
               <button
-                aria-label="Atajo de dictado"
+                aria-label={t('voiceTabShortcutAria')}
                 className="settings-control dictation-shortcut__recorder ui-button"
                 type="button"
               >
@@ -284,13 +291,13 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
 
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Señales de audio y atenuación</h3>
-              <p>Reproduce el tono Zen armónico y atenúa el volumen de fondo al iniciar y finalizar la grabación.</p>
+              <h3 className="settings-row__title">{t('voiceTabCuesTitle')}</h3>
+              <p>{t('voiceTabCuesDesc')}</p>
             </div>
             <div className="settings-row__control">
               <button
                 aria-checked={dictationSettings.cuesEnabled}
-                aria-label="Señales de audio"
+                aria-label={t('voiceTabCuesAria')}
                 className="ui-switch"
                 onClick={onToggleCues}
                 role="switch"
@@ -303,30 +310,30 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
 
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Acceso al micrófono</h3>
-              <p>{dictationAvailability.guidance || 'Comprobando el micrófono local.'}</p>
+              <h3 className="settings-row__title">{t('voiceTabMicAccessTitle')}</h3>
+              <p>{dictationAvailability.guidance || t('voiceTabMicAccessChecking')}</p>
             </div>
             <div className="settings-row__control">
               <button className="settings-control ui-button" onClick={onRequestMicrophone} type="button">
-                Permitir micrófono…
+                {t('voiceTabMicAccessAllow')}
               </button>
               <span
                 className="settings-badge"
                 data-tone={dictationAvailability.canStart ? 'running' : 'warning'}
               >
-                {dictationAvailability.canStart ? 'Listo' : 'No disponible'}
+                {dictationAvailability.canStart ? t('ready') : t('unavailable')}
               </span>
             </div>
           </div>
 
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Restablecer atajo</h3>
-              <p>Restaura la combinación de teclas predeterminada.</p>
+              <h3 className="settings-row__title">{t('voiceTabResetShortcutTitle')}</h3>
+              <p>{t('voiceTabResetShortcutDesc')}</p>
             </div>
             <div className="settings-row__control">
               <button className="settings-control ui-button" onClick={onResetShortcut} type="button">
-                Restablecer
+                {t('reset')}
               </button>
             </div>
           </div>
@@ -340,28 +347,24 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
       />
 
       <section className="settings-group">
-        <h2 className="settings-group__title">Asistente Zed (Voz en la Nube con Grok)</h2>
+        <h2 className="settings-group__title">{t('voiceTabZedHeading')}</h2>
         <div className="ui-card">
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Modo de Transcripción</h3>
-              <p>
-                El Asistente utiliza transcripción de voz en la nube mediante los modelos de alta precisión de xAI Grok.
-              </p>
+              <h3 className="settings-row__title">{t('voiceTabZedModeTitle')}</h3>
+              <p>{t('voiceTabZedModeDesc')}</p>
             </div>
             <div className="settings-row__control">
               <span className="settings-badge" data-tone={grokKeyInput.trim() ? 'running' : 'idle'}>
-                {grokKeyInput.trim() ? 'Nube (xAI Grok Whisper)' : 'Nativo del Navegador'}
+                {grokKeyInput.trim() ? t('voiceTabZedBadgeCloud') : t('voiceTabZedBadgeBrowser')}
               </span>
             </div>
           </div>
 
           <div className="ui-card__row settings-row settings-row--stacked">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Grok API Key (Transcripción en la Nube)</h3>
-              <p>
-                Clave de API de xAI (Grok) para enviar el audio directamente a la nube sin consumir recursos locales.
-              </p>
+              <h3 className="settings-row__title">{t('voiceTabGrokKeyTitle')}</h3>
+              <p>{t('voiceTabGrokKeyDesc')}</p>
             </div>
             <div className="settings-row__control">
               <div className="settings-credential">
@@ -372,23 +375,23 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                   value={grokKeyInput}
                   autoComplete="off"
                   spellCheck={false}
-                  aria-label="Grok API Key (Transcripción en la Nube)"
+                  aria-label={t('voiceTabGrokKeyTitle')}
                   onChange={(e) => setGrokKeyInput(e.target.value)}
                 />
                 <button
                   type="button"
                   className="settings-control ui-button"
                   onClick={() => setShowKey(!showKey)}
-                  title={showKey ? 'Ocultar clave' : 'Mostrar clave'}
+                  title={showKey ? t('hideKey') : t('showKey')}
                 >
-                  {showKey ? 'Ocultar' : 'Ver'}
+                  {showKey ? t('hide') : t('show')}
                 </button>
                 <button
                   type="button"
                   className="settings-control ui-button ui-button--primary"
                   onClick={handleSaveGrokKey}
                 >
-                  {savedBadge ? 'Guardado ✓' : 'Guardar'}
+                  {savedBadge ? t('savedCheck') : t('save')}
                 </button>
               </div>
               {grokKeyInput.trim() ? (
@@ -402,7 +405,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                     marginTop: '4px',
                   }}
                 >
-                  Protegida en Bóveda Local SQLite (Voz a Texto · STT)
+                  {t('voiceTabGrokKeyVault')}
                 </span>
               ) : null}
             </div>
@@ -410,16 +413,13 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
 
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Auto-ejecución por voz</h3>
-              <p>
-                Al terminar de hablar con el Asistente, despacha y verifica automáticamente el comando sin
-                necesidad de pulsar botones ni escribir.
-              </p>
+              <h3 className="settings-row__title">{t('voiceTabAutoExecuteTitle')}</h3>
+              <p>{t('voiceTabAutoExecuteDesc')}</p>
             </div>
             <div className="settings-row__control">
               <button
                 aria-checked={autoExecute}
-                aria-label="Auto-ejecución por voz"
+                aria-label={t('voiceTabAutoExecuteAria')}
                 className="ui-switch"
                 role="switch"
                 type="button"
@@ -436,16 +436,13 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
 
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Respuesta por voz (TTS)</h3>
-              <p>
-                El Asistente narra en español el resultado verificado de las acciones realizadas a través
-                de la síntesis de voz configurada en Asistente Zed.
-              </p>
+              <h3 className="settings-row__title">{t('voiceTabTtsResponseTitle')}</h3>
+              <p>{t('voiceTabTtsResponseDesc')}</p>
             </div>
             <div className="settings-row__control">
               <button
                 aria-checked={ttsFeedback}
-                aria-label="Respuesta por voz"
+                aria-label={t('voiceTabTtsResponseAria')}
                 className="ui-switch"
                 role="switch"
                 type="button"
@@ -462,13 +459,11 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
 
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Motor de Síntesis de Voz (Texto a Voz · TTS)</h3>
-              <p>
-                Elige entre la voz local del sistema o el streaming neuronal de ElevenLabs (v4 Turbo).
-              </p>
+              <h3 className="settings-row__title">{t('voiceTabTtsEngineTitle')}</h3>
+              <p>{t('voiceTabTtsEngineDesc')}</p>
             </div>
             <div className="settings-row__control">
-              <fieldset aria-label="Motor de Síntesis de Voz" className="ui-segmented">
+              <fieldset aria-label={t('voiceTabTtsEngineAria')} className="ui-segmented">
                 <button
                   type="button"
                   aria-pressed={operatorCfg.ttsEngine !== 'elevenlabs'}
@@ -478,7 +473,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                   {operatorCfg.ttsEngine !== 'elevenlabs' && (
                     <SegmentedIndicator group="voice-tab-tts-engine" />
                   )}
-                  <span>Nativo (Sistema)</span>
+                  <span>{t('voiceTabTtsEngineNative')}</span>
                 </button>
                 <button
                   type="button"
@@ -489,7 +484,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                   {operatorCfg.ttsEngine === 'elevenlabs' && (
                     <SegmentedIndicator group="voice-tab-tts-engine" />
                   )}
-                  <span>ElevenLabs Neural</span>
+                  <span>{t('voiceTabTtsEngineElevenLabs')}</span>
                 </button>
               </fieldset>
             </div>
@@ -497,10 +492,8 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
 
           <div className="ui-card__row settings-row settings-row--stacked">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">ElevenLabs API Key (Texto a Voz · TTS)</h3>
-              <p>
-                Clave de API de ElevenLabs para que el asistente hable con voz neuronal de baja latencia (~100ms).
-              </p>
+              <h3 className="settings-row__title">{t('voiceTabElevenKeyTitle')}</h3>
+              <p>{t('voiceTabElevenKeyDesc')}</p>
             </div>
             <div className="settings-row__control">
               <div className="settings-credential">
@@ -511,23 +504,23 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                   value={elevenKeyInput}
                   autoComplete="off"
                   spellCheck={false}
-                  aria-label="ElevenLabs API Key (Texto a Voz)"
+                  aria-label={t('voiceTabElevenKeyAria')}
                   onChange={(e) => setElevenKeyInput(e.target.value)}
                 />
                 <button
                   type="button"
                   className="settings-control ui-button"
                   onClick={() => setShowElevenKey(!showElevenKey)}
-                  title={showElevenKey ? 'Ocultar clave' : 'Mostrar clave'}
+                  title={showElevenKey ? t('hideKey') : t('showKey')}
                 >
-                  {showElevenKey ? 'Ocultar' : 'Ver'}
+                  {showElevenKey ? t('hide') : t('show')}
                 </button>
                 <button
                   type="button"
                   className="settings-control ui-button ui-button--primary"
                   onClick={handleSaveElevenKey}
                 >
-                  {savedElevenBadge ? 'Guardado ✓' : 'Guardar'}
+                  {savedElevenBadge ? t('savedCheck') : t('save')}
                 </button>
               </div>
               {elevenKeyInput.trim() ? (
@@ -541,7 +534,7 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
                     marginTop: '4px',
                   }}
                 >
-                  Protegida en Bóveda Local SQLite (Texto a Voz · TTS)
+                  {t('voiceTabElevenKeyVault')}
                 </span>
               ) : null}
             </div>

@@ -13,6 +13,8 @@ import { BrandLogo } from '../views/agents/engineMetadata';
 import { surfaceMotion, surfaceOrigin } from '../../motion/standard/surfaces';
 import { springs } from '../../motion/standard/tokens';
 import { useBrowserOverlayOcclusion } from '../../lib/browserOcclusion';
+import { useMessages } from '../../lib/i18n';
+import { modsSecondaryAndArgosUiMessages } from '../../lib/i18n/messages/modsSecondaryAndArgosUi';
 import './selectMenuMotion.css';
 
 export interface SelectMenuRow {
@@ -264,10 +266,14 @@ export const SelectMenu: React.FC<SelectMenuProps> = ({
   panelEngine,
   panelIcon,
   className = '',
-  searchPlaceholder = 'Search models…',
-  searchLabel = 'Search models',
-  emptyLabel = 'No items match your search.',
+  searchPlaceholder,
+  searchLabel,
+  emptyLabel,
 }) => {
+  const { t } = useMessages(modsSecondaryAndArgosUiMessages);
+  const resolvedSearchPlaceholder = searchPlaceholder ?? t('selectMenuSearchPlaceholder');
+  const resolvedSearchLabel = searchLabel ?? t('selectMenuSearchLabel');
+  const resolvedEmptyLabel = emptyLabel ?? t('selectMenuEmptyLabel');
   const [query, setQuery] = useState('');
   const [isOpen, setIsOpen] = useState(false);
   useBrowserOverlayOcclusion(isOpen, 'select-menu');
@@ -555,6 +561,7 @@ export const SelectMenu: React.FC<SelectMenuProps> = ({
   };
 
   const effectiveMaxRowsHeight = coords ? Math.min(maxRowsHeight, coords.room) : maxRowsHeight;
+  const resolvedLabel = triggerLabel ?? rows.find((r) => r.id === value)?.title ?? null;
 
   return (
     <>
@@ -582,8 +589,8 @@ export const SelectMenu: React.FC<SelectMenuProps> = ({
           </span>
         ) : null}
 
-        {triggerLabel ? (
-          <span className="select-menu-trigger__label">{triggerLabel}</span>
+        {resolvedLabel ? (
+          <span className="select-menu-trigger__label">{resolvedLabel}</span>
         ) : null}
 
         {triggerBadge ? (
@@ -657,8 +664,8 @@ export const SelectMenu: React.FC<SelectMenuProps> = ({
                     role="combobox"
                     aria-autocomplete="list"
                     aria-expanded="true"
-                    aria-label={searchLabel}
-                    placeholder={searchPlaceholder}
+                    aria-label={resolvedSearchLabel}
+                    placeholder={resolvedSearchPlaceholder}
                     value={query}
                     onChange={(e) => {
                       const val = e.currentTarget.value;
@@ -674,7 +681,7 @@ export const SelectMenu: React.FC<SelectMenuProps> = ({
 
                 {filteredRows.length === 0 ? (
                   <div className="select-menu__empty" role="status">
-                    {emptyLabel}
+                    {resolvedEmptyLabel}
                   </div>
                 ) : null}
 

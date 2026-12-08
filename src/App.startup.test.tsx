@@ -1,12 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
-const { mockGetBootstrap, mockGetAuthBootstrap, mockGetCreditsBalance, mockListChatSummaries, mockListArchivedChats } = vi.hoisted(() => ({
+const {
+  mockGetBootstrap,
+  mockGetAuthBootstrap,
+  mockGetCreditsBalance,
+  mockListChatSummaries,
+  mockListArchivedChats,
+  mockMarkChatThreadRead,
+} = vi.hoisted(() => ({
   mockGetBootstrap: vi.fn(),
   mockGetAuthBootstrap: vi.fn(),
   mockGetCreditsBalance: vi.fn(),
   mockListChatSummaries: vi.fn(),
   mockListArchivedChats: vi.fn(),
+  mockMarkChatThreadRead: vi.fn(),
 }));
 
 vi.mock('./lib/ipc', () => ({
@@ -19,7 +27,7 @@ vi.mock('./lib/ipc', () => ({
   }),
   listChatSummaries: mockListChatSummaries,
   listArchivedChats: mockListArchivedChats,
-  markChatThreadRead: vi.fn().mockResolvedValue({ changed: false }),
+  markChatThreadRead: mockMarkChatThreadRead,
   isTauriEnvironment: () => true,
   invokeCommand: vi.fn().mockResolvedValue(null),
   subscribeEvent: vi.fn().mockResolvedValue(() => {}),
@@ -50,6 +58,8 @@ vi.mock('./components/Sidebar', () => ({
     onSelectAgent,
     onSelectWorkspace,
     onSelectThread,
+    threads,
+    selectedThreadId,
   }: {
     mode: string;
     routinesOpen?: boolean;
@@ -58,13 +68,23 @@ vi.mock('./components/Sidebar', () => ({
     onSelectAgent?: (id: string) => void;
     onSelectWorkspace?: (id: string) => void;
     onSelectThread?: (id: string) => void;
+    threads?: Array<{ id: string; unread?: boolean }>;
+    selectedThreadId?: string | null;
   }) => (
-    <div data-testid="mock-sidebar" data-mode={mode} data-routines-open={String(Boolean(routinesOpen))}>
+    <div
+      data-testid="mock-sidebar"
+      data-mode={mode}
+      data-routines-open={String(Boolean(routinesOpen))}
+      data-selected-thread={selectedThreadId ?? ''}
+      data-thread1-unread={String(Boolean(threads?.find((t) => t.id === 'thread-1')?.unread))}
+      data-thread2-unread={String(Boolean(threads?.find((t) => t.id === 'thread-2')?.unread))}
+    >
       <button type="button" onClick={onOpenRoutines}>Sidebar Routines</button>
       <button type="button" onClick={onShowModeHome}>Sidebar Home</button>
       <button type="button" onClick={() => onSelectAgent?.('agent-1')}>Sidebar Agent</button>
       <button type="button" onClick={() => onSelectWorkspace?.('ws-1')}>Sidebar Workspace</button>
       <button type="button" onClick={() => onSelectThread?.('thread-1')}>Sidebar Thread</button>
+      <button type="button" onClick={() => onSelectThread?.('thread-2')}>Sidebar Thread 2</button>
     </div>
   ),
 }));
@@ -109,7 +129,21 @@ vi.mock('./lib/notifications/useNotifications', () => ({
   useNotifications: () => ({ unreadCount: 0, snapshot: null }),
 }));
 vi.mock('./components/app/useAppShortcuts', () => ({ useAppShortcuts: () => {} }));
-vi.mock('./components/app/useAppGlobalEvents', () => ({ useAppGlobalEvents: () => {} }));
+vi.mock('./components/app/useAppGlobalEvents', async () => {
+  const React = await import('react');
+  return {
+    useAppGlobalEvents: ({ loadThreads }: { loadThreads?: () => Promise<void> }) => {
+      React.useEffect(() => {
+        if (!loadThreads) return;
+        const onChange = () => {
+          void loadThreads();
+        };
+        window.addEventListener('kite:threads-changed', onChange);
+        return () => window.removeEventListener('kite:threads-changed', onChange);
+      }, [loadThreads]);
+    },
+  };
+});
 vi.mock('./components/app/useAppSidebarHandlers', () => ({
   useAppSidebarHandlers: () => ({
     handleAddWorkspace: vi.fn(),
@@ -146,6 +180,7 @@ describe('App startup workMode persistence and single bootstrap', () => {
     mockGetCreditsBalance.mockResolvedValue({});
     mockListChatSummaries.mockResolvedValue([]);
     mockListArchivedChats.mockResolvedValue([]);
+    mockMarkChatThreadRead.mockResolvedValue({ changed: false });
   });
 
   afterEach(() => {
@@ -255,6 +290,64 @@ describe('App startup workMode persistence and single bootstrap', () => {
       expect(stage.getAttribute('data-routines-open')).toBe('true');
       fireEvent.click(screen.getByText(label));
       expect(stage.getAttribute('data-routines-open')).toBe('false');
+    }
+  });
+
+  it('keeps active thread unread green dot lit across settle and window focus until re-clicked or switched back', async () => {
+    const focusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    try {
+      localStorage.setItem('kite.workMode', 'chat');
+      mockListChatSummaries.mockResolvedValue([
+        { id: 'thread-1', title: 'Active Thread', status: 'idle', unread: true, workspaceId: 'ws-1' },
+        { id: 'thread-2', title: 'Other Thread', status: 'idle', unread: false, workspaceId: 'ws-1' },
+      ]);
+
+      render(<App />);
+
+      const sidebar = screen.getByTestId('mock-sidebar');
+      await waitFor(() => {
+        expect(sidebar.getAttribute('data-selected-thread')).toBe('thread-1');
+        expect(sidebar.getAttribute('data-thread1-unread')).toBe('true');
+      });
+
+      // Window focus and visibility events must NOT silently clear the active thread unread dot.
+      fireEvent(window, new Event('focus'));
+      fireEvent(document, new Event('visibilitychange'));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(mockMarkChatThreadRead).not.toHaveBeenCalled();
+      expect(sidebar.getAttribute('data-thread1-unread')).toBe('true');
+
+      // Switching to another thread clears only the clicked thread and preserves thread-1 unread.
+      fireEvent.click(screen.getByText('Sidebar Thread 2'));
+      expect(sidebar.getAttribute('data-selected-thread')).toBe('thread-2');
+      expect(mockMarkChatThreadRead).toHaveBeenCalledWith('thread-2');
+      expect(sidebar.getAttribute('data-thread1-unread')).toBe('true');
+
+      mockMarkChatThreadRead.mockClear();
+
+      // Returning to thread-1 marks it read and clears its unread green dot.
+      fireEvent.click(screen.getByText('Sidebar Thread'));
+      expect(sidebar.getAttribute('data-selected-thread')).toBe('thread-1');
+      expect(mockMarkChatThreadRead).toHaveBeenCalledWith('thread-1');
+      expect(sidebar.getAttribute('data-thread1-unread')).toBe('false');
+
+      // Re-clicking the already-selected thread when a new reply marks it unread again also clears it.
+      mockMarkChatThreadRead.mockClear();
+      mockListChatSummaries.mockResolvedValue([
+        { id: 'thread-1', title: 'Active Thread', status: 'idle', unread: true, workspaceId: 'ws-1' },
+        { id: 'thread-2', title: 'Other Thread', status: 'idle', unread: false, workspaceId: 'ws-1' },
+      ]);
+      fireEvent(window, new Event('kite:threads-changed'));
+      await waitFor(() => {
+        expect(sidebar.getAttribute('data-thread1-unread')).toBe('true');
+      });
+      expect(mockMarkChatThreadRead).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByText('Sidebar Thread'));
+      expect(mockMarkChatThreadRead).toHaveBeenCalledWith('thread-1');
+      expect(sidebar.getAttribute('data-thread1-unread')).toBe('false');
+    } finally {
+      focusSpy.mockRestore();
     }
   });
 });

@@ -29,6 +29,8 @@ import { getActiveAgentTerminals } from '../../lib/terminalRegistry';
 import type { WorkspaceGitSummary } from '../../hooks/useWorkspaceGitSummary';
 import type { AgentProfile, Workspace } from '../../types';
 import type { ChatThreadSummary, WorkMode, WorkspaceSessionTab } from '../sidebar/types';
+import { translate, useMessages } from '../../lib/i18n';
+import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 
 export interface ResolveApprovalIntentDetail {
   approvalId: string;
@@ -91,7 +93,9 @@ function buildQuotasSlice(raw: Record<string, ProviderQuotaStatus>): ModQuotasSl
   const worst = connected.find((p) => p.lowestRemainingPct === lowest) ?? connected[0] ?? summaries[0] ?? null;
   return {
     lowestRemainingPct: lowest, summaryPct: lowest, statusTone: worst?.connected ? mapQuotaTone(worst.tone) : 'neutral',
-    activeLabel: worst ? `${worst.providerLabel} ${worst.connected ? `${worst.lowestRemainingPct}%` : 'Offline'}` : 'Sin datos',
+    activeLabel: worst
+      ? `${worst.providerLabel} ${worst.connected ? `${worst.lowestRemainingPct}%` : translate(rightDockChromeMessages, 'offline')}`
+      : translate(rightDockChromeMessages, 'noData'),
     resetLabel: worst?.windows.find((w) => w.resetLabel)?.resetLabel ?? null,
     providers: summaries.map((p) => ({
       provider: p.providerId, label: p.providerLabel, remainingPct: p.connected ? p.lowestRemainingPct : null,
@@ -166,7 +170,7 @@ export function buildAskSlice(
       if (!seen.has(id)) {
         seen.add(id);
         asks.push({
-          id, kind: 'approval', title: t.pendingApproval.toolName || t.pendingApproval.kind || 'Approval required',
+          id, kind: 'approval', title: t.pendingApproval.toolName || t.pendingApproval.kind || translate(rightDockChromeMessages, 'approvalRequired'),
           summary: t.pendingApproval.reason ?? t.pendingApproval.command ?? undefined,
           threadId: t.id, threadTitle: t.title, workspaceId: t.workspaceId ?? null, createdAtMs: t.updatedAtUnixMs || now, urgent: true,
         });
@@ -177,7 +181,7 @@ export function buildAskSlice(
       if (!seen.has(id)) {
         seen.add(id);
         asks.push({
-          id, kind: 'show-question', title: t.pendingUserInput.questions?.[0]?.header || 'Input requested',
+          id, kind: 'show-question', title: t.pendingUserInput.questions?.[0]?.header || translate(rightDockChromeMessages, 'inputRequested'),
           threadId: t.id, threadTitle: t.title, workspaceId: t.workspaceId ?? null, createdAtMs: t.updatedAtUnixMs || now, urgent: true,
         });
       }
@@ -190,12 +194,12 @@ export function buildAskSlice(
     seen.add(id);
     approvalThreadIds.add(run.threadId);
     const matchedThread = threadById.get(run.threadId);
-    const runLabel = run.title?.trim() || run.provider?.trim() || 'Agente';
+    const runLabel = run.title?.trim() || run.provider?.trim() || translate(rightDockChromeMessages, 'actorAgent');
     const agentId = run.runId || run.agentId || run.threadId;
     asks.push({
       id,
       kind: 'approval',
-      title: `${runLabel} requiere aprobación`,
+      title: translate(rightDockChromeMessages, 'agentRequiresApproval', { agent: runLabel }),
       summary: run.line?.trim() || undefined,
       threadId: run.threadId,
       threadTitle: matchedThread?.title || runLabel,
@@ -236,6 +240,7 @@ function useLazyCollector(
  * wires safe host intent events to App callbacks, and returns live legacy runtime data.
  */
 export function useModHostDataPublisher(params: UseModHostDataPublisherParams): ModRuntimeDataContext {
+  const { locale, t } = useMessages(rightDockChromeMessages);
   const { workspaces, selectedWorkspaceId, effectiveDockWorkspaceId, activeGitSummary, agents, threads, selectedThreadId, workMode, statusRunningCount, statusNeedsYouCount, isStatusBarMounted, workspaceSessions } = params;
 
   const requiredSlices = useRequiredModDataSlices();
@@ -246,7 +251,7 @@ export function useModHostDataPublisher(params: UseModHostDataPublisherParams): 
   );
   const activeWorkspaceId = activeWorkspace?.id ?? null;
   const activeWorkspaceName = activeWorkspace?.displayName || activeWorkspace?.id || 'Workspace';
-  const activeThreadTitle = useMemo(() => threads.find((t) => t.id === selectedThreadId)?.title || 'Sin hilo activo', [threads, selectedThreadId]);
+  const activeThreadTitle = useMemo(() => threads.find((t) => t.id === selectedThreadId)?.title || t('noActiveThread'), [threads, selectedThreadId, t]);
 
   const needsSession = requiredSlices.has('session') || isStatusBarMounted;
   const [needsGit, needsAgents, needsThreads, needsAsks, needsQuotas, needsOddSpecs, needsTasks, needsSkills, needsPorts] = [
@@ -289,7 +294,7 @@ export function useModHostDataPublisher(params: UseModHostDataPublisherParams): 
     const load = () => {
       void listShowViews(selectedThreadId).then((views) => {
         if (!cancelled) setShowAsks(views.filter((v) => hasPendingQuestion(v)).map((v) => ({
-          id: `show:${v.threadId}:${v.pane}`, kind: 'show-question', title: v.title || 'Show question',
+          id: `show:${v.threadId}:${v.pane}`, kind: 'show-question', title: v.title || t('showQuestion'),
           summary: v.pane, threadId: v.threadId, createdAtMs: v.updatedAt || v.at || Date.now(), urgent: true,
         })));
       }).catch((err) => { if (!cancelled) console.warn('[useModHostDataPublisher] Show asks failed:', err); });
@@ -322,7 +327,7 @@ export function useModHostDataPublisher(params: UseModHostDataPublisherParams): 
     if (needsAgents) partial.agents = buildAgentSlice(liveRuns, agents, activeWorkspaceId, now);
     if (needsThreads) {
       partial.threads = threads.map<ModThreadItem>((t) => ({
-        id: t.id, title: t.title || 'Sin título', workspaceId: t.workspaceId ?? null,
+        id: t.id, title: t.title || translate(rightDockChromeMessages, 'untitledThread', undefined, locale), workspaceId: t.workspaceId ?? null,
         status: t.status === 'waiting' ? 'needs-you' : t.status === 'running' || t.status === 'error' ? t.status : 'idle',
         isActive: t.id === selectedThreadId, unreadCount: t.unread ? 1 : 0,
         needsYou: Boolean(t.pendingApproval || t.pendingUserInput || t.status === 'waiting'), updatedAtMs: t.updatedAtUnixMs,
@@ -330,7 +335,7 @@ export function useModHostDataPublisher(params: UseModHostDataPublisherParams): 
     }
     if (needsAsks) partial.asks = buildAskSlice(threads, showAsks, liveRuns, now);
     publishSlicesIfChanged(partial);
-  }, [needsSession, needsGit, needsAgents, needsThreads, needsAsks, activeWorkspaceId, activeWorkspaceName, selectedThreadId, activeThreadTitle, workMode, sessionMinutes, gitBranch, gitAhead, gitBehind, gitChangedCount, gitStagedCount, gitFiles, liveRuns, agents, threads, showAsks]);
+  }, [locale, needsSession, needsGit, needsAgents, needsThreads, needsAsks, activeWorkspaceId, activeWorkspaceName, selectedThreadId, activeThreadTitle, workMode, sessionMinutes, gitBranch, gitAhead, gitBehind, gitChangedCount, gitStagedCount, gitFiles, liveRuns, agents, threads, showAsks]);
 
   useLazyCollector(needsQuotas, async (isCancelled) => {
     const cached = readQuotaCache();

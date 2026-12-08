@@ -25,34 +25,13 @@ import {
   BrowserDelegationRow,
 } from './BrowserDelegationRow';
 import { PlusIcon, RefreshCwIcon, TrashIcon } from './icons';
+import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { settingsRuntimeMessages } from '../../../lib/i18n/messages/settingsRuntime';
 
 const DEFAULT_EFFORT_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh'];
 const CUSTOM_MODEL_SENTINEL = '__custom__';
 const AUTO_SENTINEL = '__auto__';
 const HEAVY_PROCESS_LIMIT_OPTIONS = [1, 2, 4, 6, 8] as const;
-
-const POLICY_OPTIONS: Array<{
-  id: SubagentOverridePolicy;
-  label: string;
-  description: string;
-}> = [
-  {
-    id: 'allow',
-    label: 'Permitir',
-    description: 'Los agentes pueden iniciar cualquier proveedor o modelo conectado libremente.',
-  },
-  {
-    id: 'ask',
-    label: 'Preguntar',
-    description:
-      'Los agentes permanecen dentro de tu stack habilitado salvo que solicites explícitamente una ejecución con --override-stack.',
-  },
-  {
-    id: 'strict',
-    label: 'Estricto',
-    description: 'Solo se permiten los modelos habilitados en tu stack curado.',
-  },
-];
 
 interface RoleDraft {
   editingExisting: boolean;
@@ -82,10 +61,10 @@ function emptyRoleDraft(defaultScope: 'global' | 'workspace'): RoleDraft {
   };
 }
 
-function providerStatusLabel(state: string): string {
-  if (state === 'ready') return 'Listo';
-  if (state === 'missing-binary') return 'Falta CLI';
-  if (state === 'signed-out') return 'Sesión cerrada';
+function providerStatusLabel(state: string, locale?: AppLocale): string {
+  if (state === 'ready') return translate(settingsRuntimeMessages, 'commonReady', undefined, locale);
+  if (state === 'missing-binary') return translate(settingsRuntimeMessages, 'subagentsStatusMissingCli', undefined, locale);
+  if (state === 'signed-out') return translate(settingsRuntimeMessages, 'subagentsStatusSignedOut', undefined, locale);
   return state;
 }
 
@@ -111,6 +90,7 @@ export function resetSubagentsTabCacheForTest(): void {
 }
 
 export const SubagentsTab: React.FC = () => {
+  const { locale, t } = useMessages(settingsRuntimeMessages);
   const [settings, setSettings] = useState<SubagentSettings>(
     () =>
       cachedSnapshot?.settings ?? {
@@ -203,7 +183,7 @@ export const SubagentsTab: React.FC = () => {
       })
       .catch((err) => {
         if (!active) return;
-        setError(err instanceof Error ? err.message : 'No se pudo cargar la configuración de subagentes.');
+        setError(err instanceof Error ? err.message : translate(settingsRuntimeMessages, 'subagentsLoadError'));
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -314,7 +294,7 @@ export const SubagentsTab: React.FC = () => {
           );
         }
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'No se pudo guardar la configuración de subagentes.');
+        setError(err instanceof Error ? err.message : translate(settingsRuntimeMessages, 'subagentsSaveError'));
       } finally {
         setSaving(false);
       }
@@ -334,7 +314,7 @@ export const SubagentsTab: React.FC = () => {
       setError(
         err instanceof Error
           ? err.message
-          : 'No se pudo guardar la configuración de recursos de ejecución.'
+          : translate(settingsRuntimeMessages, 'subagentsRuntimeSaveError')
       );
     } finally {
       setSavingRuntime(false);
@@ -559,7 +539,7 @@ export const SubagentsTab: React.FC = () => {
     if (!roleDraft || saving) return;
     const slug = roleDraft.slug.trim();
     if (!slug) {
-      setError('El identificador del rol es obligatorio.');
+      setError(t('subagentsRoleSlugRequired'));
       return;
     }
     const provider = roleDraft.provider.trim() || null;
@@ -582,7 +562,7 @@ export const SubagentsTab: React.FC = () => {
       setRoles(res.roles);
       setRoleDraft(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudo guardar el perfil de rol.');
+      setError(err instanceof Error ? err.message : translate(settingsRuntimeMessages, 'subagentsRoleSaveError'));
     } finally {
       setSaving(false);
     }
@@ -599,36 +579,72 @@ export const SubagentsTab: React.FC = () => {
         setRoleDraft(null);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudo eliminar el perfil de rol.');
+      setError(err instanceof Error ? err.message : translate(settingsRuntimeMessages, 'subagentsRoleDeleteError'));
     } finally {
       setSaving(false);
     }
   };
+
+  const policyOptions = useMemo<
+    Array<{
+      id: SubagentOverridePolicy;
+      label: string;
+      description: string;
+    }>
+  >(
+    () => [
+      {
+        id: 'allow',
+        label: t('commonAllow'),
+        description: t('subagentsPolicyAllowDesc'),
+      },
+      {
+        id: 'ask',
+        label: t('subagentsPolicyAskLabel'),
+        description: t('subagentsPolicyAskDesc'),
+      },
+      {
+        id: 'strict',
+        label: t('subagentsPolicyStrictLabel'),
+        description: t('subagentsPolicyStrictDesc'),
+      },
+    ],
+    [t]
+  );
 
   const providerRows: SelectMenuRow[] = useMemo(
     () =>
       providers.map((p) => ({
         id: p.provider,
         title: getEngineDisplayName(p.provider),
-        detail: `${providerStatusLabel(p.state)}${p.modelCount > 0 ? ` · ${p.modelCount} modelos` : ''}`,
-        badge: providerStatusLabel(p.state),
+        detail: `${providerStatusLabel(p.state, locale)}${
+          p.modelCount > 0 ? ` · ${t('subagentsProviderModelsCount', { status: '', count: p.modelCount }).replace(/^ · /, '')}` : ''
+        }`,
+        badge: providerStatusLabel(p.state, locale),
         engine: p.provider,
       })),
-    [providers]
+    [providers, locale, t]
   );
 
-  const buildEffortRows = useCallback((modelMeta: ChatProviderModelOption | null): SelectMenuRow[] => {
-    const explicitlyNoEffort = modelMeta?.supportsEffort === false;
-    const levels = explicitlyNoEffort
-      ? []
-      : modelMeta?.effortLevels && modelMeta.effortLevels.length > 0
-        ? modelMeta.effortLevels
-        : DEFAULT_EFFORT_LEVELS;
-    return [
-      { id: AUTO_SENTINEL, title: 'Por defecto del proveedor', detail: 'Usar el esfuerzo predeterminado del modelo' },
-      ...levels.map((level) => ({ id: level, title: level })),
-    ];
-  }, []);
+  const buildEffortRows = useCallback(
+    (modelMeta: ChatProviderModelOption | null): SelectMenuRow[] => {
+      const explicitlyNoEffort = modelMeta?.supportsEffort === false;
+      const levels = explicitlyNoEffort
+        ? []
+        : modelMeta?.effortLevels && modelMeta.effortLevels.length > 0
+          ? modelMeta.effortLevels
+          : DEFAULT_EFFORT_LEVELS;
+      return [
+        {
+          id: AUTO_SENTINEL,
+          title: t('subagentsEffortProviderDefault'),
+          detail: t('subagentsEffortProviderDefaultDesc'),
+        },
+        ...levels.map((level) => ({ id: level, title: level })),
+      ];
+    },
+    [t]
+  );
 
   const selectedModelMeta = useMemo(
     () => providerModels.find((m) => m.id === selectedModel) ?? null,
@@ -654,30 +670,34 @@ export const SubagentsTab: React.FC = () => {
       id: m.id,
       title: m.label || m.name || m.id,
       detail: m.name && m.name !== m.id ? m.id : undefined,
-      badge: m.defaultEffort ? `por defecto: ${m.defaultEffort}` : undefined,
+      badge: m.defaultEffort
+        ? t('subagentsModelDefaultEffortBadge', { effort: m.defaultEffort })
+        : undefined,
     }));
     rows.push({
       id: CUSTOM_MODEL_SENTINEL,
-      title: 'ID de modelo personalizado...',
-      detail: 'Escribe el identificador exacto del modelo para este proveedor',
+      title: t('subagentsCustomModelTitle'),
+      detail: t('subagentsCustomModelDetail'),
       ruleBefore: rows.length > 0,
     });
     return rows;
-  }, [providerModels]);
+  }, [providerModels, t]);
 
   const defaultDelegationRows: SelectMenuRow[] = useMemo(() => {
     const rows: SelectMenuRow[] = [
       {
         id: AUTO_SENTINEL,
-        title: 'Automático',
-        detail: 'El orquestador elige dinámicamente un proveedor y modelo conectado',
+        title: t('commonAutomatic'),
+        detail: t('subagentsAutoDesc'),
       },
     ];
     for (const entry of settings.stack.filter((s) => s.enabled)) {
       rows.push({
         id: `${entry.provider}::${entry.model}`,
         title: `${getEngineDisplayName(entry.provider)} · ${entry.model}`,
-        detail: entry.effort ? `Esfuerzo: ${entry.effort} (Stack curado)` : 'Entrada del stack curado',
+        detail: entry.effort
+          ? t('browserDelegationEffortDetail', { effort: entry.effort })
+          : t('browserDelegationStackDetail'),
         badge: 'Stack',
         engine: entry.provider,
       });
@@ -691,14 +711,16 @@ export const SubagentsTab: React.FC = () => {
           rows.push({
             id: key,
             title: `${getEngineDisplayName(p.provider)} · ${sample}`,
-            detail: `Conectado · ${providerStatusLabel(p.state).toLowerCase()}`,
+            detail: t('subagentsConnectedStatus', {
+              status: providerStatusLabel(p.state, locale).toLowerCase(),
+            }),
             engine: p.provider,
           });
         }
       }
     }
     return rows;
-  }, [settings.stack, providers]);
+  }, [settings.stack, providers, locale, t]);
 
   const activeDefaultValue = settings.defaultDelegation
     ? `${settings.defaultDelegation.provider}::${settings.defaultDelegation.model}`
@@ -706,23 +728,23 @@ export const SubagentsTab: React.FC = () => {
 
   const activeDefaultLabel = settings.defaultDelegation
     ? `${getEngineDisplayName(settings.defaultDelegation.provider)} · ${settings.defaultDelegation.model}`
-    : 'Automático';
+    : t('commonAutomatic');
 
   const orchestratorProviderRows: SelectMenuRow[] = useMemo(
     () => [
       {
         id: AUTO_SENTINEL,
-        title: 'Automático',
-        detail: 'Usar el proveedor activo al crear threads grandes',
+        title: t('commonAutomatic'),
+        detail: t('subagentsOrchestratorAutoDesc'),
       },
       ...providers.map((p) => ({
         id: p.provider,
         title: getEngineDisplayName(p.provider),
-        detail: providerStatusLabel(p.state),
+        detail: providerStatusLabel(p.state, locale),
         engine: p.provider,
       })),
     ],
-    [providers]
+    [providers, locale, t]
   );
 
   const activeOrchestratorModelValue =
@@ -735,7 +757,9 @@ export const SubagentsTab: React.FC = () => {
       id: m.id,
       title: m.label || m.name || m.id,
       detail: m.name && m.name !== m.id ? m.id : undefined,
-      badge: m.defaultEffort ? `por defecto: ${m.defaultEffort}` : undefined,
+      badge: m.defaultEffort
+        ? t('subagentsModelDefaultEffortBadge', { effort: m.defaultEffort })
+        : undefined,
     }));
     if (
       activeOrchestratorModelValue &&
@@ -747,7 +771,7 @@ export const SubagentsTab: React.FC = () => {
       });
     }
     return rows;
-  }, [orchestratorModels, activeOrchestratorModelValue]);
+  }, [orchestratorModels, activeOrchestratorModelValue, t]);
 
   const selectedOrchestratorModelMeta = useMemo(
     () => orchestratorModels.find((m) => m.id === activeOrchestratorModelValue) ?? null,
@@ -760,39 +784,57 @@ export const SubagentsTab: React.FC = () => {
   );
 
   const activeOrchestratorModelLabel = loadingOrchestratorModels
-    ? 'Cargando modelos...'
+    ? t('subagentsLoadingModels')
     : selectedOrchestratorModelMeta?.label ||
       selectedOrchestratorModelMeta?.name ||
       activeOrchestratorModelValue ||
-      'Elegir modelo...';
+      t('subagentsChooseModel');
 
   const activePolicyMeta =
-    POLICY_OPTIONS.find((opt) => opt.id === settings.overridePolicy) ?? POLICY_OPTIONS[0];
+    policyOptions.find((opt) => opt.id === settings.overridePolicy) ?? policyOptions[0];
 
   const roleProviderRows: SelectMenuRow[] = useMemo(
     () => [
-      { id: AUTO_SENTINEL, title: 'Heredar / Por defecto del stack', detail: 'Usar el valor predeterminado configurado en el stack' },
+      {
+        id: AUTO_SENTINEL,
+        title: t('subagentsRoleProviderInherit'),
+        detail: t('subagentsRoleProviderInheritDesc'),
+      },
       ...providers.map((p) => ({
         id: p.provider,
         title: getEngineDisplayName(p.provider),
-        detail: providerStatusLabel(p.state),
+        detail: providerStatusLabel(p.state, locale),
         engine: p.provider,
       })),
     ],
-    [providers]
+    [providers, locale, t]
   );
 
-  const roleWorkspaceRows: SelectMenuRow[] = [
-    { id: AUTO_SENTINEL, title: 'Por defecto (heredar)', detail: 'Permitir que quien delega decida el modo de espacio de trabajo' },
-    { id: 'inherit', title: 'inherit', detail: 'Compartir el directorio del repositorio activo' },
-    { id: 'share', title: 'share', detail: 'Crear un worktree compartido aislado' },
-    { id: 'branch', title: 'branch', detail: 'Clonar una copia aislada en rama git' },
-  ];
+  const roleWorkspaceRows: SelectMenuRow[] = useMemo(
+    () => [
+      {
+        id: AUTO_SENTINEL,
+        title: t('subagentsRoleWorkspaceDefault'),
+        detail: t('subagentsRoleWorkspaceDefaultDesc'),
+      },
+      { id: 'inherit', title: 'inherit', detail: t('subagentsRoleWorkspaceInheritDesc') },
+      { id: 'share', title: 'share', detail: t('subagentsRoleWorkspaceShareDesc') },
+      { id: 'branch', title: 'branch', detail: t('subagentsRoleWorkspaceBranchDesc') },
+    ],
+    [t]
+  );
 
-  const roleEffortRows: SelectMenuRow[] = [
-    { id: AUTO_SENTINEL, title: 'Esfuerzo por defecto', detail: 'Heredar el esfuerzo predeterminado del proveedor' },
-    ...DEFAULT_EFFORT_LEVELS.map((level) => ({ id: level, title: level })),
-  ];
+  const roleEffortRows: SelectMenuRow[] = useMemo(
+    () => [
+      {
+        id: AUTO_SENTINEL,
+        title: t('subagentsRoleEffortDefault'),
+        detail: t('subagentsRoleEffortDefaultDesc'),
+      },
+      ...DEFAULT_EFFORT_LEVELS.map((level) => ({ id: level, title: level })),
+    ],
+    [t]
+  );
 
   return (
     <>
@@ -804,7 +846,7 @@ export const SubagentsTab: React.FC = () => {
             className="ghost-button subagent-settings__dismiss"
             onClick={() => setError(null)}
           >
-            Descartar
+            {t('commonDismiss')}
           </button>
         </div>
       )}
@@ -812,17 +854,17 @@ export const SubagentsTab: React.FC = () => {
       {/* 1. Override Policy & Default Lightweight Delegation */}
       <section className="settings-group" aria-labelledby="settings-subagents-policy-title">
         <h2 id="settings-subagents-policy-title" className="settings-group__title">
-          Política de delegación y modelo predeterminado
+          {t('subagentsPolicyGroupTitle')}
         </h2>
         <div className="ui-card">
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Política de cambios del stack</h3>
+              <h3 className="settings-row__title">{t('subagentsStackOverrideTitle')}</h3>
               <p>{activePolicyMeta.description}</p>
             </div>
             <div className="settings-row__control">
-              <fieldset aria-label="Política de cambios del stack" className="ui-segmented">
-                {POLICY_OPTIONS.map((option) => (
+              <fieldset aria-label={t('subagentsStackOverrideTitle')} className="ui-segmented">
+                {policyOptions.map((option) => (
                   <button
                     key={option.id}
                     type="button"
@@ -843,12 +885,12 @@ export const SubagentsTab: React.FC = () => {
 
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Modelo predeterminado de subagentes</h3>
-              <p>Se usa cuando un agente delega sin especificar `--provider` ni `--model`.</p>
+              <h3 className="settings-row__title">{t('subagentsDefaultModelTitle')}</h3>
+              <p>{t('subagentsDefaultModelDesc')}</p>
             </div>
             <div className="settings-row__control settings-row__control--menu">
               <SelectMenu
-                label="Modelo predeterminado de subagentes"
+                label={t('subagentsDefaultModelTitle')}
                 variant="field"
                 className="settings-select"
                 searchable
@@ -871,10 +913,8 @@ export const SubagentsTab: React.FC = () => {
 
           <div className="ui-card__row settings-row settings-row--stacked">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Modelo predeterminado de orquestador (Threads grandes)</h3>
-              <p>
-                Lo usa Argos al crear threads nuevos para tareas grandes sin alterar tu stack de subagentes ligeros.
-              </p>
+              <h3 className="settings-row__title">{t('subagentsOrchestratorTitle')}</h3>
+              <p>{t('subagentsOrchestratorDesc')}</p>
             </div>
             <div className="subagent-settings__builder">
               <div
@@ -885,7 +925,7 @@ export const SubagentsTab: React.FC = () => {
                 }
               >
                 <SelectMenu
-                  label="Proveedor de orquestador"
+                  label={t('subagentsOrchestratorProviderLabel')}
                   variant="field"
                   className="settings-select"
                   value={orchestratorProvider}
@@ -894,7 +934,7 @@ export const SubagentsTab: React.FC = () => {
                   }
                   triggerLabel={
                     orchestratorProvider === AUTO_SENTINEL
-                      ? 'Automático'
+                      ? t('commonAutomatic')
                       : getEngineDisplayName(orchestratorProvider)
                   }
                   rows={orchestratorProviderRows}
@@ -906,7 +946,7 @@ export const SubagentsTab: React.FC = () => {
               {orchestratorProvider !== AUTO_SENTINEL && (
                 <div className="subagent-settings__builder-field subagent-settings__builder-field--wide">
                   <SelectMenu
-                    label="Modelo de orquestador"
+                    label={t('subagentsOrchestratorModelLabel')}
                     variant="field"
                     className="settings-select"
                     searchable
@@ -924,14 +964,14 @@ export const SubagentsTab: React.FC = () => {
                 orchestratorEffortRows.length > 1 && (
                   <div className="subagent-settings__builder-field">
                     <SelectMenu
-                      label="Esfuerzo de orquestador"
+                      label={t('subagentsOrchestratorEffortLabel')}
                       variant="field"
                       className="settings-select"
                       value={settings.defaultOrchestrator?.effort || AUTO_SENTINEL}
                       triggerLabel={
                         settings.defaultOrchestrator?.effort
-                          ? `Esfuerzo: ${settings.defaultOrchestrator.effort}`
-                          : 'Esfuerzo: Por defecto'
+                          ? t('subagentsEffortValue', { effort: settings.defaultOrchestrator.effort })
+                          : t('subagentsEffortDefaultValue')
                       }
                       rows={orchestratorEffortRows}
                       disabled={saving || loading}
@@ -948,10 +988,12 @@ export const SubagentsTab: React.FC = () => {
       <section className="settings-group" aria-labelledby="settings-subagents-stack-title">
         <div className="subagent-settings__section-head">
           <h2 id="settings-subagents-stack-title" className="settings-group__title">
-            Stack de modelos curado ({settings.stack.filter((s) => s.enabled).length} habilitados)
+            {t('subagentsStackGroupTitle', {
+              count: settings.stack.filter((s) => s.enabled).length,
+            })}
           </h2>
           <span className="subagent-settings__hint">
-            Déjalo vacío para permitir cualquier modelo detectado cuando la política es Permitir.
+            {t('subagentsStackHint')}
           </span>
         </div>
 
@@ -959,11 +1001,8 @@ export const SubagentsTab: React.FC = () => {
           {settings.stack.length === 0 ? (
             <div className="ui-card__row settings-row">
               <div className="settings-row__copy">
-                <h3 className="settings-row__title">Aún no hay modelos en el stack curado</h3>
-                <p>
-                  Agrega abajo tus modelos preferidos para que los orquestadores y enjambres usen
-                  tus suscripciones elegidas.
-                </p>
+                <h3 className="settings-row__title">{t('subagentsStackEmptyTitle')}</h3>
+                <p>{t('subagentsStackEmptyDesc')}</p>
               </div>
             </div>
           ) : (
@@ -979,8 +1018,10 @@ export const SubagentsTab: React.FC = () => {
                     )}
                   </h3>
                   <p>
-                    Proveedor: {entry.provider}
-                    {entry.enabled ? ' · Activo en el stack' : ' · En pausa'}
+                    {t('subagentsStackEntryProvider', { provider: entry.provider })}
+                    {entry.enabled
+                      ? t('subagentsStackEntryActive')
+                      : t('subagentsStackEntryPaused')}
                   </p>
                 </div>
                 <div className="settings-row__control">
@@ -988,7 +1029,10 @@ export const SubagentsTab: React.FC = () => {
                     type="button"
                     role="switch"
                     aria-checked={entry.enabled}
-                    aria-label={`Alternar ${entry.provider}/${entry.model}`}
+                    aria-label={t('subagentsToggleEntryAria', {
+                      provider: entry.provider,
+                      model: entry.model,
+                    })}
                     className="ui-switch"
                     disabled={saving}
                     onClick={() => handleToggleEntry(idx)}
@@ -998,8 +1042,11 @@ export const SubagentsTab: React.FC = () => {
                   <button
                     type="button"
                     className="ghost-button subagent-settings__icon-btn"
-                    aria-label={`Quitar ${entry.provider}/${entry.model}`}
-                    title="Quitar del stack"
+                    aria-label={t('subagentsRemoveEntryAria', {
+                      provider: entry.provider,
+                      model: entry.model,
+                    })}
+                    title={t('subagentsRemoveFromStackTitle')}
                     disabled={saving}
                     onClick={() => handleRemoveEntry(idx)}
                   >
@@ -1014,7 +1061,7 @@ export const SubagentsTab: React.FC = () => {
             <div className="subagent-settings__builder">
               <div className="subagent-settings__builder-field">
                 <SelectMenu
-                  label="Proveedor"
+                  label={t('subagentsProviderLabel')}
                   variant="field"
                   className="settings-select"
                   value={selectedProvider}
@@ -1032,16 +1079,16 @@ export const SubagentsTab: React.FC = () => {
 
               <div className="subagent-settings__builder-field subagent-settings__builder-field--wide">
                 <SelectMenu
-                  label="Modelo"
+                  label={t('subagentsModelLabel')}
                   variant="field"
                   className="settings-select"
                   searchable
                   value={selectedModel}
                   triggerLabel={
                     loadingModels
-                      ? 'Cargando modelos...'
+                      ? t('subagentsLoadingModels')
                       : selectedModel === CUSTOM_MODEL_SENTINEL
-                        ? customModel.trim() || 'ID de modelo personalizado...'
+                        ? customModel.trim() || t('subagentsCustomModelTitle')
                         : selectedModelMeta?.label ||
                           selectedModelMeta?.name ||
                           selectedModel
@@ -1055,8 +1102,8 @@ export const SubagentsTab: React.FC = () => {
               <button
                 type="button"
                 className="ghost-button subagent-settings__icon-btn"
-                aria-label="Actualizar modelos del proveedor"
-                title="Actualizar lista de modelos"
+                aria-label={t('subagentsRefreshModelsAria')}
+                title={t('subagentsRefreshModelsTitle')}
                 disabled={loadingModels || saving}
                 onClick={() => void fetchModelsForProvider(selectedProvider, true)}
               >
@@ -1065,12 +1112,14 @@ export const SubagentsTab: React.FC = () => {
 
               <div className="subagent-settings__builder-field">
                 <SelectMenu
-                  label="Esfuerzo"
+                  label={t('subagentsEffortLabel')}
                   variant="field"
                   className="settings-select"
                   value={selectedEffort}
                   triggerLabel={
-                    selectedEffort === AUTO_SENTINEL ? 'Esfuerzo: Por defecto' : `Esfuerzo: ${selectedEffort}`
+                    selectedEffort === AUTO_SENTINEL
+                      ? t('subagentsEffortDefaultValue')
+                      : t('subagentsEffortValue', { effort: selectedEffort })
                   }
                   rows={effortOptions}
                   disabled={saving}
@@ -1085,7 +1134,7 @@ export const SubagentsTab: React.FC = () => {
                 onClick={handleAddStackEntry}
               >
                 <PlusIcon size={13} />
-                <span>Agregar al stack</span>
+                <span>{t('subagentsAddToStack')}</span>
               </button>
             </div>
 
@@ -1094,8 +1143,10 @@ export const SubagentsTab: React.FC = () => {
                 <input
                   type="text"
                   className="ui-field subagent-settings__input"
-                  aria-label="ID de modelo personalizado"
-                  placeholder={`Ingresa el ID exacto del modelo para ${getEngineDisplayName(selectedProvider)}...`}
+                  aria-label={t('subagentsCustomModelAria')}
+                  placeholder={t('subagentsCustomModelPlaceholder', {
+                    provider: getEngineDisplayName(selectedProvider),
+                  })}
                   value={customModel}
                   onChange={(e) => setCustomModel(e.target.value)}
                 />
@@ -1109,7 +1160,7 @@ export const SubagentsTab: React.FC = () => {
       <section className="settings-group" aria-labelledby="settings-subagents-roles-title">
         <div className="subagent-settings__section-head">
           <h2 id="settings-subagents-roles-title" className="settings-group__title">
-            Perfiles de rol ({roles.length})
+            {t('subagentsRolesGroupTitle', { count: roles.length })}
           </h2>
           {!roleDraft && (
             <button
@@ -1118,7 +1169,7 @@ export const SubagentsTab: React.FC = () => {
               onClick={() => setRoleDraft(emptyRoleDraft(workspacePath ? 'workspace' : 'global'))}
             >
               <PlusIcon size={13} />
-              <span>Nuevo rol</span>
+              <span>{t('subagentsNewRole')}</span>
             </button>
           )}
         </div>
@@ -1130,7 +1181,7 @@ export const SubagentsTab: React.FC = () => {
                 <div className="subagent-settings__role-row">
                   <div className="subagent-settings__field-group">
                     <label className="subagent-settings__label" htmlFor="role-slug-input">
-                      Identificador del rol (--role)
+                      {t('subagentsRoleSlugLabel')}
                     </label>
                     <input
                       id="role-slug-input"
@@ -1146,8 +1197,8 @@ export const SubagentsTab: React.FC = () => {
                   </div>
 
                   <div className="subagent-settings__field-group">
-                    <span className="subagent-settings__label">Ámbito</span>
-                    <fieldset aria-label="Ámbito del rol" className="ui-segmented">
+                    <span className="subagent-settings__label">{t('subagentsRoleScopeLabel')}</span>
+                    <fieldset aria-label={t('subagentsRoleScopeAria')} className="ui-segmented">
                       <button
                         type="button"
                         className="ui-segmented__item"
@@ -1160,14 +1211,18 @@ export const SubagentsTab: React.FC = () => {
                         {roleDraft.scope === 'global' && (
                           <SegmentedIndicator group="settings-subagents-role-scope" />
                         )}
-                        <span>Global</span>
+                        <span>{t('subagentsRoleScopeGlobal')}</span>
                       </button>
                       <button
                         type="button"
                         className="ui-segmented__item"
                         aria-pressed={roleDraft.scope === 'workspace'}
                         disabled={roleDraft.editingExisting || !workspacePath || saving}
-                        title={workspacePath ? `Guardar en ${workspacePath}` : 'Abre un espacio de trabajo para crear roles locales'}
+                        title={
+                          workspacePath
+                            ? t('subagentsRoleScopeWorkspaceSaveTitle', { workspacePath })
+                            : t('subagentsRoleScopeWorkspaceMissingTitle')
+                        }
                         onClick={() =>
                           setRoleDraft((prev) => (prev ? { ...prev, scope: 'workspace' } : prev))
                         }
@@ -1175,7 +1230,7 @@ export const SubagentsTab: React.FC = () => {
                         {roleDraft.scope === 'workspace' && (
                           <SegmentedIndicator group="settings-subagents-role-scope" />
                         )}
-                        <span>Espacio de trabajo</span>
+                        <span>{t('subagentsRoleScopeWorkspace')}</span>
                       </button>
                     </fieldset>
                   </div>
@@ -1183,16 +1238,16 @@ export const SubagentsTab: React.FC = () => {
 
                 <div className="subagent-settings__role-row">
                   <div className="subagent-settings__field-group">
-                    <span className="subagent-settings__label">Proveedor</span>
+                    <span className="subagent-settings__label">{t('subagentsProviderLabel')}</span>
                     <SelectMenu
-                      label="Proveedor del rol"
+                      label={t('subagentsRoleProviderLabel')}
                       variant="field"
                       className="settings-select"
                       value={roleDraft.provider || AUTO_SENTINEL}
                       triggerLabel={
                         roleDraft.provider
                           ? getEngineDisplayName(roleDraft.provider)
-                          : 'Heredar / Por defecto del stack'
+                          : t('subagentsRoleProviderInherit')
                       }
                       triggerEngine={roleDraft.provider || undefined}
                       rows={roleProviderRows}
@@ -1222,13 +1277,13 @@ export const SubagentsTab: React.FC = () => {
 
                   <div className="subagent-settings__field-group">
                     <label className="subagent-settings__label" htmlFor="role-command-input">
-                      Comando (opcional)
+                      {t('subagentsRoleCommandLabel')}
                     </label>
                     <input
                       id="role-command-input"
                       type="text"
                       className="ui-field subagent-settings__input"
-                      placeholder={roleDraft.provider || 'auto (heredar por defecto del stack)'}
+                      placeholder={roleDraft.provider || t('subagentsRoleCommandPlaceholder')}
                       value={roleDraft.command === 'auto' && !roleDraft.provider ? '' : roleDraft.command}
                       disabled={saving}
                       onChange={(e) =>
@@ -1239,13 +1294,13 @@ export const SubagentsTab: React.FC = () => {
 
                   <div className="subagent-settings__field-group">
                     <label className="subagent-settings__label" htmlFor="role-model-input">
-                      Modelo (opcional)
+                      {t('subagentsRoleModelLabel')}
                     </label>
                     <input
                       id="role-model-input"
                       type="text"
                       className="ui-field subagent-settings__input"
-                      placeholder="ej. grok-4.7-build-fast"
+                      placeholder={t('subagentsRoleModelPlaceholder')}
                       value={roleDraft.model}
                       disabled={saving}
                       onChange={(e) =>
@@ -1255,13 +1310,13 @@ export const SubagentsTab: React.FC = () => {
                   </div>
 
                   <div className="subagent-settings__field-group">
-                    <span className="subagent-settings__label">Esfuerzo</span>
+                    <span className="subagent-settings__label">{t('subagentsEffortLabel')}</span>
                     <SelectMenu
-                      label="Esfuerzo del rol"
+                      label={t('subagentsRoleEffortLabel')}
                       variant="field"
                       className="settings-select"
                       value={roleDraft.effort || AUTO_SENTINEL}
-                      triggerLabel={roleDraft.effort || 'Por defecto'}
+                      triggerLabel={roleDraft.effort || t('commonDefault')}
                       rows={roleEffortRows}
                       disabled={saving}
                       onSelect={(id) =>
@@ -1273,9 +1328,9 @@ export const SubagentsTab: React.FC = () => {
                   </div>
 
                   <div className="subagent-settings__field-group">
-                    <span className="subagent-settings__label">Modo de espacio de trabajo</span>
+                    <span className="subagent-settings__label">{t('subagentsRoleWorkspaceModeLabel')}</span>
                     <SelectMenu
-                      label="Modo de espacio de trabajo del rol"
+                      label={t('subagentsRoleWorkspaceModeAria')}
                       variant="field"
                       className="settings-select"
                       value={roleDraft.workspace || AUTO_SENTINEL}
@@ -1293,13 +1348,13 @@ export const SubagentsTab: React.FC = () => {
 
                 <div className="subagent-settings__field-group">
                   <label className="subagent-settings__label" htmlFor="role-desc-input">
-                    Descripción
+                    {t('subagentsRoleDescLabel')}
                   </label>
                   <input
                     id="role-desc-input"
                     type="text"
                     className="ui-field subagent-settings__input"
-                    placeholder="Descripción breve visible en skills y Configuración"
+                    placeholder={t('subagentsRoleDescPlaceholder')}
                     value={roleDraft.description}
                     disabled={saving}
                     onChange={(e) =>
@@ -1312,13 +1367,13 @@ export const SubagentsTab: React.FC = () => {
 
                 <div className="subagent-settings__field-group">
                   <label className="subagent-settings__label" htmlFor="role-body-input">
-                    Instrucciones de sistema (cuerpo .md)
+                    {t('subagentsRoleBodyLabel')}
                   </label>
                   <textarea
                     id="role-body-input"
                     rows={4}
                     className="ui-field ui-field--area subagent-settings__textarea"
-                    placeholder="Instrucciones antepuestas al iniciar --role <slug>..."
+                    placeholder={t('subagentsRoleBodyPlaceholder')}
                     value={roleDraft.body}
                     disabled={saving}
                     onChange={(e) =>
@@ -1334,7 +1389,7 @@ export const SubagentsTab: React.FC = () => {
                     disabled={saving}
                     onClick={() => setRoleDraft(null)}
                   >
-                    Cancelar
+                    {t('commonCancel')}
                   </button>
                   <button
                     type="button"
@@ -1342,7 +1397,7 @@ export const SubagentsTab: React.FC = () => {
                     disabled={saving || !roleDraft.slug.trim()}
                     onClick={() => void handleSaveRoleDraft()}
                   >
-                    Guardar rol
+                    {t('subagentsSaveRole')}
                   </button>
                 </div>
               </div>
@@ -1354,11 +1409,8 @@ export const SubagentsTab: React.FC = () => {
           {roles.length === 0 ? (
             <div className="ui-card__row settings-row">
               <div className="settings-row__copy">
-                <h3 className="settings-row__title">No se encontraron perfiles de rol</h3>
-                <p>
-                  Define perfiles especialistas reutilizables `.md` en la configuración global o en
-                  `.kite/agents/` para `--role &lt;slug&gt;`.
-                </p>
+                <h3 className="settings-row__title">{t('subagentsRolesEmptyTitle')}</h3>
+                <p>{t('subagentsRolesEmptyDesc')}</p>
               </div>
             </div>
           ) : (
@@ -1398,13 +1450,13 @@ export const SubagentsTab: React.FC = () => {
                       })
                     }
                   >
-                    Editar
+                    {t('commonEdit')}
                   </button>
                   <button
                     type="button"
                     className="ghost-button subagent-settings__icon-btn"
-                    aria-label={`Eliminar rol ${role.slug}`}
-                    title="Eliminar perfil de rol"
+                    aria-label={t('subagentsDeleteRoleAria', { slug: role.slug })}
+                    title={t('subagentsDeleteRoleTitle')}
                     disabled={saving}
                     onClick={() => void handleDeleteRole(role)}
                   >
@@ -1420,26 +1472,22 @@ export const SubagentsTab: React.FC = () => {
       {/* 4. Runtime Execution Engine & Resource Controls */}
       <section className="settings-group" aria-labelledby="settings-subagents-runtime-title">
         <h2 id="settings-subagents-runtime-title" className="settings-group__title">
-          Motor de ejecución y recursos
+          {t('subagentsRuntimeGroupTitle')}
         </h2>
         <div className="ui-card">
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
               <h3 className="settings-row__title">
-                Fast Lane nativo en Rust (API Keys / OpenCode Go)
+                {t('subagentsFastLaneTitle')}
               </h3>
-              <p>
-                Ejecuta turnos ligeros directamente sobre endpoints HTTPS/SSE oficiales cuando usas
-                claves API o OpenCode Go. Las suscripciones de consumo continúan ejecutándose en los
-                daemons CLI oficiales.
-              </p>
+              <p>{t('subagentsFastLaneDesc')}</p>
             </div>
             <div className="settings-row__control">
               <button
                 type="button"
                 role="switch"
                 aria-checked={runtimeSettings.fastLaneEnabled}
-                aria-label="Fast Lane nativo en Rust (API Keys / OpenCode Go)"
+                aria-label={t('subagentsFastLaneTitle')}
                 className="ui-switch"
                 disabled={savingRuntime}
                 onClick={() =>
@@ -1456,18 +1504,15 @@ export const SubagentsTab: React.FC = () => {
 
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Pool HTTP/Stdio del Hub MCP</h3>
-              <p>
-                Comparte servidores MCP por sesión mediante el hub HTTP local y un pool stdio para
-                reducir procesos duplicados en memoria.
-              </p>
+              <h3 className="settings-row__title">{t('subagentsMcpHubTitle')}</h3>
+              <p>{t('subagentsMcpHubDesc')}</p>
             </div>
             <div className="settings-row__control">
               <button
                 type="button"
                 role="switch"
                 aria-checked={runtimeSettings.mcpHttpHubEnabled}
-                aria-label="Pool HTTP/Stdio del Hub MCP"
+                aria-label={t('subagentsMcpHubTitle')}
                 className="ui-switch"
                 disabled={savingRuntime}
                 onClick={() =>
@@ -1484,15 +1529,12 @@ export const SubagentsTab: React.FC = () => {
 
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Límite de procesos pesados concurrentes</h3>
-              <p>
-                Máximo de subprocesos CLI pesados activos en paralelo antes de encolar nuevas
-                solicitudes en el gobernador de sesión.
-              </p>
+              <h3 className="settings-row__title">{t('subagentsHeavyLimitTitle')}</h3>
+              <p>{t('subagentsHeavyLimitDesc')}</p>
             </div>
             <div className="settings-row__control">
               <fieldset
-                aria-label="Límite de procesos pesados concurrentes"
+                aria-label={t('subagentsHeavyLimitTitle')}
                 className="ui-segmented"
               >
                 {HEAVY_PROCESS_LIMIT_OPTIONS.map((limit) => {

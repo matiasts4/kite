@@ -1,6 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import { UpdateCircularButton, UpdateDetailCard, UpdatePill } from './UpdatePill';
 import * as updaterHook from '../../hooks/useAppUpdater';
 
@@ -15,6 +16,12 @@ describe('Update Components - Desktop Update Experience', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    resetAppLocaleForTests('en');
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetAppLocaleForTests();
   });
 
   it('renders nothing when status is idle or uptodate', () => {
@@ -235,5 +242,45 @@ describe('Update Components - Desktop Update Experience', () => {
 
     await user.click(retryBtn);
     expect(mockUpdateAndRestart).toHaveBeenCalledTimes(1);
+  });
+
+  it('switches update card and circular button copy live between en and es', () => {
+    vi.mocked(updaterHook.useAppUpdater).mockReturnValue({
+      state: { status: 'available', version: '0.2.0' },
+      currentVersion: '0.1.0',
+      isAvailable: true,
+      isDownloading: false,
+      isReady: false,
+      check: vi.fn(),
+      install: vi.fn(),
+      restart: mockRestart,
+      updateAndRestart: mockUpdateAndRestart,
+      clearError: vi.fn(),
+    });
+
+    render(
+      <>
+        <UpdateCircularButton />
+        <UpdateDetailCard isOpen={true} onClose={vi.fn()} />
+      </>
+    );
+
+    expect(screen.getByText('New version')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Update and restart' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Close update panel')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Nueva versión')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Actualizar y reiniciar' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Cerrar panel de actualización')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('New version')).toBeInTheDocument();
   });
 });

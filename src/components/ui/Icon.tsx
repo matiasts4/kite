@@ -1,4 +1,6 @@
 import React from 'react';
+import { translate } from '../../lib/i18n';
+import { modsSecondaryAndArgosUiMessages } from '../../lib/i18n/messages/modsSecondaryAndArgosUi';
 import {
   AlertCircle,
   Blocks,
@@ -115,28 +117,36 @@ export interface IconPackProfile {
 export const ICON_PACK_PROFILES: Record<IconPackId, IconPackProfile> = {
   'lucide-default': {
     id: 'lucide-default',
-    label: 'Lucide Default',
+    get label() {
+      return translate(modsSecondaryAndArgosUiMessages, 'iconPackDefault');
+    },
     restingStrokeWidth: 1.75,
     activeStrokeWidth: 2,
     scale: 1,
   },
   'thin-editorial': {
     id: 'thin-editorial',
-    label: 'Thin Editorial',
+    get label() {
+      return translate(modsSecondaryAndArgosUiMessages, 'iconPackThinEditorial');
+    },
     restingStrokeWidth: 1.35,
     activeStrokeWidth: 1.65,
     scale: 1,
   },
   'bold-geometric': {
     id: 'bold-geometric',
-    label: 'Bold Geometric',
+    get label() {
+      return translate(modsSecondaryAndArgosUiMessages, 'iconPackBoldGeometric');
+    },
     restingStrokeWidth: 2.1,
     activeStrokeWidth: 2.4,
     scale: 1,
   },
   rounded: {
     id: 'rounded',
-    label: 'Rounded Soft',
+    get label() {
+      return translate(modsSecondaryAndArgosUiMessages, 'iconPackRounded');
+    },
     restingStrokeWidth: 1.85,
     activeStrokeWidth: 2.15,
     scale: 1,

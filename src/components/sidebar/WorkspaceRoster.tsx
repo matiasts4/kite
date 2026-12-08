@@ -16,6 +16,9 @@ import {
 } from './sidebarIcons';
 import { BrandLogo } from '../ui/BrandLogo';
 import { AGENT_CODENAMES, cleanAgentTitle } from '../../lib/agentNames';
+import { getAppLocale, translate, type AppLocale } from '../../lib/i18n/core';
+import { useMessages } from '../../lib/i18n/react';
+import { sidebarNavigationMessages } from '../../lib/i18n/messages/sidebarNavigation';
 import {
   applyWorkspaceOptimisticOrder,
   buildWorkspaceContextMenuState,
@@ -33,8 +36,12 @@ import {
 } from './useWorkspaceReorderDrag';
 import './sidebar-pro.css';
 
-export function getTabDisplayName(tab: WorkspaceSessionTab, tabIndex: number): string {
-  const fallback = `Window ${tabIndex + 1}`;
+export function getTabDisplayName(
+  tab: WorkspaceSessionTab,
+  tabIndex: number,
+  locale: AppLocale = getAppLocale()
+): string {
+  const fallback = translate(sidebarNavigationMessages, 'windowTitle', { number: tabIndex + 1 }, locale);
   const rawTitle = (tab.title || '').trim();
   const cleaned = cleanAgentTitle(rawTitle);
 
@@ -119,6 +126,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
   const [workspaceOrder, setWorkspaceOrder] = useState<string[] | null>(null);
   const [expandedTabs, setExpandedTabs] = useState<Set<string>>(() => new Set());
   const [filterQuery, setFilterQuery] = useState('');
+  const { t, locale } = useMessages(sidebarNavigationMessages);
 
   const toggleTabExpand = (tabId: string) => {
     setExpandedTabs((prev) => {
@@ -304,10 +312,11 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
         y: e.clientY,
         groupIndex,
         groupLength: group.length,
-        primaryActionTitle: 'New Session…',
+        primaryActionTitle: t('newSessionEllipsis'),
         pinNoun: 'Workspace',
-        removeDetail: 'Keeps project files and sessions.',
+        removeDetail: t('keepsProjectFilesAndSessions'),
         readOnly,
+        locale,
         onPrimaryAction: () => {
           if (onNewWorkspaceSession) {
             onNewWorkspaceSession(ws.id);
@@ -342,14 +351,14 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
       [
         {
           id: 'up',
-          title: 'Move Up',
+          title: t('moveUp'),
           icon: <ArrowUpIcon size={12} />,
           disabled: tabIndex <= 0 || readOnly,
           action: () => onMoveWorkspaceTab?.(ws.id, tabIndex, tabIndex - 1),
         },
         {
           id: 'down',
-          title: 'Move Down',
+          title: t('moveDown'),
           icon: <ArrowDownIcon size={12} />,
           disabled: tabIndex >= sessionsCount - 1 || readOnly,
           action: () => onMoveWorkspaceTab?.(ws.id, tabIndex, tabIndex + 1),
@@ -358,20 +367,20 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
       [
         {
           id: 'rename',
-          title: 'Rename Session…',
+          title: t('renameSessionEllipsis'),
           icon: <PencilIcon size={12} />,
           disabled: readOnly,
           action: () => {
             setRenamingTabId(tab.id);
-            setRenameTabValue(getTabDisplayName(tab, tabIndex));
+            setRenameTabValue(getTabDisplayName(tab, tabIndex, locale));
           },
         },
         {
           id: 'close',
           title:
             (tab.paneCount ?? 1) > 1
-              ? `Close Session (${tab.paneCount} panes)`
-              : 'Close Session',
+              ? t('closeSessionMultiPane', { count: tab.paneCount ?? 1 })
+              : t('closeSession'),
           role: 'destructive',
           icon: <CloseIcon size={10} />,
           disabled: readOnly,
@@ -384,7 +393,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
       x: e.clientX,
       y: e.clientY,
       targetId: tab.id,
-      header: { title: getTabDisplayName(tab, tabIndex) },
+      header: { title: getTabDisplayName(tab, tabIndex, locale) },
       sections,
     });
   };
@@ -421,14 +430,14 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
         <div key={ws.id} className="workspace-branch" data-workspace-id={ws.id}>
           <form
             className="workspace-rename-form chat-rail-rename chat-rail-rename--row"
-            aria-label={`Rename ${ws.displayName}`}
+            aria-label={t('renameEntityAria', { name: ws.displayName })}
             onSubmit={(e) => {
               e.preventDefault();
               commitWorkspaceRename(ws.id);
             }}
           >
             <label className="sr-only" htmlFor={`rename-ws-${ws.id}`}>
-              Workspace name
+              {t('workspaceNameLabel')}
             </label>
             <input
               id={`rename-ws-${ws.id}`}
@@ -437,7 +446,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
               maxLength={256}
               value={renameWorkspaceValue}
               onChange={(e) => setRenameWorkspaceValue(e.target.value)}
-              placeholder="Leave empty to use the folder's name"
+              placeholder={t('workspaceNamePlaceholder')}
               onKeyDown={(e) => {
                 if (e.key === 'Escape') {
                   e.preventDefault();
@@ -453,16 +462,16 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
             />
             <button
               type="submit"
-              aria-label="Save workspace name"
-              title="Save"
+              aria-label={t('saveWorkspaceNameAria')}
+              title={t('save')}
               onMouseDown={(e) => e.preventDefault()}
             >
               <Check size={12} aria-hidden="true" />
             </button>
             <button
               type="button"
-              aria-label="Cancel workspace rename"
-              title="Cancel"
+              aria-label={t('cancelWorkspaceRenameAria')}
+              title={t('cancel')}
               onClick={() => setRenamingWorkspaceId(null)}
               onMouseDown={(e) => e.preventDefault()}
             >
@@ -499,7 +508,11 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
             {sessionCount > 0 ? (
               <button
                 aria-expanded={isExpanded}
-                aria-label={`${isExpanded ? 'Collapse' : 'Expand'} ${ws.displayName}`}
+                aria-label={
+                  isExpanded
+                    ? t('collapseItemAria', { name: ws.displayName })
+                    : t('expandItemAria', { name: ws.displayName })
+                }
                 className={`workspace-row__disclosure${
                   isExpanded ? ' workspace-row__disclosure--expanded' : ''
                 }`}
@@ -507,7 +520,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
                   e.stopPropagation();
                   toggleExpand(ws.id);
                 }}
-                title={isExpanded ? 'Hide sessions' : 'Show sessions'}
+                title={isExpanded ? t('hideSessions') : t('showSessions')}
                 type="button"
               >
                 <ChevronRightIcon size={10} />
@@ -532,7 +545,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
                 sshInfo
                   ? `${sshInfo.host}:${sshInfo.folder}`
                   : ws.available === false
-                  ? 'Folder unavailable'
+                  ? t('folderUnavailable')
                   : ws.displayName
               }
               type="button"
@@ -553,9 +566,11 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
                     {gitSummary.changedCount > 0 && (
                       <span
                         className="workspace-row__git-dirty"
-                        title={`${gitSummary.changedCount} uncommitted change${
-                          gitSummary.changedCount === 1 ? '' : 's'
-                        }`}
+                        title={
+                          gitSummary.changedCount === 1
+                            ? t('uncommittedChangeSingular', { count: gitSummary.changedCount })
+                            : t('uncommittedChangePlural', { count: gitSummary.changedCount })
+                        }
                       >
                         +{gitSummary.changedCount}
                       </span>
@@ -576,7 +591,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
               {sessionCount > 0 && (
                 <span className="rail-count-badge">
                   {sessionCount}
-                  <span className="sr-only"> sessions</span>
+                  <span className="sr-only">{t('sessionsSrOnly')}</span>
                 </span>
               )}
               <span className="rail-trailing__actions">
@@ -584,8 +599,8 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
                   <button
                     aria-label={
                       ws.pinned
-                        ? `Unpin ${ws.displayName}`
-                        : `Pin ${ws.displayName} to the top`
+                        ? t('unpinNamed', { name: ws.displayName })
+                        : t('pinNamedToTop', { name: ws.displayName })
                     }
                     className="workspace-row__pin"
                     onMouseDown={(e) => e.stopPropagation()}
@@ -596,8 +611,8 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
                     }}
                     title={
                       ws.pinned
-                        ? `Unpin ${ws.displayName}`
-                        : `Pin ${ws.displayName} to the top`
+                        ? t('unpinNamed', { name: ws.displayName })
+                        : t('pinNamedToTop', { name: ws.displayName })
                     }
                     type="button"
                   >
@@ -605,7 +620,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
                   </button>
                 )}
                 <button
-                  aria-label={`New session in ${ws.displayName}`}
+                  aria-label={t('newSessionInWorkspace', { name: ws.displayName })}
                   className="workspace-row__new-session"
                   onClick={(e) => {
                     e.stopPropagation();
@@ -615,7 +630,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
                       onSelectWorkspace(ws.id);
                     }
                   }}
-                  title={`New session in ${ws.displayName}`}
+                  title={t('newSessionInWorkspace', { name: ws.displayName })}
                   type="button"
                 >
                   <PlusIcon size={11} strokeWidth={2.4} />
@@ -626,26 +641,27 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
 
           {/* Active sessions tree */}
           {isExpanded && sessions.length > 0 && (
-            <fieldset aria-label={`${ws.displayName} tabs`} className="workspace-tabs">
+            <fieldset aria-label={t('workspaceTabsAria', { name: ws.displayName })} className="workspace-tabs">
               {sessions.map((tab, tabIndex) => {
                 const isTabActive =
                   isSelected &&
                   (hasExplicitActive ? tab.isActive === true : tabIndex === 0);
                 const isTabRenaming = renamingTabId === tab.id;
+                const tabDisplayName = getTabDisplayName(tab, tabIndex, locale);
 
                 if (isTabRenaming) {
                   return (
                     <form
                       key={tab.id}
                       className="workspace-rename-form chat-rail-rename chat-rail-rename--row chat-rail-rename--session"
-                      aria-label={`Rename ${getTabDisplayName(tab, tabIndex)}`}
+                      aria-label={t('renameEntityAria', { name: tabDisplayName })}
                       onSubmit={(e) => {
                         e.preventDefault();
                         commitTabRename(ws.id, tab.id);
                       }}
                     >
                       <label className="sr-only" htmlFor={`rename-tab-${tab.id}`}>
-                        Session name
+                        {t('sessionNameLabel')}
                       </label>
                       <input
                         id={`rename-tab-${tab.id}`}
@@ -654,7 +670,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
                         maxLength={256}
                         value={renameTabValue}
                         onChange={(e) => setRenameTabValue(e.target.value)}
-                        placeholder={`Window ${tabIndex + 1}`}
+                        placeholder={t('windowTitle', { number: tabIndex + 1 })}
                         onKeyDown={(e) => {
                           if (e.key === 'Escape') {
                             e.preventDefault();
@@ -670,16 +686,16 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
                       />
                       <button
                         type="submit"
-                        aria-label="Save session name"
-                        title="Save"
+                        aria-label={t('saveSessionNameAria')}
+                        title={t('save')}
                         onMouseDown={(e) => e.preventDefault()}
                       >
                         <Check size={12} aria-hidden="true" />
                       </button>
                       <button
                         type="button"
-                        aria-label="Cancel session rename"
-                        title="Cancel"
+                        aria-label={t('cancelSessionRenameAria')}
+                        title={t('cancel')}
                         onClick={() => setRenamingTabId(null)}
                         onMouseDown={(e) => e.preventDefault()}
                       >
@@ -706,7 +722,11 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
                       {hasMultiplePanes ? (
                         <button
                           aria-expanded={isTabExpanded}
-                          aria-label={`${isTabExpanded ? 'Collapse' : 'Expand'} ${getTabDisplayName(tab, tabIndex)} terminals`}
+                          aria-label={
+                            isTabExpanded
+                              ? t('collapseTabTerminalsAria', { name: tabDisplayName })
+                              : t('expandTabTerminalsAria', { name: tabDisplayName })
+                          }
                           className={`workspace-tab-row__disclosure${
                             isTabExpanded ? ' workspace-tab-row__disclosure--expanded' : ''
                           }`}
@@ -714,7 +734,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
                             e.stopPropagation();
                             toggleTabExpand(tab.id);
                           }}
-                          title={isTabExpanded ? 'Hide terminals' : 'Show terminals'}
+                          title={isTabExpanded ? t('hideTerminals') : t('showTerminals')}
                           type="button"
                         >
                           <ChevronRightIcon size={9} />
@@ -771,24 +791,24 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
                           />
                         )}
 
-                        <span className="workspace-tab-row__name">{getTabDisplayName(tab, tabIndex)}</span>
+                        <span className="workspace-tab-row__name">{tabDisplayName}</span>
                         {hasMultiplePanes && (
                           <small>
                             {tab.paneCount}
-                            <span className="sr-only"> panes</span>
+                            <span className="sr-only">{t('panesSrOnly')}</span>
                           </small>
                         )}
                       </button>
                       {onCloseWorkspaceTab && (
                         <button
-                          aria-label={`Close ${getTabDisplayName(tab, tabIndex)} tab`}
+                          aria-label={t('closeTabAria', { name: tabDisplayName })}
                           className="workspace-tab-row__close"
                           disabled={readOnly}
                           onClick={(e) => {
                             e.stopPropagation();
                             onCloseWorkspaceTab(ws.id, tab.id);
                           }}
-                          title="Close tab (Ctrl+Shift+W)"
+                          title={t('closeTabShortcutTitle')}
                           type="button"
                         >
                           <CloseIcon size={10} />
@@ -798,7 +818,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
 
                     {/* Sub-tree of individual terminal panes */}
                     {hasMultiplePanes && isTabExpanded && panes.length > 0 && (
-                      <div className="workspace-subpanes" role="group" aria-label={`${getTabDisplayName(tab, tabIndex)} terminals`}>
+                      <div className="workspace-subpanes" role="group" aria-label={t('tabTerminalsAria', { name: tabDisplayName })}>
                         {panes.map((pane, paneIdx) => {
                           const isPaneFocused = isTabActive && pane.isFocused;
                           return (
@@ -821,7 +841,10 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
                                     })
                                   );
                                 }}
-                                title={`Focus ${pane.label || 'Terminal'} (${pane.engine || 'shell'})`}
+                                title={t('focusPaneTitle', {
+                                  label: pane.label || 'Terminal',
+                                  engine: pane.engine || 'shell',
+                                })}
                               >
                                 <i
                                   aria-hidden="true"
@@ -834,7 +857,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
                                   className="workspace-pane-item__logo"
                                 />
                                 <span className="workspace-pane-item__name">
-                                  {pane.label || pane.agentName || `Terminal ${paneIdx + 1}`}
+                                  {pane.label || pane.agentName || t('terminalNumber', { number: paneIdx + 1 })}
                                 </span>
                               </button>
                             </div>
@@ -858,8 +881,8 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
         <span aria-hidden="true" className="sidebar-empty__icon">
           <FolderPlus size={15} />
         </span>
-        <h3 className="sidebar-empty__title">No folders added</h3>
-        <p>Add a folder or drop one here to launch terminals and track git diffs.</p>
+        <h3 className="sidebar-empty__title">{t('noFoldersAdded')}</h3>
+        <p>{t('emptyWorkspaceDesc')}</p>
         <div className="sidebar-empty__actions">
           <button
             type="button"
@@ -867,7 +890,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
             onClick={() => onAddWorkspace?.()}
           >
             <FolderPlus size={12} aria-hidden="true" />
-            <span>Add Local Folder</span>
+            <span>{t('addLocalFolder')}</span>
           </button>
           {onConnectSsh ? (
             <button
@@ -876,7 +899,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
               onClick={onConnectSsh}
             >
               <Network size={12} aria-hidden="true" />
-              <span>Connect SSH</span>
+              <span>{t('connectSsh')}</span>
             </button>
           ) : null}
         </div>
@@ -892,8 +915,8 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
             <Search size={12} aria-hidden="true" className="workspace-roster__filter-icon" />
             <input
               type="text"
-              aria-label="Filter workspaces"
-              placeholder="Filter workspaces…"
+              aria-label={t('filterWorkspacesAria')}
+              placeholder={t('filterWorkspacesPlaceholder')}
               className="workspace-roster__filter-input"
               value={filterQuery}
               onChange={(e) => setFilterQuery(e.currentTarget.value)}
@@ -902,7 +925,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
               <button
                 type="button"
                 className="workspace-roster__filter-clear"
-                aria-label="Clear workspace filter"
+                aria-label={t('clearWorkspaceFilterAria')}
                 onClick={() => setFilterQuery('')}
               >
                 <X size={11} aria-hidden="true" />
@@ -913,22 +936,22 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
 
         {filteredWorkspaces.length === 0 && normalizedFilter ? (
           <div className="workspace-roster__filter-empty">
-            <p>No matching workspaces</p>
+            <p>{t('noMatchingWorkspaces')}</p>
             <button
               type="button"
               className="workspace-roster__filter-reset"
               onClick={() => setFilterQuery('')}
             >
-              Clear filter
+              {t('clearFilter')}
             </button>
           </div>
         ) : (
           <>
             {pinnedWorkspaces.length > 0 && (
               <div className="workspace-roster__pinned">
-                <h3 className="chat-rail__band-title">Pinned</h3>
+                <h3 className="chat-rail__band-title">{t('pinned')}</h3>
                 <fieldset
-                  aria-label="Pinned folders"
+                  aria-label={t('pinnedFoldersAria')}
                   className={`workspace-roster__group${
                     dragState?.pinned ? ' workspace-roster__group--dragging' : ''
                   }`}
@@ -938,7 +961,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
                 {unpinnedWorkspaces.length > 0 && (
                   <>
                     <div aria-hidden="true" className="sidebar__rule workspace-roster__rule" />
-                    <h3 className="chat-rail__band-title">Folders</h3>
+                    <h3 className="chat-rail__band-title">{t('folders')}</h3>
                   </>
                 )}
               </div>
@@ -946,7 +969,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
 
             {unpinnedWorkspaces.length > 0 && (
               <fieldset
-                aria-label="Folders"
+                aria-label={t('folders')}
                 className={`workspace-roster__group${
                   dragState && !dragState.pinned ? ' workspace-roster__group--dragging' : ''
                 }`}
@@ -966,7 +989,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
                 onClick={onAddWorkspace}
               >
                 <FolderPlus size={14} aria-hidden="true" />
-                <span>Add folder</span>
+                <span>{t('addFolder')}</span>
               </button>
             )}
             {onConnectSsh && (
@@ -976,7 +999,7 @@ export const WorkspaceRoster: React.FC<WorkspaceRosterProps> = ({
                 onClick={onConnectSsh}
               >
                 <Network size={14} aria-hidden="true" />
-                <span>Connect SSH</span>
+                <span>{t('connectSsh')}</span>
               </button>
             )}
           </div>

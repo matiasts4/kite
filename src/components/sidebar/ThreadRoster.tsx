@@ -98,6 +98,8 @@ import {
 } from './useThreadReorderDrag';
 import './sidebar-pro.css';
 import './sidebar-agents-band.css';
+import { useMessages } from '../../lib/i18n/react';
+import { sidebarNavigationMessages } from '../../lib/i18n/messages/sidebarNavigation';
 import {
   groupActiveChildrenByParent,
   isFailedThread,
@@ -112,16 +114,19 @@ import {
   sortThreadsForRoster,
   undoShelf,
   visibleRosterThreads,
+  type ParentThreadRollup,
   type Shelf,
   type ShelfAction,
   type ShelfThread,
   type ShelfUndo,
 } from '../views/chat/threadInteraction';
 
-const THREAD_STATUS_FILTERS: ReadonlyArray<{ id: ThreadStatusFilter; label: string }> = [
-  { id: 'all', label: 'All threads' },
-  { id: 'active', label: 'Active' },
-  { id: 'needsYou', label: 'Needs You' },
+type SidebarMessageKey = keyof typeof sidebarNavigationMessages.en;
+
+const THREAD_STATUS_FILTERS: ReadonlyArray<{ id: ThreadStatusFilter; labelKey: SidebarMessageKey }> = [
+  { id: 'all', labelKey: 'allThreadsFilter' },
+  { id: 'active', labelKey: 'activeFilter' },
+  { id: 'needsYou', labelKey: 'needsYou' },
 ];
 
 export const MAX_COLLAPSED_WORKSPACE_THREADS = 6;
@@ -280,6 +285,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
   campaignsOpen = false,
   campaignsReadyCount = 0,
 }) => {
+  const { t, locale } = useMessages(sidebarNavigationMessages);
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
   const [renameTitle, setRenameTitle] = useState('');
   const [renamingWorkspaceId, setRenamingWorkspaceId] = useState<string | null>(null);
@@ -943,11 +949,12 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
         y: menuY,
         groupIndex,
         groupLength: group.length,
-        primaryActionTitle: 'New Thread…',
+        primaryActionTitle: t('newThreadEllipsis'),
         primaryActionIcon: <PlusIcon size={13} />,
         pinNoun: 'Project',
-        removeDetail: 'Keeps project files and threads.',
+        removeDetail: t('keepsProjectFilesAndThreads'),
         readOnly,
+        locale,
         onPrimaryAction: () => (onNewChatInWorkspace ? onNewChatInWorkspace(ws.id) : onNewChat?.()),
         onTogglePin: () => void togglePinWorkspaceAction(ws.id, !ws.pinned, onTogglePinWorkspace),
         onMove: (delta) => {
@@ -990,7 +997,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
       [
         {
           id: 'open-split-right',
-          title: 'Open in Split Right',
+          title: t('openInSplitRight'),
           icon: <Columns2 size={12} />,
           action: () => {
             requestThreadSplit({
@@ -1002,7 +1009,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
         },
         {
           id: 'open-split-down',
-          title: 'Open in Split Down',
+          title: t('openInSplitDown'),
           icon: <Rows2 size={12} />,
           action: () => {
             requestThreadSplit({
@@ -1016,7 +1023,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
       [
         {
           id: 'rename',
-          title: 'Rename…',
+          title: t('renameEllipsis'),
           icon: <PencilIcon size={12} />,
           action: () => {
             setRenamingThreadId(thread.id);
@@ -1030,8 +1037,8 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
                 : Boolean(titlePending);
               return {
                 id: 'regenerate-title',
-                title: 'Regenerate title',
-                detail: thread.titleOrigin === 'user' ? 'Manual title is pinned' : undefined,
+                title: t('regenerateTitle'),
+                detail: thread.titleOrigin === 'user' ? t('manualTitleIsPinned') : undefined,
                 icon: <RefreshIcon size={12} className={isRowRegenerating ? 'animate-spin' : undefined} />,
                 disabled: isRowRegenerating,
                 action: () => {
@@ -1044,7 +1051,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
         onTogglePinThread
           ? {
               id: 'pin',
-              title: isPinned ? 'Unpin' : 'Pin to Top',
+              title: isPinned ? t('unpin') : t('pinToTop'),
               icon: <PinIcon size={12} filled={isPinned} />,
               action: () => changePin(thread, !isPinned),
             }
@@ -1054,7 +1061,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
         onArchiveThread || onDeleteThread
           ? {
               id: 'archive',
-              title: 'Archive',
+              title: t('archive'),
               icon: <ArchiveIcon size={12} />,
               action: () => archiveThread(thread),
             }
@@ -1062,7 +1069,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
         onDeleteThread
           ? {
               id: 'delete',
-              title: 'Delete chat',
+              title: t('deleteChat'),
               role: 'destructive',
               icon: <TrashIcon size={12} />,
               action: () => onDeleteThread(thread.id),
@@ -1076,11 +1083,42 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
       y: e.clientY,
       header: {
         title: thread.title,
-        subtitle: thread.provider?.toUpperCase() || 'CHAT',
+        subtitle: thread.provider?.toUpperCase() || t('chatSubtitle'),
       },
       sections,
       targetId: thread.id,
     });
+  };
+
+  const formatLocalizedRollupBadge = (rollup: ParentThreadRollup): string | null => {
+    if (!rollup.rollupBadge) return null;
+    if (rollup.hasApproval) {
+      return rollup.attentionCount > 1
+        ? t('manyNeedApproval', { count: rollup.attentionCount })
+        : t('childAttentionApproval');
+    }
+    if (rollup.hasInput) return t('childAttentionInput');
+    if (rollup.hasBlocked) return t('manyBlocked', { count: rollup.attentionCount });
+    return rollup.runningCount === 1
+      ? t('oneSubagent')
+      : t('manySubagents', { count: rollup.runningCount });
+  };
+
+  const formatUndoAction = (action: ShelfAction): string => {
+    switch (action) {
+      case 'Archive':
+        return t('undoActionArchive');
+      case 'Pin':
+        return t('undoActionPin');
+      case 'Unpin':
+        return t('undoActionUnpin');
+      case 'Settle':
+        return t('undoActionSettle');
+      case 'Snooze':
+        return t('undoActionSnooze');
+      case 'draft-discard':
+        return t('undoActionDraftDiscard');
+    }
   };
 
   const renderRow = (
@@ -1096,7 +1134,8 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
     const rollup = parentThreadRollupStatus(thread, activeChildren);
     const effectiveStatus = (rollup.effectiveStatus as ChatThreadSummary['status']) ?? thread.status;
     const trailingText =
-      rollup.rollupBadge ?? formatThreadTrailing({ ...thread, status: effectiveStatus });
+      formatLocalizedRollupBadge(rollup) ??
+      formatThreadTrailing({ ...thread, status: effectiveStatus }, undefined, locale);
     const trailingMod = getTrailingModifier(effectiveStatus);
     const childrenExpanded = activeChildren.length > 0 && expandedChildGroups.has(thread.id);
 
@@ -1104,12 +1143,12 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
       return (
         <form
           key={thread.id}
-          aria-label={`Rename ${thread.title}`}
+          aria-label={t('renameEntityAria', { name: thread.title })}
           className="chat-rail-rename"
           onSubmit={handleCommitRename}
         >
           <label className="sr-only" htmlFor={`rename-${thread.id}`}>
-            Thread title
+            {t('threadTitleLabel')}
           </label>
           <input
             id={`rename-${thread.id}`}
@@ -1125,14 +1164,14 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
             }}
           />
           <button
-            aria-label="Save thread title"
+            aria-label={t('saveThreadTitleAria')}
             disabled={renameTitle.trim().length === 0}
             type="submit"
           >
             <CheckIcon size={12} />
           </button>
           <button
-            aria-label="Cancel thread rename"
+            aria-label={t('cancelThreadRenameAria')}
             type="button"
             onClick={() => setRenamingThreadId(null)}
           >
@@ -1250,10 +1289,10 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
             aria-expanded={childrenExpanded}
             aria-label={
               childrenExpanded
-                ? `Collapse subagents for ${thread.title}`
-                : `Expand subagents for ${thread.title}`
+                ? t('collapseSubagentsAria', { title: thread.title })
+                : t('expandSubagentsAria', { title: thread.title })
             }
-            title={childrenExpanded ? 'Hide active subagents' : 'Show active subagents'}
+            title={childrenExpanded ? t('hideActiveSubagents') : t('showActiveSubagents')}
             onClick={(event) => {
               event.stopPropagation();
               setExpandedChildGroups((prev) => {
@@ -1279,11 +1318,11 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           {onRegenerateTitle && isSelected ? (
             <button
               type="button"
-              aria-label="Regenerate title"
+              aria-label={t('regenerateTitle')}
               title={
                 thread.titleOrigin === 'user'
-                  ? 'Regenerate title (manual title is pinned)'
-                  : 'Regenerate title'
+                  ? t('regenerateTitleManualPinned')
+                  : t('regenerateTitle')
               }
               disabled={isRowRegenerating}
               onClick={(event) => {
@@ -1297,24 +1336,28 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           ) : null}
           <button
             type="button"
-            aria-label={isPinned ? `Unpin ${thread.title}` : `Pin ${thread.title}`}
+            aria-label={
+              isPinned
+                ? t('unpinNamed', { name: thread.title })
+                : t('pinNamed', { name: thread.title })
+            }
             onClick={(e) => {
               e.stopPropagation();
               changePin(thread, !isPinned);
             }}
-            title={isPinned ? 'Unpin' : 'Pin to Top'}
+            title={isPinned ? t('unpin') : t('pinToTop')}
           >
             <PinIcon size={12} filled={isPinned} />
           </button>
           {onArchiveThread || onDeleteThread ? (
             <button
               type="button"
-              aria-label={`Archive ${thread.title}`}
+              aria-label={t('archiveNamedAria', { title: thread.title })}
               onClick={(event) => {
                 event.stopPropagation();
                 archiveThread(thread);
               }}
-              title="Archive"
+              title={t('archive')}
             >
               <ArchiveIcon size={12} />
             </button>
@@ -1435,19 +1478,19 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
       thread.diffstat && (thread.diffstat.added || thread.diffstat.removed)
         ? `+${thread.diffstat.added ?? 0} -${thread.diffstat.removed ?? 0}`
         : gitSummary && gitSummary.changedCount > 0
-          ? `${gitSummary.changedCount} changed`
+          ? t('changedCountLabel', { count: gitSummary.changedCount })
           : null;
     const rec = triageState.records[thread.id];
     const snoozeUntil = Math.max(rec?.snoozedUntil ?? 0, thread.snoozedUntil ?? 0);
     const trailingLabel =
       sectionId === 'snoozed' && snoozeUntil > Date.now()
-        ? formatSnoozeWakeLabel(snoozeUntil)
-        : formatThreadTrailing(thread);
+        ? formatSnoozeWakeLabel(snoozeUntil, undefined, locale)
+        : formatThreadTrailing(thread, undefined, locale);
     const isSnoozePickerOpen = snoozePickerThreadId === thread.id;
     const snoozePresets: ReadonlyArray<{ id: SnoozePreset; label: string }> = [
-      { id: '1h', label: '1h' },
-      { id: 'tonight', label: 'Tonight' },
-      { id: 'tomorrow', label: 'Tomorrow' },
+      { id: '1h', label: t('snooze1h') },
+      { id: 'tonight', label: t('snoozeTonight') },
+      { id: 'tomorrow', label: t('snoozeTomorrow') },
     ];
 
     return (
@@ -1507,8 +1550,8 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
                 <button
                   type="button"
                   className="triage-inbox__action-btn"
-                  aria-label={`Settle ${thread.title}`}
-                  title="Settle"
+                  aria-label={t('settleNamedAria', { title: thread.title })}
+                  title={t('settleTitle')}
                   onClick={(e) => {
                     e.stopPropagation();
                     setSnoozePickerThreadId(null);
@@ -1520,9 +1563,9 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
                 <button
                   type="button"
                   className="triage-inbox__action-btn"
-                  aria-label={`Snooze ${thread.title}`}
+                  aria-label={t('snoozeNamedAria', { title: thread.title })}
                   aria-expanded={isSnoozePickerOpen}
-                  title="Snooze"
+                  title={t('snoozeTitle')}
                   onClick={(e) => {
                     e.stopPropagation();
                     setSnoozePickerThreadId((curr) => (curr === thread.id ? null : thread.id));
@@ -1535,8 +1578,8 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
               <button
                 type="button"
                 className="triage-inbox__action-btn"
-                aria-label={`Restore ${thread.title}`}
-                title="Restore to inbox"
+                aria-label={t('restoreNamedAria', { title: thread.title })}
+                title={t('restoreToInboxTitle')}
                 onClick={(e) => {
                   e.stopPropagation();
                   updateTriageState((prev) => restoreTriageThread(prev, thread.id));
@@ -1549,7 +1592,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
         </div>
 
         {isSnoozePickerOpen && (
-          <div className="triage-inbox__snooze-bar" role="group" aria-label={`Snooze ${thread.title} until`}>
+          <div className="triage-inbox__snooze-bar" role="group" aria-label={t('snoozeUntilAria', { title: thread.title })}>
             {snoozePresets.map((preset) => (
               <button
                 key={preset.id}
@@ -1574,7 +1617,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
     const totalTriageActive = triageSections.needsYou.length + triageSections.running.length;
     return (
       <nav
-        aria-label="Triage Inbox"
+        aria-label={t('triageInbox')}
         className="chat-rail"
         data-sidebar-mode="triage-inbox"
         onKeyDown={handleTriageKeyDown}
@@ -1584,18 +1627,18 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
             <SearchIcon size={14} />
             <input
               type="text"
-              aria-label="Search threads"
-              title="Search threads and message content"
+              aria-label={t('searchThreads')}
+              title={t('searchThreadsTitle')}
               className="chat-rail__search-input"
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.currentTarget.value)}
-              placeholder="Search inbox…"
+              placeholder={t('searchInboxPlaceholder')}
             />
             {searchQuery ? (
               <button
                 type="button"
                 className="chat-rail__search-clear"
-                aria-label="Clear search"
+                aria-label={t('clearSearchAria')}
                 onClick={() => setSearchQuery('')}
               >
                 <CloseIcon size={11} />
@@ -1608,8 +1651,8 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
               <button
                 type="button"
                 className="chat-rail__toolbar-btn"
-                aria-label="Add project"
-                title="Add project"
+                aria-label={t('addProject')}
+                title={t('addProject')}
                 onClick={onAddWorkspace}
               >
                 <FolderPlus size={14} aria-hidden="true" />
@@ -1619,8 +1662,8 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
               <button
                 type="button"
                 className="chat-rail__toolbar-btn sidebar__add"
-                aria-label="New thread"
-                title="New thread"
+                aria-label={t('newThread')}
+                title={t('newThread')}
                 onClick={onNewChat}
               >
                 <PlusIcon size={14} />
@@ -1633,9 +1676,9 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           {renderAgentsBand?.({ searchQuery: query, statusFilter: effectiveStatusFilter })}
 
           {triageSections.needsYou.length > 0 && (
-            <section className="triage-inbox__section" data-testid="triage-section-needsYou" aria-label="Needs You">
+            <section className="triage-inbox__section" data-testid="triage-section-needsYou" aria-label={t('needsYou')}>
               <div className="triage-inbox__section-header">
-                <span className="triage-inbox__section-title">Needs You</span>
+                <span className="triage-inbox__section-title">{t('needsYou')}</span>
                 <span className="triage-inbox__count triage-inbox__count--attention">
                   {triageSections.needsYou.length}
                 </span>
@@ -1645,9 +1688,9 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           )}
 
           {triageSections.running.length > 0 && (
-            <section className="triage-inbox__section" data-testid="triage-section-running" aria-label="Running">
+            <section className="triage-inbox__section" data-testid="triage-section-running" aria-label={t('running')}>
               <div className="triage-inbox__section-header">
-                <span className="triage-inbox__section-title">Running</span>
+                <span className="triage-inbox__section-title">{t('running')}</span>
                 <span className="triage-inbox__count">{triageSections.running.length}</span>
               </div>
               {triageSections.running.map((t) => renderTriageRow(t, 'running'))}
@@ -1656,12 +1699,12 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
 
           {totalTriageActive === 0 && (
             <div className="chat-rail__filter-empty" role="status">
-              {query ? 'No matching threads in inbox' : 'Inbox clear — nothing needs your attention'}
+              {query ? t('noMatchingThreadsInInbox') : t('inboxClearEmpty')}
             </div>
           )}
 
           {triageSections.snoozed.length > 0 && (
-            <section className="triage-inbox__section" data-testid="triage-section-snoozed" aria-label="Snoozed">
+            <section className="triage-inbox__section" data-testid="triage-section-snoozed" aria-label={t('snoozed')}>
               <button
                 type="button"
                 className="triage-inbox__section-header"
@@ -1677,7 +1720,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
                       isTriageSnoozedExpanded ? ' chat-thread-row__children-chevron--open' : ''
                     }`}
                   />
-                  Snoozed
+                  {t('snoozed')}
                 </span>
                 <span className="triage-inbox__count">{triageSections.snoozed.length}</span>
               </button>
@@ -1686,7 +1729,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           )}
 
           {triageSections.settled.length > 0 && (
-            <section className="triage-inbox__section" data-testid="triage-section-settled" aria-label="Settled">
+            <section className="triage-inbox__section" data-testid="triage-section-settled" aria-label={t('settled')}>
               <button
                 type="button"
                 className="triage-inbox__section-header"
@@ -1702,7 +1745,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
                       isTriageSettledExpanded ? ' chat-thread-row__children-chevron--open' : ''
                     }`}
                   />
-                  Settled
+                  {t('settled')}
                 </span>
                 <span className="triage-inbox__count">{triageSections.settled.length}</span>
               </button>
@@ -1715,7 +1758,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           {onOpenRoutines ? (
             <button
               type="button"
-              aria-label="Routines"
+              aria-label={t('routines')}
               aria-pressed={routinesOpen}
               className={`chat-rail__more sidebar__routines-button${
                 routinesOpen ? ' sidebar__routines-button--active' : ''
@@ -1723,14 +1766,14 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
               onClick={onOpenRoutines}
             >
               <Clock size={13} aria-hidden="true" />
-              <span>Routines</span>
+              <span>{t('routines')}</span>
             </button>
           ) : null}
 
           {onOpenCampaigns ? (
             <button
               type="button"
-              aria-label="Campaigns"
+              aria-label={t('campaigns')}
               aria-pressed={campaignsOpen}
               className={`chat-rail__more sidebar__routines-button${
                 campaignsOpen ? ' sidebar__routines-button--active' : ''
@@ -1739,7 +1782,9 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
             >
               <Compass size={13} aria-hidden="true" />
               <span>
-                Campaigns{campaignsReadyCount > 0 ? ` (${campaignsReadyCount})` : ''}
+                {campaignsReadyCount > 0
+                  ? t('campaignsWithCount', { count: campaignsReadyCount })
+                  : t('campaigns')}
               </span>
             </button>
           ) : null}
@@ -1748,14 +1793,14 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
             type="button"
             aria-label={
               typeof archivedCount === 'number' && archivedCount > 0
-                ? `Archived threads, ${archivedCount} archived`
-                : 'Archived threads'
+                ? t('archivedThreadsWithCountAria', { count: archivedCount })
+                : t('archivedThreads')
             }
             className="chat-rail__more"
             onClick={onOpenArchivedChats}
           >
             <ArchiveIcon size={13} />
-            <span>Archived threads</span>
+            <span>{t('archivedThreads')}</span>
             {typeof archivedCount === 'number' && archivedCount > 0 && (
               <span className="chat-rail__badge" aria-hidden="true">
                 {archivedCount}
@@ -1769,7 +1814,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
 
   return (
     <nav
-      aria-label="Threads"
+      aria-label={t('threadsHeading')}
       className="chat-rail"
       data-workspace-dragging={dragState ? 'true' : undefined}
       data-thread-dragging={threadDragState ? 'true' : undefined}
@@ -1779,18 +1824,18 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           <SearchIcon size={14} />
           <input
             type="text"
-            aria-label="Search threads"
-            title="Search threads and message content"
+            aria-label={t('searchThreads')}
+            title={t('searchThreadsTitle')}
             className="chat-rail__search-input"
             value={searchQuery}
             onChange={(event) => setSearchQuery(event.currentTarget.value)}
-            placeholder="Search threads…"
+            placeholder={t('searchThreadsPlaceholder')}
           />
           {searchQuery ? (
             <button
               type="button"
               className="chat-rail__search-clear"
-              aria-label="Clear search"
+              aria-label={t('clearSearchAria')}
               onClick={() => setSearchQuery('')}
             >
               <CloseIcon size={11} />
@@ -1805,8 +1850,8 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
               className={`chat-rail__toolbar-btn${
                 effectiveStatusFilter !== 'all' ? ' chat-rail__toolbar-btn--active' : ''
               }`}
-              aria-label="Filter threads"
-              title="Filter threads"
+              aria-label={t('filterThreads')}
+              title={t('filterThreads')}
               aria-expanded={filterMenuOpen}
               aria-haspopup="menu"
               data-active={effectiveStatusFilter !== 'all' ? 'true' : undefined}
@@ -1818,7 +1863,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
               <div
                 className="chat-rail__filter-menu"
                 role="menu"
-                aria-label="Thread status filter"
+                aria-label={t('threadStatusFilterAria')}
               >
                 {THREAD_STATUS_FILTERS.map((option) => {
                   const selected = effectiveStatusFilter === option.id;
@@ -1833,7 +1878,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
                       }`}
                       onClick={() => selectStatusFilter(option.id)}
                     >
-                      <span>{option.label}</span>
+                      <span>{t(option.labelKey)}</span>
                       {selected ? <Check size={12} aria-hidden="true" /> : null}
                     </button>
                   );
@@ -1846,8 +1891,8 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
             <button
               type="button"
               className="chat-rail__toolbar-btn"
-              aria-label="Add project"
-              title="Add project"
+              aria-label={t('addProject')}
+              title={t('addProject')}
               onClick={onAddWorkspace}
             >
               <FolderPlus size={14} aria-hidden="true" />
@@ -1858,8 +1903,8 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
             <button
               type="button"
               className="chat-rail__toolbar-btn sidebar__add"
-              aria-label="New thread"
-              title="New thread"
+              aria-label={t('newThread')}
+              title={t('newThread')}
               onClick={onNewChat}
             >
               <PlusIcon size={14} />
@@ -1875,8 +1920,8 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
         {/* 1. Pinned threads */}
         {pinnedThreads.length > 0 && (
           <section className="chat-rail__band chat-rail__band--pinned">
-            <h3 className="chat-rail__band-title">Pinned threads</h3>
-            <section aria-label="Pinned threads" className="chat-thread-list">
+            <h3 className="chat-rail__band-title">{t('pinnedThreads')}</h3>
+            <section aria-label={t('pinnedThreads')} className="chat-thread-list">
               {pinnedThreads.map((t) => renderRow(t, 'pinned', false))}
             </section>
           </section>
@@ -1885,16 +1930,14 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
         {/* 2. Empty state when workspaces.length === 0 */}
         {workspaces.length === 0 && (
           <div className="sidebar-empty sidebar-empty--chat">
-            <p>
-              Thread mode works without a folder. Add one and every thread you start there is a coding session in it.
-            </p>
+            <p>{t('emptyThreadsDesc')}</p>
             <button
               type="button"
               className="sidebar-empty__primary"
               onClick={onAddWorkspace}
             >
               <PlusIcon size={12} strokeWidth={2.5} />
-              Add a folder
+              {t('addAFolder')}
             </button>
           </div>
         )}
@@ -1938,14 +1981,14 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
               {isRenaming ? (
                 <form
                   className="workspace-rename-form chat-rail-rename chat-rail-rename--row"
-                  aria-label={`Rename ${ws.displayName}`}
+                  aria-label={t('renameEntityAria', { name: ws.displayName })}
                   onSubmit={(e) => {
                     e.preventDefault();
                     commitWorkspaceRename(ws.id);
                   }}
                 >
                   <label className="sr-only" htmlFor={`rename-thread-ws-${ws.id}`}>
-                    Project name
+                    {t('projectNameLabel')}
                   </label>
                   <input
                     id={`rename-thread-ws-${ws.id}`}
@@ -1954,7 +1997,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
                     maxLength={256}
                     value={renameWorkspaceValue}
                     onChange={(e) => setRenameWorkspaceValue(e.target.value)}
-                    placeholder="Project name"
+                    placeholder={t('projectNameLabel')}
                     onKeyDown={(e) => {
                       if (e.key === 'Escape') {
                         e.preventDefault();
@@ -1970,16 +2013,16 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
                   />
                   <button
                     type="submit"
-                    aria-label="Save project name"
-                    title="Save"
+                    aria-label={t('saveProjectNameAria')}
+                    title={t('save')}
                     onMouseDown={(e) => e.preventDefault()}
                   >
                     <CheckIcon size={12} />
                   </button>
                   <button
                     type="button"
-                    aria-label="Cancel project rename"
-                    title="Cancel"
+                    aria-label={t('cancelProjectRenameAria')}
+                    title={t('cancel')}
                     onClick={() => setRenamingWorkspaceId(null)}
                     onMouseDown={(e) => e.preventDefault()}
                   >
@@ -2006,7 +2049,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
                       sshInfo
                         ? `${sshInfo.host}:${sshInfo.folder}`
                         : isUnavailable
-                        ? 'Folder unavailable'
+                        ? t('folderUnavailable')
                         : ws.displayName
                     }
                   >
@@ -2050,8 +2093,8 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
                     <button
                       type="button"
                       className="workspace-item__action workspace-item__action--more"
-                      aria-label={`Project options for ${ws.displayName}`}
-                      title="Project options…"
+                      aria-label={t('projectOptionsForAria', { name: ws.displayName })}
+                      title={t('projectOptionsEllipsis')}
                       aria-haspopup="menu"
                       aria-expanded={isWsMenuOpen}
                       onPointerDown={() => {
@@ -2076,8 +2119,8 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
                       type="button"
                       className="workspace-item__action"
                       onClick={() => (onNewChatInWorkspace ? onNewChatInWorkspace(ws.id) : onNewChat?.())}
-                      title={`New thread in ${ws.displayName}`}
-                      aria-label={`New thread in ${ws.displayName}`}
+                      title={t('newThreadInWorkspace', { name: ws.displayName })}
+                      aria-label={t('newThreadInWorkspace', { name: ws.displayName })}
                     >
                       <PlusIcon size={13} />
                     </button>
@@ -2087,7 +2130,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
 
               {effectiveExpanded && wsThreads.length > 0 && (
                 <section
-                  aria-label={`${ws.displayName} threads`}
+                  aria-label={t('workspaceThreadsAria', { name: ws.displayName })}
                   className="chat-thread-list chat-thread-list--nested"
                 >
                   {visibleWsThreads.map((t) => renderRow(t, `ws:${ws.id}`, true, ws.displayName))}
@@ -2098,7 +2141,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
                       aria-expanded={isThreadListExpanded}
                       onClick={() => toggleWorkspaceThreadList(ws.id)}
                     >
-                      {isThreadListExpanded ? 'Show less' : `+${hiddenCount} more`}
+                      {isThreadListExpanded ? t('showLess') : t('moreCount', { count: hiddenCount })}
                     </button>
                   )}
                 </section>
@@ -2110,8 +2153,8 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
         {/* 4. Other threads */}
         {activeOtherThreads.length > 0 && (
           <section className="chat-rail__band">
-            <h3 className="chat-rail__band-title">Other threads</h3>
-            <section aria-label="Other threads" className="chat-thread-list">
+            <h3 className="chat-rail__band-title">{t('otherThreads')}</h3>
+            <section aria-label={t('otherThreads')} className="chat-thread-list">
               {activeOtherThreads.map((t) => renderRow(t, 'other', false))}
             </section>
           </section>
@@ -2119,7 +2162,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
 
         {effectiveStatusFilter !== 'all' && totalVisibleCount === 0 && (
           <div className="chat-rail__filter-empty" role="status">
-            {effectiveStatusFilter === 'needsYou' ? 'No threads need your attention' : 'No active threads'}
+            {effectiveStatusFilter === 'needsYou' ? t('noThreadsNeedAttention') : t('noActiveThreads')}
           </div>
         )}
       </div>
@@ -2127,9 +2170,9 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
       {/* 5 & 6. Bottom-anchored lower dock */}
       <div className="chat-rail__bottom" data-testid="thread-rail-bottom">
         {snoozedThreads.length > 0 && (
-          <section className="chat-rail__band" aria-label="Snoozed">
-            <h3 className="chat-rail__band-title">Snoozed</h3>
-            <section aria-label="Snoozed threads" className="chat-thread-list">
+          <section className="chat-rail__band" aria-label={t('snoozed')}>
+            <h3 className="chat-rail__band-title">{t('snoozed')}</h3>
+            <section aria-label={t('snoozedThreadsAria')} className="chat-thread-list">
               {snoozedThreads.map((thread) => renderRow(thread, 'snoozed', false))}
             </section>
           </section>
@@ -2144,11 +2187,11 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
               aria-expanded={isSettledExpanded}
             >
               <ChevronRightIcon size={10} className="chat-rail__settled-chevron" />
-              <span className="chat-rail__band-title chat-rail__settled-title">Settled</span>
+              <span className="chat-rail__band-title chat-rail__settled-title">{t('settled')}</span>
               <span className="chat-rail__settled-count">{settledOtherThreads.length}</span>
             </button>
             {isSettledExpanded && (
-              <section aria-label="Settled threads" className="chat-thread-list">
+              <section aria-label={t('settledThreadsAria')} className="chat-thread-list">
                 {settledOtherThreads.map((t) => renderRow(t, 'settled', false))}
               </section>
             )}
@@ -2157,9 +2200,9 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
 
         {shelfUndo ? (
           <div className="chat-rail__undo rounded-card" role="status">
-            <span>{shelfUndo.action}</span>
+            <span>{formatUndoAction(shelfUndo.action)}</span>
             <button type="button" className="chrome-button" onClick={runUndo}>
-              Undo
+              {t('undo')}
             </button>
           </div>
         ) : null}
@@ -2167,7 +2210,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
         {onOpenRoutines ? (
           <button
             type="button"
-            aria-label="Routines"
+            aria-label={t('routines')}
             aria-pressed={routinesOpen}
             className={`chat-rail__more sidebar__routines-button${
               routinesOpen ? ' sidebar__routines-button--active' : ''
@@ -2175,14 +2218,14 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
             onClick={onOpenRoutines}
           >
             <Clock size={13} aria-hidden="true" />
-            <span>Routines</span>
+            <span>{t('routines')}</span>
           </button>
         ) : null}
 
         {onOpenCampaigns ? (
           <button
             type="button"
-            aria-label="Campaigns"
+            aria-label={t('campaigns')}
             aria-pressed={campaignsOpen}
             className={`chat-rail__more sidebar__routines-button${
               campaignsOpen ? ' sidebar__routines-button--active' : ''
@@ -2191,7 +2234,9 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           >
             <Compass size={13} aria-hidden="true" />
             <span>
-              Campaigns{campaignsReadyCount > 0 ? ` (${campaignsReadyCount})` : ''}
+              {campaignsReadyCount > 0
+                ? t('campaignsWithCount', { count: campaignsReadyCount })
+                : t('campaigns')}
             </span>
           </button>
         ) : null}
@@ -2200,14 +2245,14 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           type="button"
           aria-label={
             typeof archivedCount === 'number' && archivedCount > 0
-              ? `Archived threads, ${archivedCount} archived`
-              : 'Archived threads'
+              ? t('archivedThreadsWithCountAria', { count: archivedCount })
+              : t('archivedThreads')
           }
           className="chat-rail__more"
           onClick={onOpenArchivedChats}
         >
           <ArchiveIcon size={13} />
-          <span>Archived threads</span>
+          <span>{t('archivedThreads')}</span>
           {typeof archivedCount === 'number' && archivedCount > 0 && (
             <span className="chat-rail__badge" aria-hidden="true">
               {archivedCount}

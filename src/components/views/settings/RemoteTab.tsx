@@ -18,6 +18,8 @@ import {
 } from '../../../lib/ipc/remote';
 import { generateQrSvgData } from '../../../lib/remote/qrSvg';
 import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
+import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { settingsRuntimeMessages } from '../../../lib/i18n/messages/settingsRuntime';
 
 const DEFAULT_MOBILE_UPDATE: MobileUpdateStatus = {
   available: false,
@@ -74,17 +76,18 @@ function formatCountdown(totalSeconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-function formatPlatformLabel(platform: string): string {
+function formatPlatformLabel(platform: string, locale?: AppLocale): string {
   const normalized = platform.trim().toLowerCase();
   if (normalized === 'android') return 'Android';
   if (normalized === 'ios') return 'iOS';
   if (normalized === 'web') return 'Web';
-  return platform || 'Dispositivo';
+  return platform || translate(settingsRuntimeMessages, 'remoteDeviceFallback', undefined, locale);
 }
 
-function formatSpanishDateTime(unixMs: number): string {
+function formatLocaleDateTime(unixMs: number, locale?: AppLocale): string {
   try {
-    return new Intl.DateTimeFormat('es-ES', { dateStyle: 'short', timeStyle: 'short' }).format(
+    const tag = locale === 'es' ? 'es-ES' : 'en-US';
+    return new Intl.DateTimeFormat(tag, { dateStyle: 'short', timeStyle: 'short' }).format(
       new Date(unixMs)
     );
   } catch (err) {
@@ -93,14 +96,16 @@ function formatSpanishDateTime(unixMs: number): string {
   }
 }
 
-function formatLastSeen(unixMs: number): string {
-  if (!Number.isFinite(unixMs) || unixMs <= 0) return 'Recién emparejado';
-  return formatSpanishDateTime(unixMs);
+function formatLastSeen(unixMs: number, locale?: AppLocale): string {
+  if (!Number.isFinite(unixMs) || unixMs <= 0) {
+    return translate(settingsRuntimeMessages, 'remoteJustPaired', undefined, locale);
+  }
+  return formatLocaleDateTime(unixMs, locale);
 }
 
-function formatPublishedAt(unixMs: number | null | undefined): string | null {
+function formatPublishedAt(unixMs: number | null | undefined, locale?: AppLocale): string | null {
   if (unixMs == null || !Number.isFinite(unixMs) || unixMs <= 0) return null;
-  return formatSpanishDateTime(unixMs);
+  return formatLocaleDateTime(unixMs, locale);
 }
 
 function formatBytes(bytes: number | null | undefined): string | null {
@@ -127,18 +132,30 @@ function formatMobileVersion(update: MobileUpdateStatus): string | null {
   return null;
 }
 
-function formatTailscaleBadge(ts: RemoteTailscaleStatus): {
+function formatTailscaleBadge(
+  ts: RemoteTailscaleStatus,
+  locale?: AppLocale
+): {
   label: string;
   tone: 'running' | 'warning' | 'neutral';
 } {
-  if (!ts.installed) return { label: 'No instalado', tone: 'warning' };
-  if (!ts.running) return { label: 'Sesión pendiente', tone: 'warning' };
-  if (ts.activeMode === 'funnel') return { label: 'Funnel público', tone: 'running' };
-  if (ts.activeMode === 'serve') return { label: 'Serve HTTPS', tone: 'running' };
-  return { label: 'VPN privada', tone: 'running' };
+  if (!ts.installed) {
+    return { label: translate(settingsRuntimeMessages, 'remoteTsNotInstalled', undefined, locale), tone: 'warning' };
+  }
+  if (!ts.running) {
+    return { label: translate(settingsRuntimeMessages, 'remoteTsPendingLogin', undefined, locale), tone: 'warning' };
+  }
+  if (ts.activeMode === 'funnel') {
+    return { label: translate(settingsRuntimeMessages, 'remoteTsFunnelPublic', undefined, locale), tone: 'running' };
+  }
+  if (ts.activeMode === 'serve') {
+    return { label: translate(settingsRuntimeMessages, 'remoteTsServeHttps', undefined, locale), tone: 'running' };
+  }
+  return { label: translate(settingsRuntimeMessages, 'remoteTsPrivateVpn', undefined, locale), tone: 'running' };
 }
 
 export const RemoteTab: React.FC = () => {
+  const { locale, t } = useMessages(settingsRuntimeMessages);
   const [status, setStatus] = useState<RemoteGatewayStatus>(DEFAULT_GATEWAY_STATUS);
   const [devices, setDevices] = useState<RemotePairedDevice[]>([]);
   const [bindMode, setBindMode] = useState<RemoteBindMode>('lan');
@@ -196,7 +213,9 @@ export const RemoteTab: React.FC = () => {
 
         if (silent && pairingRef.current && gatewayRes.pairingActive === false && newlyPaired) {
           setPairing(null);
-          setPairedNotice(`Dispositivo "${newlyPaired.name}" emparejado correctamente.`);
+          setPairedNotice(
+            translate(settingsRuntimeMessages, 'remoteDevicePairedSuccess', { name: newlyPaired.name })
+          );
           if (pairedTimerRef.current) clearTimeout(pairedTimerRef.current);
           pairedTimerRef.current = setTimeout(() => setPairedNotice(null), 5000);
         }
@@ -208,7 +227,10 @@ export const RemoteTab: React.FC = () => {
         console.warn('[RemoteTab] Failed to load remote gateway snapshot:', err);
         if (!silent) {
           setError(
-            extractErrorMessage(err, 'No se pudo obtener el estado del gateway remoto.')
+            extractErrorMessage(
+              err,
+              translate(settingsRuntimeMessages, 'remoteStatusLoadError')
+            )
           );
         }
       } finally {
@@ -292,23 +314,23 @@ export const RemoteTab: React.FC = () => {
     }
     void updateGatewayConfig(
       { enabled: nextEnabled },
-      'No se pudo cambiar el estado del gateway remoto.'
+      t('remoteToggleError')
     );
   };
 
   const handleToggleAutoStart = () =>
-    void updateGatewayConfig({ autoStart: !status.autoStart }, 'No se pudo actualizar el inicio automático.');
+    void updateGatewayConfig({ autoStart: !status.autoStart }, t('remoteAutoStartError'));
 
   const handleSaveNetworkConfig = () => {
     if (saving || loading) return;
     const parsedPort = Number(portInput);
     if (!Number.isInteger(parsedPort) || parsedPort < 1024 || parsedPort > 65535) {
-      setError('El puerto TCP debe ser un número entero entre 1024 y 65535.');
+      setError(t('remotePortValidationError'));
       return;
     }
     void updateGatewayConfig(
       { port: parsedPort, bindMode, autoStart: status.autoStart },
-      'No se pudo guardar la configuración de red.',
+      t('remoteNetworkSaveError'),
       true
     );
   };
@@ -322,9 +344,7 @@ export const RemoteTab: React.FC = () => {
       setTailscaleOverride(probed);
       await loadSnapshot({ silent: true });
     } catch (err) {
-      setTailscaleError(
-        extractErrorMessage(err, 'No se pudo verificar el estado de Tailscale.')
-      );
+      setTailscaleError(extractErrorMessage(err, t('remoteTailscaleCheckError')));
     } finally {
       setTailscaleBusy(false);
     }
@@ -340,9 +360,7 @@ export const RemoteTab: React.FC = () => {
       const updated = await configureRemoteTailscale(nextMode);
       applyStatusSnapshot(updated, false);
     } catch (err) {
-      setTailscaleError(
-        extractErrorMessage(err, 'No se pudo cambiar el modo de acceso Tailscale.')
-      );
+      setTailscaleError(extractErrorMessage(err, t('remoteTailscaleModeError')));
       try {
         setTailscaleOverride(await getRemoteTailscaleStatus(true));
       } catch {
@@ -364,14 +382,14 @@ export const RemoteTab: React.FC = () => {
       if (publicUrlTimerRef.current) clearTimeout(publicUrlTimerRef.current);
       publicUrlTimerRef.current = setTimeout(() => setPublicUrlSavedNotice(false), 2500);
     } catch (err) {
-      setError(extractErrorMessage(err, 'No se pudo guardar la URL fija externa.'));
+      setError(extractErrorMessage(err, t('remotePublicUrlSaveError')));
     } finally {
       setSaving(false);
     }
   };
 
   const tailscale = tailscaleOverride ?? status.tailscale ?? DEFAULT_TAILSCALE_STATUS;
-  const tailscaleBadge = formatTailscaleBadge(tailscale);
+  const tailscaleBadge = formatTailscaleBadge(tailscale, locale);
   const selectedTailscaleMode: RemoteTailscaleMode =
     tailscale.activeMode !== 'off'
       ? tailscale.activeMode
@@ -387,16 +405,13 @@ export const RemoteTab: React.FC = () => {
         const updated = await configureRemoteGateway({ enabled: true });
         applyStatusSnapshot(updated);
         if (updated.running === false || updated.enabled === false) {
-          throw new Error(
-            updated.lastError ||
-              'No se pudo iniciar el gateway remoto para generar el código QR.'
-          );
+          throw new Error(updated.lastError || t('remotePairingStartError'));
         }
       }
       setPairing(await createRemotePairing());
     } catch (err) {
       console.warn('[RemoteTab] Failed to create pairing QR session:', err);
-      setError(extractErrorMessage(err, 'No se pudo generar el código QR de emparejamiento.'));
+      setError(extractErrorMessage(err, t('remotePairingCreateError')));
     } finally {
       setPairingLoading(false);
     }
@@ -415,7 +430,7 @@ export const RemoteTab: React.FC = () => {
       }
     } catch (err) {
       console.warn('[RemoteTab] Failed to revoke remote device:', err);
-      setError(extractErrorMessage(err, 'No se pudo revocar el acceso del dispositivo.'));
+      setError(extractErrorMessage(err, t('remoteRevokeError')));
     } finally {
       setRevokingId(null);
     }
@@ -431,7 +446,7 @@ export const RemoteTab: React.FC = () => {
       copyTimerRef.current = setTimeout(() => setCopiedTarget(null), 2000);
     } catch (err) {
       console.warn('[RemoteTab] Clipboard copy failed:', err);
-      setError('No se pudo copiar la dirección al portapapeles.');
+      setError(t('remoteCopyError'));
     }
   };
 
@@ -443,10 +458,10 @@ export const RemoteTab: React.FC = () => {
       console.warn('[RemoteTab] Failed to encode pairing URI into QR:', err);
       return {
         qr: null,
-        qrError: extractErrorMessage(err, 'No se pudo codificar el QR de emparejamiento.'),
+        qrError: extractErrorMessage(err, t('remoteQrEncodeError')),
       };
     }
-  }, [pairing]);
+  }, [pairing, t]);
 
   const candidateUrls = useMemo(() => {
     if (!pairing) return [];
@@ -465,7 +480,9 @@ export const RemoteTab: React.FC = () => {
 
   const clientsCount = status.connectedClients ?? 0;
   const clientsLabel =
-    clientsCount === 1 ? '1 cliente conectado' : `${clientsCount} clientes conectados`;
+    clientsCount === 1
+      ? t('remoteClientsOne')
+      : t('remoteClientsMany', { count: clientsCount });
 
   const emuPairCommand = pairing ? `npm run emu:pair "${pairing.uri}"` : '';
 
@@ -477,14 +494,14 @@ export const RemoteTab: React.FC = () => {
   const mobileSizeLabel = mobileUpdate ? formatBytes(mobileUpdate.sizeBytes) : null;
   const mobileShaPreview = mobileUpdate ? formatSha256Preview(mobileUpdate.sha256) : null;
   const mobilePublishedLabel = mobileUpdate
-    ? formatPublishedAt(mobileUpdate.publishedAtUnixMs)
+    ? formatPublishedAt(mobileUpdate.publishedAtUnixMs, locale)
     : null;
   const mobileReleaseNotes = mobileUpdate?.releaseNotes?.trim() || null;
   const mobileMetaParts = [
     mobileVersionLabel,
     mobileUpdate?.filename?.trim() || null,
     mobileSizeLabel,
-    mobilePublishedLabel ? `Publicado: ${mobilePublishedLabel}` : null,
+    mobilePublishedLabel ? t('remotePublishedLabel', { date: mobilePublishedLabel }) : null,
   ].filter((part): part is string => Boolean(part));
 
   return (
@@ -497,7 +514,7 @@ export const RemoteTab: React.FC = () => {
             className="ghost-button remote-tab__alert-dismiss"
             onClick={() => setError(null)}
           >
-            Descartar
+            {t('commonDismiss')}
           </button>
         </div>
       )}
@@ -510,31 +527,35 @@ export const RemoteTab: React.FC = () => {
             className="ghost-button remote-tab__alert-dismiss"
             onClick={() => setPairedNotice(null)}
           >
-            Ocultar
+            {t('commonHide')}
           </button>
         </div>
       )}
 
       <section className="settings-group" aria-labelledby="remote-gateway-status-heading">
-        <h2 id="remote-gateway-status-heading" className="settings-group__title">Gateway Remoto</h2>
+        <h2 id="remote-gateway-status-heading" className="settings-group__title">{t('remoteGatewayTitle')}</h2>
         <div className="ui-card">
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
               <h3 className="settings-row__title">
-                <span>Estado del servidor</span>
+                <span>{t('remoteServerStatusTitle')}</span>
                 <span className="settings-badge" data-tone={isActive ? 'running' : 'warning'}>
-                  {isActive ? 'Activo' : 'Detenido'}
+                  {isActive ? t('remoteStatusActive') : t('remoteStatusStopped')}
                 </span>
               </h3>
               <p>
                 {isActive
-                  ? `Puerto ${status.port} · ${clientsLabel}${status.hostName ? ` · ${status.hostName}` : ''}`
-                  : `Servicio detenido · Puerto configurado ${status.port} · ${clientsLabel}`}
+                  ? t('remoteRunningSummary', {
+                      port: status.port,
+                      clients: clientsLabel,
+                      host: status.hostName ? ` · ${status.hostName}` : '',
+                    })
+                  : t('remoteStoppedSummary', { port: status.port, clients: clientsLabel })}
               </p>
               {status.lastError && <p data-tone="failed">{status.lastError}</p>}
             </div>
             <div className="settings-row__control">
-              <button type="button" role="switch" aria-checked={status.enabled} aria-label="Habilitar gateway remoto" className="ui-switch" disabled={saving || loading} onClick={handleToggleEnabled}>
+              <button type="button" role="switch" aria-checked={status.enabled} aria-label={t('remoteEnableGatewayAria')} className="ui-switch" disabled={saving || loading} onClick={handleToggleEnabled}>
                 <span aria-hidden="true" className="ui-switch__knob" />
               </button>
             </div>
@@ -542,7 +563,7 @@ export const RemoteTab: React.FC = () => {
 
           {isActive && statusCandidateUrls.length > 0 && (
             <div className="remote-tab__status-urls">
-              <h4 className="remote-tab__urls-title">Direcciones activas de escucha</h4>
+              <h4 className="remote-tab__urls-title">{t('remoteListeningUrlsTitle')}</h4>
               {statusCandidateUrls.map((url) => (
                 <div key={url} className="remote-tab__url-row">
                   <code className="remote-tab__url">{url}</code>
@@ -551,7 +572,7 @@ export const RemoteTab: React.FC = () => {
                     className="secondary-button remote-tab__copy-btn"
                     onClick={() => void handleCopyValue(url)}
                   >
-                    {copiedTarget === url ? 'Copiado' : 'Copiar'}
+                    {copiedTarget === url ? t('commonCopied') : t('commonCopy')}
                   </button>
                 </div>
               ))}
@@ -560,11 +581,11 @@ export const RemoteTab: React.FC = () => {
 
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Inicio automático</h3>
-              <p>Levanta el servidor remoto automáticamente al iniciar Kite Code.</p>
+              <h3 className="settings-row__title">{t('remoteAutoStartTitle')}</h3>
+              <p>{t('remoteAutoStartDesc')}</p>
             </div>
             <div className="settings-row__control">
-              <button type="button" role="switch" aria-checked={status.autoStart} aria-label="Inicio automático del gateway remoto" className="ui-switch" disabled={saving || loading} onClick={handleToggleAutoStart}>
+              <button type="button" role="switch" aria-checked={status.autoStart} aria-label={t('remoteAutoStartAria')} className="ui-switch" disabled={saving || loading} onClick={handleToggleAutoStart}>
                 <span aria-hidden="true" className="ui-switch__knob" />
               </button>
             </div>
@@ -573,22 +594,22 @@ export const RemoteTab: React.FC = () => {
       </section>
 
       <section className="settings-group" aria-labelledby="remote-network-heading">
-        <h2 id="remote-network-heading" className="settings-group__title">Configuración de red</h2>
+        <h2 id="remote-network-heading" className="settings-group__title">{t('remoteNetworkTitle')}</h2>
         <div className="ui-card">
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Modo de escucha</h3>
-              <p>LAN y Tailscale permite conexiones desde Wi-Fi local y red privada; Solo local escucha en 127.0.0.1.</p>
+              <h3 className="settings-row__title">{t('remoteListenModeTitle')}</h3>
+              <p>{t('remoteListenModeDesc')}</p>
             </div>
             <div className="settings-row__control">
-              <fieldset aria-label="Modo de escucha" className="ui-segmented">
+              <fieldset aria-label={t('remoteListenModeAria')} className="ui-segmented">
                 <button type="button" aria-pressed={bindMode === 'lan'} className="ui-segmented__item" disabled={saving || loading} onClick={() => setBindMode('lan')}>
                   {bindMode === 'lan' && <SegmentedIndicator group="settings-remote-bind-mode" />}
-                  <span>LAN y Tailscale</span>
+                  <span>{t('remoteBindLan')}</span>
                 </button>
                 <button type="button" aria-pressed={bindMode === 'loopback'} className="ui-segmented__item" disabled={saving || loading} onClick={() => setBindMode('loopback')}>
                   {bindMode === 'loopback' && <SegmentedIndicator group="settings-remote-bind-mode" />}
-                  <span>Solo local</span>
+                  <span>{t('remoteBindLoopback')}</span>
                 </button>
               </fieldset>
             </div>
@@ -597,9 +618,9 @@ export const RemoteTab: React.FC = () => {
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
               <h3 className="settings-row__title">
-                <label htmlFor="remote-gateway-port">Puerto TCP</label>
+                <label htmlFor="remote-gateway-port">{t('remoteTcpPortLabel')}</label>
               </h3>
-              <p>Puerto HTTP + WebSocket para el protocolo kite-remote/v1.</p>
+              <p>{t('remoteTcpPortDesc')}</p>
             </div>
             <div className="settings-row__control">
               <div className="remote-tab__port-actions">
@@ -619,9 +640,9 @@ export const RemoteTab: React.FC = () => {
                   disabled={saving || loading}
                   onClick={handleSaveNetworkConfig}
                 >
-                  Guardar configuración
+                  {t('remoteSaveSettings')}
                 </button>
-                {savedNotice && <span className="remote-tab__save-feedback">Guardado</span>}
+                {savedNotice && <span className="remote-tab__save-feedback">{t('commonSaved')}</span>}
               </div>
             </div>
           </div>
@@ -631,7 +652,7 @@ export const RemoteTab: React.FC = () => {
       <section className="settings-group" aria-labelledby="remote-tailscale-heading">
         <div className="remote-tab__group-head">
           <h2 id="remote-tailscale-heading" className="settings-group__title">
-            Acceso externo (Tailscale)
+            {t('remoteExternalAccessTitle')}
           </h2>
           <button
             type="button"
@@ -639,34 +660,34 @@ export const RemoteTab: React.FC = () => {
             disabled={tailscaleBusy || loading}
             onClick={() => void handleRefreshTailscale()}
           >
-            {tailscaleBusy ? 'Verificando…' : 'Verificar'}
+            {tailscaleBusy ? t('remoteChecking') : t('remoteCheck')}
           </button>
         </div>
         <div className="ui-card">
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
               <h3 className="settings-row__title">
-                <span>Túnel Tailscale (URL fija sin dominio)</span>
+                <span>{t('remoteTailscaleTunnelTitle')}</span>
                 <span className="settings-badge" data-tone={tailscaleBadge.tone}>
                   {tailscaleBadge.label}
                 </span>
               </h3>
               <p>
                 {!tailscale.installed
-                  ? 'Instala Tailscale en esta PC para obtener una URL HTTPS fija (*.ts.net) y conectarte desde cualquier red.'
+                  ? t('remoteTailscaleNotInstalledDesc')
                   : !tailscale.running
-                    ? `Inicia sesión en la app de Tailscale (estado: ${tailscale.backendState}) y pulsa Verificar.`
+                    ? t('remoteTailscalePendingDesc', { state: tailscale.backendState })
                     : [
                         tailscale.ipv4 ? `IP: ${tailscale.ipv4}` : null,
                         tailscale.dnsName ? `Host: ${tailscale.dnsName}` : null,
                       ]
                         .filter(Boolean)
-                        .join(' · ') || 'Conectado a tu red Tailscale'}
+                        .join(' · ') || t('remoteTailscaleConnectedFallback')}
               </p>
             </div>
             {tailscale.installed && tailscale.running && (
               <div className="settings-row__control">
-                <fieldset aria-label="Modo de acceso Tailscale" className="ui-segmented">
+                <fieldset aria-label={t('remoteTailscaleModeAria')} className="ui-segmented">
                   <button
                     type="button"
                     aria-pressed={selectedTailscaleMode === 'off'}
@@ -677,7 +698,7 @@ export const RemoteTab: React.FC = () => {
                     {selectedTailscaleMode === 'off' && (
                       <SegmentedIndicator group="settings-remote-tailscale-mode" />
                     )}
-                    <span>Solo VPN</span>
+                    <span>{t('remoteTailscaleModeOff')}</span>
                   </button>
                   <button
                     type="button"
@@ -689,7 +710,7 @@ export const RemoteTab: React.FC = () => {
                     {selectedTailscaleMode === 'serve' && (
                       <SegmentedIndicator group="settings-remote-tailscale-mode" />
                     )}
-                    <span>Serve (HTTPS privado)</span>
+                    <span>{t('remoteTailscaleModeServe')}</span>
                   </button>
                   <button
                     type="button"
@@ -701,7 +722,7 @@ export const RemoteTab: React.FC = () => {
                     {selectedTailscaleMode === 'funnel' && (
                       <SegmentedIndicator group="settings-remote-tailscale-mode" />
                     )}
-                    <span>Funnel (HTTPS público)</span>
+                    <span>{t('remoteTailscaleModeFunnel')}</span>
                   </button>
                 </fieldset>
               </div>
@@ -711,7 +732,7 @@ export const RemoteTab: React.FC = () => {
           <div className="remote-tab__tailscale-details">
             {!tailscale.installed && (
               <div className="remote-tab__urls">
-                <h4 className="remote-tab__urls-title">Instalación rápida (PowerShell)</h4>
+                <h4 className="remote-tab__urls-title">{t('remoteTailscaleInstallTitle')}</h4>
                 <div className="remote-tab__url-row">
                   <code className="remote-tab__url">winget install Tailscale.Tailscale</code>
                   <button
@@ -719,7 +740,7 @@ export const RemoteTab: React.FC = () => {
                     className="secondary-button remote-tab__copy-btn"
                     onClick={() => void handleCopyValue('winget install Tailscale.Tailscale')}
                   >
-                    {copiedTarget === 'winget install Tailscale.Tailscale' ? 'Copiado' : 'Copiar'}
+                    {copiedTarget === 'winget install Tailscale.Tailscale' ? t('commonCopied') : t('commonCopy')}
                   </button>
                 </div>
               </div>
@@ -727,7 +748,7 @@ export const RemoteTab: React.FC = () => {
 
             {tailscale.installed && tailscale.running && tailscale.httpsUrl && (
               <div className="remote-tab__urls">
-                <h4 className="remote-tab__urls-title">URL HTTPS fija activa</h4>
+                <h4 className="remote-tab__urls-title">{t('remoteTailscaleHttpsTitle')}</h4>
                 <div className="remote-tab__url-row">
                   <code className="remote-tab__url">{tailscale.httpsUrl}</code>
                   <button
@@ -735,7 +756,7 @@ export const RemoteTab: React.FC = () => {
                     className="secondary-button remote-tab__copy-btn"
                     onClick={() => void handleCopyValue(tailscale.httpsUrl!)}
                   >
-                    {copiedTarget === tailscale.httpsUrl ? 'Copiado' : 'Copiar'}
+                    {copiedTarget === tailscale.httpsUrl ? t('commonCopied') : t('commonCopy')}
                   </button>
                 </div>
               </div>
@@ -743,14 +764,14 @@ export const RemoteTab: React.FC = () => {
 
             {tailscale.installed && tailscale.running && (
               <p className="remote-tab__hint">
-                Con Funnel (HTTPS público) no necesitas instalar Tailscale en el teléfono. Los teléfonos ya emparejados sincronizan esta URL automáticamente al conectarse.
+                {t('remoteTailscaleFunnelHint')}
               </p>
             )}
 
             {tailscale.approvalUrl && (
               <div className="remote-tab__callout" data-tone="warning">
                 <p className="remote-tab__hint">
-                  Tu tailnet requiere aprobar Serve/Funnel una única vez desde el navegador:
+                  {t('remoteTailscaleApprovalHint')}
                 </p>
                 <div className="remote-tab__url-row">
                   <code className="remote-tab__url">{tailscale.approvalUrl}</code>
@@ -759,7 +780,7 @@ export const RemoteTab: React.FC = () => {
                     className="secondary-button remote-tab__copy-btn"
                     onClick={() => void handleCopyValue(tailscale.approvalUrl!)}
                   >
-                    {copiedTarget === tailscale.approvalUrl ? 'Enlace copiado' : 'Copiar enlace'}
+                    {copiedTarget === tailscale.approvalUrl ? t('remoteLinkCopied') : t('remoteCopyLink')}
                   </button>
                 </div>
               </div>
@@ -775,9 +796,9 @@ export const RemoteTab: React.FC = () => {
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
               <h3 className="settings-row__title">
-                <label htmlFor="remote-public-url">URL fija externa (opcional)</label>
+                <label htmlFor="remote-public-url">{t('remotePublicUrlLabel')}</label>
               </h3>
-              <p>Opcional: ingresa manualmente una URL HTTPS fija de Tailscale o túnel externo.</p>
+              <p>{t('remotePublicUrlDesc')}</p>
             </div>
             <div className="settings-row__control">
               <div className="remote-tab__public-url-actions">
@@ -785,7 +806,7 @@ export const RemoteTab: React.FC = () => {
                   id="remote-public-url"
                   type="url"
                   className="ui-field remote-tab__public-url-input"
-                  placeholder="https://mi-pc.tailxxxx.ts.net"
+                  placeholder={t('remotePublicUrlPlaceholder')}
                   value={publicUrlInput}
                   disabled={saving || loading || tailscaleBusy}
                   onChange={(e) => setPublicUrlInput(e.target.value)}
@@ -796,10 +817,10 @@ export const RemoteTab: React.FC = () => {
                   disabled={saving || loading || tailscaleBusy}
                   onClick={() => void handleSavePublicUrl()}
                 >
-                  Guardar URL
+                  {t('remoteSaveUrl')}
                 </button>
                 {publicUrlSavedNotice && (
-                  <span className="remote-tab__save-feedback">Guardado</span>
+                  <span className="remote-tab__save-feedback">{t('commonSaved')}</span>
                 )}
               </div>
             </div>
@@ -809,13 +830,13 @@ export const RemoteTab: React.FC = () => {
 
       <section className="settings-group" aria-labelledby="remote-pairing-heading">
         <h2 id="remote-pairing-heading" className="settings-group__title">
-          Emparejar dispositivo Android
+          {t('remotePairingTitle')}
         </h2>
         <div className="ui-card">
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Código QR y clave temporal</h3>
-              <p>Genera un token temporal de un solo uso (5 minutos) para vincular la app móvil por LAN o Tailscale.</p>
+              <h3 className="settings-row__title">{t('remoteQrTitle')}</h3>
+              <p>{t('remoteQrDesc')}</p>
             </div>
             <div className="settings-row__control">
               <button
@@ -824,7 +845,7 @@ export const RemoteTab: React.FC = () => {
                 disabled={pairingLoading || loading}
                 onClick={handleGeneratePairing}
               >
-                {pairingLoading ? 'Generando…' : 'Generar código QR'}
+                {pairingLoading ? t('remoteGenerating') : t('remoteGenerateQr')}
               </button>
             </div>
           </div>
@@ -839,7 +860,7 @@ export const RemoteTab: React.FC = () => {
                   >
                     <svg
                       role="img"
-                      aria-label="Código QR de emparejamiento remoto"
+                      aria-label={t('remoteQrAria')}
                       className="remote-tab__qr-svg"
                       viewBox={`-4 -4 ${qrRenderState.qr.size + 8} ${qrRenderState.qr.size + 8}`}
                       shapeRendering="crispEdges"
@@ -853,7 +874,7 @@ export const RemoteTab: React.FC = () => {
                       className="secondary-button remote-tab__copy-btn"
                       onClick={() => void handleCopyValue(pairing.uri)}
                     >
-                      {copiedTarget === pairing.uri ? 'Enlace copiado' : 'Copiar enlace'}
+                      {copiedTarget === pairing.uri ? t('remoteLinkCopied') : t('remoteCopyLink')}
                     </button>
                     <button
                       type="button"
@@ -861,7 +882,7 @@ export const RemoteTab: React.FC = () => {
                       disabled={pairingLoading || loading}
                       onClick={() => void handleGeneratePairing()}
                     >
-                      Nuevo código
+                      {t('remoteNewCode')}
                     </button>
                   </div>
                 </div>
@@ -874,19 +895,19 @@ export const RemoteTab: React.FC = () => {
               <div className="remote-tab__pairing-meta">
                 <div className="remote-tab__code-box">
                   <div>
-                    <div className="remote-tab__code-label">Código de 6 dígitos</div>
+                    <div className="remote-tab__code-label">{t('remoteSixDigitCode')}</div>
                     <code className="remote-tab__code">{pairing.code}</code>
                   </div>
                   <span className="remote-tab__ttl" data-expired={remainingSeconds <= 0 ? 'true' : 'false'}>
                     {remainingSeconds > 0
-                      ? `Expira en ${formatCountdown(remainingSeconds)}`
-                      : 'Código expirado · Genera uno nuevo'}
+                      ? t('remoteExpiresIn', { time: formatCountdown(remainingSeconds) })
+                      : t('remoteCodeExpired')}
                   </span>
                 </div>
 
                 {candidateUrls.length > 0 && (
                   <div className="remote-tab__urls">
-                    <h4 className="remote-tab__urls-title">Direcciones LAN / Tailscale detectadas</h4>
+                    <h4 className="remote-tab__urls-title">{t('remoteCandidateUrlsTitle')}</h4>
                     {candidateUrls.map((url) => (
                       <div key={url} className="remote-tab__url-row">
                         <code className="remote-tab__url">{url}</code>
@@ -895,7 +916,7 @@ export const RemoteTab: React.FC = () => {
                           className="secondary-button remote-tab__copy-btn"
                           onClick={() => void handleCopyValue(url)}
                         >
-                          {copiedTarget === url ? 'Copiado' : 'Copiar'}
+                          {copiedTarget === url ? t('commonCopied') : t('commonCopy')}
                         </button>
                       </div>
                     ))}
@@ -904,7 +925,7 @@ export const RemoteTab: React.FC = () => {
 
                 {pairing.secret && (
                   <div className="remote-tab__urls">
-                    <h4 className="remote-tab__urls-title">Secret (conexión manual)</h4>
+                    <h4 className="remote-tab__urls-title">{t('remoteSecretTitle')}</h4>
                     <div className="remote-tab__url-row">
                       <code className="remote-tab__url">{pairing.secret}</code>
                       <button
@@ -912,14 +933,14 @@ export const RemoteTab: React.FC = () => {
                         className="secondary-button remote-tab__copy-btn"
                         onClick={() => void handleCopyValue(pairing.secret)}
                       >
-                        {copiedTarget === pairing.secret ? 'Copiado' : 'Copiar'}
+                        {copiedTarget === pairing.secret ? t('commonCopied') : t('commonCopy')}
                       </button>
                     </div>
                   </div>
                 )}
 
                 <div className="remote-tab__urls">
-                  <h4 className="remote-tab__urls-title">Emulador Android (adb reverse)</h4>
+                  <h4 className="remote-tab__urls-title">{t('remoteEmulatorTitle')}</h4>
                   <div className="remote-tab__url-row">
                     <code className="remote-tab__url">{emuPairCommand}</code>
                     <button
@@ -927,7 +948,7 @@ export const RemoteTab: React.FC = () => {
                       className="secondary-button remote-tab__copy-btn"
                       onClick={() => void handleCopyValue(emuPairCommand)}
                     >
-                      {copiedTarget === emuPairCommand ? 'Copiado' : 'Copiar'}
+                      {copiedTarget === emuPairCommand ? t('commonCopied') : t('commonCopy')}
                     </button>
                   </div>
                 </div>
@@ -940,7 +961,7 @@ export const RemoteTab: React.FC = () => {
       <section className="settings-group" aria-labelledby="remote-devices-heading">
         <div className="remote-tab__group-head">
           <h2 id="remote-devices-heading" className="settings-group__title">
-            Dispositivos emparejados ({devices.length})
+            {t('remoteDevicesTitle', { count: devices.length })}
           </h2>
           <button
             type="button"
@@ -948,15 +969,15 @@ export const RemoteTab: React.FC = () => {
             disabled={loading}
             onClick={() => void loadSnapshot()}
           >
-            Actualizar
+            {t('commonRefresh')}
           </button>
         </div>
         <div className="ui-card">
           {devices.length === 0 ? (
             <div className="ui-card__row settings-row">
               <div className="settings-row__copy">
-                <h3 className="settings-row__title">No hay dispositivos emparejados</h3>
-                <p>Cuando vincules un teléfono Android aparecerá aquí para poder administrarlo o revocar su acceso.</p>
+                <h3 className="settings-row__title">{t('remoteDevicesEmptyTitle')}</h3>
+                <p>{t('remoteDevicesEmptyDesc')}</p>
               </div>
             </div>
           ) : (
@@ -966,23 +987,23 @@ export const RemoteTab: React.FC = () => {
                   <h3 className="settings-row__title remote-tab__device-title">
                     <span>{device.name}</span>
                     <span className="settings-badge" data-tone="accent">
-                      {formatPlatformLabel(device.platform)}
+                      {formatPlatformLabel(device.platform, locale)}
                     </span>
                     {device.connected && (
-                      <span className="settings-badge" data-tone="running">Conectado</span>
+                      <span className="settings-badge" data-tone="running">{t('remoteConnectedBadge')}</span>
                     )}
                   </h3>
-                  <p>Última actividad: {formatLastSeen(device.lastSeenUnixMs)}</p>
+                  <p>{t('remoteLastActivity', { time: formatLastSeen(device.lastSeenUnixMs, locale) })}</p>
                 </div>
                 <div className="settings-row__control">
                   <button
                     type="button"
                     className="danger-button remote-tab__btn"
                     disabled={revokingId === device.id}
-                    aria-label={`Revocar ${device.name}`}
+                    aria-label={t('remoteRevokeAria', { name: device.name })}
                     onClick={() => void handleRevokeDevice(device.id)}
                   >
-                    {revokingId === device.id ? 'Revocando…' : 'Revocar'}
+                    {revokingId === device.id ? t('remoteRevoking') : t('remoteRevoke')}
                   </button>
                 </div>
               </div>
@@ -994,7 +1015,7 @@ export const RemoteTab: React.FC = () => {
       <section className="settings-group" aria-labelledby="remote-mobile-update-heading">
         <div className="remote-tab__group-head">
           <h2 id="remote-mobile-update-heading" className="settings-group__title">
-            Actualizaciones móviles (LAN)
+            {t('remoteMobileUpdatesTitle')}
           </h2>
           <button
             type="button"
@@ -1002,19 +1023,19 @@ export const RemoteTab: React.FC = () => {
             disabled={loading}
             onClick={() => void loadSnapshot()}
           >
-            Actualizar
+            {t('commonRefresh')}
           </button>
         </div>
         <div className="ui-card">
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
               <h3 className="settings-row__title">
-                <span>APK publicado</span>
+                <span>{t('remotePublishedApkTitle')}</span>
                 <span
                   className="settings-badge"
                   data-tone={mobileUpdateAvailable ? 'running' : 'neutral'}
                 >
-                  {mobileUpdateAvailable ? 'Publicado' : 'Sin APK'}
+                  {mobileUpdateAvailable ? t('remotePublishedBadge') : t('remoteNoApkBadge')}
                 </span>
               </h3>
               {mobileUpdateAvailable && mobileUpdate ? (
@@ -1030,9 +1051,8 @@ export const RemoteTab: React.FC = () => {
                 </>
               ) : (
                 <p>
-                  Sin APK publicado. Al colocar una compilación en la carpeta del feed local (
-                  <code>npm run release:local</code> desde el proyecto móvil), se notifica
-                  automáticamente a los dispositivos Android conectados en la LAN.
+                  {t('remoteNoApkBefore')}
+                  <code>npm run release:local</code> {t('remoteNoApkAfter')}
                 </p>
               )}
             </div>
@@ -1042,7 +1062,7 @@ export const RemoteTab: React.FC = () => {
             <div className="remote-tab__status-urls">
               {mobileUpdateAvailable && mobileDownloadPath && (
                 <div className="remote-tab__urls">
-                  <h4 className="remote-tab__urls-title">Endpoint de descarga</h4>
+                  <h4 className="remote-tab__urls-title">{t('remoteDownloadEndpointTitle')}</h4>
                   <div className="remote-tab__url-row">
                     <code className="remote-tab__url">{mobileDownloadPath}</code>
                     <button
@@ -1050,7 +1070,7 @@ export const RemoteTab: React.FC = () => {
                       className="secondary-button remote-tab__copy-btn"
                       onClick={() => void handleCopyValue(mobileDownloadPath)}
                     >
-                      {copiedTarget === mobileDownloadPath ? 'Copiado' : 'Copiar'}
+                      {copiedTarget === mobileDownloadPath ? t('commonCopied') : t('commonCopy')}
                     </button>
                   </div>
                 </div>
@@ -1058,7 +1078,7 @@ export const RemoteTab: React.FC = () => {
 
               {mobileFeedDir && (
                 <div className="remote-tab__urls">
-                  <h4 className="remote-tab__urls-title">Carpeta del feed local</h4>
+                  <h4 className="remote-tab__urls-title">{t('remoteFeedDirTitle')}</h4>
                   <div className="remote-tab__url-row">
                     <code className="remote-tab__url" title={mobileFeedDir}>
                       {mobileFeedDir}
@@ -1068,7 +1088,7 @@ export const RemoteTab: React.FC = () => {
                       className="secondary-button remote-tab__copy-btn"
                       onClick={() => void handleCopyValue(mobileFeedDir)}
                     >
-                      {copiedTarget === mobileFeedDir ? 'Copiado' : 'Copiar'}
+                      {copiedTarget === mobileFeedDir ? t('commonCopied') : t('commonCopy')}
                     </button>
                   </div>
                 </div>

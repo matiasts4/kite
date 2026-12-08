@@ -155,8 +155,14 @@
   flex: none;
 }
 
-/* Smooth, interruptible RightDock width & visibility transitions */
+/* Smooth, interruptible RightDock width & visibility transitions (scoped strictly to intentional open/close or scope width glide — never OS resize/app-switch) */
 .workspace-shell > .app-browser-sidebar:not(.app-browser-sidebar--fullscreen) {
+  transition: none;
+  will-change: auto;
+}
+
+.workspace-shell > .app-browser-sidebar.app-browser-sidebar--transitioning:not(.app-browser-sidebar--fullscreen),
+.workspace-shell > .app-browser-sidebar.app-browser-sidebar--width-gliding:not(.app-browser-sidebar--fullscreen) {
   transition:
     width 180ms cubic-bezier(0.22, 1, 0.36, 1),
     min-width 180ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -172,6 +178,7 @@
     opacity 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+html[data-window-state='minimized'] .workspace-shell > .app-browser-sidebar,
 .workspace-shell > .app-browser-sidebar.app-browser-sidebar--resizing,
 .workspace-shell > .app-browser-sidebar.app-browser-sidebar--fullscreen {
   transition: none !important;

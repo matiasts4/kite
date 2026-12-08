@@ -35,6 +35,7 @@ import { SidebarTopBarSlot } from './mods/SidebarTopBarSlot';
 import './mods/mods-slots.css';
 import { WorkspaceRoster } from './sidebar/WorkspaceRoster';
 import { SidebarAgentsBand } from './sidebar/SidebarAgentsBand';
+import { mergeAgentRailActivity } from './sidebar/agentRailHelpers';
 import { SidebarFilesExplorerBand } from './sidebar/SidebarFilesExplorerBand';
 import { ThreadRoster } from './sidebar/ThreadRoster';
 import type { ThreadStatusFilter } from './sidebar/SidebarQuickNav';
@@ -48,6 +49,8 @@ import {
 } from './sidebar/sidebarIcons';
 import { BrandLogo } from './ui/BrandLogo';
 import { invokeCommand } from '../lib/ipc';
+import { useMessages } from '../lib/i18n/react';
+import { sidebarNavigationMessages } from '../lib/i18n/messages/sidebarNavigation';
 import { openFileInRightDock } from '../lib/filePreviewNav';
 import { openMarketplace } from '../lib/marketplaceNav';
 import { useEffectiveLayoutStructure } from '../lib/templates/useSurfaceSlot';
@@ -69,6 +72,7 @@ import {
 import { AnimatePresence, motion } from 'motion/react';
 import { MOTION_EXIT_MS } from '../motion/contract';
 import { surfaceMotion } from '../motion/standard/surfaces';
+import { isViewportCollapsedOrHidden, readStableViewportWidth } from '../lib/viewportGuard';
 import './sidebar/sidebar-layout-modes.css';
 
 // ---------------------------------------------------------------------------
@@ -142,6 +146,9 @@ type IconRailFlyoutTarget = IconRailFlyoutKind & { top: number };
 export function clampSidebarWidth(width: number, viewportWidth: number): number {
   const safe = Number.isFinite(width) ? width : SIDEBAR_DEFAULT_WIDTH;
   const bounded = Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, Math.round(safe)));
+  if (!Number.isFinite(viewportWidth) || viewportWidth <= 0) {
+    return bounded;
+  }
   if (viewportWidth <= 860) {
     return Math.min(bounded, 184);
   }
@@ -264,6 +271,7 @@ const SidebarInner: React.FC<
   activeWorkspaceStage,
   onOpenWorkspaceStage,
 }) => {
+  const { t } = useMessages(sidebarNavigationMessages);
   const layoutStructure = useEffectiveLayoutStructure();
   const activeLayoutId = useActiveLayoutId();
   const sidebarPosition = layoutStructure.sidebarPosition;
@@ -310,7 +318,7 @@ const SidebarInner: React.FC<
     return layoutSeedWidth;
   });
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
-    typeof window !== 'undefined' ? window.innerWidth : 1366
+    readStableViewportWidth(1366)
   );
   const [isResizing, setIsResizing] = useState(false);
   const sidebarWidthRef = useRef(sidebarWidth);
@@ -361,9 +369,16 @@ const SidebarInner: React.FC<
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const handleViewportResize = () => setViewportWidth(window.innerWidth);
+    const handleViewportResize = () => {
+      if (isViewportCollapsedOrHidden()) return;
+      setViewportWidth(window.innerWidth);
+    };
     window.addEventListener('resize', handleViewportResize);
-    return () => window.removeEventListener('resize', handleViewportResize);
+    document.addEventListener('visibilitychange', handleViewportResize);
+    return () => {
+      window.removeEventListener('resize', handleViewportResize);
+      document.removeEventListener('visibilitychange', handleViewportResize);
+    };
   }, []);
 
   useEffect(() => {
@@ -587,8 +602,11 @@ const SidebarInner: React.FC<
             runningSources?: string[];
             needsYou?: boolean;
             needsYouCount?: number;
+            sensitiveApprovalCount?: number;
+            sensitiveModules?: string[];
             activeItemCount?: number;
             pendingSuggestionsCount?: number;
+            unreadCount?: number;
             usageLimited?: boolean;
             usageLimitReason?: string | null;
             childRuns?: Array<{
@@ -613,7 +631,11 @@ const SidebarInner: React.FC<
             runningSources: row.runningSources,
             needsYou: row.needsYou ?? false,
             needsYouCount: row.needsYouCount,
+            sensitiveApprovalCount: row.sensitiveApprovalCount,
+            sensitiveModules: row.sensitiveModules,
             activeItemCount: row.activeItemCount,
+            pendingSuggestionsCount: row.pendingSuggestionsCount,
+            unreadCount: row.unreadCount,
             usageLimited: row.usageLimited,
             usageLimitReason: row.usageLimitReason ?? undefined,
             childRuns: row.childRuns,
@@ -627,10 +649,25 @@ const SidebarInner: React.FC<
       }
     };
 
+    let refreshTimer: number | null = null;
+    const scheduleImmediateRefresh = () => {
+      if (cancelled || !isPageVisible() || refreshTimer !== null) return;
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null;
+        if (!cancelled && isPageVisible()) {
+          void loadActivity();
+        }
+      }, 120);
+    };
+
     const stopPolling = () => {
       if (timer !== null) {
         window.clearInterval(timer);
         timer = null;
+      }
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+        refreshTimer = null;
       }
     };
 
@@ -665,12 +702,24 @@ const SidebarInner: React.FC<
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibilityChange);
     }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('kite:threads-changed', scheduleImmediateRefresh);
+      window.addEventListener('kite:agent-turn-settled', scheduleImmediateRefresh);
+      window.addEventListener('kite:notifications-refresh', scheduleImmediateRefresh);
+      window.addEventListener('kite:mark-thread-read', scheduleImmediateRefresh);
+    }
 
     return () => {
       cancelled = true;
       stopPolling();
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('kite:threads-changed', scheduleImmediateRefresh);
+        window.removeEventListener('kite:agent-turn-settled', scheduleImmediateRefresh);
+        window.removeEventListener('kite:notifications-refresh', scheduleImmediateRefresh);
+        window.removeEventListener('kite:mark-thread-read', scheduleImmediateRefresh);
       }
     };
   }, [effectiveMode, hidden]);
@@ -708,8 +757,12 @@ const SidebarInner: React.FC<
     };
   }, [contextMenu, addMenuOpen]);
 
-  const headingTitle = effectiveMode === 'code' ? 'Workspaces' : 'Threads';
-  const addTitle = effectiveMode === 'code' ? 'Add workspace' : 'New thread';
+  const headingTitle = effectiveMode === 'code' ? t('workspacesHeading') : t('threadsHeading');
+  const addTitle = effectiveMode === 'code' ? t('addWorkspace') : t('newThread');
+  const commandShortcut =
+    typeof navigator !== 'undefined' && /Mac OS X|Macintosh/i.test(navigator.userAgent)
+      ? '⌘K'
+      : 'Ctrl+K';
 
   useEffect(() => {
     if (!onRailActivitySummaryChange) return;
@@ -720,7 +773,12 @@ const SidebarInner: React.FC<
       const a = agentActivity[id];
       const r = railActivity[id];
       runningCount += Math.max(a?.runningCount ?? 0, r?.runningCount ?? 0);
-      const count = Math.max(a?.needsYouCount ?? 0, r?.needsYouCount ?? 0);
+      const count = Math.max(
+        a?.needsYouCount ?? 0,
+        r?.needsYouCount ?? 0,
+        a?.sensitiveApprovalCount ?? 0,
+        r?.sensitiveApprovalCount ?? 0,
+      );
       if (count > 0) {
         computedNeedsYou += count;
       } else if (a?.needsYou || r?.needsYou) {
@@ -730,17 +788,47 @@ const SidebarInner: React.FC<
     onRailActivitySummaryChange({ runningCount, needsYouCount: computedNeedsYou });
   }, [agentActivity, railActivity, onRailActivitySummaryChange]);
 
+  const mergedAgentActivity = React.useMemo(
+    () => mergeAgentRailActivity(agentActivity, railActivity),
+    [agentActivity, railActivity],
+  );
+
   const resolvedRunningCount = React.useMemo(() => {
     if (runningAgentsCount !== undefined) return runningAgentsCount;
     let total = 0;
-    const ids = new Set([...Object.keys(agentActivity), ...Object.keys(railActivity)]);
-    for (const id of ids) {
-      const a = agentActivity[id];
-      const r = railActivity[id];
-      total += Math.max(a?.runningCount ?? 0, r?.runningCount ?? 0);
+    for (const act of Object.values(mergedAgentActivity)) {
+      total += act.runningCount ?? 0;
     }
     return total;
-  }, [runningAgentsCount, agentActivity, railActivity]);
+  }, [runningAgentsCount, mergedAgentActivity]);
+
+  const resolvedNeedsYouAgentsCount = React.useMemo(() => {
+    let total = 0;
+    for (const act of Object.values(mergedAgentActivity)) {
+      if (
+        (act.runningCount ?? 0) === 0 &&
+        (act.needsYou || (act.needsYouCount ?? 0) > 0 || (act.sensitiveApprovalCount ?? 0) > 0)
+      ) {
+        total += 1;
+      }
+    }
+    return total;
+  }, [mergedAgentActivity]);
+
+  const resolvedUnreadAgentsCount = React.useMemo(() => {
+    let total = 0;
+    for (const act of Object.values(mergedAgentActivity)) {
+      if (
+        (act.runningCount ?? 0) === 0 &&
+        !act.needsYou &&
+        (act.needsYouCount ?? 0) === 0 &&
+        (act.unreadCount ?? 0) > 0
+      ) {
+        total += 1;
+      }
+    }
+    return total;
+  }, [mergedAgentActivity]);
 
   const handleOpenRoutinesClick = () => {
     if (onOpenRoutines) {
@@ -812,7 +900,7 @@ const SidebarInner: React.FC<
           [
             {
               id: 'local',
-              title: 'Local Folder…',
+              title: t('localFolderEllipsis'),
               icon: <FolderOpenIcon size={14} />,
               action: () => {
                 setContextMenu(null);
@@ -823,7 +911,7 @@ const SidebarInner: React.FC<
             onConnectSsh
               ? {
                   id: 'ssh',
-                  title: 'Connect via SSH…',
+                  title: t('connectViaSshEllipsis'),
                   icon: <NetworkIcon size={14} />,
                   action: () => {
                     setContextMenu(null);
@@ -941,7 +1029,7 @@ const SidebarInner: React.FC<
                     </button>
                   ))
                 ) : (
-                  <span className="icon-rail-flyout__subtitle">No threads yet</span>
+                  <span className="icon-rail-flyout__subtitle">{t('noThreadsYet')}</span>
                 )}
               </div>
               <button
@@ -954,7 +1042,7 @@ const SidebarInner: React.FC<
                 }}
               >
                 <PlusIcon size={12} />
-                <span>New thread</span>
+                <span>{t('newThread')}</span>
               </button>
             </>
           ) : (
@@ -967,19 +1055,19 @@ const SidebarInner: React.FC<
               }}
             >
               <FolderOpenIcon size={12} />
-              <span>Open workspace</span>
+              <span>{t('openWorkspace')}</span>
             </button>
           )}
         </>
       );
     } else if (flyoutTarget.kind === 'thread') {
-      const t = threads.find((item) => item.id === flyoutTarget.threadId);
-      if (!t) return null;
-      const wsName = workspaces.find((ws) => ws.id === t.workspaceId)?.displayName;
+      const threadItem = threads.find((item) => item.id === flyoutTarget.threadId);
+      if (!threadItem) return null;
+      const wsName = workspaces.find((ws) => ws.id === threadItem.workspaceId)?.displayName;
       content = (
         <>
           <div className="icon-rail-flyout__header">
-            <h3 className="icon-rail-flyout__title">{t.title}</h3>
+            <h3 className="icon-rail-flyout__title">{threadItem.title}</h3>
             {wsName ? <span className="icon-rail-flyout__subtitle">{wsName}</span> : null}
           </div>
           <button
@@ -987,11 +1075,11 @@ const SidebarInner: React.FC<
             className="icon-rail-flyout__cta"
             onClick={() => {
               setFlyoutTarget(null);
-              onSelectThread?.(t.id);
+              onSelectThread?.(threadItem.id);
             }}
           >
-            <BrandLogo engine={t.provider || 'antigravity'} size={12} />
-            <span>Open thread</span>
+            <BrandLogo engine={threadItem.provider || 'antigravity'} size={12} />
+            <span>{t('openThread')}</span>
           </button>
         </>
       );
@@ -999,26 +1087,39 @@ const SidebarInner: React.FC<
       content = (
         <>
           <div className="icon-rail-flyout__header">
-            <h3 className="icon-rail-flyout__title">Agents</h3>
+            <h3 className="icon-rail-flyout__title">{t('agents')}</h3>
             <span className="icon-rail-flyout__subtitle">{agents.length}</span>
           </div>
           <div className="icon-rail-flyout__list">
-            {agents.slice(0, 6).map((agent) => (
-              <button
-                key={agent.id}
-                type="button"
-                className={`icon-rail-flyout__item${
-                  agent.id === selectedAgentId ? ' icon-rail-flyout__item--selected' : ''
-                }`}
-                onClick={() => {
-                  setFlyoutTarget(null);
-                  onSelectAgent(agent.id);
-                }}
-              >
-                <BrandLogo engine={agent.engine} size={13} />
-                <span className="icon-rail-flyout__item-label">{agent.name}</span>
-              </button>
-            ))}
+            {agents.slice(0, 6).map((agent) => {
+              const act = mergedAgentActivity[agent.id];
+              const isRunning = (act?.runningCount ?? 0) > 0;
+              const isNeedsYou = Boolean(act?.needsYou || (act?.needsYouCount ?? 0) > 0);
+              const hasUnread = !isRunning && !isNeedsYou && (act?.unreadCount ?? 0) > 0;
+              return (
+                <button
+                  key={agent.id}
+                  type="button"
+                  className={`icon-rail-flyout__item${
+                    agent.id === selectedAgentId ? ' icon-rail-flyout__item--selected' : ''
+                  }`}
+                  onClick={() => {
+                    setFlyoutTarget(null);
+                    onSelectAgent(agent.id);
+                  }}
+                >
+                  <BrandLogo engine={agent.engine} size={13} />
+                  <span className="icon-rail-flyout__item-label">{agent.name}</span>
+                  {hasUnread ? (
+                    <i
+                      aria-hidden="true"
+                      data-testid={`icon-rail-agent-unread-${agent.id}`}
+                      className="sidebar-agent-row__unread-dot"
+                    />
+                  ) : null}
+                </button>
+              );
+            })}
           </div>
           {onOpenAgentsHub ? (
             <button
@@ -1030,7 +1131,7 @@ const SidebarInner: React.FC<
               }}
             >
               <Users size={12} aria-hidden="true" />
-              <span>Manage agents</span>
+              <span>{t('manageAgents')}</span>
             </button>
           ) : null}
         </>
@@ -1042,7 +1143,7 @@ const SidebarInner: React.FC<
         className="icon-rail-flyout"
         data-testid="icon-rail-flyout"
         role="dialog"
-        aria-label="Sidebar quick preview"
+        aria-label={t('sidebarQuickPreview')}
         style={posStyle}
         onMouseEnter={cancelFlyoutClose}
         onMouseLeave={scheduleFlyoutClose}
@@ -1058,7 +1159,7 @@ const SidebarInner: React.FC<
   return (
     <>
       {isResizing && <div className="sidebar-resize-overlay" aria-hidden="true" />}
-      <AnimatePresence onExitComplete={() => setRailMounted(false)}>
+      <AnimatePresence initial={false} onExitComplete={() => setRailMounted(false)}>
         {!hidden && (
           <motion.aside
             key="sidebar"
@@ -1094,8 +1195,8 @@ const SidebarInner: React.FC<
                     <button
                       type="button"
                       className="icon-rail__btn"
-                      aria-label="Command palette"
-                      title="Command palette (Ctrl+K)"
+                      aria-label={t('commandPalette')}
+                      title={t('commandPaletteShortcut', { shortcut: commandShortcut })}
                       onClick={onOpenCommandPalette}
                     >
                       <Search size={14} aria-hidden="true" />
@@ -1192,20 +1293,32 @@ const SidebarInner: React.FC<
                         className={`icon-rail__btn${
                           effectiveThreadSurface === 'agent' ? ' icon-rail__btn--active' : ''
                         }`}
-                        aria-label="Agents"
-                        title="Agents"
+                        aria-label={t('agents')}
+                        title={t('agents')}
                         onMouseEnter={(e) => openFlyoutFor({ kind: 'agents' }, e.currentTarget)}
                         onMouseLeave={scheduleFlyoutClose}
                         onClick={(e) => openFlyoutFor({ kind: 'agents' }, e.currentTarget)}
                       >
                         <Users size={15} aria-hidden="true" />
-                        {resolvedRunningCount > 0 ? (
-                          <span
-                            className="icon-rail__pip icon-rail__pip--running"
-                            data-pip-status="running"
-                            aria-hidden="true"
-                          />
-                        ) : null}
+                        {(() => {
+                          const agentsPipStatus =
+                            resolvedNeedsYouAgentsCount > 0
+                              ? 'needs-you'
+                              : resolvedRunningCount > 0
+                                ? 'running'
+                                : resolvedUnreadAgentsCount > 0
+                                  ? 'agent-unread'
+                                  : null;
+                          return agentsPipStatus ? (
+                            <span
+                              className={`icon-rail__pip icon-rail__pip--${agentsPipStatus}`}
+                              data-pip-status={
+                                agentsPipStatus === 'agent-unread' ? 'unread' : agentsPipStatus
+                              }
+                              aria-hidden="true"
+                            />
+                          ) : null;
+                        })()}
                       </button>
                     </>
                   ) : null}
@@ -1214,9 +1327,9 @@ const SidebarInner: React.FC<
                     <button
                       type="button"
                       className={`icon-rail__btn${routinesOpen ? ' icon-rail__btn--active' : ''}`}
-                      aria-label="Routines"
+                      aria-label={t('routines')}
                       aria-pressed={routinesOpen}
-                      title="Routines"
+                      title={t('routines')}
                       onClick={handleOpenRoutinesClick}
                     >
                       <Clock size={14} aria-hidden="true" />
@@ -1227,9 +1340,9 @@ const SidebarInner: React.FC<
                     <button
                       type="button"
                       className={`icon-rail__btn${campaignsOpen ? ' icon-rail__btn--active' : ''}`}
-                      aria-label="Campaigns"
+                      aria-label={t('campaigns')}
                       aria-pressed={campaignsOpen}
-                      title="Campaigns"
+                      title={t('campaigns')}
                       onClick={handleOpenCampaignsClick}
                     >
                       <Compass size={14} aria-hidden="true" />
@@ -1240,9 +1353,9 @@ const SidebarInner: React.FC<
                     type="button"
                     className={`icon-rail__btn${marketplaceOpen ? ' icon-rail__btn--active' : ''}`}
                     data-testid="sidebar-nav-marketplace"
-                    aria-label="Galería"
+                    aria-label={t('gallery')}
                     aria-pressed={marketplaceOpen}
-                    title="Galería"
+                    title={t('gallery')}
                     onClick={handleOpenMarketplaceClick}
                   >
                     <LayoutGrid size={14} aria-hidden="true" />
@@ -1252,8 +1365,8 @@ const SidebarInner: React.FC<
                     <button
                       type="button"
                       className="icon-rail__btn"
-                      aria-label="Archived threads"
-                      title="Archived threads"
+                      aria-label={t('archivedThreads')}
+                      title={t('archivedThreads')}
                       onClick={onOpenArchivedChats}
                     >
                       <Archive size={14} aria-hidden="true" />
@@ -1267,8 +1380,8 @@ const SidebarInner: React.FC<
                       type="button"
                       className="icon-rail__btn icon-rail__btn--stage-home"
                       data-testid="sidebar-stage-home-pill"
-                      aria-label={`Return to ${railStageHomeDef.title} (Stage Home)`}
-                      title={`Return to ${railStageHomeDef.title}`}
+                      aria-label={t('returnToStageHomeAria', { title: railStageHomeDef.title })}
+                      title={t('returnToStageHomeTitle', { title: railStageHomeDef.title })}
                       onClick={() => {
                         if (onOpenWorkspaceStage) {
                           onOpenWorkspaceStage(railStageHomeDef.id);
@@ -1291,8 +1404,8 @@ const SidebarInner: React.FC<
                   <button
                     type="button"
                     className="icon-rail__btn"
-                    aria-label={`Use ${appearance === 'dark' ? 'light' : 'dark'} theme`}
-                    title={`Use ${appearance === 'dark' ? 'light' : 'dark'} theme`}
+                    aria-label={appearance === 'dark' ? t('useLightTheme') : t('useDarkTheme')}
+                    title={appearance === 'dark' ? t('useLightTheme') : t('useDarkTheme')}
                     onClick={onToggleAppearance}
                   >
                     {appearance === 'dark' ? <SunIcon /> : <MoonIcon />}
@@ -1300,8 +1413,8 @@ const SidebarInner: React.FC<
                   <button
                     type="button"
                     className="icon-rail__btn"
-                    aria-label="Settings"
-                    title="Settings"
+                    aria-label={t('settings')}
+                    title={t('settings')}
                     onClick={onOpenSettings}
                   >
                     <SettingsIcon />
@@ -1350,7 +1463,7 @@ const SidebarInner: React.FC<
                     onClick={() => setFilesFirstThreadsOverride(false)}
                   >
                     <FolderOpenIcon size={12} />
-                    <span>Archivos</span>
+                    <span>{t('files')}</span>
                   </button>
                 </div>
               )}
@@ -1480,12 +1593,12 @@ const SidebarInner: React.FC<
                   marketplaceOpen ? ' sidebar__routines-button--active' : ''
                 }`}
                 data-testid="sidebar-nav-marketplace"
-                aria-label="Galería"
+                aria-label={t('gallery')}
                 aria-pressed={marketplaceOpen}
                 onClick={handleOpenMarketplaceClick}
               >
                 <LayoutGrid size={13} aria-hidden="true" />
-                <span>Galería</span>
+                <span>{t('gallery')}</span>
               </button>
             </div>
           </section>
@@ -1537,7 +1650,7 @@ const SidebarInner: React.FC<
             <hr
               role="separator"
               className="sidebar__grip"
-              aria-label="Resize sidebar"
+              aria-label={t('resizeSidebar')}
               aria-orientation="vertical"
               aria-valuemin={SIDEBAR_MIN_WIDTH}
               aria-valuemax={SIDEBAR_MAX_WIDTH}

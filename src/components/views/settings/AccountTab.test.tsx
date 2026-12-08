@@ -1,7 +1,8 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { render, screen, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AccountTab } from './AccountTab';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 vi.mock('../../../lib/settingsNav', () => ({
   openSettingsTab: vi.fn(),
@@ -10,6 +11,15 @@ vi.mock('../../../lib/settingsNav', () => ({
 import { openSettingsTab } from '../../../lib/settingsNav';
 
 describe('AccountTab Component', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetAppLocaleForTests('es');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
+
   it('renders profile information without plan tiers or credits section', () => {
     render(
       <AccountTab
@@ -53,5 +63,29 @@ describe('AccountTab Component', () => {
     const closeBtn = screen.getByRole('button', { name: /Entendido/i });
     await user.click(closeBtn);
     expect(screen.queryByText('Privacidad y Protección de Datos')).not.toBeInTheDocument();
+  });
+
+  it('renders English by default and switches live between English and Spanish', async () => {
+    const user = userEvent.setup();
+    resetAppLocaleForTests('en');
+
+    render(<AccountTab />);
+
+    expect(screen.getByRole('heading', { level: 2, name: 'System profile' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Accounts Vault…' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Detected CLI sessions on this system' })
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByLabelText('View privacy policy'));
+    expect(screen.getByText('Privacy & Data Protection')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Got it' }));
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('heading', { level: 2, name: 'Perfil del sistema' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Bóveda de Cuentas…' })).toBeInTheDocument();
   });
 });

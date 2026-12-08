@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { invokeCommand } from '../../../lib/ipc';
 import { playCompletionChime } from '../../../lib/notifications/audioCues';
+import { getAppLocale, translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { settingsCoreMessages } from '../../../lib/i18n/messages/settingsCore';
 
 export interface NotificationCenterSnapshot {
   authorization: string;
@@ -11,27 +13,32 @@ export interface NotificationCenterSnapshot {
   };
 }
 
-export function notificationOsLabel(): string {
+export function notificationOsLabel(locale: AppLocale = getAppLocale()): string {
   const platform = typeof navigator === 'undefined' ? '' : navigator.platform;
-  if (/win/i.test(platform)) return 'Notificaciones de Windows';
-  if (/mac/i.test(platform)) return 'Notificaciones de macOS';
-  if (/linux/i.test(platform)) return 'Notificaciones de Linux';
-  return 'Notificaciones del sistema';
+  if (/win/i.test(platform)) return translate(settingsCoreMessages, 'notifWindowsLabel', undefined, locale);
+  if (/mac/i.test(platform)) return translate(settingsCoreMessages, 'notifMacosLabel', undefined, locale);
+  if (/linux/i.test(platform)) return translate(settingsCoreMessages, 'notifLinuxLabel', undefined, locale);
+  return translate(settingsCoreMessages, 'notifSystemLabel', undefined, locale);
 }
 
-export function notificationAuthorizationDetail(authorization: string, osEnabled: boolean): string {
+export function notificationAuthorizationDetail(
+  authorization: string,
+  osEnabled: boolean,
+  locale: AppLocale = getAppLocale()
+): string {
   if (authorization === 'notDetermined') {
-    return 'Muestra notificaciones del sistema fuera de Kite cuando un agente termina o requiere confirmación.';
+    return translate(settingsCoreMessages, 'notifDetailNotDetermined', undefined, locale);
   }
   if (authorization === 'denied') {
-    return 'Desactivadas en la configuración del sistema. La campana y la lista interna siguen funcionando.';
+    return translate(settingsCoreMessages, 'notifDetailDenied', undefined, locale);
   }
   return osEnabled
-    ? 'Las notificaciones del sistema se muestran fuera de Kite cuando un agente termina o requiere confirmación.'
-    : 'La campana, el sonido y la lista interna siguen funcionando mientras los avisos estén desactivados.';
+    ? translate(settingsCoreMessages, 'notifDetailEnabled', undefined, locale)
+    : translate(settingsCoreMessages, 'notifDetailMuted', undefined, locale);
 }
 
 export const NotificationsTab: React.FC = () => {
+  const { locale, t } = useMessages(settingsCoreMessages);
   const [notifInputRequests, setNotifInputRequests] = useState<boolean>(true);
   const [notifSound, setNotifSound] = useState<boolean>(true);
   const [notifOs, setNotifOs] = useState<boolean>(false);
@@ -91,7 +98,7 @@ export const NotificationsTab: React.FC = () => {
       try {
         await invokeCommand('notifications_send_os', {
           title: 'Kite Code',
-          body: 'Las notificaciones de Windows están activas.',
+          body: t('notifSampleOsBody'),
           tag: 'kite-test-sample',
           silent: true,
           forceTest: true,
@@ -127,19 +134,21 @@ export const NotificationsTab: React.FC = () => {
     }
   };
 
+  const osLabel = notificationOsLabel(locale);
+
   return (
     <section className="settings-group">
-      <h2 className="settings-group__title">Cuando un agente te necesite</h2>
+      <h2 className="settings-group__title">{t('notifSectionTitle')}</h2>
       <div className="ui-card">
         <div className="ui-card__row settings-row">
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">Preguntas de los agentes</h3>
-            <p>Recibe un aviso cuando un agente se detenga para preguntarte algo.</p>
+            <h3 className="settings-row__title">{t('notifInputRequestsTitle')}</h3>
+            <p>{t('notifInputRequestsDescription')}</p>
           </div>
           <div className="settings-row__control">
             <button
               aria-checked={notifInputRequests}
-              aria-label="Preguntas de los agentes"
+              aria-label={t('notifInputRequestsTitle')}
               className="ui-switch"
               onClick={() =>
                 saveNotificationPreferences({
@@ -158,21 +167,21 @@ export const NotificationsTab: React.FC = () => {
 
         <div className="ui-card__row settings-row">
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">Avisos sonoros</h3>
-            <p>Suena un tono cuando un agente termina o solicita confirmación; los avisos internos aparecen solo si estás en otro módulo.</p>
+            <h3 className="settings-row__title">{t('notifSoundTitle')}</h3>
+            <p>{t('notifSoundDescription')}</p>
           </div>
           <div className="settings-row__control">
             <button
-              aria-label="Reproducir sonido de prueba"
+              aria-label={t('notifPlaySampleAria')}
               className="settings-control ui-button"
               onClick={handlePlayNotificationSample}
               type="button"
             >
-              Probar
+              {t('notifTestButton')}
             </button>
             <button
               aria-checked={notifSound}
-              aria-label="Avisos sonoros"
+              aria-label={t('notifSoundTitle')}
               className="ui-switch"
               onClick={() =>
                 saveNotificationPreferences({
@@ -191,8 +200,8 @@ export const NotificationsTab: React.FC = () => {
 
         <div className="ui-card__row settings-row">
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">{notificationOsLabel()}</h3>
-            <p>{notificationAuthorizationDetail(notifAuthorization, notifOs)}</p>
+            <h3 className="settings-row__title">{osLabel}</h3>
+            <p>{notificationAuthorizationDetail(notifAuthorization, notifOs, locale)}</p>
           </div>
           <div className="settings-row__control">
             {notifAuthorization === 'notDetermined' ? (
@@ -201,7 +210,7 @@ export const NotificationsTab: React.FC = () => {
                 onClick={handleRequestNotificationAuthorization}
                 type="button"
               >
-                Habilitar…
+                {t('notifEnableButton')}
               </button>
             ) : notifAuthorization === 'denied' ? (
               <button
@@ -209,12 +218,12 @@ export const NotificationsTab: React.FC = () => {
                 onClick={handleOpenNotificationSettings}
                 type="button"
               >
-                Abrir configuración…
+                {t('notifOpenSettingsButton')}
               </button>
             ) : (
               <button
                 aria-checked={notifOs}
-                aria-label={notificationOsLabel()}
+                aria-label={osLabel}
                 className="ui-switch"
                 onClick={() =>
                   saveNotificationPreferences({

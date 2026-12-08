@@ -1,4 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useMessages, type MessageParams } from '../../../lib/i18n';
+import {
+  settingsCustomizationMessages,
+  type SettingsCustomizationMessageKey,
+} from '../../../lib/i18n/messages/settingsCustomization';
 import {
   SunIcon,
   MoonIcon,
@@ -71,17 +76,192 @@ type ColorOverrideKey = 'accent' | 'surface' | 'ink' | 'diffAdded' | 'diffRemove
 
 interface ColorOverrideField {
   key: ColorOverrideKey;
-  label: string;
+  labelKey: SettingsCustomizationMessageKey;
   fallback: (pack: ReturnType<typeof getThemePackById>) => string;
 }
 
 const COLOR_OVERRIDE_FIELDS: readonly ColorOverrideField[] = [
-  { key: 'accent', label: 'Acento', fallback: (p) => p.tokens.accent },
-  { key: 'surface', label: 'Superficie', fallback: (p) => p.tokens.pane },
-  { key: 'ink', label: 'Texto principal', fallback: (p) => p.tokens.textPrimary },
-  { key: 'diffAdded', label: 'Diff agregado', fallback: (p) => p.tokens.diffAddition },
-  { key: 'diffRemoved', label: 'Diff eliminado', fallback: (p) => p.tokens.diffDeletion },
+  { key: 'accent', labelKey: 'colorOverrideAccent', fallback: (p) => p.tokens.accent },
+  { key: 'surface', labelKey: 'colorOverrideSurface', fallback: (p) => p.tokens.pane },
+  { key: 'ink', labelKey: 'colorOverrideInk', fallback: (p) => p.tokens.textPrimary },
+  { key: 'diffAdded', labelKey: 'colorOverrideDiffAdded', fallback: (p) => p.tokens.diffAddition },
+  { key: 'diffRemoved', labelKey: 'colorOverrideDiffRemoved', fallback: (p) => p.tokens.diffDeletion },
 ];
+
+const INDICATOR_COPY_KEYS: Record<
+  string,
+  { labelKey: SettingsCustomizationMessageKey; blurbKey: SettingsCustomizationMessageKey }
+> = {
+  'matrix-grid': { labelKey: 'indMatrixGridLabel', blurbKey: 'indMatrixGridBlurb' },
+  'signal-bars': { labelKey: 'indSignalBarsLabel', blurbKey: 'indSignalBarsBlurb' },
+  'pulse-aura': { labelKey: 'indPulseAuraLabel', blurbKey: 'indPulseAuraBlurb' },
+  'kite-diamond': { labelKey: 'indKiteDiamondLabel', blurbKey: 'indKiteDiamondBlurb' },
+  'matrix-3x3': { labelKey: 'indMatrix3x3Label', blurbKey: 'indMatrix3x3Blurb' },
+  'wave-dots': { labelKey: 'indWaveDotsLabel', blurbKey: 'indWaveDotsBlurb' },
+  'radar-sweep': { labelKey: 'indRadarSweepLabel', blurbKey: 'indRadarSweepBlurb' },
+  'chevron-flow': { labelKey: 'indChevronFlowLabel', blurbKey: 'indChevronFlowBlurb' },
+};
+
+const INDICATOR_COLOR_KEYS: Record<string, SettingsCustomizationMessageKey> = {
+  status: 'indColorStatus',
+  accent: 'indColorAccent',
+  cyan: 'indColorCyan',
+  violet: 'indColorViolet',
+  amber: 'indColorAmber',
+  rose: 'indColorRose',
+  neutral: 'indColorNeutral',
+};
+
+const THEME_BADGE_KEYS: Record<string, SettingsCustomizationMessageKey> = {
+  'kite-dark': 'themeBadgeStudio',
+  'aurora-studio': 'themeBadgeAtmospheric',
+  'ember-editorial': 'themeBadgeEditorial',
+  'tokyo-night': 'themeBadgeScene',
+  'catppuccin-mocha': 'themeBadgeScene',
+  nord: 'themeBadgeArctic',
+  dracula: 'themeBadgeScene',
+  'kite-light': 'themeBadgeStudio',
+  'warm-atelier': 'themeBadgeEditorial',
+  'catppuccin-latte': 'themeBadgeScene',
+  'solarized-light': 'themeBadgePaper',
+  'github-light': 'themeBadgeCrisp',
+};
+
+const THEME_BLURB_KEYS: Record<string, SettingsCustomizationMessageKey> = {
+  'kite-dark': 'themeBlurbKiteDark',
+  'aurora-studio': 'themeBlurbAuroraStudio',
+  'ember-editorial': 'themeBlurbEmberEditorial',
+  'tokyo-night': 'themeBlurbTokyoNight',
+  'catppuccin-mocha': 'themeBlurbCatppuccinMocha',
+  nord: 'themeBlurbNord',
+  dracula: 'themeBlurbDracula',
+  'kite-light': 'themeBlurbKiteLight',
+  'warm-atelier': 'themeBlurbWarmAtelier',
+  'catppuccin-latte': 'themeBlurbCatppuccinLatte',
+  'solarized-light': 'themeBlurbSolarizedLight',
+  'github-light': 'themeBlurbGitHubLight',
+};
+
+const BACKDROP_COPY_KEYS: Record<
+  string,
+  { labelKey: SettingsCustomizationMessageKey; blurbKey: SettingsCustomizationMessageKey }
+> = {
+  'theme-default': { labelKey: 'backdropThemeDefaultLabel', blurbKey: 'backdropThemeDefaultBlurb' },
+  none: { labelKey: 'backdropNoneLabel', blurbKey: 'backdropNoneBlurb' },
+  'aurora-mesh': { labelKey: 'backdropAuroraLabel', blurbKey: 'backdropAuroraBlurb' },
+  'alpine-dusk': { labelKey: 'backdropAlpineLabel', blurbKey: 'backdropAlpineBlurb' },
+  'solar-horizon': { labelKey: 'backdropSolarLabel', blurbKey: 'backdropSolarBlurb' },
+  'event-horizon': { labelKey: 'backdropEventLabel', blurbKey: 'backdropEventBlurb' },
+  'lunar-eclipse': { labelKey: 'backdropLunarLabel', blurbKey: 'backdropLunarBlurb' },
+  'astral-nebula': { labelKey: 'backdropAstralLabel', blurbKey: 'backdropAstralBlurb' },
+  'tokyo-rain': { labelKey: 'backdropTokyoLabel', blurbKey: 'backdropTokyoBlurb' },
+  'misty-forest': { labelKey: 'backdropMistyLabel', blurbKey: 'backdropMistyBlurb' },
+  'cloud-sea': { labelKey: 'backdropCloudSeaLabel', blurbKey: 'backdropCloudSeaBlurb' },
+  'pack-moon-ridge': { labelKey: 'backdropPackMoonLabel', blurbKey: 'backdropPackMoonBlurb' },
+  'pack-mist-trail': { labelKey: 'backdropPackMistLabel', blurbKey: 'backdropPackMistBlurb' },
+  'pack-boreal-summit': { labelKey: 'backdropPackBorealLabel', blurbKey: 'backdropPackBorealBlurb' },
+  'pack-twilight-steppe': { labelKey: 'backdropPackTwilightLabel', blurbKey: 'backdropPackTwilightBlurb' },
+  'pack-frost-dawn': { labelKey: 'backdropPackFrostLabel', blurbKey: 'backdropPackFrostBlurb' },
+  'custom-image': { labelKey: 'backdropCustomImageLabel', blurbKey: 'backdropCustomImageBlurb' },
+};
+
+const CHARACTER_COPY_KEYS: Record<
+  HeroCharacterId,
+  {
+    labelKey: SettingsCustomizationMessageKey;
+    shortKey: SettingsCustomizationMessageKey;
+    blurbKey: SettingsCustomizationMessageKey;
+  }
+> = {
+  'argos-hound-profile': { labelKey: 'charArgosLabel', shortKey: 'charArgosShort', blurbKey: 'charArgosBlurb' },
+  'argos-pack-alpha': { labelKey: 'charAlphaLabel', shortKey: 'charAlphaShort', blurbKey: 'charAlphaBlurb' },
+  'argos-pack-tracker': { labelKey: 'charTrackerLabel', shortKey: 'charTrackerShort', blurbKey: 'charTrackerBlurb' },
+  'argos-pack-hunter': { labelKey: 'charHunterLabel', shortKey: 'charHunterShort', blurbKey: 'charHunterBlurb' },
+  'argos-pack-sentinel': { labelKey: 'charSentinelLabel', shortKey: 'charSentinelShort', blurbKey: 'charSentinelBlurb' },
+  'argos-pack-arctic': { labelKey: 'charArcticLabel', shortKey: 'charArcticShort', blurbKey: 'charArcticBlurb' },
+  'argos-pack-watcher': { labelKey: 'charWatcherLabel', shortKey: 'charWatcherShort', blurbKey: 'charWatcherBlurb' },
+};
+
+const FIGURE_COLOR_KEYS: Record<string, SettingsCustomizationMessageKey> = {
+  theme: 'figColorTheme',
+  pearl: 'figColorPearl',
+  sky: 'figColorSky',
+  lavender: 'figColorLavender',
+  mint: 'figColorMint',
+  coral: 'figColorCoral',
+  amber: 'figColorAmber',
+  teal: 'figColorTeal',
+};
+
+const UI_FONT_LABEL_KEYS: Record<string, SettingsCustomizationMessageKey> = {
+  default: 'uiFontDefault',
+  inter: 'uiFontInter',
+  'editorial-serif': 'uiFontEditorialSerif',
+  humanist: 'uiFontHumanist',
+  accessible: 'uiFontAccessible',
+};
+
+const CODE_FONT_LABEL_KEYS: Record<string, SettingsCustomizationMessageKey> = {
+  default: 'codeFontDefault',
+};
+
+type ImportStatusState =
+  | { tone: 'ok' | 'error'; key: SettingsCustomizationMessageKey; params?: MessageParams }
+  | { tone: 'ok' | 'error'; rawText: string };
+
+function mapImportError(error: string): ImportStatusState {
+  if (error.startsWith('Pega primero')) return { tone: 'error', key: 'importErrEmpty' };
+  if (error.startsWith('Formato de tema inválido')) return { tone: 'error', key: 'importErrInvalid' };
+  if (error.startsWith('El paquete del tema')) return { tone: 'error', key: 'importErrObject' };
+  if (error.startsWith('Esquema de tema no reconocido')) return { tone: 'error', key: 'importErrUnrecognized' };
+  return { tone: 'error', rawText: error };
+}
+
+function mapImportSummary(
+  summary: string,
+  t: (key: SettingsCustomizationMessageKey, params?: MessageParams) => string
+): ImportStatusState {
+  const nativeMatch = /^Tema (.+) importado \(modo (claro|oscuro|sistema)\)$/.exec(summary);
+  if (nativeMatch) {
+    const modeWordKey: SettingsCustomizationMessageKey =
+      nativeMatch[2] === 'claro'
+        ? 'modeWordLight'
+        : nativeMatch[2] === 'oscuro'
+          ? 'modeWordDark'
+          : 'modeWordSystem';
+    return {
+      tone: 'ok',
+      key: 'importSummaryNative',
+      params: { name: nativeMatch[1], mode: t(modeWordKey) },
+    };
+  }
+  const portableMatch = /^Tema portátil (claro|oscuro) importado(.*)$/.exec(summary);
+  if (portableMatch) {
+    const variantKey: SettingsCustomizationMessageKey =
+      portableMatch[1] === 'claro' ? 'modeWordLight' : 'modeWordDark';
+    return {
+      tone: 'ok',
+      key: 'importSummaryPortable',
+      params: { variant: t(variantKey), suffix: portableMatch[2] ?? '' },
+    };
+  }
+  const overridesMatch = /^Ajustes de tema importados \((.+)\)$/.exec(summary);
+  if (overridesMatch) {
+    const rawLabel = overridesMatch[1];
+    const label =
+      rawLabel === 'claro'
+        ? t('modeWordLight')
+        : rawLabel === 'oscuro'
+          ? t('modeWordDark')
+          : rawLabel;
+    return {
+      tone: 'ok',
+      key: 'importSummaryOverrides',
+      params: { label },
+    };
+  }
+  return { tone: 'ok', rawText: summary };
+}
 
 interface SwitchRowProps {
   id: string;
@@ -181,6 +361,7 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
   onResetThemeOverrides,
   onResetAllCustomizations,
 }) => {
+  const { t } = useMessages(settingsCustomizationMessages);
   const effectiveAppearanceMode: AppearanceMode =
     appearanceMode ?? customizations.appearanceMode ?? mode;
   const activePack = getThemePackById(palette);
@@ -193,11 +374,10 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
 
   const [customUrlDraft, setCustomUrlDraft] = useState(customizations.backdrop.customImageUrl);
   const [importDraft, setImportDraft] = useState('');
-  const [importStatus, setImportStatus] = useState<{
-    tone: 'ok' | 'error';
-    text: string;
-  } | null>(null);
-  const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
+  const [importStatus, setImportStatus] = useState<ImportStatusState | null>(null);
+  const [copyFeedbackKey, setCopyFeedbackKey] = useState<
+    'copiedThemeStringFeedback' | 'copiedFallbackFeedback' | null
+  >(null);
   const [labStatus, setLabStatus] = useState<HeroFigureStatus>('idle');
   const [labVoiceState, setLabVoiceState] = useState<FigureVoiceState>('idle');
   const [labPulseKey, setLabPulseKey] = useState(0);
@@ -257,7 +437,7 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
     if (!safe) {
       setImportStatus({
         tone: 'error',
-        text: 'Ingresa una URL http(s) válida, una ruta /assets o una imagen data URI en base64.',
+        key: 'backdropInvalidUrl',
       });
       return;
     }
@@ -284,12 +464,12 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
     const payload = exportThemeString(customizations);
     try {
       await navigator.clipboard?.writeText(payload);
-      setCopyFeedback('Cadena kite-theme-v1:{...} copiada');
+      setCopyFeedbackKey('copiedThemeStringFeedback');
     } catch {
       setImportDraft(payload);
-      setCopyFeedback('Cadena lista en el cuadro inferior');
+      setCopyFeedbackKey('copiedFallbackFeedback');
     }
-    window.setTimeout(() => setCopyFeedback(null), 2200);
+    window.setTimeout(() => setCopyFeedbackKey(null), 2200);
   };
 
   const handleExportJson = () => {
@@ -308,17 +488,21 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
         // Fallback already populated importDraft.
       }
     }
-    setImportStatus({ tone: 'ok', text: `JSON de ${activePack.name} exportado.` });
+    setImportStatus({
+      tone: 'ok',
+      key: 'exportJsonStatus',
+      params: { name: activePack.name },
+    });
   };
 
   const handleImportTheme = () => {
     const res = importThemePayload(importDraft, customizations);
     if (!res.ok) {
-      setImportStatus({ tone: 'error', text: res.error });
+      setImportStatus(mapImportError(res.error));
       return;
     }
     onUpdateCustomizations?.(res.state);
-    setImportStatus({ tone: 'ok', text: res.summary });
+    setImportStatus(mapImportSummary(res.summary, t));
   };
 
   const renderThemeCard = (theme: ThemeItem) => {
@@ -411,14 +595,20 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
           <span className="theme-card__copy">
             <span className="theme-card__title-row">
               <span className="theme-card__name">{theme.name}</span>
-              {theme.badge && <span className="theme-card__badge">{theme.badge}</span>}
+              {theme.badge && (
+                <span className="theme-card__badge">
+                  {THEME_BADGE_KEYS[theme.id] ? t(THEME_BADGE_KEYS[theme.id]) : theme.badge}
+                </span>
+              )}
             </span>
-            <span className="theme-card__blurb">{theme.blurb}</span>
+            <span className="theme-card__blurb">
+              {THEME_BLURB_KEYS[theme.id] ? t(THEME_BLURB_KEYS[theme.id]) : theme.blurb}
+            </span>
           </span>
           {isThemeActive && (
-            <span className="theme-card__active" title="Activo">
+            <span className="theme-card__active" title={t('activeLabel')}>
               <CheckIcon aria-hidden="true" size={14} strokeWidth={2.5} />
-              <span className="sr-only">Activo</span>
+              <span className="sr-only">{t('activeLabel')}</span>
             </span>
           )}
         </span>
@@ -430,18 +620,17 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
     <>
       {/* 1. Appearance Mode & Independent Memory */}
       <section className="settings-group">
-        <h2 className="settings-group__title">Apariencia</h2>
+        <h2 className="settings-group__title">{t('appearanceHeading')}</h2>
         <div className="ui-card">
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Modo</h3>
+              <h3 className="settings-row__title">{t('modeTitle')}</h3>
               <p>
-                Claro, oscuro o seguir al sistema. Recordado: Oscuro ({darkPack.name}) · Claro (
-                {lightPack.name}).
+                {t('modeDescription', { dark: darkPack.name, light: lightPack.name })}
               </p>
             </div>
             <div className="settings-row__control">
-              <fieldset aria-label="Modo de apariencia" className="ui-segmented">
+              <fieldset aria-label={t('appearanceModeAria')} className="ui-segmented">
                 <button
                   aria-pressed={effectiveAppearanceMode === 'light'}
                   className="ui-segmented__item"
@@ -454,7 +643,7 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                   <span aria-hidden="true" className="ui-segmented__icon">
                     <SunIcon size={12} strokeWidth={2} />
                   </span>
-                  <span>Claro</span>
+                  <span>{t('modeLight')}</span>
                 </button>
                 <button
                   aria-pressed={effectiveAppearanceMode === 'dark'}
@@ -468,7 +657,7 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                   <span aria-hidden="true" className="ui-segmented__icon">
                     <MoonIcon size={12} strokeWidth={2} />
                   </span>
-                  <span>Oscuro</span>
+                  <span>{t('modeDark')}</span>
                 </button>
                 <button
                   aria-pressed={effectiveAppearanceMode === 'system'}
@@ -482,7 +671,7 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                   <span aria-hidden="true" className="ui-segmented__icon">
                     <MonitorIcon size={12} strokeWidth={2} />
                   </span>
-                  <span>Sistema</span>
+                  <span>{t('modeSystem')}</span>
                 </button>
               </fieldset>
             </div>
@@ -493,24 +682,27 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
       {/* 1b. Agent Activity Indicator Gallery, Color & Compact Live Preview */}
       <section aria-labelledby="agent-activity-indicator-heading" className="settings-group">
         <h2 className="settings-group__title" id="agent-activity-indicator-heading">
-          Indicador de actividad de agentes
+          {t('indicatorHeading')}
         </h2>
         <div className="ui-card">
           <div className="ui-card__row settings-row settings-row--stacked customizations-indicator-card__row">
-            <div className="customizations-indicator-grid" role="group" aria-label="Estilo del indicador">
+            <div className="customizations-indicator-grid" role="group" aria-label={t('indicatorStyleAria')}>
               {AGENT_ACTIVITY_INDICATOR_OPTIONS.map((option) => {
                 const active = indicatorStyle === option.id;
+                const copyKeys = INDICATOR_COPY_KEYS[option.id];
+                const label = copyKeys ? t(copyKeys.labelKey) : option.label;
+                const blurb = copyKeys ? t(copyKeys.blurbKey) : option.blurb;
                 return (
                   <button
                     key={option.id}
                     aria-pressed={active}
                     className="customizations-indicator-tile"
                     onClick={() => writeAgentActivityIndicatorStyle(option.id)}
-                    title={option.blurb}
+                    title={blurb}
                     type="button"
                   >
                     <AgentStatusIndicator status="running" size={14} variant={option.id} />
-                    <span className="customizations-indicator-tile__label">{option.label}</span>
+                    <span className="customizations-indicator-tile__label">{label}</span>
                   </button>
                 );
               })}
@@ -519,12 +711,14 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
 
           <div className="ui-card__row settings-row customizations-indicator-card__row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Color del indicador</h3>
-              <p>Sincronízalo con el acento del tema o elige un color fijo.</p>
+              <h3 className="settings-row__title">{t('indicatorColorTitle')}</h3>
+              <p>{t('indicatorColorDesc')}</p>
             </div>
-            <div className="customizations-indicator-colors" role="group" aria-label="Color del indicador">
+            <div className="customizations-indicator-colors" role="group" aria-label={t('indicatorColorAria')}>
               {AGENT_ACTIVITY_INDICATOR_COLOR_OPTIONS.slice(0, 2).map((opt) => {
                 const active = indicatorColor === opt.id;
+                const labelKey = INDICATOR_COLOR_KEYS[opt.id];
+                const label = labelKey ? t(labelKey) : opt.label;
                 return (
                   <button
                     key={opt.id}
@@ -538,7 +732,7 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                       className="customizations-indicator-color-dot"
                       style={{ '--swatch-bg': opt.swatch } as React.CSSProperties}
                     />
-                    <span>{opt.label}</span>
+                    <span>{label}</span>
                   </button>
                 );
               })}
@@ -546,14 +740,16 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
               <span className="customizations-indicator-color-swatches">
                 {AGENT_ACTIVITY_INDICATOR_COLOR_OPTIONS.slice(2).map((opt) => {
                   const active = indicatorColor === opt.id;
+                  const labelKey = INDICATOR_COLOR_KEYS[opt.id];
+                  const label = labelKey ? t(labelKey) : opt.label;
                   return (
                     <button
                       key={opt.id}
-                      aria-label={opt.label}
+                      aria-label={label}
                       aria-pressed={active}
                       className="customizations-indicator-swatch"
                       onClick={() => writeAgentActivityIndicatorColor(opt.id)}
-                      title={opt.label}
+                      title={label}
                       type="button"
                     >
                       <span
@@ -566,12 +762,12 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                 })}
                 <ColorPickerPopover
                   active={isCustomIndicatorHex}
-                  ariaLabel="Color personalizado del indicador"
-                  dialogLabel="Selector de color del indicador"
+                  ariaLabel={t('indicatorCustomAria')}
+                  dialogLabel={t('indicatorCustomDialogAria')}
                   onChange={(nextHex) =>
                     writeAgentActivityIndicatorColor(nextHex as AgentActivityIndicatorColor)
                   }
-                  title="Color personalizado"
+                  title={t('indicatorCustomTitle')}
                   triggerVariant="compact"
                   value={customIndicatorColorValue}
                 />
@@ -583,26 +779,26 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
           </div>
 
           <div className="ui-card__row customizations-indicator-preview-row">
-            <span className="customizations-indicator-preview-row__label">Vista previa</span>
+            <span className="customizations-indicator-preview-row__label">{t('previewLabel')}</span>
             <div
               className="customizations-indicator-preview"
               data-testid="agent-indicator-live-preview"
             >
               <span className="customizations-indicator-preview__chip">
-                <span>Subagents</span>
+                <span>{t('previewChipSubagents')}</span>
                 <AgentStatusIndicator status="running" size={11} />
                 <span className="customizations-indicator-preview__count">2</span>
               </span>
 
               <span className="customizations-indicator-preview__chip">
                 <SubagentRoleIcon typeName="research" role="Explorer" size={13} />
-                <span>Explorer</span>
+                <span>{t('previewChipExplorer')}</span>
                 <AgentStatusIndicator status="running" size={14} />
                 <span className="customizations-indicator-preview__time">0:14</span>
               </span>
 
               <span className="customizations-indicator-preview__chip">
-                <span>Auth middleware</span>
+                <span>{t('previewChipAuth')}</span>
                 <AgentStatusIndicator status="running" size={14} />
               </span>
             </div>
@@ -613,37 +809,36 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
       {/* 2. Dark & Light Visual Theme Packs */}
       <section aria-labelledby="theme-group-dark" className="settings-group">
         <h2 className="settings-group__title" id="theme-group-dark">
-          Paquetes de tema oscuro
+          {t('darkThemesHeading')}
         </h2>
         <div className="theme-grid">{DARK_THEMES.map(renderThemeCard)}</div>
         <p className="settings-note">
-          {mode === 'dark'
-            ? 'En uso ahora. Kite conserva esta elección cuando la apariencia es oscura.'
-            : 'Elegir un tema oscuro cambia Kite a modo oscuro recordando tu tema claro.'}
+          {mode === 'dark' ? t('darkThemesActiveNote') : t('darkThemesSwitchNote')}
         </p>
       </section>
 
       <section aria-labelledby="theme-group-light" className="settings-group">
         <h2 className="settings-group__title" id="theme-group-light">
-          Paquetes de tema claro
+          {t('lightThemesHeading')}
         </h2>
         <div className="theme-grid">{LIGHT_THEMES.map(renderThemeCard)}</div>
         <p className="settings-note">
-          {mode === 'light'
-            ? 'En uso ahora. Kite conserva esta elección cuando la apariencia es clara.'
-            : 'Elegir un tema claro cambia Kite a modo claro recordando tu tema oscuro.'}
+          {mode === 'light' ? t('lightThemesActiveNote') : t('lightThemesSwitchNote')}
         </p>
       </section>
 
       {/* 3. Stage Backdrop & Atmosphere */}
       <section className="settings-group">
-        <h2 className="settings-group__title">Fondo de Escenario y Atmósfera</h2>
+        <h2 className="settings-group__title">{t('backdropHeading')}</h2>
         <div className="customizations-picker-grid">
           {BACKDROP_PRESETS.map((preset) => {
             const active = customizations.backdrop.preset === preset.id;
             const resolvedPresetId: ConcreteBackdropPresetId =
               preset.id === 'theme-default' ? activePack.defaultBackdrop : preset.id;
             const wallpaperUrl = BACKDROP_WALLPAPER_URLS[resolvedPresetId];
+            const copyKeys = BACKDROP_COPY_KEYS[preset.id];
+            const label = copyKeys ? t(copyKeys.labelKey) : preset.label;
+            const blurb = copyKeys ? t(copyKeys.blurbKey) : preset.blurb;
             return (
               <button
                 key={preset.id}
@@ -666,8 +861,8 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                   }
                 />
                 <span className="customizations-preset-tile__copy">
-                  <span className="customizations-preset-tile__label">{preset.label}</span>
-                  <span className="customizations-preset-tile__blurb">{preset.blurb}</span>
+                  <span className="customizations-preset-tile__label">{label}</span>
+                  <span className="customizations-preset-tile__blurb">{blurb}</span>
                 </span>
               </button>
             );
@@ -678,17 +873,17 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
           <div className="ui-card__row settings-row settings-row--stacked">
             <div className="settings-row__copy">
               <label className="settings-row__title" htmlFor="custom-wallpaper-url">
-                Imagen de fondo personalizada
+                {t('backdropCustomTitle')}
               </label>
-              <p>Pega la URL de una imagen o sube un archivo local para el fondo Imagen personalizada.</p>
+              <p>{t('backdropCustomDesc')}</p>
             </div>
             <div className="customizations-inline-actions">
               <input
-                aria-label="URL de imagen de fondo personalizada"
+                aria-label={t('backdropCustomUrlAria')}
                 className="ui-field customizations-url-input"
                 id="custom-wallpaper-url"
                 onChange={(e) => setCustomUrlDraft(e.target.value)}
-                placeholder="https://... o /assets/wallpaper.jpg"
+                placeholder={t('backdropCustomUrlPlaceholder')}
                 type="url"
                 value={customUrlDraft}
               />
@@ -697,7 +892,7 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                 onClick={handleApplyCustomUrl}
                 type="button"
               >
-                Aplicar imagen
+                {t('backdropApplyImage')}
               </button>
               <button
                 className="secondary-button customizations-btn-md"
@@ -705,11 +900,11 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                 type="button"
               >
                 <UploadIcon aria-hidden="true" size={13} />
-                Subir archivo
+                {t('backdropUploadFile')}
               </button>
               <input
                 accept="image/png,image/jpeg,image/webp,image/gif"
-                aria-label="Subir imagen de fondo"
+                aria-label={t('backdropUploadAria')}
                 className="sr-only"
                 onChange={handleImageFileUpload}
                 ref={fileInputRef}
@@ -719,38 +914,38 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
           </div>
 
           <RangeSettingRow
-            description="Aplica una capa de legibilidad sobre el fondo del escenario antes del desenfoque."
+            description={t('backdropDimmingDesc')}
             id="backdrop-dimming-slider"
             max={100}
             min={0}
             onChange={(dimming) => updateBackdrop({ dimming })}
-            title="Atenuación del fondo"
+            title={t('backdropDimmingTitle')}
             unit="%"
             value={customizations.backdrop.dimming}
           />
           <RangeSettingRow
-            description="Suaviza los detalles del fondo detrás de los paneles y márgenes del espacio de trabajo."
+            description={t('backdropBlurDesc')}
             id="backdrop-blur-slider"
             max={32}
             min={0}
             onChange={(blur) => updateBackdrop({ blur })}
-            title="Desenfoque del fondo"
+            title={t('backdropBlurTitle')}
             unit="px"
             value={customizations.backdrop.blur}
           />
           <SwitchSettingRow
             checked={customizations.backdrop.grain}
-            description="Añade una textura sutil de grano arquitectónico sobre el lienzo del escenario."
+            description={t('backdropGrainDesc')}
             id="backdrop-grain-switch"
             onToggle={() => updateBackdrop({ grain: !customizations.backdrop.grain })}
-            title="Grano de película / Dither"
+            title={t('backdropGrainTitle')}
           />
         </div>
       </section>
 
       {/* 4. Argos Optical Presence & Architectural Watermark */}
       <section className="settings-group">
-        <h2 className="settings-group__title">Argos y marca de agua</h2>
+        <h2 className="settings-group__title">{t('argosHeading')}</h2>
 
         {(() => {
           const normalizedStyle = normalizeHeroFigureId(customizations.figure.style);
@@ -760,8 +955,10 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
             resolvedStyle === 'none' ? 'argos-presence' : resolvedStyle;
           const previewTitle =
             resolvedStyle === 'none'
-              ? 'Minimalista (Sin figura)'
-              : activeCharacterMeta.shortLabel;
+              ? t('figureNoneShort')
+              : CHARACTER_COPY_KEYS[activeCharacterId]
+                ? t(CHARACTER_COPY_KEYS[activeCharacterId].shortKey)
+                : activeCharacterMeta.shortLabel;
           const figureColor = customizations.figure.color ?? null;
           const presetHexSet = new Set(
             HERO_FIGURE_COLOR_PRESETS.map((p) => p.value?.toLowerCase()).filter(Boolean)
@@ -779,18 +976,18 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
 
           const labStatePills: readonly {
             id: string;
-            label: string;
+            labelKey: SettingsCustomizationMessageKey;
             status?: HeroFigureStatus;
             voiceState?: FigureVoiceState;
             isGreet?: boolean;
           }[] = [
-            { id: 'idle', label: 'Reposo', status: 'idle' },
-            { id: 'listening', label: 'Escuchando', voiceState: 'listening' },
-            { id: 'thinking', label: 'Pensando', status: 'thinking' },
-            { id: 'writing', label: 'Escribiendo', status: 'writing' },
-            { id: 'needsYou', label: 'Atención', status: 'needsYou' },
-            { id: 'speaking', label: 'Voz', voiceState: 'speaking' },
-            { id: 'greet', label: 'Saludar', isGreet: true },
+            { id: 'idle', labelKey: 'stateIdle', status: 'idle' },
+            { id: 'listening', labelKey: 'stateListening', voiceState: 'listening' },
+            { id: 'thinking', labelKey: 'stateThinking', status: 'thinking' },
+            { id: 'writing', labelKey: 'stateWriting', status: 'writing' },
+            { id: 'needsYou', labelKey: 'stateNeedsYou', status: 'needsYou' },
+            { id: 'speaking', labelKey: 'stateSpeaking', voiceState: 'speaking' },
+            { id: 'greet', labelKey: 'stateGreet', isGreet: true },
           ];
 
           const noneOption = HERO_FIGURE_OPTIONS.find((f) => f.id === 'none');
@@ -802,15 +999,12 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                   <div className="customizations-lab__header">
                     <div className="settings-row__copy">
                       <h3 className="settings-row__title">
-                        Vista previa interactiva · {previewTitle}
+                        {t('interactivePreviewTitle', { title: previewTitle })}
                       </h3>
-                      <p>
-                        Mueve el cursor por la ventana para que la mirada óptica te siga, o haz clic
-                        sobre Argos para activar el pulso óptico.
-                      </p>
+                      <p>{t('interactivePreviewDesc')}</p>
                     </div>
                     <div
-                      aria-label="Estados en vivo de la vista previa"
+                      aria-label={t('liveStatesAria')}
                       className="customizations-lab__states"
                       role="group"
                     >
@@ -838,7 +1032,7 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                             }}
                             type="button"
                           >
-                            {pill.label}
+                            {t(pill.labelKey)}
                           </button>
                         );
                       })}
@@ -849,7 +1043,7 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                     {resolvedStyle === 'none' ? (
                       <div className="customizations-lab__minimal-preview">
                         <span className="customizations-figure-tile__none">Aa</span>
-                        <span>Modo minimalista activo (estados vacíos sin figura)</span>
+                        <span>{t('minimalPreviewActive')}</span>
                       </div>
                     ) : (
                       <ThemeHeroFigure
@@ -876,46 +1070,50 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
 
                 <div className="ui-card__row settings-row">
                   <div className="settings-row__copy">
-                    <h3 className="settings-row__title">Color de luz óptica</h3>
-                    <p>
-                      Sincroniza el brillo óptico de Argos con el tema activo o elige un color fijo.
-                    </p>
+                    <h3 className="settings-row__title">{t('opticalColorTitle')}</h3>
+                    <p>{t('opticalColorDesc')}</p>
                   </div>
                   <div
                     className="customizations-indicator-colors"
                     role="group"
-                    aria-label="Color de luz óptica"
+                    aria-label={t('opticalColorAria')}
                   >
-                    {HERO_FIGURE_COLOR_PRESETS.slice(0, 1).map((opt) => (
-                      <button
-                        key={opt.id}
-                        aria-pressed={figureColor === null}
-                        className="customizations-indicator-color-pill"
-                        onClick={() => updateFigure({ color: null })}
-                        type="button"
-                      >
-                        <span
-                          aria-hidden="true"
-                          className="customizations-indicator-color-dot"
-                          style={{ '--swatch-bg': opt.swatch } as React.CSSProperties}
-                        />
-                        <span>{opt.label}</span>
-                      </button>
-                    ))}
+                    {HERO_FIGURE_COLOR_PRESETS.slice(0, 1).map((opt) => {
+                      const labelKey = FIGURE_COLOR_KEYS[opt.id];
+                      const label = labelKey ? t(labelKey) : opt.label;
+                      return (
+                        <button
+                          key={opt.id}
+                          aria-pressed={figureColor === null}
+                          className="customizations-indicator-color-pill"
+                          onClick={() => updateFigure({ color: null })}
+                          type="button"
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="customizations-indicator-color-dot"
+                            style={{ '--swatch-bg': opt.swatch } as React.CSSProperties}
+                          />
+                          <span>{label}</span>
+                        </button>
+                      );
+                    })}
 
                     <span className="customizations-indicator-color-swatches">
                       {HERO_FIGURE_COLOR_PRESETS.slice(1).map((opt) => {
                         const active =
                           Boolean(figureColor && opt.value) &&
                           figureColor!.toLowerCase() === opt.value!.toLowerCase();
+                        const labelKey = FIGURE_COLOR_KEYS[opt.id];
+                        const label = labelKey ? t(labelKey) : opt.label;
                         return (
                           <button
                             key={opt.id}
-                            aria-label={opt.label}
+                            aria-label={label}
                             aria-pressed={active}
                             className="customizations-indicator-swatch"
                             onClick={() => updateFigure({ color: opt.value })}
-                            title={opt.label}
+                            title={label}
                             type="button"
                           >
                             <span
@@ -928,10 +1126,10 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                       })}
                       <ColorPickerPopover
                         active={isCustomFigureColor}
-                        ariaLabel="Color personalizado del visor de Argos"
-                        dialogLabel="Selector de color del visor de Argos"
+                        ariaLabel={t('opticalCustomAria')}
+                        dialogLabel={t('opticalCustomDialogAria')}
                         onChange={(nextHex) => updateFigure({ color: nextHex })}
-                        title="Color personalizado"
+                        title={t('indicatorCustomTitle')}
                         triggerVariant="compact"
                         value={customFigureColorPickerVal}
                       />
@@ -947,6 +1145,9 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                 {ARGOS_FIGURE_OPTIONS.map((variantOpt) => {
                   const active =
                     normalizedStyle !== 'none' && activeCharacterId === variantOpt.id;
+                  const charKeys = CHARACTER_COPY_KEYS[variantOpt.id];
+                  const label = charKeys ? t(charKeys.labelKey) : variantOpt.label;
+                  const blurb = charKeys ? t(charKeys.blurbKey) : variantOpt.blurb;
                   return (
                     <button
                       key={variantOpt.id}
@@ -972,17 +1173,13 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                           variant="card"
                         />
                       </span>
-                      <span className="customizations-figure-tile__label">
-                        {variantOpt.label}
-                      </span>
+                      <span className="customizations-figure-tile__label">{label}</span>
                       {variantOpt.badge && (
                         <span className="customizations-figure-tile__badge">
                           {variantOpt.badge}
                         </span>
                       )}
-                      <span className="customizations-figure-tile__blurb">
-                        {variantOpt.blurb}
-                      </span>
+                      <span className="customizations-figure-tile__blurb">{blurb}</span>
                     </button>
                   );
                 })}
@@ -999,8 +1196,8 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                     <span aria-hidden="true" className="customizations-figure-tile__art">
                       <span className="customizations-figure-tile__none">Aa</span>
                     </span>
-                    <span className="customizations-figure-tile__label">{noneOption.label}</span>
-                    <span className="customizations-figure-tile__blurb">{noneOption.blurb}</span>
+                    <span className="customizations-figure-tile__label">{t('figureNoneShort')}</span>
+                    <span className="customizations-figure-tile__blurb">{t('figureNoneBlurb')}</span>
                   </button>
                 )}
               </div>
@@ -1011,52 +1208,52 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
         <div className="ui-card">
           <SwitchSettingRow
             checked={customizations.figure.showWatermark}
-            description="Proyecta una trama arquitectónica sutil de puntos y aura radial en la esquina del espacio de trabajo."
+            description={t('watermarkDesc')}
             id="figure-watermark-switch"
             onToggle={() => updateFigure({ showWatermark: !customizations.figure.showWatermark })}
-            title="Marca de agua en el fondo"
+            title={t('watermarkTitle')}
           />
         </div>
       </section>
 
       {/* 5. Translucent Surfaces & Contrast */}
       <section className="settings-group">
-        <h2 className="settings-group__title">Superficies translúcidas y contraste</h2>
+        <h2 className="settings-group__title">{t('surfacesHeading')}</h2>
         <div className="ui-card">
           <SwitchSettingRow
             checked={customizations.surface.translucent}
-            description="Activa la translucidez de vidrio esmerilado en barras laterales, paneles, tarjetas, dock derecho y compositores."
+            description={t('translucentDesc')}
             id="surface-translucent-switch"
             onToggle={() => updateSurface({ translucent: !customizations.surface.translucent })}
-            title="Superficies translúcidas (Vidrio esmerilado)"
+            title={t('translucentTitle')}
           />
           <RangeSettingRow
-            description="Controla la opacidad de los paneles esmerilados sobre el fondo de escenario activo."
+            description={t('panelOpacityDesc')}
             id="surface-opacity-slider"
             max={95}
             min={15}
             onChange={(opacity) => updateSurface({ opacity })}
-            title="Opacidad de paneles"
+            title={t('panelOpacityTitle')}
             unit="%"
             value={customizations.surface.opacity}
           />
           <RangeSettingRow
-            description="Controla la intensidad del desenfoque de fondo en las superficies translúcidas."
+            description={t('panelBlurDesc')}
             id="surface-blur-slider"
             max={32}
             min={0}
             onChange={(blur) => updateSurface({ blur })}
-            title="Desenfoque de paneles"
+            title={t('panelBlurTitle')}
             unit="px"
             value={customizations.surface.blur}
           />
           <RangeSettingRow
-            description="Ajusta la definición de los bordes de panel y el contraste del texto secundario en la interfaz."
+            description={t('contrastDesc')}
             id="surface-contrast-slider"
             max={100}
             min={0}
             onChange={(contrast) => updateSurface({ contrast })}
-            title="Contraste"
+            title={t('contrastTitle')}
             unit=""
             value={customizations.surface.contrast}
           />
@@ -1065,46 +1262,47 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
 
       {/* 6. Color Overrides, Daltonized Diffs & Typography */}
       <section className="settings-group">
-        <h2 className="settings-group__title">Personalización avanzada, accesibilidad y tipografía</h2>
+        <h2 className="settings-group__title">{t('advancedHeading')}</h2>
         <div className="ui-card">
           <div className="ui-card__row settings-row settings-row--stacked">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Colores personalizados</h3>
-              <p>Superpone colores personalizados sobre el paquete de tema visual activo.</p>
+              <h3 className="settings-row__title">{t('customColorsTitle')}</h3>
+              <p>{t('customColorsDesc')}</p>
             </div>
             <div className="customizations-color-grid">
               {COLOR_OVERRIDE_FIELDS.map((field) => {
                 const currentVal = customizations.overrides[field.key];
                 const effectiveHex = currentVal ?? field.fallback(activePack);
+                const fieldLabel = t(field.labelKey);
                 return (
                   <div key={field.key} className="customizations-color-chip">
                     <label
                       className="customizations-color-chip__label"
                       htmlFor={`override-color-${field.key}`}
                     >
-                      {field.label}
+                      {fieldLabel}
                     </label>
                     <div className="customizations-color-chip__controls">
                       <ColorPickerPopover
                         active={Boolean(currentVal)}
-                        ariaLabel={`Color personalizado de ${field.label}`}
-                        dialogLabel={`Color de ${field.label}`}
+                        ariaLabel={t('customColorForAria', { label: fieldLabel })}
+                        dialogLabel={t('colorDialogForAria', { label: fieldLabel })}
                         id={`override-color-${field.key}`}
                         onChange={(nextHex) => updateOverrides({ [field.key]: nextHex })}
                         triggerVariant="chip"
                         value={/^#[0-9a-fA-F]{6}$/.test(effectiveHex) ? effectiveHex : '#5c8fff'}
                       />
                       <span className="customizations-color-chip__hex">
-                        {currentVal ?? 'Tema'}
+                        {currentVal ?? t('themeTokenFallback')}
                       </span>
                       {currentVal && (
                         <button
-                          aria-label={`Limpiar color de ${field.label}`}
+                          aria-label={t('clearColorAria', { label: fieldLabel })}
                           className="ghost-button customizations-clear-btn"
                           onClick={() => updateOverrides({ [field.key]: null })}
                           type="button"
                         >
-                          Limpiar
+                          {t('clearAction')}
                         </button>
                       )}
                     </div>
@@ -1116,32 +1314,32 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
 
           <SwitchSettingRow
             checked={customizations.overrides.daltonizedDiffs}
-            description="Asigna azul cerúleo y ámbar cálido de alto contraste a las adiciones y eliminaciones en diffs."
+            description={t('daltonizedDiffsDesc')}
             id="daltonized-diffs-switch"
             onToggle={() =>
               updateOverrides({ daltonizedDiffs: !customizations.overrides.daltonizedDiffs })
             }
-            title="Diffs aptos para daltonismo"
+            title={t('daltonizedDiffsTitle')}
           />
 
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
               <h3 className="settings-row__title" id="ui-font-select-label">
-                Tipografía de interfaz
+                {t('uiFontTitle')}
               </h3>
-              <p>Tipografía principal de la interfaz en barras laterales, chat y configuración.</p>
+              <p>{t('uiFontDesc')}</p>
             </div>
             <div className="settings-row__control settings-row__control--menu">
               <SelectMenu
                 className="settings-select"
-                label="Tipografía de interfaz"
+                label={t('uiFontTitle')}
                 onSelect={(id) => {
                   const chosen = UI_FONT_OPTIONS.find((opt) => opt.id === id);
                   updateOverrides({ uiFont: chosen?.value ?? null });
                 }}
                 rows={UI_FONT_OPTIONS.map((opt) => ({
                   id: opt.id,
-                  title: opt.label,
+                  title: UI_FONT_LABEL_KEYS[opt.id] ? t(UI_FONT_LABEL_KEYS[opt.id]) : opt.label,
                   badge: opt.sample,
                 }))}
                 value={
@@ -1155,21 +1353,21 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
               <h3 className="settings-row__title" id="code-font-select-label">
-                Tipografía de código
+                {t('codeFontTitle')}
               </h3>
-              <p>Fuente monoespaciada para diffs, bloques de código y símbolos en línea.</p>
+              <p>{t('codeFontDesc')}</p>
             </div>
             <div className="settings-row__control settings-row__control--menu">
               <SelectMenu
                 className="settings-select"
-                label="Tipografía de código"
+                label={t('codeFontTitle')}
                 onSelect={(id) => {
                   const chosen = CODE_FONT_OPTIONS.find((opt) => opt.id === id);
                   updateOverrides({ codeFont: chosen?.value ?? null });
                 }}
                 rows={CODE_FONT_OPTIONS.map((opt) => ({
                   id: opt.id,
-                  title: opt.label,
+                  title: CODE_FONT_LABEL_KEYS[opt.id] ? t(CODE_FONT_LABEL_KEYS[opt.id]) : opt.label,
                   badge: opt.sample,
                 }))}
                 value={
@@ -1182,8 +1380,8 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
 
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Restablecer personalización</h3>
-              <p>Limpia los colores y fuentes personalizados manteniendo el paquete activo, o restaura los valores predeterminados.</p>
+              <h3 className="settings-row__title">{t('resetCustomizationTitle')}</h3>
+              <p>{t('resetCustomizationDesc')}</p>
             </div>
             <div className="settings-row__control">
               <button
@@ -1192,14 +1390,14 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                 type="button"
               >
                 <RotateCcwIcon aria-hidden="true" size={13} />
-                Restablecer colores y fuentes
+                {t('resetColorsFontsBtn')}
               </button>
               <button
                 className="ghost-button customizations-btn-md"
                 onClick={() => onResetAllCustomizations?.()}
                 type="button"
               >
-                Restablecer todo
+                {t('resetAllBtn')}
               </button>
             </div>
           </div>
@@ -1208,16 +1406,16 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
 
       {/* 7. Portable Theme Import / Export */}
       <section className="settings-group">
-        <h2 className="settings-group__title">Esquema de tema portable (Importar / Exportar)</h2>
+        <h2 className="settings-group__title">{t('portableHeading')}</h2>
         <div className="ui-card">
           <div className="ui-card__row settings-row settings-row--stacked">
             <div className="settings-row__copy">
               <label className="settings-row__title" htmlFor="theme-import-textarea">
-                Cadena de tema portable o JSON
+                {t('portableLabel')}
               </label>
               <p>
-                Comparte configuraciones usando <code>kite-theme-v1:{'{...}'}</code>, cadenas{' '}
-                <code>*-theme-v1</code> compatibles u objetos JSON de personalización.
+                {t('portableDescPrefix')} <code>kite-theme-v1:{'{...}'}</code>
+                {t('portableDescMid')} <code>*-theme-v1</code> {t('portableDescSuffix')}
               </p>
             </div>
             <div className="customizations-inline-actions">
@@ -1227,22 +1425,22 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                 type="button"
               >
                 <CopyIcon aria-hidden="true" size={13} />
-                {copyFeedback ?? 'Copiar cadena de tema'}
+                {copyFeedbackKey ? t(copyFeedbackKey) : t('copyThemeStringBtn')}
               </button>
               <button
                 className="secondary-button customizations-btn-md"
                 onClick={handleExportJson}
                 type="button"
               >
-                Exportar JSON
+                {t('exportJsonBtn')}
               </button>
             </div>
             <textarea
-              aria-label="Importar cadena de tema o JSON"
+              aria-label={t('importTextareaAria')}
               className="ui-field ui-field--area customizations-import-textarea"
               id="theme-import-textarea"
               onChange={(e) => setImportDraft(e.target.value)}
-              placeholder='Pega kite-theme-v1:{...} o {"overrides":{"accent":"#38bdf8"}}'
+              placeholder={t('importTextareaPlaceholder')}
               rows={3}
               value={importDraft}
             />
@@ -1252,14 +1450,16 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                 onClick={handleImportTheme}
                 type="button"
               >
-                Importar tema
+                {t('importThemeBtn')}
               </button>
               {importStatus && (
                 <span
                   className={`customizations-status customizations-status--${importStatus.tone}`}
                   role="status"
                 >
-                  {importStatus.text}
+                  {'key' in importStatus
+                    ? t(importStatus.key, importStatus.params)
+                    : importStatus.rawText}
                 </span>
               )}
             </div>

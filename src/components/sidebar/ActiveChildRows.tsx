@@ -8,14 +8,16 @@ import {
   SUBAGENT_INSPECTION_CHANGE_EVENT,
   type OpenRightDockSubagentDetail,
 } from '../../lib/subagentNav';
+import { useMessages } from '../../lib/i18n/react';
+import { sidebarNavigationMessages } from '../../lib/i18n/messages/sidebarNavigation';
 import {
   humanizeActivityText,
   plainPreviewLine,
 } from '../views/chat/subagentRunHelpers';
 import {
-  childAttentionLabel,
   childDisplayLabel,
   classifyChildAttention,
+  type ChildAttentionKind,
 } from '../views/chat/threadInteraction';
 import type { SidebarChildSubagentItem } from './types';
 
@@ -55,6 +57,20 @@ export const ActiveChildRows: React.FC<ActiveChildRowsProps> = ({
 }) => {
   const [showAll, setShowAll] = useState(false);
   const activeInspection = useActiveInspection();
+  const { t } = useMessages(sidebarNavigationMessages);
+
+  const getAttentionLabel = (kind: ChildAttentionKind): string => {
+    switch (kind) {
+      case 'approval':
+        return t('childAttentionApproval');
+      case 'input':
+        return t('childAttentionInput');
+      case 'running':
+        return t('childAttentionRunning');
+      case 'blocked':
+        return t('childAttentionBlocked');
+    }
+  };
 
   useEffect(() => {
     if (childrenList.length <= DEFAULT_VISIBLE_CHILD_ROWS && showAll) {
@@ -73,11 +89,11 @@ export const ActiveChildRows: React.FC<ActiveChildRowsProps> = ({
     <div
       className="chat-thread-children"
       role="group"
-      aria-label={`Active subagents for ${parentTitle}`}
+      aria-label={t('activeSubagentsFor', { title: parentTitle })}
     >
       {visibleChildren.map((child) => {
         const attention = classifyChildAttention(child);
-        const statusLabel = childAttentionLabel(attention);
+        const statusLabel = getAttentionLabel(attention);
         const label = childDisplayLabel(child);
         const activityPreview = child.latestActivity
           ? plainPreviewLine(humanizeActivityText(child.latestActivity))
@@ -110,8 +126,15 @@ export const ActiveChildRows: React.FC<ActiveChildRowsProps> = ({
             aria-label={`${label}, ${statusLabel}`}
             title={
               showActivity
-                ? `Inspect ${label} (${child.provider || 'antigravity'}) · ${activityPreview}`
-                : `Inspect ${label} (${child.provider || 'antigravity'}) in Subagents dock`
+                ? t('inspectSubagentWithActivity', {
+                    label,
+                    provider: child.provider || 'antigravity',
+                    activity: activityPreview,
+                  })
+                : t('inspectSubagentInDock', {
+                    label,
+                    provider: child.provider || 'antigravity',
+                  })
             }
             onClick={() => {
               if (selectedThreadId !== parentId) {
@@ -168,7 +191,7 @@ export const ActiveChildRows: React.FC<ActiveChildRowsProps> = ({
           aria-expanded={showAll}
           onClick={() => setShowAll((prev) => !prev)}
         >
-          {showAll ? 'Show less' : `+${hiddenCount} more`}
+          {showAll ? t('showLess') : t('moreCount', { count: hiddenCount })}
         </button>
       )}
     </div>

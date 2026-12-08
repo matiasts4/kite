@@ -1,6 +1,7 @@
 import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
 import { DIFF_SURFACE_THEME_UNSAFE_CSS } from '../../lib/diffs/diffRendering';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, act } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import {
   MAX_BLURRED_BACKDROP_CACHE_ENTRIES,
   StageBackdrop,
@@ -588,6 +589,27 @@ describe('StageBackdrop & ThemeHeroFigure visual components', () => {
       expect(screen.getByTestId('stage-backdrop').getAttribute('data-backdrop-preblurred')).toBeNull();
     } finally {
       URL.revokeObjectURL = originalRevoke;
+    }
+  });
+
+  it('switches ThemeHeroFigure aria-label and image alt text live between English and Spanish', () => {
+    resetAppLocaleForTests('en');
+    try {
+      render(<ThemeHeroFigure character="argos-hound-profile" figure="argos-presence" variant="hero" />);
+      const fig = screen.getByTestId('theme-hero-figure-argos-presence');
+      expect(fig).toHaveAttribute('aria-label', 'Interact with Argos Perfil');
+      expect(fig).toHaveAttribute('title', 'Click to trigger Argos optical pulse');
+      expect(screen.getByAltText('Argos Profile · Geometric Hound')).toBeInTheDocument();
+
+      act(() => {
+        setAppLocale('es');
+      });
+
+      expect(fig).toHaveAttribute('aria-label', 'Interactuar con Argos Perfil');
+      expect(fig).toHaveAttribute('title', 'Haz clic para activar el pulso óptico de Argos');
+      expect(screen.getByAltText('Argos Perfil · Sabueso Geométrico')).toBeInTheDocument();
+    } finally {
+      resetAppLocaleForTests();
     }
   });
 });

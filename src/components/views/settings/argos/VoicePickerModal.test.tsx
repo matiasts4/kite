@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { VoicePickerModal } from './VoicePickerModal';
 import { VOICE_PRESETS } from '../../../../lib/operator/config/voicePalettes';
+import { resetAppLocaleForTests, setAppLocale } from '../../../../lib/i18n';
 
 describe('VoicePickerModal — Interactive Voice Carousel & Preview (T8 / S8)', () => {
   let originalAudioContext: unknown;
@@ -18,6 +19,8 @@ describe('VoicePickerModal — Interactive Voice Carousel & Preview (T8 / S8)', 
   let mockAudioState: AudioContextState;
 
   beforeEach(() => {
+    localStorage.clear();
+    resetAppLocaleForTests('es');
     vi.useFakeTimers();
     originalAudioContext = (window as any).AudioContext;
     originalWebkitAudioContext = (window as any).webkitAudioContext;
@@ -66,6 +69,7 @@ describe('VoicePickerModal — Interactive Voice Carousel & Preview (T8 / S8)', 
   });
 
   afterEach(() => {
+    resetAppLocaleForTests();
     (window as any).AudioContext = originalAudioContext;
     (window as any).webkitAudioContext = originalWebkitAudioContext;
     vi.useRealTimers();
@@ -98,7 +102,7 @@ describe('VoicePickerModal — Interactive Voice Carousel & Preview (T8 / S8)', 
     expect(dialog).toHaveAttribute('aria-modal', 'true');
 
     const orb = screen.getByTestId('zed-orb');
-    expect(orb).toHaveAttribute('data-figure', 'plasma-orb');
+    expect(orb).toHaveAttribute('data-figure', 'argos-emblem');
     expect(orb).toHaveAttribute('data-state', 'listening');
 
     expect(screen.getByTestId('voice-picker-name')).toHaveTextContent('Vega');
@@ -250,5 +254,29 @@ describe('VoicePickerModal — Interactive Voice Carousel & Preview (T8 / S8)', 
     const backdrop = screen.getByTestId('voice-picker').parentElement as HTMLElement;
     fireEvent.click(backdrop);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('switches modal title, tone, and CTA live between en and es', () => {
+    resetAppLocaleForTests('en');
+    render(
+      <VoicePickerModal
+        isOpen={true}
+        initialVoice="vega"
+        onClose={vi.fn()}
+        onSelectVoice={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Choose Argos voice')).toBeInTheDocument();
+    expect(screen.getByText('Calm and precise')).toBeInTheDocument();
+    expect(screen.getByTestId('voice-picker-use')).toHaveTextContent('Use Vega');
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Elegir voz de Argos')).toBeInTheDocument();
+    expect(screen.getByText('Serena y precisa')).toBeInTheDocument();
+    expect(screen.getByTestId('voice-picker-use')).toHaveTextContent('Usar Vega');
   });
 });

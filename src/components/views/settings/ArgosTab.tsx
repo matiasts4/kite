@@ -49,6 +49,11 @@ import { ArgosAudioSection } from './argos/ArgosAudioSection';
 import { ArgosPersonaSection } from './argos/ArgosPersonaSection';
 import { ArgosMemorySection } from './argos/ArgosMemorySection';
 import { BrainIcon, CircleUserRoundIcon, GaugeIcon, GlobeIcon, MicIcon } from './icons';
+import { useMessages } from '../../../lib/i18n';
+import {
+  settingsVoiceArgosMessages,
+  type SettingsVoiceArgosKey,
+} from '../../../lib/i18n/messages/settingsVoiceArgos';
 
 const DEBOUNCED_CONFIG_KEYS = new Set<keyof OperatorConfig>([
   'opencodeApiKey',
@@ -81,10 +86,14 @@ const DEBOUNCED_PERSONA_KEYS = new Set<keyof ArgosPersonaConfig>([
 
 type ArgosSectionId = 'provider' | 'latency' | 'voice' | 'persona' | 'memory';
 
-const ARGOS_SECTIONS: { id: ArgosSectionId; label: string; icon: React.ReactNode }[] = [
+const ARGOS_SECTION_DEFS: {
+  id: ArgosSectionId;
+  labelKey: SettingsVoiceArgosKey;
+  icon: React.ReactNode;
+}[] = [
   {
     id: 'provider',
-    label: 'Proveedor',
+    labelKey: 'argosSectionProvider',
     icon: (
       <span aria-hidden="true">
         <GlobeIcon size={14} />
@@ -93,7 +102,7 @@ const ARGOS_SECTIONS: { id: ArgosSectionId; label: string; icon: React.ReactNode
   },
   {
     id: 'latency',
-    label: 'Latencia',
+    labelKey: 'argosSectionLatency',
     icon: (
       <span aria-hidden="true">
         <GaugeIcon size={14} />
@@ -102,7 +111,7 @@ const ARGOS_SECTIONS: { id: ArgosSectionId; label: string; icon: React.ReactNode
   },
   {
     id: 'voice',
-    label: 'Voz',
+    labelKey: 'argosSectionVoice',
     icon: (
       <span aria-hidden="true">
         <MicIcon size={14} />
@@ -111,7 +120,7 @@ const ARGOS_SECTIONS: { id: ArgosSectionId; label: string; icon: React.ReactNode
   },
   {
     id: 'persona',
-    label: 'Persona',
+    labelKey: 'argosSectionPersona',
     icon: (
       <span aria-hidden="true">
         <CircleUserRoundIcon size={14} />
@@ -120,7 +129,7 @@ const ARGOS_SECTIONS: { id: ArgosSectionId; label: string; icon: React.ReactNode
   },
   {
     id: 'memory',
-    label: 'Memoria',
+    labelKey: 'argosSectionMemory',
     icon: (
       <span aria-hidden="true">
         <BrainIcon size={14} />
@@ -130,7 +139,9 @@ const ARGOS_SECTIONS: { id: ArgosSectionId; label: string; icon: React.ReactNode
 ];
 
 export const ArgosTab: React.FC = () => {
+  const { locale, t } = useMessages(settingsVoiceArgosMessages);
   const [section, setSection] = useState<ArgosSectionId>('provider');
+  const [previewState, setPreviewState] = useState<'connected' | 'listening' | 'thinking' | 'speaking'>('connected');
   const [config, setConfig] = useState<OperatorConfig>(() => loadOperatorConfig());
   const [records, setRecords] = useState(() => loadLatencyRecords());
   const [memoryNotes, setMemoryNotes] = useState<ArgosMemoryNote[]>(() => loadArgosMemoryNotes());
@@ -196,13 +207,13 @@ export const ArgosTab: React.FC = () => {
       {
         id: config.opencodeModel,
         label: config.opencodeModel,
-        tier: 'Activo',
-        badge: 'Activo',
-        description: 'Modelo configurado',
+        tier: t('active'),
+        badge: t('active'),
+        description: t('argosConfiguredModelDesc'),
       },
       ...modelsList,
     ];
-  }, [modelsList, config.opencodeModel]);
+  }, [modelsList, config.opencodeModel, t]);
 
   const effectiveVercelModels = useMemo(() => {
     if (!config.vercelModel) return vercelModelsList;
@@ -212,13 +223,13 @@ export const ArgosTab: React.FC = () => {
       {
         id: config.vercelModel,
         label: config.vercelModel,
-        tier: 'Activo',
-        badge: 'Activo',
-        description: 'Modelo configurado',
+        tier: t('active'),
+        badge: t('active'),
+        description: t('argosConfiguredModelDesc'),
       },
       ...vercelModelsList,
     ];
-  }, [vercelModelsList, config.vercelModel]);
+  }, [vercelModelsList, config.vercelModel, t]);
 
   const effectiveCloudflareModels = useMemo(() => {
     const custom = config.cloudflareModel?.trim();
@@ -229,14 +240,14 @@ export const ArgosTab: React.FC = () => {
     return [
       {
         id: custom,
-        label: `${custom} (personalizado)`,
-        badge: 'Custom',
+        label: t('argosCustomModelLabel', { id: custom }),
+        badge: t('argosCustomBadge'),
         tier: 'Cloudflare Custom',
-        description: 'Modelo especificado manualmente.',
+        description: t('argosManualModelDesc'),
       },
       ...cloudflareModelsList,
     ];
-  }, [config.cloudflareModel, cloudflareModelsList]);
+  }, [config.cloudflareModel, cloudflareModelsList, t]);
 
   const effectiveAntigravityModels = useMemo(() => {
     const custom = config.antigravityModel?.trim();
@@ -247,14 +258,14 @@ export const ArgosTab: React.FC = () => {
     return [
       {
         id: custom,
-        label: `${custom} (personalizado)`,
-        badge: 'Custom',
+        label: t('argosCustomModelLabel', { id: custom }),
+        badge: t('argosCustomBadge'),
         tier: 'Antigravity Custom',
-        description: 'Modelo especificado manualmente.',
+        description: t('argosManualModelDesc'),
       },
       ...antigravityModelsList,
     ];
-  }, [config.antigravityModel, antigravityModelsList]);
+  }, [config.antigravityModel, antigravityModelsList, t]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -345,12 +356,12 @@ export const ArgosTab: React.FC = () => {
     }
     setTestingVoice(true);
     try {
-      const sampleText = `Hola, soy ${persona.name || 'Argos'}. Tu asistente está listo para ayudarte con tus tareas y terminales.`;
+      const sampleText = t('argosSampleSpeech', { name: persona.name || 'Argos' });
       if (ttsNarrator && typeof ttsNarrator.speak === 'function') {
         await ttsNarrator.speak(sampleText, {
           voiceName: persona.voice,
           rate: config.ttsRate || 1.0,
-          lang: persona.language === 'en' ? 'en-US' : 'es-ES',
+          lang: persona.language === 'en' ? 'en-US' : locale === 'en' ? 'en-US' : 'es-ES',
           engine: config.ttsEngine,
           elevenlabsApiKey: config.elevenlabsApiKey,
           elevenlabsModel: config.elevenlabsModel,
@@ -360,14 +371,14 @@ export const ArgosTab: React.FC = () => {
           onEnd: () => setTestingVoice(false),
           onError: () => {
             setTestingVoice(false);
-            toast.error('Prueba de voz fallida', 'Verifica la clave de ElevenLabs o el dispositivo de audio.');
+            toast.error(t('argosVoiceTestFailedTitle'), t('argosVoiceTestFailedBody'));
           },
         });
         const probe = getLastTtsPlaybackProbe();
         if (config.ttsEngine === 'elevenlabs' && probe?.engine === 'browser') {
           toast.error(
-            'ElevenLabs no respondió (usando voz local)',
-            probe.fallbackReason || 'Verifica tu API key, cuota o modelo de ElevenLabs.'
+            t('argosVoiceFallbackTitle'),
+            probe.fallbackReason || t('argosVoiceFallbackBody')
           );
         }
       } else {
@@ -457,11 +468,11 @@ export const ArgosTab: React.FC = () => {
       setOpenCodeSavedAt(fetched.savedAt);
       setTestMessage(
         fetched.fresh
-          ? `Lista actualizada: ${fetched.models.length} modelos de OpenCode Go. Queda guardada hasta que vuelvas a actualizar.`
+          ? t('argosSyncOpenCodeOk', { count: fetched.models.length })
           : fetched.detail
       );
     } catch (err: any) {
-      setTestMessage(`Error al sincronizar modelos: ${err?.message ?? String(err)}`);
+      setTestMessage(t('argosSyncOpenCodeErr', { error: err?.message ?? String(err) }));
     } finally {
       setSyncingModels(false);
     }
@@ -476,11 +487,11 @@ export const ArgosTab: React.FC = () => {
       setVercelSavedAt(fetched.savedAt);
       setTestMessage(
         fetched.fresh
-          ? `Lista actualizada: ${fetched.models.length} modelos de Vercel. Queda guardada hasta que vuelvas a actualizar.`
+          ? t('argosSyncVercelOk', { count: fetched.models.length })
           : fetched.detail
       );
     } catch (err: any) {
-      setTestMessage(`Error al sincronizar modelos de Vercel: ${err?.message ?? String(err)}`);
+      setTestMessage(t('argosSyncVercelErr', { error: err?.message ?? String(err) }));
     } finally {
       setSyncingVercelModels(false);
     }
@@ -499,11 +510,11 @@ export const ArgosTab: React.FC = () => {
       setCloudflareSavedAt(fetched.savedAt);
       setTestMessage(
         fetched.fresh
-          ? `Lista actualizada: ${fetched.models.length} modelos de Cloudflare Workers AI. Queda guardada hasta que vuelvas a actualizar.`
+          ? t('argosSyncCloudflareOk', { count: fetched.models.length })
           : fetched.detail
       );
     } catch (err: any) {
-      setTestMessage(`Error al sincronizar modelos de Cloudflare: ${err?.message ?? String(err)}`);
+      setTestMessage(t('argosSyncCloudflareErr', { error: err?.message ?? String(err) }));
     } finally {
       setSyncingCloudflareModels(false);
     }
@@ -518,11 +529,11 @@ export const ArgosTab: React.FC = () => {
       setAntigravitySavedAt(fetched.savedAt);
       setTestMessage(
         fetched.fresh
-          ? `Lista actualizada: ${fetched.models.length} modelos de tu suscripción Antigravity. Queda guardada hasta que vuelvas a actualizar.`
+          ? t('argosSyncAntigravityOk', { count: fetched.models.length })
           : fetched.detail
       );
     } catch (err: any) {
-      setTestMessage(`Error al sincronizar modelos de Antigravity: ${err?.message ?? String(err)}`);
+      setTestMessage(t('argosSyncAntigravityErr', { error: err?.message ?? String(err) }));
     } finally {
       setSyncingAntigravityModels(false);
     }
@@ -531,7 +542,7 @@ export const ArgosTab: React.FC = () => {
   const handleClearMetrics = () => {
     saveLatencyRecords([]);
     setRecords([]);
-    setTestMessage('Historial de latencia reiniciado.');
+    setTestMessage(t('argosLatencyCleared'));
   };
 
   const handleAddMemoryNote = () => {
@@ -562,12 +573,12 @@ export const ArgosTab: React.FC = () => {
     const status = await registerOsCompanionGlobalShortcut(target);
     setCompanionShortcutStatus(status);
     if (status.error) {
-      toast.error('No se pudo registrar el atajo global en el SO', status.error);
+      toast.error(t('argosCompanionErr'), status.error);
     } else {
       toast.success(
         status.registered
-          ? `Atajo global "${status.shortcut}" registrado`
-          : `Atajo "${status.shortcut}" guardado (modo ventana local)`
+          ? t('argosCompanionSavedGlobal', { shortcut: status.shortcut })
+          : t('argosCompanionSavedLocal', { shortcut: status.shortcut })
       );
     }
   };
@@ -619,18 +630,19 @@ export const ArgosTab: React.FC = () => {
       <>
         <ArgosAudioSection config={config} onFieldChange={handleFieldChange} />
         <section className="settings-group" data-testid="argos-companion-shortcut-section">
-          <h2 className="settings-group__title">Atajo Global de Companion (Sistema)</h2>
+          <h2 className="settings-group__title">{t('argosCompanionHeading')}</h2>
           <div className="ui-card">
             <div className="ui-card__row settings-row settings-row--stacked">
               <div className="settings-row__copy">
-                <h3 className="settings-row__title">Invocación global del Companion Bar</h3>
+                <h3 className="settings-row__title">{t('argosCompanionTitle')}</h3>
                 <p>
-                  Trae al frente y abre Argos Companion incluso con Kite Code minimizado o sin foco.
-                  Estado:{' '}
+                  {t('argosCompanionDescPrefix')}{' '}
                   <strong>
                     {companionShortcutStatus?.registered
-                      ? `Global OS activo (${companionShortcutStatus.shortcut})`
-                      : `Ventana local (${companionShortcut})`}
+                      ? t('argosCompanionStatusGlobal', {
+                          shortcut: companionShortcutStatus.shortcut,
+                        })
+                      : t('argosCompanionStatusLocal', { shortcut: companionShortcut })}
                   </strong>
                   {companionShortcutStatus?.error ? ` — ${companionShortcutStatus.error}` : ''}
                 </p>
@@ -643,21 +655,21 @@ export const ArgosTab: React.FC = () => {
                     value={companionShortcut}
                     onChange={(e) => setCompanionShortcut(e.target.value)}
                     placeholder={DEFAULT_COMPANION_GLOBAL_SHORTCUT}
-                    aria-label="Atajo global de Companion"
+                    aria-label={t('argosCompanionInputAria')}
                   />
                   <button
                     type="button"
                     className="settings-control ui-button"
                     onClick={() => void handleSaveCompanionShortcut(DEFAULT_COMPANION_GLOBAL_SHORTCUT)}
                   >
-                    Restablecer
+                    {t('reset')}
                   </button>
                   <button
                     type="button"
                     className="settings-control ui-button ui-button--primary"
                     onClick={() => void handleSaveCompanionShortcut()}
                   >
-                    Guardar atajo
+                    {t('argosCompanionSaveBtn')}
                   </button>
                 </div>
               </div>
@@ -675,6 +687,8 @@ export const ArgosTab: React.FC = () => {
         testingVoice={testingVoice}
         onTestVoice={handleTestVoice}
         openingPreview={openingPreview}
+        previewState={previewState}
+        onPreviewStateChange={setPreviewState}
       />
     ) : (
       <ArgosMemorySection
@@ -709,11 +723,11 @@ export const ArgosTab: React.FC = () => {
       event.key === 'Home'
         ? 0
         : event.key === 'End'
-          ? ARGOS_SECTIONS.length - 1
+          ? ARGOS_SECTION_DEFS.length - 1
           : event.key === 'ArrowRight'
-            ? Math.min(index + 1, ARGOS_SECTIONS.length - 1)
+            ? Math.min(index + 1, ARGOS_SECTION_DEFS.length - 1)
             : Math.max(index - 1, 0);
-    const next = ARGOS_SECTIONS[nextIndex];
+    const next = ARGOS_SECTION_DEFS[nextIndex];
     if (!next || next.id === section) return;
     selectSection(next.id);
     const buttons = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
@@ -729,11 +743,12 @@ export const ArgosTab: React.FC = () => {
         config={config}
         savedToast={savedToast}
         testingProvider={testingProvider}
+        previewState={previewState}
         onRunProbe={handleRunProbe}
       />
 
-      <nav className="zed-section-nav" aria-label="Secciones del asistente">
-        {ARGOS_SECTIONS.map((item, index) => {
+      <nav className="zed-section-nav" aria-label={t('argosNavAria')}>
+        {ARGOS_SECTION_DEFS.map((item, index) => {
           const selected = item.id === section;
           return (
             <button
@@ -755,7 +770,7 @@ export const ArgosTab: React.FC = () => {
                 />
               ) : null}
               {item.icon}
-              <span>{item.label}</span>
+              <span>{t(item.labelKey)}</span>
             </button>
           );
         })}

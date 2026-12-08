@@ -12,6 +12,8 @@ import type { ConnectionSummary } from '../../../../lib/ipc';
 import { ModelSearchField } from './ModelSearchField';
 import { BrandLogo } from '../../../ui/BrandLogo';
 import { SettingsMasterDetail, SettingsMasterDetailList } from '../SettingsMasterDetail';
+import { useMessages } from '../../../../lib/i18n';
+import { settingsVoiceArgosMessages } from '../../../../lib/i18n/messages/settingsVoiceArgos';
 
 export interface ArgosProvidersSectionProps {
   config: OperatorConfig;
@@ -82,6 +84,7 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
   antigravitySavedAt,
   onSyncAntigravityModels,
 }) => {
+  const { t } = useMessages(settingsVoiceArgosMessages);
   const [verifiedChatConnections, setVerifiedChatConnections] = useState<ConnectionSummary[]>([]);
 
   useEffect(() => {
@@ -100,9 +103,9 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
         return (
           <>
             <p className="zed-provider__note">
-              Usa tu suscripción OpenCode Go a través del gateway oficial. Si ya iniciaste sesión
-              con <code>opencode auth login opencode-go</code>, la credencial se resuelve sola y no
-              hace falta pegarla acá.
+              {t('providersOpenCodeNoteBefore')}
+              <code>opencode auth login opencode-go</code>
+              {t('providersOpenCodeNoteAfter')}
             </p>
 
             <div className="zed-provider__toolbar">
@@ -112,7 +115,7 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
                 disabled={syncingModels}
                 onClick={onSyncModels}
               >
-                {syncingModels ? 'Actualizando...' : 'Actualizar lista'}
+                {syncingModels ? t('refreshing') : t('refreshList')}
               </button>
               <button
                 type="button"
@@ -120,7 +123,7 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
                 disabled={testingProvider !== null}
                 onClick={() => void onRunProbe('opencode')}
               >
-                {testingProvider === 'opencode' ? 'Probando...' : 'Probar OpenCode Go'}
+                {testingProvider === 'opencode' ? t('testing') : t('providersTestOpenCode')}
               </button>
             </div>
 
@@ -128,7 +131,7 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
               <div>
                 <div className="settings-row settings-row--stacked">
                   <div className="settings-row__copy">
-                    <h3 className="settings-row__title">API Key de OpenCode Go (opcional)</h3>
+                    <h3 className="settings-row__title">{t('providersOpenCodeKeyLabel')}</h3>
                   </div>
                   <div className="settings-row__control">
                     <div className="settings-credential">
@@ -140,39 +143,42 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
                         placeholder="oc_sk_..."
                         autoComplete="off"
                         spellCheck={false}
-                        aria-label="API Key de OpenCode Go (opcional)"
+                        aria-label={t('providersOpenCodeKeyLabel')}
                       />
                       <button
                         type="button"
                         className="settings-control ui-button"
                         onClick={() => onToggleApiKey('opencode')}
-                        title={showApiKeys.opencode ? 'Ocultar API Key' : 'Mostrar API Key'}
+                        title={showApiKeys.opencode ? t('hideApiKey') : t('showApiKey')}
                       >
-                        {showApiKeys.opencode ? 'Ocultar' : 'Ver'}
+                        {showApiKeys.opencode ? t('hide') : t('show')}
                       </button>
                     </div>
                   </div>
                 </div>
                 {config.opencodeApiKey ? (
                   <span style={{ fontSize: '11px', color: 'var(--status-running, #4ade80)', display: 'inline-flex', alignItems: 'center', gap: '4px', marginTop: '4px' }}>
-                    Guardada en Bóveda Local SQLite
+                    {t('vaultSaved')}
                   </span>
                 ) : openCodeGoCredential?.available ? (
                   <span style={{ fontSize: '11px', color: 'var(--status-running, #4ade80)', display: 'block', marginTop: '4px' }}>
-                    Credencial detectada en OpenCode CLI ({openCodeGoCredential.source}). El campo
-                    puede quedar vacío.
+                    {t('providersOpenCodeCliFound', { source: openCodeGoCredential.source ?? '' })}
                   </span>
                 ) : (
                   <span style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '4px', display: 'block' }}>
-                    Ejecutá <code>opencode auth login opencode-go</code> o pegá una key{' '}
-                    <code>oc_sk_...</code>. También se acepta <code>OPENCODE_API_KEY</code>.
+                    {t('providersOpenCodeCliHintPrefix')}
+                    <code>opencode auth login opencode-go</code>
+                    {t('providersOpenCodeCliHintMid')}
+                    <code>oc_sk_...</code>
+                    {t('providersOpenCodeCliHintEnd')}
+                    <code>OPENCODE_API_KEY</code>.
                   </span>
                 )}
               </div>
 
               <div>
                 <label className="zed-settings__label" style={{ display: 'block', marginBottom: 5 }}>
-                  Base URL del gateway Go
+                  {t('providersOpenCodeBaseUrlLabel')}
                 </label>
                 <input
                   type="text"
@@ -183,23 +189,27 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
                   style={{ width: '100%' }}
                 />
                 <span style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '4px', display: 'block' }}>
-                  Debe ser la ruta de la suscripción: <code>/inference/go/openai/v1</code>. La ruta
-                  <code> /inference/v1</code> factura pay-as-you-go y devuelve 402.
+                  {t('providersOpenCodeBaseUrlHintPrefix')}
+                  <code>/inference/go/openai/v1</code>
+                  {t('providersOpenCodeBaseUrlHintMid')}
+                  <code> /inference/v1</code>
+                  {t('providersOpenCodeBaseUrlHintEnd')}
                 </span>
               </div>
             </div>
 
             <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 11, color: 'var(--text-secondary)' }}>
               <span>
-                Sesión Go: <code>{config.opencodeSessionId || 'se genera automáticamente'}</code>
+                {t('providersOpenCodeSessionLabel')}{' '}
+                <code>{config.opencodeSessionId || t('providersOpenCodeSessionAuto')}</code>
               </span>
               <span>
-                Header requerido: <code>x-opencode-session</code>
+                {t('providersOpenCodeHeaderLabel')} <code>x-opencode-session</code>
               </span>
             </div>
 
             <ModelSearchField
-              label="Modelo de OpenCode"
+              label={t('providersModelOpenCodeLabel')}
               models={effectiveOpenCodeModels}
               value={config.opencodeModel}
               savedAt={openCodeSavedAt}
@@ -213,7 +223,7 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
             />
             <div>
               <label className="zed-settings__label" htmlFor="opencode-model-id" style={{ display: 'block', marginBottom: 5 }}>
-                Id exacto
+                {t('providersExactIdLabel')}
               </label>
               <input
                 id="opencode-model-id"
@@ -222,7 +232,7 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
                 value={config.opencodeModel}
                 onChange={(e) => onFieldChange('opencodeModel', e.target.value)}
                 placeholder="deepseek-v4.1-flash"
-                title="Pega un id que no esté en la lista"
+                title={t('providersExactIdTitle')}
                 style={{ width: '100%' }}
               />
             </div>
@@ -232,10 +242,7 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
       case 'vercel':
         return (
           <>
-            <p className="zed-provider__note">
-              Acceso unificado con streaming para DeepSeek, OpenAI, Anthropic y Google con capa
-              gratuita y baja latencia.
-            </p>
+            <p className="zed-provider__note">{t('providersVercelNote')}</p>
 
             <div className="zed-provider__toolbar">
               <button
@@ -243,9 +250,9 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
                 className="secondary-button"
                 disabled={syncingVercelModels}
                 onClick={onSyncVercelModels}
-                title="Obtener catálogo actualizado de modelos desde Vercel AI Gateway"
+                title={t('providersVercelSyncTitle')}
               >
-                {syncingVercelModels ? 'Actualizando...' : 'Actualizar lista'}
+                {syncingVercelModels ? t('refreshing') : t('refreshList')}
               </button>
               <button
                 type="button"
@@ -253,7 +260,7 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
                 disabled={testingProvider !== null}
                 onClick={() => void onRunProbe('vercel')}
               >
-                {testingProvider === 'vercel' ? 'Probando...' : 'Probar Vercel'}
+                {testingProvider === 'vercel' ? t('testing') : t('providersTestVercel')}
               </button>
             </div>
 
@@ -261,7 +268,7 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
               <div>
                 <div className="settings-row settings-row--stacked">
                   <div className="settings-row__copy">
-                    <h3 className="settings-row__title">Vercel AI Gateway API Key</h3>
+                    <h3 className="settings-row__title">{t('providersVercelKeyLabel')}</h3>
                   </div>
                   <div className="settings-row__control">
                     <div className="settings-credential">
@@ -273,33 +280,33 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
                         placeholder="vck_..."
                         autoComplete="off"
                         spellCheck={false}
-                        aria-label="Vercel AI Gateway API Key"
+                        aria-label={t('providersVercelKeyLabel')}
                       />
                       <button
                         type="button"
                         className="settings-control ui-button"
                         onClick={() => onToggleApiKey('vercel')}
-                        title={showApiKeys.vercel ? 'Ocultar API Key' : 'Mostrar API Key'}
+                        title={showApiKeys.vercel ? t('hideApiKey') : t('showApiKey')}
                       >
-                        {showApiKeys.vercel ? 'Ocultar' : 'Ver'}
+                        {showApiKeys.vercel ? t('hide') : t('show')}
                       </button>
                     </div>
                   </div>
                 </div>
                 {config.vercelApiKey ? (
                   <span style={{ fontSize: '11px', color: 'var(--status-running, #4ade80)', display: 'inline-flex', alignItems: 'center', gap: '4px', marginTop: '4px' }}>
-                    Protegida en Bóveda Local SQLite
+                    {t('vaultProtected')}
                   </span>
                 ) : (
                   <span style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '4px', display: 'block' }}>
-                    Clave de API de Vercel AI Gateway (vck_...).
+                    {t('providersVercelKeyHint')}
                   </span>
                 )}
               </div>
 
               <div>
                 <label className="zed-settings__label" style={{ display: 'block', marginBottom: 5 }}>
-                  Vercel AI Gateway Base URL
+                  {t('providersVercelBaseUrlLabel')}
                 </label>
                 <input
                   type="text"
@@ -313,7 +320,7 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
             </div>
 
             <ModelSearchField
-              label="Modelo de Vercel AI Gateway"
+              label={t('providersModelVercelLabel')}
               models={effectiveVercelModels}
               value={config.vercelModel}
               savedAt={vercelSavedAt}
@@ -327,7 +334,7 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
             />
             <div>
               <label className="zed-settings__label" htmlFor="vercel-model-id" style={{ display: 'block', marginBottom: 5 }}>
-                Id exacto
+                {t('providersExactIdLabel')}
               </label>
               <input
                 id="vercel-model-id"
@@ -336,7 +343,7 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
                 value={config.vercelModel}
                 onChange={(e) => onFieldChange('vercelModel', e.target.value)}
                 placeholder="deepseek/deepseek-chat"
-                title="Pega un id que no esté en la lista"
+                title={t('providersExactIdTitle')}
                 style={{ width: '100%' }}
               />
             </div>
@@ -346,10 +353,7 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
       case 'cloudflare':
         return (
           <>
-            <p className="zed-provider__note">
-              Inferencia edge en más de 300 ubicaciones. 10.000 neuronas gratis por día con modelos
-              como Llama 3.1 8B, DeepSeek R1 y Qwen Coder.
-            </p>
+            <p className="zed-provider__note">{t('providersCloudflareNote')}</p>
 
             <div className="zed-provider__toolbar">
               <button
@@ -357,9 +361,9 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
                 className="secondary-button"
                 disabled={syncingCloudflareModels}
                 onClick={onSyncCloudflareModels}
-                title="Obtener catálogo actualizado de modelos desde Cloudflare Workers AI"
+                title={t('providersCloudflareSyncTitle')}
               >
-                {syncingCloudflareModels ? 'Actualizando...' : 'Actualizar lista'}
+                {syncingCloudflareModels ? t('refreshing') : t('refreshList')}
               </button>
               <button
                 type="button"
@@ -367,26 +371,26 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
                 disabled={testingProvider !== null}
                 onClick={() => void onRunProbe('cloudflare')}
               >
-                {testingProvider === 'cloudflare' ? 'Probando...' : 'Probar Cloudflare'}
+                {testingProvider === 'cloudflare' ? t('testing') : t('providersTestCloudflare')}
               </button>
             </div>
 
             <div className="zed-provider__grid">
               <div>
                 <label className="zed-settings__label" style={{ display: 'block', marginBottom: 5 }}>
-                  Cloudflare Account ID
+                  {t('providersCloudflareAccountLabel')}
                 </label>
                 <input
                   type="text"
                   className="zed-settings__input"
                   value={config.cloudflareAccountId}
                   onChange={(e) => onFieldChange('cloudflareAccountId', e.target.value)}
-                  placeholder="Tu Account ID de Cloudflare"
+                  placeholder={t('providersCloudflareAccountPlaceholder')}
                   style={{ width: '100%' }}
                 />
                 {config.cloudflareAccountId ? (
                   <span style={{ fontSize: '11px', color: 'var(--status-running, #4ade80)', display: 'inline-flex', alignItems: 'center', gap: '4px', marginTop: '4px' }}>
-                    Guardado en Bóveda Local SQLite
+                    {t('vaultSaved')}
                   </span>
                 ) : null}
               </div>
@@ -394,7 +398,7 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
               <div>
                 <div className="settings-row settings-row--stacked">
                   <div className="settings-row__copy">
-                    <h3 className="settings-row__title">Cloudflare API Token</h3>
+                    <h3 className="settings-row__title">{t('providersCloudflareTokenLabel')}</h3>
                   </div>
                   <div className="settings-row__control">
                     <div className="settings-credential">
@@ -403,29 +407,29 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
                         className="ui-field"
                         value={config.cloudflareApiToken}
                         onChange={(e) => onFieldChange('cloudflareApiToken', e.target.value)}
-                        placeholder="Workers AI Token..."
+                        placeholder={t('providersCloudflareTokenPlaceholder')}
                         autoComplete="off"
                         spellCheck={false}
-                        aria-label="Cloudflare API Token"
+                        aria-label={t('providersCloudflareTokenLabel')}
                       />
                       <button
                         type="button"
                         className="settings-control ui-button"
                         onClick={() => onToggleApiKey('cloudflare')}
-                        title={showApiKeys.cloudflare ? 'Ocultar API Token' : 'Mostrar API Token'}
+                        title={showApiKeys.cloudflare ? t('hideApiToken') : t('showApiToken')}
                       >
-                        {showApiKeys.cloudflare ? 'Ocultar' : 'Ver'}
+                        {showApiKeys.cloudflare ? t('hide') : t('show')}
                       </button>
                     </div>
                   </div>
                 </div>
                 {config.cloudflareApiToken ? (
                   <span style={{ fontSize: '11px', color: 'var(--status-running, #4ade80)', display: 'inline-flex', alignItems: 'center', gap: '4px', marginTop: '4px' }}>
-                    Protegida en Bóveda Local SQLite
+                    {t('vaultProtected')}
                   </span>
                 ) : (
                   <span style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '4px', display: 'block' }}>
-                    Token de API de Cloudflare con permisos de Workers AI.
+                    {t('providersCloudflareTokenHint')}
                   </span>
                 )}
               </div>
@@ -434,22 +438,22 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
             <div className="zed-provider__grid">
               <div>
                 <label className="zed-settings__label" style={{ display: 'block', marginBottom: 5 }}>
-                  AI Gateway Slug (Opcional)
+                  {t('providersCloudflareSlugLabel')}
                 </label>
                 <input
                   type="text"
                   className="zed-settings__input"
                   value={config.cloudflareGatewaySlug}
                   onChange={(e) => onFieldChange('cloudflareGatewaySlug', e.target.value)}
-                  placeholder="ej. kite-gateway (dejar vacío para Workers AI directo)"
-                  title="Si se especifica, las solicitudes se enrutan por Cloudflare AI Gateway para cache y métricas"
+                  placeholder={t('providersCloudflareSlugPlaceholder')}
+                  title={t('providersCloudflareSlugTitle')}
                   style={{ width: '100%' }}
                 />
               </div>
 
               <div>
                 <label className="zed-settings__label" style={{ display: 'block', marginBottom: 5 }}>
-                  Base URL API
+                  {t('providersCloudflareBaseUrlLabel')}
                 </label>
                 <input
                   type="text"
@@ -463,7 +467,7 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
             </div>
 
             <ModelSearchField
-              label="Modelo de Cloudflare Workers AI"
+              label={t('providersModelCloudflareLabel')}
               models={effectiveCloudflareModels}
               value={config.cloudflareModel}
               savedAt={cloudflareSavedAt}
@@ -477,7 +481,7 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
             />
             <div>
               <label className="zed-settings__label" htmlFor="cloudflare-model-id" style={{ display: 'block', marginBottom: 5 }}>
-                Id exacto
+                {t('providersExactIdLabel')}
               </label>
               <input
                 id="cloudflare-model-id"
@@ -486,7 +490,7 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
                 value={config.cloudflareModel}
                 onChange={(e) => onFieldChange('cloudflareModel', e.target.value)}
                 placeholder="@cf/meta/llama-3.1-8b-instruct-fp8"
-                title="Pega un id que no esté en la lista"
+                title={t('providersExactIdTitle')}
                 style={{ width: '100%' }}
               />
             </div>
@@ -497,10 +501,9 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
         return (
           <>
             <p className="zed-provider__note">
-              Reutiliza tu sesión local del CLI de Antigravity (<code>agy</code>) sin costo de API
-              adicional. El modelo elegido acá se usa como voz conversacional y coordinador para
-              responder rápido y delegar trabajo; las tareas o subagentes delegados se ejecutan con
-              el modelo Thinker más capaz configurado en tus hilos y subagentes.
+              {t('providersAntigravityNoteBefore')}
+              <code>agy</code>
+              {t('providersAntigravityNoteAfter')}
             </p>
 
             <div className="zed-provider__toolbar">
@@ -510,7 +513,7 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
                 disabled={syncingAntigravityModels}
                 onClick={onSyncAntigravityModels}
               >
-                {syncingAntigravityModels ? 'Actualizando...' : 'Actualizar lista'}
+                {syncingAntigravityModels ? t('refreshing') : t('refreshList')}
               </button>
               <button
                 type="button"
@@ -518,12 +521,12 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
                 disabled={testingProvider !== null}
                 onClick={() => void onRunProbe('antigravity')}
               >
-                {testingProvider === 'antigravity' ? 'Probando...' : 'Probar Antigravity'}
+                {testingProvider === 'antigravity' ? t('testing') : t('providersTestAntigravity')}
               </button>
             </div>
 
             <ModelSearchField
-              label="Modelo de Antigravity"
+              label={t('providersModelAntigravityLabel')}
               models={effectiveAntigravityModels}
               value={config.antigravityModel}
               savedAt={antigravitySavedAt}
@@ -541,7 +544,7 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
                 htmlFor="antigravity-model-id"
                 style={{ display: 'block', marginBottom: 5 }}
               >
-                Id exacto
+                {t('providersExactIdLabel')}
               </label>
               <input
                 id="antigravity-model-id"
@@ -550,7 +553,7 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
                 value={config.antigravityModel}
                 onChange={(e) => onFieldChange('antigravityModel', e.target.value)}
                 placeholder="gemini-4-hydrogen-low"
-                title="Selecciona un modelo de tu suscripción o escribe un id exacto de agy models"
+                title={t('providersAntigravityExactTitle')}
                 style={{ width: '100%' }}
               />
             </div>
@@ -561,19 +564,22 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
         return (
           <>
             <p className="zed-provider__note">
-              Con API Key se usa <strong>api.x.ai</strong> (clave desde{' '}
+              {t('providersGrokNoteBefore')}
+              <strong>api.x.ai</strong>
+              {t('providersGrokNoteMid1')}
               <a href="https://console.x.ai" target="_blank" rel="noreferrer">
                 console.x.ai
               </a>
-              , formato <code>xai-…</code>). Sin clave, opcionalmente el CLI <code>grok</code> en
-              PATH. Composer 2.5 Fast es de Cursor, no de la API pública de xAI.
+              {t('providersGrokNoteMid2')}
+              <code>xai-…</code>
+              {t('providersGrokNoteAfter')}
             </p>
 
             <div className="zed-provider__grid">
               <div>
                 <div className="settings-row settings-row--stacked">
                   <div className="settings-row__copy">
-                    <h3 className="settings-row__title">API Key de xAI</h3>
+                    <h3 className="settings-row__title">{t('providersGrokKeyLabel')}</h3>
                   </div>
                   <div className="settings-row__control">
                     <div className="settings-credential">
@@ -582,37 +588,36 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
                         className="ui-field"
                         value={config.grokApiKey}
                         onChange={(e) => onFieldChange('grokApiKey', e.target.value)}
-                        placeholder="xai-… (API Key de console.x.ai)"
+                        placeholder={t('providersGrokKeyPlaceholder')}
                         autoComplete="off"
                         spellCheck={false}
-                        aria-label="API Key de xAI"
+                        aria-label={t('providersGrokKeyLabel')}
                       />
                       <button
                         type="button"
                         className="settings-control ui-button"
                         onClick={() => onToggleApiKey('grok')}
-                        title={showApiKeys.grok ? 'Ocultar API Key' : 'Mostrar API Key'}
+                        title={showApiKeys.grok ? t('hideApiKey') : t('showApiKey')}
                       >
-                        {showApiKeys.grok ? 'Ocultar' : 'Ver'}
+                        {showApiKeys.grok ? t('hide') : t('show')}
                       </button>
                     </div>
                   </div>
                 </div>
                 {config.grokApiKey ? (
                   <span style={{ fontSize: '11px', color: 'var(--status-running, #4ade80)', display: 'inline-flex', alignItems: 'center', gap: '4px', marginTop: '4px' }}>
-                    Protegida en Bóveda Local SQLite
+                    {t('vaultProtected')}
                   </span>
                 ) : (
                   <span style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '4px', display: 'block' }}>
-                    Si no defines una clave aquí, Kite resolverá GROK_API_KEY desde .env o el CLI
-                    grok en PATH.
+                    {t('providersGrokKeyHint')}
                   </span>
                 )}
               </div>
 
               <div>
                 <label className="zed-settings__label" style={{ display: 'block', marginBottom: 5 }}>
-                  Modelo de Grok
+                  {t('providersGrokModelLabel')}
                 </label>
                 <div style={{ display: 'flex', gap: 8 }}>
                   <input
@@ -621,7 +626,7 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
                     value={config.grokModel}
                     onChange={(e) => onFieldChange('grokModel', e.target.value)}
                     placeholder="grok-4.7"
-                    title="Modelo chat xAI (p. ej. grok-4.7, grok-4.6)"
+                    title={t('providersGrokModelTitle')}
                     style={{ flex: 1 }}
                   />
                   <button
@@ -630,7 +635,7 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
                     disabled={testingProvider !== null}
                     onClick={() => void onRunProbe('grok')}
                   >
-                    {testingProvider === 'grok' ? 'Probando...' : 'Probar'}
+                    {testingProvider === 'grok' ? t('testing') : t('test')}
                   </button>
                 </div>
               </div>
@@ -643,29 +648,24 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
                 disabled={Boolean(config.grokApiKey?.trim())}
                 onChange={(e) => onFieldChange('grokUseCliSubscription', e.target.checked)}
               />
-              Usar suscripción CLI local (solo si no hay API Key)
+              {t('providersGrokCliCheckbox')}
             </label>
           </>
         );
 
       case 'local':
       default:
-        return (
-          <p className="zed-provider__note">
-            El proveedor local no usa red ni credenciales: responde de forma determinista para
-            probar la interfaz y el flujo de chat sin costo.
-          </p>
-        );
+        return <p className="zed-provider__note">{t('providersLocalNote')}</p>;
     }
   };
 
   return (
     <SettingsMasterDetail
-      label="Proveedores del asistente"
+      label={t('providersNavLabel')}
       detailKey={config.activeProvider}
       sidebar={
         <SettingsMasterDetailList
-          label="Proveedores del asistente"
+          label={t('providersNavLabel')}
           selectedId={config.activeProvider}
           onSelect={(id) => onFieldChange('activeProvider', id as OperatorProviderId)}
           items={PROVIDERS.map((provider) => ({
@@ -675,7 +675,7 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
             meta:
               config.activeProvider === provider.id ? (
                 <span className="qt-chip" data-tone="ok">
-                  Activo
+                  {t('active')}
                 </span>
               ) : null,
           }))}
@@ -685,9 +685,9 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
         <>
           <div className="qt-providers-detail__header">
             <div className="qt-providers-detail__title-col">
-              <h2 className="settings-group__title">Canal y Pasarela de Proveedor IA</h2>
+              <h2 className="settings-group__title">{t('providersHeaderTitle')}</h2>
               <p className="qt-lead" style={{ margin: 0 }}>
-                Selecciona cómo responde el asistente esférico
+                {t('providersHeaderLead')}
               </p>
             </div>
           </div>
@@ -696,11 +696,8 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
             <div className="ui-card" style={{ marginTop: 4 }}>
               <div className="ui-card__row settings-row">
                 <div className="settings-row__copy">
-                  <h3 className="settings-row__title">Conexiones de chat verificadas</h3>
-                  <p>
-                    Se leen del registro compartido. Un proveedor aparece aquí solo si uno de sus
-                    endpoints de chat fue verificado. El nombre del driver no alcanza.
-                  </p>
+                  <h3 className="settings-row__title">{t('providersVerifiedTitle')}</h3>
+                  <p>{t('providersVerifiedDesc')}</p>
                 </div>
               </div>
               {verifiedChatConnections.map((connection) => {
@@ -716,11 +713,13 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
                       </p>
                     </div>
                     <div className="settings-row__control">
-                      <span className="settings-badge">Chat verified</span>
+                      <span className="settings-badge">{t('providersVerifiedBadge')}</span>
                       <span
                         style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginLeft: 8 }}
                       >
-                        {verifiedCount} endpoint{verifiedCount === 1 ? '' : 's'}
+                        {verifiedCount === 1
+                          ? t('providersEndpointSingle', { count: verifiedCount })
+                          : t('providersEndpointPlural', { count: verifiedCount })}
                       </span>
                     </div>
                   </div>

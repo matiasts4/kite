@@ -6,6 +6,8 @@ import { openSettingsTab } from '../../lib/settingsNav';
 import type { AgentUpdatesSummary, ToolJobProgress } from '../../types/agentUpdates';
 import { triggerAgentToolJob } from '../../lib/agentUpdates';
 import { useBrowserOverlayOcclusion } from '../../lib/browserOcclusion';
+import { useMessages } from '../../lib/i18n';
+import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 import {
   ArrowRightIcon,
   ArrowUpIcon,
@@ -35,6 +37,7 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
   onClose,
   anchorRect,
 }) => {
+  const { t } = useMessages(rightDockChromeMessages);
   const popoverRef = useRef<HTMLDivElement>(null);
   const [updatingEngines, setUpdatingEngines] = useState<Record<string, boolean>>({});
   const [startErrors, setStartErrors] = useState<Record<string, string>>({});
@@ -90,7 +93,7 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
       }
     } catch (err) {
       const message =
-        err instanceof Error ? err.message : String(err || 'No se pudo iniciar la actualización.');
+        err instanceof Error ? err.message : String(err || t('couldNotStartUpdate'));
       setStartErrors((prev) => ({ ...prev, [engine]: message }));
     } finally {
       setUpdatingEngines((prev) => ({ ...prev, [engine]: false }));
@@ -106,7 +109,7 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
     <motion.div
       ref={popoverRef}
       role="dialog"
-      aria-label="Actualizaciones de agentes"
+      aria-label={t('agentUpdatesDialogLabel')}
       className="tp-popover agent-updates-popover"
       initial={{ opacity: 0, scale: 0.97, y: -4 }}
       animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -125,17 +128,17 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
           </div>
           <div className="tp-popover__title-group">
             <div className="tp-popover__title-row">
-              <h3 className="tp-popover__title">Actualizaciones disponibles</h3>
+              <h3 className="tp-popover__title">{t('updatesAvailableTitle')}</h3>
               {outdatedList.length > 0 && (
                 <span className="tp-pill tp-pill--accent">{outdatedList.length}</span>
               )}
             </div>
             <span className="tp-popover__subtitle">
               {outdatedList.length === 0
-                ? 'Todos los motores instalados están al día'
+                ? t('allInstalledEnginesUpToDate')
                 : outdatedList.length === 1
-                  ? '1 agente con versión nueva'
-                  : `${outdatedList.length} agentes con versión nueva`}
+                  ? t('oneAgentNewVersion')
+                  : t('manyAgentsNewVersion', { count: outdatedList.length })}
             </span>
           </div>
         </div>
@@ -144,8 +147,8 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
           <button
             type="button"
             className="tp-icon-btn"
-            aria-label="Revisar actualizaciones"
-            title="Revisar actualizaciones"
+            aria-label={t('checkForUpdates')}
+            title={t('checkForUpdates')}
             onClick={onRefresh}
             disabled={isChecking}
           >
@@ -154,8 +157,8 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
           <button
             type="button"
             className="tp-icon-btn"
-            aria-label="Cerrar"
-            title="Cerrar"
+            aria-label={t('close')}
+            title={t('close')}
             onClick={onClose}
           >
             <CloseIcon size={14} />
@@ -171,10 +174,10 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
               <CheckCircleIcon size={18} />
             </span>
             <strong className="tp-empty__title">
-              Todos los agentes instalados están actualizados
+              {t('allInstalledAgentsUpToDateTitle')}
             </strong>
             <p className="tp-empty__desc">
-              Tus CLI locales coinciden con la última versión publicada.
+              {t('allInstalledAgentsUpToDateDesc')}
             </p>
           </div>
         ) : (
@@ -187,7 +190,7 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
             const failureMessage =
               startError ||
               (job?.status === 'failed'
-                ? job.error || 'No se pudo completar la actualización.'
+                ? job.error || t('couldNotCompleteUpdate')
                 : undefined);
 
             return (
@@ -219,12 +222,12 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
                     {isRunning ? (
                       <div className="au-status-pill au-status-pill--running" role="status">
                         <RefreshIcon size={12} className="tp-spin" />
-                        <span>Actualizando...</span>
+                        <span>{t('updatingEllipsis')}</span>
                       </div>
                     ) : isSucceeded ? (
                       <div className="au-status-pill au-status-pill--done" role="status">
                         <CheckIcon size={12} />
-                        <span>Al día</span>
+                        <span>{t('upToDate')}</span>
                       </div>
                     ) : isFailed ? (
                       <button
@@ -232,7 +235,7 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
                         className="tp-btn tp-btn--sm tp-btn--danger"
                         onClick={() => handleUpdate(adv.engine)}
                       >
-                        Reintentar
+                        {t('retry')}
                       </button>
                     ) : (
                       <button
@@ -240,7 +243,7 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
                         className="tp-btn tp-btn--sm tp-btn--primary"
                         onClick={() => handleUpdate(adv.engine)}
                       >
-                        Actualizar
+                        {t('updateAction')}
                       </button>
                     )}
                   </div>
@@ -264,11 +267,11 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
           className="tp-footer-link"
           onClick={() => handleOpenSettings(outdatedList[0]?.engine)}
         >
-          <span>Configuración de proveedores y agentes</span>
+          <span>{t('providerAndAgentSettings')}</span>
           <ChevronRightIcon size={12} />
         </button>
 
-        <span className="tp-footer-meta">{summary.installedCount} instalados</span>
+        <span className="tp-footer-meta">{t('installedCountLabel', { count: summary.installedCount })}</span>
       </div>
     </motion.div>
   );

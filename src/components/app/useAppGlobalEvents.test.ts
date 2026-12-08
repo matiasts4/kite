@@ -1,5 +1,6 @@
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { resetAppLocaleForTests } from '../../lib/i18n';
 import { useAppGlobalEvents } from './useAppGlobalEvents';
 import { OPEN_RIGHT_DOCK_SUBAGENT_EVENT } from '../../lib/subagentNav';
 import {
@@ -500,7 +501,7 @@ describe('useAppGlobalEvents Hook', () => {
       string,
       { title: string; onClick: () => Promise<void> }
     ])?.[1];
-    expect(secondButton.title).toContain('Cerrar procesos Antigravity');
+    expect(secondButton.title).toContain('Close Antigravity processes');
 
     await act(async () => {
       await secondButton.onClick();
@@ -516,6 +517,7 @@ describe('useAppGlobalEvents Hook', () => {
     const setSelectedAgentThreadId = vi.fn();
     const setSelectedThreadId = vi.fn();
     const setAgentViewMode = vi.fn();
+    const onMarkThreadRead = vi.fn();
 
     renderHook(() =>
       useAppGlobalEvents({
@@ -527,6 +529,7 @@ describe('useAppGlobalEvents Hook', () => {
         setSelectedAgentThreadId,
         setSelectedThreadId,
         setAgentViewMode,
+        onMarkThreadRead,
         setRightDockVisible: vi.fn(),
         setIsCommandPaletteOpen: vi.fn(),
         onAddWorkspace: vi.fn(),
@@ -550,7 +553,9 @@ describe('useAppGlobalEvents Hook', () => {
     expect(setAgentViewMode).toHaveBeenCalledWith('chats');
     expect(setWorkMode).toHaveBeenCalledWith('agent');
     expect(setSelectedThreadId).not.toHaveBeenCalled();
+    expect(onMarkThreadRead).toHaveBeenCalledWith('a-t1');
 
+    onMarkThreadRead.mockClear();
     act(() => {
       window.dispatchEvent(
         new CustomEvent('kite:select-thread', {
@@ -561,6 +566,27 @@ describe('useAppGlobalEvents Hook', () => {
 
     expect(setSelectedThreadId).toHaveBeenCalledWith('a-t1');
     expect(setWorkMode).toHaveBeenCalledWith('chat');
+    expect(onMarkThreadRead).toHaveBeenCalledWith('a-t1');
+
+    // Passive selection sync (e.g. closing neighbor split pane) preserves unread state.
+    onMarkThreadRead.mockClear();
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('kite:select-thread', {
+          detail: { threadId: 't-passive', mode: 'chat', passive: true },
+        })
+      );
+    });
+    expect(setSelectedThreadId).toHaveBeenCalledWith('t-passive');
+    expect(onMarkThreadRead).not.toHaveBeenCalled();
+
+    // Direct kite:mark-thread-read acknowledges the target thread.
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('kite:mark-thread-read', { detail: { threadId: 't-explicit' } })
+      );
+    });
+    expect(onMarkThreadRead).toHaveBeenCalledWith('t-explicit');
   });
 
   it('registers deep toast navigation for chat threads, agent threads, and terminal sessions', () => {
@@ -973,5 +999,65 @@ describe('useAppGlobalEvents Hook', () => {
       }
     });
     expect(setRightDockVisible).toHaveBeenCalledWith(true);
+  });
+
+  it('localizes toast confirmation copy when app locale is Spanish', async () => {
+    resetAppLocaleForTests('es');
+    (window as any).__TAURI_INTERNALS__ = {};
+    try {
+      renderHook(() =>
+        useAppGlobalEvents({
+          setWorkMode: vi.fn(),
+          setSettingsOpen: vi.fn(),
+          setRoutinesOpen: vi.fn(),
+          setSelectedWorkspaceId: vi.fn(),
+          setSelectedAgentId: vi.fn(),
+          setSelectedThreadId: vi.fn(),
+          setRightDockVisible: vi.fn(),
+          setIsCommandPaletteOpen: vi.fn(),
+          onAddWorkspace: vi.fn(),
+          loadBootstrap: vi.fn(),
+          loadThreads: vi.fn(),
+          setAgents: vi.fn(),
+          selectedAgentId: null,
+        })
+      );
+
+      await waitFor(() => {
+        expect(tauriMocks.listeners.get('kite://auto-switch-confirmation')?.length).toBeGreaterThan(0);
+      });
+
+      act(() => {
+        for (const h of tauriMocks.listeners.get('kite://auto-switch-confirmation') ?? []) {
+          h({
+            payload: {
+              confirmationId: 'conf-es-1',
+              provider: 'agy',
+              fromAccountLabel: 'Personal',
+              toAccountId: 'acc-2',
+              toAccountLabel: 'Work',
+              requestedModel: 'claude-opus-4-6',
+              suggestedFallbackModel: 'gemini-2.5-flash',
+              availableTargetModels: ['gemini-2.5-flash'],
+              busySessions: [],
+              reason: 'model_mismatch',
+              createdAtUnixMs: 1000,
+              expiresAtUnixMs: 901000,
+            },
+          });
+        }
+      });
+
+      expect(toastMocks.toast.action).toHaveBeenCalledWith(
+        expect.stringContaining('Cuota agotada'),
+        expect.objectContaining({
+          title: expect.stringContaining('Cambiar y usar'),
+        }),
+        expect.stringContaining('no está disponible en Work'),
+        expect.any(Object)
+      );
+    } finally {
+      resetAppLocaleForTests();
+    }
   });
 });

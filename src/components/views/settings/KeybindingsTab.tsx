@@ -10,6 +10,11 @@ import {
 } from '../../../lib/shortcuts/shortcutsRegistry';
 import { ShortcutCategory, ShortcutItem, SupportedPlatform } from '../../../lib/shortcuts/types';
 import { ShortcutRecordModal } from '../../modals/ShortcutRecordModal';
+import { useMessages } from '../../../lib/i18n';
+import {
+  settingsCoreMessages,
+  type SettingsCoreMessageKey,
+} from '../../../lib/i18n/messages/settingsCore';
 
 export interface KeybindingsTabProps {
   platform?: SupportedPlatform;
@@ -17,14 +22,15 @@ export interface KeybindingsTabProps {
 
 const SHORTCUT_CATEGORIES: ShortcutCategory[] = ['Navigation', 'Modes', 'Terminal & Code', 'Voice'];
 
-const CATEGORY_LABELS: Record<ShortcutCategory, string> = {
-  Navigation: 'Navegación',
-  Modes: 'Modos',
-  'Terminal & Code': 'Terminal y Código',
-  Voice: 'Voz',
+const CATEGORY_LABEL_KEYS: Record<ShortcutCategory, SettingsCoreMessageKey> = {
+  Navigation: 'keybindingsCategoryNavigation',
+  Modes: 'keybindingsCategoryModes',
+  'Terminal & Code': 'keybindingsCategoryTerminalCode',
+  Voice: 'keybindingsCategoryVoice',
 };
 
 export const KeybindingsTab: React.FC<KeybindingsTabProps> = ({ platform: propPlatform }) => {
+  const { t } = useMessages(settingsCoreMessages);
   const platform = propPlatform || getPlatform();
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
@@ -89,7 +95,7 @@ export const KeybindingsTab: React.FC<KeybindingsTabProps> = ({ platform: propPl
       <section className="settings-group">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
           <h2 className="settings-group__title" style={{ margin: 0 }}>
-            Atajos de teclado
+            {t('keybindingsSectionTitle')}
           </h2>
           {customCount > 0 && (
             <button
@@ -97,9 +103,9 @@ export const KeybindingsTab: React.FC<KeybindingsTabProps> = ({ platform: propPl
               className="ghost-button action-button--row"
               onClick={handleResetAll}
               style={{ fontSize: 'var(--text-caption)' }}
-              title="Restablecer todas las combinaciones personalizadas a los valores por defecto"
+              title={t('keybindingsResetAllTitle')}
             >
-              Restablecer todos ({customCount} personalizados)
+              {t('keybindingsResetAllLabel', { count: customCount })}
             </button>
           )}
         </div>
@@ -107,15 +113,15 @@ export const KeybindingsTab: React.FC<KeybindingsTabProps> = ({ platform: propPl
         <div className="ui-card">
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Buscar atajos</h3>
-              <p>Filtra comandos o presiona en cualquier atajo para editarlo y reasignar teclas.</p>
+              <h3 className="settings-row__title">{t('keybindingsSearchTitle')}</h3>
+              <p>{t('keybindingsSearchDescription')}</p>
             </div>
             <div className="settings-row__control settings-row__control--menu">
               <input
-                aria-label="Filtrar atajos de teclado"
+                aria-label={t('keybindingsFilterAria')}
                 className="ui-field settings-control"
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Buscar atajos por nombre o tecla…"
+                placeholder={t('keybindingsSearchPlaceholder')}
                 style={{ textAlign: 'left', minWidth: '220px', padding: '0 10px' }}
                 type="text"
                 value={query}
@@ -127,7 +133,7 @@ export const KeybindingsTab: React.FC<KeybindingsTabProps> = ({ platform: propPl
 
       {groupedCategories.map(({ category: cat, items }) => (
           <section key={cat} className="settings-group">
-            <h2 className="settings-group__title">{CATEGORY_LABELS[cat]}</h2>
+            <h2 className="settings-group__title">{t(CATEGORY_LABEL_KEYS[cat])}</h2>
             <div className="ui-card">
               {items.map((item) => {
                 const activeKeys = item.customKeys || item.defaultKeys;
@@ -147,7 +153,7 @@ export const KeybindingsTab: React.FC<KeybindingsTabProps> = ({ platform: propPl
                         setEditingShortcut(item);
                       }
                     }}
-                    aria-label={`Editar atajo ${item.action}`}
+                    aria-label={t('keybindingsEditAria', { action: item.action })}
                   >
                     <div className="settings-row__copy">
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -163,7 +169,7 @@ export const KeybindingsTab: React.FC<KeybindingsTabProps> = ({ platform: propPl
                               fontWeight: 'var(--weight-semibold, 600)',
                             }}
                           >
-                            Personalizado
+                            {t('keybindingsCustomBadge')}
                           </span>
                         )}
                       </div>
@@ -205,10 +211,10 @@ export const KeybindingsTab: React.FC<KeybindingsTabProps> = ({ platform: propPl
                           type="button"
                           className="ghost-button action-button--row"
                           onClick={() => handleReset(item.id)}
-                          title="Restablecer este atajo al valor predeterminado"
+                          title={t('keybindingsResetTitle')}
                           style={{ padding: '0 8px', height: 'var(--vl-control-sm, 26px)', fontSize: '11px' }}
                         >
-                          Restablecer
+                          {t('keybindingsResetButton')}
                         </button>
                       )}
 
@@ -217,9 +223,9 @@ export const KeybindingsTab: React.FC<KeybindingsTabProps> = ({ platform: propPl
                         className="secondary-button action-button--row"
                         onClick={() => setEditingShortcut(item)}
                         style={{ height: 'var(--vl-control-md, 32px)', padding: '0 12px', fontSize: '12px' }}
-                        title="Cambiar combinación de teclas"
+                        title={t('keybindingsEditTitle')}
                       >
-                        Editar
+                        {t('keybindingsEditButton')}
                       </button>
                     </div>
                   </div>

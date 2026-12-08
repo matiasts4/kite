@@ -9,6 +9,8 @@ import { SunIcon, MoonIcon, SettingsIcon } from './sidebarIcons';
 import type { ContextMenuState } from './types';
 import { UpdateDetailCard, UpdateCircularButton } from './UpdatePill';
 import { useAppUpdater } from '../../hooks/useAppUpdater';
+import { useMessages } from '../../lib/i18n/react';
+import { sidebarNavigationMessages } from '../../lib/i18n/messages/sidebarNavigation';
 import { useEffectiveLayoutStructure } from '../../lib/templates/useSurfaceSlot';
 import type { ModWidgetAction } from '../../lib/mods/modTypes';
 import { SidebarFooterSlot } from '../mods/SidebarFooterSlot';
@@ -68,6 +70,7 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
   activeWorkspaceStage,
   onReturnToStageHome,
 }) => {
+  const { t } = useMessages(sidebarNavigationMessages);
   const { state } = useAppUpdater();
   const [showUpdateDetails, setShowUpdateDetails] = useState(false);
   const { stagePreset } = useEffectiveLayoutStructure();
@@ -107,6 +110,11 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
       ? getWorkspaceStageDefinition(stagePreset)
       : null;
 
+  const commandShortcut =
+    typeof navigator !== 'undefined' && /Mac OS X|Macintosh/i.test(navigator.userAgent)
+      ? '⌘K'
+      : 'Ctrl+K';
+
   return (
     <footer className="sidebar__footer">
       <UpdateDetailCard
@@ -118,8 +126,8 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
           type="button"
           className="sidebar-footer__stage-home-pill"
           data-testid="sidebar-stage-home-pill"
-          aria-label={`Return to ${stageHomeDef.title} (Stage Home)`}
-          title={`Return to ${stageHomeDef.title}`}
+          aria-label={t('returnToStageHomeAria', { title: stageHomeDef.title })}
+          title={t('returnToStageHomeTitle', { title: stageHomeDef.title })}
           onClick={() => {
             if (onReturnToStageHome) {
               onReturnToStageHome(stageHomeDef.id);
@@ -140,15 +148,19 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
             )}
             <span className="sidebar-footer__stage-home-label">{stageHomeDef.title}</span>
           </span>
-          <span className="sidebar-footer__stage-home-tag">Stage Home</span>
+          <span className="sidebar-footer__stage-home-tag">{t('stageHomeTag')}</span>
         </button>
       )}
       <div className="account-row">
         <button
-          aria-label="Account"
+          aria-label={t('accountAria')}
           className="account-row__identity"
           onClick={onOpenSettings}
-          title={accountName ? `${accountName} · Account settings` : 'Account settings'}
+          title={
+            accountName
+              ? t('accountSettingsNamedTitle', { name: accountName })
+              : t('accountSettingsTitle')
+          }
           type="button"
         >
           <span className="account-row__avatar-wrap">
@@ -172,7 +184,7 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
           <span
             className="sidebar-footer__running-pill"
             data-testid="sidebar-footer-running"
-            title={`${runningAgentsCount} running`}
+            title={t('runningCountLabel', { count: runningAgentsCount })}
           >
             <span aria-hidden="true" className="sidebar-footer__running-dot" />
             <span>{runningAgentsCount}</span>
@@ -187,10 +199,10 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
 
         {onOpenCommandPalette && (
           <button
-            aria-label="Command palette"
+            aria-label={t('commandPalette')}
             className="chrome-button"
             onClick={onOpenCommandPalette}
-            title="Command palette (Ctrl+K)"
+            title={t('commandPaletteShortcut', { shortcut: commandShortcut })}
             type="button"
           >
             <Search size={13} aria-hidden="true" />
@@ -204,20 +216,20 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
         />
 
         <button
-          aria-label={`Use ${appearance === 'dark' ? 'light' : 'dark'} theme`}
+          aria-label={appearance === 'dark' ? t('useLightTheme') : t('useDarkTheme')}
           className="chrome-button"
           onClick={onToggleAppearance}
-          title={`Use ${appearance === 'dark' ? 'light' : 'dark'} theme`}
+          title={appearance === 'dark' ? t('useLightTheme') : t('useDarkTheme')}
           type="button"
         >
           {appearance === 'dark' ? <SunIcon /> : <MoonIcon />}
         </button>
 
         <button
-          aria-label="Settings"
+          aria-label={t('settings')}
           className="chrome-button"
           onClick={onOpenSettings}
-          title="Settings"
+          title={t('settings')}
           type="button"
         >
           <SettingsIcon />

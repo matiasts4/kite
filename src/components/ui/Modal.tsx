@@ -1,6 +1,8 @@
 import React, { useEffect, useId } from 'react';
 import { createPortal } from 'react-dom';
 import { useBrowserOverlayOcclusion } from '../../lib/browserOcclusion';
+import { useMessages } from '../../lib/i18n';
+import { modsSecondaryAndArgosUiMessages } from '../../lib/i18n/messages/modsSecondaryAndArgosUi';
 import './primitives.css';
 
 export type ModalSize = 'sm' | 'md' | 'lg';
@@ -42,11 +44,13 @@ export const Modal: React.FC<ModalProps> = ({
   description,
   footer,
   size = 'md',
-  closeLabel = 'Close dialog',
+  closeLabel,
   closeOnBackdrop = true,
   className = '',
   children,
 }) => {
+  const { t } = useMessages(modsSecondaryAndArgosUiMessages);
+  const resolvedCloseLabel = closeLabel ?? t('modalCloseLabel');
   const titleId = useId();
   const descriptionId = useId();
   useBrowserOverlayOcclusion(open, 'modal');
@@ -98,7 +102,7 @@ export const Modal: React.FC<ModalProps> = ({
             type="button"
             className="kite-modal__close"
             onClick={onClose}
-            aria-label={closeLabel}
+            aria-label={resolvedCloseLabel}
           >
             <CloseIcon />
           </button>

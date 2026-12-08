@@ -5,6 +5,8 @@ import { invokeCommand } from '../../lib/ipc';
 import { BrandLogo } from '../ui/BrandLogo';
 import { surfaceMotion } from '../../motion/standard/surfaces';
 import { springs, tweens } from '../../motion/standard/tokens';
+import { useMessages, type AppLocale } from '../../lib/i18n';
+import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 
 export interface AgentPaneResumeModalProps {
   isOpen: boolean;
@@ -23,10 +25,10 @@ interface StoredConversation {
   archivedAtUnixMs: number;
 }
 
-function formatDate(ms?: number): string {
-  if (!ms) return 'Unknown date';
+function formatDate(ms: number | undefined, locale: AppLocale, unknownLabel: string): string {
+  if (!ms) return unknownLabel;
   const d = new Date(ms);
-  return d.toLocaleString(undefined, {
+  return d.toLocaleString(locale === 'es' ? 'es' : 'en', {
     month: 'short',
     day: 'numeric',
     hour: '2-digit',
@@ -44,6 +46,7 @@ export const AgentPaneResumeModal: React.FC<AgentPaneResumeModalProps> = ({
   onResumeSelected,
   onStartFresh,
 }) => {
+  const { locale, t } = useMessages(rightDockChromeMessages);
   const [conversations, setConversations] = useState<StoredConversation[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -131,7 +134,7 @@ export const AgentPaneResumeModal: React.FC<AgentPaneResumeModalProps> = ({
         className="modal agent-resume-sheet"
         role="dialog"
         aria-modal="true"
-        aria-label="Resume previous conversation"
+        aria-label={t('resumePreviousConversation')}
         onClick={(e) => e.stopPropagation()}
         {...surfaceMotion('dialog')}
         transition={springs.dialog}
@@ -161,7 +164,7 @@ export const AgentPaneResumeModal: React.FC<AgentPaneResumeModalProps> = ({
               lineHeight: 1.3,
             }}
           >
-            Resume previous conversation
+            {t('resumePreviousConversation')}
           </h2>
           <p
             style={{
@@ -171,13 +174,13 @@ export const AgentPaneResumeModal: React.FC<AgentPaneResumeModalProps> = ({
               lineHeight: 1.5,
             }}
           >
-            Up to 8 set-aside conversations for this pane are kept so you can jump back in.
+            {t('resumePreviousConversationDesc')}
           </p>
         </div>
 
         {loading ? (
           <div style={{ padding: '24px 0', textAlign: 'center', color: '#888', fontSize: '13px' }}>
-            Loading conversations…
+            {t('loadingConversations')}
           </div>
         ) : conversations.length === 0 ? (
           <div
@@ -192,7 +195,7 @@ export const AgentPaneResumeModal: React.FC<AgentPaneResumeModalProps> = ({
               marginBottom: '16px',
             }}
           >
-            No previous conversations set aside for this pane yet.
+            {t('noPreviousConversations')}
           </div>
         ) : (
           <ul
@@ -240,7 +243,10 @@ export const AgentPaneResumeModal: React.FC<AgentPaneResumeModalProps> = ({
                         color: 'var(--text-secondary, #888)',
                       }}
                     >
-                      Started {formatDate(conv.startedAtUnixMs)} · Set aside {formatDate(conv.archivedAtUnixMs)}
+                      {t('startedAtSetAsideAt', {
+                        started: formatDate(conv.startedAtUnixMs, locale, t('unknownDate')),
+                        archived: formatDate(conv.archivedAtUnixMs, locale, t('unknownDate')),
+                      })}
                     </span>
                   </div>
                 </div>
@@ -257,7 +263,7 @@ export const AgentPaneResumeModal: React.FC<AgentPaneResumeModalProps> = ({
                     cursor: busyKey !== null ? 'not-allowed' : 'pointer',
                   }}
                 >
-                  {busyKey === conv.key ? 'Resuming…' : 'Resume'}
+                  {busyKey === conv.key ? t('resuming') : t('resume')}
                 </button>
               </li>
             ))}
@@ -287,7 +293,7 @@ export const AgentPaneResumeModal: React.FC<AgentPaneResumeModalProps> = ({
               cursor: busyKey !== null ? 'not-allowed' : 'pointer',
             }}
           >
-            Start fresh
+            {t('startFresh')}
           </button>
           <button
             type="button"
@@ -301,7 +307,7 @@ export const AgentPaneResumeModal: React.FC<AgentPaneResumeModalProps> = ({
               cursor: 'pointer',
             }}
           >
-            Cancel
+            {t('cancel')}
           </button>
         </div>
       </motion.div>

@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import ReactDOM from 'react-dom/client';
+import { useMessages } from '../../lib/i18n';
+import { modsSecondaryAndArgosUiMessages } from '../../lib/i18n/messages/modsSecondaryAndArgosUi';
 import { Button } from './Button';
 import { InputField, SearchField, TextareaField } from './Field';
 import { Card, CardHeader, CardBody, CardFooter } from './Card';
@@ -44,6 +46,7 @@ const SparkIcon: React.FC = () => (
 );
 
 export const UiKitPreview: React.FC = () => {
+  const { t } = useMessages(modsSecondaryAndArgosUiMessages);
   const [activeTab, setActiveTab] = useState('overview');
   const [modalOpen, setModalOpen] = useState(false);
   const [searchValue, setSearchValue] = useState('');
@@ -53,34 +56,34 @@ export const UiKitPreview: React.FC = () => {
   const tabItems: TabItem[] = [
     {
       id: 'overview',
-      label: 'Overview',
+      label: t('uiKitTabOverview'),
       badge: <Badge tone="accent" shape="pill">3</Badge>,
       content: (
         <Card padding="sm">
           <CardBody>
-            <span>Overview tab panel — token-driven surfaces and 4 px grid rhythm.</span>
+            <span>{t('uiKitTabOverviewBody')}</span>
           </CardBody>
         </Card>
       ),
     },
     {
       id: 'controls',
-      label: 'Controls',
+      label: t('uiKitTabControls'),
       content: (
         <Card padding="sm">
           <CardBody>
-            <span>Controls tab panel — 26 px, 32 px, and 38 px control heights.</span>
+            <span>{t('uiKitTabControlsBody')}</span>
           </CardBody>
         </Card>
       ),
     },
     {
       id: 'tokens',
-      label: 'Tokens',
+      label: t('uiKitTabTokens'),
       content: (
         <Card padding="sm">
           <CardBody>
-            <span>Tokens tab panel — zero hardcoded hexes and zero arbitrary radii.</span>
+            <span>{t('uiKitTabTokensBody')}</span>
           </CardBody>
         </Card>
       ),
@@ -92,50 +95,48 @@ export const UiKitPreview: React.FC = () => {
       <div className="kite-uikit__inner">
         <header className="kite-uikit__header">
           <div>
-            <h1 className="kite-uikit__title">Kite Core UI Primitives</h1>
-            <p className="kite-uikit__subtitle">
-              Semantic visual-language gallery for automated design and layout verification.
-            </p>
+            <h1 className="kite-uikit__title">{t('uiKitTitle')}</h1>
+            <p className="kite-uikit__subtitle">{t('uiKitSubtitle')}</p>
           </div>
           <div className="kite-uikit__row">
             <Badge tone="success" shape="pill" dot>
-              Token-only
+              {t('uiKitTokenOnlyBadge')}
             </Badge>
             <Button
               variant="primary"
               data-testid="ui-kit-open-modal"
               onClick={() => setModalOpen(true)}
             >
-              Open Modal
+              {t('uiKitOpenModalBtn')}
             </Button>
           </div>
         </header>
 
-        <section className="kite-uikit__grid" aria-label="Buttons and Badges">
+        <section className="kite-uikit__grid" aria-label={t('uiKitSectionButtonsAria')}>
           <Card>
             <CardHeader>
-              <strong>Buttons</strong>
-              <Badge tone="neutral">4 variants</Badge>
+              <strong>{t('uiKitButtonsCardTitle')}</strong>
+              <Badge tone="neutral">{t('uiKitButtonsVariantsBadge')}</Badge>
             </CardHeader>
             <CardBody>
               <div className="kite-uikit__row" data-testid="ui-kit-button-row">
-                <Button variant="primary">Primary</Button>
-                <Button variant="secondary">Secondary</Button>
-                <Button variant="ghost">Ghost</Button>
-                <Button variant="danger">Danger</Button>
+                <Button variant="primary">{t('uiKitBtnPrimary')}</Button>
+                <Button variant="secondary">{t('uiKitBtnSecondary')}</Button>
+                <Button variant="ghost">{t('uiKitBtnGhost')}</Button>
+                <Button variant="danger">{t('uiKitBtnDanger')}</Button>
               </div>
               <div className="kite-uikit__row">
-                <Button size="sm">Small 26</Button>
-                <Button size="md">Medium 32</Button>
-                <Button size="lg">Large 38</Button>
-                <Button iconOnly aria-label="Add item" leftIcon={<PlusIcon />} />
+                <Button size="sm">{t('uiKitBtnSmall')}</Button>
+                <Button size="md">{t('uiKitBtnMedium')}</Button>
+                <Button size="lg">{t('uiKitBtnLarge')}</Button>
+                <Button iconOnly aria-label={t('uiKitBtnAddItemAria')} leftIcon={<PlusIcon />} />
               </div>
               <div className="kite-uikit__row">
                 <Button variant="primary" disabled>
-                  Disabled
+                  {t('uiKitBtnDisabled')}
                 </Button>
                 <Button variant="secondary" loading>
-                  Loading
+                  {t('uiKitBtnLoading')}
                 </Button>
               </div>
             </CardBody>
@@ -143,27 +144,27 @@ export const UiKitPreview: React.FC = () => {
 
           <Card>
             <CardHeader>
-              <strong>Badges &amp; SelectMenu</strong>
+              <strong>{t('uiKitBadgesSelectTitle')}</strong>
               <Badge tone="accent" shape="pill">
-                Live
+                {t('uiKitBadgeLive')}
               </Badge>
             </CardHeader>
             <CardBody>
               <div className="kite-uikit__row">
-                <Badge tone="neutral">Neutral</Badge>
+                <Badge tone="neutral">{t('uiKitBadgeNeutral')}</Badge>
                 <Badge tone="accent" dot>
-                  Accent
+                  {t('uiKitBadgeAccent')}
                 </Badge>
                 <Badge tone="success" shape="pill" dot>
-                  Success
+                  {t('uiKitBadgeSuccess')}
                 </Badge>
                 <Badge tone="warning" shape="pill">
-                  Warning
+                  {t('uiKitBadgeWarning')}
                 </Badge>
-                <Badge tone="danger">Danger</Badge>
+                <Badge tone="danger">{t('uiKitBadgeDanger')}</Badge>
               </div>
               <SelectMenu
-                label="Default Model"
+                label={t('uiKitSelectDefaultModel')}
                 value={selectedModel}
                 triggerLabel={
                   [
@@ -174,30 +175,30 @@ export const UiKitPreview: React.FC = () => {
                 }
                 onSelect={setSelectedModel}
                 rows={[
-                  { id: 'claude-sonnet', title: 'Claude Sonnet', detail: 'Balanced speed' },
-                  { id: 'gpt-5', title: 'GPT-5', detail: 'Deep reasoning' },
-                  { id: 'gemini-pro', title: 'Gemini Pro', detail: 'Long context' },
+                  { id: 'claude-sonnet', title: 'Claude Sonnet', detail: t('uiKitModelDetailBalanced') },
+                  { id: 'gpt-5', title: 'GPT-5', detail: t('uiKitModelDetailDeep') },
+                  { id: 'gemini-pro', title: 'Gemini Pro', detail: t('uiKitModelDetailLong') },
                 ]}
               />
             </CardBody>
           </Card>
         </section>
 
-        <section className="kite-uikit__grid" aria-label="Fields">
+        <section className="kite-uikit__grid" aria-label={t('uiKitSectionFieldsAria')}>
           <Card>
             <CardHeader>
-              <strong>Fields — Default</strong>
+              <strong>{t('uiKitFieldsDefaultTitle')}</strong>
             </CardHeader>
             <CardBody>
               <InputField
-                label="Workspace Name"
+                label={t('uiKitFieldWorkspaceLabel')}
                 placeholder="kite-desktop"
-                hint="Lowercase letters, numbers, and dashes."
+                hint={t('uiKitFieldWorkspaceHint')}
                 required
               />
               <SearchField
-                label="Quick Search"
-                placeholder="Filter commands..."
+                label={t('uiKitFieldQuickSearchLabel')}
+                placeholder={t('uiKitFieldQuickSearchPlaceholder')}
                 shortcut="⌘K"
                 value={searchValue}
                 onChange={(e) => setSearchValue(e.target.value)}
@@ -208,27 +209,27 @@ export const UiKitPreview: React.FC = () => {
 
           <Card>
             <CardHeader>
-              <strong>Fields — Validation &amp; Textarea</strong>
+              <strong>{t('uiKitFieldsValidationTitle')}</strong>
             </CardHeader>
             <CardBody>
               <InputField
-                label="API Endpoint"
+                label={t('uiKitFieldApiLabel')}
                 defaultValue="http://invalid"
-                error="Must use https:// for remote endpoints."
+                error={t('uiKitFieldApiError')}
               />
               <TextareaField
-                label="Agent Instructions"
-                placeholder="Describe expected output..."
-                error="Instructions cannot be empty."
+                label={t('uiKitFieldInstructionsLabel')}
+                placeholder={t('uiKitFieldInstructionsPlaceholder')}
+                error={t('uiKitFieldInstructionsError')}
               />
             </CardBody>
           </Card>
         </section>
 
-        <section className="kite-uikit__stack" aria-label="Tabs and Cards">
+        <section className="kite-uikit__stack" aria-label={t('uiKitSectionTabsCardsAria')}>
           <Tabs
             data-testid="ui-kit-tabs"
-            ariaLabel="UI Kit sections"
+            ariaLabel={t('uiKitTabsAria')}
             items={tabItems}
             value={activeTab}
             onChange={setActiveTab}
@@ -241,15 +242,15 @@ export const UiKitPreview: React.FC = () => {
               onClick={() => setSelectedCard('alpha')}
             >
               <CardHeader>
-                <strong>Interactive Card</strong>
-                <Badge tone="neutral">Rest</Badge>
+                <strong>{t('uiKitCardInteractiveTitle')}</strong>
+                <Badge tone="neutral">{t('uiKitCardInteractiveBadge')}</Badge>
               </CardHeader>
               <CardBody>
-                <span>Click to select this surface card.</span>
+                <span>{t('uiKitCardInteractiveBody')}</span>
               </CardBody>
               <CardFooter>
                 <Button size="sm" variant="ghost">
-                  Inspect
+                  {t('uiKitCardInspectBtn')}
                 </Button>
               </CardFooter>
             </Card>
@@ -260,42 +261,42 @@ export const UiKitPreview: React.FC = () => {
               onClick={() => setSelectedCard('beta')}
             >
               <CardHeader>
-                <strong>Selected Card</strong>
+                <strong>{t('uiKitCardSelectedTitle')}</strong>
                 <Badge tone="accent" dot>
-                  Active
+                  {t('uiKitCardSelectedBadge')}
                 </Badge>
               </CardHeader>
               <CardBody>
-                <span>Accent focus border and 1 px semantic ring.</span>
+                <span>{t('uiKitCardSelectedBody')}</span>
               </CardBody>
               <CardFooter>
                 <Button size="sm" variant="primary">
-                  Confirm
+                  {t('uiKitCardConfirmBtn')}
                 </Button>
               </CardFooter>
             </Card>
           </div>
         </section>
 
-        <section className="kite-uikit__grid" aria-label="Empty States">
+        <section className="kite-uikit__grid" aria-label={t('uiKitSectionEmptyStatesAria')}>
           <EmptyState
             icon={<SparkIcon />}
-            title="No active runs"
-            description="Launch an agent task to stream live progress and diffs here."
+            title={t('uiKitEmptyNoRunsTitle')}
+            description={t('uiKitEmptyNoRunsDesc')}
             action={
               <Button variant="primary" size="sm">
-                New Run
+                {t('uiKitEmptyNewRunBtn')}
               </Button>
             }
           />
           <EmptyState
             tone="error"
             icon={<SparkIcon />}
-            title="Connection interrupted"
-            description="Unable to reach the local runtime daemon. Retry or inspect logs."
+            title={t('uiKitEmptyConnTitle')}
+            description={t('uiKitEmptyConnDesc')}
             action={
               <Button variant="danger" size="sm">
-                Retry
+                {t('retry')}
               </Button>
             }
           />
@@ -305,21 +306,24 @@ export const UiKitPreview: React.FC = () => {
       <Modal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
-        title="Configure Runtime Gate"
-        description="Verify dialog overlay radius, backdrop blur, and Escape dismissal."
+        title={t('uiKitModalTitle')}
+        description={t('uiKitModalDesc')}
         footer={
           <>
             <Button variant="ghost" onClick={() => setModalOpen(false)}>
-              Cancel
+              {t('cancel')}
             </Button>
             <Button variant="primary" onClick={() => setModalOpen(false)}>
-              Save Changes
+              {t('uiKitModalSaveBtn')}
             </Button>
           </>
         }
       >
-        <InputField label="Gate Profile" defaultValue="standard" />
-        <TextareaField label="Notes" placeholder="Optional verification notes..." />
+        <InputField label={t('uiKitModalGateProfileLabel')} defaultValue="standard" />
+        <TextareaField
+          label={t('uiKitModalNotesLabel')}
+          placeholder={t('uiKitModalNotesPlaceholder')}
+        />
       </Modal>
     </main>
   );

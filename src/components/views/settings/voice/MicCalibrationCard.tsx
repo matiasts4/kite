@@ -9,6 +9,8 @@ import {
   type TranscriptionTestResult,
   type TranscriptionTestSession,
 } from '../../../../lib/operator/voice/zedVoice';
+import { useMessages } from '../../../../lib/i18n';
+import { settingsVoiceArgosMessages } from '../../../../lib/i18n/messages/settingsVoiceArgos';
 
 interface MicCalibrationCardProps {
   devices: DictationInputDevice[];
@@ -25,6 +27,7 @@ export const MicCalibrationCard: React.FC<MicCalibrationCardProps> = ({
   deviceId,
   onSelectDevice,
 }) => {
+  const { t } = useMessages(settingsVoiceArgosMessages);
   const selectedId = deviceId || 'automatic';
   const [isTestingMic, setIsTestingMic] = useState(false);
   const [testMicLevel, setTestMicLevel] = useState(0);
@@ -71,7 +74,7 @@ export const MicCalibrationCard: React.FC<MicCalibrationCardProps> = ({
       micTesterRef.current = tester;
       setIsTestingMic(true);
     } catch (err) {
-      setMicTestError(errorMessage(err, 'No se pudo acceder al micrófono. Verifica los permisos del sistema.'));
+      setMicTestError(errorMessage(err, t('micCardMicErrorFallback')));
       setIsTestingMic(false);
       setTestMicLevel(0);
     }
@@ -89,8 +92,8 @@ export const MicCalibrationCard: React.FC<MicCalibrationCardProps> = ({
     } catch (err) {
       setTranscriptionResult({
         success: false,
-        error: errorMessage(err, 'Error inesperado al transcribir.'),
-        engine: 'Desconocido',
+        error: errorMessage(err, t('micCardSttUnexpectedError')),
+        engine: t('unknown'),
         latencyMs: 0,
         durationSecs: elapsed,
       });
@@ -137,8 +140,8 @@ export const MicCalibrationCard: React.FC<MicCalibrationCardProps> = ({
     } catch (err) {
       setTranscriptionResult({
         success: false,
-        error: errorMessage(err, 'No se pudo acceder al micrófono para la prueba.'),
-        engine: 'Desconocido',
+        error: errorMessage(err, t('micCardSttAccessError')),
+        engine: t('unknown'),
         latencyMs: 0,
         durationSecs: 0,
       });
@@ -147,26 +150,26 @@ export const MicCalibrationCard: React.FC<MicCalibrationCardProps> = ({
   };
 
   const rows = [
-    { id: 'automatic', title: 'Automático' },
+    { id: 'automatic', title: t('micCardAutomatic') },
     ...devices.map((device) => ({ id: device.id, title: device.name })),
   ];
   if (!rows.some((row) => row.id === selectedId)) {
     rows.push({ id: selectedId, title: selectedId });
   }
-  const selectedTitle = rows.find((row) => row.id === selectedId)?.title ?? 'Automático';
+  const selectedTitle = rows.find((row) => row.id === selectedId)?.title ?? t('micCardAutomatic');
 
   return (
     <section className="settings-group">
-      <h2 className="settings-group__title">Calibración del micrófono</h2>
+      <h2 className="settings-group__title">{t('micCardTitle')}</h2>
       <div className="ui-card">
         <div className="ui-card__row settings-row">
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">Micrófono</h3>
-            <p>Los nombres de dispositivos son privados en esta PC. Automático elige una entrada segura.</p>
+            <h3 className="settings-row__title">{t('micCardMicTitle')}</h3>
+            <p>{t('micCardMicDesc')}</p>
           </div>
           <div className="settings-row__control settings-row__control--menu">
             <SelectMenu
-              label="Micrófono"
+              label={t('micCardMicTitle')}
               variant="field"
               className="settings-select"
               value={selectedId}
@@ -179,13 +182,13 @@ export const MicCalibrationCard: React.FC<MicCalibrationCardProps> = ({
 
         <div className="ui-card__row settings-row">
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">Prueba de audio en vivo (VU Meter)</h3>
+            <h3 className="settings-row__title">{t('micCardVuTitle')}</h3>
             <p>
               {isTestingMic
                 ? testMicLevel > 0.08
-                  ? `Voz detectada (${Math.round(testMicLevel * 100)}%)`
-                  : 'En silencio — habla al micrófono'
-                : 'Comprueba que el micrófono captura sonido en tiempo real.'}
+                  ? t('micCardVuDetected', { percent: Math.round(testMicLevel * 100) })
+                  : t('micCardVuSilent')
+                : t('micCardVuIdle')}
             </p>
           </div>
           <div className="settings-row__control settings-vu-row">
@@ -200,7 +203,7 @@ export const MicCalibrationCard: React.FC<MicCalibrationCardProps> = ({
               className={isTestingMic ? 'settings-control danger-button' : 'settings-control ui-button'}
               onClick={() => void handleToggleMicTest()}
             >
-              {isTestingMic ? 'Detener' : 'Probar'}
+              {isTestingMic ? t('stop') : t('test')}
             </button>
           </div>
         </div>
@@ -208,13 +211,13 @@ export const MicCalibrationCard: React.FC<MicCalibrationCardProps> = ({
 
         <div className="ui-card__row settings-row">
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">Prueba de transcripción (Speech-to-Text)</h3>
+            <h3 className="settings-row__title">{t('micCardSttTitle')}</h3>
             <p>
               {transcriptionTestState === 'idle'
-                ? 'Prueba si el modelo de IA en la nube transcribe lo que dices.'
+                ? t('micCardSttIdle')
                 : transcriptionTestState === 'recording'
-                  ? `Grabando tu voz… habla al micrófono (${transcriptionTestSeconds}s / máx 8s)`
-                  : 'Transcribiendo audio en la nube con IA… por favor espera.'}
+                  ? t('micCardSttRecording', { seconds: transcriptionTestSeconds })
+                  : t('micCardSttTranscribing')}
             </p>
           </div>
           <div className="settings-row__control">
@@ -225,10 +228,10 @@ export const MicCalibrationCard: React.FC<MicCalibrationCardProps> = ({
               disabled={transcriptionTestState === 'transcribing'}
             >
               {transcriptionTestState === 'recording'
-                ? 'Detener y Transcribir'
+                ? t('micCardSttStopAndTranscribe')
                 : transcriptionTestState === 'transcribing'
-                  ? 'Transcribiendo…'
-                  : 'Probar transcripción'}
+                  ? t('micCardSttTranscribingBtn')
+                  : t('micCardSttStartBtn')}
             </button>
           </div>
         </div>
@@ -238,17 +241,20 @@ export const MicCalibrationCard: React.FC<MicCalibrationCardProps> = ({
           >
             <div className="settings-transcription-result__meta">
               <span className="settings-badge" data-tone={transcriptionResult.success ? 'running' : 'warning'}>
-                {transcriptionResult.success ? `✓ ${transcriptionResult.engine}` : 'Fallo en la transcripción'}
+                {transcriptionResult.success ? `✓ ${transcriptionResult.engine}` : t('micCardSttFailedBadge')}
               </span>
               <span>
-                Grabación: {transcriptionResult.durationSecs.toFixed(1)}s • Latencia: {transcriptionResult.latencyMs}ms
+                {t('micCardSttMeta', {
+                  duration: transcriptionResult.durationSecs.toFixed(1),
+                  latency: transcriptionResult.latencyMs,
+                })}
               </span>
             </div>
             {transcriptionResult.success ? (
               <div className="settings-transcription-result__text">
                 {transcriptionResult.text
                   ? `"${transcriptionResult.text}"`
-                  : '(Sin palabras detectadas — audio en silencio)'}
+                  : t('micCardSttSilentText')}
               </div>
             ) : (
               <div className="settings-transcription-result__error">{transcriptionResult.error}</div>

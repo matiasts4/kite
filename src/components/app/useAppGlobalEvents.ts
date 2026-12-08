@@ -38,6 +38,8 @@ import { voiceTurnArbitrator } from '../../lib/operator/voice/turnArbitrator';
 import { ttsNarrator } from '../../lib/operator/ttsNarrator';
 import { normalizeForVoiceSpeech } from '../../lib/operator/voice/speechProsody';
 import { loadOperatorConfig } from '../../lib/operator/operatorConfig';
+import { translate } from '../../lib/i18n';
+import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 import type { WorkMode } from '../Sidebar';
 import type { AgentViewMode } from '../views/AgentsView';
 import type {
@@ -58,6 +60,7 @@ export interface UseAppGlobalEventsOptions {
   setSelectedAgentThreadId?: React.Dispatch<React.SetStateAction<string | null>>;
   setSelectedThreadId: React.Dispatch<React.SetStateAction<string | null>>;
   setAgentViewMode?: React.Dispatch<React.SetStateAction<AgentViewMode>>;
+  onMarkThreadRead?: (threadId: string) => void;
   setRightDockVisible: React.Dispatch<React.SetStateAction<boolean>>;
   activeDockScopeKey?: DockScopeKey;
   setIsCommandPaletteOpen?: React.Dispatch<React.SetStateAction<boolean>>;
@@ -78,6 +81,7 @@ export function useAppGlobalEvents({
   setSelectedAgentThreadId,
   setSelectedThreadId,
   setAgentViewMode,
+  onMarkThreadRead,
   setRightDockVisible,
   activeDockScopeKey,
   setIsCommandPaletteOpen,
@@ -89,6 +93,8 @@ export function useAppGlobalEvents({
 }: UseAppGlobalEventsOptions): void {
   const activeDockScopeKeyRef = useRef<DockScopeKey | undefined>(activeDockScopeKey);
   activeDockScopeKeyRef.current = activeDockScopeKey;
+  const onMarkThreadReadRef = useRef(onMarkThreadRead);
+  onMarkThreadReadRef.current = onMarkThreadRead;
   useEffect(() => {
     return subscribeDockScopeRemovals((_scopeKey, removedState, reason) => {
       if (reason !== 'lru') return;
@@ -183,6 +189,9 @@ export function useAppGlobalEvents({
           setWorkMode('chat');
           setSelectedThreadId(threadId);
         }
+        if (threadId) {
+          onMarkThreadReadRef.current?.(threadId);
+        }
         setSettingsOpen(false);
         setRoutinesOpen(false);
       },
@@ -248,11 +257,12 @@ export function useAppGlobalEvents({
 
     const handleSelectThread = (e: Event) => {
       const custom = e as CustomEvent<
-        string | { threadId?: string; mode?: WorkMode; agentId?: string }
+        string | { threadId?: string; mode?: WorkMode; agentId?: string; passive?: boolean }
       >;
       const detail = custom.detail;
       const threadId = typeof detail === 'string' ? detail : detail?.threadId;
       const targetAgentId = typeof detail === 'object' ? detail?.agentId : undefined;
+      const passive = typeof detail === 'object' && Boolean(detail?.passive);
       const targetMode =
         typeof detail === 'object' && detail?.mode
           ? detail.mode
@@ -268,6 +278,9 @@ export function useAppGlobalEvents({
           } else {
             setSelectedThreadId(threadId);
           }
+          if (!passive) {
+            onMarkThreadReadRef.current?.(threadId);
+          }
         }
         setWorkMode('agent');
         setSettingsOpen(false);
@@ -281,6 +294,9 @@ export function useAppGlobalEvents({
       if (threadId || targetAgentId) {
         if (threadId) {
           setSelectedThreadId(threadId);
+          if (!passive) {
+            onMarkThreadReadRef.current?.(threadId);
+          }
         }
         if (targetMode === 'chat' && !targetAgentId) {
           setThreadSurface?.('thread');
@@ -288,6 +304,14 @@ export function useAppGlobalEvents({
         setWorkMode(targetMode);
         setSettingsOpen(false);
         setRoutinesOpen(false);
+      }
+    };
+
+    const handleMarkThreadReadEvent = (e: Event) => {
+      const detail = (e as CustomEvent<{ threadId?: string } | undefined>).detail;
+      const threadId = typeof detail?.threadId === 'string' ? detail.threadId.trim() : '';
+      if (threadId) {
+        onMarkThreadReadRef.current?.(threadId);
       }
     };
 
@@ -423,6 +447,7 @@ export function useAppGlobalEvents({
     window.addEventListener('kite:navigate-mode', handleNavigate);
     window.addEventListener('kite:select-workspace', handleSelectWorkspace);
     window.addEventListener('kite:select-thread', handleSelectThread);
+    window.addEventListener('kite:mark-thread-read', handleMarkThreadReadEvent);
     window.addEventListener('kite:open-right-dock-file', handleOpenFilePreview);
     window.addEventListener(OPEN_RIGHT_DOCK_BROWSER_EVENT, handleOpenBrowserInDock);
     window.addEventListener(OPEN_RIGHT_DOCK_SUBAGENT_EVENT, handleOpenSubagentInDock);
@@ -439,6 +464,7 @@ export function useAppGlobalEvents({
       window.removeEventListener('kite:navigate-mode', handleNavigate);
       window.removeEventListener('kite:select-workspace', handleSelectWorkspace);
       window.removeEventListener('kite:select-thread', handleSelectThread);
+      window.removeEventListener('kite:mark-thread-read', handleMarkThreadReadEvent);
       window.removeEventListener('kite:open-right-dock-file', handleOpenFilePreview);
       window.removeEventListener(OPEN_RIGHT_DOCK_BROWSER_EVENT, handleOpenBrowserInDock);
       window.removeEventListener(OPEN_RIGHT_DOCK_SUBAGENT_EVENT, handleOpenSubagentInDock);
@@ -514,7 +540,17 @@ export function useAppGlobalEvents({
 
   useEffect(() => {
     const handleAgentsChanged = () => {
-      void loadBootstrap();
+      void invokeCommand<AgentProfile[]>('list_agent_profiles')
+        .then((roster) => {
+          if (Array.isArray(roster)) {
+            setAgents(roster);
+          } else {
+            void loadBootstrap();
+          }
+        })
+        .catch(() => {
+          void loadBootstrap();
+        });
     };
     const handleAgentDeleted = (e: Event) => {
       const custom = e as CustomEvent<{ agentId: string }>;
@@ -591,9 +627,9 @@ export function useAppGlobalEvents({
       if (res.code === 'PROVIDER_BUSY' && res.canCloseProcesses) {
         let cleanupToastId = '';
         cleanupToastId = toast.action(
-          'Cierra los procesos residuales de Antigravity para completar el cambio',
+          translate(rightDockChromeMessages, 'closeResidualProcessesPrompt'),
           {
-            title: 'Cerrar procesos Antigravity',
+            title: translate(rightDockChromeMessages, 'closeAntigravityProcesses'),
             onClick: async () => {
               if (cleanupToastId) {
                 toast.dismiss(cleanupToastId);
@@ -603,9 +639,9 @@ export function useAppGlobalEvents({
               );
               if (!closeRes?.success) {
                 toast.error(
-                  'No se pudieron cerrar los procesos de Antigravity',
+                  translate(rightDockChromeMessages, 'failedCloseAntigravityProcesses'),
                   closeRes?.error ||
-                    'Cierra el IDE manualmente y confirma desde Notificaciones.'
+                    translate(rightDockChromeMessages, 'closeIdeManuallyConfirm')
                 );
                 return;
               }
@@ -615,14 +651,14 @@ export function useAppGlobalEvents({
               );
               if (!retryRes.success) {
                 toast.error(
-                  'No se pudo confirmar el cambio automático',
+                  translate(rightDockChromeMessages, 'failedConfirmAutoSwitch'),
                   retryRes.error
                 );
               }
             },
           },
           res.error ||
-            'Quedaron procesos secundarios abiertos bloqueando el cambio de sesión.',
+            translate(rightDockChromeMessages, 'residualProcessesBlockingSwitch'),
           { duration: 15000 }
         );
         return;
@@ -630,15 +666,15 @@ export function useAppGlobalEvents({
 
       if (res.baseAppTitles?.length) {
         toast.error(
-          'Cierra el IDE antes de cambiar de cuenta',
+          translate(rightDockChromeMessages, 'closeIdeBeforeSwitching'),
           `${res.baseAppTitles.join(', ')}${res.error ? ` — ${res.error}` : ''}`
         );
         return;
       }
 
       toast.error(
-        'No se pudo confirmar el cambio automático',
-        res.error || 'Abre Notificaciones para intentarlo de nuevo.'
+        translate(rightDockChromeMessages, 'failedConfirmAutoSwitch'),
+        res.error || translate(rightDockChromeMessages, 'openNotificationsRetry')
       );
     };
 
@@ -665,36 +701,69 @@ export function useAppGlobalEvents({
               payload.availableTargetModels?.[0] ||
               undefined;
             const fromLabel =
-              payload.fromAccountLabel || payload.fromEmail || 'cuenta actual';
+              payload.fromAccountLabel ||
+              payload.fromEmail ||
+              translate(rightDockChromeMessages, 'currentAccountFallback');
             const toLabel =
-              payload.toAccountLabel || payload.toEmail || 'otra cuenta';
+              payload.toAccountLabel ||
+              payload.toEmail ||
+              translate(rightDockChromeMessages, 'anotherAccountFallback');
 
             const title =
               payload.reason === 'busy_terminals_ask'
-                ? `Terminales activas bloquean cambio de «${fromLabel}» a «${toLabel}»`
-                : `Cuota agotada en «${fromLabel}» — cambiar a «${toLabel}»`;
+                ? translate(rightDockChromeMessages, 'activeTerminalsBlockingSwitch', {
+                    from: fromLabel,
+                    to: toLabel,
+                  })
+                : translate(rightDockChromeMessages, 'quotaExhaustedSwitchTo', {
+                    from: fromLabel,
+                    to: toLabel,
+                  });
 
             let description: string;
             if (payload.reason === 'busy_terminals_ask') {
               const count = payload.busySessions?.length || 1;
-              description = `${count} sesión(es) ocupada(s). Confirma aquí o abre Notificaciones para revisar modelos.`;
+              description = translate(rightDockChromeMessages, 'busySessionsCountBody', {
+                count,
+              });
             } else if (fallbackModel && payload.requestedModel) {
               const planInfo = payload.toPlanName ? ` (${payload.toPlanName})` : '';
-              description = `«${payload.requestedModel}» no está disponible en ${toLabel}${planInfo}. Se usará «${fallbackModel}» (abre Notificaciones para elegir otro modelo).`;
+              description = translate(
+                rightDockChromeMessages,
+                'modelUnavailableFallbackBody',
+                {
+                  requested: payload.requestedModel,
+                  to: toLabel,
+                  planInfo,
+                  fallback: fallbackModel,
+                }
+              );
             } else if (payload.availableTargetModels?.length) {
-              description = `Abre Notificaciones para elegir modelo en ${toLabel} o confirma ahora.`;
+              description = translate(
+                rightDockChromeMessages,
+                'chooseModelInNotificationsBody',
+                { to: toLabel }
+              );
             } else {
-              description = `Confirma el cambio automático hacia ${toLabel}.`;
+              description = translate(
+                rightDockChromeMessages,
+                'confirmAutoSwitchToBody',
+                { to: toLabel }
+              );
             }
 
             const buttonTitle =
               payload.reason === 'busy_terminals_ask'
                 ? fallbackModel
-                  ? `Confirmar y usar «${fallbackModel}»`
-                  : 'Confirmar cambio'
+                  ? translate(rightDockChromeMessages, 'confirmAndUseModel', {
+                      model: fallbackModel,
+                    })
+                  : translate(rightDockChromeMessages, 'confirmSwitch')
                 : fallbackModel
-                  ? `Cambiar y usar «${fallbackModel}»`
-                  : 'Confirmar cambio';
+                  ? translate(rightDockChromeMessages, 'switchAndUseModel', {
+                      model: fallbackModel,
+                    })
+                  : translate(rightDockChromeMessages, 'confirmSwitch');
 
             let createdToastId = '';
             createdToastId = toast.action(
@@ -740,8 +809,14 @@ export function useAppGlobalEvents({
 
             const targetName = payload.toAccountLabel || payload.toAccountId;
             toast.success(
-              `Cuenta cambiada automáticamente a ${targetName}`,
-              payload.appliedModel ? `Modelo activo: ${payload.appliedModel}` : undefined
+              translate(rightDockChromeMessages, 'accountAutoSwitchedTo', {
+                target: targetName,
+              }),
+              payload.appliedModel
+                ? translate(rightDockChromeMessages, 'activeModelLabel', {
+                    model: payload.appliedModel,
+                  })
+                : undefined
             );
           }
         );
@@ -788,14 +863,19 @@ export function useAppGlobalEvents({
       if (!tryArmQuotaWindowAlert(canon, windowName)) return;
 
       const providerLabel = PROVIDER_LABELS[canon] || displayName || canon;
-      const resetNote = resetsAt ? ` Reinicio: ${resetsAt}.` : '';
+      const resetNote = resetsAt
+        ? translate(rightDockChromeMessages, 'quotaResetNote', { resetsAt })
+        : '';
       toast.action(
-        `Cuota agotada: ${windowName}`,
+        translate(rightDockChromeMessages, 'quotaExhaustedWindowTitle', { windowName }),
         {
-          title: 'Ver cuotas',
+          title: translate(rightDockChromeMessages, 'viewQuotas'),
           onClick: () => openSettingsTab('quotas', canon),
         },
-        `${providerLabel} llegó al 0% en este modelo/pool.${resetNote} Cambiá de modelo o revisá tus cuentas.`,
+        translate(rightDockChromeMessages, 'providerReachedZeroBody', {
+          provider: providerLabel,
+          resetNote,
+        }),
         { duration: 15000 }
       );
     };
@@ -844,14 +924,20 @@ export function useAppGlobalEvents({
       void subscriptionQuotaManager.fetchAll(true, targets);
 
       if (tryArmRuntimeUsageLimitAlert(canon, detail.message, detail.resetAtUnixMs)) {
-        const label = (canon && PROVIDER_LABELS[canon]) || canon || 'el proveedor actual';
+        const label =
+          (canon && PROVIDER_LABELS[canon]) ||
+          canon ||
+          translate(rightDockChromeMessages, 'currentProviderFallback');
         toast.action(
-          `Cuota agotada en ${label}`,
+          translate(rightDockChromeMessages, 'quotaExhaustedProviderTitle', {
+            provider: label,
+          }),
           {
-            title: 'Ver cuotas',
+            title: translate(rightDockChromeMessages, 'viewQuotas'),
             onClick: () => openSettingsTab('quotas', canon || undefined),
           },
-          detail.message || 'El modelo o proveedor actual alcanzó su límite de uso.',
+          detail.message ||
+            translate(rightDockChromeMessages, 'providerUsageLimitReachedBody'),
           { duration: 15000 }
         );
       }
@@ -927,10 +1013,10 @@ export function useAppGlobalEvents({
       const actor =
         (agentName || '').trim() ||
         (source === 'routine'
-          ? 'Routine'
+          ? translate(rightDockChromeMessages, 'actorRoutine')
           : source === 'autopilot'
-            ? 'AutoPilot'
-            : 'Agent');
+            ? translate(rightDockChromeMessages, 'actorAutoPilot')
+            : translate(rightDockChromeMessages, 'actorAgent'));
       const isError =
         Boolean(failed) ||
         status === 'failed' ||
@@ -939,7 +1025,9 @@ export function useAppGlobalEvents({
       const rawDetail = (summary || message || '').trim();
       const title =
         (message || '').trim() ||
-        (isError ? `${actor} needs attention` : `${actor} finished`);
+        (isError
+          ? translate(rightDockChromeMessages, 'actorNeedsAttention', { actor })
+          : translate(rightDockChromeMessages, 'actorFinished', { actor }));
 
       if (alreadyPersisted) {
         window.dispatchEvent(new CustomEvent('kite:notifications-refresh'));
@@ -1036,6 +1124,8 @@ export function useAppGlobalEvents({
         register(stopAnnounce);
 
         const bridgedAgentEvents = [
+          'kite:agents-changed',
+          'kite:routines-changed',
           'kite:agent-items-changed',
           'kite:agent-suggestions-changed',
           'kite:agent-campaigns-changed',

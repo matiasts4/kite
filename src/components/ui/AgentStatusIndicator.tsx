@@ -1,4 +1,6 @@
 import React, { useSyncExternalStore } from 'react';
+import { translate, useMessages } from '../../lib/i18n';
+import { modsSecondaryAndArgosUiMessages } from '../../lib/i18n/messages/modsSecondaryAndArgosUi';
 import {
   AGENT_ACTIVITY_INDICATOR_COLOR_EVENT,
   AGENT_ACTIVITY_INDICATOR_EVENT,
@@ -23,43 +25,75 @@ export interface AgentActivityIndicatorOption {
 export const AGENT_ACTIVITY_INDICATOR_OPTIONS: readonly AgentActivityIndicatorOption[] = [
   {
     id: 'matrix-grid',
-    label: 'Matriz neural',
-    blurb: 'Grilla 2×2 que late en secuencia diagonal.',
+    get label() {
+      return translate(modsSecondaryAndArgosUiMessages, 'indMatrixGridLabel');
+    },
+    get blurb() {
+      return translate(modsSecondaryAndArgosUiMessages, 'indMatrixGridBlurb');
+    },
   },
   {
     id: 'signal-bars',
-    label: 'Barras activas',
-    blurb: 'Tres barras verticales en fase orgánica.',
+    get label() {
+      return translate(modsSecondaryAndArgosUiMessages, 'indSignalBarsLabel');
+    },
+    get blurb() {
+      return translate(modsSecondaryAndArgosUiMessages, 'indSignalBarsBlurb');
+    },
   },
   {
     id: 'pulse-aura',
-    label: 'Pulso sereno',
-    blurb: 'Núcleo limpio con halo suave que respira.',
+    get label() {
+      return translate(modsSecondaryAndArgosUiMessages, 'indPulseAuraLabel');
+    },
+    get blurb() {
+      return translate(modsSecondaryAndArgosUiMessages, 'indPulseAuraBlurb');
+    },
   },
   {
     id: 'kite-diamond',
-    label: 'Cometa Kite',
-    blurb: 'Rombo geométrico con núcleo vivo.',
+    get label() {
+      return translate(modsSecondaryAndArgosUiMessages, 'indKiteDiamondLabel');
+    },
+    get blurb() {
+      return translate(modsSecondaryAndArgosUiMessages, 'indKiteDiamondBlurb');
+    },
   },
   {
     id: 'matrix-3x3',
-    label: 'Grilla 3×3',
-    blurb: 'Matriz de nueve píxeles con onda diagonal.',
+    get label() {
+      return translate(modsSecondaryAndArgosUiMessages, 'indMatrix3x3Label');
+    },
+    get blurb() {
+      return translate(modsSecondaryAndArgosUiMessages, 'indMatrix3x3Blurb');
+    },
   },
   {
     id: 'wave-dots',
-    label: 'Pulso en línea',
-    blurb: 'Tres nodos horizontales con cadencia luminosa.',
+    get label() {
+      return translate(modsSecondaryAndArgosUiMessages, 'indWaveDotsLabel');
+    },
+    get blurb() {
+      return translate(modsSecondaryAndArgosUiMessages, 'indWaveDotsBlurb');
+    },
   },
   {
     id: 'radar-sweep',
-    label: 'Anillo fluido',
-    blurb: 'Arco fino de precisión sobre pista circular.',
+    get label() {
+      return translate(modsSecondaryAndArgosUiMessages, 'indRadarSweepLabel');
+    },
+    get blurb() {
+      return translate(modsSecondaryAndArgosUiMessages, 'indRadarSweepBlurb');
+    },
   },
   {
     id: 'chevron-flow',
-    label: 'Flujo activo',
-    blurb: 'Doble chevrón direccional en avance rítmico.',
+    get label() {
+      return translate(modsSecondaryAndArgosUiMessages, 'indChevronFlowLabel');
+    },
+    get blurb() {
+      return translate(modsSecondaryAndArgosUiMessages, 'indChevronFlowBlurb');
+    },
   },
 ];
 
@@ -70,13 +104,55 @@ export interface AgentActivityColorPresetOption {
 }
 
 export const AGENT_ACTIVITY_INDICATOR_COLOR_OPTIONS: readonly AgentActivityColorPresetOption[] = [
-  { id: 'status', label: 'Estado', swatch: 'var(--status-running, #4ade80)' },
-  { id: 'accent', label: 'Acento del tema', swatch: 'var(--accent, #5c8fff)' },
-  { id: 'cyan', label: 'Cian', swatch: '#38bdf8' },
-  { id: 'violet', label: 'Violeta', swatch: '#a78bfa' },
-  { id: 'amber', label: 'Ámbar', swatch: '#fbbf24' },
-  { id: 'rose', label: 'Rosa', swatch: '#fb7185' },
-  { id: 'neutral', label: 'Neutro', swatch: 'var(--text-secondary, #a3a3a3)' },
+  {
+    id: 'status',
+    get label() {
+      return translate(modsSecondaryAndArgosUiMessages, 'indColorStatus');
+    },
+    swatch: 'var(--status-running, #4ade80)',
+  },
+  {
+    id: 'accent',
+    get label() {
+      return translate(modsSecondaryAndArgosUiMessages, 'indColorAccent');
+    },
+    swatch: 'var(--accent, #5c8fff)',
+  },
+  {
+    id: 'cyan',
+    get label() {
+      return translate(modsSecondaryAndArgosUiMessages, 'indColorCyan');
+    },
+    swatch: '#38bdf8',
+  },
+  {
+    id: 'violet',
+    get label() {
+      return translate(modsSecondaryAndArgosUiMessages, 'indColorViolet');
+    },
+    swatch: '#a78bfa',
+  },
+  {
+    id: 'amber',
+    get label() {
+      return translate(modsSecondaryAndArgosUiMessages, 'indColorAmber');
+    },
+    swatch: '#fbbf24',
+  },
+  {
+    id: 'rose',
+    get label() {
+      return translate(modsSecondaryAndArgosUiMessages, 'indColorRose');
+    },
+    swatch: '#fb7185',
+  },
+  {
+    id: 'neutral',
+    get label() {
+      return translate(modsSecondaryAndArgosUiMessages, 'indColorNeutral');
+    },
+    swatch: 'var(--text-secondary, #a3a3a3)',
+  },
 ];
 
 function subscribeAgentActivityIndicator(onStoreChange: () => void): () => void {
@@ -460,7 +536,19 @@ export interface AgentStatusIndicatorProps {
   showPing?: boolean;
   variant?: AgentActivityIndicatorStyle;
   color?: AgentActivityIndicatorColor;
+  label?: string;
+  ariaLabel?: string;
 }
+
+const STATUS_LABEL_KEYS = {
+  running: 'statusIndicatorRunning',
+  backgroundWorking: 'statusIndicatorBackgroundWorking',
+  waiting: 'statusIndicatorWaiting',
+  completed: 'statusIndicatorCompleted',
+  failed: 'statusIndicatorFailed',
+  killed: 'statusIndicatorKilled',
+  idle: 'statusIndicatorIdle',
+} as const satisfies Record<AgentActivityVisualState, string>;
 
 /** Reactive agent/thread/subagent state indicator shared across sidebars and subagent cards. */
 export const AgentStatusIndicator: React.FC<AgentStatusIndicatorProps> = ({
@@ -472,13 +560,21 @@ export const AgentStatusIndicator: React.FC<AgentStatusIndicatorProps> = ({
   showPing = true,
   variant,
   color,
+  label,
+  ariaLabel,
 }) => {
+  const { t } = useMessages(modsSecondaryAndArgosUiMessages);
   const preferredVariant = useAgentActivityIndicatorStyle();
   const preferredColor = useAgentActivityIndicatorColor();
   const activeVariant = variant ?? preferredVariant;
   const activeColor = color ?? preferredColor;
   const resolvedRunningColor = resolveAgentActivityIndicatorColorValue(activeColor);
   const visualState = resolveActivityVisualState(status);
+  const defaultStatusLabel = t(STATUS_LABEL_KEYS[visualState]);
+  const explicitAriaLabel = ariaLabel ?? label;
+  const a11yProps = explicitAriaLabel
+    ? { role: 'img' as const, 'aria-label': explicitAriaLabel, title: explicitAriaLabel }
+    : { 'aria-hidden': true as const, title: defaultStatusLabel };
   const attentionKind = visualState === 'waiting' ? classifyAttentionTool(toolName) : undefined;
   const classes = [
     'agent-status-indicator',
@@ -491,7 +587,7 @@ export const AgentStatusIndicator: React.FC<AgentStatusIndicatorProps> = ({
   if (visualState === 'running') {
     return (
       <span
-        aria-hidden="true"
+        {...a11yProps}
         data-testid="agent-status-indicator"
         data-status="running"
         data-variant={activeVariant}
@@ -507,7 +603,7 @@ export const AgentStatusIndicator: React.FC<AgentStatusIndicatorProps> = ({
   if (visualState === 'backgroundWorking') {
     return (
       <span
-        aria-hidden="true"
+        {...a11yProps}
         data-testid="agent-status-indicator"
         data-status="backgroundWorking"
         className={`${classes} agent-dot-bounce`}
@@ -522,7 +618,7 @@ export const AgentStatusIndicator: React.FC<AgentStatusIndicatorProps> = ({
   if (visualState === 'waiting' && attentionKind) {
     return (
       <span
-        aria-hidden="true"
+        {...a11yProps}
         data-testid="agent-status-indicator"
         data-status="waiting"
         data-attention-kind={attentionKind}
@@ -542,7 +638,7 @@ export const AgentStatusIndicator: React.FC<AgentStatusIndicatorProps> = ({
     }
     return (
       <span
-        aria-hidden="true"
+        {...a11yProps}
         data-testid="agent-status-indicator"
         data-status="completed"
         className={classes}
@@ -567,7 +663,7 @@ export const AgentStatusIndicator: React.FC<AgentStatusIndicatorProps> = ({
   if (visualState === 'failed') {
     return (
       <span
-        aria-hidden="true"
+        {...a11yProps}
         data-testid="agent-status-indicator"
         data-status="failed"
         className={classes}
@@ -593,7 +689,7 @@ export const AgentStatusIndicator: React.FC<AgentStatusIndicatorProps> = ({
   if (visualState === 'killed') {
     return (
       <span
-        aria-hidden="true"
+        {...a11yProps}
         data-testid="agent-status-indicator"
         data-status="killed"
         className={classes}

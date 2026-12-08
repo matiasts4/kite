@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Sheet } from '../../ui/Sheet';
+import { useMessages } from '../../../lib/i18n';
+import { ticketsPromptsWorkspacesMessages } from '../../../lib/i18n/messages/ticketsPromptsWorkspaces';
 
 export interface RenameModalProps {
   isOpen: boolean;
@@ -15,11 +17,15 @@ export const RenameModal: React.FC<RenameModalProps> = ({
   isOpen,
   onClose,
   initialValue = '',
-  title = 'Rename',
-  description = 'Enter a new title for this item.',
-  placeholder = 'Name',
+  title,
+  description,
+  placeholder,
   onSave,
 }) => {
+  const { t } = useMessages(ticketsPromptsWorkspacesMessages);
+  const resolvedTitle = title ?? t('renameDefaultTitle');
+  const resolvedDescription = description ?? t('renameDefaultDescription');
+  const resolvedPlaceholder = placeholder ?? t('renameDefaultPlaceholder');
   const [value, setValue] = useState<string>(initialValue);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -55,18 +61,18 @@ export const RenameModal: React.FC<RenameModalProps> = ({
   return (
     <Sheet
       open={isOpen}
-      title={title}
-      description={description}
+      title={resolvedTitle}
+      description={resolvedDescription}
       width={420}
       onCancel={onClose}
       primary={{
-        label: 'Save',
+        label: t('commonSave'),
         onClick: handleSave,
         disabled: !value.trim() || isSubmitting,
         loading: isSubmitting,
       }}
       secondary={{
-        label: 'Cancel',
+        label: t('commonCancel'),
         onClick: onClose,
         disabled: isSubmitting,
       }}
@@ -76,7 +82,7 @@ export const RenameModal: React.FC<RenameModalProps> = ({
         type="text"
         value={value}
         onChange={(e) => setValue(e.target.value)}
-        placeholder={placeholder}
+        placeholder={resolvedPlaceholder}
         spellCheck={false}
         disabled={isSubmitting}
         className="ui-field"

@@ -5,6 +5,8 @@ import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
 import { PrivacyPolicyCard } from './PrivacyPolicyCard';
 
 import { CURRENT_APP_VERSION } from '../../../hooks/useAppUpdater';
+import { useMessages } from '../../../lib/i18n';
+import { settingsCoreMessages } from '../../../lib/i18n/messages/settingsCore';
 
 interface GeneralTabProps {
   mode: 'dark' | 'light';
@@ -39,19 +41,55 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   onUpdateAndRestart,
   onToggleTelemetry,
 }) => {
+  const { locale, setLocale, t } = useMessages(settingsCoreMessages);
+
   return (
     <>
       {/* 1. Appearance Section */}
       <section className="settings-group">
-        <h2 className="settings-group__title">Apariencia</h2>
+        <h2 className="settings-group__title">{t('appearanceSection')}</h2>
         <div className="ui-card">
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Modo</h3>
-              <p>Oscuro o claro. Personaliza la paleta y el fondo en la pestaña Personalización.</p>
+              <h3 className="settings-row__title">{t('languageTitle')}</h3>
+              <p>{t('languageDescription')}</p>
             </div>
             <div className="settings-row__control">
-              <fieldset aria-label="Modo de color" className="ui-segmented">
+              <fieldset
+                aria-label={t('interfaceLanguageAria')}
+                className="ui-segmented"
+              >
+                <button
+                  aria-pressed={locale === 'es'}
+                  className="ui-segmented__item"
+                  data-testid="settings-language-es"
+                  onClick={() => setLocale('es')}
+                  type="button"
+                >
+                  {locale === 'es' && <SegmentedIndicator group="settings-general-language" />}
+                  <span>Español</span>
+                </button>
+                <button
+                  aria-pressed={locale === 'en'}
+                  className="ui-segmented__item"
+                  data-testid="settings-language-en"
+                  onClick={() => setLocale('en')}
+                  type="button"
+                >
+                  {locale === 'en' && <SegmentedIndicator group="settings-general-language" />}
+                  <span>English</span>
+                </button>
+              </fieldset>
+            </div>
+          </div>
+
+          <div className="ui-card__row settings-row">
+            <div className="settings-row__copy">
+              <h3 className="settings-row__title">{t('modeTitle')}</h3>
+              <p>{t('modeDescription')}</p>
+            </div>
+            <div className="settings-row__control">
+              <fieldset aria-label={t('colorModeAria')} className="ui-segmented">
                 <button
                   aria-pressed={mode === 'light'}
                   className="ui-segmented__item"
@@ -62,7 +100,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
                   <span aria-hidden="true" className="ui-segmented__icon">
                     <SunIcon size={12} strokeWidth={2} />
                   </span>
-                  <span>Claro</span>
+                  <span>{t('modeLight')}</span>
                 </button>
                 <button
                   aria-pressed={mode === 'dark'}
@@ -74,7 +112,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
                   <span aria-hidden="true" className="ui-segmented__icon">
                     <MoonIcon size={12} strokeWidth={2} />
                   </span>
-                  <span>Oscuro</span>
+                  <span>{t('modeDark')}</span>
                 </button>
               </fieldset>
             </div>
@@ -85,20 +123,17 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
 
       {/* 2. Files Section */}
       <section className="settings-group">
-        <h2 className="settings-group__title">Archivos y Espacio de Trabajo</h2>
+        <h2 className="settings-group__title">{t('filesWorkspaceSection')}</h2>
         <div className="ui-card">
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Autoguardado</h3>
-              <p>
-                Guarda automáticamente los cambios en el editor unos instantes después de escribir.
-                Ctrl+S sigue guardando de forma inmediata.
-              </p>
+              <h3 className="settings-row__title">{t('autoSaveTitle')}</h3>
+              <p>{t('autoSaveDescription')}</p>
             </div>
             <div className="settings-row__control">
               <button
                 aria-checked={autoSaveFiles}
-                aria-label="Autoguardado de archivos"
+                aria-label={t('autoSaveAria')}
                 className="ui-switch"
                 onClick={onToggleAutoSave}
                 role="switch"
@@ -113,19 +148,17 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
 
       {/* 3. Updates Section */}
       <section className="settings-group">
-        <h2 className="settings-group__title">Actualizaciones de Software</h2>
+        <h2 className="settings-group__title">{t('softwareUpdatesSection')}</h2>
         <div className="ui-card">
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Descarga automática</h3>
-              <p>
-                Verificar y descargar silenciosamente paquetes firmados para Windows.
-              </p>
+              <h3 className="settings-row__title">{t('autoDownloadTitle')}</h3>
+              <p>{t('autoDownloadDescription')}</p>
             </div>
             <div className="settings-row__control">
               <button
                 aria-checked={automaticUpdates}
-                aria-label="Actualizaciones automáticas"
+                aria-label={t('autoUpdatesAria')}
                 className="ui-switch"
                 onClick={onToggleAutomaticUpdates}
                 role="switch"
@@ -138,13 +171,13 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
 
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Estado de la versión</h3>
+              <h3 className="settings-row__title">{t('versionStatusTitle')}</h3>
               <p aria-live="polite">
                 {updateInfo?.available
-                  ? `La versión ${updateInfo.version} está lista para instalar.`
+                  ? t('versionAvailableInstall', { version: updateInfo.version ?? '' })
                   : updateChecked
-                  ? `Kite Code ${currentVersion} está actualizado a la última versión.`
-                  : `Ejecutando Kite Code ${currentVersion} (Canal oficial).`}
+                  ? t('versionUpToDate', { version: currentVersion })
+                  : t('versionOfficialChannel', { version: currentVersion })}
               </p>
             </div>
             <div className="settings-row__control" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -162,7 +195,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
                     alignItems: 'center',
                   }}
                 >
-                  Actualizar y Reiniciar
+                  {t('updateAndRestart')}
                 </button>
               )}
               <button
@@ -182,10 +215,10 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
                 {isCheckingUpdate ? (
                   <>
                     <RefreshCwIcon className="animate-spin" size={12} />
-                    <span>Buscando…</span>
+                    <span>{t('checkingUpdates')}</span>
                   </>
                 ) : (
-                  'Buscar actualizaciones'
+                  t('checkForUpdates')
                 )}
               </button>
             </div>
@@ -195,17 +228,17 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
 
       {/* Local Privacy & Diagnostics */}
       <section className="settings-group">
-        <h2 className="settings-group__title">Privacidad y Diagnósticos</h2>
+        <h2 className="settings-group__title">{t('privacyDiagnosticsSection')}</h2>
         <div className="ui-card">
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Diagnósticos y logs locales</h3>
-              <p>Conserva registros de depuración y errores en el equipo (app.log). Sin envíos externos a servidores terceros.</p>
+              <h3 className="settings-row__title">{t('localDiagnosticsTitle')}</h3>
+              <p>{t('localDiagnosticsDescription')}</p>
             </div>
             <div className="settings-row__control">
               <button
                 aria-checked={telemetryPrefs.diagnostics}
-                aria-label="Diagnósticos locales"
+                aria-label={t('localDiagnosticsAria')}
                 className="ui-switch"
                 onClick={() => onToggleTelemetry?.('diagnostics')}
                 role="switch"
@@ -220,7 +253,9 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
 
       <PrivacyPolicyCard />
 
-      <p className="settings-note settings-footer">Kite Code · Edición Nativa {currentVersion}</p>
+      <p className="settings-note settings-footer">
+        {t('nativeEditionFooter', { version: currentVersion })}
+      </p>
     </>
   );
 };

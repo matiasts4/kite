@@ -1064,7 +1064,7 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
       const panel = await screen.findByTestId('skills-launcher-panel', {}, { timeout: 5000 });
       expect(panel).toBeInTheDocument();
 
-      const useButtons = screen.getAllByRole('button', { name: /Usar/i });
+      const useButtons = screen.getAllByRole('button', { name: /^(?:Use|Usar)(?:\s|$)/i });
       expect(useButtons.length).toBeGreaterThan(0);
       fireEvent.click(useButtons[0]);
 
@@ -1073,7 +1073,7 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
       });
       expect(typeof insertEvents[0].text).toBe('string');
       expect(insertEvents[0].text!.length).toBeGreaterThan(0);
-      expect(useButtons[0]).toHaveTextContent('Insertado');
+      expect(useButtons[0]).toHaveTextContent(/^(?:Inserted|Insertado)$/);
     } finally {
       window.removeEventListener('kite:insert-prompt', listener);
     }
@@ -1252,8 +1252,8 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
       const pinboardItem = screen.getByRole('menuitem', { name: 'Workspace Pinboard' });
       expect(pinboardItem).toBeInTheDocument();
 
-      // "Explorar mods..." opens Settings -> Layouts y Mods -> Galería -> Mods
-      const exploreItem = screen.getByRole('menuitem', { name: 'Explorar mods...' });
+      // "Explore mods..." opens Settings -> Layouts y Mods -> Galería -> Mods
+      const exploreItem = screen.getByRole('menuitem', { name: /^(?:Explore mods…|Explorar mods…|Explore mods\.\.\.|Explorar mods\.\.\.)$/i });
       expect(exploreItem).toBeInTheDocument();
       fireEvent.click(exploreItem);
 
@@ -1264,6 +1264,75 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
       window.removeEventListener(OPEN_SETTINGS_EVENT, onOpenSettings);
       resetModRegistryForTests();
       resetRegionModsState();
+    }
+  });
+
+  it('ignores transient minimized/iconic viewport resizes and avoids width-gliding class on OS window resize', async () => {
+    const prevInnerWidth = window.innerWidth;
+    const prevInnerHeight = window.innerHeight;
+    const setViewport = (w: number, h: number) => {
+      Object.defineProperty(window, 'innerWidth', {
+        value: w,
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(window, 'innerHeight', {
+        value: h,
+        configurable: true,
+        writable: true,
+      });
+    };
+
+    try {
+      localStorage.clear();
+      const { resetDockScopeStoreForTest, setDockScopeWidth } = await import('./dock/dockScopeStore');
+      resetDockScopeStoreForTest();
+      setViewport(1366, 840);
+      document.documentElement.setAttribute('data-window-state', 'focused');
+      setDockScopeWidth('thread:stable-a', 600, 1366);
+      setDockScopeWidth('thread:stable-b', 360, 960);
+
+      const { rerender } = render(
+        <RightDock
+          visible={true}
+          onClose={vi.fn()}
+          workspaceId="ws-stable"
+          selectedThreadId="stable-a"
+          scopeKey="thread:stable-a"
+        />
+      );
+
+      const aside = screen.getByTestId('app-browser-sidebar');
+      expect(aside).toHaveStyle({ width: '600px' });
+      expect(aside).not.toHaveClass('app-browser-sidebar--width-gliding');
+
+      // Win32 iconic minimized viewport (160x28) must NOT shrink RightDock or animate it
+      setViewport(160, 28);
+      fireEvent(window, new Event('resize'));
+      expect(aside).toHaveStyle({ width: '600px' });
+      expect(aside).not.toHaveClass('app-browser-sidebar--width-gliding');
+
+      // Intentional OS window resize clamps immediately without setting width-gliding animation class
+      setViewport(960, 680);
+      fireEvent(window, new Event('resize'));
+      expect(aside).toHaveStyle({ width: '380px' });
+      expect(aside).not.toHaveClass('app-browser-sidebar--width-gliding');
+
+      // Switching between threads with different stored widths DOES enable intentional width glide
+      rerender(
+        <RightDock
+          visible={true}
+          onClose={vi.fn()}
+          workspaceId="ws-stable"
+          selectedThreadId="stable-b"
+          scopeKey="thread:stable-b"
+        />
+      );
+      expect(screen.getByTestId('app-browser-sidebar')).toHaveStyle({ width: '360px' });
+      expect(screen.getByTestId('app-browser-sidebar')).toHaveClass('app-browser-sidebar--width-gliding');
+    } finally {
+      document.documentElement.removeAttribute('data-window-state');
+      setViewport(prevInnerWidth, prevInnerHeight);
     }
   });
 });

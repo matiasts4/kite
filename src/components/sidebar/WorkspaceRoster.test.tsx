@@ -1,11 +1,20 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { act, cleanup, render, screen, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import { WorkspaceRoster } from './WorkspaceRoster';
 import type { Workspace } from '../../types';
 import type { WorkspaceSessionTab } from './types';
 
 describe('WorkspaceRoster - Behavioral Tests', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests('en');
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetAppLocaleForTests();
+  });
   const sampleWorkspaces: Workspace[] = [
     {
       id: 'ws-pinned',
@@ -582,6 +591,38 @@ describe('WorkspaceRoster - Behavioral Tests', () => {
       resetRegionModsState();
       resetModHostStoreForTests();
     }
+  });
+
+  it('switches WorkspaceRoster section headings and bottom actions live between en and es', () => {
+    render(
+      <WorkspaceRoster
+        workspaces={sampleWorkspaces}
+        selectedWorkspaceId="ws-pinned"
+        onSelectWorkspace={vi.fn()}
+        onAddWorkspace={vi.fn()}
+        onConnectSsh={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Pinned')).toBeInTheDocument();
+    expect(screen.getByText('Folders')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Add folder' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Connect SSH' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Fijados')).toBeInTheDocument();
+    expect(screen.getByText('Carpetas')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Agregar carpeta' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Conectar SSH' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('Folders')).toBeInTheDocument();
   });
 });
 

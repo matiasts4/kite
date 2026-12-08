@@ -1,13 +1,19 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { KeybindingsTab } from './KeybindingsTab';
 import { saveShortcut, resetAllShortcuts } from '../../../lib/shortcuts/shortcutsRegistry';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 describe('KeybindingsTab', () => {
   beforeEach(() => {
     localStorage.clear();
+    resetAppLocaleForTests('es');
     resetAllShortcuts();
     vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('renders all keybinding categories and actions', () => {
@@ -81,5 +87,34 @@ describe('KeybindingsTab', () => {
       expect(screen.getByText('Toggle lateral sidebar')).toBeDefined();
       expect(screen.getByText('Switch to Agent mode')).toBeDefined();
     });
+  });
+
+  it('switches keybindings headings, categories, placeholders, and action labels live between English and Spanish', () => {
+    resetAppLocaleForTests('en');
+    saveShortcut('toggle-sidebar', ['Ctrl', 'Shift', 'X'], 'windows');
+
+    render(<KeybindingsTab platform="windows" />);
+
+    expect(screen.getByText('Keyboard shortcuts')).toBeDefined();
+    expect(screen.getByText('Navigation')).toBeDefined();
+    expect(screen.getByText('Modes')).toBeDefined();
+    expect(screen.getByText('Terminal & Code')).toBeDefined();
+    expect(screen.getByText('Voice')).toBeDefined();
+    expect(screen.getByPlaceholderText('Search shortcuts by name or key…')).toBeDefined();
+    expect(screen.getByText('Custom')).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Reset' })).toBeDefined();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Atajos de teclado')).toBeDefined();
+    expect(screen.getByText('Navegación')).toBeDefined();
+    expect(screen.getByText('Modos')).toBeDefined();
+    expect(screen.getByText('Terminal y Código')).toBeDefined();
+    expect(screen.getByText('Voz')).toBeDefined();
+    expect(screen.getByPlaceholderText('Buscar atajos por nombre o tecla…')).toBeDefined();
+    expect(screen.getByText('Personalizado')).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Restablecer' })).toBeDefined();
   });
 });

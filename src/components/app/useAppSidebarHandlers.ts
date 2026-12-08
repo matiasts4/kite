@@ -29,6 +29,8 @@ import {
 import { collectTerminalSessionIds } from '../dock/dockConfig';
 import { releaseTerminal } from '../views/terminal/terminalSessionRegistry';
 import { closeBrowserScopeSurfaces } from '../views/browser/browserSurfaceRegistry';
+import { translate } from '../../lib/i18n';
+import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 
 export interface UseAppSidebarHandlersOptions {
   setWorkspaces: React.Dispatch<React.SetStateAction<Workspace[]>>;
@@ -206,7 +208,7 @@ export function useAppSidebarHandlers({
     try {
       const updated = await regenerateChatThreadTitle(id, workMode === 'agent' ? selectedAgentId : null);
       if (updated?.titleOrigin === 'generated') {
-        toast.info('Title updated using local fallback');
+        toast.info(translate(rightDockChromeMessages, 'titleUpdatedLocalFallback'));
       }
       await loadThreads();
       window.dispatchEvent(new CustomEvent('kite:threads-changed'));

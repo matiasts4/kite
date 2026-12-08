@@ -1,18 +1,21 @@
 import React from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ZedOrb } from '../../../ZedOrb';
+import { ZedOrb, type ArgosOrbState } from '../../../ZedOrb';
 import {
   ArgosPersonaConfig,
   OperatorConfig,
   OperatorProviderId,
 } from '../../../../lib/operator/operatorConfig';
 import { tweens } from '../../../../motion/standard/tokens';
+import { useMessages } from '../../../../lib/i18n';
+import { settingsVoiceArgosMessages } from '../../../../lib/i18n/messages/settingsVoiceArgos';
 
 export interface ArgosHeroCardProps {
   persona: ArgosPersonaConfig;
   config: OperatorConfig;
   savedToast: boolean;
   testingProvider: OperatorProviderId | null;
+  previewState?: ArgosOrbState;
   onRunProbe: (providerId: OperatorProviderId) => void;
 }
 
@@ -23,8 +26,20 @@ export const ArgosHeroCard: React.FC<ArgosHeroCardProps> = ({
   config,
   savedToast,
   testingProvider,
+  previewState = 'connected',
   onRunProbe,
 }) => {
+  const { t } = useMessages(settingsVoiceArgosMessages);
+  const effectiveState: ArgosOrbState = testingProvider ? 'thinking' : previewState;
+  const effectiveLevel = testingProvider
+    ? 0.55
+    : effectiveState === 'speaking'
+    ? 0.58
+    : effectiveState === 'listening'
+    ? 0.34
+    : effectiveState === 'thinking'
+    ? 0.28
+    : 0.14;
   return (
     <section className="settings-group">
       <div
@@ -41,18 +56,18 @@ export const ArgosHeroCard: React.FC<ArgosHeroCardProps> = ({
           <div style={{ flexShrink: 0 }}>
             <ZedOrb
               figure={persona.figure}
-              size={68}
-              state={testingProvider ? 'thinking' : 'connected'}
-              level={testingProvider ? 0.55 : 0.14}
+              size={72}
+              state={effectiveState}
+              level={effectiveLevel}
               interactive={true}
-              title="Mueve el cursor o haz clic para probar la interacción"
-              ariaLabel="Vista previa interactiva de la figura del asistente"
+              title={t('argosHeroOrbTitle')}
+              ariaLabel={t('argosHeroOrbAria')}
             />
           </div>
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>
-                {persona.name || 'Argos'} — Operador y Asistente de IA
+                {t('argosHeroHeading', { name: persona.name || 'Argos' })}
               </h2>
               <span className="settings-badge">
                 {config.activeProvider === 'opencode'
@@ -66,7 +81,7 @@ export const ArgosHeroCard: React.FC<ArgosHeroCardProps> = ({
                   : config.activeProvider === 'grok'
                   ? `Grok · ${config.grokModel || 'grok-4.7'}`
                   : config.activeProvider === 'local'
-                  ? 'Local · Heurístico'
+                  ? t('argosHeroLocalBadge')
                   : String(config.activeProvider).toUpperCase()}
               </span>
               <AnimatePresence>
@@ -79,7 +94,7 @@ export const ArgosHeroCard: React.FC<ArgosHeroCardProps> = ({
                     exit={{ opacity: 0, y: -2, scale: 0.96 }}
                     transition={tweens.swap}
                   >
-                    Guardado
+                    {t('saved')}
                   </motion.span>
                 )}
               </AnimatePresence>
@@ -92,8 +107,7 @@ export const ArgosHeroCard: React.FC<ArgosHeroCardProps> = ({
                 lineHeight: 1.45,
               }}
             >
-              Asistente flotante personalizable para ejecutar acciones rápidas (abrir o cerrar
-              terminales, coordinar subagentes, navegar vistas y leer resúmenes por voz).
+              {t('argosHeroDesc')}
             </p>
           </div>
         </div>
@@ -133,7 +147,7 @@ export const ArgosHeroCard: React.FC<ArgosHeroCardProps> = ({
                 <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
               </svg>
             )}
-            {testingProvider ? 'Midiendo...' : 'Probar latencia'}
+            {testingProvider ? t('argosHeroProbing') : t('argosHeroTestLatency')}
           </button>
         </div>
       </div>

@@ -97,6 +97,7 @@
 .icon-rail__pip--needs-you { background: var(--warning); }
 .icon-rail__pip--error { background: var(--danger); }
 .icon-rail__pip--unread { background: var(--accent); }
+.icon-rail__pip--agent-unread { background: var(--status-running); }
 
 .icon-rail__footer {
   margin-top: auto;

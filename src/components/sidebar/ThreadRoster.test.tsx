@@ -1,5 +1,6 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import { searchChatThreads } from '../../lib/ipc/chat';
 import { setActiveSubagentInspection } from '../../lib/subagentNav';
 
@@ -44,8 +45,14 @@ function thread(partial: Partial<RosterThread> & Pick<RosterThread, 'id' | 'titl
 
 describe('ThreadRoster live shelves', () => {
   beforeEach(() => {
+    resetAppLocaleForTests('en');
     vi.mocked(searchChatThreads).mockReset().mockResolvedValue({ query: '', matches: [] });
     window.localStorage.removeItem(THREAD_MANUAL_ORDER_STORAGE_KEY);
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetAppLocaleForTests();
   });
   it('hides side chats, keeps search and New thread, and does not mark an empty catalog as failed', () => {
     render(
@@ -2153,5 +2160,88 @@ describe('ThreadRoster triage-inbox mode (S3)', () => {
       resetRegionModsState();
       resetModHostStoreForTests();
     }
+  });
+
+  it('switches ThreadRoster labels, filter menu, and triage inbox copy live between en and es', () => {
+    resetAppLocaleForTests('en');
+    const threads: RosterThread[] = [
+      thread({
+        id: 't-pin',
+        title: 'Pinned chat',
+        pinned: true,
+        status: 'idle',
+      }),
+      thread({
+        id: 't-err',
+        title: 'Broken chat',
+        workspaceId: 'ws',
+        status: 'error',
+      }),
+      thread({
+        id: 't-settled',
+        title: 'Done chat',
+        status: 'idle',
+        isSettled: true,
+      }),
+    ];
+
+    const view = render(
+      <ThreadRoster
+        threads={threads}
+        workspaces={[workspace]}
+        onOpenRoutines={vi.fn()}
+        onOpenCampaigns={vi.fn()}
+        campaignsReadyCount={2}
+        archivedCount={3}
+      />
+    );
+
+    expect(screen.getByPlaceholderText('Search threads…')).toBeInTheDocument();
+    expect(screen.getByText('Pinned threads')).toBeInTheDocument();
+    expect(screen.getByText('Failed')).toBeInTheDocument();
+    expect(screen.getByText('Settled')).toBeInTheDocument();
+    expect(screen.getByText('Routines')).toBeInTheDocument();
+    expect(screen.getByText('Campaigns (2)')).toBeInTheDocument();
+    expect(screen.getByText('Archived threads')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByPlaceholderText('Buscar hilos…')).toBeInTheDocument();
+    expect(screen.getByText('Hilos fijados')).toBeInTheDocument();
+    expect(screen.getByText('Error')).toBeInTheDocument();
+    expect(screen.getByText('Resueltos')).toBeInTheDocument();
+    expect(screen.getByText('Rutinas')).toBeInTheDocument();
+    expect(screen.getByText('Campañas (2)')).toBeInTheDocument();
+    expect(screen.getByText('Hilos archivados')).toBeInTheDocument();
+
+    view.rerender(
+      <ThreadRoster
+        sidebarMode="triage-inbox"
+        threads={[
+          thread({
+            id: 't-wait',
+            title: 'Waiting task',
+            workspaceId: 'ws',
+            status: 'waiting',
+            pendingApproval: { requestId: 'req-1' },
+          }),
+        ]}
+        workspaces={[workspace]}
+      />
+    );
+
+    expect(screen.getByRole('navigation', { name: 'Bandeja de entrada' })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Buscar en la bandeja…')).toBeInTheDocument();
+    expect(screen.getByTestId('triage-section-needsYou')).toHaveTextContent('Requiere tu atención');
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByRole('navigation', { name: 'Triage Inbox' })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Search inbox…')).toBeInTheDocument();
+    resetAppLocaleForTests();
   });
 });

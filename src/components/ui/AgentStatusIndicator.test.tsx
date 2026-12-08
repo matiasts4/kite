@@ -1,6 +1,8 @@
 import { act, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import {
+  AGENT_ACTIVITY_INDICATOR_COLOR_OPTIONS,
   AGENT_ACTIVITY_INDICATOR_OPTIONS,
   AgentStatusIndicator,
 } from './AgentStatusIndicator';
@@ -15,6 +17,11 @@ import { resolveAgentRoleKind, SubagentRoleIcon } from './SubagentRoleIcon';
 describe('AgentStatusIndicator', () => {
   beforeEach(() => {
     localStorage.clear();
+    resetAppLocaleForTests();
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('switches cleanly between running, backgroundWorking, waiting, completed, failed, and killed states', () => {
@@ -115,5 +122,29 @@ describe('AgentStatusIndicator', () => {
     expect(readAgentActivityIndicatorStyle()).toBe('matrix-grid');
     localStorage.setItem('kite.agentActivityIndicatorColor', 'not-a-color');
     expect(readAgentActivityIndicatorColor()).toBe('status');
+  });
+
+  it('localizes indicator option labels, color labels, and status tooltips/aria-labels live across en and es', () => {
+    expect(AGENT_ACTIVITY_INDICATOR_OPTIONS[0].label).toBe('Neural Matrix');
+    expect(AGENT_ACTIVITY_INDICATOR_COLOR_OPTIONS[1].label).toBe('Theme accent');
+
+    const { rerender } = render(<AgentStatusIndicator status="running" size={14} />);
+    expect(screen.getByTestId('agent-status-indicator')).toHaveAttribute('title', 'Running');
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(AGENT_ACTIVITY_INDICATOR_OPTIONS[0].label).toBe('Matriz neural');
+    expect(AGENT_ACTIVITY_INDICATOR_COLOR_OPTIONS[1].label).toBe('Acento del tema');
+    expect(screen.getByTestId('agent-status-indicator')).toHaveAttribute('title', 'En ejecución');
+
+    rerender(<AgentStatusIndicator status="failed" label="Run failed" size={14} />);
+    expect(screen.getByRole('img', { name: 'Run failed' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+    expect(AGENT_ACTIVITY_INDICATOR_OPTIONS[0].label).toBe('Neural Matrix');
   });
 });

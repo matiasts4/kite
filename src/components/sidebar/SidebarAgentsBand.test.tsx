@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import type { AgentProfile } from '../../types';
 import {
   SIDEBAR_AGENT_VISIBILITY_STORAGE_KEY,
@@ -12,7 +13,7 @@ import {
   SidebarAgentsBand,
   selectVisibleSidebarAgents,
 } from './SidebarAgentsBand';
-import { startAgentEngineInstall } from './agentRailHelpers';
+import { mergeAgentRailActivity, startAgentEngineInstall } from './agentRailHelpers';
 import { AGENT_AVAILABILITY_CHANGED_EVENT, resetAgentUpdatesForTest } from '../../lib/agentUpdates';
 import * as ipc from '../../lib/ipc';
 
@@ -30,6 +31,7 @@ function makeAgent(overrides: Partial<AgentProfile> & Pick<AgentProfile, 'id' | 
 
 describe('SidebarAgentsBand', () => {
   beforeEach(() => {
+    resetAppLocaleForTests('en');
     resetAgentUpdatesForTest();
     window.localStorage.removeItem(SIDEBAR_AGENT_VISIBILITY_STORAGE_KEY);
     window.localStorage.removeItem(SIDEBAR_HIDDEN_AGENTS_STORAGE_KEY);
@@ -38,6 +40,7 @@ describe('SidebarAgentsBand', () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    resetAppLocaleForTests();
     resetAgentUpdatesForTest();
     window.localStorage.removeItem(SIDEBAR_AGENT_VISIBILITY_STORAGE_KEY);
     window.localStorage.removeItem(SIDEBAR_HIDDEN_AGENTS_STORAGE_KEY);
@@ -432,5 +435,73 @@ describe('SidebarAgentsBand', () => {
       resetRegionModsState();
       resetModHostStoreForTests();
     }
+  });
+
+  it('preserves railActivity unreadCount across mergeAgentRailActivity and renders unread dot from railActivity', () => {
+    const merged = mergeAgentRailActivity(
+      { 'a-unread': { runningCount: 0, atUnixMs: 1000 } },
+      { 'a-unread': { runningCount: 0, unreadCount: 2, atUnixMs: 2000 } },
+    );
+    expect(merged['a-unread']?.unreadCount).toBe(2);
+
+    render(
+      <SidebarAgentsBand
+        agents={[makeAgent({ id: 'a-unread', name: 'Product Owner', pinned: true })]}
+        selectedAgentId={null}
+        isAgentSurfaceActive={false}
+        onSelectAgent={vi.fn()}
+        onNewAgent={vi.fn()}
+        agentActivity={{ 'a-unread': { runningCount: 0, atUnixMs: 1000 } }}
+        railActivity={{ 'a-unread': { runningCount: 0, unreadCount: 1, atUnixMs: 2000 } }}
+      />,
+    );
+
+    const row = screen.getByRole('button', { name: /Product Owner/i });
+    expect(row.querySelector('[data-testid="agent-row-unread-dot"]')).toBeInTheDocument();
+  });
+
+  it('switches SidebarAgentsBand labels and unread tooltip live between en and es', () => {
+    render(
+      <SidebarAgentsBand
+        agents={[
+          makeAgent({ id: 'a-unread', name: 'Product Owner', pinned: true }),
+          makeAgent({ id: 'a-wait', name: 'Reviewer', pinned: true }),
+          makeAgent({ id: 'a-3', name: 'Helper 3' }),
+          makeAgent({ id: 'a-4', name: 'Helper 4' }),
+        ]}
+        selectedAgentId={null}
+        isAgentSurfaceActive={false}
+        onSelectAgent={vi.fn()}
+        onNewAgent={vi.fn()}
+        onOpenRooms={vi.fn()}
+        groupRooms={[{ id: 'room-1', name: 'Release Ops', memberAgentIds: ['a-unread'] }]}
+        agentActivity={{
+          'a-unread': { runningCount: 0, unreadCount: 2, atUnixMs: 2000 },
+          'a-wait': { runningCount: 0, needsYou: true, needsYouCount: 1, atUnixMs: 1000 },
+        }}
+      />,
+    );
+
+    expect(screen.getByText('Agents')).toBeInTheDocument();
+    expect(screen.getByText('Needs you')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '+1 more' })).toBeInTheDocument();
+    expect(screen.getByTestId('agent-row-unread-dot')).toHaveAttribute('title', '2 unread replies');
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Agentes')).toBeInTheDocument();
+    expect(screen.getByText('Requiere tu atención')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '+1 más' })).toBeInTheDocument();
+    expect(screen.getByText('Salas grupales')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-row-unread-dot')).toHaveAttribute('title', '2 respuestas sin leer');
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('Agents')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '+1 more' })).toBeInTheDocument();
   });
 });

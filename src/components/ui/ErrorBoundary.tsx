@@ -1,4 +1,6 @@
 import { Component, ErrorInfo, ReactNode } from 'react';
+import { subscribeLocale, translate } from '../../lib/i18n';
+import { modsSecondaryAndArgosUiMessages } from '../../lib/i18n/messages/modsSecondaryAndArgosUi';
 
 export interface ErrorBoundaryProps {
   children: ReactNode;
@@ -17,6 +19,18 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     hasError: false,
     error: null,
   };
+  private unsubscribeLocale?: () => void;
+
+  public componentDidMount() {
+    this.unsubscribeLocale = subscribeLocale(() => {
+      this.forceUpdate();
+    });
+  }
+
+  public componentWillUnmount() {
+    this.unsubscribeLocale?.();
+    this.unsubscribeLocale = undefined;
+  }
 
   public static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     return { hasError: true, error };
@@ -51,10 +65,15 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           }}
         >
           <div style={{ fontWeight: 600, marginBottom: '4px' }}>
-            {this.props.name ? `${this.props.name} failed to display` : 'Component failed to display'}
+            {this.props.name
+              ? translate(modsSecondaryAndArgosUiMessages, 'errorBoundaryNamedFailed', {
+                  name: this.props.name,
+                })
+              : translate(modsSecondaryAndArgosUiMessages, 'errorBoundaryGenericFailed')}
           </div>
           <div style={{ opacity: 0.8, wordBreak: 'break-word', fontFamily: 'monospace', fontSize: '11px' }}>
-            {this.state.error?.message || 'An unexpected error occurred'}
+            {this.state.error?.message ||
+              translate(modsSecondaryAndArgosUiMessages, 'errorBoundaryUnexpectedError')}
           </div>
           <button
             type="button"
@@ -70,7 +89,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             }}
             onClick={() => this.setState({ hasError: false, error: null })}
           >
-            Retry
+            {translate(modsSecondaryAndArgosUiMessages, 'retry')}
           </button>
         </div>
       );

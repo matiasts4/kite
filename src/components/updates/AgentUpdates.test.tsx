@@ -1,8 +1,9 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { AgentUpdatesBadge } from './AgentUpdatesBadge';
 import { AgentUpdatesPopover } from './AgentUpdatesPopover';
 import type { AgentUpdatesSummary } from '../../types/agentUpdates';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 
 vi.mock('../../lib/agentUpdates', () => {
   const mockSummary: AgentUpdatesSummary = {
@@ -60,6 +61,14 @@ vi.mock('../../lib/agentUpdates', () => {
 });
 
 describe('AgentUpdatesBadge', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests('es');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
+
   it('renders badge with count when outdated engines exist', () => {
     render(<AgentUpdatesBadge />);
     const badge = screen.getByRole('button', { name: /2 actualizaciones de agentes disponibles/i });
@@ -73,7 +82,7 @@ describe('AgentUpdatesBadge', () => {
     expect(badge).toHaveClass('agent-updates-badge');
     expect(badge).toHaveAttribute('aria-haspopup', 'dialog');
     expect(badge.querySelector('svg.lucide')).toBeInTheDocument();
-    expect(badge.querySelector('.agent-updates-badge__label')).toHaveTextContent('Updates');
+    expect(badge.querySelector('.agent-updates-badge__label')).toHaveTextContent('Actualizaciones');
     expect(badge.querySelector('.agent-updates-badge__count')).toHaveTextContent('2');
     expect(container.querySelector('.agent-updates-container')).toBeInTheDocument();
   });
@@ -88,9 +97,30 @@ describe('AgentUpdatesBadge', () => {
     expect(screen.getByText('Codex')).toBeInTheDocument();
     expect(screen.queryByText('Grok Build')).not.toBeInTheDocument(); // Only outdated in popover
   });
+
+  it('renders English by default and switches live to Spanish', () => {
+    resetAppLocaleForTests('en');
+    render(<AgentUpdatesBadge />);
+    const badge = screen.getByRole('button', { name: /2 agent updates available/i });
+    expect(badge).toBeInTheDocument();
+    expect(badge.querySelector('.agent-updates-badge__label')).toHaveTextContent('Updates');
+
+    act(() => {
+      setAppLocale('es');
+    });
+    expect(screen.getByRole('button', { name: /2 actualizaciones de agentes disponibles/i })).toBeInTheDocument();
+    expect(badge.querySelector('.agent-updates-badge__label')).toHaveTextContent('Actualizaciones');
+  });
 });
 
 describe('AgentUpdatesPopover', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests('es');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
   const mockSummary: AgentUpdatesSummary = {
     totalSupported: 3,
     installedCount: 2,
@@ -245,5 +275,27 @@ describe('AgentUpdatesPopover', () => {
 
     expect(screen.getByText(/ipc timeout/i)).toBeInTheDocument();
     spy.mockRestore();
+  });
+
+  it('switches AgentUpdatesPopover live between English and Spanish', () => {
+    resetAppLocaleForTests('en');
+    render(
+      <AgentUpdatesPopover
+        summary={mockSummary}
+        activeJobs={{}}
+        isChecking={false}
+        onRefresh={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('dialog', { name: /agent updates/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Update$/i })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+    expect(screen.getByRole('dialog', { name: /actualizaciones de agentes/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Actualizar$/i })).toBeInTheDocument();
   });
 });

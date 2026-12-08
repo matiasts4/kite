@@ -14,6 +14,8 @@ import { AccountSwitcherModal } from '../../quota/AccountSwitcherModal';
 import { MULTI_ACCOUNT_PROVIDERS } from './AccountVault';
 import { CheckIcon, XIcon } from './icons';
 import { PrivacyPolicyCard } from './PrivacyPolicyCard';
+import { useMessages } from '../../../lib/i18n';
+import { settingsCoreMessages } from '../../../lib/i18n/messages/settingsCore';
 
 export interface AccountTabProps {
   accountName?: string;
@@ -51,6 +53,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
   accountName = 'Kite User',
   accountEmail = 'local@kite.dev',
 }) => {
+  const { t } = useMessages(settingsCoreMessages);
   const [detectedAccounts, setDetectedAccounts] = useState<DetectedCliAccount[]>(() =>
     readCachedDetectedAccounts()
   );
@@ -107,7 +110,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
     <>
       {/* 1. Sesión y Perfil Local */}
       <section className="settings-group">
-        <h2 className="settings-group__title">Perfil del sistema</h2>
+        <h2 className="settings-group__title">{t('accountSystemProfileSection')}</h2>
         <div className="ui-card">
           <div className="ui-card__row settings-row settings-account">
             <span aria-hidden="true" className="settings-account__avatar">
@@ -125,9 +128,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                 onClick={() => openSettingsTab('quotas')}
                 type="button"
                 style={{ height: '28px', padding: '0 12px', fontSize: '12px' }}
-                title="Gestionar perfiles en la Bóveda de Cuentas"
+                title={t('accountVaultButtonTitle')}
               >
-                Bóveda de Cuentas…
+                {t('accountVaultButton')}
               </button>
             </div>
           </div>
@@ -139,10 +142,10 @@ export const AccountTab: React.FC<AccountTabProps> = ({
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: '8px' }}>
           <div>
             <h2 className="settings-group__title" style={{ margin: 0 }}>
-              Sesiones CLI detectadas en el sistema
+              {t('accountCliSessionsTitle')}
             </h2>
             <p style={{ margin: '4px 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
-              Kite hereda automáticamente las sesiones y credenciales de tus CLIs locales sin necesidad de iniciar sesión dentro de la app.
+              {t('accountCliSessionsDescription')}
             </p>
           </div>
           <button
@@ -152,7 +155,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
             disabled={loadingDetected}
             style={{ height: '26px', padding: '0 10px', fontSize: '11px', flexShrink: 0 }}
           >
-            {loadingDetected ? 'Detectando…' : 'Re-escanear'}
+            {loadingDetected ? t('accountScanning') : t('accountRescan')}
           </button>
         </div>
 
@@ -162,7 +165,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
           {detectedAccounts.length === 0 && !loadingDetected && (
             <div className="ui-card__row settings-row">
               <p className="settings-row__detail" style={{ color: 'var(--text-secondary)' }}>
-                No se han escaneado las sesiones CLI aún. Haz clic en Re-escanear.
+                {t('accountEmptyCliSessions')}
               </p>
             </div>
           )}
@@ -206,17 +209,17 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                       {isAuth ? (
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '1px 7px', borderRadius: '4px', fontSize: '11px', fontWeight: 500, background: 'rgba(34, 197, 94, 0.15)', color: '#4ade80', border: '1px solid rgba(34, 197, 94, 0.3)' }}>
                           <CheckIcon size={11} strokeWidth={2.5} />
-                          <span>Sesión activa</span>
+                          <span>{t('accountActiveSession')}</span>
                         </span>
                       ) : isInstalled ? (
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '1px 7px', borderRadius: '4px', fontSize: '11px', fontWeight: 500, background: 'rgba(234, 179, 8, 0.15)', color: '#facc15', border: '1px solid rgba(234, 179, 8, 0.3)' }}>
                           <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#facc15', display: 'inline-block' }} />
-                          <span>CLI instalada</span>
+                          <span>{t('accountCliInstalled')}</span>
                         </span>
                       ) : (
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '1px 7px', borderRadius: '4px', fontSize: '11px', fontWeight: 500, background: 'rgba(148, 163, 184, 0.1)', color: 'var(--text-secondary)', border: '1px solid rgba(148, 163, 184, 0.2)' }}>
                           <XIcon size={11} strokeWidth={2.5} />
-                          <span>No instalado</span>
+                          <span>{t('accountNotInstalled')}</span>
                         </span>
                       )}
                     </div>
@@ -225,7 +228,7 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                       {resolvedAccountLabel ? (
                         <strong>{resolvedAccountLabel}</strong>
                       ) : (
-                        <span>Sin sesión activa configurada en la CLI</span>
+                        <span>{t('accountNoActiveCliSession')}</span>
                       )}
                       {acc.details && (
                         <span style={{ marginLeft: '6px', color: 'var(--text-secondary)', fontSize: '11px' }}>
@@ -245,9 +248,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                       onClick={() => setSwitcherProvider({ id: acc.provider, label: acc.displayName })}
                       type="button"
                       style={{ height: '28px', padding: '0 10px', fontSize: '12px' }}
-                      title={`Cambiar o gestionar cuentas guardadas de ${acc.displayName}`}
+                      title={t('accountSwitchManageTitle', { provider: acc.displayName })}
                     >
-                      Cuentas…
+                      {t('accountAccountsButton')}
                     </button>
                   )}
 
@@ -256,9 +259,9 @@ export const AccountTab: React.FC<AccountTabProps> = ({
                     onClick={() => openSettingsTab('quotas')}
                     type="button"
                     style={{ height: '28px', padding: '0 12px', fontSize: '12px' }}
-                    title={`Ver cuota y perfiles de ${acc.displayName}`}
+                    title={t('accountViewQuotaTitle', { provider: acc.displayName })}
                   >
-                    Ver Cuota…
+                    {t('accountViewQuotaButton')}
                   </button>
                 </div>
               </div>

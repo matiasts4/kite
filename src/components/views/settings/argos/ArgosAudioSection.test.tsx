@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ArgosAudioSection } from './ArgosAudioSection';
 import { DEFAULT_OPERATOR_CONFIG } from '../../../../lib/operator/config/storage';
 import * as ipc from '../../../../lib/ipc';
+import { resetAppLocaleForTests, setAppLocale } from '../../../../lib/i18n';
 
 vi.mock('../../../../lib/ipc', async () => {
   const actual = await vi.importActual<typeof import('../../../../lib/ipc')>('../../../../lib/ipc');
@@ -16,6 +17,7 @@ vi.mock('../../../../lib/ipc', async () => {
 describe('ArgosAudioSection — Offline STT, Realtime Mode, Unified Audio & Receipts (S5-S7)', () => {
   beforeEach(() => {
     localStorage.clear();
+    resetAppLocaleForTests('es');
     vi.clearAllMocks();
     vi.mocked(ipc.invokeCommand).mockImplementation(async (cmd: string) => {
       if (cmd === 'read_dictation_availability') {
@@ -37,6 +39,7 @@ describe('ArgosAudioSection — Offline STT, Realtime Mode, Unified Audio & Rece
   });
 
   afterEach(() => {
+    resetAppLocaleForTests();
     vi.restoreAllMocks();
   });
 
@@ -365,5 +368,27 @@ describe('ArgosAudioSection — Offline STT, Realtime Mode, Unified Audio & Rece
     fireEvent.click(await screen.findByText(/Eleven Realtime v1 Mini/i));
     expect(onFieldChange).toHaveBeenCalledWith('elevenlabsRealtimeModel', 'eleven_realtime_v1_mini');
     expect(onFieldChange).not.toHaveBeenCalledWith('realtimeEndpoint', expect.any(String));
+  });
+
+  it('switches ArgosAudioSection labels live between en and es', async () => {
+    resetAppLocaleForTests('en');
+    render(
+      <ArgosAudioSection
+        config={{ ...DEFAULT_OPERATOR_CONFIG, voiceTransportMode: 'cascaded' }}
+        onFieldChange={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(/Assistant Audio Input & Microphone/i)).toBeInTheDocument();
+    expect(screen.getByTestId('open-voice-picker-btn')).toHaveTextContent(/Choose voice & palette/i);
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Entrada de Audio y Micrófono del Asistente/i)).toBeInTheDocument();
+      expect(screen.getByTestId('open-voice-picker-btn')).toHaveTextContent(/Elegir voz y paleta/i);
+    });
   });
 });

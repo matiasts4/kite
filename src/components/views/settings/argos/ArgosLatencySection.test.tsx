@@ -1,16 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { ArgosLatencySection } from './ArgosLatencySection';
 import { DEFAULT_OPERATOR_CONFIG } from '../../../../lib/operator/config/storage';
 import { runLedger } from '../../../../lib/operator/runLedger';
+import { resetAppLocaleForTests, setAppLocale } from '../../../../lib/i18n';
 
 describe('ArgosLatencySection — Voice Mode SLI/SLO HUD (S1)', () => {
   beforeEach(() => {
     localStorage.clear();
+    resetAppLocaleForTests('es');
     runLedger.clearHistory();
   });
 
   afterEach(() => {
+    resetAppLocaleForTests();
     runLedger.clearHistory();
     vi.restoreAllMocks();
   });
@@ -54,7 +57,7 @@ describe('ArgosLatencySection — Voice Mode SLI/SLO HUD (S1)', () => {
     expect(screen.getByTestId('voice-ttfa-p50')).toHaveTextContent('620ms');
     expect(screen.getByTestId('voice-cache-hit-ratio')).toHaveTextContent('70%');
     expect(screen.getByText(/TTS: elevenlabs_ws/i)).toBeInTheDocument();
-    expect(screen.getByText(/Transport: cascaded/i)).toBeInTheDocument();
+    expect(screen.getByText(/Transporte: cascaded/i)).toBeInTheDocument();
   });
 
   it('T6/S6: surfaces active transport pill for Cascaded, Gemini Live, xAI, and OpenAI', () => {
@@ -169,5 +172,26 @@ describe('ArgosLatencySection — Voice Mode SLI/SLO HUD (S1)', () => {
       expect(el).toHaveTextContent('60s total');
       expect(el).toHaveTextContent('42s última');
     });
+  });
+
+  it('switches latency HUD headings and empty-state copy live between en and es', () => {
+    resetAppLocaleForTests('en');
+    render(
+      <ArgosLatencySection
+        testMessage={null}
+        summaries={[]}
+        onClearMetrics={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(/Performance & Latency by Provider \/ Task/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Clear metrics/i })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText(/Rendimiento y Latencia por Proveedor \/ Tarea/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Limpiar métricas/i })).toBeInTheDocument();
   });
 });

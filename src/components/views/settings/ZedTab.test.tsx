@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { ZedTab } from './ZedTab';
 import { ArgosTab } from './ArgosTab';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import {
   OPERATOR_CONFIG_DEBOUNCE_MS,
   OPERATOR_CONFIG_STORAGE_KEY,
@@ -34,10 +35,12 @@ describe('ZedTab Component Refactoring', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    resetAppLocaleForTests('es');
     resetOperatorConfigDebounceForTest();
   });
 
   afterEach(() => {
+    resetAppLocaleForTests();
     resetOperatorConfigDebounceForTest();
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -123,34 +126,41 @@ describe('ZedTab Component Refactoring', () => {
     expect(stored.cloudflareApiToken).toBe('cf-secret-token');
   });
 
-  it('lets the user select among the 8 studio interactive orb-style figures in Persona without mounting WebGL canvases in the grid', () => {
+  it('lets the user select among the 8 replacement non-spherical persona figures and preview live states without mounting WebGL canvases in the grid', () => {
     const { container } = render(<ZedTab />);
 
     fireEvent.click(screen.getByRole('button', { name: /^Persona$/ }));
 
     const figureGroup = screen.getByRole('group', { name: 'Figura del Asistente' });
     expect(figureGroup).toBeInTheDocument();
-    // Grid uses cached static snapshots or CSS previews (zero live WebGL canvases mounted in the picker grid)
+    // Grid uses static emblem or cached offscreen snapshots (zero live WebGL canvases mounted in the picker grid)
     expect(figureGroup.querySelectorAll('canvas')).toHaveLength(0);
 
-    const plasmaBtn = screen.getByTestId('zed-figure-option-plasma-orb');
-    expect(plasmaBtn).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByTestId('zed-figure-option-frosted-sphere')).toBeInTheDocument();
-    expect(screen.getByTestId('zed-figure-option-eclipse-halo')).toBeInTheDocument();
-    expect(screen.getByTestId('zed-figure-option-silk-wave')).toBeInTheDocument();
-    expect(screen.getByTestId('zed-figure-option-crystal-prism')).toBeInTheDocument();
-    expect(screen.getByTestId('zed-figure-option-orbital-gyro')).toBeInTheDocument();
-    expect(screen.getByTestId('zed-figure-option-chromatic-pearl')).toBeInTheDocument();
+    const emblemBtn = screen.getByTestId('zed-figure-option-argos-emblem');
+    expect(emblemBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('zed-figure-option-optical-aperture')).toBeInTheDocument();
+    expect(screen.getByTestId('zed-figure-option-dot-matrix')).toBeInTheDocument();
+    expect(screen.getByTestId('zed-figure-option-radial-scope')).toBeInTheDocument();
+    expect(screen.getByTestId('zed-figure-option-particle-swarm')).toBeInTheDocument();
+    expect(screen.getByTestId('zed-figure-option-acoustic-ribbons')).toBeInTheDocument();
+    expect(screen.getByTestId('zed-figure-option-ink-flux')).toBeInTheDocument();
+    expect(screen.getByTestId('zed-figure-option-visor-monolith')).toBeInTheDocument();
 
-    const eclipseBtn = screen.getByTestId('zed-figure-option-eclipse-halo');
-    expect(eclipseBtn).toHaveTextContent('Interactivo · Ligero');
-    fireEvent.click(eclipseBtn);
+    const visorBtn = screen.getByTestId('zed-figure-option-visor-monolith');
+    expect(visorBtn).toHaveTextContent('Compañero · Gestos');
+    fireEvent.click(visorBtn);
 
-    expect(eclipseBtn).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByTestId('zed-orb')).toHaveAttribute('data-figure', 'eclipse-halo');
+    expect(visorBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('zed-orb')).toHaveAttribute('data-figure', 'visor-monolith');
+
+    // Interactive state preview pills drive the single live HeroCard preview
+    const speakingPill = screen.getByTestId('argos-figure-preview-state-speaking');
+    fireEvent.click(speakingPill);
+    expect(speakingPill).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('zed-orb')).toHaveAttribute('data-state', 'speaking');
 
     const stored = JSON.parse(localStorage.getItem(OPERATOR_CONFIG_STORAGE_KEY) ?? '{}');
-    expect(stored.persona?.figure).toBe('eclipse-halo');
+    expect(stored.persona?.figure).toBe('visor-monolith');
 
     // Verify zero Unicode emojis inside the Persona settings view
     const emojiPattern = /\p{Extended_Pictographic}/u;
@@ -229,5 +239,22 @@ describe('ZedTab Component Refactoring', () => {
     } finally {
       setItemSpy.mockRestore();
     }
+  });
+
+  it('switches UI copy live between English and Spanish without remounting', () => {
+    resetAppLocaleForTests('en');
+    render(<ArgosTab />);
+
+    expect(screen.getByText(/AI Operator & Assistant/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Provider$/ })).toBeInTheDocument();
+    expect(screen.getByText(/AI Provider Channel & Gateway/i)).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText(/Operador y Asistente de IA/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Proveedor$/ })).toBeInTheDocument();
+    expect(screen.getByText(/Canal y Pasarela de Proveedor IA/i)).toBeInTheDocument();
   });
 });

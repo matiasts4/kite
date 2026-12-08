@@ -7,6 +7,8 @@ import {
   getPlatform,
   formatKeyCombination,
 } from '../../lib/shortcuts/shortcutsRegistry';
+import { useMessages } from '../../lib/i18n';
+import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 import './shortcutModal.css';
 
 export interface ShortcutRecordModalProps {
@@ -26,6 +28,7 @@ export const ShortcutRecordModal: React.FC<ShortcutRecordModalProps> = ({
   onReset,
   platform: propPlatform,
 }) => {
+  const { t } = useMessages(rightDockChromeMessages);
   const platform = propPlatform || getPlatform();
 
   const [recordedKeys, setRecordedKeys] = useState<string[]>([]);
@@ -114,7 +117,7 @@ export const ShortcutRecordModal: React.FC<ShortcutRecordModalProps> = ({
       >
         <div className="shortcut-modal-header">
           <h2 id="shortcut-modal-title" className="shortcut-modal-header__title">
-            Editar atajo de teclado
+            {t('shortcutEditTitle')}
           </h2>
           <p className="shortcut-modal-header__description">
             {shortcut.action} — {shortcut.description}
@@ -125,7 +128,7 @@ export const ShortcutRecordModal: React.FC<ShortcutRecordModalProps> = ({
           <div
             className="shortcut-recorder-box shortcut-recorder-box--active"
             tabIndex={0}
-            aria-label="Grabador de atajo. Presiona las teclas deseadas en tu teclado."
+            aria-label={t('shortcutRecorderAria')}
           >
             <div className="shortcut-recorder-keys">
               {recordedKeys.length > 0 ? (
@@ -136,7 +139,7 @@ export const ShortcutRecordModal: React.FC<ShortcutRecordModalProps> = ({
                   </React.Fragment>
                 ))
               ) : (
-                <span className="shortcut-recorder-hint">Presiona teclas...</span>
+                <span className="shortcut-recorder-hint">{t('shortcutPressKeys')}</span>
               )}
             </div>
 
@@ -144,8 +147,8 @@ export const ShortcutRecordModal: React.FC<ShortcutRecordModalProps> = ({
               <span className="shortcut-recorder-pulse" />
               <span>
                 {hasInteracted
-                  ? 'Presiona otra combinación para cambiarla'
-                  : 'Presiona la combinación deseada en tu teclado'}
+                  ? t('shortcutHintChange')
+                  : t('shortcutHintInitial')}
               </span>
             </div>
           </div>
@@ -153,18 +156,18 @@ export const ShortcutRecordModal: React.FC<ShortcutRecordModalProps> = ({
           {/* Validation Feedback Banner */}
           {validation.valid ? (
             <div className="shortcut-validation-banner shortcut-validation-banner--valid">
-              <span>✓ Combinación válida y lista para asignarse.</span>
+              <span>{t('shortcutValidBanner')}</span>
             </div>
           ) : validation.isReservedByOs ? (
             <div className="shortcut-validation-banner shortcut-validation-banner--error">
               <div>
-                <strong>Atajo reservado ({validation.osName}):</strong> {validation.error}
+                <strong>{t('shortcutReservedByOs', { osName: validation.osName ?? '' })}</strong> {validation.error}
               </div>
             </div>
           ) : validation.conflictWith ? (
             <div className="shortcut-validation-banner shortcut-validation-banner--warning">
               <div>
-                <strong>Conflicto detectado:</strong> {validation.error}
+                <strong>{t('shortcutConflictDetected')}</strong> {validation.error}
               </div>
             </div>
           ) : (
@@ -180,14 +183,14 @@ export const ShortcutRecordModal: React.FC<ShortcutRecordModalProps> = ({
             className="secondary-button"
             onClick={handleResetClick}
             disabled={isDefault}
-            title="Restablecer este atajo a su valor original"
+            title={t('shortcutResetTitle')}
           >
-            Por defecto ({formatKeyCombination(shortcut.defaultKeys, platform)})
+            {t('shortcutDefaultButton', { keys: formatKeyCombination(shortcut.defaultKeys, platform) })}
           </button>
 
           <div className="shortcut-modal-footer__actions">
             <button type="button" className="ghost-button" onClick={onClose}>
-              Cancelar
+              {t('cancel')}
             </button>
             <button
               type="button"
@@ -195,7 +198,7 @@ export const ShortcutRecordModal: React.FC<ShortcutRecordModalProps> = ({
               onClick={handleSaveClick}
               disabled={!validation.valid || recordedKeys.length === 0}
             >
-              Guardar atajo
+              {t('shortcutSaveButton')}
             </button>
           </div>
         </div>

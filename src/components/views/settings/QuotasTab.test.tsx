@@ -1,7 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QuotasTab } from './QuotasTab';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import {
   ALL_SUPPORTED_PROVIDERS,
   DEFAULT_QUOTA_PREFERENCES,
@@ -98,7 +99,12 @@ describe('QuotasTab Component', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    resetAppLocaleForTests();
     seedQuotaPreferences([PROVIDERS.ANTIGRAVITY, PROVIDERS.CLAUDE]);
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('renders the Providers section at the top, followed by Usage Providers', () => {
@@ -106,21 +112,21 @@ describe('QuotasTab Component', () => {
 
     // Section 1: Providers is at the top
     const headings = screen.getAllByRole('heading', { level: 2 });
-    expect(headings[0]).toHaveTextContent('Proveedores');
+    expect(headings[0]).toHaveTextContent('Providers');
 
     // Section 2: Usage Providers is below
-    expect(headings[1]).toHaveTextContent('Límites y consumo de proveedores');
+    expect(headings[1]).toHaveTextContent('Provider limits & usage');
 
     // Section 3 & 4
-    expect(headings[2]).toHaveTextContent('Medidor de la barra superior');
-    expect(headings[3]).toHaveTextContent('Bóveda de cuentas conectadas');
+    expect(headings[2]).toHaveTextContent('Top bar meter');
+    expect(headings[3]).toHaveTextContent('Connected account vault');
   });
 
-  it('displays the connected providers list with "+ Agregar proveedor" row at the bottom', () => {
+  it('displays the connected providers list with "+ Add provider" row at the bottom', () => {
     render(<QuotasTab />);
 
     // The add provider button row inside the sidebar
-    const addTriggers = screen.getAllByRole('button', { name: /agregar proveedor/i });
+    const addTriggers = screen.getAllByRole('button', { name: /add provider/i });
     expect(addTriggers.length).toBeGreaterThanOrEqual(1);
 
     // Connected providers are shown
@@ -138,21 +144,21 @@ describe('QuotasTab Component', () => {
 
     // Right pane shows actions and details for Claude Code
     expect(screen.getAllByText(/Anthropic/i).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByRole('button', { name: /fijar en barra/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /quitar/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /pin to bar/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /remove/i })).toBeInTheDocument();
   });
 
   it('opens AddProviderModal when clicking the add provider button', async () => {
     const user = userEvent.setup();
     render(<QuotasTab />);
 
-    const addBtn = screen.getByRole('button', { name: /\+ agregar proveedor/i });
+    const addBtn = screen.getByRole('button', { name: /\+ add provider/i });
     await user.click(addBtn);
 
     // AddProviderModal is rendered
-    expect(screen.getByText('Agregar proveedores de IA')).toBeInTheDocument();
+    expect(screen.getByText(/Agregar proveedores de IA|Add AI providers/i)).toBeInTheDocument();
     expect(
-      screen.getByPlaceholderText(/buscar por nombre, proveedor o modelo/i)
+      screen.getByPlaceholderText(/buscar por nombre, proveedor o modelo|search by name, provider, or model/i)
     ).toBeInTheDocument();
   });
 
@@ -160,7 +166,7 @@ describe('QuotasTab Component', () => {
     render(<QuotasTab />);
 
     // Antigravity is selected by default; verify detected CLI status
-    expect(await screen.findByText('● Sesión CLI detectada')).toBeInTheDocument();
+    expect(await screen.findByText(/Sesión CLI detectada|CLI session detected/i)).toBeInTheDocument();
     expect(screen.getByText('Google Cloud AI / Gemini')).toBeInTheDocument();
     expect(screen.getAllByText('developer@kite.local').length).toBeGreaterThanOrEqual(1);
   });
@@ -170,7 +176,7 @@ describe('QuotasTab Component', () => {
     render(<QuotasTab />);
 
     // Model window toggle is present for Antigravity (which has 1 window in mock)
-    const toggleBtn = await screen.findByRole('button', { name: /ver desglose por modelo \(1\)/i });
+    const toggleBtn = await screen.findByRole('button', { name: /view model breakdown \(1\)/i });
     expect(toggleBtn).toBeInTheDocument();
 
     // Model window is collapsed initially
@@ -181,10 +187,10 @@ describe('QuotasTab Component', () => {
 
     // Model window is now visible inside scroll container
     expect(screen.getByText('Gemini 3.8 Flash')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /ocultar desglose de modelos/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /hide model breakdown/i })).toBeInTheDocument();
 
     // Click to collapse again
-    await user.click(screen.getByRole('button', { name: /ocultar desglose de modelos/i }));
+    await user.click(screen.getByRole('button', { name: /hide model breakdown/i }));
     expect(screen.queryByText('Gemini 3.8 Flash')).not.toBeInTheDocument();
   });
 
@@ -257,7 +263,7 @@ describe('QuotasTab Component', () => {
 
     render(<QuotasTab />);
 
-    expect(await screen.findByText('90% disponible')).toBeInTheDocument();
+    expect(await screen.findByText('90% available')).toBeInTheDocument();
 
     act(() => {
       subscriptionQuotaManager.applyExternalQuotas({
@@ -278,7 +284,31 @@ describe('QuotasTab Component', () => {
       });
     });
 
-    expect(screen.getByText('90% disponible')).toBeInTheDocument();
+    expect(screen.getByText('90% available')).toBeInTheDocument();
     expect(screen.getByTestId('quota-stale-notice')).toBeInTheDocument();
+  });
+
+  it('switches QuotasTab, AccountVault, and AutoSwitchSettingsPanel copy live between English and Spanish', async () => {
+    render(<QuotasTab />);
+
+    expect(await screen.findByText('Providers')).toBeInTheDocument();
+    expect(screen.getByText('Top bar meter')).toBeInTheDocument();
+    expect(screen.getByText('Connected account vault')).toBeInTheDocument();
+    expect(screen.getByText('Auto-switch at 0%')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Proveedores')).toBeInTheDocument();
+    expect(screen.getByText('Medidor de la barra superior')).toBeInTheDocument();
+    expect(screen.getByText('Bóveda de cuentas conectadas')).toBeInTheDocument();
+    expect(screen.getByText('Cambio automático al 0%')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('Providers')).toBeInTheDocument();
   });
 });

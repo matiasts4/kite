@@ -1133,6 +1133,7 @@ export function useAppGlobalEvents({
           'kite:agent-learning-updated',
           'kite:agent-turn-settled',
           'kite:thread-settled',
+          'kite:context-monitor-updated',
         ] as const;
         for (const eventName of bridgedAgentEvents) {
           const stopBridged = await listen<unknown>(eventName, (event) => {

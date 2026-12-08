@@ -1,9 +1,13 @@
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { applyAppLocaleFromRemote, isAppLocale } from '../i18n/core';
 import { isTauriEnvironment } from '../ipc/core';
 import {
+  publishRemoteProactiveEvent,
   replyRemoteArgosTurn,
+  replyRemoteProactiveResolve,
   type RemoteArgosTurnReplyPayload,
 } from '../ipc/remote';
+import type { ActionReceipt, ResolveProactiveItemAction } from '../operator/contract';
 import type {
   OperatorTurnResult,
   RunOperatorTurnOptions,
@@ -13,9 +17,12 @@ import {
   voiceSessionStore,
   type DraftTaskProposal,
   type VoiceSessionState,
+  type VoiceTurnRecord,
 } from '../operator/voice/voiceSessionStore';
 
 export const REMOTE_ARGOS_TURN_REQUEST_EVENT = 'remote:argos-turn-request';
+export const REMOTE_LOCALE_CHANGED_EVENT = 'remote:locale-changed';
+export const REMOTE_PROACTIVE_RESOLVE_REQUEST_EVENT = 'remote:proactive-resolve-request';
 export const DEFAULT_ARGOS_BRIDGE_TIMEOUT_MS = 42_000;
 
 export interface ArgosRemoteTurnRequestEvent {
@@ -57,8 +64,28 @@ export interface ArgosRemoteBridgeDeps {
     requestId: string,
     payload: ArgosRemoteTurnReplyPayload
   ) => Promise<void>;
+  executeResolveProactiveAction?: (
+    action: ResolveProactiveItemAction,
+    actionIdx?: number
+  ) => Promise<ActionReceipt>;
+  replyRemoteProactiveResolve?: (
+    requestId: string,
+    payload: Record<string, unknown>
+  ) => Promise<boolean>;
+  publishRemoteProactiveEvent?: (payload: Record<string, unknown>) => Promise<boolean>;
+  subscribeVoiceStore?: (listener: () => void) => () => void;
+  getThreadVoiceTurns?: (threadId: string) => VoiceTurnRecord[];
   timeoutMs?: number;
   now?: () => number;
+}
+
+export interface RemoteLocaleChangedEvent {
+  locale?: unknown;
+}
+
+export interface RemoteProactiveResolveRequestEvent {
+  requestId: string;
+  action?: ResolveProactiveItemAction & { operation?: string };
 }
 
 class ArgosBridgeError extends Error {
@@ -259,7 +286,92 @@ export async function handleArgosRemoteTurnRequest(
 }
 
 /**
- * Subscribes to `remote:argos-turn-request` Tauri backend events and returns an unsubscribe cleanup.
+ * Applies a locale pushed from mobile (`remote:locale-changed`) without echoing back to Rust.
+ */
+export function handleRemoteLocaleChangedEvent(payload: RemoteLocaleChangedEvent): void {
+  if (isAppLocale(payload?.locale)) {
+    applyAppLocaleFromRemote(payload.locale);
+  }
+}
+
+/**
+ * Processes one `remote:proactive-resolve-request` event via `executeResolveProactiveAction`
+ * and sends the receipt back to Rust.
+ */
+export async function handleRemoteProactiveResolveRequest(
+  payload: RemoteProactiveResolveRequestEvent,
+  deps: ArgosRemoteBridgeDeps = {}
+): Promise<Record<string, unknown> | null> {
+  const requestId = typeof payload?.requestId === 'string' ? payload.requestId.trim() : '';
+  if (!requestId) {
+    console.warn('[ArgosRemoteBridge] Received remote:proactive-resolve-request without requestId.');
+    return null;
+  }
+
+  const sendReply = deps.replyRemoteProactiveResolve ?? replyRemoteProactiveResolve;
+  const action = payload?.action;
+  if (!action || typeof action !== 'object') {
+    const errPayload = {
+      ok: false,
+      error: 'Proactive resolve action payload is required.',
+      errorCode: 'invalid_params',
+    };
+    await sendReply(requestId, errPayload).catch((err) => {
+      console.warn('[ArgosRemoteBridge] Failed to reply proactive resolve error:', err);
+    });
+    return errPayload;
+  }
+
+  if ((action as { operation?: string }).operation === 'accept_campaign_slice') {
+    const errPayload = {
+      ok: false,
+      error: 'accept_campaign_slice is not permitted via remote proactive resolve.',
+      errorCode: 'forbidden_operation',
+    };
+    await sendReply(requestId, errPayload).catch((err) => {
+      console.warn('[ArgosRemoteBridge] Failed to reply proactive resolve forbidden error:', err);
+    });
+    return errPayload;
+  }
+
+  try {
+    const executeResolve =
+      deps.executeResolveProactiveAction ??
+      (await import('../operator/executor/actions/resolveProactive'))
+        .executeResolveProactiveAction;
+    const receipt = await executeResolve(
+      { ...action, type: 'resolve_proactive_item' },
+      0
+    );
+    const response: Record<string, unknown> = {
+      ok: receipt.ok,
+      receipt,
+      ...(receipt.ok
+        ? {}
+        : {
+            error: receipt.summaryEs,
+            errorCode: receipt.errorCode ?? 'proactive_resolve_failed',
+          }),
+    };
+    await sendReply(requestId, response);
+    return response;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err || 'Proactive resolve failed.');
+    const errPayload = {
+      ok: false,
+      error: message,
+      errorCode: 'proactive_resolve_failed',
+    };
+    await sendReply(requestId, errPayload).catch((replyErr) => {
+      console.warn('[ArgosRemoteBridge] Failed to send proactive resolve error reply:', replyErr);
+    });
+    return errPayload;
+  }
+}
+
+/**
+ * Subscribes to `remote:argos-turn-request`, `remote:locale-changed`, `remote:proactive-resolve-request`
+ * Tauri backend events and bridges proactive voice reports, returning an unsubscribe cleanup.
  */
 export function initArgosRemoteBridge(deps: ArgosRemoteBridgeDeps = {}): () => void {
   if (!isTauriEnvironment()) {
@@ -267,43 +379,109 @@ export function initArgosRemoteBridge(deps: ArgosRemoteBridgeDeps = {}): () => v
   }
 
   let disposed = false;
-  let unlisten: UnlistenFn | null = null;
+  const unlisteners: UnlistenFn[] = [];
   const inFlightRequests = new Set<string>();
+  const forwardedProactiveTurns = new Set<string>();
 
-  void listen<ArgosRemoteTurnRequestEvent>(REMOTE_ARGOS_TURN_REQUEST_EVENT, (event) => {
-    if (disposed || !event?.payload) return;
+  const attachListener = <T>(eventName: string, handler: (payload: T) => void): void => {
+    void listen<T>(eventName, (event) => {
+      if (disposed || !event?.payload) return;
+      handler(event.payload);
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisteners.push(fn);
+        }
+      })
+      .catch((err) => {
+        console.warn(`[ArgosRemoteBridge] Failed to attach ${eventName} listener:`, err);
+      });
+  };
+
+  attachListener<ArgosRemoteTurnRequestEvent>(REMOTE_ARGOS_TURN_REQUEST_EVENT, (payload) => {
     const requestId =
-      typeof event.payload.requestId === 'string' ? event.payload.requestId.trim() : '';
+      typeof payload.requestId === 'string' ? payload.requestId.trim() : '';
     if (requestId && inFlightRequests.has(requestId)) {
       return;
     }
     if (requestId) {
       inFlightRequests.add(requestId);
     }
-    void handleArgosRemoteTurnRequest(event.payload, deps).finally(() => {
+    void handleArgosRemoteTurnRequest(payload, deps).finally(() => {
       if (requestId) {
         inFlightRequests.delete(requestId);
       }
     });
-  })
-    .then((fn) => {
-      if (disposed) {
-        fn();
-      } else {
-        unlisten = fn;
+  });
+
+  attachListener<RemoteLocaleChangedEvent>(REMOTE_LOCALE_CHANGED_EVENT, (payload) => {
+    handleRemoteLocaleChangedEvent(payload);
+  });
+
+  attachListener<RemoteProactiveResolveRequestEvent>(
+    REMOTE_PROACTIVE_RESOLVE_REQUEST_EVENT,
+    (payload) => {
+      const requestId =
+        typeof payload.requestId === 'string' ? payload.requestId.trim() : '';
+      if (requestId && inFlightRequests.has(requestId)) {
+        return;
       }
-    })
-    .catch((err) => {
-      console.warn('[ArgosRemoteBridge] Failed to attach remote Argos listener:', err);
-    });
+      if (requestId) {
+        inFlightRequests.add(requestId);
+      }
+      void handleRemoteProactiveResolveRequest(payload, deps).finally(() => {
+        if (requestId) {
+          inFlightRequests.delete(requestId);
+        }
+      });
+    }
+  );
+
+  const getSnapshot =
+    deps.getSnapshot ?? (() => voiceSessionStore.getSnapshot() as VoiceSnapshotWithProposal);
+  const getTurns =
+    deps.getThreadVoiceTurns ?? ((tid: string) => voiceSessionStore.getThreadVoiceTurns(tid));
+  const publishProactive = deps.publishRemoteProactiveEvent ?? publishRemoteProactiveEvent;
+  const subscribeStore = deps.subscribeVoiceStore ?? voiceSessionStore.subscribe;
+
+  const unsubStore = subscribeStore(() => {
+    if (disposed) return;
+    const snap = getSnapshot();
+    const threadId = snap.boundThreadId;
+    if (!threadId) return;
+    const turns = getTurns(threadId);
+    for (const turn of turns) {
+      if (!turn.isProactiveReport || !turn.turnId) continue;
+      if (forwardedProactiveTurns.has(turn.turnId)) continue;
+      if (forwardedProactiveTurns.size >= 200) {
+        forwardedProactiveTurns.clear();
+      }
+      forwardedProactiveTurns.add(turn.turnId);
+      void publishProactive({
+        turnId: turn.turnId,
+        threadId,
+        reply: turn.reply ?? '',
+        receipts: turn.receipts ?? [],
+        strategy: turn.strategy,
+        overallSuccess: turn.overallSuccess,
+        createdAt: turn.createdAt,
+        completedAt: turn.completedAt,
+      }).catch((err) => {
+        console.warn('[ArgosRemoteBridge] Failed to publish proactive voice event:', err);
+      });
+    }
+  });
 
   return () => {
     disposed = true;
     inFlightRequests.clear();
-    if (unlisten) {
-      const fn = unlisten;
-      unlisten = null;
-      fn();
+    forwardedProactiveTurns.clear();
+    unsubStore();
+    while (unlisteners.length > 0) {
+      const fn = unlisteners.pop();
+      if (fn) fn();
     }
   };
 }

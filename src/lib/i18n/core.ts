@@ -1,4 +1,6 @@
 import { kitePrefKey, readKitePref, writeKitePref } from '../kitePrefs';
+import { isTauriEnvironment } from '../ipc/core';
+import { setRemoteAppLocale } from '../ipc/remote';
 
 export const SUPPORTED_LOCALES = ['es', 'en'] as const;
 export type AppLocale = (typeof SUPPORTED_LOCALES)[number];
@@ -92,18 +94,40 @@ function notifyLocaleListeners(locale: AppLocale): void {
   }
 }
 
-export function setAppLocale(locale: AppLocale): void {
+function mirrorLocaleToRemote(locale: AppLocale): void {
+  if (!isTauriEnvironment()) return;
+  void setRemoteAppLocale(locale).catch((err) => {
+    console.warn('[i18n] Failed to mirror app locale to remote gateway:', err);
+  });
+}
+
+function applyLocaleState(locale: AppLocale, mirror: boolean): void {
   if (!isAppLocale(locale)) return;
   fallbackMemoryLocale = locale;
   writeKitePref('locale', locale);
   applyDocumentLang(locale);
   notifyLocaleListeners(locale);
+  if (mirror) {
+    mirrorLocaleToRemote(locale);
+  }
+}
+
+export function setAppLocale(locale: AppLocale): void {
+  applyLocaleState(locale, true);
+}
+
+/**
+ * Applies a locale change pushed from a remote mobile client without echoing back to Rust.
+ */
+export function applyAppLocaleFromRemote(locale: AppLocale): void {
+  applyLocaleState(locale, false);
 }
 
 export function preseedLocaleOnBoot(): AppLocale {
   const initial = readStoredOrSystemLocale();
   fallbackMemoryLocale = initial;
   applyDocumentLang(initial);
+  mirrorLocaleToRemote(initial);
   return initial;
 }
 

@@ -8,6 +8,7 @@ use tokio::sync::{broadcast, oneshot, watch};
 
 const EVENT_BUS_CAPACITY: usize = 512;
 const WATCHER_POLL_INTERVAL_MS: u64 = 120;
+pub const CONTEXT_UPDATED_THROTTLE_MS: i64 = 3_000;
 
 #[derive(Debug, Clone)]
 pub struct RemotePushEvent {
@@ -38,9 +39,11 @@ pub struct RemoteEventBus {
     connected_count: AtomicUsize,
     device_killers: Mutex<HashMap<String, Vec<(u64, watch::Sender<bool>)>>>,
     pending_argos: Mutex<HashMap<String, oneshot::Sender<Value>>>,
+    pending_proactive_resolves: Mutex<HashMap<String, oneshot::Sender<Value>>>,
     thread_subscribers: Mutex<HashMap<String, usize>>,
     active_watchers: Mutex<HashMap<String, bool>>,
     initial_cursors: Mutex<HashMap<String, (String, u64)>>,
+    last_context_updated_ms: Mutex<HashMap<String, i64>>,
 }
 
 impl RemoteEventBus {
@@ -53,9 +56,11 @@ impl RemoteEventBus {
             connected_count: AtomicUsize::new(0),
             device_killers: Mutex::new(HashMap::new()),
             pending_argos: Mutex::new(HashMap::new()),
+            pending_proactive_resolves: Mutex::new(HashMap::new()),
             thread_subscribers: Mutex::new(HashMap::new()),
             active_watchers: Mutex::new(HashMap::new()),
             initial_cursors: Mutex::new(HashMap::new()),
+            last_context_updated_ms: Mutex::new(HashMap::new()),
         })
     }
 
@@ -74,6 +79,53 @@ impl RemoteEventBus {
         payload: Value,
     ) {
         self.emit_internal(Some(thread_id.into()), event.into(), payload);
+    }
+
+    pub fn publish_thread_summary_updated(&self, thread_id: &str, summary: Value) {
+        self.publish_for_thread(
+            thread_id,
+            "thread.summary_updated",
+            json!({
+                "threadId": thread_id,
+                "summary": summary,
+            }),
+        );
+    }
+
+    pub fn publish_context_updated(&self, workspace_id: Option<&str>, payload: Value) -> bool {
+        self.publish_context_updated_at(workspace_id, payload, now_unix_ms())
+    }
+
+    pub fn publish_context_updated_at(
+        &self,
+        workspace_id: Option<&str>,
+        mut payload: Value,
+        now_ms: i64,
+    ) -> bool {
+        let scope_key = workspace_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("__global__")
+            .to_string();
+        {
+            let mut map = self
+                .last_context_updated_ms
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(&last_ms) = map.get(&scope_key) {
+                if now_ms.saturating_sub(last_ms) < CONTEXT_UPDATED_THROTTLE_MS {
+                    return false;
+                }
+            }
+            map.insert(scope_key, now_ms);
+        }
+        if let Some(obj) = payload.as_object_mut() {
+            if let Some(ws) = workspace_id.map(str::trim).filter(|s| !s.is_empty()) {
+                obj.entry("workspaceId").or_insert_with(|| json!(ws));
+            }
+        }
+        self.publish("context.updated", payload);
+        true
     }
 
     fn emit_internal(&self, thread_id: Option<String>, event: String, payload: Value) {
@@ -192,6 +244,39 @@ impl RemoteEventBus {
         map.remove(request_id);
     }
 
+    pub fn register_proactive_resolve(&self, request_id: String) -> oneshot::Receiver<Value> {
+        let (tx, rx) = oneshot::channel();
+        let mut map = self
+            .pending_proactive_resolves
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.insert(request_id, tx);
+        rx
+    }
+
+    pub fn resolve_proactive_resolve(&self, request_id: &str, payload: Value) -> bool {
+        let sender = {
+            let mut map = self
+                .pending_proactive_resolves
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            map.remove(request_id)
+        };
+        if let Some(tx) = sender {
+            tx.send(payload).is_ok()
+        } else {
+            false
+        }
+    }
+
+    pub fn cancel_proactive_resolve(&self, request_id: &str) {
+        let mut map = self
+            .pending_proactive_resolves
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.remove(request_id);
+    }
+
     pub fn add_thread_subscriber(self: &Arc<Self>, thread_id: &str, initial_cursor: Option<(String, u64)>) {
         if let Some(cursor) = initial_cursor {
             let mut cursors = self.initial_cursors.lock().unwrap_or_else(|e| e.into_inner());
@@ -281,6 +366,17 @@ impl Drop for WatcherGuard {
     }
 }
 
+/// Captures a compact thread summary snapshot from persisted threads without mutating state.
+pub fn thread_summary_snapshot(thread_id: &str) -> Option<Value> {
+    let items = crate::persist::threads()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let thread = items
+        .iter()
+        .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))?;
+    crate::chat::summary_of(thread)
+}
+
 /// Captures the current `(run_id, next_sequence)` for a thread without mutating `delivered_through`.
 pub fn active_run_cursor(thread_id: &str) -> Option<(String, u64)> {
     let live = crate::chat::runtime::state::live_turns()
@@ -368,6 +464,7 @@ async fn run_thread_watcher(bus: Arc<RemoteEventBus>, thread_id: String) {
     let mut after_sequence: u64 = 0;
     let mut last_approval_key: Option<String> = None;
     let mut last_input_key: Option<String> = None;
+    let mut last_summary_state_key: Option<String> = None;
     let mut idle_polls: u32 = 0;
 
     loop {
@@ -386,7 +483,15 @@ async fn run_thread_watcher(bus: Arc<RemoteEventBus>, thread_id: String) {
             })
         };
 
-        let (thread_status, thread_title, thread_profile_id, pending_approval, user_input_key) = {
+        let (
+            thread_status,
+            thread_title,
+            thread_profile_id,
+            thread_workspace_id,
+            thread_unread,
+            pending_approval,
+            user_input_key,
+        ) = {
             let items = crate::persist::threads()
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
@@ -402,6 +507,13 @@ async fn run_thread_watcher(bus: Arc<RemoteEventBus>, thread_id: String) {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
+                let workspace_id = thread
+                    .get("workspaceId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let unread = thread.get("unread").and_then(Value::as_bool).unwrap_or(false);
                 let approval = thread.get("pendingApproval").filter(|v| !v.is_null()).cloned();
                 let u_key = thread
                     .get("pendingUserInput")
@@ -413,11 +525,37 @@ async fn run_thread_watcher(bus: Arc<RemoteEventBus>, thread_id: String) {
                             .map(str::to_string)
                             .unwrap_or_else(|| u.to_string())
                     });
-                (st, title, profile_id, approval, u_key)
+                (st, title, profile_id, workspace_id, unread, approval, u_key)
             } else {
-                ("idle".to_string(), "Chat".to_string(), None, None, None)
+                ("idle".to_string(), "Chat".to_string(), None, None, false, None, None)
             }
         };
+
+        let approval_state_key = pending_approval
+            .as_ref()
+            .and_then(|a| {
+                a.get("requestId")
+                    .or_else(|| a.get("id"))
+                    .or_else(|| a.get("title"))
+                    .and_then(Value::as_str)
+            })
+            .unwrap_or("");
+        let summary_state_key = format!(
+            "{}|{}|{}|{}",
+            thread_status,
+            thread_unread,
+            approval_state_key,
+            user_input_key.as_deref().unwrap_or("")
+        );
+        if last_summary_state_key
+            .as_deref()
+            .is_some_and(|prev| prev != summary_state_key)
+        {
+            if let Some(summary) = thread_summary_snapshot(&thread_id) {
+                bus.publish_thread_summary_updated(&thread_id, summary);
+            }
+        }
+        last_summary_state_key = Some(summary_state_key);
 
         if let Some(approval) = pending_approval.as_ref() {
             let key = approval
@@ -529,6 +667,13 @@ async fn run_thread_watcher(bus: Arc<RemoteEventBus>, thread_id: String) {
                     "thread.finished",
                     json!({ "threadId": thread_id, "runId": run_id, "status": final_status }),
                 );
+                if let Some(summary) = thread_summary_snapshot(&thread_id) {
+                    bus.publish_thread_summary_updated(&thread_id, summary);
+                }
+                bus.publish_context_updated(
+                    thread_workspace_id.as_deref(),
+                    json!({ "threadId": thread_id, "reason": "thread_finished" }),
+                );
                 if !bus.should_continue_or_remove_watcher(&thread_id) {
                     guard.disarmed = true;
                     return;
@@ -553,6 +698,13 @@ async fn run_thread_watcher(bus: Arc<RemoteEventBus>, thread_id: String) {
                     &thread_id,
                     "thread.finished",
                     json!({ "threadId": thread_id, "runId": run_id, "status": final_status }),
+                );
+                if let Some(summary) = thread_summary_snapshot(&thread_id) {
+                    bus.publish_thread_summary_updated(&thread_id, summary);
+                }
+                bus.publish_context_updated(
+                    thread_workspace_id.as_deref(),
+                    json!({ "threadId": thread_id, "reason": "thread_finished" }),
                 );
                 if !bus.should_continue_or_remove_watcher(&thread_id) {
                     guard.disarmed = true;

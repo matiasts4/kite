@@ -9,7 +9,11 @@ import { invokeCommand, listChatSummaries, loadChatThread } from '../ipc';
 import type { SubagentDelegationMode } from './contract';
 import { ctxClient } from './context/ctxClient';
 import { recordDelegation } from './context/episodicMemory';
-import { upsertSubagentFinding } from './context/workingContext';
+import {
+  MAX_ACTIONABLE_DIGEST_CHARS,
+  resolveWorkingContextScopeKey,
+  upsertSubagentFinding,
+} from './context/workingContext';
 import { ttsNarrator } from './ttsNarrator';
 import {
   normalizeForVoiceSpeech,
@@ -69,15 +73,72 @@ interface WatcherRuntime {
 }
 
 const FALLBACK_POLL_MS = 8000;
+const STORAGE_KEY = 'kite.voiceTrackedSubagents.v1';
 const MAX_TRACKED_AGE_MS = 30 * 60 * 1000;
+const MAX_TRACKED_ENTRIES = 16;
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'waiting']);
 
 const trackedSubagents = new Map<string, TrackedSubagentMeta>();
 const handledSettlements = new Set<string>();
 const inFlightSettlements = new Set<string>();
+let storageHydrated = false;
+
+function persistTrackedToStorage(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const entries = Array.from(trackedSubagents.values()).slice(-MAX_TRACKED_ENTRIES);
+    if (entries.length === 0) {
+      localStorage.removeItem(STORAGE_KEY);
+    } else {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(entries));
+    }
+  } catch {}
+}
+
+function hydrateTrackedFromStorage(nowMs: number): void {
+  if (storageHydrated) return;
+  storageHydrated = true;
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return;
+    let mutated = false;
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const cid = typeof item.childThreadId === 'string' ? item.childThreadId.trim() : '';
+      if (!cid) continue;
+      const createdAt = typeof item.createdAt === 'number' ? item.createdAt : 0;
+      if (createdAt > 0 && nowMs - createdAt > MAX_TRACKED_AGE_MS) {
+        mutated = true;
+        continue;
+      }
+      if (!trackedSubagents.has(cid)) {
+        trackedSubagents.set(cid, {
+          childThreadId: cid,
+          parentThreadId: typeof item.parentThreadId === 'string' ? item.parentThreadId : undefined,
+          role: typeof item.role === 'string' && item.role.trim() ? item.role : 'Explorer',
+          provider: typeof item.provider === 'string' ? item.provider : undefined,
+          mode:
+            item.mode === 'explore' || item.mode === 'execute' || item.mode === 'odd'
+              ? item.mode
+              : undefined,
+          task: typeof item.task === 'string' ? item.task : '',
+          workspaceId: typeof item.workspaceId === 'string' ? item.workspaceId : undefined,
+          createdAt: createdAt || nowMs,
+        });
+      }
+    }
+    if (mutated) {
+      persistTrackedToStorage();
+    }
+  } catch {}
+}
 
 /** Returns true while at least one Voice-delegated background subagent is still active. */
 export function hasActiveTrackedSubagents(): boolean {
+  hydrateTrackedFromStorage(activeRuntime?.now() ?? Date.now());
   return trackedSubagents.size > 0;
 }
 
@@ -246,6 +307,162 @@ export function extractQualitativeSubagentText(rawText: string): string {
     .join(' ');
 }
 
+const FILE_PATH_RE = /(?:[a-zA-Z0-9_.-]+\/)+[a-zA-Z0-9_.-]+\.[a-zA-Z0-9]{1,8}(?::\d+)?/g;
+const BACKTICK_SYMBOL_RE = /`([^`\n]{2,64})`/g;
+const SIGNAL_LINE_RE =
+  /(?:error|fail(?:ed)?|exception|ts\d+|err_|panic|verdict|conclusi[oó]n|hallazgo|next|siguiente|fix|warning|blocked|waiting|confirmaci[oó]n|pass(?:ed)?)/i;
+
+function clampActionableDigest(text: string, maxChars: number = MAX_ACTIONABLE_DIGEST_CHARS): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  if (clean.length <= maxChars) return clean;
+  const cut = clean.slice(0, maxChars - 1);
+  const sp = cut.lastIndexOf(' ');
+  return `${(sp > maxChars * 0.5 ? cut.slice(0, sp) : cut).trim()}…`;
+}
+
+/**
+ * Builds a concise, structured technical digest (`<= 450` chars) preserving concrete file paths,
+ * symbols, error/verdict lines, and actionable next-step detail for WorkingContext & receipts.
+ */
+export function buildActionableDigest(params: {
+  role: string;
+  status: 'completed' | 'failed' | 'waiting';
+  rawOutput: string;
+  fallbackSummary?: string;
+  maxChars?: number;
+}): string {
+  const maxChars = Math.min(MAX_ACTIONABLE_DIGEST_CHARS, Math.max(80, params.maxChars ?? MAX_ACTIONABLE_DIGEST_CHARS));
+  const prefix = `[${params.role}:${params.status}]`;
+  const raw = (params.rawOutput || '').trim();
+  if (!raw) {
+    const fb = (params.fallbackSummary || '').trim();
+    return clampActionableDigest(fb ? `${prefix} ${fb}` : prefix, maxChars);
+  }
+
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('```') && !/^#{1,6}\s*$/.test(l) && !/^[-=]{3,}$/.test(l))
+    .map((l) => l.replace(/^#{1,6}\s+/, '').replace(/^[-*•]\s+/, '').trim())
+    .filter(Boolean);
+
+  const signalLines = lines.filter((l) => SIGNAL_LINE_RE.test(l));
+  const chosenLines: string[] = [];
+  for (const l of [...signalLines, ...lines]) {
+    if (chosenLines.includes(l)) continue;
+    chosenLines.push(l);
+    if (chosenLines.length >= 3) break;
+  }
+
+  const body = chosenLines.join(' | ');
+  const fileMatches = Array.from(new Set(raw.match(FILE_PATH_RE) ?? []));
+  const symbolMatches: string[] = [];
+  let sym: RegExpExecArray | null;
+  BACKTICK_SYMBOL_RE.lastIndex = 0;
+  while ((sym = BACKTICK_SYMBOL_RE.exec(raw)) !== null) {
+    const token = sym[1].trim();
+    if (token && !fileMatches.includes(token) && !symbolMatches.includes(token)) {
+      symbolMatches.push(token);
+      if (symbolMatches.length >= 4) break;
+    }
+  }
+
+  const missingFiles = fileMatches.filter((f) => !body.includes(f)).slice(0, 3);
+  const missingSymbols = symbolMatches.filter((s) => !body.includes(s)).slice(0, 3);
+  const extras: string[] = [];
+  if (missingFiles.length > 0) extras.push(`Files: ${missingFiles.join(', ')}`);
+  if (missingSymbols.length > 0) extras.push(`Symbols: ${missingSymbols.join(', ')}`);
+
+  const combined = extras.length > 0 ? `${prefix} ${body} | ${extras.join(' | ')}` : `${prefix} ${body}`;
+  return clampActionableDigest(combined, maxChars);
+}
+
+export interface DualActionableFindingParams {
+  targetId: string;
+  role: string;
+  status: 'completed' | 'failed' | 'waiting';
+  taskSummary: string;
+  rawOutput: string;
+  findingsSummary: string;
+  speech: string;
+  provider?: string;
+  mode?: SubagentDelegationMode;
+  workspaceId?: string;
+  parentThreadId?: string;
+  now: number;
+}
+
+export interface DualActionableFindingResult {
+  ccrHash: string;
+  actionableDigest: string;
+  workingScopeKey: string;
+}
+
+/**
+ * Dual persistence for settled subagents and delegated threads:
+ * 1) Full output + metadata header in local CCR + `sharePut('finding:<id>')` (project + session scopes).
+ * 2) Actionable digest (`<= 450` chars) + `findingsSummary` + `ccrHash` in `WorkingContext`.
+ */
+export function persistDualActionableFinding(
+  params: DualActionableFindingParams
+): DualActionableFindingResult {
+  const rawBody = (params.rawOutput || '').trim() || params.findingsSummary || params.speech;
+  const metaHeader = `[${params.role} | ${params.status}${params.provider ? ` | ${params.provider}` : ''}] ${params.taskSummary}`;
+  const ccrBody = `${metaHeader}\n\n${rawBody}`;
+  const ccrHash = ctxClient.ccrStoreLocal(ccrBody);
+  const sharePayload = `${metaHeader} <<ccr:${ccrHash}>>\n\n${rawBody}`;
+
+  if (params.workspaceId) {
+    void ctxClient
+      .sharePut(`finding:${params.targetId}`, sharePayload, {
+        scope: 'project',
+        scopeId: params.workspaceId,
+        agent: params.role,
+      })
+      .catch((err) => {
+        console.warn('[subagentReturnWatcher] Failed to publish project finding:', err);
+      });
+  }
+
+  void ctxClient
+    .sharePut(`finding:${params.targetId}`, sharePayload, {
+      scope: 'session',
+      scopeId: params.parentThreadId || 'argos-voice',
+      agent: params.role,
+    })
+    .catch((err) => {
+      console.warn('[subagentReturnWatcher] Failed to publish session finding:', err);
+    });
+
+  const actionableDigest = buildActionableDigest({
+    role: params.role,
+    status: params.status,
+    rawOutput: params.rawOutput,
+    fallbackSummary: params.findingsSummary || params.speech,
+  });
+
+  const workingScopeKey = resolveWorkingContextScopeKey(params.parentThreadId, params.workspaceId);
+  upsertSubagentFinding(workingScopeKey, {
+    subagentId: params.targetId,
+    role: params.role,
+    provider: params.provider,
+    mode: params.mode,
+    status: params.status,
+    taskSummary: params.taskSummary,
+    findingsSummary: params.findingsSummary || params.speech,
+    actionableDigest,
+    ccrHash,
+    updatedAt: params.now,
+  });
+
+  return {
+    ccrHash,
+    actionableDigest,
+    workingScopeKey,
+  };
+}
+
 /**
  * Condenses raw subagent output (potentially markdown with headings, bullets, code fences,
  * file inventories, file paths, and UUIDs) into clean qualitative Spanish prose suitable for
@@ -371,16 +588,26 @@ function ensureFallbackPoll(): void {
 }
 
 async function pollTrackedSubagentsOnce(): Promise<void> {
-  if (!activeRuntime || trackedSubagents.size === 0) {
+  if (!activeRuntime) {
     stopFallbackPollIfIdle();
     return;
   }
   const now = activeRuntime.now();
+  hydrateTrackedFromStorage(now);
+  if (trackedSubagents.size === 0) {
+    stopFallbackPollIfIdle();
+    return;
+  }
   // Expire very old stale tracked subagents
+  let expiredAny = false;
   for (const [id, meta] of trackedSubagents.entries()) {
     if (meta.createdAt && now - meta.createdAt > MAX_TRACKED_AGE_MS) {
       trackedSubagents.delete(id);
+      expiredAny = true;
     }
+  }
+  if (expiredAny) {
+    persistTrackedToStorage();
   }
   if (trackedSubagents.size === 0) {
     stopFallbackPollIfIdle();
@@ -427,30 +654,43 @@ export function trackDelegatedSubagent(meta: TrackedSubagentMeta): void {
   const id = (meta.childThreadId || '').trim();
   if (!id) return;
   const now = activeRuntime?.now() ?? Date.now();
+  hydrateTrackedFromStorage(now);
   const normalized: TrackedSubagentMeta = {
     ...meta,
     childThreadId: id,
     createdAt: meta.createdAt ?? now,
   };
   trackedSubagents.set(id, normalized);
-
-  if (normalized.parentThreadId) {
-    upsertSubagentFinding(normalized.parentThreadId, {
-      subagentId: id,
-      role: normalized.role,
-      provider: normalized.provider,
-      mode: normalized.mode,
-      status: 'running',
-      taskSummary: normalized.task,
-      updatedAt: now,
-    });
+  while (trackedSubagents.size > MAX_TRACKED_ENTRIES) {
+    const oldestKey = trackedSubagents.keys().next().value;
+    if (!oldestKey) break;
+    trackedSubagents.delete(oldestKey);
   }
+  persistTrackedToStorage();
+
+  const workingScopeKey = resolveWorkingContextScopeKey(
+    normalized.parentThreadId,
+    normalized.workspaceId
+  );
+  upsertSubagentFinding(workingScopeKey, {
+    subagentId: id,
+    role: normalized.role,
+    provider: normalized.provider,
+    mode: normalized.mode,
+    status: 'running',
+    taskSummary: normalized.task,
+    updatedAt: now,
+  });
 
   ensureFallbackPoll();
 }
 
 export function untrackDelegatedSubagent(childThreadId: string): void {
-  trackedSubagents.delete(childThreadId);
+  const clean = (childThreadId || '').trim();
+  if (!clean) return;
+  hydrateTrackedFromStorage(activeRuntime?.now() ?? Date.now());
+  trackedSubagents.delete(clean);
+  persistTrackedToStorage();
   stopFallbackPollIfIdle();
 }
 
@@ -484,6 +724,8 @@ export async function handleSubagentSettlementEvent(
   ).trim();
   if (!childThreadId) return false;
 
+  const now = activeRuntime?.now() ?? Date.now();
+  hydrateTrackedFromStorage(now);
   const tracked = trackedSubagents.get(childThreadId);
   const voiceSnap = voiceSessionStore.getSnapshot();
   const parentThreadId = (
@@ -533,38 +775,26 @@ export async function handleSubagentSettlementEvent(
     handledSettlements.add(dedupeKey);
     if (status === 'completed' || status === 'failed') {
       trackedSubagents.delete(childThreadId);
+      persistTrackedToStorage();
       stopFallbackPollIfIdle();
     }
 
-    // 0. S2.3: Store full output in local CCR & publish `<<ccr:HASH>>` finding in project-scoped SharedContextStore
-    const ccrHash = ctxClient.ccrStoreLocal(rawOutput || findingsSummary || speech);
-    void ctxClient
-      .sharePut(
-        `finding:${childThreadId}`,
-        `${findingsSummary || speech} <<ccr:${ccrHash}>>`,
-        {
-          scope: workspaceId ? 'project' : 'session',
-          scopeId: workspaceId || parentThreadId || 'argos-voice',
-          agent: role,
-        }
-      )
-      .catch((err) => {
-        console.warn('[subagentReturnWatcher] Failed to publish finding:', err);
-      });
-
-    // 1. Update live session Working Context
-    if (parentThreadId) {
-      upsertSubagentFinding(parentThreadId, {
-        subagentId: childThreadId,
-        role,
-        provider,
-        mode,
-        status,
-        taskSummary: tracked?.task || `Subagente ${role}`,
-        findingsSummary: findingsSummary || speech,
-        updatedAt: now,
-      });
-    }
+    // 0 & 1. Dual persistence: full output in CCR + sharePut('finding:<id>') and actionable digest in WorkingContext
+    const taskSummary = tracked?.task || `Subagente ${role}`;
+    const { ccrHash, actionableDigest } = persistDualActionableFinding({
+      targetId: childThreadId,
+      role,
+      status,
+      taskSummary,
+      rawOutput,
+      findingsSummary,
+      speech,
+      provider,
+      mode,
+      workspaceId,
+      parentThreadId: parentThreadId || undefined,
+      now,
+    });
 
     // 2. Update workspace-scoped episodic DelegationLedger with real findings
     if (workspaceId) {
@@ -574,14 +804,14 @@ export async function handleSubagentSettlementEvent(
         role,
         provider,
         resourceId: childThreadId,
-        taskSummary: tracked?.task || `Subagente ${role}`,
+        taskSummary,
         status: status === 'waiting' ? 'waiting' : status === 'failed' ? 'failed' : 'completed',
         outcomeSummary: findingsSummary || speech,
         updatedAt: now,
       }).catch(() => {});
     }
 
-    // 3. Project proactive assistant report into the voice thread timeline (no fake user bubble)
+    // 3. Project proactive assistant report into the voice thread timeline (when bound to a thread)
     if (parentThreadId) {
       voiceSessionStore.addThreadVoiceTurn(parentThreadId, {
         turnId: `subagent-return-${childThreadId}-${status}-${now}`,
@@ -608,6 +838,8 @@ export async function handleSubagentSettlementEvent(
               mode,
               threadId: childThreadId,
               parentThreadId,
+              actionableDigest,
+              ccrHash,
             },
           },
         ],
@@ -674,6 +906,8 @@ export function startSubagentReturnWatcher(
     now: options.now ?? (() => Date.now()),
   };
 
+  hydrateTrackedFromStorage(activeRuntime.now());
+
   let inTauri = false;
   try {
     inTauri = typeof ipc.isTauriEnvironment === 'function' && ipc.isTauriEnvironment();
@@ -731,4 +965,10 @@ export function resetSubagentReturnWatcherForTests(): void {
   trackedSubagents.clear();
   handledSettlements.clear();
   inFlightSettlements.clear();
+  storageHydrated = false;
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {}
+  }
 }

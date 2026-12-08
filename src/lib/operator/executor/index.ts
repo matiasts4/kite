@@ -21,6 +21,7 @@ import { executeLaunchAgentAction } from './actions/launchAgent';
 import {
   executeCancelProposalAction,
   executeConfirmProposalAction,
+  executeInspectThreadAction,
   executePeekAgentsAction,
   executePeekChangesAction,
   executePeekFilesAction,
@@ -93,6 +94,7 @@ const PARALLELIZABLE_ACTION_TYPES = new Set<OperatorAction['type']>([
   'peek_agents',
   'peek_work_status',
   'search_threads',
+  'inspect_thread',
   'peek_files',
   'peek_search',
   'read_finding',
@@ -231,6 +233,10 @@ async function executeActionItem(
 
       case 'search_threads':
         receipt = await executeSearchThreadsAction(action, idx, context);
+        break;
+
+      case 'inspect_thread':
+        receipt = await executeInspectThreadAction(action, idx, context);
         break;
 
       case 'peek_files':

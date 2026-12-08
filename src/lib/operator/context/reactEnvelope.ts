@@ -42,6 +42,19 @@ function formatCcrPointer(rawHash: unknown): string | null {
   return clean ? `<<ccr:${clean}>>` : null;
 }
 
+const RAW_UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+const DEEP_PATH_RE = /(?:[A-Za-z]:\\|\/(?:Users|home|var|tmp|opt|etc|src|src-tauri)\/)(?:[^\s"'`<>|*?]+[\\/])+([^\s"'`<>|*?\\/]+)/g;
+
+function sanitizeVoiceSafeText(raw: unknown, maxLen: number = 160): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(DEEP_PATH_RE, '$1')
+    .replace(RAW_UUID_RE, '[id]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
 function appendStructuredDataSections(
   lines: string[],
   type: string,
@@ -172,6 +185,82 @@ function appendStructuredDataSections(
         })
         .join('\n');
       lines.push(`Hilos encontrados:\n${formatted}`);
+    }
+  } else if (type === 'inspect_thread') {
+    const title = sanitizeVoiceSafeText(data.title || 'Hilo', 80) || 'Hilo';
+    const rawStatus = String(data.status || 'idle');
+    const status = data.needsYou ? `needs_you (${rawStatus})` : rawStatus;
+    const provider = typeof data.provider === 'string' ? data.provider : 'chat';
+    const model = typeof data.model === 'string' && data.model ? `/${data.model}` : '';
+    const ws = sanitizeVoiceSafeText(data.workspaceName || data.workspaceId || '', 40);
+    lines.push(`Hilo: "${title}" [${status}] (${provider}${model}${ws && ws !== '[id]' ? `, ${ws}` : ''})`);
+
+    const pendingApproval = data.pendingApproval as Record<string, unknown> | null | undefined;
+    if (pendingApproval && typeof pendingApproval === 'object') {
+      const target = sanitizeVoiceSafeText(
+        pendingApproval.title || pendingApproval.toolName || pendingApproval.command || 'acción pendiente',
+        120
+      );
+      lines.push(`Aprobación pendiente: ${target}`);
+    }
+    const pendingUserInput = data.pendingUserInput as Record<string, unknown> | null | undefined;
+    if (pendingUserInput && typeof pendingUserInput === 'object') {
+      const question = sanitizeVoiceSafeText(
+        pendingUserInput.question || pendingUserInput.title || 'respuesta pendiente',
+        120
+      );
+      lines.push(`Esperando respuesta: ${question}`);
+    }
+
+    const failedTools = Array.isArray(data.failedTools) ? data.failedTools : [];
+    if (failedTools.length > 0) {
+      const formatted = failedTools
+        .slice(0, 4)
+        .map((ft: any) => {
+          const name = sanitizeVoiceSafeText(ft.name || 'tool', 40);
+          const err = sanitizeVoiceSafeText(ft.error || ft.summary || 'error', 120);
+          return `- ${name}: ${err}`;
+        })
+        .join('\n');
+      lines.push(`Herramientas fallidas:\n${formatted}`);
+    }
+
+    const activeTools = Array.isArray(data.activeTools) ? data.activeTools : [];
+    if (activeTools.length > 0) {
+      const formatted = activeTools
+        .slice(0, 4)
+        .map((at: any) => {
+          const name = sanitizeVoiceSafeText(at.name || 'tool', 40);
+          const st = sanitizeVoiceSafeText(at.status || 'running', 24);
+          const sum = sanitizeVoiceSafeText(at.summary || '', 90);
+          return `- ${name} [${st}]${sum ? `: ${sum}` : ''}`;
+        })
+        .join('\n');
+      lines.push(`Herramientas activas:\n${formatted}`);
+    }
+
+    const subagentRuns = Array.isArray(data.subagentRuns) ? data.subagentRuns : [];
+    if (subagentRuns.length > 0) {
+      const formatted = subagentRuns
+        .slice(0, 4)
+        .map((sr: any) => {
+          const role = sanitizeVoiceSafeText(sr.role || 'subagent', 30);
+          const st = sanitizeVoiceSafeText(sr.status || 'unknown', 24);
+          const sum = sanitizeVoiceSafeText(sr.summary || '', 80);
+          const filesNote = typeof sr.changedFilesCount === 'number' ? ` (${sr.changedFilesCount} archivos)` : '';
+          return `- ${role} [${st}]${filesNote}${sum ? `: ${sum}` : ''}`;
+        })
+        .join('\n');
+      lines.push(`Subagentes:\n${formatted}`);
+    }
+
+    const recentTurns = Array.isArray(data.recentTurns) ? data.recentTurns : [];
+    if (recentTurns.length > 0) {
+      const formatted = recentTurns
+        .slice(-3)
+        .map((t: any) => `[${String(t.role || 'turn')}] ${sanitizeVoiceSafeText(t.text || '', 120)}`)
+        .join('\n');
+      lines.push(`Turnos recientes:\n${formatted}`);
     }
   } else if (type === 'peek_runs') {
     const runs = Array.isArray(data.runs) ? data.runs : [];

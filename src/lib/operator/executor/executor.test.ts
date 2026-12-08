@@ -1416,4 +1416,39 @@ describe('T9/S4.2 — Parallel DAG action wave execution', () => {
       sharePutSpy.mockRestore();
     }
   });
+
+  it('S4: launch_thread always publishes a project-scoped handoffKey when workspaceId exists', async () => {
+    vi.mocked(invokeCommand).mockImplementation(async (cmd: string) => {
+      if (cmd === 'create_general_chat') return { id: 'thread-handoff-1' };
+      if (cmd === 'dispatch_send') return { status: 'submitted' };
+      return {};
+    });
+
+    const sharePutSpy = vi.spyOn(ctxClient, 'sharePut').mockResolvedValue(true);
+    try {
+      const res = await executePlan(
+        {
+          strategy: 'llm',
+          actions: [
+            {
+              type: 'launch_thread',
+              title: 'Short Brief',
+              body: 'Short task',
+            },
+          ],
+        },
+        { workspaceId: 'ws-handoff' }
+      );
+
+      expect(res.overallSuccess).toBe(true);
+      expect(sharePutSpy).toHaveBeenCalledWith(
+        'handoff:thread:thread-handoff-1',
+        'Short task',
+        expect.objectContaining({ scope: 'project', scopeId: 'ws-handoff' })
+      );
+      expect((res.receipts[0].data as any).handoffKey).toBe('handoff:thread:thread-handoff-1');
+    } finally {
+      sharePutSpy.mockRestore();
+    }
+  });
 });

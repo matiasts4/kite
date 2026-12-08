@@ -30,6 +30,13 @@ pub async fn load_chat_thread(request: Option<Value>) -> Value {
 }
 
 #[tauri::command]
+pub async fn inspect_chat_thread_compact(request: Option<Value>) -> Value {
+    tokio::task::spawn_blocking(move || threads_cmd::inspect_chat_thread_compact(request))
+        .await
+        .unwrap_or_else(|_| serde_json::json!({ "ok": false, "error": "task join error" }))
+}
+
+#[tauri::command]
 pub async fn load_agent_chat_thread(request: Option<Value>) -> Value {
     tokio::task::spawn_blocking(move || threads_cmd::load_agent_chat_thread(request))
         .await

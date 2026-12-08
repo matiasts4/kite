@@ -17,6 +17,7 @@ import { formatRealtimeToolOutput } from './realtimeContext';
 const REALTIME_TOOL_NAMES = new Set([
   'peek_work_status',
   'search_threads',
+  'inspect_thread',
   'peek_changes',
   'peek_runs',
   'peek_agents',
@@ -79,6 +80,16 @@ export const TALKER_THINKER_TOOLS: RealtimeToolSchema[] = [
         oddMode: {
           type: 'boolean',
           description: 'Enable ODD spec-first execution framing.',
+        },
+        mode: {
+          type: 'string',
+          enum: ['explore', 'execute', 'odd'],
+          description: 'Execution mode: explore (read-only/worker), execute (default), or odd (ODD spec-first).',
+        },
+        tier: {
+          type: 'string',
+          enum: ['worker', 'orchestrator'],
+          description: 'Target model tier: worker or orchestrator.',
         },
       },
       required: ['task'],
@@ -467,14 +478,35 @@ export class RealtimeVoiceBridge {
 
     const rawKind =
       typeof parsedArgs.targetKind === 'string' ? parsedArgs.targetKind.trim().toLowerCase() : '';
+    const rawMode =
+      typeof parsedArgs.mode === 'string' ? parsedArgs.mode.trim().toLowerCase() : '';
+    const parsedMode: 'explore' | 'execute' | 'odd' | undefined =
+      rawMode === 'explore' || rawMode === 'execute' || rawMode === 'odd' ? rawMode : undefined;
+    const rawTier =
+      typeof parsedArgs.tier === 'string' ? parsedArgs.tier.trim().toLowerCase() : '';
+    const parsedTier: 'worker' | 'orchestrator' | undefined =
+      rawTier === 'worker' || rawTier === 'orchestrator' ? rawTier : undefined;
+
     const targetKind: 'subagent' | 'thread' | 'agent' =
-      rawKind === 'thread' || rawKind === 'agent' ? rawKind : 'subagent';
+      rawKind === 'thread' || rawKind === 'agent' || rawKind === 'subagent'
+        ? rawKind
+        : parsedMode === 'odd' || parsedTier === 'orchestrator'
+          ? 'thread'
+          : 'subagent';
     const role = typeof parsedArgs.role === 'string' && parsedArgs.role.trim() ? parsedArgs.role.trim() : undefined;
     const provider =
       typeof parsedArgs.provider === 'string' && parsedArgs.provider.trim()
         ? parsedArgs.provider.trim().toLowerCase()
         : undefined;
-    const oddMode = parsedArgs.oddMode !== undefined ? Boolean(parsedArgs.oddMode) : undefined;
+    const effectiveOddMode =
+      parsedArgs.oddMode !== undefined
+        ? Boolean(parsedArgs.oddMode)
+        : parsedMode === 'odd'
+          ? true
+          : undefined;
+    const effectiveTier: 'worker' | 'orchestrator' | undefined =
+      parsedTier ??
+      (parsedMode === 'odd' ? 'orchestrator' : parsedMode === 'explore' ? 'worker' : undefined);
 
     let rawAction: Record<string, unknown>;
     if (targetKind === 'thread') {
@@ -483,7 +515,8 @@ export class RealtimeVoiceBridge {
         body: task,
         ...(role ? { title: role } : {}),
         ...(provider ? { provider } : {}),
-        ...(oddMode !== undefined ? { oddMode } : {}),
+        ...(effectiveTier ? { tier: effectiveTier } : {}),
+        ...(effectiveOddMode !== undefined ? { oddMode: effectiveOddMode } : {}),
       };
     } else if (targetKind === 'agent') {
       rawAction = {
@@ -491,7 +524,7 @@ export class RealtimeVoiceBridge {
         body: task,
         ...(role ? { agentQuery: role } : {}),
         ...(provider ? { provider } : {}),
-        ...(oddMode !== undefined ? { oddMode } : {}),
+        ...(effectiveOddMode !== undefined ? { oddMode: effectiveOddMode } : {}),
       };
     } else {
       rawAction = {
@@ -500,7 +533,9 @@ export class RealtimeVoiceBridge {
         task,
         ...(role ? { role } : {}),
         ...(provider ? { provider } : {}),
-        ...(oddMode !== undefined ? { oddMode } : {}),
+        ...(parsedMode === 'explore' || parsedMode === 'execute' ? { mode: parsedMode } : {}),
+        ...(effectiveTier ? { tier: effectiveTier } : {}),
+        ...(effectiveOddMode !== undefined ? { oddMode: effectiveOddMode } : {}),
       };
     }
 

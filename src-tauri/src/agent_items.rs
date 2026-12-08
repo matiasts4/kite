@@ -441,6 +441,59 @@ pub fn build_answer_resume_prompt(item: &AgentWorkItem) -> String {
     lines.join("\n")
 }
 
+pub fn resolve_work_item_decision_label(item: &AgentWorkItem) -> String {
+    if let Some(opt_id) = item
+        .selected_option_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(opt) = item.options.iter().find(|o| o.id.trim() == opt_id) {
+            let label = opt.label.trim();
+            if !label.is_empty() {
+                return label.to_string();
+            }
+        }
+    }
+    if let Some(ans) = item
+        .answer
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return ans.to_string();
+    }
+    if let Some(opt_id) = item
+        .selected_option_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return opt_id.to_string();
+    }
+    String::new()
+}
+
+pub fn build_answer_display_and_meta(item: &AgentWorkItem) -> (String, Value) {
+    let decision_label = resolve_work_item_decision_label(item);
+    let title = item.title.trim();
+    let display = if decision_label.is_empty() {
+        title.to_string()
+    } else if title.is_empty() {
+        decision_label.clone()
+    } else {
+        format!("{title} — {decision_label}")
+    };
+    let meta = json!({
+        "workItemAnswer": {
+            "itemId": item.id,
+            "title": item.title,
+            "decisionLabel": decision_label,
+        }
+    });
+    (display, meta)
+}
+
 fn extract_expected_version(req: &Value) -> Option<u64> {
     req.get("expectedVersion")
         .or_else(|| req.get("expected_version"))
@@ -985,12 +1038,16 @@ pub fn answer_agent_work_item(request: Option<Value>) -> Result<Value, String> {
                 }
                 if !cfg!(test) && resume_thread && !tid.is_empty() && !crate::chat::is_turn_running(tid) {
                     let prompt = build_answer_resume_prompt(&item);
-                    let _ = crate::chat::start_turn(
+                    let (display_prompt, meta) = build_answer_display_and_meta(&item);
+                    let _ = crate::chat::start_turn_with_display_prompt_and_meta(
                         tid,
                         Some(&item.agent_id),
                         &prompt,
+                        Some(&display_prompt),
                         Vec::new(),
                         None,
+                        None,
+                        Some(meta),
                     );
                     if let Some(obj) = result.as_object_mut() {
                         obj.insert("dispatched".to_string(), Value::Bool(true));
@@ -2639,5 +2696,72 @@ mod tests {
         let prompt_neg = build_answer_resume_prompt(&item);
         assert!(!prompt_neg.contains("Builder approved this macro decision"));
         assert!(prompt_neg.contains("Continue from this decision."));
+    }
+
+    #[test]
+    fn build_answer_display_and_meta_resolves_option_label_and_fallbacks() {
+        let mut item = AgentWorkItem {
+            id: "item-chip-1".to_string(),
+            agent_id: "agent-chip".to_string(),
+            title: "Deploy release".to_string(),
+            description: None,
+            status: "done".to_string(),
+            question: Some("Proceed with deploy?".to_string()),
+            options: vec![
+                AgentWorkItemOption {
+                    id: "ship_now".to_string(),
+                    label: "Ship to production".to_string(),
+                    description: None,
+                    recommended: true,
+                },
+                AgentWorkItemOption {
+                    id: "hold".to_string(),
+                    label: "Hold".to_string(),
+                    description: None,
+                    recommended: false,
+                },
+            ],
+            selected_option_id: Some("ship_now".to_string()),
+            answer: Some("fallback text".to_string()),
+            wait_note: None,
+            linked_thread_id: Some("thr-chip".to_string()),
+            linked_dispatch_id: None,
+            external_url: None,
+            snooze_until_unix_ms: None,
+            created_at_unix_ms: 1,
+            updated_at_unix_ms: 2,
+            answered_at_unix_ms: Some(2),
+            version: 2,
+            gate_kind: None,
+            approval_request_id: None,
+            linked_routine_id: None,
+            sensitive_modules: vec![],
+            target_paths: vec![],
+            command_preview: None,
+            diff_stat: None,
+            worktree_branch: None,
+            worktree_path: None,
+        };
+
+        let (display, meta) = build_answer_display_and_meta(&item);
+        assert_eq!(display, "Deploy release — Ship to production");
+        assert_eq!(meta["workItemAnswer"]["itemId"], json!("item-chip-1"));
+        assert_eq!(meta["workItemAnswer"]["title"], json!("Deploy release"));
+        assert_eq!(
+            meta["workItemAnswer"]["decisionLabel"],
+            json!("Ship to production")
+        );
+
+        // Falls back to answer when selected_option_id is not in options
+        item.selected_option_id = Some("custom".to_string());
+        let (display2, meta2) = build_answer_display_and_meta(&item);
+        assert_eq!(display2, "Deploy release — fallback text");
+        assert_eq!(meta2["workItemAnswer"]["decisionLabel"], json!("fallback text"));
+
+        // Falls back to selected_option_id when answer is empty
+        item.answer = Some("   ".to_string());
+        let (display3, meta3) = build_answer_display_and_meta(&item);
+        assert_eq!(display3, "Deploy release — custom");
+        assert_eq!(meta3["workItemAnswer"]["decisionLabel"], json!("custom"));
     }
 }

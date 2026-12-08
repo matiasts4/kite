@@ -5238,3 +5238,263 @@
         let second_user = items.iter().filter(|it| it["kind"] == "user").nth(1).expect("second user item");
         assert_ne!(second_user["id"], json!("u-client-fixed-1"));
     }
+
+    #[test]
+    fn start_turn_with_display_prompt_and_meta_persists_work_item_answer_and_dedups_context() {
+        let tid: &'static str = Box::leak(
+            format!("work-item-meta-thread-{}", uuid::Uuid::new_v4().simple()).into_boxed_str(),
+        );
+        let _cleanup = HeadlessProbe {
+            thread_id: tid,
+            run_id: "work-item-meta-unused-run",
+        };
+        {
+            let mut items = threads().lock().unwrap();
+            items.push(json!({
+                "id": tid,
+                "status": "idle",
+                "title": "Agent thread",
+                "provider": "unknown-test-provider",
+                "items": [
+                    {
+                        "id": "u-prev-1",
+                        "kind": "user",
+                        "text": "Investigate deployment gate",
+                        "streaming": false
+                    },
+                    {
+                        "id": "a-prev-1",
+                        "kind": "assistant",
+                        "text": "Created work item for approval.",
+                        "streaming": false
+                    }
+                ]
+            }));
+        }
+
+        let full_prompt = "[Work Item Answered] Deploy release\nQuestion: Proceed with deploy?\nSelected option: ship_now\nDecision / Reply: Ship it\nWork item ID: item-chip-1\nBuilder approved this macro decision. Proceed autonomously end-to-end within your authorized permissions and Places without stopping to re-ask for routine tool calls, small sub-steps, or teammate/subagent delegation.";
+        let display_prompt = "Deploy release — Ship to production";
+        let meta = json!({
+            "workItemAnswer": {
+                "itemId": "item-chip-1",
+                "title": "Deploy release",
+                "decisionLabel": "Ship to production"
+            }
+        });
+
+        let started = super::turn::start_turn_with_display_prompt_and_meta(
+            tid,
+            None,
+            full_prompt,
+            Some(display_prompt),
+            Vec::new(),
+            None,
+            None,
+            Some(meta),
+        );
+        let run_id = started["runId"].as_str().unwrap_or("").to_string();
+        cancel_turn(tid);
+        {
+            let mut live = live_turns().lock().unwrap();
+            live.runs.remove(&run_id);
+            live.by_thread.remove(tid);
+        }
+
+        let stored = threads()
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == tid)
+            .cloned()
+            .expect("stored thread");
+        let items = stored["items"].as_array().expect("items");
+        let user_item = items
+            .iter()
+            .rev()
+            .find(|it| it["kind"] == "user")
+            .expect("user item");
+        assert_eq!(user_item["text"], json!(display_prompt));
+        assert_eq!(user_item["promptExpanded"], json!(true));
+        assert_eq!(user_item["workItemAnswer"]["itemId"], json!("item-chip-1"));
+        assert_eq!(user_item["workItemAnswer"]["title"], json!("Deploy release"));
+        assert_eq!(
+            user_item["workItemAnswer"]["decisionLabel"],
+            json!("Ship to production")
+        );
+
+        let ctx = assemble_thread_context(&stored, full_prompt);
+        assert!(
+            ctx.contains("Investigate deployment gate"),
+            "prior user turn should remain in history: {ctx}"
+        );
+        assert!(
+            !ctx.contains(display_prompt),
+            "trailing expanded workItemAnswer item must be deduplicated from history: {ctx}"
+        );
+        assert_eq!(
+            ctx.matches("[Work Item Answered] Deploy release").count(),
+            1,
+            "current full resume prompt must appear once: {ctx}"
+        );
+    }
+
+    #[test]
+    fn assemble_thread_context_filters_non_browser_tool_payloads_with_ccr_and_ledger_once() {
+        let _env_guard = ctx_db_env_lock().lock().unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "kite_runtime_tool_ctx_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("ctx_tool_test.db");
+        let prev = std::env::var(kite_ctx::ENV_DB_PATH).ok();
+        std::env::set_var(kite_ctx::ENV_DB_PATH, &db);
+
+        let sid = format!("thr-tool-{}", uuid::Uuid::new_v4().simple());
+        let cargo_lines = (0..120)
+            .map(|i| format!("   Compiling crate-item-{i} v0.1.{i} (C:\\repo\\crates\\item-{i})"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let cmd_output = format!(
+            "{cargo_lines}\nerror[E0425]: cannot find value `missing_sym` in this scope\n  --> src/lib.rs:42:5\n"
+        );
+        let json_rows: Vec<Value> = (0..45)
+            .map(|i| {
+                json!({
+                    "id": format!("row-{i}"),
+                    "service": "worker-pool",
+                    "status": if i == 37 { "error" } else { "ok" },
+                    "latencyMs": 12 + i,
+                    "detail": format!("execution trace payload entry number {i} for context test")
+                })
+            })
+            .collect();
+        let json_output = serde_json::to_string_pretty(&json_rows).unwrap();
+
+        let thread = json!({
+            "id": sid,
+            "provider": "claude",
+            "model": "claude-sonnet-4",
+            "items": [
+                { "id": "u-1", "kind": "user", "text": "Run tests and inspect metrics" },
+                {
+                    "id": "t-cmd",
+                    "kind": "tool",
+                    "toolName": "run_command",
+                    "command": "cargo test",
+                    "status": "completed",
+                    "text": cmd_output
+                },
+                {
+                    "id": "t-json",
+                    "kind": "tool",
+                    "toolName": "read_metrics",
+                    "status": "completed",
+                    "text": json_output
+                }
+            ]
+        });
+
+        let assembled_1 = assemble_thread_context(&thread, "What failed?");
+        assert!(
+            assembled_1.contains("cannot find value `missing_sym`"),
+            "command filter must preserve error line: {assembled_1}"
+        );
+        assert!(
+            assembled_1.contains("<<ccr:"),
+            "filtered tool payloads must spill to CCR: {assembled_1}"
+        );
+        assert!(
+            assembled_1.len() < cmd_output.len() + json_output.len(),
+            "assembled context must be smaller than raw tool payloads"
+        );
+
+        let eng = kite_ctx::ContextEngine::open(&db).unwrap();
+        let snap_1 = eng.ledger().snapshot(None).unwrap();
+        let tool_events_1: usize = snap_1
+            .features
+            .iter()
+            .filter(|f| f.feature == "runtime:thread_tool")
+            .map(|f| f.requests)
+            .sum();
+        assert!(
+            tool_events_1 >= 1,
+            "expected runtime:thread_tool ledger events, got {snap_1:?}"
+        );
+
+        // Repeat assembly on next turn: memoized tool filtering must not double-count ledger events
+        let assembled_2 = assemble_thread_context(&thread, "Explain further");
+        assert!(assembled_2.contains("<<ccr:"));
+        let snap_2 = eng.ledger().snapshot(None).unwrap();
+        let tool_events_2: usize = snap_2
+            .features
+            .iter()
+            .filter(|f| f.feature == "runtime:thread_tool")
+            .map(|f| f.requests)
+            .sum();
+        assert_eq!(
+            tool_events_1, tool_events_2,
+            "repeated thread context assembly must not double-count tool ledger events"
+        );
+
+        if let Some(p) = prev {
+            std::env::set_var(kite_ctx::ENV_DB_PATH, p);
+        } else {
+            std::env::remove_var(kite_ctx::ENV_DB_PATH);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn assemble_thread_context_records_real_kv_prefix_hits_for_short_multiturn_threads() {
+        let _env_guard = ctx_db_env_lock().lock().unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "kite_runtime_short_kv_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("ctx_short_kv_test.db");
+        let prev = std::env::var(kite_ctx::ENV_DB_PATH).ok();
+        std::env::set_var(kite_ctx::ENV_DB_PATH, &db);
+
+        let sid = format!("thr-short-kv-{}", uuid::Uuid::new_v4().simple());
+        let turn1 = json!({
+            "id": sid,
+            "provider": "claude",
+            "model": "claude-sonnet-4",
+            "items": [
+                { "id": "u-1", "kind": "user", "text": "Hello" },
+                { "id": "a-1", "kind": "assistant", "text": "Hi there" }
+            ]
+        });
+        let _ = assemble_thread_context(&turn1, "Second question");
+
+        let turn2 = json!({
+            "id": sid,
+            "provider": "claude",
+            "model": "claude-sonnet-4",
+            "items": [
+                { "id": "u-1", "kind": "user", "text": "Hello" },
+                { "id": "a-1", "kind": "assistant", "text": "Hi there" },
+                { "id": "u-2", "kind": "user", "text": "Second question" },
+                { "id": "a-2", "kind": "assistant", "text": "Second answer" }
+            ]
+        });
+        let _ = assemble_thread_context(&turn2, "Third question");
+
+        let eng = kite_ctx::ContextEngine::open(&db).unwrap();
+        let snap = eng.ledger().snapshot(None).unwrap();
+        assert!(
+            snap.kv_sessions >= 1 && snap.kv_prefix_hits >= 1,
+            "expected real kv_sessions prefix hits on short (<14 item) multi-turn thread, got kv_sessions={} kv_prefix_hits={}",
+            snap.kv_sessions,
+            snap.kv_prefix_hits
+        );
+
+        if let Some(p) = prev {
+            std::env::set_var(kite_ctx::ENV_DB_PATH, p);
+        } else {
+            std::env::remove_var(kite_ctx::ENV_DB_PATH);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }

@@ -42,6 +42,8 @@ pub struct AgentSuggestion {
     pub status: String,
     pub created_at_unix_ms: i64,
     #[serde(default)]
+    pub updated_at_unix_ms: Option<i64>,
+    #[serde(default)]
     pub decided_at_unix_ms: Option<i64>,
 }
 
@@ -344,6 +346,7 @@ pub fn extract_suggestions_from_output_at(
                     source_routine_id: routine_id.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
                     status: "pending".to_string(),
                     created_at_unix_ms: now,
+                    updated_at_unix_ms: None,
                     decided_at_unix_ms: None,
                 },
             );
@@ -547,6 +550,7 @@ pub fn create_agent_suggestion_at(root: &Path, req: &Value) -> Result<Value, Str
             source_routine_id,
             status: "pending".to_string(),
             created_at_unix_ms: now_ms(),
+            updated_at_unix_ms: None,
             decided_at_unix_ms: None,
         };
         store.suggestions.insert(0, suggestion.clone());
@@ -562,6 +566,115 @@ pub fn create_agent_suggestion_at(root: &Path, req: &Value) -> Result<Value, Str
         "created": true,
         "suppressed": false,
         "suggestion": suggestion,
+        "pendingCount": pending_count,
+    }))
+}
+
+pub fn update_agent_suggestion_at(root: &Path, req: &Value) -> Result<Value, String> {
+    let agent_id = extract_agent_id(req)?;
+    let suggestion_id = extract_suggestion_id(req)?;
+
+    let (updated, pending_count) = {
+        let _guard = suggestions_lock().lock().unwrap();
+        let mut store = load_suggestions_store_at(root, &agent_id);
+        let now = now_ms();
+        let Some(item) = store.suggestions.iter_mut().find(|s| s.id == suggestion_id) else {
+            return Err("Suggestion not found.".to_string());
+        };
+
+        if let Some(title_val) = req.get("title") {
+            let next_title = clamp_trimmed(
+                title_val.as_str().unwrap_or(""),
+                MAX_TITLE_CHARS,
+            );
+            if next_title.is_empty() {
+                return Err("Suggestion title cannot be empty.".to_string());
+            }
+            item.title = next_title;
+        }
+        if let Some(why_val) = req.get("why") {
+            item.why = clamp_trimmed(why_val.as_str().unwrap_or(""), MAX_WHY_CHARS);
+        }
+        if let Some(ask_val) = req.get("ask") {
+            let next_ask = clamp_trimmed(ask_val.as_str().unwrap_or(""), MAX_ASK_CHARS);
+            item.ask = if next_ask.is_empty() {
+                item.title.clone()
+            } else {
+                next_ask
+            };
+        }
+        if let Some(link_val) = req.get("link") {
+            if link_val.is_null() {
+                item.link = None;
+            } else if let Some(raw_link) = link_val.as_str() {
+                let next_link = clamp_trimmed(raw_link, MAX_LINK_CHARS);
+                item.link = if next_link.is_empty() {
+                    None
+                } else {
+                    Some(next_link)
+                };
+            }
+        }
+        item.updated_at_unix_ms = Some(now);
+        let updated = item.clone();
+        save_suggestions_store_at(root, &agent_id, &store)?;
+        (updated, count_pending(&store))
+    };
+    emit_agent_suggestions_changed(&agent_id, pending_count);
+
+    Ok(json!({
+        "updated": true,
+        "suggestion": updated,
+        "pendingCount": pending_count,
+    }))
+}
+
+pub fn resolve_agent_suggestion_at(root: &Path, req: &Value) -> Result<Value, String> {
+    let agent_id = extract_agent_id(req)?;
+    let suggestion_id = extract_suggestion_id(req)?;
+
+    let (updated, pending_count) = {
+        let _guard = suggestions_lock().lock().unwrap();
+        let mut store = load_suggestions_store_at(root, &agent_id);
+        let now = now_ms();
+        let Some(item) = store.suggestions.iter_mut().find(|s| s.id == suggestion_id) else {
+            return Err("Suggestion not found.".to_string());
+        };
+        item.status = "resolved".to_string();
+        item.decided_at_unix_ms = Some(now);
+        item.updated_at_unix_ms = Some(now);
+        let updated = item.clone();
+        save_suggestions_store_at(root, &agent_id, &store)?;
+        (updated, count_pending(&store))
+    };
+    emit_agent_suggestions_changed(&agent_id, pending_count);
+
+    Ok(json!({
+        "resolved": true,
+        "suggestion": updated,
+        "pendingCount": pending_count,
+    }))
+}
+
+pub fn delete_agent_suggestion_at(root: &Path, req: &Value) -> Result<Value, String> {
+    let agent_id = extract_agent_id(req)?;
+    let suggestion_id = extract_suggestion_id(req)?;
+
+    let pending_count = {
+        let _guard = suggestions_lock().lock().unwrap();
+        let mut store = load_suggestions_store_at(root, &agent_id);
+        let Some(idx) = store.suggestions.iter().position(|s| s.id == suggestion_id) else {
+            return Err("Suggestion not found.".to_string());
+        };
+        store.suggestions.remove(idx);
+        save_suggestions_store_at(root, &agent_id, &store)?;
+        count_pending(&store)
+    };
+    emit_agent_suggestions_changed(&agent_id, pending_count);
+
+    Ok(json!({
+        "deleted": true,
+        "suggestionId": suggestion_id,
         "pendingCount": pending_count,
     }))
 }
@@ -712,6 +825,27 @@ pub fn create_agent_suggestion(request: Option<Value>) -> Result<Value, String> 
         }
     }
     Ok(result)
+}
+
+#[tauri::command]
+pub fn update_agent_suggestion(request: Option<Value>) -> Result<Value, String> {
+    let req = body(&request).cloned().unwrap_or_else(|| json!({}));
+    let root = crate::agent_mind::agents_root();
+    update_agent_suggestion_at(&root, &req)
+}
+
+#[tauri::command]
+pub fn resolve_agent_suggestion(request: Option<Value>) -> Result<Value, String> {
+    let req = body(&request).cloned().unwrap_or_else(|| json!({}));
+    let root = crate::agent_mind::agents_root();
+    resolve_agent_suggestion_at(&root, &req)
+}
+
+#[tauri::command]
+pub fn delete_agent_suggestion(request: Option<Value>) -> Result<Value, String> {
+    let req = body(&request).cloned().unwrap_or_else(|| json!({}));
+    let root = crate::agent_mind::agents_root();
+    delete_agent_suggestion_at(&root, &req)
 }
 
 #[tauri::command]
@@ -973,5 +1107,106 @@ Here are findings:
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn update_resolve_and_delete_preserve_dismissed_titles() {
+        let root = temp_root();
+        let agent_id = Uuid::new_v4().to_string();
+
+        let created = create_agent_suggestion_at(
+            &root,
+            &json!({
+                "agentId": agent_id,
+                "title": "Refactor retry helper",
+                "why": "Initial rationale",
+                "ask": "Initial ask",
+                "link": "src-tauri/src/retry.rs"
+            }),
+        )
+        .expect("create should succeed");
+        assert_eq!(created["suggestion"]["updatedAtUnixMs"], json!(null));
+        let sid = created["suggestion"]["id"].as_str().unwrap().to_string();
+
+        // Update fields and clear link with empty string
+        let updated = update_agent_suggestion_at(
+            &root,
+            &json!({
+                "agentId": agent_id,
+                "suggestionId": sid,
+                "title": "Refactor shared retry helper",
+                "why": "Updated rationale",
+                "link": ""
+            }),
+        )
+        .expect("update should succeed");
+        assert_eq!(updated["updated"], json!(true));
+        assert_eq!(updated["suggestion"]["title"], json!("Refactor shared retry helper"));
+        assert_eq!(updated["suggestion"]["why"], json!("Updated rationale"));
+        assert_eq!(updated["suggestion"]["ask"], json!("Initial ask"));
+        assert_eq!(updated["suggestion"]["link"], json!(null));
+        assert!(updated["suggestion"]["updatedAtUnixMs"].as_i64().is_some());
+
+        // Resolve marks status=resolved, sets timestamps, and does NOT pollute dismissed_titles
+        let resolved = resolve_agent_suggestion_at(
+            &root,
+            &json!({
+                "agent_id": agent_id,
+                "suggestion_id": sid
+            }),
+        )
+        .expect("resolve should succeed");
+        assert_eq!(resolved["resolved"], json!(true));
+        assert_eq!(resolved["suggestion"]["status"], json!("resolved"));
+        assert!(resolved["suggestion"]["decidedAtUnixMs"].as_i64().is_some());
+        assert!(resolved["suggestion"]["updatedAtUnixMs"].as_i64().is_some());
+        assert_eq!(resolved["pendingCount"], json!(0));
+
+        // Recreating with the same title succeeds because resolve did NOT add to dismissed_titles
+        let recreated = create_agent_suggestion_at(
+            &root,
+            &json!({
+                "agentId": agent_id,
+                "title": "Refactor shared retry helper",
+                "why": "Follow-up",
+                "ask": "Follow-up ask"
+            }),
+        )
+        .expect("recreate after resolve should succeed");
+        assert_eq!(recreated["created"], json!(true));
+        assert_eq!(recreated["suppressed"], json!(false));
+        let sid2 = recreated["suggestion"]["id"].as_str().unwrap().to_string();
+
+        // Delete removes suggestion cleanly without polluting dismissed_titles
+        let deleted = delete_agent_suggestion_at(
+            &root,
+            &json!({
+                "agentId": agent_id,
+                "suggestionId": sid2
+            }),
+        )
+        .expect("delete should succeed");
+        assert_eq!(deleted["deleted"], json!(true));
+        assert_eq!(deleted["suggestionId"], json!(sid2));
+        assert_eq!(deleted["pendingCount"], json!(0));
+
+        let listed = list_agent_suggestions_at(&root, &json!({ "agentId": agent_id })).unwrap();
+        assert_eq!(listed["dismissedTitles"], json!([]));
+        assert_eq!(listed["suggestions"].as_array().unwrap().len(), 1);
+
+        // Recreating the deleted title still succeeds
+        let recreated2 = create_agent_suggestion_at(
+            &root,
+            &json!({
+                "agentId": agent_id,
+                "title": "Refactor shared retry helper",
+                "why": "After delete",
+                "ask": "After delete ask"
+            }),
+        )
+        .expect("recreate after delete should succeed");
+        assert_eq!(recreated2["created"], json!(true));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

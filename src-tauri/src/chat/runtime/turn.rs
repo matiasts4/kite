@@ -983,6 +983,53 @@ pub fn start_turn_with_display_prompt_and_user_id(
     binding: Option<&SendBinding>,
     user_item_id: Option<&str>,
 ) -> Value {
+    start_turn_with_display_prompt_inner(
+        thread_id,
+        profile_id,
+        prompt,
+        display_prompt,
+        attachments,
+        routine_id,
+        binding,
+        user_item_id,
+        None,
+    )
+}
+
+pub fn start_turn_with_display_prompt_and_meta(
+    thread_id: &str,
+    profile_id: Option<&str>,
+    prompt: &str,
+    display_prompt: Option<&str>,
+    attachments: Vec<Value>,
+    routine_id: Option<&str>,
+    binding: Option<&SendBinding>,
+    user_item_meta: Option<Value>,
+) -> Value {
+    start_turn_with_display_prompt_inner(
+        thread_id,
+        profile_id,
+        prompt,
+        display_prompt,
+        attachments,
+        routine_id,
+        binding,
+        None,
+        user_item_meta,
+    )
+}
+
+fn start_turn_with_display_prompt_inner(
+    thread_id: &str,
+    profile_id: Option<&str>,
+    prompt: &str,
+    display_prompt: Option<&str>,
+    attachments: Vec<Value>,
+    routine_id: Option<&str>,
+    binding: Option<&SendBinding>,
+    user_item_id: Option<&str>,
+    user_item_meta: Option<Value>,
+) -> Value {
     let mut thread = load_thread(thread_id, profile_id, "Chat");
     if let Some(profile_id) = profile_id {
         thread["profileId"] = json!(profile_id);
@@ -1035,6 +1082,13 @@ pub fn start_turn_with_display_prompt_and_user_id(
     }
     if is_internal_dispatch_prompt(prompt) {
         user_item["internalDispatch"] = json!(true);
+    }
+    if let Some(Value::Object(meta_map)) = user_item_meta {
+        if let Some(obj) = user_item.as_object_mut() {
+            for (k, v) in meta_map {
+                obj.insert(k, v);
+            }
+        }
     }
     if !attachments.is_empty() {
         user_item["attachments"] = Value::Array(attachments);
@@ -1502,10 +1556,13 @@ pub fn assemble_thread_context(thread: &Value, current_prompt: &str) -> String {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             let stripped_last = strip_swarm_command_prefix(last_text);
+            let has_work_item_answer = last.get("workItemAnswer").is_some_and(Value::is_object);
             let is_expanded_match = prompt_expanded
                 && ((!stripped_last.is_empty() && normalized_current.contains(stripped_last))
                     || normalized_current.starts_with("[Kite Cross-Provider Swarm Mode]")
-                    || normalized_current.contains("[Specialist routing:"));
+                    || normalized_current.contains("[Specialist routing:")
+                    || (has_work_item_answer
+                        && normalized_current.starts_with("[Work Item Answered]")));
             if last_text == normalized_current
                 || crate::chat::format_prompt_with_attachments(last_text, last_atts) == normalized_current
                 || is_expanded_match
@@ -1558,11 +1615,8 @@ pub fn assemble_thread_context(thread: &Value, current_prompt: &str) -> String {
     let ttl_secs = kite_ctx::CacheEconomics::for_provider(provider_name).ttl_secs as u64;
     let is_cold_cache = idle_secs > 0 && ttl_secs > 0 && idle_secs >= ttl_secs;
 
-    let needs_engine = past_items.len() > 14
-        || (is_browser_thread && (past_items.len() > 10 || is_cold_cache))
-        || past_items
-            .iter()
-            .any(|it| it.get("text").and_then(|v| v.as_str()).is_some_and(|t| t.len() > 900));
+    let ctx_disabled = std::env::var("KITE_CTX_DISABLED").ok().as_deref() == Some("1");
+    let needs_engine = !ctx_disabled && !past_items.is_empty();
     let ctx_engine = needs_engine
         .then(|| {
             if cfg!(test) && std::env::var_os(kite_ctx::ENV_DB_PATH).is_none() {
@@ -1576,7 +1630,7 @@ pub fn assemble_thread_context(thread: &Value, current_prompt: &str) -> String {
         .flatten();
 
     let (window_cap, window_batch) = if is_browser_thread { (10, 4) } else { (14, 6) };
-    let planned_window_start = if past_items.len() > window_cap {
+    let planned_window_start = if !past_items.is_empty() {
         if let Some(ref eng) = ctx_engine {
             let item_hashes: Vec<String> = past_items
                 .iter()
@@ -1605,10 +1659,17 @@ pub fn assemble_thread_context(thread: &Value, current_prompt: &str) -> String {
                     window_batch,
                 )
             };
-            plan.map(|p| p.live_start_index)
-                .unwrap_or_else(|_| past_items.len() - window_cap)
-        } else {
+            plan.map(|p| p.live_start_index).unwrap_or_else(|_| {
+                if past_items.len() > window_cap {
+                    past_items.len() - window_cap
+                } else {
+                    0
+                }
+            })
+        } else if past_items.len() > window_cap {
             past_items.len() - window_cap
+        } else {
+            0
         }
     } else {
         0
@@ -1753,6 +1814,35 @@ pub fn assemble_thread_context(thread: &Value, current_prompt: &str) -> String {
                     );
                     context_buffer.push_str(&collapsed);
                     context_buffer.push('\n');
+                } else if !is_browser_tool_item(&item)
+                    && (trimmed.chars().count() > 600
+                        || trimmed.len() > 800
+                        || (looks_like_json_payload(trimmed) && trimmed.len() > 400))
+                {
+                    if let Some(filtered) = filter_non_browser_tool_payload_cached(
+                        ctx_engine.as_deref(),
+                        &item,
+                        tool_name,
+                        trimmed,
+                        session_id,
+                        agent_name,
+                        provider_name,
+                        model_name,
+                    ) {
+                        context_buffer.push_str(&filtered);
+                        context_buffer.push('\n');
+                    } else if trimmed.chars().count() > 1500 || trimmed.len() > 900 {
+                        let clipped: String = trimmed.chars().take(1500).collect();
+                        let total_chars = trimmed.chars().count();
+                        context_buffer.push_str(&clipped);
+                        context_buffer.push_str(&format!(
+                            "\n... [clipped {} characters] ...\n",
+                            total_chars.saturating_sub(1500)
+                        ));
+                    } else {
+                        context_buffer.push_str(trimmed);
+                        context_buffer.push('\n');
+                    }
                 } else if trimmed.chars().count() > 1500 || trimmed.len() > 900 {
                     if let Some(compressed) = compress_thread_segment_cached(
                         ctx_engine.as_deref(),
@@ -2103,6 +2193,179 @@ fn compress_thread_segment_cached(
     }
 
     Some(compressed)
+}
+
+fn is_command_tool_hint(command: Option<&str>, tool_name: &str) -> bool {
+    if command.is_some_and(|c| !c.trim().is_empty()) {
+        return true;
+    }
+    let lower = tool_name.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "shell" | "command" | "exec" | "bash" | "powershell" | "pwsh" | "run_command" | "terminal"
+    ) || lower.contains("command")
+        || lower.contains("shell")
+        || lower.contains("exec")
+}
+
+fn looks_like_json_payload(trimmed: &str) -> bool {
+    (trimmed.starts_with('{') && trimmed.ends_with('}'))
+        || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+}
+
+fn ensure_ccr_spill_within_budget(
+    eng: &kite_ctx::ContextEngine,
+    raw: &str,
+    candidate: String,
+    max_chars: usize,
+    existing_hash: Option<&str>,
+    session_id: &str,
+) -> String {
+    if candidate.chars().count() <= max_chars {
+        return candidate;
+    }
+    let folded = kite_ctx::truncate_utf8_head_tail(
+        &candidate,
+        max_chars,
+        kite_ctx::GENERAL_HEAD_RATIO,
+        None,
+    );
+    if folded.contains("<<ccr:") {
+        return folded;
+    }
+    let hash = existing_hash.map(ToOwned::to_owned).or_else(|| {
+        let preview: String = raw.chars().take(240).collect();
+        eng.ccr()
+            .put(raw, &preview, "runtime:thread_tool", session_id)
+            .ok()
+    });
+    match hash {
+        Some(h) => format!("{folded}\n[Full output in <<ccr:{h}>>]"),
+        None => folded,
+    }
+}
+
+fn filter_non_browser_tool_payload_cached(
+    ctx_engine: Option<&kite_ctx::ContextEngine>,
+    item: &Value,
+    tool_name: &str,
+    trimmed: &str,
+    session_id: &str,
+    agent_name: &str,
+    provider_name: &str,
+    model_name: &str,
+) -> Option<String> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+        std::sync::OnceLock::new();
+    let cmd_opt = item.get("command").and_then(Value::as_str);
+    let cmd_hint = cmd_opt.unwrap_or(tool_name);
+    let db_scope = std::env::var(kite_ctx::ENV_DB_PATH).unwrap_or_default();
+    let key = kite_ctx::sha256_hex(&format!("{db_scope}|{session_id}|tool|{cmd_hint}|{trimmed}"));
+
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(cached) = guard.get(&key) {
+            return Some(cached.clone());
+        }
+    }
+
+    let eng = ctx_engine?;
+    let start = std::time::Instant::now();
+    let out = if is_command_tool_hint(cmd_opt, tool_name) {
+        let cmd = cmd_opt
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .unwrap_or(tool_name);
+        let cmd_args: Vec<String> = cmd.split_whitespace().map(str::to_string).collect();
+        let filtered =
+            kite_ctx::filter_command_output_with_ccr(&cmd_args, trimmed, "", 0, Some(eng.ccr()));
+        let bounded = ensure_ccr_spill_within_budget(
+            eng,
+            trimmed,
+            filtered.text,
+            1500,
+            None,
+            session_id,
+        );
+        let raw_tokens = kite_ctx::estimate_tokens(trimmed);
+        let comp_tokens = kite_ctx::estimate_tokens(&bounded);
+        if raw_tokens > comp_tokens {
+            let _ = eng.ledger().record(&kite_ctx::LedgerEventInput {
+                session_id: session_id.to_string(),
+                agent: agent_name.to_string(),
+                provider: provider_name.to_string(),
+                model: model_name.to_string(),
+                category: "runtime".to_string(),
+                command_or_tool: "runtime:thread_tool".to_string(),
+                raw_tokens,
+                compressed_tokens: comp_tokens,
+                cache_hit: false,
+                overhead_ms: start.elapsed().as_millis() as u64,
+            });
+        }
+        bounded
+    } else if looks_like_json_payload(trimmed) {
+        match kite_ctx::SmartCrusher::default().crush(trimmed, Some(eng.ccr())) {
+            Ok(crushed) => {
+                let bounded = ensure_ccr_spill_within_budget(
+                    eng,
+                    trimmed,
+                    crushed.output,
+                    1500,
+                    crushed.ccr_hash.as_deref(),
+                    session_id,
+                );
+                let raw_tokens = kite_ctx::estimate_tokens(trimmed);
+                let comp_tokens = kite_ctx::estimate_tokens(&bounded);
+                if raw_tokens > comp_tokens {
+                    let _ = eng.ledger().record(&kite_ctx::LedgerEventInput {
+                        session_id: session_id.to_string(),
+                        agent: agent_name.to_string(),
+                        provider: provider_name.to_string(),
+                        model: model_name.to_string(),
+                        category: "runtime".to_string(),
+                        command_or_tool: "runtime:thread_tool".to_string(),
+                        raw_tokens,
+                        compressed_tokens: comp_tokens,
+                        cache_hit: false,
+                        overhead_ms: start.elapsed().as_millis() as u64,
+                    });
+                }
+                bounded
+            }
+            Err(_) => eng
+                .compress_runtime_segment(
+                    trimmed,
+                    1500,
+                    "runtime:thread_tool",
+                    session_id,
+                    agent_name,
+                    provider_name,
+                    model_name,
+                )
+                .ok()?,
+        }
+    } else {
+        eng.compress_runtime_segment(
+            trimmed,
+            1500,
+            "runtime:thread_tool",
+            session_id,
+            agent_name,
+            provider_name,
+            model_name,
+        )
+        .ok()?
+    };
+
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 512 {
+            guard.clear();
+        }
+        guard.insert(key, out.clone());
+    }
+
+    Some(out)
 }
 
 #[cfg(test)]

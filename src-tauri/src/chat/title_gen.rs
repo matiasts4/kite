@@ -227,12 +227,43 @@ pub(crate) fn replace_pua_tokens(text: &str) -> String {
     out
 }
 
+fn extra_all_markdown_heading(hash_count: usize, after_hashes: &str) -> bool {
+    if after_hashes.is_empty() {
+        return false;
+    }
+    after_hashes.starts_with(char::is_whitespace)
+        || (hash_count >= 2 && after_hashes.chars().next().is_some_and(|c| !c.is_ascii_digit()))
+}
+
+pub(crate) fn is_protocol_directive_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with(":::")
+        || trimmed.starts_with("```")
+        || trimmed.starts_with("~~~")
+        || (trimmed.starts_with('{') && trimmed.ends_with('}'))
+    {
+        return true;
+    }
+    let normalized = trimmed
+        .trim_matches(|c: char| matches!(c, ':' | '`' | '*' | '_' | '"' | '\''))
+        .trim()
+        .to_lowercase();
+    matches!(
+        normalized.as_str(),
+        "suggestion" | "kite-agent-offer" | "heartbeat_ok"
+    )
+}
+
 fn strip_leading_markdown_markers(mut line: &str) -> &str {
     loop {
         let trimmed = line.trim_start();
         if let Some(after_hashes) = trimmed.strip_prefix('#') {
-            let after_all_hashes = after_hashes.trim_start_matches('#');
-            if after_all_hashes.starts_with(char::is_whitespace) {
+            let extra_hashes = after_hashes.bytes().take_while(|b| *b == b'#').count();
+            let after_all_hashes = &after_hashes[extra_hashes..];
+            if extra_all_markdown_heading(extra_hashes + 1, after_all_hashes) {
                 line = after_all_hashes.trim_start();
                 continue;
             }
@@ -447,20 +478,46 @@ pub fn clean_heuristic_title(raw: &str, max_chars: usize) -> Option<String> {
     let mut quote_line: Option<String> = None;
     let mut fenced_line: Option<String> = None;
     let mut in_fence = false;
+    let mut skip_directive_fence = false;
+    let mut in_directive = false;
 
     for raw_line in normalized.lines() {
         let trimmed = raw_line.trim();
         if trimmed.is_empty() || is_horizontal_rule(trimmed) {
             continue;
         }
+        if !in_fence && !in_directive && trimmed.starts_with(":::") {
+            let after_open = trimmed.trim_start_matches(':').trim();
+            let closed_on_same_line = after_open.ends_with(":::") && after_open.len() > 3;
+            if !closed_on_same_line && !after_open.is_empty() {
+                in_directive = true;
+            }
+            continue;
+        }
+        if in_directive {
+            if trimmed.starts_with(":::") || trimmed.ends_with(":::") {
+                in_directive = false;
+            }
+            continue;
+        }
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
+            if !in_fence {
+                let tag = trimmed
+                    .trim_start_matches(|c: char| c == '`' || c == '~')
+                    .trim()
+                    .to_ascii_lowercase();
+                skip_directive_fence = tag.starts_with("kite-agent-offer");
+                in_fence = true;
+            } else {
+                in_fence = false;
+                skip_directive_fence = false;
+            }
             continue;
         }
         if in_fence {
-            if fenced_line.is_none() {
+            if !skip_directive_fence && fenced_line.is_none() {
                 let collapsed = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
-                if !collapsed.is_empty() {
+                if !collapsed.is_empty() && !is_protocol_directive_title(&collapsed) {
                     fenced_line = Some(collapsed);
                 }
             }
@@ -470,16 +527,18 @@ pub fn clean_heuristic_title(raw: &str, max_chars: usize) -> Option<String> {
             if quote_line.is_none() {
                 let unquoted = trimmed.trim_start_matches(|c: char| c == '>' || c.is_whitespace());
                 let stripped = strip_leading_markdown_markers(unquoted);
-                let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
-                if !collapsed.is_empty() {
+                let unwrapped = strip_wrapping_delimiters(stripped);
+                let collapsed = unwrapped.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !collapsed.is_empty() && !is_protocol_directive_title(&collapsed) {
                     quote_line = Some(collapsed);
                 }
             }
             continue;
         }
         let stripped = strip_leading_markdown_markers(trimmed);
-        let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
-        if !collapsed.is_empty() {
+        let unwrapped = strip_wrapping_delimiters(stripped);
+        let collapsed = unwrapped.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !collapsed.is_empty() && !is_protocol_directive_title(&collapsed) {
             if is_low_signal_greeting(&collapsed) {
                 if greeting_prose_line.is_none() {
                     greeting_prose_line = Some(collapsed);
@@ -753,7 +812,7 @@ fn strip_wrapping_delimiters(mut text: &str) -> &str {
 }
 
 fn is_rejected_llm_placeholder(title: &str) -> bool {
-    if is_placeholder_title(title) {
+    if is_placeholder_title(title) || is_protocol_directive_title(title) {
         return true;
     }
     let normalized = title.trim().to_lowercase();
@@ -820,6 +879,7 @@ pub fn sanitize_llm_title(raw: &str) -> Option<String> {
         .replace('\r', "\n");
 
     let mut first_line: Option<&str> = None;
+    let mut in_directive = false;
     for raw_line in normalized.lines() {
         let trimmed = raw_line.trim();
         if trimmed.is_empty()
@@ -827,6 +887,23 @@ pub fn sanitize_llm_title(raw: &str) -> Option<String> {
             || trimmed.starts_with("```")
             || trimmed.starts_with("~~~")
         {
+            continue;
+        }
+        if !in_directive && trimmed.starts_with(":::") {
+            let after_open = trimmed.trim_start_matches(':').trim();
+            let closed_on_same_line = after_open.ends_with(":::") && after_open.len() > 3;
+            if !closed_on_same_line && !after_open.is_empty() {
+                in_directive = true;
+            }
+            continue;
+        }
+        if in_directive {
+            if trimmed.starts_with(":::") || trimmed.ends_with(":::") {
+                in_directive = false;
+            }
+            continue;
+        }
+        if is_protocol_directive_title(trimmed) {
             continue;
         }
         first_line = Some(trimmed);
@@ -2095,6 +2172,7 @@ pub(crate) fn is_background_title_excluded_thread(thread: &Value) -> bool {
         return true;
     }
     [
+        "routineId",
         "parentThreadId",
         "swarmParentThreadId",
         "swarmId",
@@ -2348,7 +2426,7 @@ pub(crate) fn classify_title_job(thread: &Value) -> Option<TitleJob> {
         .get("titleOrigin")
         .and_then(Value::as_str)
         .unwrap_or("");
-    if origin == "user" {
+    if matches!(origin, "user" | "routine") {
         return None;
     }
 
@@ -2466,7 +2544,7 @@ pub fn apply_provider_title_if_eligible(thread_id: &str, raw_title: &str) -> boo
             .get("titleOrigin")
             .and_then(Value::as_str)
             .unwrap_or("");
-        if matches!(origin, "user" | "llm" | "provider") {
+        if matches!(origin, "user" | "llm" | "provider" | "routine") {
             return false;
         }
         let prompts = substantive_human_prompts(thread);
@@ -2522,7 +2600,7 @@ fn apply_title_update(
                 .get("titleOrigin")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if origin == "user" {
+            if matches!(origin, "user" | "routine") {
                 return None;
             }
             if !allow_evolution_overwrite && matches!(origin, "llm" | "provider") {
@@ -2592,7 +2670,7 @@ fn apply_keep_evolution_checkpoint(thread_id: &str) -> bool {
             .get("titleOrigin")
             .and_then(Value::as_str)
             .unwrap_or("");
-        if origin == "user" {
+        if matches!(origin, "user" | "routine") {
             return false;
         }
 
@@ -3737,5 +3815,43 @@ mod tests {
     #[test]
     fn reap_idle_warm_title_daemon_is_safe_before_init_and_reaps_after_ttl() {
         assert!(!reap_idle_warm_title_daemon() || WARM_TITLE_POOL.get().is_some());
+    }
+
+    #[test]
+    fn directive_blocks_and_routine_threads_are_excluded_from_title_overwrite() {
+        let assistant_with_suggestions = concat!(
+            ":::suggestion\n",
+            "{\"title\": \"Fix auth\"}\n",
+            ":::\n\n",
+            "##Resumen de verificación E2E\n",
+            "Se detectaron 2 regresiones."
+        );
+        assert_eq!(
+            clean_heuristic_title(assistant_with_suggestions, 60).as_deref(),
+            Some("Resumen de verificación E2E")
+        );
+
+        let inline_suggestion =
+            ":::suggestion {\"title\": \"Clean up\"} :::\n\nRefactoriza token refresh";
+        assert_eq!(
+            clean_heuristic_title(inline_suggestion, 60).as_deref(),
+            Some("Refactoriza token refresh")
+        );
+
+        assert_eq!(sanitize_llm_title(":::suggestion"), None);
+        assert_eq!(
+            sanitize_llm_title(":::suggestion {\"title\": \"X\"} :::\nClean Title").as_deref(),
+            Some("Clean Title")
+        );
+
+        let routine_thread = json!({
+            "id": "t-routine-test",
+            "routineId": "r-po-1",
+            "title": "Routine: Roadmap Pulse",
+            "titleOrigin": "routine",
+            "items": [chat_item("u1", "user", "Check open roadmap specs", false)]
+        });
+        assert_eq!(classify_title_job(&routine_thread), None);
+        assert!(is_background_title_excluded_thread(&routine_thread));
     }
 }

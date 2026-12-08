@@ -66,7 +66,9 @@ struct RemoveThread(String);
 
 impl Drop for RemoveThread {
     fn drop(&mut self) {
-        remove_thread(&self.0);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            remove_thread(&self.0);
+        }));
     }
 }
 
@@ -680,6 +682,7 @@ fn create_agent_chat_preserves_workspace_id_and_overrides() {
             default_provider_options: Vec::new(),
             place_display_names: Vec::new(),
             disabled_plugin_ids: Vec::new(),
+            proactive_posture: None,
         });
     }
     struct AgentCleanup(String);
@@ -858,4 +861,509 @@ fn rename_chat_thread_commands_respect_optional_origin_and_expose_in_summaries()
         .find(|s| s["id"] == agent_tid)
         .expect("agent summary present");
     assert_eq!(found_ag["titleOrigin"], json!("provisional"));
+}
+
+#[test]
+fn sync_voice_turn_to_thread_persists_items_and_deduplicates_idempotently() {
+    assert!(turns_cmd::sync_voice_turn_to_thread(None).is_err());
+    assert!(turns_cmd::sync_voice_turn_to_thread(Some(json!({ "voiceTurnId": "vt-1" }))).is_err());
+    assert!(turns_cmd::sync_voice_turn_to_thread(Some(json!({ "threadId": "missing-tid" }))).is_err());
+    assert!(turns_cmd::sync_voice_turn_to_thread(Some(json!({
+        "threadId": "non-existent-thread-id",
+        "voiceTurnId": "vt-1",
+        "userPrompt": "Hola"
+    })))
+    .is_err());
+
+    let created = create_thread(None, "New Chat", "antigravity", None);
+    let tid = created["id"].as_str().unwrap().to_string();
+    let _cleanup = RemoveThread(tid.clone());
+
+    let empty_turn = turns_cmd::sync_voice_turn_to_thread(Some(json!({
+        "threadId": tid,
+        "voiceTurnId": "vt-empty",
+        "userPrompt": "   ",
+        "assistantReply": ""
+    })))
+    .expect("empty voice turn returns ok without mutating");
+    assert_eq!(empty_turn["ok"], json!(true));
+    assert_eq!(empty_turn["updated"], json!(false));
+
+    let first = turns_cmd::sync_voice_turn_to_thread(Some(json!({
+        "request": {
+            "threadId": tid,
+            "voiceTurnId": "turn-voice-1",
+            "userPrompt": "Check git status for me",
+            "assistantReply": "Working tree is clean.",
+            "strategy": "cascaded",
+            "source": "voice",
+            "createdAtUnixMs": 1_700_000_001_000i64,
+            "completedAtUnixMs": 1_700_000_002_500i64
+        }
+    })))
+    .expect("first sync succeeds");
+    assert_eq!(first["ok"], json!(true));
+    assert_eq!(first["updated"], json!(true));
+    assert_eq!(first["threadId"], json!(tid));
+    assert_eq!(first["voiceTurnId"], json!("turn-voice-1"));
+
+    {
+        let (items, thread_title_origin) = {
+            let all = threads().lock().unwrap();
+            let thread = all.iter().find(|t| t["id"] == tid).expect("thread present");
+            (
+                thread["items"].as_array().expect("items array").clone(),
+                thread["titleOrigin"].clone(),
+            )
+        };
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["id"], json!("vu_turn-voice-1"));
+        assert_eq!(items[0]["kind"], json!("user"));
+        assert_eq!(items[0]["text"], json!("Check git status for me"));
+        assert_eq!(items[0]["origin"], json!("voice"));
+        assert_eq!(items[0]["voiceTurnId"], json!("turn-voice-1"));
+        assert_eq!(items[0]["inputSource"], json!("voice"));
+        assert_eq!(items[0]["createdAtUnixMs"], json!(1_700_000_001_000i64));
+
+        assert_eq!(items[1]["id"], json!("va_turn-voice-1"));
+        assert_eq!(items[1]["kind"], json!("assistant"));
+        assert_eq!(items[1]["text"], json!("Working tree is clean."));
+        assert_eq!(items[1]["origin"], json!("voice"));
+        assert_eq!(items[1]["voiceTurnId"], json!("turn-voice-1"));
+        assert_eq!(items[1]["strategy"], json!("cascaded"));
+        assert_eq!(items[1]["completedAtUnixMs"], json!(1_700_000_002_500i64));
+        assert_eq!(thread_title_origin, json!("provisional"));
+    }
+
+    // Re-calling with identical voiceTurnId + payload is a strict no-op (no duplicate items).
+    let repeat_same = turns_cmd::sync_voice_turn_to_thread(Some(json!({
+        "threadId": tid,
+        "voiceTurnId": "turn-voice-1",
+        "userPrompt": "Check git status for me",
+        "assistantReply": "Working tree is clean.",
+        "strategy": "cascaded"
+    })))
+    .expect("idempotent repeat succeeds");
+    assert_eq!(repeat_same["ok"], json!(true));
+    assert_eq!(repeat_same["updated"], json!(false));
+    {
+        let len = {
+            let all = threads().lock().unwrap();
+            let thread = all.iter().find(|t| t["id"] == tid).unwrap();
+            thread["items"].as_array().unwrap().len()
+        };
+        assert_eq!(len, 2);
+    }
+
+    // Re-calling with the same voiceTurnId and a revised assistant reply updates in-place.
+    let updated_reply = turns_cmd::sync_voice_turn_to_thread(Some(json!({
+        "threadId": tid,
+        "voiceTurnId": "turn-voice-1",
+        "userPrompt": "Check git status for me",
+        "assistantReply": "Working tree has 1 modified file.",
+        "completedAtUnixMs": 1_700_000_003_000i64
+    })))
+    .expect("in-place update succeeds");
+    assert_eq!(updated_reply["ok"], json!(true));
+    assert_eq!(updated_reply["updated"], json!(true));
+    {
+        let items = {
+            let all = threads().lock().unwrap();
+            let thread = all.iter().find(|t| t["id"] == tid).unwrap();
+            thread["items"].as_array().unwrap().clone()
+        };
+        assert_eq!(items.len(), 2, "same voiceTurnId must never duplicate items");
+        assert_eq!(items[1]["text"], json!("Working tree has 1 modified file."));
+        assert_eq!(items[1]["completedAtUnixMs"], json!(1_700_000_003_000i64));
+    }
+
+    // A second distinct voiceTurnId appends a new user+assistant pair.
+    let second = turns_cmd::sync_voice_turn_to_thread(Some(json!({
+        "threadId": tid,
+        "voiceTurnId": "turn-voice-2",
+        "userPrompt": "Run unit tests",
+        "assistantReply": "All tests passed.",
+        "source": "texto"
+    })))
+    .expect("second turn appends");
+    assert_eq!(second["updated"], json!(true));
+    {
+        let all = threads().lock().unwrap();
+        let thread = all.iter().find(|t| t["id"] == tid).unwrap();
+        let items = thread["items"].as_array().unwrap();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[2]["voiceTurnId"], json!("turn-voice-2"));
+        assert_eq!(items[2]["origin"], json!("voice"));
+        assert_eq!(items[2]["inputSource"], json!("text"));
+        assert_eq!(items[3]["voiceTurnId"], json!("turn-voice-2"));
+    }
+}
+
+#[test]
+fn get_agent_voice_context_at_builds_bounded_agent_summary() {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let root = std::env::temp_dir().join(format!("kite-voice-ctx-test-{suffix}"));
+    std::fs::create_dir_all(&root).expect("create temp root");
+    struct TempRootGuard(std::path::PathBuf);
+    impl Drop for TempRootGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _root_guard = TempRootGuard(root.clone());
+
+    assert!(turns_cmd::get_agent_voice_context_at(&root, Some(json!({}))).is_err());
+
+    let agent_id = uuid::Uuid::new_v4().to_string();
+    let tid = format!("voice-ctx-thread-{suffix}");
+    let long_brief = format!("Atlas coordinates proactive reviews. {}", "brief detail ".repeat(35));
+    let profile: crate::persist::AgentProfile = serde_json::from_value(json!({
+        "id": agent_id,
+        "name": "Atlas Voice",
+        "engine": "claude",
+        "purpose": "Autonomous reviewer",
+        "brief": long_brief,
+        "avatar": Value::Null,
+        "createdAtUnixMs": 1_700_000_000_000i64,
+        "pinned": false,
+        "order": 99
+    }))
+    .expect("deserialize test AgentProfile");
+
+    {
+        let mut agents_list = crate::persist::agents().lock().unwrap();
+        agents_list.push(profile);
+    }
+    struct AgentCleanup(String);
+    impl Drop for AgentCleanup {
+        fn drop(&mut self) {
+            if let Ok(mut list) = crate::persist::agents().lock() {
+                list.retain(|a| a.id != self.0);
+            }
+        }
+    }
+    let _agent_cleanup = AgentCleanup(agent_id.clone());
+    let _thread_cleanup = RemoveThread(tid.clone());
+
+    let long_soul = format!(
+        "# Soul\nDirect, calm, proactive engineering steward.\n{}",
+        "soul principle ".repeat(50)
+    );
+    crate::agent_mind::home::write_agent_soul_at(&root, &agent_id, &long_soul, None)
+        .expect("write SOUL.md");
+
+    let long_memory = format!(
+        "- Always verify IPC bindings first.\n{}",
+        "memory fact ".repeat(55)
+    );
+    std::fs::write(root.join(&agent_id).join("MEMORY.md"), &long_memory).expect("write MEMORY.md");
+
+    // Active learned guardrail vs pending_review entry (only active should surface).
+    crate::agent_mind::learning::record_learning_entry_at(
+        &root,
+        &agent_id,
+        crate::agent_mind::learning::NewLearningInput {
+            text: "Never force-push main branch during automated runs".into(),
+            summary: None,
+            category: "constraint".into(),
+            source_kind: "manual".into(),
+            source_ref: "voice-test".into(),
+            workspace_id: None,
+            linked_thread_id: Some(tid.clone()),
+            status: "active".into(),
+            confidence: "explicit".into(),
+            pinned: true,
+        },
+        1_700_000_000_100,
+    )
+    .expect("record active learning");
+    crate::agent_mind::learning::record_learning_entry_at(
+        &root,
+        &agent_id,
+        crate::agent_mind::learning::NewLearningInput {
+            text: "Pending unconfirmed draft preference should not appear".into(),
+            summary: None,
+            category: "preference".into(),
+            source_kind: "prompt".into(),
+            source_ref: "voice-test".into(),
+            workspace_id: None,
+            linked_thread_id: Some(tid.clone()),
+            status: "pending_review".into(),
+            confidence: "inferred".into(),
+            pinned: false,
+        },
+        1_700_000_000_200,
+    )
+    .expect("record pending learning");
+
+    // Enabled skill vs disabled skill.
+    crate::agent_mind::skills::store_skill_file(
+        &root,
+        &agent_id,
+        "ship-checklist",
+        "---\nname: Ship Checklist\ndescription: Verify static gates before release.\n---\nRun gates.",
+    )
+    .expect("store enabled skill");
+    crate::agent_mind::skills::store_skill_file(
+        &root,
+        &agent_id,
+        "disabled-skill",
+        "---\nname: Disabled Skill\ndescription: Should be excluded when disabled.\n---\nBody.",
+    )
+    .expect("store disabled skill");
+    let mut skills_meta = std::collections::BTreeMap::new();
+    skills_meta.insert(
+        "disabled-skill".to_string(),
+        crate::agent_mind::skills::SkillMeta {
+            enabled: false,
+            uses: 0,
+            last_used: None,
+            last_outcome: None,
+        },
+    );
+    crate::agent_mind::skills::write_skills_meta(&root, &agent_id, &skills_meta)
+        .expect("write skills-meta.json");
+
+    // 4 needs_you items + 1 done item -> capped at 3 needs_you items.
+    for idx in 1..=4 {
+        crate::agent_items::create_agent_work_item_at(
+            &root,
+            &json!({
+                "agentId": agent_id,
+                "title": format!("Approval gate {idx}"),
+                "status": "needs_you",
+                "question": format!("Proceed with gate {idx}?")
+            }),
+        )
+        .expect("create needs_you item");
+    }
+    crate::agent_items::create_agent_work_item_at(
+        &root,
+        &json!({
+            "agentId": agent_id,
+            "title": "Completed item ignored",
+            "status": "done"
+        }),
+    )
+    .expect("create done item");
+
+    // 4 pending suggestions + 1 dismissed -> capped at 3 pending suggestions.
+    for idx in 1..=4 {
+        crate::agent_suggestions::create_agent_suggestion_at(
+            &root,
+            &json!({
+                "agentId": agent_id,
+                "title": format!("Proactive idea {idx}"),
+                "why": format!("Observed hotspot {idx}"),
+                "ask": format!("Inspect hotspot {idx}")
+            }),
+        )
+        .expect("create suggestion");
+    }
+    let dismissed_res = crate::agent_suggestions::create_agent_suggestion_at(
+        &root,
+        &json!({
+            "agentId": agent_id,
+            "title": "Dismissed idea excluded",
+            "why": "Noise"
+        }),
+    )
+    .expect("create suggestion to dismiss");
+    let dismissed_id = dismissed_res["suggestion"]["id"].as_str().unwrap().to_string();
+    crate::agent_suggestions::dismiss_agent_suggestion_at(
+        &root,
+        &json!({ "agentId": agent_id, "suggestionId": dismissed_id }),
+    )
+    .expect("dismiss suggestion");
+
+    // Thread with internal dispatch item + 8 user/assistant messages -> last 6 non-internal messages.
+    {
+        let mut all = threads().lock().unwrap();
+        let mut thread = blank_thread(&tid, Some(&agent_id), "Atlas Thread", "claude", None);
+        let mut items = vec![crate::chat::chat_item(
+            "u-internal",
+            "user",
+            "[kite from=\"thread:child-1\"]\nInternal dispatch wakeup",
+            false,
+        )];
+        for idx in 1..=8 {
+            let kind = if idx % 2 == 1 { "user" } else { "assistant" };
+            items.push(crate::chat::chat_item(
+                &format!("msg-{idx}"),
+                kind,
+                &format!("msg-{idx}: {}", "conversation turn ".repeat(18)),
+                false,
+            ));
+        }
+        thread["items"] = json!(items);
+        all.push(thread);
+    }
+
+    let ctx = turns_cmd::get_agent_voice_context_at(
+        &root,
+        Some(json!({
+            "request": {
+                "agentId": agent_id,
+                "threadId": tid
+            }
+        })),
+    )
+    .expect("get_agent_voice_context_at succeeds");
+
+    assert_eq!(ctx["agentId"], json!(agent_id));
+    assert_eq!(ctx["agentName"], json!("Atlas Voice"));
+    assert_eq!(ctx["engine"], json!("claude"));
+
+    let role_brief = ctx["roleBrief"].as_str().unwrap();
+    let soul_summary = ctx["soulSummary"].as_str().unwrap();
+    let memory_summary = ctx["memorySummary"].as_str().unwrap();
+    let learned = ctx["learnedGuardrails"].as_str().unwrap();
+    let compiled = ctx["compiledSummary"].as_str().unwrap();
+
+    assert!(role_brief.chars().count() <= 240);
+    assert!(soul_summary.chars().count() <= 420);
+    assert!(memory_summary.chars().count() <= 420);
+    assert!(learned.chars().count() <= 500);
+    assert!(
+        compiled.chars().count() <= 2_500,
+        "compiledSummary exceeded 2,500 chars: {}",
+        compiled.chars().count()
+    );
+
+    assert!(learned.contains("Never force-push main branch"));
+    assert!(!learned.contains("Pending unconfirmed draft preference"));
+
+    let skills = ctx["enabledSkills"].as_array().unwrap();
+    assert!(skills.iter().any(|s| s["id"] == "ship-checklist"));
+    assert!(!skills.iter().any(|s| s["id"] == "disabled-skill"));
+
+    let needs_you = ctx["pendingNeedsYou"].as_array().unwrap();
+    assert_eq!(needs_you.len(), 3);
+    assert!(!needs_you.iter().any(|it| it["title"] == "Completed item ignored"));
+
+    let suggestions = ctx["pendingSuggestions"].as_array().unwrap();
+    assert_eq!(suggestions.len(), 3);
+    assert!(!suggestions
+        .iter()
+        .any(|s| s["title"] == "Dismissed idea excluded"));
+
+    let recent = ctx["recentMessages"].as_array().unwrap();
+    assert_eq!(recent.len(), 6);
+    assert!(!recent[0]["text"].as_str().unwrap().contains("Internal dispatch"));
+    assert!(recent[0]["text"].as_str().unwrap().starts_with("msg-3:"));
+    assert!(recent[5]["text"].as_str().unwrap().starts_with("msg-8:"));
+
+    assert!(compiled.contains("Agente activo: Atlas Voice (motor: claude)"));
+    assert!(compiled.contains("SOUL:"));
+    assert!(compiled.contains("Memoria:"));
+    assert!(compiled.contains("Skills activas: Ship Checklist"));
+    assert!(compiled.contains("Needs You pendientes:"));
+    assert!(compiled.contains("Sugerencias pendientes:"));
+}
+
+#[test]
+fn sync_voice_turn_to_thread_and_context_hydrate_dehydrated_stub_threads() {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let root = std::env::temp_dir().join(format!("kite-voice-stub-test-{suffix}"));
+    std::fs::create_dir_all(&root).expect("create temp root");
+    struct TempRootGuard(std::path::PathBuf);
+    impl Drop for TempRootGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _root_guard = TempRootGuard(root.clone());
+
+    let agent_id = format!("agent-stub-{suffix}");
+    let tid = format!("voice-stub-thread-{suffix}");
+
+    let profile: crate::persist::AgentProfile = serde_json::from_value(json!({
+        "id": agent_id,
+        "name": "Stub Voice Steward",
+        "engine": "claude",
+        "purpose": "Stub hydration verification",
+        "brief": "Keeps prior history intact across dehydrated stubs.",
+        "avatar": Value::Null,
+        "createdAtUnixMs": 1_700_000_000_000i64,
+        "pinned": false,
+        "order": 99
+    }))
+    .expect("deserialize test AgentProfile");
+
+    {
+        let mut agents_list = crate::persist::agents().lock().unwrap();
+        agents_list.push(profile);
+    }
+
+    let mut full = blank_thread(&tid, Some(&agent_id), "Stub Hydration Thread", "claude", None);
+    let mut u0 = crate::chat_item("u-prior-0", "user", "Check prior status", false);
+    u0["createdAtUnixMs"] = json!(1_700_000_000_100i64);
+    let mut a0 = crate::chat_item("a-prior-0", "assistant", "Prior status was clean.", false);
+    a0["createdAtUnixMs"] = json!(1_700_000_000_200i64);
+    crate::upsert_item(&mut full, &u0);
+    crate::upsert_item(&mut full, &a0);
+
+    {
+        let mut all = threads().lock().unwrap();
+        all.push(full.clone());
+    }
+    crate::persist::persist();
+
+    // Dehydrate in-memory copy into a `_kiteStub: true` stub (`items: []`), matching startup / LRU eviction.
+    {
+        let mut all = threads().lock().unwrap();
+        if let Some(entry) = all.iter_mut().find(|t| t["id"] == tid) {
+            *entry = crate::persist::to_thread_stub(entry);
+            assert!(crate::persist::is_thread_stub(entry));
+        }
+    }
+
+    let ctx = turns_cmd::get_agent_voice_context_at(
+        &root,
+        Some(json!({
+            "request": {
+                "agentId": agent_id,
+                "threadId": tid
+            }
+        })),
+    )
+    .expect("get_agent_voice_context_at hydrates stub thread");
+    let recent = ctx["recentMessages"].as_array().unwrap();
+    assert_eq!(recent.len(), 2, "must hydrate prior messages from stubbed thread");
+    assert_eq!(recent[0]["text"], json!("Check prior status"));
+    assert_eq!(recent[1]["text"], json!("Prior status was clean."));
+
+    // Re-dehydrate and test sync_voice_turn_to_thread on a stub.
+    {
+        let mut all = threads().lock().unwrap();
+        if let Some(entry) = all.iter_mut().find(|t| t["id"] == tid) {
+            *entry = crate::persist::to_thread_stub(entry);
+            assert!(crate::persist::is_thread_stub(entry));
+        }
+    }
+
+    let synced = turns_cmd::sync_voice_turn_to_thread(Some(json!({
+        "threadId": tid,
+        "voiceTurnId": "turn-after-stub",
+        "userPrompt": "Run post-hydration check",
+        "assistantReply": "Post-hydration turn persisted.",
+        "source": "voice"
+    })))
+    .expect("sync_voice_turn_to_thread succeeds on stub");
+    assert_eq!(synced["updated"], json!(true));
+
+    {
+        let all = threads().lock().unwrap();
+        let in_mem = all.iter().find(|t| t["id"] == tid).unwrap();
+        assert!(!crate::persist::is_thread_stub(in_mem));
+        let items = in_mem["items"].as_array().unwrap();
+        assert_eq!(items.len(), 4, "must retain prior items plus appended voice turn");
+    }
+
+    let on_disk = crate::persist::find_thread_direct(&tid).expect("persisted in sqlite");
+    assert_eq!(on_disk["items"].as_array().map(Vec::len), Some(4));
+
+    // Clean up test fixtures.
+    crate::persist::agents().lock().unwrap().retain(|a| a.id != agent_id);
+    threads().lock().unwrap().retain(|t| t["id"] != tid);
 }

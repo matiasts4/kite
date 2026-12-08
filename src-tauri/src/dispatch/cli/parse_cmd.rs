@@ -1226,86 +1226,678 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
         }
         ("memory", "read") => {
             let mut target = "agent".to_string();
+            let mut target_explicit = false;
             let mut agent_id = None;
+            let mut project_key = None;
+            let mut max_chars = 4_000usize;
             while let Some(next) = items.next() {
                 let (flag, inline_val) = parse_run::split_flag(next);
                 match flag {
-                    "--target" => target = need_agent_flag(&mut items, flag, inline_val)?,
+                    "--target" => {
+                        target = need_agent_flag(&mut items, flag, inline_val)?;
+                        target_explicit = true;
+                    }
                     "--agent-id" | "--agent" => {
                         agent_id = Some(need_agent_flag(&mut items, flag, inline_val)?);
                     }
-                    other => return Err(agent_bad_args(format!("Unknown argument `{other}` for `agent memory read`."))),
+                    "--project-key" | "--project" => {
+                        project_key = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--max-chars" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        max_chars = raw
+                            .parse()
+                            .map_err(|_| agent_bad_args("Invalid `--max-chars` integer."))?;
+                    }
+                    "--approved" => {}
+                    other => {
+                        return Err(agent_bad_args(format!(
+                            "Unknown argument `{other}` for `agent memory read`."
+                        )))
+                    }
                 }
             }
-            Ok(AgentCommand::MemoryRead { target, agent_id })
+            if project_key.is_some() && !target_explicit {
+                target = "project".to_string();
+            }
+            if target.eq_ignore_ascii_case("project") {
+                Ok(AgentCommand::Tool(AgentToolCommand::MemoryProjectContext {
+                    max_chars,
+                    project_key,
+                }))
+            } else if project_key.is_some() {
+                Err(agent_bad_args(
+                    "`--project-key` on `agent memory read` requires `--target project`.",
+                ))
+            } else {
+                Ok(AgentCommand::MemoryRead { target, agent_id })
+            }
         }
         ("memory", "add") => {
             let mut text = None;
+            let mut title = None;
+            let mut content = None;
+            let mut obs_type = None;
+            let mut topic_key = None;
+            let mut source_ref = None;
+            let mut pinned = false;
+            let mut session_id = None;
             let mut target = "agent".to_string();
+            let mut target_explicit = false;
             let mut agent_id = None;
+            let mut project_key = None;
             while let Some(next) = items.next() {
                 let (flag, inline_val) = parse_run::split_flag(next);
                 match flag {
                     "--text" => text = Some(need_agent_flag(&mut items, flag, inline_val)?),
-                    "--target" => target = need_agent_flag(&mut items, flag, inline_val)?,
+                    "--title" => title = Some(need_agent_flag(&mut items, flag, inline_val)?),
+                    "--content" => content = Some(need_agent_flag(&mut items, flag, inline_val)?),
+                    "--obs-type" => obs_type = Some(need_agent_flag(&mut items, flag, inline_val)?),
+                    "--topic-key" => topic_key = Some(need_agent_flag(&mut items, flag, inline_val)?),
+                    "--source-ref" => {
+                        source_ref = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
+                    "--pinned" => {
+                        pinned = if let Some(val) = inline_val {
+                            parse_bool_flag(val)
+                                .map_err(|_| agent_bad_args("Invalid boolean for `--pinned`."))?
+                        } else {
+                            true
+                        };
+                    }
+                    "--session-id" => {
+                        session_id = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
+                    "--target" => {
+                        target = need_agent_flag(&mut items, flag, inline_val)?;
+                        target_explicit = true;
+                    }
                     "--agent-id" | "--agent" => {
                         agent_id = Some(need_agent_flag(&mut items, flag, inline_val)?);
                     }
+                    "--project-key" | "--project" => {
+                        project_key = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--approved" => {}
                     _ if next.starts_with('-') => {
-                        return Err(agent_bad_args(format!("Unknown flag `{next}` for `agent memory add`.")));
+                        return Err(agent_bad_args(format!(
+                            "Unknown flag `{next}` for `agent memory add`."
+                        )));
                     }
                     other if text.is_none() => text = Some(other.to_string()),
                     other => {
-                        return Err(agent_bad_args(format!("Unexpected argument `{other}` for `agent memory add`.")));
+                        return Err(agent_bad_args(format!(
+                            "Unexpected argument `{other}` for `agent memory add`."
+                        )));
                     }
                 }
             }
-            let text = text
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| agent_bad_args("`agent memory add` requires non-empty text."))?;
-            Ok(AgentCommand::MemoryAdd {
-                text,
-                target,
-                agent_id,
-            })
+            if project_key.is_some() && !target_explicit {
+                target = "project".to_string();
+            }
+            if target.eq_ignore_ascii_case("project") {
+                let resolved_content = content
+                    .or(text)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let resolved_title = title
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                if resolved_content.is_none() && resolved_title.is_none() {
+                    return Err(agent_bad_args(
+                        "`agent memory add --target project` requires non-empty `--text`, `--content`, or `--title`.",
+                    ));
+                }
+                Ok(AgentCommand::Tool(AgentToolCommand::MemorySaveObservation {
+                    title: resolved_title,
+                    content: resolved_content,
+                    obs_type,
+                    topic_key,
+                    source_ref,
+                    pinned,
+                    project_key,
+                    session_id,
+                    agent_id,
+                }))
+            } else if project_key.is_some() {
+                Err(agent_bad_args(
+                    "`--project-key` on `agent memory add` requires `--target project`.",
+                ))
+            } else {
+                let text = text
+                    .or(content)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| agent_bad_args("`agent memory add` requires non-empty text."))?;
+                Ok(AgentCommand::MemoryAdd {
+                    text,
+                    target,
+                    agent_id,
+                })
+            }
         }
         ("memory", "search") => {
             let mut query = None;
             let mut target = "agent".to_string();
+            let mut target_explicit = false;
             let mut agent_id = None;
+            let mut project_key = None;
+            let mut obs_type = None;
+            let mut status = None;
+            let mut include_superseded = false;
             let mut limit = 20usize;
             while let Some(next) = items.next() {
                 let (flag, inline_val) = parse_run::split_flag(next);
                 match flag {
-                    "--query" | "-q" => query = Some(need_agent_flag(&mut items, flag, inline_val)?),
-                    "--target" => target = need_agent_flag(&mut items, flag, inline_val)?,
+                    "--query" | "-q" => {
+                        query = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
+                    "--target" => {
+                        target = need_agent_flag(&mut items, flag, inline_val)?;
+                        target_explicit = true;
+                    }
                     "--agent-id" | "--agent" => {
                         agent_id = Some(need_agent_flag(&mut items, flag, inline_val)?);
                     }
+                    "--project-key" | "--project" => {
+                        project_key = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--obs-type" => obs_type = Some(need_agent_flag(&mut items, flag, inline_val)?),
+                    "--status" => status = Some(need_agent_flag(&mut items, flag, inline_val)?),
+                    "--include-superseded" => {
+                        include_superseded = if let Some(val) = inline_val {
+                            parse_bool_flag(val).map_err(|_| {
+                                agent_bad_args("Invalid boolean for `--include-superseded`.")
+                            })?
+                        } else {
+                            true
+                        };
+                    }
                     "--limit" => {
                         let raw = need_agent_flag(&mut items, flag, inline_val)?;
-                        limit = raw.parse().map_err(|_| agent_bad_args("Invalid `--limit` integer."))?;
+                        limit = raw
+                            .parse()
+                            .map_err(|_| agent_bad_args("Invalid `--limit` integer."))?;
                     }
+                    "--approved" => {}
                     _ if next.starts_with('-') => {
-                        return Err(agent_bad_args(format!("Unknown flag `{next}` for `agent memory search`.")));
+                        return Err(agent_bad_args(format!(
+                            "Unknown flag `{next}` for `agent memory search`."
+                        )));
                     }
                     other if query.is_none() => query = Some(other.to_string()),
                     other => {
-                        return Err(agent_bad_args(format!("Unexpected argument `{other}` for `agent memory search`.")));
+                        return Err(agent_bad_args(format!(
+                            "Unexpected argument `{other}` for `agent memory search`."
+                        )));
                     }
                 }
+            }
+            if project_key.is_some() && !target_explicit {
+                target = "project".to_string();
             }
             let query = query
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| agent_bad_args("`agent memory search` requires a non-empty query."))?;
-            Ok(AgentCommand::MemorySearch {
-                query,
-                target,
+            if target.eq_ignore_ascii_case("project") {
+                Ok(AgentCommand::Tool(AgentToolCommand::MemorySearchProject {
+                    query: Some(query),
+                    obs_type,
+                    status,
+                    include_superseded,
+                    limit,
+                    project_key,
+                }))
+            } else if project_key.is_some() {
+                Err(agent_bad_args(
+                    "`--project-key` on `agent memory search` requires `--target project`.",
+                ))
+            } else {
+                Ok(AgentCommand::MemorySearch {
+                    query,
+                    target,
+                    agent_id,
+                    limit,
+                })
+            }
+        }
+        ("memory", "save-observation" | "save_observation") => {
+            let mut title = None;
+            let mut content = None;
+            let mut obs_type = None;
+            let mut topic_key = None;
+            let mut source_ref = None;
+            let mut pinned = false;
+            let mut project_key = None;
+            let mut session_id = None;
+            let mut agent_id = None;
+            while let Some(next) = items.next() {
+                let (flag, inline_val) = parse_run::split_flag(next);
+                match flag {
+                    "--title" => title = Some(need_agent_flag(&mut items, flag, inline_val)?),
+                    "--content" | "--text" => {
+                        content = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
+                    "--obs-type" => obs_type = Some(need_agent_flag(&mut items, flag, inline_val)?),
+                    "--topic-key" => topic_key = Some(need_agent_flag(&mut items, flag, inline_val)?),
+                    "--source-ref" => {
+                        source_ref = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
+                    "--pinned" => {
+                        pinned = if let Some(val) = inline_val {
+                            parse_bool_flag(val)
+                                .map_err(|_| agent_bad_args("Invalid boolean for `--pinned`."))?
+                        } else {
+                            true
+                        };
+                    }
+                    "--project-key" | "--project" => {
+                        project_key = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
+                    "--session-id" => {
+                        session_id = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
+                    "--agent-id" | "--agent" => {
+                        agent_id = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
+                    "--approved" => {}
+                    other => {
+                        return Err(agent_bad_args(format!(
+                            "Unknown argument `{other}` for `agent memory save-observation`."
+                        )))
+                    }
+                }
+            }
+            let clean_title = title.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            let clean_content = content.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            if clean_title.is_none() && clean_content.is_none() {
+                return Err(agent_bad_args(
+                    "`agent memory save-observation` requires `--title` and/or `--content`.",
+                ));
+            }
+            Ok(AgentCommand::Tool(AgentToolCommand::MemorySaveObservation {
+                title: clean_title,
+                content: clean_content,
+                obs_type,
+                topic_key,
+                source_ref,
+                pinned,
+                project_key,
+                session_id,
                 agent_id,
+            }))
+        }
+        ("memory", "search-project" | "search_project") => {
+            let mut query = None;
+            let mut obs_type = None;
+            let mut status = None;
+            let mut include_superseded = false;
+            let mut limit = 20usize;
+            let mut project_key = None;
+            while let Some(next) = items.next() {
+                let (flag, inline_val) = parse_run::split_flag(next);
+                match flag {
+                    "--query" | "-q" => {
+                        query = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
+                    "--obs-type" => obs_type = Some(need_agent_flag(&mut items, flag, inline_val)?),
+                    "--status" => status = Some(need_agent_flag(&mut items, flag, inline_val)?),
+                    "--include-superseded" => {
+                        include_superseded = if let Some(val) = inline_val {
+                            parse_bool_flag(val).map_err(|_| {
+                                agent_bad_args("Invalid boolean for `--include-superseded`.")
+                            })?
+                        } else {
+                            true
+                        };
+                    }
+                    "--limit" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        limit = raw
+                            .parse()
+                            .map_err(|_| agent_bad_args("Invalid `--limit` integer."))?;
+                    }
+                    "--project-key" | "--project" => {
+                        project_key = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
+                    "--approved" => {}
+                    _ if next.starts_with('-') => {
+                        return Err(agent_bad_args(format!(
+                            "Unknown flag `{next}` for `agent memory search-project`."
+                        )))
+                    }
+                    other if query.is_none() => query = Some(other.to_string()),
+                    other => {
+                        return Err(agent_bad_args(format!(
+                            "Unexpected argument `{other}` for `agent memory search-project`."
+                        )))
+                    }
+                }
+            }
+            Ok(AgentCommand::Tool(AgentToolCommand::MemorySearchProject {
+                query: query.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+                obs_type,
+                status,
+                include_superseded,
                 limit,
-            })
+                project_key,
+            }))
+        }
+        ("memory", "get-observation" | "get_observation") => {
+            let mut id: Option<i64> = None;
+            let mut project_key = None;
+            while let Some(next) = items.next() {
+                let (flag, inline_val) = parse_run::split_flag(next);
+                match flag {
+                    "--id" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        id = Some(
+                            raw.parse::<i64>()
+                                .map_err(|_| agent_bad_args("Invalid `--id` integer."))?,
+                        );
+                    }
+                    "--project-key" | "--project" => {
+                        project_key = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
+                    "--approved" => {}
+                    _ if next.starts_with('-') => {
+                        return Err(agent_bad_args(format!(
+                            "Unknown flag `{next}` for `agent memory get-observation`."
+                        )))
+                    }
+                    other if id.is_none() => {
+                        id = Some(
+                            other
+                                .parse::<i64>()
+                                .map_err(|_| agent_bad_args("Invalid observation id integer."))?,
+                        );
+                    }
+                    other => {
+                        return Err(agent_bad_args(format!(
+                            "Unexpected argument `{other}` for `agent memory get-observation`."
+                        )))
+                    }
+                }
+            }
+            let id = id
+                .filter(|&v| v > 0)
+                .ok_or_else(|| agent_bad_args("`agent memory get-observation` requires positive `--id`."))?;
+            Ok(AgentCommand::Tool(AgentToolCommand::MemoryGetObservation {
+                id,
+                project_key,
+            }))
+        }
+        ("memory", "project-context" | "project_context") => {
+            let mut max_chars = 4_000usize;
+            let mut project_key = None;
+            while let Some(next) = items.next() {
+                let (flag, inline_val) = parse_run::split_flag(next);
+                match flag {
+                    "--max-chars" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        max_chars = raw
+                            .parse()
+                            .map_err(|_| agent_bad_args("Invalid `--max-chars` integer."))?;
+                    }
+                    "--project-key" | "--project" => {
+                        project_key = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
+                    "--approved" => {}
+                    other => {
+                        return Err(agent_bad_args(format!(
+                            "Unknown argument `{other}` for `agent memory project-context`."
+                        )))
+                    }
+                }
+            }
+            Ok(AgentCommand::Tool(AgentToolCommand::MemoryProjectContext {
+                max_chars,
+                project_key,
+            }))
+        }
+        ("memory", "relate") => {
+            let mut source_id: Option<i64> = None;
+            let mut target_id: Option<i64> = None;
+            let mut relation = None;
+            let mut reason = None;
+            let mut evidence = None;
+            let mut confidence_bits: Option<u64> = None;
+            let mut project_key = None;
+            while let Some(next) = items.next() {
+                let (flag, inline_val) = parse_run::split_flag(next);
+                match flag {
+                    "--source-id" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        source_id = Some(
+                            raw.parse::<i64>()
+                                .map_err(|_| agent_bad_args("Invalid `--source-id` integer."))?,
+                        );
+                    }
+                    "--target-id" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        target_id = Some(
+                            raw.parse::<i64>()
+                                .map_err(|_| agent_bad_args("Invalid `--target-id` integer."))?,
+                        );
+                    }
+                    "--relation" => {
+                        relation = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
+                    "--reason" => reason = Some(need_agent_flag(&mut items, flag, inline_val)?),
+                    "--evidence" => evidence = Some(need_agent_flag(&mut items, flag, inline_val)?),
+                    "--confidence" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        let parsed = raw
+                            .parse::<f64>()
+                            .ok()
+                            .filter(|v| v.is_finite())
+                            .ok_or_else(|| agent_bad_args("Invalid `--confidence` float."))?;
+                        confidence_bits = Some(parsed.to_bits());
+                    }
+                    "--project-key" | "--project" => {
+                        project_key = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
+                    "--approved" => {}
+                    other => {
+                        return Err(agent_bad_args(format!(
+                            "Unknown argument `{other}` for `agent memory relate`."
+                        )))
+                    }
+                }
+            }
+            let source_id = source_id
+                .filter(|&v| v > 0)
+                .ok_or_else(|| agent_bad_args("`agent memory relate` requires positive `--source-id`."))?;
+            let target_id = target_id
+                .filter(|&v| v > 0)
+                .ok_or_else(|| agent_bad_args("`agent memory relate` requires positive `--target-id`."))?;
+            let relation = relation
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| agent_bad_args("`agent memory relate` requires `--relation`."))?;
+            Ok(AgentCommand::Tool(AgentToolCommand::MemoryRelate {
+                source_id,
+                target_id,
+                relation,
+                reason,
+                evidence,
+                confidence_bits,
+                project_key,
+            }))
+        }
+        ("memory", "pin") => {
+            let mut id: Option<i64> = None;
+            let mut pinned = true;
+            let mut project_key = None;
+            while let Some(next) = items.next() {
+                let (flag, inline_val) = parse_run::split_flag(next);
+                match flag {
+                    "--id" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        id = Some(
+                            raw.parse::<i64>()
+                                .map_err(|_| agent_bad_args("Invalid `--id` integer."))?,
+                        );
+                    }
+                    "--pinned" => {
+                        pinned = if let Some(val) = inline_val {
+                            parse_bool_flag(val)
+                                .map_err(|_| agent_bad_args("Invalid boolean for `--pinned`."))?
+                        } else {
+                            true
+                        };
+                    }
+                    "--unpin" if inline_val.is_none() => pinned = false,
+                    "--project-key" | "--project" => {
+                        project_key = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
+                    "--approved" => {}
+                    _ if next.starts_with('-') => {
+                        return Err(agent_bad_args(format!(
+                            "Unknown flag `{next}` for `agent memory pin`."
+                        )))
+                    }
+                    other if id.is_none() => {
+                        id = Some(
+                            other
+                                .parse::<i64>()
+                                .map_err(|_| agent_bad_args("Invalid observation id integer."))?,
+                        );
+                    }
+                    other => {
+                        return Err(agent_bad_args(format!(
+                            "Unexpected argument `{other}` for `agent memory pin`."
+                        )))
+                    }
+                }
+            }
+            let id = id
+                .filter(|&v| v > 0)
+                .ok_or_else(|| agent_bad_args("`agent memory pin` requires positive `--id`."))?;
+            Ok(AgentCommand::Tool(AgentToolCommand::MemoryPin {
+                id,
+                pinned,
+                project_key,
+            }))
+        }
+        ("memory", "review-queue" | "review_queue") => {
+            let mut limit = 50usize;
+            let mut project_key = None;
+            while let Some(next) = items.next() {
+                let (flag, inline_val) = parse_run::split_flag(next);
+                match flag {
+                    "--limit" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        limit = raw
+                            .parse()
+                            .map_err(|_| agent_bad_args("Invalid `--limit` integer."))?;
+                    }
+                    "--project-key" | "--project" => {
+                        project_key = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
+                    "--approved" => {}
+                    other => {
+                        return Err(agent_bad_args(format!(
+                            "Unknown argument `{other}` for `agent memory review-queue`."
+                        )))
+                    }
+                }
+            }
+            Ok(AgentCommand::Tool(AgentToolCommand::MemoryReviewQueue {
+                limit,
+                project_key,
+            }))
+        }
+        ("memory", "mark-reviewed" | "mark_reviewed") => {
+            let mut id: Option<i64> = None;
+            let mut project_key = None;
+            while let Some(next) = items.next() {
+                let (flag, inline_val) = parse_run::split_flag(next);
+                match flag {
+                    "--id" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        id = Some(
+                            raw.parse::<i64>()
+                                .map_err(|_| agent_bad_args("Invalid `--id` integer."))?,
+                        );
+                    }
+                    "--project-key" | "--project" => {
+                        project_key = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
+                    "--approved" => {}
+                    _ if next.starts_with('-') => {
+                        return Err(agent_bad_args(format!(
+                            "Unknown flag `{next}` for `agent memory mark-reviewed`."
+                        )))
+                    }
+                    other if id.is_none() => {
+                        id = Some(
+                            other
+                                .parse::<i64>()
+                                .map_err(|_| agent_bad_args("Invalid observation id integer."))?,
+                        );
+                    }
+                    other => {
+                        return Err(agent_bad_args(format!(
+                            "Unexpected argument `{other}` for `agent memory mark-reviewed`."
+                        )))
+                    }
+                }
+            }
+            let id = id
+                .filter(|&v| v > 0)
+                .ok_or_else(|| agent_bad_args("`agent memory mark-reviewed` requires positive `--id`."))?;
+            Ok(AgentCommand::Tool(AgentToolCommand::MemoryMarkReviewed {
+                id,
+                project_key,
+            }))
+        }
+        ("memory", "session-summary" | "session_summary") => {
+            let mut session_id = None;
+            let mut title = None;
+            let mut content = None;
+            let mut project_key = None;
+            let mut agent_id = None;
+            while let Some(next) = items.next() {
+                let (flag, inline_val) = parse_run::split_flag(next);
+                match flag {
+                    "--session-id" => {
+                        session_id = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
+                    "--title" => title = Some(need_agent_flag(&mut items, flag, inline_val)?),
+                    "--content" | "--text" | "--summary" => {
+                        content = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
+                    "--project-key" | "--project" => {
+                        project_key = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
+                    "--agent-id" | "--agent" => {
+                        agent_id = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
+                    "--approved" => {}
+                    other => {
+                        return Err(agent_bad_args(format!(
+                            "Unknown argument `{other}` for `agent memory session-summary`."
+                        )))
+                    }
+                }
+            }
+            let content = content
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    agent_bad_args(
+                        "`agent memory session-summary` requires non-empty `--content` (or `--text`).",
+                    )
+                })?;
+            Ok(AgentCommand::Tool(AgentToolCommand::MemorySessionSummary {
+                session_id,
+                title: title.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+                content,
+                project_key,
+                agent_id,
+            }))
         }
         ("routine", "list") => {
             let mut agent_id = None;
@@ -1514,12 +2106,20 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
         ("tasks", "list") => {
             let mut state = None;
             let mut label = None;
+            let mut project = None;
+            let mut odd_path = None;
             let mut limit = 50usize;
             while let Some(next) = items.next() {
                 let (flag, inline_val) = parse_run::split_flag(next);
                 match flag {
                     "--state" => state = Some(need_agent_flag(&mut items, flag, inline_val)?),
                     "--label" => label = Some(need_agent_flag(&mut items, flag, inline_val)?),
+                    "--project" | "--project-id" => {
+                        project = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
+                    "--odd-path" | "--odd" => {
+                        odd_path = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
                     "--limit" => {
                         let raw = need_agent_flag(&mut items, flag, inline_val)?;
                         limit = raw.parse().map_err(|_| agent_bad_args("Invalid `--limit` integer."))?;
@@ -1528,7 +2128,13 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
                     other => return Err(agent_bad_args(format!("Unknown argument `{other}` for `agent tasks list`."))),
                 }
             }
-            Ok(AgentCommand::Tool(AgentToolCommand::TasksList { state, label, limit }))
+            Ok(AgentCommand::Tool(AgentToolCommand::TasksList {
+                state,
+                label,
+                project,
+                odd_path,
+                limit,
+            }))
         }
         ("tasks", "get") => {
             let mut id = None;
@@ -1552,6 +2158,7 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
             let mut state = None;
             let mut priority = None;
             let mut labels = Vec::new();
+            let mut project = None;
             let mut odd_path = None;
             let mut source_agent = None;
             let mut source_thread_id = None;
@@ -1566,7 +2173,12 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
                         let csv = need_agent_flag(&mut items, flag, inline_val)?;
                         labels = csv.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
                     }
-                    "--odd-path" => odd_path = Some(need_agent_flag(&mut items, flag, inline_val)?),
+                    "--project" | "--project-id" => {
+                        project = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
+                    "--odd-path" | "--odd" => {
+                        odd_path = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
                     "--source-agent" => source_agent = Some(need_agent_flag(&mut items, flag, inline_val)?),
                     "--source-thread-id" => source_thread_id = Some(need_agent_flag(&mut items, flag, inline_val)?),
                     "--approved" => {}
@@ -1581,6 +2193,7 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
                 state,
                 priority,
                 labels,
+                project,
                 odd_path,
                 source_agent,
                 source_thread_id,
@@ -1593,6 +2206,8 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
             let mut state = None;
             let mut priority = None;
             let mut labels = None;
+            let mut project = None;
+            let mut odd_path = None;
             while let Some(next) = items.next() {
                 let (flag, inline_val) = parse_run::split_flag(next);
                 match flag {
@@ -1604,6 +2219,12 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
                     "--labels" => {
                         let csv = need_agent_flag(&mut items, flag, inline_val)?;
                         labels = Some(csv.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect());
+                    }
+                    "--project" | "--project-id" => {
+                        project = Some(need_agent_flag(&mut items, flag, inline_val)?)
+                    }
+                    "--odd-path" | "--odd" => {
+                        odd_path = Some(need_agent_flag(&mut items, flag, inline_val)?)
                     }
                     "--approved" => {}
                     other => return Err(agent_bad_args(format!("Unknown argument `{other}` for `agent tasks update`."))),
@@ -1618,6 +2239,8 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
                 state,
                 priority,
                 labels,
+                project,
+                odd_path,
             }))
         }
         ("tasks", "move_state" | "move-state") => {
@@ -2738,6 +3361,332 @@ mod swarm_parse_tests {
                 json: true,
             })
         );
+    }
+
+    #[test]
+    fn parses_agent_tasks_project_and_odd_path_flags() {
+        use crate::dispatch::cli::parse_agent_args;
+        use crate::dispatch::cli::types::{AgentCommand, AgentToolCommand};
+
+        let list_cmd = parse_agent_args(&owned(&[
+            "kite",
+            "dispatch",
+            "agent",
+            "tasks",
+            "list",
+            "--state",
+            "To Do",
+            "--project",
+            "proj-kite",
+            "--odd-path",
+            "odd/tasks/roadmap.md",
+            "--limit",
+            "15",
+        ]))
+        .expect("tasks list --project --odd-path");
+        assert_eq!(
+            list_cmd,
+            AgentCommand::Tool(AgentToolCommand::TasksList {
+                state: Some("To Do".to_string()),
+                label: None,
+                project: Some("proj-kite".to_string()),
+                odd_path: Some("odd/tasks/roadmap.md".to_string()),
+                limit: 15,
+            })
+        );
+
+        let create_cmd = parse_agent_args(&owned(&[
+            "kite",
+            "dispatch",
+            "agent",
+            "tasks",
+            "create",
+            "--title",
+            "Add roadmap parser",
+            "--project",
+            "proj-kite",
+            "--odd-path",
+            "odd/tasks/roadmap.md",
+        ]))
+        .expect("tasks create --project --odd-path");
+        assert_eq!(
+            create_cmd,
+            AgentCommand::Tool(AgentToolCommand::TasksCreate {
+                title: "Add roadmap parser".to_string(),
+                description: String::new(),
+                state: None,
+                priority: None,
+                labels: Vec::new(),
+                project: Some("proj-kite".to_string()),
+                odd_path: Some("odd/tasks/roadmap.md".to_string()),
+                source_agent: None,
+                source_thread_id: None,
+            })
+        );
+
+        let update_cmd = parse_agent_args(&owned(&[
+            "kite",
+            "dispatch",
+            "agent",
+            "tasks",
+            "update",
+            "--id",
+            "KITE-42",
+            "--project",
+            "proj-kite",
+            "--odd-path",
+            "odd/tasks/new.md",
+        ]))
+        .expect("tasks update --project --odd-path");
+        assert_eq!(
+            update_cmd,
+            AgentCommand::Tool(AgentToolCommand::TasksUpdate {
+                id: "KITE-42".to_string(),
+                title: None,
+                description: None,
+                state: None,
+                priority: None,
+                labels: None,
+                project: Some("proj-kite".to_string()),
+                odd_path: Some("odd/tasks/new.md".to_string()),
+            })
+        );
+    }
+
+    #[test]
+    fn parses_agent_memory_project_subcommands_and_aliases() {
+        use crate::dispatch::cli::parse_agent_args;
+        use crate::dispatch::cli::types::{AgentCommand, AgentToolCommand};
+
+        assert_eq!(
+            parse_agent_args(&owned(&[
+                "kite",
+                "agent",
+                "memory",
+                "read",
+                "--target",
+                "project",
+                "--project-key",
+                "kite-app",
+            ]))
+            .unwrap(),
+            AgentCommand::Tool(AgentToolCommand::MemoryProjectContext {
+                max_chars: 4_000,
+                project_key: Some("kite-app".to_string()),
+            })
+        );
+
+        assert_eq!(
+            parse_agent_args(&owned(&[
+                "kite",
+                "agent",
+                "memory",
+                "add",
+                "--target",
+                "project",
+                "--project-key",
+                "kite-app",
+                "--text",
+                "FTS5 enabled",
+            ]))
+            .unwrap(),
+            AgentCommand::Tool(AgentToolCommand::MemorySaveObservation {
+                title: None,
+                content: Some("FTS5 enabled".to_string()),
+                obs_type: None,
+                topic_key: None,
+                source_ref: None,
+                pinned: false,
+                project_key: Some("kite-app".to_string()),
+                session_id: None,
+                agent_id: None,
+            })
+        );
+
+        assert_eq!(
+            parse_agent_args(&owned(&[
+                "kite",
+                "agent",
+                "memory",
+                "search",
+                "--target",
+                "project",
+                "--project-key",
+                "kite-app",
+                "--query",
+                "FTS5",
+                "--limit",
+                "5",
+            ]))
+            .unwrap(),
+            AgentCommand::Tool(AgentToolCommand::MemorySearchProject {
+                query: Some("FTS5".to_string()),
+                obs_type: None,
+                status: None,
+                include_superseded: false,
+                limit: 5,
+                project_key: Some("kite-app".to_string()),
+            })
+        );
+
+        for sub in ["save-observation", "save_observation"] {
+            let cmd = parse_agent_args(&owned(&[
+                "kite",
+                "agent",
+                "memory",
+                sub,
+                "--title",
+                "Arch Note",
+                "--content",
+                "Use SQLite",
+                "--obs-type",
+                "decision",
+                "--topic-key",
+                "db/sqlite",
+                "--source-ref",
+                "odd/ROADMAP.md",
+                "--pinned",
+                "--project-key",
+                "kite-app",
+                "--session-id",
+                "sess-9",
+            ]))
+            .unwrap();
+            assert!(matches!(
+                cmd,
+                AgentCommand::Tool(AgentToolCommand::MemorySaveObservation { pinned: true, .. })
+            ));
+        }
+
+        for sub in ["search-project", "search_project"] {
+            let cmd = parse_agent_args(&owned(&[
+                "kite",
+                "agent",
+                "memory",
+                sub,
+                "--query",
+                "SQLite",
+                "--obs-type",
+                "decision",
+                "--status",
+                "active",
+                "--include-superseded",
+                "--limit",
+                "12",
+                "--project-key",
+                "kite-app",
+            ]))
+            .unwrap();
+            assert!(matches!(
+                cmd,
+                AgentCommand::Tool(AgentToolCommand::MemorySearchProject {
+                    include_superseded: true,
+                    limit: 12,
+                    ..
+                })
+            ));
+        }
+
+        for sub in ["get-observation", "get_observation"] {
+            assert!(matches!(
+                parse_agent_args(&owned(&["kite", "agent", "memory", sub, "--id", "42", "--project-key", "kite-app"])).unwrap(),
+                AgentCommand::Tool(AgentToolCommand::MemoryGetObservation { id: 42, .. })
+            ));
+        }
+
+        for sub in ["project-context", "project_context"] {
+            assert!(matches!(
+                parse_agent_args(&owned(&["kite", "agent", "memory", sub, "--max-chars", "1200", "--project-key", "kite-app"])).unwrap(),
+                AgentCommand::Tool(AgentToolCommand::MemoryProjectContext { max_chars: 1200, .. })
+            ));
+        }
+
+        let rel = parse_agent_args(&owned(&[
+            "kite",
+            "agent",
+            "memory",
+            "relate",
+            "--source-id",
+            "2",
+            "--target-id",
+            "1",
+            "--relation",
+            "supersedes",
+            "--reason",
+            "Newer",
+            "--evidence",
+            "Commit 1",
+            "--confidence",
+            "0.9",
+            "--project-key",
+            "kite-app",
+        ]))
+        .unwrap();
+        assert!(matches!(
+            rel,
+            AgentCommand::Tool(AgentToolCommand::MemoryRelate {
+                source_id: 2,
+                target_id: 1,
+                confidence_bits: Some(_),
+                ..
+            })
+        ));
+
+        let pin = parse_agent_args(&owned(&[
+            "kite",
+            "agent",
+            "memory",
+            "pin",
+            "--id",
+            "7",
+            "--pinned=false",
+            "--project-key",
+            "kite-app",
+        ]))
+        .unwrap();
+        assert_eq!(
+            pin,
+            AgentCommand::Tool(AgentToolCommand::MemoryPin {
+                id: 7,
+                pinned: false,
+                project_key: Some("kite-app".to_string()),
+            })
+        );
+
+        for sub in ["review-queue", "review_queue"] {
+            assert!(matches!(
+                parse_agent_args(&owned(&["kite", "agent", "memory", sub, "--limit", "15", "--project-key", "kite-app"])).unwrap(),
+                AgentCommand::Tool(AgentToolCommand::MemoryReviewQueue { limit: 15, .. })
+            ));
+        }
+
+        for sub in ["mark-reviewed", "mark_reviewed"] {
+            assert!(matches!(
+                parse_agent_args(&owned(&["kite", "agent", "memory", sub, "--id", "7", "--project-key", "kite-app"])).unwrap(),
+                AgentCommand::Tool(AgentToolCommand::MemoryMarkReviewed { id: 7, .. })
+            ));
+        }
+
+        for sub in ["session-summary", "session_summary"] {
+            assert!(matches!(
+                parse_agent_args(&owned(&[
+                    "kite",
+                    "agent",
+                    "memory",
+                    sub,
+                    "--session-id",
+                    "s1",
+                    "--title",
+                    "Checkpoint",
+                    "--content",
+                    "Done",
+                    "--project-key",
+                    "kite-app",
+                ]))
+                .unwrap(),
+                AgentCommand::Tool(AgentToolCommand::MemorySessionSummary { .. })
+            ));
+        }
     }
 }
 

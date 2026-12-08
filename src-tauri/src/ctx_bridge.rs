@@ -1,7 +1,10 @@
 //! Tauri IPC bridge exposing `kite-ctx` voice context packing, KV cache planning,
 //! shared inter-agent handoffs, CCR retrieval, and compact file reads.
 
-use kite_ctx::{scan_volatile_tokens, sha256_hex, ContextEngine, ContextScope, ReadMode};
+use kite_ctx::{
+    derive_project_key, now_unix_secs, scan_volatile_tokens, sha256_hex, ContextEngine,
+    ContextScope, ReadMode, SaveObservationInput,
+};
 use serde_json::{json, Value};
 
 const DEFAULT_VOICE_SESSION_ID: &str = "argos-voice";
@@ -869,6 +872,739 @@ pub async fn ctx_project_pulse(
     .map_err(|err| format!("ctx_bridge task join error: {err}"))?
 }
 
+fn validate_ctx_exec_filter_tokens(raw_filter: &str) -> Result<Vec<String>, String> {
+    let trimmed = raw_filter.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    if trimmed.len() > 200 {
+        return Err("targetFilter excede el máximo de 200 caracteres.".to_string());
+    }
+    const FORBIDDEN: &[char] = &[
+        ';', '|', '&', '$', '`', '>', '<', '\n', '\r', '(', ')', '{', '}', '"', '\'', '*', '?',
+    ];
+    if trimmed.chars().any(|c| FORBIDDEN.contains(&c)) {
+        return Err("targetFilter contiene caracteres de shell no permitidos.".to_string());
+    }
+    let mut tokens = Vec::new();
+    for tok in trimmed.split_whitespace() {
+        if tok.contains("..") || tok.starts_with('-') {
+            return Err("targetFilter contiene flags o rutas no permitidas.".to_string());
+        }
+        if !tok
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | ':' | '-'))
+        {
+            return Err("targetFilter contiene tokens inválidos.".to_string());
+        }
+        tokens.push(tok.to_string());
+    }
+    if tokens.len() > 8 {
+        return Err("targetFilter admite como máximo 8 argumentos.".to_string());
+    }
+    Ok(tokens)
+}
+
+fn parse_ctx_exec_counts(output: &str) -> (Option<u64>, Option<u64>) {
+    let mut passed: Option<u64> = None;
+    let mut failed: Option<u64> = None;
+    for line in output.lines() {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("test result:") {
+            // Rust cargo test: "test result: ok. 12 passed; 0 failed;"
+            for segment in lower.split(';') {
+                let words: Vec<&str> = segment.split_whitespace().collect();
+                for pair in words.windows(2) {
+                    if let Ok(num) = pair[0].parse::<u64>() {
+                        if pair[1].starts_with("passed") {
+                            passed = Some(passed.unwrap_or(0) + num);
+                        } else if pair[1].starts_with("failed") {
+                            failed = Some(failed.unwrap_or(0) + num);
+                        }
+                    }
+                }
+            }
+        } else if lower.contains("tests ") && lower.contains("passed") {
+            // Vitest summary: "Tests  14 passed (14)" or "Tests  1 failed | 13 passed (14)"
+            let words: Vec<&str> = lower.split_whitespace().collect();
+            for pair in words.windows(2) {
+                if let Ok(num) = pair[0].parse::<u64>() {
+                    if pair[1].starts_with("passed") {
+                        passed = Some(num);
+                    } else if pair[1].starts_with("failed") {
+                        failed = Some(num);
+                    }
+                }
+            }
+        }
+    }
+    (passed, failed)
+}
+
+pub(crate) fn ctx_exec_in_root(
+    engine: &ContextEngine,
+    req: &Value,
+    root: &std::path::Path,
+) -> Result<Value, String> {
+    let preset = req
+        .get("preset")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "preset es obligatorio para ctx_exec.".to_string())?;
+    let raw_filter = req
+        .get("targetFilter")
+        .or_else(|| req.get("target_filter"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let filter_tokens = validate_ctx_exec_filter_tokens(raw_filter)?;
+
+    let mut args: Vec<String> = Vec::new();
+    let program: &str = match preset {
+        "tsc" => {
+            if !filter_tokens.is_empty() {
+                return Err("El preset tsc no admite targetFilter.".to_string());
+            }
+            args.extend(["tsc", "--noEmit"].into_iter().map(ToString::to_string));
+            if cfg!(windows) { "npx.cmd" } else { "npx" }
+        }
+        "vitest" => {
+            args.extend(["vitest", "run"].into_iter().map(ToString::to_string));
+            args.extend(filter_tokens);
+            if cfg!(windows) { "npx.cmd" } else { "npx" }
+        }
+        "cargo_check" => {
+            if !filter_tokens.is_empty() {
+                return Err("El preset cargo_check no admite targetFilter.".to_string());
+            }
+            args.extend(
+                ["check", "--manifest-path", "src-tauri/Cargo.toml", "--bins"]
+                    .into_iter()
+                    .map(ToString::to_string),
+            );
+            "cargo"
+        }
+        "cargo_test" => {
+            args.extend(
+                ["test", "--manifest-path", "src-tauri/Cargo.toml", "--bin", "kite-code"]
+                    .into_iter()
+                    .map(ToString::to_string),
+            );
+            if !filter_tokens.is_empty() {
+                args.push("--".to_string());
+                args.extend(filter_tokens);
+            }
+            "cargo"
+        }
+        "sanitizer" => {
+            if !filter_tokens.is_empty() {
+                return Err("El preset sanitizer no admite targetFilter.".to_string());
+            }
+            args.extend(
+                [".kite/sanitizer/audit-references.mjs", "--check"]
+                    .into_iter()
+                    .map(ToString::to_string),
+            );
+            "node"
+        }
+        "verify_ipc" => {
+            if !filter_tokens.is_empty() {
+                return Err("El preset verify_ipc no admite targetFilter.".to_string());
+            }
+            args.extend(["run", "verify:ipc"].into_iter().map(ToString::to_string));
+            if cfg!(windows) { "npm.cmd" } else { "npm" }
+        }
+        "verify_design" => {
+            if !filter_tokens.is_empty() {
+                return Err("El preset verify_design no admite targetFilter.".to_string());
+            }
+            args.extend(["run", "verify:design"].into_iter().map(ToString::to_string));
+            if cfg!(windows) { "npm.cmd" } else { "npm" }
+        }
+        other => {
+            return Err(format!("Preset no permitido en ctx_exec: {other}"));
+        }
+    };
+
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = crate::hidden_exec::run_in_dir(
+        std::path::Path::new(program),
+        &arg_refs,
+        Some(root),
+        std::time::Duration::from_secs(60),
+    )
+    .map_err(|e| format!("No se pudo ejecutar '{preset}': {e}"))?;
+
+    let stdout = out.stdout_lossy();
+    let stderr = out.stderr_lossy();
+    let combined = [stdout.trim(), stderr.trim()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let ccr_input = if combined.is_empty() {
+        format!("{program} {}", args.join(" "))
+    } else {
+        combined.clone()
+    };
+    let ccr_put = engine
+        .share_put_with_telemetry(
+            ContextScope::Session,
+            DEFAULT_VOICE_SESSION_ID,
+            &format!("check:{preset}"),
+            &ccr_input,
+            DEFAULT_VOICE_AGENT,
+            DEFAULT_VOICE_PROVIDER,
+            None,
+            DEFAULT_VOICE_SESSION_ID,
+            DEFAULT_VOICE_MODEL,
+        )
+        .map_err(|e| e.to_string())?;
+    let (passed, failed) = parse_ctx_exec_counts(&combined);
+    let exit_code = out.code.unwrap_or(-1);
+    let ok = !out.timed_out && out.success();
+
+    Ok(json!({
+        "ok": ok,
+        "preset": preset,
+        "exitCode": exit_code,
+        "timedOut": out.timed_out,
+        "passed": passed,
+        "failed": failed,
+        "output": truncate_chars(&combined, 4_000),
+        "stdout": truncate_chars(&stdout, 2_000),
+        "stderr": truncate_chars(&stderr, 2_000),
+        "ccrHash": ccr_put.ccr_hash,
+    }))
+}
+
+#[tauri::command]
+pub async fn ctx_exec(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let engine = open_engine()?;
+        let req = request
+            .as_ref()
+            .and_then(|v| v.get("request"))
+            .or(request.as_ref())
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let ws_id = req
+            .get("workspaceId")
+            .or_else(|| req.get("workspace_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let root = resolve_workspace_root_dir(ws_id)?;
+        ctx_exec_in_root(&engine, &req, &root)
+    })
+    .await
+    .map_err(|err| format!("ctx_bridge task join error: {err}"))?
+}
+
+fn resolve_project_memory_key(cwd: Option<&str>, project_key: Option<&str>) -> String {
+    if let Some(pk) = project_key.map(str::trim).filter(|s| !s.is_empty()) {
+        return kite_ctx::normalize_project_slug(pk);
+    }
+    if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        let candidate = std::path::Path::new(dir);
+        if candidate.is_dir() {
+            return derive_project_key(candidate);
+        }
+        if let Ok(resolved) = resolve_workspace_root_dir(Some(dir)) {
+            return derive_project_key(&resolved);
+        }
+        return derive_project_key(candidate);
+    }
+    resolve_workspace_root_dir(None)
+        .map(|p| derive_project_key(&p))
+        .unwrap_or_else(|_| "default-workspace".to_string())
+}
+
+fn resolve_optional_expected_project_key(
+    cwd: Option<&str>,
+    project_key: Option<&str>,
+) -> Option<String> {
+    let has_cwd = cwd.is_some_and(|s| !s.trim().is_empty());
+    let has_pk = project_key.is_some_and(|s| !s.trim().is_empty());
+    if has_cwd || has_pk {
+        Some(resolve_project_memory_key(cwd, project_key))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn project_memory_context_with_engine(
+    engine: &ContextEngine,
+    cwd: Option<String>,
+    project_key: Option<String>,
+    max_chars: Option<usize>,
+) -> Result<Value, String> {
+    let pk = resolve_project_memory_key(cwd.as_deref(), project_key.as_deref());
+    let budget = max_chars.unwrap_or(4_000).min(32_000);
+    let pm = engine.project_memory();
+    let digest = pm.get_project_context(&pk, budget).map_err(|e| e.to_string())?;
+    let stats = pm
+        .get_project_stats(&pk, now_unix_secs())
+        .map_err(|e| e.to_string())?;
+    Ok(json!({
+        "projectKey": digest.project_key,
+        "markdown": digest.markdown,
+        "entryCount": digest.entry_count,
+        "needsReviewCount": digest.needs_review_count,
+        "charCount": digest.char_count,
+        "stats": stats,
+    }))
+}
+
+pub(crate) fn project_memory_search_with_engine(
+    engine: &ContextEngine,
+    cwd: Option<String>,
+    project_key: Option<String>,
+    query: Option<String>,
+    obs_type: Option<String>,
+    status: Option<String>,
+    include_superseded: Option<bool>,
+    limit: Option<usize>,
+) -> Result<Value, String> {
+    let pk = resolve_project_memory_key(cwd.as_deref(), project_key.as_deref());
+    let capped = limit.unwrap_or(50).clamp(1, 500);
+    let pm = engine.project_memory();
+    let items = pm
+        .search_observations(
+            &pk,
+            query.as_deref(),
+            obs_type.as_deref(),
+            status.as_deref(),
+            include_superseded.unwrap_or(false),
+            capped,
+        )
+        .map_err(|e| e.to_string())?;
+    let stats = pm
+        .get_project_stats(&pk, now_unix_secs())
+        .map_err(|e| e.to_string())?;
+    Ok(json!({
+        "projectKey": pk,
+        "count": items.len(),
+        "observations": items,
+        "stats": stats,
+    }))
+}
+
+pub(crate) fn project_memory_get_with_engine(
+    engine: &ContextEngine,
+    id: i64,
+    cwd: Option<String>,
+    project_key: Option<String>,
+) -> Result<Value, String> {
+    let expected_pk = resolve_optional_expected_project_key(cwd.as_deref(), project_key.as_deref());
+    let detail = engine
+        .project_memory()
+        .get_observation_for_project(id, expected_pk.as_deref())
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Project memory observation {id} not found."))?;
+    serde_json::to_value(detail).map_err(|e| format!("Failed to serialize observation detail: {e}"))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn project_memory_save_with_engine(
+    engine: &ContextEngine,
+    cwd: Option<String>,
+    project_key: Option<String>,
+    title: String,
+    content: String,
+    obs_type: String,
+    topic_key: Option<String>,
+    scope: Option<String>,
+    source_ref: Option<String>,
+    source_agent: Option<String>,
+    pinned: Option<bool>,
+) -> Result<Value, String> {
+    let pk = resolve_project_memory_key(cwd.as_deref(), project_key.as_deref());
+    let resolved_scope = scope
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("project")
+        .to_string();
+    let outcome = engine
+        .project_memory()
+        .save_observation(SaveObservationInput {
+            project_key: pk,
+            scope: resolved_scope,
+            obs_type,
+            topic_key,
+            title,
+            content,
+            source_kind: "manual".to_string(),
+            source_ref: source_ref.unwrap_or_default(),
+            source_agent,
+            session_id: None,
+            pinned: pinned.unwrap_or(false),
+            status: None,
+        })
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(outcome).map_err(|e| format!("Failed to serialize save outcome: {e}"))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn project_memory_relate_with_engine(
+    engine: &ContextEngine,
+    source_id: i64,
+    target_id: i64,
+    relation: String,
+    reason: Option<String>,
+    evidence: Option<String>,
+    confidence: Option<f64>,
+    cwd: Option<String>,
+    project_key: Option<String>,
+) -> Result<Value, String> {
+    let expected_pk = resolve_optional_expected_project_key(cwd.as_deref(), project_key.as_deref());
+    let rel = engine
+        .project_memory()
+        .add_relation_for_project(
+            source_id,
+            target_id,
+            &relation,
+            reason.as_deref().unwrap_or(""),
+            evidence.as_deref().unwrap_or(""),
+            confidence.unwrap_or(1.0),
+            "confirmed",
+            expected_pk.as_deref(),
+        )
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(rel).map_err(|e| format!("Failed to serialize memory relation: {e}"))
+}
+
+pub(crate) fn project_memory_pin_with_engine(
+    engine: &ContextEngine,
+    id: i64,
+    pinned: bool,
+    cwd: Option<String>,
+    project_key: Option<String>,
+) -> Result<Value, String> {
+    let expected_pk = resolve_optional_expected_project_key(cwd.as_deref(), project_key.as_deref());
+    let updated = engine
+        .project_memory()
+        .pin_observation_for_project(id, pinned, expected_pk.as_deref())
+        .map_err(|e| e.to_string())?;
+    if !updated {
+        return Err(format!("Project memory observation {id} not found."));
+    }
+    Ok(json!({
+        "ok": true,
+        "id": id,
+        "pinned": pinned,
+    }))
+}
+
+pub(crate) fn project_memory_review_list_with_engine(
+    engine: &ContextEngine,
+    cwd: Option<String>,
+    project_key: Option<String>,
+    limit: Option<usize>,
+) -> Result<Value, String> {
+    let pk = resolve_project_memory_key(cwd.as_deref(), project_key.as_deref());
+    let capped = limit.unwrap_or(50).clamp(1, 500);
+    let items = engine
+        .project_memory()
+        .list_review_queue(&pk, now_unix_secs(), capped)
+        .map_err(|e| e.to_string())?;
+    Ok(json!({
+        "projectKey": pk,
+        "count": items.len(),
+        "observations": items,
+    }))
+}
+
+pub(crate) fn project_memory_mark_reviewed_with_engine(
+    engine: &ContextEngine,
+    id: i64,
+    cwd: Option<String>,
+    project_key: Option<String>,
+) -> Result<Value, String> {
+    let expected_pk = resolve_optional_expected_project_key(cwd.as_deref(), project_key.as_deref());
+    let updated = engine
+        .project_memory()
+        .mark_reviewed_for_project(id, expected_pk.as_deref())
+        .map_err(|e| e.to_string())?;
+    if !updated {
+        return Err(format!("Project memory observation {id} not found."));
+    }
+    Ok(json!({
+        "ok": true,
+        "id": id,
+    }))
+}
+
+pub(crate) fn project_memory_sync_odds_with_engine(
+    engine: &ContextEngine,
+    cwd: Option<String>,
+    force: Option<bool>,
+) -> Result<Value, String> {
+    let root = match cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let candidate = std::path::PathBuf::from(raw);
+            if candidate.is_dir() {
+                std::fs::canonicalize(&candidate).unwrap_or(candidate)
+            } else {
+                resolve_workspace_root_dir(Some(raw))?
+            }
+        }
+        None => resolve_workspace_root_dir(None)?,
+    };
+    if force.unwrap_or(false) {
+        let project_key = derive_project_key(&root);
+        let _ = engine
+            .project_memory()
+            .prune_sync_fingerprints(&project_key, &[]);
+    }
+    let report = crate::agent_mind::learning::sync_odd_corpus_to_project_memory_at(&root, engine)
+        .map_err(|err| format!("{err:?}"))?;
+    serde_json::to_value(report).map_err(|e| format!("Failed to serialize ODD sync report: {e}"))
+}
+
+pub(crate) fn project_memory_import_db_with_engine(
+    engine: &ContextEngine,
+    db_path: String,
+    cwd: Option<String>,
+    project_key: Option<String>,
+    source_project: Option<String>,
+) -> Result<Value, String> {
+    let trimmed = db_path.trim();
+    if trimmed.is_empty() {
+        return Err("Database path cannot be empty.".to_string());
+    }
+    let path = std::path::Path::new(trimmed);
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("Cannot inspect database file '{trimmed}': {e}"))?;
+    if meta.file_type().is_symlink() {
+        return Err("Refusing to import a symlinked SQLite database.".to_string());
+    }
+    if !meta.is_file() {
+        return Err("Database path must point to an existing regular file.".to_string());
+    }
+    let valid_ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .is_some_and(|ext| matches!(ext.as_str(), "db" | "sqlite" | "sqlite3"));
+    if !valid_ext {
+        return Err("Database file must have a .db, .sqlite, or .sqlite3 extension.".to_string());
+    }
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = std::path::PathBuf::from(format!("{trimmed}{suffix}"));
+        if std::fs::symlink_metadata(&sidecar).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(format!(
+                "Refusing to import SQLite database with symlinked {suffix} sidecar."
+            ));
+        }
+    }
+    let pk = resolve_project_memory_key(cwd.as_deref(), project_key.as_deref());
+    let report = engine
+        .project_memory()
+        .import_external_memory_db(path, &pk, source_project.as_deref())
+        .map_err(|e| e.to_string())?;
+    Ok(json!({
+        "projectKey": pk,
+        "importedObservations": report.imported_observations,
+        "skippedObservations": report.skipped_observations,
+        "importedSessions": report.imported_sessions,
+        "importedRelations": report.imported_relations,
+        "redactedCount": report.redacted_count,
+    }))
+}
+
+#[tauri::command]
+pub async fn project_memory_context(
+    cwd: Option<String>,
+    project_key: Option<String>,
+    max_chars: Option<usize>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let engine = open_engine()?;
+        project_memory_context_with_engine(&engine, cwd, project_key, max_chars)
+    })
+    .await
+    .map_err(|err| format!("ctx_bridge task join error: {err}"))?
+}
+
+#[tauri::command]
+pub async fn project_memory_search(
+    cwd: Option<String>,
+    project_key: Option<String>,
+    query: Option<String>,
+    obs_type: Option<String>,
+    status: Option<String>,
+    include_superseded: Option<bool>,
+    limit: Option<usize>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let engine = open_engine()?;
+        project_memory_search_with_engine(
+            &engine,
+            cwd,
+            project_key,
+            query,
+            obs_type,
+            status,
+            include_superseded,
+            limit,
+        )
+    })
+    .await
+    .map_err(|err| format!("ctx_bridge task join error: {err}"))?
+}
+
+#[tauri::command]
+pub async fn project_memory_get(
+    id: i64,
+    cwd: Option<String>,
+    project_key: Option<String>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let engine = open_engine()?;
+        project_memory_get_with_engine(&engine, id, cwd, project_key)
+    })
+    .await
+    .map_err(|err| format!("ctx_bridge task join error: {err}"))?
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn project_memory_save(
+    cwd: Option<String>,
+    project_key: Option<String>,
+    title: String,
+    content: String,
+    obs_type: String,
+    topic_key: Option<String>,
+    scope: Option<String>,
+    source_ref: Option<String>,
+    source_agent: Option<String>,
+    pinned: Option<bool>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let engine = open_engine()?;
+        project_memory_save_with_engine(
+            &engine,
+            cwd,
+            project_key,
+            title,
+            content,
+            obs_type,
+            topic_key,
+            scope,
+            source_ref,
+            source_agent,
+            pinned,
+        )
+    })
+    .await
+    .map_err(|err| format!("ctx_bridge task join error: {err}"))?
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn project_memory_relate(
+    source_id: i64,
+    target_id: i64,
+    relation: String,
+    reason: Option<String>,
+    evidence: Option<String>,
+    confidence: Option<f64>,
+    cwd: Option<String>,
+    project_key: Option<String>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let engine = open_engine()?;
+        project_memory_relate_with_engine(
+            &engine,
+            source_id,
+            target_id,
+            relation,
+            reason,
+            evidence,
+            confidence,
+            cwd,
+            project_key,
+        )
+    })
+    .await
+    .map_err(|err| format!("ctx_bridge task join error: {err}"))?
+}
+
+#[tauri::command]
+pub async fn project_memory_pin(
+    id: i64,
+    pinned: bool,
+    cwd: Option<String>,
+    project_key: Option<String>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let engine = open_engine()?;
+        project_memory_pin_with_engine(&engine, id, pinned, cwd, project_key)
+    })
+    .await
+    .map_err(|err| format!("ctx_bridge task join error: {err}"))?
+}
+
+#[tauri::command]
+pub async fn project_memory_review_list(
+    cwd: Option<String>,
+    project_key: Option<String>,
+    limit: Option<usize>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let engine = open_engine()?;
+        project_memory_review_list_with_engine(&engine, cwd, project_key, limit)
+    })
+    .await
+    .map_err(|err| format!("ctx_bridge task join error: {err}"))?
+}
+
+#[tauri::command]
+pub async fn project_memory_mark_reviewed(
+    id: i64,
+    cwd: Option<String>,
+    project_key: Option<String>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let engine = open_engine()?;
+        project_memory_mark_reviewed_with_engine(&engine, id, cwd, project_key)
+    })
+    .await
+    .map_err(|err| format!("ctx_bridge task join error: {err}"))?
+}
+
+#[tauri::command]
+pub async fn project_memory_sync_odds(
+    cwd: Option<String>,
+    force: Option<bool>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let engine = open_engine()?;
+        project_memory_sync_odds_with_engine(&engine, cwd, force)
+    })
+    .await
+    .map_err(|err| format!("ctx_bridge task join error: {err}"))?
+}
+
+#[tauri::command]
+pub async fn project_memory_import_db(
+    db_path: String,
+    cwd: Option<String>,
+    project_key: Option<String>,
+    source_project: Option<String>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let engine = open_engine()?;
+        project_memory_import_db_with_engine(&engine, db_path, cwd, project_key, source_project)
+    })
+    .await
+    .map_err(|err| format!("ctx_bridge task join error: {err}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1109,5 +1845,429 @@ mod tests {
             .any(|k| k.as_str() == Some("handoff:t1")));
 
         let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn ctx_exec_rejects_unknown_presets_disallowed_filters_and_shell_metacharacters() {
+        let engine = ContextEngine::open_in_memory().unwrap();
+        let ws = std::env::temp_dir().join(format!(
+            "kite_ctx_exec_guard_{}_{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&ws).unwrap();
+        struct WsGuard(std::path::PathBuf);
+        impl Drop for WsGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _ws_guard = WsGuard(ws.clone());
+
+        assert!(ctx_exec_in_root(&engine, &json!({}), &ws).is_err());
+        assert!(ctx_exec_in_root(&engine, &json!({ "preset": "   " }), &ws).is_err());
+
+        for bad_preset in [
+            "bash",
+            "sh",
+            "cmd",
+            "powershell",
+            "echo",
+            "rm",
+            "node",
+            "cargo",
+            "tsc --noEmit",
+        ] {
+            let err = ctx_exec_in_root(&engine, &json!({ "preset": bad_preset }), &ws)
+                .expect_err(&format!("expected unknown preset '{bad_preset}' to be rejected"));
+            assert!(
+                err.contains("Preset no permitido"),
+                "unexpected error for '{bad_preset}': {err}"
+            );
+        }
+
+        for no_filter_preset in [
+            "tsc",
+            "cargo_check",
+            "sanitizer",
+            "verify_ipc",
+            "verify_design",
+        ] {
+            let err = ctx_exec_in_root(
+                &engine,
+                &json!({ "preset": no_filter_preset, "targetFilter": "src/app.ts" }),
+                &ws,
+            )
+            .expect_err(&format!(
+                "expected preset '{no_filter_preset}' to reject targetFilter"
+            ));
+            assert!(err.contains("no admite targetFilter"), "got: {err}");
+        }
+
+        let too_long = "a".repeat(201);
+        let forbidden_filters = [
+            "foo && whoami",
+            "foo || id",
+            "foo; ls",
+            "foo | cat",
+            "foo`id`",
+            "$(whoami)",
+            "foo > out.txt",
+            "foo < in.txt",
+            "../secret",
+            "src/../../etc/passwd",
+            "--exec=evil",
+            "-rf",
+            "'quoted'",
+            "\"quoted\"",
+            "*.ts",
+            "a?b",
+            "(subshell)",
+            "{brace}",
+            "line1\nline2",
+            too_long.as_str(),
+            "a b c d e f g h i",
+        ];
+
+        for bad_filter in forbidden_filters {
+            assert!(
+                validate_ctx_exec_filter_tokens(bad_filter).is_err(),
+                "expected validate_ctx_exec_filter_tokens to reject: {bad_filter:?}"
+            );
+            for preset in ["vitest", "cargo_test"] {
+                assert!(
+                    ctx_exec_in_root(
+                        &engine,
+                        &json!({ "preset": preset, "targetFilter": bad_filter }),
+                        &ws,
+                    )
+                    .is_err(),
+                    "expected ctx_exec_in_root('{preset}') to reject filter {bad_filter:?}"
+                );
+            }
+        }
+
+        assert_eq!(validate_ctx_exec_filter_tokens("   ").unwrap(), Vec::<String>::new());
+        assert_eq!(
+            validate_ctx_exec_filter_tokens(
+                "src/lib/operator/voice/voiceSessionStore.test.ts agent_mind::tests"
+            )
+            .unwrap(),
+            vec![
+                "src/lib/operator/voice/voiceSessionStore.test.ts".to_string(),
+                "agent_mind::tests".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn ctx_exec_runs_allowlisted_preset_in_root_and_stores_ccr_with_counts() {
+        let engine = ContextEngine::open_in_memory().unwrap();
+        let ws = std::env::temp_dir().join(format!(
+            "kite_ctx_exec_run_{}_{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let script_dir = ws.join(".kite").join("sanitizer");
+        std::fs::create_dir_all(&script_dir).unwrap();
+        struct WsGuard(std::path::PathBuf);
+        impl Drop for WsGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _ws_guard = WsGuard(ws.clone());
+
+        let script_path = script_dir.join("audit-references.mjs");
+        std::fs::write(
+            &script_path,
+            "console.log('Tests  5 passed (5)');\nprocess.exit(0);\n",
+        )
+        .unwrap();
+
+        let ok_res = ctx_exec_in_root(&engine, &json!({ "preset": "sanitizer" }), &ws)
+            .expect("allowlisted sanitizer preset executes via node");
+        assert_eq!(ok_res["ok"], json!(true));
+        assert_eq!(ok_res["preset"], json!("sanitizer"));
+        assert_eq!(ok_res["exitCode"], json!(0));
+        assert_eq!(ok_res["timedOut"], json!(false));
+        assert_eq!(ok_res["passed"], json!(5));
+        assert_eq!(ok_res["failed"], Value::Null);
+        let ccr_hash = ok_res["ccrHash"]
+            .as_str()
+            .expect("ccrHash present")
+            .to_string();
+        assert!(!ccr_hash.is_empty());
+
+        let retrieved = ccr_retrieve_with_engine(&engine, ccr_hash, None, None)
+            .expect("CCR output retrievable");
+        assert!(retrieved["content"]
+            .as_str()
+            .unwrap()
+            .contains("Tests  5 passed (5)"));
+
+        std::fs::write(
+            &script_path,
+            "console.error('test result: FAILED. 3 passed; 1 failed; 0 ignored');\nprocess.exit(2);\n",
+        )
+        .unwrap();
+        let fail_res = ctx_exec_in_root(&engine, &json!({ "preset": "sanitizer" }), &ws)
+            .expect("failing preset returns structured result");
+        assert_eq!(fail_res["ok"], json!(false));
+        assert_eq!(fail_res["exitCode"], json!(2));
+        assert_eq!(fail_res["passed"], json!(3));
+        assert_eq!(fail_res["failed"], json!(1));
+        assert!(fail_res["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("test result: FAILED"));
+
+        assert_eq!(
+            parse_ctx_exec_counts("Tests  2 failed | 14 passed (16)"),
+            (Some(14), Some(2))
+        );
+        assert_eq!(
+            parse_ctx_exec_counts("test result: ok. 12 passed; 0 failed; 0 ignored;"),
+            (Some(12), Some(0))
+        );
+    }
+
+    #[test]
+    fn project_memory_bridge_crud_graph_review_and_import_guards() {
+        let engine = ContextEngine::open_in_memory().unwrap();
+        let pk = Some("kite-bridge-test".to_string());
+
+        let saved1 = project_memory_save_with_engine(
+            &engine,
+            None,
+            pk.clone(),
+            "Initial Architecture".to_string(),
+            "Store logs in JSON".to_string(),
+            "architecture".to_string(),
+            Some("arch/logs".to_string()),
+            None,
+            None,
+            Some("architect".to_string()),
+            Some(false),
+        )
+        .unwrap();
+        let id1 = saved1["observation"]["id"].as_i64().unwrap();
+        assert_eq!(saved1["created"], true);
+
+        let saved2 = project_memory_save_with_engine(
+            &engine,
+            None,
+            pk.clone(),
+            "Updated Storage".to_string(),
+            "Use SQLite FTS5 store".to_string(),
+            "decision".to_string(),
+            Some("decision/storage".to_string()),
+            None,
+            Some("odd/tasks/storage.md".to_string()),
+            Some("product-owner".to_string()),
+            Some(true),
+        )
+        .unwrap();
+        let id2 = saved2["observation"]["id"].as_i64().unwrap();
+
+        let rel = project_memory_relate_with_engine(
+            &engine,
+            id2,
+            id1,
+            "supersedes".to_string(),
+            Some("Replaced flat JSON".to_string()),
+            Some("v6 schema".to_string()),
+            Some(0.95),
+            None,
+            pk.clone(),
+        )
+        .unwrap();
+        assert_eq!(rel["relation"], "supersedes");
+
+        let active_search = project_memory_search_with_engine(
+            &engine,
+            None,
+            pk.clone(),
+            Some("SQLite".to_string()),
+            None,
+            None,
+            Some(false),
+            Some(10),
+        )
+        .unwrap();
+        assert_eq!(active_search["count"], 1);
+        assert_eq!(active_search["observations"][0]["id"], id2);
+
+        let all_search = project_memory_search_with_engine(
+            &engine,
+            None,
+            pk.clone(),
+            None,
+            None,
+            None,
+            Some(true),
+            Some(10),
+        )
+        .unwrap();
+        assert_eq!(all_search["count"], 2);
+
+        let detail = project_memory_get_with_engine(&engine, id2, None, pk.clone()).unwrap();
+        assert_eq!(detail["observation"]["id"], id2);
+        assert_eq!(detail["relations"].as_array().unwrap().len(), 1);
+
+        let pin_res = project_memory_pin_with_engine(&engine, id2, false, None, pk.clone()).unwrap();
+        assert_eq!(pin_res["pinned"], false);
+        let ctx = project_memory_context_with_engine(&engine, None, pk.clone(), Some(2000)).unwrap();
+        assert!(ctx["markdown"].as_str().unwrap().contains("Updated Storage"));
+
+        // Force review due via direct store update and verify review_list + mark_reviewed
+        engine
+            .store()
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE pm_observations SET review_after = 1, status = 'needs_review' WHERE id = ?1",
+                    rusqlite::params![id2],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let queue = project_memory_review_list_with_engine(&engine, None, pk.clone(), Some(10)).unwrap();
+        assert_eq!(queue["count"], 1);
+        let marked = project_memory_mark_reviewed_with_engine(&engine, id2, None, pk.clone()).unwrap();
+        assert_eq!(marked["ok"], true);
+        let queue_after = project_memory_review_list_with_engine(&engine, None, pk.clone(), Some(10)).unwrap();
+        assert_eq!(queue_after["count"], 0);
+
+        // Cross-project ownership enforcement & project_key slug normalization
+        assert_eq!(
+            resolve_project_memory_key(None, Some("  Kite Bridge / Test  ")),
+            "kite-bridge-test"
+        );
+        let other_pk = Some("other-project".to_string());
+        let other_obs = project_memory_save_with_engine(
+            &engine,
+            None,
+            other_pk.clone(),
+            "Other Project".to_string(),
+            "Isolated".to_string(),
+            "note".to_string(),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let other_id = other_obs["observation"]["id"].as_i64().unwrap();
+        assert!(project_memory_get_with_engine(&engine, id2, None, other_pk.clone()).is_err());
+        assert!(project_memory_pin_with_engine(&engine, id2, true, None, other_pk.clone()).is_err());
+        assert!(project_memory_mark_reviewed_with_engine(&engine, id2, None, other_pk.clone()).is_err());
+        assert!(project_memory_relate_with_engine(
+            &engine,
+            id2,
+            other_id,
+            "related".to_string(),
+            None,
+            None,
+            None,
+            None,
+            pk.clone(),
+        )
+        .is_err());
+        assert!(project_memory_relate_with_engine(
+            &engine,
+            id2,
+            other_id,
+            "related".to_string(),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .is_err());
+
+        // Import validation rejects directory and wrong extension, accepts valid .sqlite DB
+        let base = std::env::temp_dir().join(format!("kite_pm_import_{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&base).unwrap();
+        struct DirGuard(std::path::PathBuf);
+        impl Drop for DirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _guard = DirGuard(base.clone());
+
+        assert!(project_memory_import_db_with_engine(
+            &engine,
+            base.to_string_lossy().into_owned(),
+            None,
+            pk.clone(),
+            None,
+        )
+        .is_err());
+
+        let txt_path = base.join("not_a_db.txt");
+        std::fs::write(&txt_path, "nope").unwrap();
+        assert!(project_memory_import_db_with_engine(
+            &engine,
+            txt_path.to_string_lossy().into_owned(),
+            None,
+            pk.clone(),
+            None,
+        )
+        .is_err());
+
+        let ext_db = base.join("external.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&ext_db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE observations (
+                    id INTEGER PRIMARY KEY,
+                    sync_id TEXT,
+                    project TEXT,
+                    type TEXT,
+                    title TEXT,
+                    content TEXT
+                );
+                INSERT INTO observations (id, sync_id, project, type, title, content)
+                VALUES (1, 'ext-sync-1', 'kite', 'lesson', 'External Tip', 'Token sk-abc1234567890 must be scrubbed');",
+            )
+            .unwrap();
+        }
+        let imported = project_memory_import_db_with_engine(
+            &engine,
+            ext_db.to_string_lossy().into_owned(),
+            None,
+            pk.clone(),
+            Some("kite".to_string()),
+        )
+        .unwrap();
+        assert_eq!(imported["importedObservations"], 1);
+        assert_eq!(imported["redactedCount"], 1);
+
+        // Symlinked -wal and -shm sidecar files must be rejected before opening SQLite
+        let secret_target = base.join("sidecar_target.txt");
+        std::fs::write(&secret_target, "secret").unwrap();
+        for suffix in ["-wal", "-shm"] {
+            let sidecar_db = base.join(format!("sidecar_{suffix}.sqlite"));
+            std::fs::copy(&ext_db, &sidecar_db).unwrap();
+            let sidecar_link = std::path::PathBuf::from(format!("{}{}", sidecar_db.display(), suffix));
+            #[cfg(windows)]
+            let link_res = std::os::windows::fs::symlink_file(&secret_target, &sidecar_link);
+            #[cfg(unix)]
+            let link_res = std::os::unix::fs::symlink(&secret_target, &sidecar_link);
+            if link_res.is_ok() {
+                let err = project_memory_import_db_with_engine(
+                    &engine,
+                    sidecar_db.to_string_lossy().into_owned(),
+                    None,
+                    pk.clone(),
+                    Some("kite".to_string()),
+                )
+                .expect_err("symlinked SQLite sidecar must be rejected");
+                assert!(err.contains("symlink"), "unexpected error: {err}");
+            }
+        }
     }
 }

@@ -19,6 +19,13 @@ pub(super) fn reap_locked_session(
     session.transport.stop().map_err(SessionError::Transport)?;
     session.record.state = SessionState::Reaped;
     let handle = session.record.resume_handle.clone();
+    crate::logger::log_session_diag(&format!(
+        "session_reaped thread={} driver={} multiplexed={} has_handle={}",
+        session.record.thread_id,
+        session.record.driver,
+        session.transport.is_multiplexed(),
+        handle.is_some()
+    ));
     clear_heavy_session_payloads(session);
     settle_approvals(session, "reaped");
     push_event(session, "reaped", json!({ "resumeHandle": handle }));
@@ -31,6 +38,17 @@ pub fn reap_idle_sessions_lockfree(
     manager: &Mutex<SessionManager>,
     idle_timeout_ms: i64,
 ) -> Vec<String> {
+    reap_idle_sessions_tiered_lockfree(manager, idle_timeout_ms, idle_timeout_ms)
+}
+
+/// Reaps timed-out idle persistent sessions using separate idle windows for heavy
+/// dedicated processes vs lightweight multiplexed transports, without holding
+/// `Mutex<SessionManager>` while calling `transport.stop()`.
+pub fn reap_idle_sessions_tiered_lockfree(
+    manager: &Mutex<SessionManager>,
+    heavy_idle_timeout_ms: i64,
+    multiplexed_idle_timeout_ms: i64,
+) -> Vec<String> {
     let now = now_ms();
     let candidates: Vec<(String, Arc<Mutex<ManagedSession>>)> = {
         let mgr = lock_manager(manager);
@@ -38,10 +56,15 @@ pub fn reap_idle_sessions_lockfree(
             .iter()
             .filter_map(|(id, arc)| {
                 let mut session = lock_session(arc);
+                let timeout_ms = if session.transport.is_multiplexed() {
+                    multiplexed_idle_timeout_ms
+                } else {
+                    heavy_idle_timeout_ms
+                };
                 let eligible = !session.reaping
                     && session.record.mode == SessionMode::Persistent
                     && session.record.is_idle()
-                    && (now - session.record.last_active_at_ms) >= idle_timeout_ms;
+                    && (now - session.record.last_active_at_ms) >= timeout_ms;
                 if eligible {
                     session.reaping = true;
                     Some((id.clone(), Arc::clone(arc)))
@@ -133,8 +156,16 @@ impl SessionManager {
         let mut evicted = Vec::new();
         for (thread_id, arc) in matching {
             let mut session = lock_session(&arc);
-            // Always clear persisted resume handle so no subsequent turn passes an old account handle.
+            // Always clear persisted resume handle and mark handle_cleared so no subsequent
+            // capture or re-attach resurrects an old account's handle.
             session.record.resume_handle = None;
+            session.handle_cleared = true;
+            crate::logger::log_session_diag(&format!(
+                "account_evict thread={} driver={} state={}",
+                thread_id,
+                session.record.driver,
+                session.record.state.as_str()
+            ));
 
             // Leave actively streaming turns running until they settle cleanly.
             if matches!(
@@ -473,23 +504,16 @@ pub(super) fn spawn_once(session: &mut ManagedSession, resume_handle: Option<Str
         push_event(session, "failed", json!({ "reason": reason }));
         return Err(SessionError::SpawnFailed(reason));
     }
-    if let Some(handle) = session.transport.resume_handle() {
-        if !handle.trim().is_empty() {
-            session.record.resume_handle = Some(handle);
-        }
-    }
+    session.handle_cleared = false;
+    capture_resume_handle(session);
     session.record.state = SessionState::Running;
     push_event(session, "started", json!({ "sessionId": session.record.session_id }));
     Ok(())
 }
 
 pub(super) fn apply_exit(session: &mut ManagedSession, code: Option<i32>, error: Option<String>) {
-    // The provider may announce its handle after the spawn returned.
-    if let Some(handle) = session.transport.resume_handle() {
-        if !handle.trim().is_empty() {
-            session.record.resume_handle = Some(handle);
-        }
-    }
+    // The provider may announce its handle after the spawn returned (unless evicted).
+    capture_resume_handle(session);
     session.record.state = if error.is_some() {
         SessionState::Failed
     } else if session.record.mode != SessionMode::OneShot && session.record.resume_handle.is_some() {

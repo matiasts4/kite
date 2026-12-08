@@ -1798,6 +1798,7 @@ mod tests {
                 default_provider_options: vec![],
                 place_display_names: vec![],
                 disabled_plugin_ids: vec![],
+                proactive_posture: None,
             });
         }
         {

@@ -48,7 +48,7 @@ fn test_sqlite_round_trip() {
             purpose: "round trip".into(), brief: "round trip".into(), avatar: None, created_at_unix_ms: 11, pinned: false, order: 0,
             memory_budget: None, reflection_mode: None, allow_agent_scheduling: None,
             allow_agent_messaging: None, default_mode: None, default_plan: None, default_model: None,
-            default_provider_options: vec![], place_display_names: vec![], disabled_plugin_ids: vec![],
+            default_provider_options: vec![], place_display_names: vec![], disabled_plugin_ids: vec![], proactive_posture: None,
         }],
         threads: vec![json!({ "id": thread_id, "createdAtUnixMs": 11, "updatedAtUnixMs": 33, "title": "kept" })],
         last_provider: "claude".into(),

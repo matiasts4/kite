@@ -18,6 +18,15 @@ pub(super) struct ManagedSession {
     pub(super) events: VecDeque<SessionEvent>,
     pub(super) reaping: bool,
     pub(super) replaced: bool,
+    pub(super) handle_cleared: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StartMode {
+    Warm,
+    Resumed,
+    FreshCold,
+    ResumeFallback(ResumeFallbackInfo),
 }
 
 /// Owns every live session. One thread has at most one session at a time.
@@ -53,6 +62,9 @@ fn canon_driver(driver: &str) -> &str {
 }
 
 pub(super) fn capture_resume_handle(session: &mut ManagedSession) {
+    if session.handle_cleared {
+        return;
+    }
     if let Some(handle) = session.transport.resume_handle() {
         if !handle.trim().is_empty() {
             session.record.resume_handle = Some(handle);
@@ -162,7 +174,7 @@ fn evaluate_existing_for_attach(
         });
     }
     let prior_generation = existing.record.generation;
-    let carry_handle = if existing.record.state != SessionState::Closed
+    let carry_handle = if !existing.handle_cleared
         && same_driver
         && existing.record.connection_id == spec.connection_id
     {
@@ -214,8 +226,18 @@ fn start_locked(session: &mut ManagedSession) -> Result<u64, SessionError> {
         session.record.state = SessionState::Resurrecting;
         let handle = session.record.resume_handle.clone();
         let generation = session.record.generation;
-        if let Err(err) = spawn_once(session, handle) {
-            if session.record.resume_handle.is_some() {
+        if let Err(err) = spawn_once(session, handle.clone()) {
+            if let Some(prior_handle) = handle {
+                let reason = err.to_string();
+                crate::logger::log_session_diag(&format!(
+                    "resume_fallback thread={} driver={} prior_handle={} reason={}",
+                    session.record.thread_id, session.record.driver, prior_handle, reason
+                ));
+                push_event(
+                    session,
+                    "resumeFallback",
+                    json!({ "priorHandle": prior_handle, "reason": reason }),
+                );
                 session.record.resume_handle = None;
                 spawn_once(session, None)?;
             } else {
@@ -231,7 +253,7 @@ fn start_locked(session: &mut ManagedSession) -> Result<u64, SessionError> {
     Ok(generation)
 }
 
-fn ensure_started_for_turn_locked(session: &mut ManagedSession) -> Result<(), SessionError> {
+fn ensure_started_for_turn_locked(session: &mut ManagedSession) -> Result<StartMode, SessionError> {
     mark_dead_persistent_reaped(session);
     let needs_new_command = session.record.mode == SessionMode::OneShot
         && matches!(
@@ -243,34 +265,55 @@ fn ensure_started_for_turn_locked(session: &mut ManagedSession) -> Result<(), Se
         session.record.session_id =
             format!("{}:{}", session.record.thread_id, session.record.generation);
     }
-    if !matches!(
+    if matches!(
         session.record.state,
         SessionState::Running | SessionState::Waiting
     ) {
-        if session.record.state == SessionState::Reaped {
-            session.record.state = SessionState::Resurrecting;
-            let handle = session.record.resume_handle.clone();
-            if let Err(err) = spawn_once(session, handle) {
-                if session.record.resume_handle.is_some() {
+        return Ok(StartMode::Warm);
+    }
+    if session.record.state == SessionState::Reaped {
+        session.record.state = SessionState::Resurrecting;
+        let handle = session.record.resume_handle.clone();
+        if let Some(prior_handle) = handle {
+            match spawn_once(session, Some(prior_handle.clone())) {
+                Ok(()) => Ok(StartMode::Resumed),
+                Err(err) => {
+                    let reason = err.to_string();
+                    crate::logger::log_session_diag(&format!(
+                        "resume_fallback thread={} driver={} prior_handle={} reason={}",
+                        session.record.thread_id, session.record.driver, prior_handle, reason
+                    ));
+                    push_event(
+                        session,
+                        "resumeFallback",
+                        json!({ "priorHandle": prior_handle, "reason": reason }),
+                    );
                     session.record.resume_handle = None;
                     spawn_once(session, None)?;
-                } else {
-                    return Err(err);
+                    Ok(StartMode::ResumeFallback(ResumeFallbackInfo {
+                        prior_handle,
+                        reason,
+                    }))
                 }
             }
         } else {
-            // A persistent process that already answered a turn still serves
-            // the session: the next message is written onto it.
-            let process_serves_the_thread = session.record.mode == SessionMode::Persistent
-                && matches!(session.record.state, SessionState::Completed | SessionState::Idle)
-                && session.transport.spawn_count() > 0
-                && session.transport.is_alive();
-            if !process_serves_the_thread {
-                spawn_once(session, None)?;
-            }
+            spawn_once(session, None)?;
+            Ok(StartMode::FreshCold)
+        }
+    } else {
+        // A persistent process that already answered a turn still serves
+        // the session: the next message is written onto it.
+        let process_serves_the_thread = session.record.mode == SessionMode::Persistent
+            && matches!(session.record.state, SessionState::Completed | SessionState::Idle)
+            && session.transport.spawn_count() > 0
+            && session.transport.is_alive();
+        if process_serves_the_thread {
+            Ok(StartMode::Warm)
+        } else {
+            spawn_once(session, None)?;
+            Ok(StartMode::FreshCold)
         }
     }
-    Ok(())
 }
 
 fn write_turn_only_locked(
@@ -278,6 +321,7 @@ fn write_turn_only_locked(
     thread_id: &str,
     command_id: &str,
     prompt: &str,
+    resume_fallback: Option<ResumeFallbackInfo>,
 ) -> Result<SendReceipt, SessionError> {
     if let Err(err) = session.transport.write_turn(prompt) {
         if !session.transport.is_alive() {
@@ -296,6 +340,7 @@ fn write_turn_only_locked(
         generation: session.record.generation,
         accepted: true,
         duplicate: false,
+        resume_fallback,
     })
 }
 
@@ -320,6 +365,15 @@ pub(super) fn apply_interrupt_locked(session: &mut ManagedSession) -> Result<(),
 }
 
 pub(super) fn stop_session_locked(session: &mut ManagedSession) -> Result<(), SessionError> {
+    capture_resume_handle(session);
+    let had_handle = session.record.resume_handle.is_some();
+    crate::logger::log_session_diag(&format!(
+        "session_stop thread={} driver={} prev_state={} preserved_handle={}",
+        session.record.thread_id,
+        session.record.driver,
+        session.record.state.as_str(),
+        had_handle
+    ));
     session.transport.stop().map_err(SessionError::Transport)?;
     settle_approvals(session, "stopped");
     session.record.state = SessionState::Closed;
@@ -477,6 +531,7 @@ impl SessionManager {
                 events: VecDeque::new(),
                 reaping: false,
                 replaced: false,
+                handle_cleared: false,
             })),
         );
         self.prune_terminal_sessions(DEFAULT_MAX_TERMINAL_SESSIONS);
@@ -536,8 +591,12 @@ impl SessionManager {
         let session_arc = self.session_handle(thread_id)?;
         let receipt = {
             let mut session = lock_session(&session_arc);
-            ensure_started_for_turn_locked(&mut session)?;
-            write_turn_only_locked(&mut session, thread_id, command_id, prompt)?
+            let start_mode = ensure_started_for_turn_locked(&mut session)?;
+            let resume_fallback = match start_mode {
+                StartMode::ResumeFallback(info) => Some(info),
+                _ => None,
+            };
+            write_turn_only_locked(&mut session, thread_id, command_id, prompt, resume_fallback)?
         };
         self.record_command(command_id, prompt, receipt.clone());
         Ok(receipt)
@@ -695,6 +754,36 @@ pub fn send_turn_lockfree<F>(
 where
     F: FnOnce() -> Result<(), String>,
 {
+    send_turn_lockfree_with_delivery(
+        manager,
+        spec,
+        transport,
+        command_id,
+        TurnPromptDelivery {
+            warm_prompt: prompt,
+            resumed_prompt: prompt,
+            cold_prompt: prompt,
+        },
+        prepare,
+    )
+}
+
+/// Two-phase lock-free attach + tiered LRU eviction + spawn + context-aware `write_turn`.
+///
+/// Selects `warm_prompt`, `resumed_prompt`, or `cold_prompt` after observing the actual
+/// session start outcome, so failed `session/load` fallbacks and post-eviction fresh starts
+/// deliver reconstructed conversation context instead of bare deltas.
+pub fn send_turn_lockfree_with_delivery<F>(
+    manager: &Mutex<SessionManager>,
+    spec: SessionSpec,
+    transport: Box<dyn SessionTransport>,
+    command_id: &str,
+    delivery: TurnPromptDelivery<'_>,
+    prepare: F,
+) -> Result<SendReceipt, LockfreeSendError>
+where
+    F: FnOnce() -> Result<(), String>,
+{
     if spec.driver.trim().is_empty() {
         return Err(LockfreeSendError::Start(SessionError::InvalidDriver));
     }
@@ -706,7 +795,7 @@ where
 
     prepare().map_err(LockfreeSendError::Prepare)?;
 
-    if prompt.trim().is_empty() {
+    if delivery.warm_prompt.trim().is_empty() {
         return Err(LockfreeSendError::Turn(SessionError::EmptyPrompt));
     }
 
@@ -718,7 +807,7 @@ where
         let existing_opt = {
             let mut mgr = lock_manager(manager);
             if let Some(record) = mgr.commands.get(command_id) {
-                if record.prompt != prompt {
+                if record.prompt != delivery.warm_prompt {
                     return Err(LockfreeSendError::Turn(SessionError::CommandConflict(
                         command_id.to_string(),
                     )));
@@ -744,6 +833,7 @@ where
                         events: VecDeque::new(),
                         reaping: false,
                         replaced: false,
+                        handle_cleared: false,
                     }));
                     mgr.sessions.insert(thread_id.clone(), Arc::clone(&new_arc));
                     mgr.prune_terminal_sessions(DEFAULT_MAX_TERMINAL_SESSIONS);
@@ -838,6 +928,7 @@ where
                     events: VecDeque::new(),
                     reaping: false,
                     replaced: false,
+                    handle_cleared: false,
                 }));
                 mgr.sessions.insert(thread_id.clone(), Arc::clone(&new_arc));
                 mgr.prune_terminal_sessions(DEFAULT_MAX_TERMINAL_SESSIONS);
@@ -865,14 +956,32 @@ where
                 spec.thread_id,
             )));
         }
-        ensure_started_for_turn_locked(&mut session).map_err(LockfreeSendError::Start)?;
-        write_turn_only_locked(&mut session, &spec.thread_id, command_id, prompt)
-            .map_err(LockfreeSendError::Turn)?
+        let start_mode =
+            ensure_started_for_turn_locked(&mut session).map_err(LockfreeSendError::Start)?;
+        let (selected_prompt, resume_fallback) = match start_mode {
+            StartMode::Warm => (delivery.warm_prompt, None),
+            StartMode::Resumed => (delivery.resumed_prompt, None),
+            StartMode::FreshCold => (delivery.cold_prompt, None),
+            StartMode::ResumeFallback(info) => (delivery.cold_prompt, Some(info)),
+        };
+        let effective_prompt = if selected_prompt.trim().is_empty() {
+            delivery.warm_prompt
+        } else {
+            selected_prompt
+        };
+        write_turn_only_locked(
+            &mut session,
+            &spec.thread_id,
+            command_id,
+            effective_prompt,
+            resume_fallback,
+        )
+        .map_err(LockfreeSendError::Turn)?
     };
 
     {
         let mut mgr = lock_manager(manager);
-        mgr.record_command(command_id, prompt, receipt.clone());
+        mgr.record_command(command_id, delivery.warm_prompt, receipt.clone());
     }
 
     Ok(receipt)

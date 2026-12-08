@@ -250,6 +250,8 @@ pub enum AgentToolCommand {
     TasksList {
         state: Option<String>,
         label: Option<String>,
+        project: Option<String>,
+        odd_path: Option<String>,
         limit: usize,
     },
     TasksGet {
@@ -261,6 +263,7 @@ pub enum AgentToolCommand {
         state: Option<String>,
         priority: Option<String>,
         labels: Vec<String>,
+        project: Option<String>,
         odd_path: Option<String>,
         source_agent: Option<String>,
         source_thread_id: Option<String>,
@@ -272,6 +275,8 @@ pub enum AgentToolCommand {
         state: Option<String>,
         priority: Option<String>,
         labels: Option<Vec<String>>,
+        project: Option<String>,
+        odd_path: Option<String>,
     },
     TasksMoveState {
         id: String,
@@ -320,6 +325,62 @@ pub enum AgentToolCommand {
     Show {
         action: String,
         payload_json: String,
+    },
+    MemorySaveObservation {
+        title: Option<String>,
+        content: Option<String>,
+        obs_type: Option<String>,
+        topic_key: Option<String>,
+        source_ref: Option<String>,
+        pinned: bool,
+        project_key: Option<String>,
+        session_id: Option<String>,
+        agent_id: Option<String>,
+    },
+    MemorySearchProject {
+        query: Option<String>,
+        obs_type: Option<String>,
+        status: Option<String>,
+        include_superseded: bool,
+        limit: usize,
+        project_key: Option<String>,
+    },
+    MemoryGetObservation {
+        id: i64,
+        project_key: Option<String>,
+    },
+    MemoryProjectContext {
+        max_chars: usize,
+        project_key: Option<String>,
+    },
+    MemoryRelate {
+        source_id: i64,
+        target_id: i64,
+        relation: String,
+        reason: Option<String>,
+        evidence: Option<String>,
+        confidence_bits: Option<u64>,
+        project_key: Option<String>,
+    },
+    MemoryPin {
+        id: i64,
+        pinned: bool,
+        project_key: Option<String>,
+    },
+    MemoryReviewQueue {
+        limit: usize,
+        project_key: Option<String>,
+    },
+    MemoryMarkReviewed {
+        id: i64,
+        project_key: Option<String>,
+    },
+    MemorySessionSummary {
+        session_id: Option<String>,
+        title: Option<String>,
+        content: String,
+        project_key: Option<String>,
+        agent_id: Option<String>,
     },
 }
 

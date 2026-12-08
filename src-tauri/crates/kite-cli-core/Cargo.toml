@@ -1,0 +1,17 @@
+[package]
+name = "kite-cli-core"
+version = "0.1.0"
+edition = "2021"
+description = "Shared CLI dispatch, user PATH registration, sensitive-action guard, and binary framing wire codec for Kite Code"
+
+[dependencies]
+kite-ctx = { path = "../kite-ctx" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Environment",
+    "Win32_System_Registry",
+] }

@@ -204,6 +204,48 @@ pub fn load_thread(thread_id: &str, profile_id: Option<&str>, title: &str) -> Va
         }
     };
 
+    let stale_routine_id = thread
+        .get("routineId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let current_title = thread
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if let Some(ref rid) = stale_routine_id {
+        if is_placeholder_title(current_title) {
+            // Read routines() only after threads() lock was released to prevent lock nesting.
+            let resolved_name = crate::persist::routines()
+                .lock()
+                .ok()
+                .and_then(|list| {
+                    list.iter()
+                        .find(|r| r.get("id").and_then(Value::as_str) == Some(rid.as_str()))
+                        .and_then(|r| r.get("name").and_then(Value::as_str))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                });
+            let healed_title = resolved_name
+                .map(|name| clip_title(&format!("Routine: {name}")))
+                .unwrap_or_else(|| "Routine".to_string());
+            if let Ok(mut relocked) = threads().lock() {
+                if let Some(stored) = relocked
+                    .iter_mut()
+                    .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(thread_id))
+                {
+                    stored["title"] = json!(healed_title);
+                    stored["titleOrigin"] = json!("routine");
+                    touch(stored);
+                    thread = stored.clone();
+                }
+            }
+            persist();
+        }
+    }
+
     let status_str = thread.get("status").and_then(|v| v.as_str()).unwrap_or("idle");
     let (is_warm, session_state) = crate::chat::runtime::session_manager()
         .lock()
@@ -501,7 +543,7 @@ pub fn rename_thread_with_origin(
             .and_then(|v| v.as_str())
             .unwrap_or("");
         if resolved_origin == "provisional"
-            && matches!(current_origin, "user" | "llm" | "provider")
+            && matches!(current_origin, "user" | "llm" | "provider" | "routine")
         {
             return thread.clone();
         }
@@ -725,8 +767,15 @@ pub fn configure_thread(thread_id: &str, patch: &Value) -> Value {
         if switched_provider {
             thread["providerSessionId"] = Value::Null;
             thread["availableCommands"] = json!([]);
-        } else if fresh_context {
+        }
+        if fresh_context {
             thread["providerSessionId"] = Value::Null;
+            let item_count = thread
+                .get("items")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.len())
+                .unwrap_or(0);
+            thread["contextResetItemCount"] = json!(item_count);
         }
         thread["provider"] = json!(provider);
         thread["mode"] = json!(mode);
@@ -1258,11 +1307,26 @@ pub fn summary_of(thread: &Value) -> Option<Value> {
     let (subagent_count, live_subagent_count, waiting_subagent_count) =
         subagent_summary_counts(thread);
 
+    let raw_title = thread.get("title").and_then(Value::as_str).unwrap_or("");
+    let has_routine_id = thread
+        .get("routineId")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let display_title = if has_routine_id && is_placeholder_title(raw_title) {
+        "Routine".to_string()
+    } else if crate::chat::title_gen::is_protocol_directive_title(raw_title) {
+        derive_thread_title_from_thread(thread).unwrap_or_else(|| "Chat".to_string())
+    } else if raw_title.trim().is_empty() {
+        "Chat".to_string()
+    } else {
+        raw_title.to_string()
+    };
+
     Some(json!({
         "id": thread_id,
         "revision": thread.get("revision").cloned().unwrap_or(Value::Null),
         "profileId": thread.get("profileId").cloned().unwrap_or(Value::Null),
-        "title": thread.get("title").cloned().unwrap_or(json!("Chat")),
+        "title": display_title,
         "titleOrigin": thread.get("titleOrigin").cloned().unwrap_or(Value::Null),
         "provider": thread.get("provider").cloned().unwrap_or(json!("antigravity")),
         "status": status_val,
@@ -1366,7 +1430,8 @@ pub fn human_user_prompt(thread: &Value, latest: bool) -> Option<&str> {
     matched.and_then(|it| it.get("text").and_then(|t| t.as_str()))
 }
 
-/// Returns true when `title` is still a default placeholder rather than a real conversation title.
+/// Returns true when `title` is still a default placeholder or corrupted directive token
+/// rather than a real conversation title.
 pub fn is_placeholder_title(title: &str) -> bool {
     let trimmed = title.trim();
     trimmed.is_empty()
@@ -1374,6 +1439,7 @@ pub fn is_placeholder_title(title: &str) -> bool {
             trimmed,
             "New Chat" | "New Agent Chat" | "Chat" | "Chat Thread"
         )
+        || crate::chat::title_gen::is_protocol_directive_title(trimmed)
 }
 
 /// Cleans a raw prompt or response snippet into a concise single-line thread title.
@@ -1397,7 +1463,11 @@ pub fn apply_derived_title_if_needed(
         .get("titleOrigin")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    if matches!(current_origin, "user" | "llm" | "provider") {
+    let has_routine_id = thread
+        .get("routineId")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    if matches!(current_origin, "user" | "llm" | "provider" | "routine") || has_routine_id {
         return false;
     }
 
@@ -2604,5 +2674,43 @@ mod rewind {
 
         let switched = configure_thread(&tid, &json!({ "provider": "claude" }));
         assert_eq!(switched["availableCommands"], json!([]));
+    }
+
+    #[test]
+    fn routine_threads_resist_title_overwrite_and_self_heal_corrupted_suggestion_titles() {
+        let tid = format!("routine-heal-{}", uuid::Uuid::new_v4().simple());
+        let rid = format!("r-heal-{}", uuid::Uuid::new_v4().simple());
+        let _cleanup = RemoveThread(tid.clone());
+
+        assert!(is_placeholder_title(":::suggestion"));
+
+        {
+            let mut list = crate::persist::routines().lock().unwrap();
+            list.push(json!({
+                "id": rid,
+                "name": "Roadmap Pulse"
+            }));
+        }
+
+        let mut thread = blank_thread(&tid, Some("agent-po"), ":::suggestion", "antigravity", None);
+        thread["routineId"] = json!(rid);
+        thread["items"] = json!([
+            chat_item("u1", "user", "[Look-Around Mode] inspect workspace", false),
+            chat_item("a1", "assistant", ":::suggestion {\"title\": \"Fix\"} :::", false),
+        ]);
+        replace_thread(&thread);
+
+        assert!(!apply_derived_title_if_needed(&mut thread, "generated", true));
+        let summary = summary_of(&thread).expect("summary should exist");
+        assert_eq!(summary["title"], json!("Routine"));
+
+        let loaded = load_thread(&tid, Some("agent-po"), "New Chat");
+        assert_eq!(loaded["title"], json!("Routine: Roadmap Pulse"));
+        assert_eq!(loaded["titleOrigin"], json!("routine"));
+
+        crate::persist::routines()
+            .lock()
+            .unwrap()
+            .retain(|r| r.get("id").and_then(Value::as_str) != Some(rid.as_str()));
     }
 }

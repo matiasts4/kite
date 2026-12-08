@@ -1057,6 +1057,7 @@ fn swarm_add_resolves_agent_profile_and_persists_profile_id_and_mode() {
             default_provider_options: vec![json!({ "id": "effort", "value": "high" })],
             place_display_names: Vec::new(),
             disabled_plugin_ids: Vec::new(),
+            proactive_posture: None,
         });
     }
 

@@ -1547,6 +1547,52 @@
     }
 
     #[test]
+    fn assemble_thread_context_respects_fresh_context_reset_boundary_while_preserving_later_turns() {
+        let tid = format!("ctx-boundary-{}", uuid::Uuid::new_v4().simple());
+        let mut thread = crate::chat::threads::blank_thread(&tid, None, "Boundary Test", "antigravity", None);
+        thread["providerSessionId"] = json!("sess-before-new");
+        thread["items"] = json!([
+            { "id": "u1", "kind": "user", "text": "Old secret topic ALPHA_99" },
+            { "id": "a1", "kind": "assistant", "text": "Old reply about ALPHA_99" }
+        ]);
+        crate::chat::threads::replace_thread(&thread);
+
+        // User triggers /new (freshContext: true): keeps UI items, records boundary.
+        let reset = crate::chat::threads::configure_thread(&tid, &json!({ "freshContext": true }));
+        assert_eq!(reset["contextResetItemCount"], json!(2));
+
+        // First prompt after /new: must NOT re-inject ALPHA_99.
+        let mut after_new = reset.clone();
+        after_new["items"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "id": "u2", "kind": "user", "text": "Fresh topic BETA_42" }));
+        let assembled_first = assemble_thread_context(&after_new, "Fresh topic BETA_42");
+        assert_eq!(assembled_first, "Fresh topic BETA_42");
+        assert!(!assembled_first.contains("ALPHA_99"));
+
+        // Later turn after /new when session falls back: MUST include BETA_42, STILL exclude ALPHA_99.
+        after_new["items"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "id": "a2", "kind": "assistant", "text": "Working on BETA_42" }));
+        after_new["items"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "id": "u3", "kind": "user", "text": "como va?" }));
+        let assembled_later = assemble_thread_context(&after_new, "como va?");
+        assert!(assembled_later.contains("BETA_42"));
+        assert!(assembled_later.contains("como va?"));
+        assert!(!assembled_later.contains("ALPHA_99"));
+
+        // Cleanup persisted test thread
+        crate::persist::threads()
+            .lock()
+            .unwrap()
+            .retain(|t| t.get("id").and_then(|v| v.as_str()) != Some(tid.as_str()));
+    }
+
+    #[test]
     fn finish_run_retains_long_turn_events_for_poller_and_signals_resync_when_missing() {
         let tid: &'static str = Box::leak(format!("long-run-thread-{}", uuid::Uuid::new_v4().simple()).into_boxed_str());
         let rid: &'static str = Box::leak(format!("long-run-id-{}", uuid::Uuid::new_v4().simple()).into_boxed_str());

@@ -3,6 +3,7 @@ use crate::agent_campaigns::{
     TasteRejection,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path};
 
@@ -49,6 +50,7 @@ const ODD_PREFERENCE_MARKERS: &[&str] = &[
     "perfecto",
     "quiero que",
     "prefer",
+    "prefiero",
 ];
 
 fn clamp_chars(raw: &str, max_chars: usize) -> String {
@@ -82,8 +84,141 @@ fn is_template_or_callout_quote(quote: &str) -> bool {
         || upper.starts_with("[!CAUTION]")
 }
 
-fn scan_odd_markdown<F>(fname: &str, content: &str, max_open_tasks: usize, mut on_signal: F)
+fn parse_odd_header_status(content: &str) -> Option<&'static str> {
+    let mut in_code_fence = false;
+    for line in content.lines() {
+        let t = line.trim();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            in_code_fence = !in_code_fence;
+            continue;
+        }
+        if in_code_fence {
+            continue;
+        }
+        if t.starts_with("## ") {
+            break;
+        }
+        let Some(val) = crate::odd_tasks::strip_header_field(t, "status") else {
+            continue;
+        };
+        let cleaned = val.trim().trim_matches('`').trim_matches('*').trim();
+        let token = cleaned
+            .split(|c: char| c.is_whitespace() || matches!(c, '(' | ',' | ';' | '—' | '–'))
+            .next()
+            .unwrap_or("")
+            .trim_matches('`')
+            .to_ascii_lowercase();
+        return match token.as_str() {
+            "superseded" => Some("superseded"),
+            "parked" => Some("parked"),
+            "completed" => Some("completed"),
+            "active" => Some("active"),
+            _ => None,
+        };
+    }
+    None
+}
+
+fn should_skip_open_odd_signals(content: &str) -> bool {
+    matches!(
+        parse_odd_header_status(content),
+        Some("superseded") | Some("parked") | Some("completed")
+    )
+}
+
+fn extract_superseded_targets_from_content(self_slug: &str, content: &str) -> Vec<String> {
+    let mut in_code_fence = false;
+    for line in content.lines() {
+        let t = line.trim();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            in_code_fence = !in_code_fence;
+            continue;
+        }
+        if in_code_fence {
+            continue;
+        }
+        if t.starts_with("## ") {
+            break;
+        }
+        if let Some(val) = crate::odd_tasks::strip_header_field(t, "Supersedes") {
+            return crate::odd_tasks::parse_slug_list(val, self_slug);
+        }
+    }
+    Vec::new()
+}
+
+fn read_odd_dir_with_superseded(
+    workspace_dir: &Path,
+) -> (Vec<(String, String, String)>, HashSet<String>) {
+    const MAX_ODD_BYTES: u64 = 512 * 1024;
+    let odd_dir = workspace_dir.join("odd").join("tasks");
+    let Ok(dir_meta) = fs::symlink_metadata(&odd_dir) else {
+        return (Vec::new(), HashSet::new());
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return (Vec::new(), HashSet::new());
+    }
+    let Ok(entries) = fs::read_dir(&odd_dir) else {
+        return (Vec::new(), HashSet::new());
+    };
+
+    let mut files: Vec<_> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+        })
+        .collect();
+    files.sort();
+
+    let mut parsed = Vec::new();
+    let mut superseded_targets = HashSet::new();
+    for path in files {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.len() > MAX_ODD_BYTES {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let fname = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("spec.md")
+            .to_string();
+        let slug = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&fname)
+            .to_string();
+        for target in extract_superseded_targets_from_content(&slug, &content) {
+            superseded_targets.insert(target.to_ascii_lowercase());
+        }
+        parsed.push((fname, slug, content));
+    }
+
+    (parsed, superseded_targets)
+}
+
+fn scan_odd_markdown<F>(fname: &str, content: &str, max_open_tasks: usize, on_signal: F)
 where
+    F: FnMut(&'static str, &str, &str),
+{
+    scan_odd_markdown_with_superseded(fname, content, max_open_tasks, false, on_signal);
+}
+
+fn scan_odd_markdown_with_superseded<F>(
+    fname: &str,
+    content: &str,
+    max_open_tasks: usize,
+    externally_superseded: bool,
+    mut on_signal: F,
+) where
     F: FnMut(&'static str, &str, &str),
 {
     let title = content
@@ -92,6 +227,7 @@ where
         .map(|l| l.trim_start_matches("# ").trim().to_string())
         .unwrap_or_else(|| fname.to_string());
 
+    let skip_open_odd = externally_superseded || should_skip_open_odd_signals(content);
     let mut in_code_fence = false;
     let mut file_open_count = 0usize;
 
@@ -105,7 +241,7 @@ where
             continue;
         }
 
-        if t.starts_with("- [ ]") && file_open_count < max_open_tasks {
+        if t.starts_with("- [ ]") && !skip_open_odd && file_open_count < max_open_tasks {
             on_signal("open_odd", &title, t);
             file_open_count += 1;
             continue;
@@ -132,52 +268,66 @@ pub fn extract_odd_signals_from_content(
     source_ref: &str,
     content: &str,
 ) -> Vec<TaggedOddSignal> {
+    extract_odd_signals_from_content_with_superseded(file_name, source_ref, content, false)
+}
+
+/// Extracts source-tagged ODD signals, suppressing `open_odd` when `externally_superseded` is true
+/// (for example when a sibling ODD declares `Supersedes: <slug>` without updating this file's header).
+pub fn extract_odd_signals_from_content_with_superseded(
+    file_name: &str,
+    source_ref: &str,
+    content: &str,
+    externally_superseded: bool,
+) -> Vec<TaggedOddSignal> {
     let mut signals = Vec::new();
-    scan_odd_markdown(file_name, content, 2, |category, title, raw| {
-        let (text, confidence) = match category {
-            "open_odd" => (
-                clamp_chars(&format!("{file_name} ({title}): {raw}"), 220),
-                "inferred",
-            ),
-            _ => {
-                let unquoted = raw.trim().trim_matches('"').trim();
-                let cleaned = if unquoted.is_empty() { raw.trim() } else { unquoted };
-                (clamp_chars(cleaned, 320), "explicit")
+    scan_odd_markdown_with_superseded(
+        file_name,
+        content,
+        2,
+        externally_superseded,
+        |category, title, raw| {
+            let (text, confidence) = match category {
+                "open_odd" => (
+                    clamp_chars(&format!("{file_name} ({title}): {raw}"), 220),
+                    "inferred",
+                ),
+                _ => {
+                    let unquoted = raw.trim().trim_matches('"').trim();
+                    let cleaned = if unquoted.is_empty() {
+                        raw.trim()
+                    } else {
+                        unquoted
+                    };
+                    (clamp_chars(cleaned, 320), "explicit")
+                }
+            };
+            if text.is_empty() {
+                return;
             }
-        };
-        if text.is_empty() {
-            return;
-        }
-        let summary = clamp_chars(&text, 140);
-        if !signals.iter().any(|existing: &TaggedOddSignal| {
-            existing.category == category && existing.text == text
-        }) {
-            signals.push(TaggedOddSignal {
-                text,
-                summary,
-                category: category.to_string(),
-                source_ref: source_ref.to_string(),
-                confidence: confidence.to_string(),
-            });
-        }
-    });
+            let summary = clamp_chars(&text, 140);
+            if !signals.iter().any(|existing: &TaggedOddSignal| {
+                existing.category == category && existing.text == text
+            }) {
+                signals.push(TaggedOddSignal {
+                    text,
+                    summary,
+                    category: category.to_string(),
+                    source_ref: source_ref.to_string(),
+                    confidence: confidence.to_string(),
+                });
+            }
+        },
+    );
     signals
 }
 
 /// Scans `workspace_dir/odd/tasks/*.md` and returns source-tagged ODD signals.
 pub fn extract_tagged_odd_signals(workspace_dir: &Path, filters: &[String]) -> Vec<TaggedOddSignal> {
     let mut all = Vec::new();
-    let odd_dir = workspace_dir.join("odd").join("tasks");
-    let Ok(entries) = fs::read_dir(&odd_dir) else {
+    let (entries, superseded_targets) = read_odd_dir_with_superseded(workspace_dir);
+    if entries.is_empty() {
         return all;
-    };
-
-    let mut files: Vec<_> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("md"))
-        .collect();
-    files.sort();
+    }
 
     let norm_filters: Vec<String> = filters
         .iter()
@@ -185,15 +335,7 @@ pub fn extract_tagged_odd_signals(workspace_dir: &Path, filters: &[String]) -> V
         .filter(|s| !s.is_empty())
         .collect();
 
-    for path in files {
-        let Ok(content) = fs::read_to_string(&path) else {
-            continue;
-        };
-        let fname = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("spec.md")
-            .to_string();
+    for (fname, slug, content) in entries {
         let low_all = format!("{} {}", fname.to_lowercase(), content.to_lowercase());
         let matches_filter =
             norm_filters.is_empty() || norm_filters.iter().any(|f| low_all.contains(f.as_str()));
@@ -201,43 +343,26 @@ pub fn extract_tagged_odd_signals(workspace_dir: &Path, filters: &[String]) -> V
             continue;
         }
         let source_ref = format!("odd/tasks/{fname}");
-        all.extend(extract_odd_signals_from_content(&fname, &source_ref, &content));
+        let externally_superseded = superseded_targets.contains(&slug.to_ascii_lowercase());
+        all.extend(extract_odd_signals_from_content_with_superseded(
+            &fname,
+            &source_ref,
+            &content,
+            externally_superseded,
+        ));
     }
 
     all
 }
 
-/// Deterministically scans `workspace_dir/odd/tasks/*.md` for open tasks,
-/// explicit user dislike/rejection quotes, and explicit user preference quotes.
-pub fn extract_odd_taste_profile(workspace_dir: &Path, filters: &[String]) -> OddTasteProfile {
+fn extract_odd_taste_profile_from_entries(
+    entries: &[(String, String, String)],
+    superseded_targets: &HashSet<String>,
+    norm_filters: &[String],
+) -> OddTasteProfile {
     let mut profile = OddTasteProfile::default();
-    let odd_dir = workspace_dir.join("odd").join("tasks");
-    let Ok(entries) = fs::read_dir(&odd_dir) else {
-        return profile;
-    };
 
-    let mut files: Vec<_> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("md"))
-        .collect();
-    files.sort();
-
-    let norm_filters: Vec<String> = filters
-        .iter()
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty())
-        .collect();
-
-    for path in files {
-        let Ok(content) = fs::read_to_string(&path) else {
-            continue;
-        };
-        let fname = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("spec.md")
-            .to_string();
+    for (fname, slug, content) in entries {
         let low_all = format!("{} {}", fname.to_lowercase(), content.to_lowercase());
         let matches_filter =
             norm_filters.is_empty() || norm_filters.iter().any(|f| low_all.contains(f.as_str()));
@@ -245,28 +370,50 @@ pub fn extract_odd_taste_profile(workspace_dir: &Path, filters: &[String]) -> Od
             continue;
         }
 
-        scan_odd_markdown(&fname, &content, 2, |category, title, raw| match category {
-            "open_odd" if profile.open_tasks.len() < 12 => {
-                let entry = clamp_chars(&format!("{fname} ({title}): {raw}"), 180);
-                profile.open_tasks.push(entry);
-            }
-            "dislike" if profile.dislike_signals.len() < 10 => {
-                let tagged = format_tagged_signal(&fname, raw);
-                if !profile.dislike_signals.contains(&tagged) {
-                    profile.dislike_signals.push(tagged);
+        let externally_superseded = superseded_targets.contains(&slug.to_ascii_lowercase());
+        scan_odd_markdown_with_superseded(
+            fname,
+            content,
+            2,
+            externally_superseded,
+            |category, title, raw| match category {
+                "open_odd" if profile.open_tasks.len() < 12 => {
+                    let entry = clamp_chars(&format!("{fname} ({title}): {raw}"), 180);
+                    profile.open_tasks.push(entry);
                 }
-            }
-            "preference" if profile.preference_signals.len() < 10 => {
-                let tagged = format_tagged_signal(&fname, raw);
-                if !profile.preference_signals.contains(&tagged) {
-                    profile.preference_signals.push(tagged);
+                "dislike" if profile.dislike_signals.len() < 10 => {
+                    let tagged = format_tagged_signal(fname, raw);
+                    if !profile.dislike_signals.contains(&tagged) {
+                        profile.dislike_signals.push(tagged);
+                    }
                 }
-            }
-            _ => {}
-        });
+                "preference" if profile.preference_signals.len() < 10 => {
+                    let tagged = format_tagged_signal(fname, raw);
+                    if !profile.preference_signals.contains(&tagged) {
+                        profile.preference_signals.push(tagged);
+                    }
+                }
+                _ => {}
+            },
+        );
     }
 
     profile
+}
+
+/// Deterministically scans `workspace_dir/odd/tasks/*.md` for open tasks,
+/// explicit user dislike/rejection quotes, and explicit user preference quotes.
+pub fn extract_odd_taste_profile(workspace_dir: &Path, filters: &[String]) -> OddTasteProfile {
+    let (entries, superseded_targets) = read_odd_dir_with_superseded(workspace_dir);
+    if entries.is_empty() {
+        return OddTasteProfile::default();
+    }
+    let norm_filters: Vec<String> = filters
+        .iter()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    extract_odd_taste_profile_from_entries(&entries, &superseded_targets, &norm_filters)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -368,18 +515,11 @@ pub fn mine_odd_corpus_with_context(
         }
     }
 
-    let odd_dir = workspace_dir.join("odd").join("tasks");
-    let Ok(entries) = fs::read_dir(&odd_dir) else {
+    let (entries, superseded_targets) = read_odd_dir_with_superseded(workspace_dir);
+    if entries.is_empty() {
         return summary;
-    };
-
-    let mut files: Vec<_> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("md"))
-        .collect();
-    files.sort();
-    summary.total_odd_files = files.len();
+    }
+    summary.total_odd_files = entries.len();
 
     let filters: Vec<String> = focus
         .odd_filters
@@ -389,19 +529,11 @@ pub fn mine_odd_corpus_with_context(
         .filter(|s| !s.is_empty())
         .collect();
 
-    let taste = extract_odd_taste_profile(workspace_dir, &filters);
+    let taste = extract_odd_taste_profile_from_entries(&entries, &superseded_targets, &filters);
     summary.user_dislike_signals = taste.dislike_signals;
     summary.user_preference_signals = taste.preference_signals;
 
-    for path in files {
-        let Ok(content) = fs::read_to_string(&path) else {
-            continue;
-        };
-        let fname = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("spec.md")
-            .to_string();
+    for (fname, slug, content) in entries {
         let low_all = format!("{} {}", fname.to_ascii_lowercase(), content.to_ascii_lowercase());
         let matches_filter =
             filters.is_empty() || filters.iter().any(|f| low_all.contains(f.as_str()));
@@ -412,11 +544,13 @@ pub fn mine_odd_corpus_with_context(
             .map(|l| l.trim_start_matches("# ").trim().to_string())
             .unwrap_or_else(|| fname.clone());
 
+        let skip_open = superseded_targets.contains(&slug.to_ascii_lowercase())
+            || should_skip_open_odd_signals(&content);
         let mut open_tasks = Vec::new();
         let mut done_count = 0usize;
         for line in content.lines() {
             let t = line.trim();
-            if t.starts_with("- [ ]") {
+            if t.starts_with("- [ ]") && !skip_open {
                 open_tasks.push(t.to_string());
             } else if t.starts_with("- [x]") || t.starts_with("- [X]") {
                 done_count += 1;
@@ -883,5 +1017,137 @@ pub fn arbitrate_debate_round(
         "REVISE"
     } else {
         "REJECT"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_odd_signals_skips_open_odd_for_superseded_parked_completed_while_keeping_taste() {
+        for status_line in [
+            "Status: superseded",
+            "**Status**: parked",
+            "Status: completed",
+        ] {
+            let content = format!(
+                "# Old Spec\n\
+                 {status_line}\n\n\
+                 ## Tasks\n\
+                 - [ ] Stale unchecked item that must not emit open_odd\n\n\
+                 ## Log\n\
+                 > \"No me gustó el modal gigante.\"\n\
+                 > \"Me gustó más el panel compacto.\"\n"
+            );
+            let signals = extract_odd_signals_from_content(
+                "old-spec.md",
+                "odd/tasks/old-spec.md",
+                &content,
+            );
+            assert!(
+                !signals.iter().any(|s| s.category == "open_odd"),
+                "expected no open_odd for {status_line}, got: {signals:?}"
+            );
+            assert!(
+                signals.iter().any(|s| s.category == "dislike" && s.text.contains("modal gigante")),
+                "expected dislike signal preserved for {status_line}"
+            );
+            assert!(
+                signals.iter().any(|s| s.category == "preference" && s.text.contains("panel compacto")),
+                "expected preference signal preserved for {status_line}"
+            );
+        }
+
+        let active = "# Active Spec\n\
+            **Status**: active\n\n\
+            ## Tasks\n\
+            - [ ] Pending active task\n\n\
+            ## Log\n\
+            > \"Prefiero diseño limpio.\"\n";
+        let active_signals = extract_odd_signals_from_content(
+            "active-spec.md",
+            "odd/tasks/active-spec.md",
+            active,
+        );
+        assert!(active_signals.iter().any(|s| s.category == "open_odd"));
+        assert!(active_signals.iter().any(|s| s.category == "preference"));
+    }
+
+    #[test]
+    fn extract_odd_signals_in_dir_suppresses_open_odd_via_reverse_supersedes_without_status_header() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "kite_debate_reverse_supersedes_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let odd_dir = temp_dir.join("odd").join("tasks");
+        fs::create_dir_all(&odd_dir).unwrap();
+
+        // Older file has NO Status: superseded header, yet has an unchecked task and taste quotes.
+        fs::write(
+            odd_dir.join("legacy-flow.md"),
+            "# Legacy Flow\n\n\
+             ## Tasks\n\
+             - [ ] Old legacy task that must be suppressed\n\n\
+             ## Log\n\
+             > \"No me gustó el drawer gigante.\"\n\
+             > \"Prefiero tarjetas compactas.\"\n",
+        )
+        .unwrap();
+
+        fs::write(
+            odd_dir.join("modern-flow.md"),
+            "# Modern Flow\n\
+             Status: active\n\
+             Supersedes: odd/tasks/legacy-flow.md\n\n\
+             ## Tasks\n\
+             - [ ] Current active task\n",
+        )
+        .unwrap();
+
+        let signals = extract_tagged_odd_signals(&temp_dir, &[]);
+        assert!(
+            !signals
+                .iter()
+                .any(|s| s.category == "open_odd" && s.source_ref == "odd/tasks/legacy-flow.md"),
+            "reverse Supersedes must suppress open_odd on legacy-flow.md: {signals:?}"
+        );
+        assert!(
+            signals
+                .iter()
+                .any(|s| s.category == "open_odd" && s.source_ref == "odd/tasks/modern-flow.md"),
+            "active successor must still emit open_odd"
+        );
+        assert!(
+            signals
+                .iter()
+                .any(|s| s.category == "dislike" && s.text.contains("drawer gigante")),
+            "dislike taste signal must be preserved on superseded ODD"
+        );
+        assert!(
+            signals
+                .iter()
+                .any(|s| s.category == "preference" && s.text.contains("tarjetas compactas")),
+            "preference taste signal must be preserved on superseded ODD"
+        );
+
+        let profile = extract_odd_taste_profile(&temp_dir, &[]);
+        assert!(
+            !profile
+                .open_tasks
+                .iter()
+                .any(|t| t.contains("legacy-flow.md")),
+            "taste profile must suppress open tasks for externally superseded ODD"
+        );
+        assert!(profile
+            .open_tasks
+            .iter()
+            .any(|t| t.contains("modern-flow.md")));
+        assert!(profile
+            .dislike_signals
+            .iter()
+            .any(|d| d.contains("drawer gigante")));
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

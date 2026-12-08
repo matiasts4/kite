@@ -1264,6 +1264,7 @@ mod tests {
                 default_provider_options: vec![json!({ "id": "effort", "value": "high" })],
                 place_display_names: Vec::new(),
                 disabled_plugin_ids: Vec::new(),
+                proactive_posture: None,
             });
         }
 

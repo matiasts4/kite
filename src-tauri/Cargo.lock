@@ -2293,19 +2293,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "kite-browser-core"
+version = "0.1.0"
+dependencies = [
+ "kite-ctx",
+ "regex",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "kite-cli-core"
+version = "0.1.0"
+dependencies = [
+ "kite-ctx",
+ "serde",
+ "serde_json",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "kite-code"
-version = "0.1.110"
+version = "0.1.117"
 dependencies = [
  "base64 0.22.1",
  "cpal",
  "dotenvy",
  "futures-util",
  "kite-acp",
+ "kite-browser-core",
+ "kite-cli-core",
  "kite-ctx",
  "kite-ctx-qa",
  "kite-exec",
+ "kite-native-agent",
  "kite-show",
+ "kite-templates",
  "kite-tickets",
+ "kite-vt",
  "portable-pty",
  "regex",
  "reqwest 0.12.28",
@@ -2355,6 +2382,19 @@ name = "kite-exec"
 version = "0.1.0"
 
 [[package]]
+name = "kite-native-agent"
+version = "0.1.0"
+dependencies = [
+ "kite-ctx",
+ "kite-exec",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "kite-show"
 version = "0.1.0"
 dependencies = [
@@ -2365,12 +2405,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "kite-templates"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "kite-exec",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "kite-tickets"
 version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
  "uuid",
+]
+
+[[package]]
+name = "kite-vt"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "vt100",
 ]
 
 [[package]]

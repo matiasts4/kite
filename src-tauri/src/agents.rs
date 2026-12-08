@@ -11,6 +11,8 @@ pub const CANONICAL_TOOL_FAMILIES: &[&str] = &[
     "thread",
     "memory",
     "routine",
+    "campaign",
+    "subagents",
     "teammate",
     "tasks",
     "ctx",
@@ -52,6 +54,8 @@ pub struct AgentAutonomyConfig {
     pub failover_engines: Vec<String>,
     #[serde(default)]
     pub knowledge_packs: Vec<KnowledgePackConfig>,
+    #[serde(default)]
+    pub sensitive_path_rules: Vec<String>,
 }
 
 pub fn normalize_tool_policy_value(raw: &str) -> Option<&'static str> {
@@ -59,6 +63,15 @@ pub fn normalize_tool_policy_value(raw: &str) -> Option<&'static str> {
         "allow" => Some("allow"),
         "ask" => Some("ask"),
         "deny" => Some("deny"),
+        _ => None,
+    }
+}
+
+pub fn normalize_proactive_posture(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "on_demand" => Some("on_demand"),
+        "proactive" => Some("proactive"),
+        "autonomous" => Some("autonomous"),
         _ => None,
     }
 }
@@ -192,6 +205,25 @@ fn sanitize_autonomy_config_patch(req: &Value, cfg: &mut AgentAutonomyConfig) {
         }
         cfg.knowledge_packs = parsed_packs;
     }
+    if let Some(rules) = req
+        .get("sensitivePathRules")
+        .or_else(|| req.get("sensitive_path_rules"))
+        .and_then(Value::as_array)
+    {
+        let mut clean = Vec::new();
+        for entry in rules {
+            if let Some(raw) = entry.as_str() {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() && !clean.iter().any(|existing| existing == trimmed) {
+                    clean.push(trimmed.to_string());
+                    if clean.len() >= 50 {
+                        break;
+                    }
+                }
+            }
+        }
+        cfg.sensitive_path_rules = clean;
+    }
 }
 
 fn sync_autonomy_knowledge_packs_to_mind(
@@ -265,6 +297,7 @@ fn merge_autonomy_into_json(mut val: Value, agent_id: &str) -> Value {
         obj.insert("failoverEngines".to_string(), json!(cfg.failover_engines));
         obj.insert("knowledgePacks".to_string(), json!(cfg.knowledge_packs));
         obj.insert("linkedSkillRefs".to_string(), json!(linked_skill_refs));
+        obj.insert("sensitivePathRules".to_string(), json!(cfg.sensitive_path_rules));
     }
     val
 }
@@ -432,7 +465,7 @@ pub fn agent_profile_json(agent_id: &str) -> Value {
         items.iter().find(|a| a.id == agent_id).cloned()
     };
     if let Some(agent) = found {
-        let base = serde_json::to_value(&agent).unwrap_or_else(|_| json!({
+        let mut base = serde_json::to_value(&agent).unwrap_or_else(|_| json!({
             "id": agent.id,
             "name": agent.name,
             "engine": agent.engine,
@@ -453,6 +486,12 @@ pub fn agent_profile_json(agent_id: &str) -> Value {
             "placeDisplayNames": agent.place_display_names,
             "disabledPluginIds": agent.disabled_plugin_ids,
         }));
+        if let Some(obj) = base.as_object_mut() {
+            obj.insert(
+                "proactivePosture".to_string(),
+                json!(agent.effective_proactive_posture()),
+            );
+        }
         return merge_autonomy_into_json(base, agent_id);
     }
     merge_autonomy_into_json(json!({
@@ -474,7 +513,8 @@ pub fn agent_profile_json(agent_id: &str) -> Value {
         "defaultModel": Value::Null,
         "defaultProviderOptions": [],
         "placeDisplayNames": [],
-        "disabledPluginIds": []
+        "disabledPluginIds": [],
+        "proactivePosture": "on_demand"
     }), agent_id)
 }
 
@@ -678,6 +718,7 @@ struct CreateAgentOptions {
     place_display_names: Vec<String>,
     disabled_plugin_ids: Vec<String>,
     linked_skill_refs: Vec<String>,
+    proactive_posture: Option<String>,
     autonomy_patch: Option<Value>,
 }
 
@@ -750,6 +791,11 @@ fn parse_create_options(req: Option<&Value>) -> CreateAgentOptions {
     let linked_skill_refs = filter_valid_linked_skill_refs(
         &parse_string_list(req, &["linkedSkillRefs", "linked_skill_refs"]).unwrap_or_default(),
     );
+    let proactive_posture = req
+        .and_then(|r| r.get("proactivePosture").or_else(|| r.get("proactive_posture")))
+        .and_then(Value::as_str)
+        .and_then(normalize_proactive_posture)
+        .map(str::to_string);
     CreateAgentOptions {
         avatar,
         memory_budget,
@@ -763,6 +809,7 @@ fn parse_create_options(req: Option<&Value>) -> CreateAgentOptions {
         place_display_names,
         disabled_plugin_ids,
         linked_skill_refs,
+        proactive_posture,
         autonomy_patch: req.cloned(),
     }
 }
@@ -814,6 +861,7 @@ fn push_agent_with_options(
             default_provider_options: options.default_provider_options.clone(),
             place_display_names: options.place_display_names.clone(),
             disabled_plugin_ids: options.disabled_plugin_ids.clone(),
+            proactive_posture: options.proactive_posture.clone(),
         };
         state.push(p.clone());
         p
@@ -830,7 +878,9 @@ fn push_agent_with_options(
             || patch.get("maxTurnsPerRun").is_some()
             || patch.get("maxDurationSecs").is_some()
             || patch.get("failoverEngines").is_some()
-            || patch.get("knowledgePacks").is_some();
+            || patch.get("knowledgePacks").is_some()
+            || patch.get("sensitivePathRules").is_some()
+            || patch.get("sensitive_path_rules").is_some();
         if has_autonomy_fields {
             let mut cfg = AgentAutonomyConfig::default();
             sanitize_autonomy_config_patch(patch, &mut cfg);
@@ -842,7 +892,7 @@ fn push_agent_with_options(
     }
 
     let _ = crate::agent_mind::sync_agent_instructions(&mind_root, &agent_id);
-    let base = serde_json::to_value(&profile).unwrap_or_else(|_| json!({
+    let mut base = serde_json::to_value(&profile).unwrap_or_else(|_| json!({
         "id": agent_id,
         "name": safe_name,
         "engine": safe_engine,
@@ -857,7 +907,14 @@ fn push_agent_with_options(
         "defaultProviderOptions": options.default_provider_options,
         "placeDisplayNames": options.place_display_names,
         "disabledPluginIds": options.disabled_plugin_ids,
+        "proactivePosture": options.proactive_posture.as_deref().unwrap_or("on_demand"),
     }));
+    if let Some(obj) = base.as_object_mut() {
+        obj.insert(
+            "proactivePosture".to_string(),
+            json!(profile.effective_proactive_posture()),
+        );
+    }
     merge_autonomy_into_json(base, &agent_id)
 }
 
@@ -869,6 +926,43 @@ pub fn create_agent(request: Option<Value>) -> Value {
     let purpose = req.and_then(|r| r.get("purpose")).or_else(|| req.and_then(|r| r.get("brief"))).and_then(|v| v.as_str()).unwrap_or("");
     let options = parse_create_options(req);
     push_agent_with_options(name, engine, purpose, options)
+}
+
+fn resolve_agent_default_workspace_id(
+    req: Option<&Value>,
+    agent: &AgentProfile,
+) -> Option<String> {
+    if let Some(explicit) = req
+        .and_then(|r| r.get("workspaceId").or_else(|| r.get("workspace_id")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(explicit.to_string());
+    }
+    if agent.place_display_names.is_empty() {
+        return None;
+    }
+    let workspaces = crate::persist::workspaces()
+        .lock()
+        .map(|w| w.clone())
+        .unwrap_or_default();
+    for raw in &agent.place_display_names {
+        let place = raw.trim();
+        if place.is_empty() {
+            continue;
+        }
+        if let Some(ws) = workspaces.iter().find(|w| {
+            w.id == place
+                || w.display_name.eq_ignore_ascii_case(place)
+                || crate::persist::workspace_path(&w.id)
+                    .as_deref()
+                    .is_some_and(|p| p.eq_ignore_ascii_case(place))
+        }) {
+            return Some(ws.id.clone());
+        }
+    }
+    None
 }
 
 #[tauri::command]
@@ -906,6 +1000,34 @@ pub fn update_agent_profile(request: Option<Value>) -> Value {
         .and_then(|r| r.get("disabledPluginIds").or_else(|| r.get("disabledPluginIDs")))
         .and_then(|v| v.as_array())
         .map(|arr| arr.iter().filter_map(|s| s.as_str().map(String::from)).collect());
+    let proactive_posture_patch: Option<String> = match req
+        .and_then(|r| r.get("proactivePosture").or_else(|| r.get("proactive_posture")))
+    {
+        None | Some(Value::Null) => None,
+        Some(Value::String(raw)) => match normalize_proactive_posture(raw) {
+            Some(norm) => Some(norm.to_string()),
+            None => {
+                return json!({
+                    "error": format!("Invalid proactivePosture '{raw}'. Expected 'on_demand', 'proactive', or 'autonomous'."),
+                    "code": "invalid_proactive_posture",
+                    "valid": false
+                });
+            }
+        },
+        Some(_) => {
+            return json!({
+                "error": "Invalid proactivePosture value. Expected 'on_demand', 'proactive', or 'autonomous'.",
+                "code": "invalid_proactive_posture",
+                "valid": false
+            });
+        }
+    };
+    let sync_starter_routines = req
+        .and_then(|r| {
+            r.get("syncStarterRoutines")
+                .or_else(|| r.get("sync_starter_routines"))
+        })
+        .and_then(parse_optional_bool);
 
     let mut items = agents().lock().unwrap();
     if let Some(agent) = items.iter_mut().find(|a| a.id == agent_id) {
@@ -942,6 +1064,7 @@ pub fn update_agent_profile(request: Option<Value>) -> Value {
         if let Some(msg) = allow_agent_messaging {
             agent.allow_agent_messaging = Some(msg);
         }
+        let default_mode_changed = default_mode.is_some();
         if default_mode.is_some() {
             agent.default_mode = default_mode;
         }
@@ -964,9 +1087,42 @@ pub fn update_agent_profile(request: Option<Value>) -> Value {
         if let Some(plugins) = disabled_plugin_ids {
             agent.disabled_plugin_ids = plugins;
         }
+        let prev_posture = agent.effective_proactive_posture().to_string();
+        if let Some(next_posture_val) = proactive_posture_patch {
+            agent.proactive_posture = Some(next_posture_val);
+        }
+        let next_posture = agent.effective_proactive_posture().to_string();
+        let posture_changed = prev_posture != next_posture;
 
         let cloned = agent.clone();
         drop(items);
+        if let Some(ref new_mode) = cloned.default_mode {
+            let clean_mode = new_mode.trim();
+            if !clean_mode.is_empty() && default_mode_changed {
+                if let Ok(mut list) = threads().lock() {
+                    for thread in list.iter_mut() {
+                        if thread.get("profileId").and_then(Value::as_str) != Some(agent_id) {
+                            continue;
+                        }
+                        let tid = thread
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim();
+                        let is_running = !tid.is_empty() && crate::chat::is_turn_running(tid);
+                        let status_running = thread
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| matches!(s, "running" | "streaming"));
+                        if !is_running && !status_running {
+                            if let Some(obj) = thread.as_object_mut() {
+                                obj.insert("mode".to_string(), Value::String(clean_mode.to_string()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let mind_root = crate::agent_mind::agents_root();
         if let Some(req_val) = req {
             if let Some(raw_refs) = parse_string_list(Some(req_val), &["linkedSkillRefs", "linked_skill_refs"]) {
@@ -981,8 +1137,27 @@ pub fn update_agent_profile(request: Option<Value>) -> Value {
             }
         }
         persist();
+        let should_sync_starter = sync_starter_routines == Some(true)
+            || (posture_changed
+                && next_posture == "on_demand"
+                && sync_starter_routines != Some(false));
+        if should_sync_starter {
+            let default_ws_id = resolve_agent_default_workspace_id(req, &cloned);
+            crate::routines::ensure_starter_routine_for_posture(
+                &cloned.id,
+                &cloned.name,
+                &next_posture,
+                default_ws_id.as_deref(),
+            );
+        }
         let _ = crate::agent_mind::sync_agent_instructions(&mind_root, agent_id);
-        let base = serde_json::to_value(&cloned).unwrap_or_else(|_| agent_profile_json(agent_id));
+        let mut base = serde_json::to_value(&cloned).unwrap_or_else(|_| agent_profile_json(agent_id));
+        if let Some(obj) = base.as_object_mut() {
+            obj.insert(
+                "proactivePosture".to_string(),
+                json!(cloned.effective_proactive_posture()),
+            );
+        }
         return merge_autonomy_into_json(base, agent_id);
     }
     drop(items);
@@ -1324,24 +1499,77 @@ pub fn accept_agent_draft(request: Option<Value>) -> Value {
     let custom_name = req.and_then(|r| r.get("name")).and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
     let custom_brief = req.and_then(|r| r.get("brief")).and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
     let custom_engine = req.and_then(|r| r.get("engine")).and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
-    let options = parse_create_options(req);
+    let mut options = parse_create_options(req);
+    if let Some(raw_posture) =
+        req.and_then(|r| r.get("proactivePosture").or_else(|| r.get("proactive_posture")))
+    {
+        match raw_posture {
+            Value::Null => {}
+            Value::String(raw) => match normalize_proactive_posture(raw) {
+                Some(norm) => options.proactive_posture = Some(norm.to_string()),
+                None => {
+                    return json!({
+                        "error": format!("Invalid proactivePosture '{raw}'. Expected 'on_demand', 'proactive', or 'autonomous'."),
+                        "code": "invalid_proactive_posture",
+                        "valid": false
+                    });
+                }
+            },
+            _ => {
+                return json!({
+                    "error": "Invalid proactivePosture value. Expected 'on_demand', 'proactive', or 'autonomous'.",
+                    "code": "invalid_proactive_posture",
+                    "valid": false
+                });
+            }
+        }
+    }
+    let sync_starter_routines = req
+        .and_then(|r| {
+            r.get("syncStarterRoutines")
+                .or_else(|| r.get("sync_starter_routines"))
+        })
+        .and_then(parse_optional_bool);
 
     let mut drafts = read_json_array(&drafts_path());
     let position = drafts.iter().position(|draft| {
         draft.get("requestId").and_then(|v| v.as_str()) == Some(request_id) && !request_id.is_empty()
     });
     let Some(index) = position else {
-        return push_agent_with_options(
+        let created = push_agent_with_options(
             custom_name.unwrap_or("New Agent"),
             custom_engine.unwrap_or("antigravity"),
             custom_brief.unwrap_or(""),
             options,
         );
+        if sync_starter_routines == Some(true) {
+            if let (Some(aid), Some(aname), Some(posture)) = (
+                created.get("id").and_then(Value::as_str),
+                created.get("name").and_then(Value::as_str),
+                created.get("proactivePosture").and_then(Value::as_str),
+            ) {
+                let ws_id = req
+                    .and_then(|r| r.get("workspaceId").or_else(|| r.get("workspace_id")))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                crate::routines::ensure_starter_routine_for_posture(aid, aname, posture, ws_id);
+            }
+        }
+        return created;
     };
     if let Some(agent_id) = drafts[index].get("agentId").and_then(|v| v.as_str()) {
         if !agent_id.is_empty() {
             return agent_profile_json(agent_id);
         }
+    }
+    if options.proactive_posture.is_none() {
+        options.proactive_posture = drafts[index]
+            .get("proactivePosture")
+            .or_else(|| drafts[index].get("proactive_posture"))
+            .and_then(Value::as_str)
+            .and_then(normalize_proactive_posture)
+            .map(str::to_string);
     }
     let name = custom_name
         .map(|s| s.to_string())
@@ -1356,6 +1584,20 @@ pub fn accept_agent_draft(request: Option<Value>) -> Value {
         .or_else(|| drafts[index].get("engine").and_then(|v| v.as_str()).map(|s| s.to_string()))
         .unwrap_or_else(|| "antigravity".to_string());
     let created = push_agent_with_options(&name, &engine, &brief, options);
+    if sync_starter_routines == Some(true) {
+        if let (Some(aid), Some(aname), Some(posture)) = (
+            created.get("id").and_then(Value::as_str),
+            created.get("name").and_then(Value::as_str),
+            created.get("proactivePosture").and_then(Value::as_str),
+        ) {
+            let ws_id = req
+                .and_then(|r| r.get("workspaceId").or_else(|| r.get("workspace_id")))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            crate::routines::ensure_starter_routine_for_posture(aid, aname, posture, ws_id);
+        }
+    }
     drafts[index]["agentId"] = created.get("id").cloned().unwrap_or(Value::Null);
     drafts[index]["idempotencyKey"] = json!(idempotency_key);
     drafts[index]["cleanupPending"] = json!(false);
@@ -1435,7 +1677,10 @@ pub fn list_agent_rail_activity_sync(_request: Option<Value>) -> Vec<Value> {
         .map(|agent| {
             let mine: Vec<&Value> = thread_rows
                 .iter()
-                .filter(|thread| thread.get("profileId").and_then(|v| v.as_str()) == Some(agent.id.as_str()))
+                .filter(|thread| {
+                    thread.get("profileId").and_then(|v| v.as_str()) == Some(agent.id.as_str())
+                        && crate::chat::threads::archived_at_ms(thread).is_none()
+                })
                 .collect();
             let mut running_count = 0u64;
             let mut line = None;
@@ -1484,7 +1729,7 @@ pub fn list_agent_rail_activity_sync(_request: Option<Value>) -> Vec<Value> {
             }
             let items_summary = crate::agent_items::agent_items_rail_summary(&agent.id);
             let pending_suggestions = crate::agent_suggestions::pending_suggestions_count(&agent.id);
-            if items_summary.needs_you_count > 0 {
+            if items_summary.needs_you_count > 0 || items_summary.sensitive_approval_count > 0 {
                 needs_you = true;
             }
             let runtime_quota = crate::account_switcher::get_auto_switch_runtime_status(&agent.engine);
@@ -1537,6 +1782,8 @@ pub fn list_agent_rail_activity_sync(_request: Option<Value>) -> Vec<Value> {
                 "atUnixMs": at_unix_ms,
                 "needsYou": needs_you,
                 "needsYouCount": items_summary.needs_you_count,
+                "sensitiveApprovalCount": items_summary.sensitive_approval_count,
+                "sensitiveModules": items_summary.sensitive_modules,
                 "activeItemCount": items_summary.active_item_count,
                 "pendingSuggestionsCount": pending_suggestions,
                 "usageLimited": usage_limited,
@@ -2317,11 +2564,13 @@ pub fn export_agent_bundle_at(mind_root: &Path, agent_id: &str) -> Result<Value,
             "defaultProviderOptions": profile.default_provider_options,
             "placeDisplayNames": safe_places,
             "disabledPluginIds": profile.disabled_plugin_ids,
+            "proactivePosture": profile.effective_proactive_posture(),
             "linkedSkillRefs": linked_skill_refs,
             "toolPolicies": autonomy.tool_policies,
             "maxTurnsPerRun": autonomy.max_turns_per_run,
             "maxDurationSecs": autonomy.max_duration_secs,
             "failoverEngines": autonomy.failover_engines,
+            "sensitivePathRules": autonomy.sensitive_path_rules,
         },
         "skills": exported_skills,
         "knowledgePacks": exported_packs,
@@ -2388,6 +2637,11 @@ pub fn import_agent_bundle(request: Option<Value>) -> Result<Value, String> {
         "allowAgentMessaging": agent_obj.get("allowAgentMessaging").cloned().unwrap_or(Value::Null),
         "placeDisplayNames": agent_obj.get("placeDisplayNames").cloned().unwrap_or(json!([])),
         "disabledPluginIds": agent_obj.get("disabledPluginIds").cloned().unwrap_or(json!([])),
+        "proactivePosture": agent_obj
+            .get("proactivePosture")
+            .or_else(|| agent_obj.get("proactive_posture"))
+            .cloned()
+            .unwrap_or(Value::Null),
         "linkedSkillRefs": linked_refs,
     })));
     let new_id = created
@@ -2785,17 +3039,20 @@ mod tests {
             "avatar": "shield",
             "defaultModel": "gpt-5",
             "defaultMode": "readOnly",
-            "effort": "medium"
+            "effort": "medium",
+            "proactivePosture": "proactive"
         })));
         let id = accepted.get("id").and_then(Value::as_str).unwrap().to_string();
         assert_eq!(accepted.get("avatar").and_then(Value::as_str), Some("shield"));
         assert_eq!(accepted.get("defaultModel").and_then(Value::as_str), Some("gpt-5"));
         assert_eq!(accepted.get("defaultMode").and_then(Value::as_str), Some("readOnly"));
+        assert_eq!(accepted.get("proactivePosture").and_then(Value::as_str), Some("proactive"));
         let opts = accepted.get("defaultProviderOptions").and_then(Value::as_array).unwrap();
         assert!(opts.iter().any(|o| o.get("id").and_then(Value::as_str) == Some("effort") && o.get("value").and_then(Value::as_str) == Some("medium")));
 
         let mut items = agents().lock().unwrap();
         items.retain(|a| a.id != id);
+        let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&id));
     }
 
     #[test]
@@ -2907,7 +3164,7 @@ mod tests {
         assert_eq!(res["results"][0]["passed"], true);
         assert_eq!(res["results"][1]["passed"], false);
 
-        // 3. Bundle secret & path stripping + curated 20 templates
+        // 3. Bundle secret & path stripping + curated 25 templates
         let raw_secret = "Use key sk-testsecret12345 and Bearer abcdef99 in C:\\Users\\Dev\\secret\\repo or /home/dev/project.";
         let sanitized = strip_bundle_secrets_and_paths(raw_secret);
         assert!(!sanitized.contains("sk-testsecret12345"));
@@ -2919,14 +3176,19 @@ mod tests {
 
         let templates = list_curated_agent_templates();
         let tpl_arr = templates["templates"].as_array().unwrap();
-        assert_eq!(tpl_arr.len(), 20);
+        assert_eq!(tpl_arr.len(), 25);
+        assert!(tpl_arr.iter().any(|t| t["id"] == "workspace-chief-of-staff" && t["category"] == "proactive"));
+        assert!(tpl_arr.iter().any(|t| t["id"] == "odd-product-scout" && t["category"] == "proactive"));
+        assert!(tpl_arr.iter().any(|t| t["id"] == "hygiene-commit-steward" && t["category"] == "proactive"));
+        assert!(tpl_arr.iter().any(|t| t["id"] == "autonomous-delivery-watchdog" && t["category"] == "proactive"));
+        assert!(tpl_arr.iter().any(|t| t["id"] == "product-owner" && t["category"] == "proactive"));
         assert!(tpl_arr.iter().any(|t| t["id"] == "project-guardian" && t["engine"] == "antigravity"));
         assert!(tpl_arr.iter().any(|t| t["id"] == "ship-guard" && t["engine"] == "antigravity"));
         assert!(tpl_arr.iter().any(|t| t["id"] == "discovery-architect" && t["engine"] == "antigravity"));
         assert!(tpl_arr.iter().any(|t| t["id"] == "evolution-architect" && t["engine"] == "antigravity"));
         assert!(!tpl_arr.iter().any(|t| {
             let name = t["name"].as_str().unwrap_or("");
-            name.contains("Blind Judge") || name.contains("QA Hunter") || name.contains("Watchdog")
+            name.contains("Blind Judge") || name.contains("QA Hunter") || name == "Watchdog"
         }));
 
         let summary = get_agent_autonomy_summary(None);
@@ -2961,6 +3223,7 @@ mod tests {
             "maxTurnsPerRun": 12,
             "maxDurationSecs": 600,
             "failoverEngines": ["codex"],
+            "sensitivePathRules": ["deploy/prod/**", "deploy/prod/**", "  ", "db/migrations/*.sql"],
             "knowledgePacks": [{ "name": "Agents", "rootPath": ws_dir.to_string_lossy(), "globs": ["AGENTS.md"], "enabled": true }]
         })));
         let id = created["id"].as_str().unwrap().to_string();
@@ -2970,13 +3233,18 @@ mod tests {
         assert_eq!(created["linkedSkillRefs"], json!(["workspace:odd-workflow"]));
         assert_eq!(created["toolPolicies"]["shell"], "ask");
         assert_eq!(created["failoverEngines"], json!(["codex"]));
+        assert_eq!(
+            created["sensitivePathRules"],
+            json!(["deploy/prod/**", "db/migrations/*.sql"])
+        );
         assert_eq!(created["knowledgePacks"][0]["name"], "Agents");
 
         let updated = update_agent_profile(Some(json!({
             "agentId": id,
             "linkedSkillRefs": ["workspace:odd-workflow", "workspace:kite-delivery-loop"],
             "toolPolicies": { "shell": "deny", "filesystem_write": "ask", "ctx": "allow" },
-            "failoverEngines": ["claude-code"]
+            "failoverEngines": ["claude-code"],
+            "sensitivePathRules": ["infra/**", "src/billing/**"]
         })));
         assert_eq!(
             updated["linkedSkillRefs"],
@@ -2984,13 +3252,25 @@ mod tests {
         );
         assert_eq!(updated["toolPolicies"]["shell"], "deny");
         assert_eq!(updated["failoverEngines"], json!(["claude-code"]));
+        assert_eq!(
+            updated["sensitivePathRules"],
+            json!(["infra/**", "src/billing/**"])
+        );
 
         let bundle = export_agent_bundle(Some(json!({ "agentId": id }))).unwrap();
+        assert_eq!(
+            bundle["agent"]["sensitivePathRules"],
+            json!(["infra/**", "src/billing/**"])
+        );
         let imported = import_agent_bundle(Some(json!({ "bundle": bundle }))).unwrap();
         let imported_id = imported["agent"]["id"].as_str().unwrap().to_string();
         assert_eq!(imported["agent"]["reflectionMode"], "auto");
         assert_eq!(imported["agent"]["memoryBudget"], 3200);
         assert_eq!(imported["agent"]["toolPolicies"]["shell"], "deny");
+        assert_eq!(
+            imported["agent"]["sensitivePathRules"],
+            json!(["infra/**", "src/billing/**"])
+        );
         assert_eq!(
             imported["agent"]["linkedSkillRefs"],
             json!(["workspace:odd-workflow", "workspace:kite-delivery-loop"])
@@ -3137,5 +3417,274 @@ mod tests {
             );
         }
         assert_eq!(engines.len(), 29);
+    }
+
+    #[test]
+    fn sensitive_path_rules_cap_at_50_and_rail_forwards_sensitive_approvals() {
+        let many_rules: Vec<Value> = (0..75).map(|i| json!(format!("custom/rule-{i}/**"))).collect();
+        let mut cfg = AgentAutonomyConfig::default();
+        sanitize_autonomy_config_patch(&json!({ "sensitive_path_rules": many_rules }), &mut cfg);
+        assert_eq!(cfg.sensitive_path_rules.len(), 50);
+        assert_eq!(cfg.sensitive_path_rules[0], "custom/rule-0/**");
+        assert_eq!(cfg.sensitive_path_rules[49], "custom/rule-49/**");
+
+        let created = create_agent(Some(json!({
+            "name": "Rail Sensitive Agent",
+            "engine": "antigravity",
+            "brief": "Checks rail activity"
+        })));
+        let id = created["id"].as_str().unwrap().to_string();
+        let agents_root = crate::agent_mind::agents_root();
+        let upserted = crate::agent_items::upsert_sensitive_approval_work_item_at(
+            &agents_root,
+            crate::agent_items::SensitiveApprovalWorkItemRequest {
+                agent_id: id.clone(),
+                gate_kind: "live_tool_approval".to_string(),
+                title: "Approve Swarm edit".to_string(),
+                description: None,
+                question: Some("Allow?".to_string()),
+                linked_thread_id: Some("thr-rail-1".to_string()),
+                approval_request_id: Some("req-rail-1".to_string()),
+                linked_routine_id: None,
+                sensitive_modules: vec!["Swarm".to_string()],
+                target_paths: vec!["src-tauri/src/chat/swarm/mod.rs".to_string()],
+                command_preview: None,
+                diff_stat: None,
+                worktree_branch: None,
+                worktree_path: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(upserted["created"], true);
+
+        let rail = list_agent_rail_activity_sync(None);
+        let entry = rail
+            .iter()
+            .find(|r| r.get("agentId").and_then(Value::as_str) == Some(id.as_str()))
+            .expect("agent rail entry");
+        assert_eq!(entry["needsYou"], true);
+        assert_eq!(entry["sensitiveApprovalCount"], 1);
+        assert_eq!(entry["sensitiveModules"], json!(["Swarm"]));
+
+        agents().lock().unwrap().retain(|a| a.id != id);
+        let _ = std::fs::remove_dir_all(agents_root.join(&id));
+    }
+
+    #[test]
+    fn update_agent_profile_propagates_default_mode_to_idle_threads_only() {
+        let created = create_agent(Some(json!({
+            "name": "Mode Sync Agent",
+            "engine": "antigravity",
+            "brief": "Propagates mode",
+            "defaultMode": "supervised"
+        })));
+        let id = created["id"].as_str().unwrap().to_string();
+        let idle_tid = format!("thr-idle-{}", Uuid::new_v4());
+        let running_tid = format!("thr-run-{}", Uuid::new_v4());
+        let other_tid = format!("thr-other-{}", Uuid::new_v4());
+        {
+            let mut list = threads().lock().unwrap();
+            list.push(json!({ "id": idle_tid, "profileId": id, "mode": "supervised", "status": "idle" }));
+            list.push(json!({ "id": running_tid, "profileId": id, "mode": "supervised", "status": "running" }));
+            list.push(json!({ "id": other_tid, "profileId": "other-agent", "mode": "supervised", "status": "idle" }));
+        }
+
+        let updated = update_agent_profile(Some(json!({
+            "agentId": id,
+            "defaultMode": "fullAccess"
+        })));
+        assert_eq!(updated["defaultMode"], "fullAccess");
+
+        {
+            let list = threads().lock().unwrap();
+            let idle_mode = list.iter().find(|t| t["id"] == idle_tid).and_then(|t| t["mode"].as_str());
+            let run_mode = list.iter().find(|t| t["id"] == running_tid).and_then(|t| t["mode"].as_str());
+            let other_mode = list.iter().find(|t| t["id"] == other_tid).and_then(|t| t["mode"].as_str());
+            assert_eq!(idle_mode, Some("fullAccess"));
+            assert_eq!(run_mode, Some("supervised"));
+            assert_eq!(other_mode, Some("supervised"));
+            drop(list);
+        }
+
+        threads().lock().unwrap().retain(|t| {
+            let tid = t["id"].as_str().unwrap_or("");
+            tid != idle_tid && tid != running_tid && tid != other_tid
+        });
+        agents().lock().unwrap().retain(|a| a.id != id);
+        let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&id));
+    }
+
+    #[test]
+    fn canonical_tool_families_include_campaign_and_subagents() {
+        assert_eq!(CANONICAL_TOOL_FAMILIES.len(), 13);
+        assert!(CANONICAL_TOOL_FAMILIES.contains(&"campaign"));
+        assert!(CANONICAL_TOOL_FAMILIES.contains(&"subagents"));
+
+        let agent_id = format!("test-families-{}", Uuid::new_v4());
+        set_agent_tool_policy_allow(&agent_id, "campaign").expect("allow campaign family");
+        set_agent_tool_policy_allow(&agent_id, "subagents").expect("allow subagents family");
+        let cfg = load_agent_autonomy_config(&agent_id);
+        assert_eq!(cfg.tool_policies.get("campaign").map(String::as_str), Some("allow"));
+        assert_eq!(cfg.tool_policies.get("subagents").map(String::as_str), Some("allow"));
+    }
+
+    #[test]
+    fn proactive_posture_create_update_validation_and_starter_sync() {
+        assert_eq!(normalize_proactive_posture("  PROACTIVE "), Some("proactive"));
+        assert_eq!(normalize_proactive_posture("Autonomous"), Some("autonomous"));
+        assert_eq!(normalize_proactive_posture("on_demand"), Some("on_demand"));
+        assert_eq!(normalize_proactive_posture("turbo"), None);
+        assert_eq!(normalize_proactive_posture(""), None);
+
+        let default_agent = create_agent(Some(json!({
+            "name": "Default Posture Agent",
+            "engine": "antigravity",
+            "brief": "Checks default posture"
+        })));
+        let default_id = default_agent["id"].as_str().unwrap().to_string();
+        assert_eq!(default_agent["proactivePosture"], "on_demand");
+
+        let proactive_agent = create_agent(Some(json!({
+            "name": "Proactive Posture Agent",
+            "engine": "antigravity",
+            "brief": "Checks proactive posture",
+            "proactivePosture": "  PROACTIVE "
+        })));
+        let proactive_id = proactive_agent["id"].as_str().unwrap().to_string();
+        assert_eq!(proactive_agent["proactivePosture"], "proactive");
+
+        // Invalid posture is rejected cleanly without mutating the stored profile
+        let invalid = update_agent_profile(Some(json!({
+            "agentId": proactive_id,
+            "proactivePosture": "hyper_auto"
+        })));
+        assert_eq!(invalid["valid"], false);
+        assert_eq!(invalid["code"], "invalid_proactive_posture");
+        assert!(invalid["error"].as_str().is_some());
+        assert_eq!(agent_profile_json(&proactive_id)["proactivePosture"], "proactive");
+
+        // Valid posture update + syncStarterRoutines
+        let updated = update_agent_profile(Some(json!({
+            "agentId": default_id,
+            "proactivePosture": "autonomous",
+            "syncStarterRoutines": true
+        })));
+        assert_eq!(updated["proactivePosture"], "autonomous");
+        assert_eq!(agent_profile_json(&default_id)["proactivePosture"], "autonomous");
+        let has_starter = crate::persist::routines()
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.get("agentId").and_then(Value::as_str) == Some(default_id.as_str()));
+        assert!(
+            has_starter,
+            "syncStarterRoutines: true should ensure a starter routine for autonomous posture"
+        );
+
+        // Reverting back to on_demand WITHOUT syncStarterRoutines must pause starterPosture routines
+        let reverted = update_agent_profile(Some(json!({
+            "agentId": default_id,
+            "proactivePosture": "on_demand"
+        })));
+        assert_eq!(reverted["proactivePosture"], "on_demand");
+        let starter_still_enabled = crate::persist::routines()
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| {
+                r.get("agentId").and_then(Value::as_str) == Some(default_id.as_str())
+                    && r.get("starterPosture").and_then(Value::as_bool) == Some(true)
+                    && r.get("enabled").and_then(Value::as_bool) == Some(true)
+            });
+        assert!(
+            !starter_still_enabled,
+            "reverting posture to on_demand must pause starterPosture routines even without syncStarterRoutines"
+        );
+
+        crate::persist::routines()
+            .lock()
+            .unwrap()
+            .retain(|r| r.get("agentId").and_then(Value::as_str) != Some(default_id.as_str()));
+        agents()
+            .lock()
+            .unwrap()
+            .retain(|a| a.id != default_id && a.id != proactive_id);
+        let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&default_id));
+        let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&proactive_id));
+    }
+
+    #[test]
+    fn list_agent_rail_activity_counts_idle_unread_and_excludes_archived_or_child_threads() {
+        crate::persist::initial_state();
+        let created = create_agent(Some(json!({
+            "name": "Rail Unread Tester",
+            "engine": "antigravity",
+            "brief": "Tests unread dot counting"
+        })));
+        let aid = created["id"].as_str().unwrap().to_string();
+        let t_unread_1 = format!("t-rail-u1-{}", Uuid::new_v4().simple());
+        let t_unread_2 = format!("t-rail-u2-{}", Uuid::new_v4().simple());
+        let t_archived = format!("t-rail-arch-{}", Uuid::new_v4().simple());
+        let t_child = format!("t-rail-child-{}", Uuid::new_v4().simple());
+        let t_running = format!("t-rail-run-{}", Uuid::new_v4().simple());
+
+        {
+            let mut list = threads().lock().unwrap();
+            list.push(json!({
+                "id": t_unread_1,
+                "profileId": aid,
+                "title": "Routine: Morning Sync",
+                "status": "idle",
+                "unread": true,
+                "items": []
+            }));
+            list.push(json!({
+                "id": t_unread_2,
+                "profileId": aid,
+                "title": "Direct Chat",
+                "status": "idle",
+                "unread": true,
+                "items": []
+            }));
+            list.push(json!({
+                "id": t_archived,
+                "profileId": aid,
+                "title": "Routine: Archived Quiet",
+                "status": "idle",
+                "unread": true,
+                "archivedAtUnixMs": 1_700_000_000_000i64,
+                "items": []
+            }));
+            list.push(json!({
+                "id": t_child,
+                "profileId": aid,
+                "title": "Side Chat",
+                "status": "idle",
+                "unread": true,
+                "sideChat": true,
+                "items": []
+            }));
+            list.push(json!({
+                "id": t_running,
+                "profileId": aid,
+                "title": "Active Run",
+                "status": "running",
+                "unread": true,
+                "items": []
+            }));
+        }
+
+        let rows = list_agent_rail_activity_sync(None);
+        let row = rows
+            .iter()
+            .find(|r| r.get("agentId").and_then(Value::as_str) == Some(aid.as_str()))
+            .expect("agent rail row should exist");
+        assert_eq!(row["unreadCount"], json!(2));
+
+        threads().lock().unwrap().retain(|t| {
+            t.get("profileId").and_then(Value::as_str) != Some(aid.as_str())
+        });
+        agents().lock().unwrap().retain(|a| a.id != aid);
+        let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&aid));
     }
 }

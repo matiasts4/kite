@@ -5,13 +5,12 @@
 
 #[path = "../dispatch/cli_wire.rs"]
 mod cli_wire;
-#[path = "../ctx_cli.rs"]
-mod ctx_cli;
+pub use kite_cli_core::ctx_cli;
 pub use kite_exec as hidden_exec;
 #[path = "../dispatch/mcp_proxy_stdio.rs"]
 mod mcp_proxy_stdio;
-#[path = "../user_path.rs"]
-mod user_path;
+pub use kite_cli_core::sensitive_guard;
+pub use kite_cli_core::user_path;
 
 mod persist {
     use std::path::PathBuf;
@@ -243,7 +242,7 @@ fn main() {
         std::process::exit(code);
     }
     if args.get(1).map(String::as_str) == Some("ctx") {
-        let code = ctx_cli::run_ctx_cli(&args[2..]);
+        let code = ctx_cli::run_ctx_cli_with_roaming_dir(&args[2..], &persist::roaming_app_dir());
         std::process::exit(code);
     }
     if args.get(1).map(String::as_str) == Some("plugin") {

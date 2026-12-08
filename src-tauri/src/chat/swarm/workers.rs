@@ -42,9 +42,9 @@ pub(super) fn invoke_launcher(
     }
 }
 
-pub(super) struct PreparedSwarmWorker {
-    pub(super) child_id: String,
-    pub(super) child_thread: Value,
+pub(crate) struct PreparedSwarmWorker {
+    pub(crate) child_id: String,
+    pub(crate) child_thread: Value,
     pub(super) provider: String,
     pub(super) model: Option<String>,
     pub(super) effort: Option<String>,
@@ -106,7 +106,7 @@ fn build_fork_context_digest(items: &[Value]) -> Option<String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn prepare_swarm_member_thread(
+pub(crate) fn prepare_swarm_member_thread(
     coord_thread_id: &str,
     swarm_id: &str,
     name: &str,
@@ -121,10 +121,14 @@ pub(super) fn prepare_swarm_member_thread(
     fork_source_thread_id: Option<&str>,
     fallback_cwd: Option<&str>,
 ) -> Result<PreparedSwarmWorker, DispatchError> {
-    let (coord_provider, coord_model, coord_ws_id, coord_raw_cwd) = threads()
+    let (coord_provider, coord_model, coord_ws_id, coord_raw_cwd, coord_routine_id) = threads()
         .lock()
         .ok()
         .map(|all| {
+            let rid = crate::chat::runtime::pipeline::resolve_thread_routine_id_from_list(
+                &all,
+                coord_thread_id,
+            );
             if let Some(c) = all
                 .iter()
                 .find(|t| t.get("id").and_then(Value::as_str) == Some(coord_thread_id))
@@ -137,12 +141,12 @@ pub(super) fn prepare_swarm_member_thread(
                     .or_else(|| c.get("workingDirectory"))
                     .and_then(Value::as_str)
                     .map(str::to_string);
-                (cp, cm, cws, ccwd)
+                (cp, cm, cws, ccwd, rid)
             } else {
-                (None, None, None, None)
+                (None, None, None, None, rid)
             }
         })
-        .unwrap_or((None, None, None, None));
+        .unwrap_or((None, None, None, None, None));
     let coord_cwd = coord_raw_cwd.or_else(|| coord_ws_id.as_deref().and_then(workspace_path));
 
     let explicit_model_override = model_override
@@ -246,6 +250,9 @@ pub(super) fn prepare_swarm_member_thread(
     child["workspaceMode"] = json!(workspace_mode);
     if let Some(r) = role_label {
         child["subagentRole"] = json!(r);
+    }
+    if let Some(ref rid) = coord_routine_id {
+        child["routineId"] = json!(rid);
     }
     let requires_user_plugins = agent_profile_requires_user_plugins(profile_id);
     let resolved_tier = resolve_subagent_daemon_tier(role_label, None, requires_user_plugins);

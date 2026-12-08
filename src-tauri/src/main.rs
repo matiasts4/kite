@@ -19,7 +19,7 @@ pub mod window;
 pub mod session;
 pub mod session_resolver;
 pub mod terminal;
-pub mod vt_engine;
+pub use kite_vt as vt_engine;
 pub mod agents;
 pub mod agent_campaigns;
 pub mod agent_groups;
@@ -32,15 +32,17 @@ pub mod workspaces;
 pub mod chat;
 pub mod chat_attachments;
 pub mod chat_commands;
-pub mod android_policy;
+pub use kite_browser_core::android_policy;
 pub mod android_qa;
 pub mod browser;
-pub mod browser_policy;
-pub mod browser_discovery;
-pub mod browser_cdp_dom;
+pub use kite_browser_core::policy as browser_policy;
+pub use kite_browser_core::discovery as browser_discovery;
+pub use kite_browser_core::cdp_dom as browser_cdp_dom;
 pub mod browser_cdp;
 pub mod files;
 pub mod routines;
+pub mod routines_safety;
+pub use kite_cli_core::sensitive_guard;
 pub mod notifications;
 pub mod dictation;
 pub mod local_tasks;
@@ -59,6 +61,7 @@ pub mod context_monitor;
 pub mod headroom_monitor;
 pub mod acp;
 pub mod odd_tasks;
+pub mod roadmap;
 pub mod show_canvas;
 pub mod operator_runtime;
 pub mod audio_ducking;
@@ -72,10 +75,10 @@ pub mod agent_maintenance;
 pub mod dispatch;
 pub mod dispatch_wire;
 pub mod subagent_settings;
-pub mod core_wire;
+pub use kite_cli_core::core_wire;
 pub mod core_daemon;
 pub mod ctx_bridge;
-pub mod user_path;
+pub use kite_cli_core::user_path;
 pub mod voice_audio;
 pub mod voice_realtime;
 pub mod remote;
@@ -518,9 +521,7 @@ fn main() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             log_trace("Single instance hook triggered: focusing main window");
             if let Some(w) = app.get_webview_window("main") {
-                let _ = w.show();
-                let _ = w.unminimize();
-                let _ = w.set_focus();
+                crate::window::present_main_window(&w, false);
             }
         }));
     }
@@ -558,9 +559,7 @@ fn main() {
                 } else if cfg!(debug_assertions) {
                     let _ = w.set_title("Kite Code (Dev)");
                 }
-                let _ = w.unminimize();
-                let _ = w.show();
-                let _ = w.set_focus();
+                crate::window::present_main_window(&w, true);
             }
             #[cfg(debug_assertions)]
             reload_main_when_vite_is_up(app.handle().clone());
@@ -909,6 +908,8 @@ fn main() {
             stage_terminal_clipboard_image,
             stage_workspace_changes,
             start_agent_chat_turn,
+            sync_voice_turn_to_thread,
+            get_agent_voice_context,
             start_agent_install,
             start_agent_voice_create,
             start_chat_turn,
@@ -1008,6 +1009,7 @@ fn main() {
             update_odd_task_status,
             get_odd_task_content,
             odd_tasks::scan_odd_specs,
+            roadmap::scan_project_roadmap,
             show_list_views,
             show_get_view,
             show_canvas::commands::show_list_versions,
@@ -1109,6 +1111,17 @@ fn main() {
             ctx_bridge::ctx_read_compact,
             ctx_bridge::ctx_search,
             ctx_bridge::ctx_project_pulse,
+            ctx_bridge::ctx_exec,
+            ctx_bridge::project_memory_context,
+            ctx_bridge::project_memory_search,
+            ctx_bridge::project_memory_get,
+            ctx_bridge::project_memory_save,
+            ctx_bridge::project_memory_relate,
+            ctx_bridge::project_memory_pin,
+            ctx_bridge::project_memory_review_list,
+            ctx_bridge::project_memory_mark_reviewed,
+            ctx_bridge::project_memory_sync_odds,
+            ctx_bridge::project_memory_import_db,
             audio_ducking::probe_microphone_privacy_status,
             voice_audio::voice_audio_list_devices,
             voice_audio::voice_audio_start_capture,
@@ -1126,6 +1139,7 @@ fn main() {
             voice_realtime::voice_realtime_status,
             voice_realtime::voice_realtime_set_muted,
             voice_realtime::voice_realtime_send_text,
+            voice_realtime::voice_realtime_update_instructions,
             voice_audio::call_receipts::voice_call_receipt_save,
             voice_audio::call_receipts::voice_call_receipt_list,
             voice_audio::call_receipts::voice_call_receipt_get,

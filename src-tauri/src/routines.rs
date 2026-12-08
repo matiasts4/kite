@@ -32,6 +32,9 @@ const MS_PER_DAY: i64 = 86_400_000;
 const INVALID_REQUEST: &str = "Routine request is invalid.";
 const DEFAULT_PERMISSION_MODE: &str = "readOnly";
 const ROUTINE_TICK_INTERVAL_SECS: u64 = 20;
+const SESSION_OPEN_MIN_COOLDOWN_MS: i64 = 4 * MS_PER_HOUR;
+const MAX_LINKED_SKILL_REFS: usize = 12;
+const MAX_LINKED_SKILLS_PROMPT_CHARS: usize = 24_000;
 
 type RoutineResult<T> = Result<T, RoutineCommandError>;
 
@@ -108,12 +111,13 @@ pub(crate) fn is_heartbeat_ok(output: &str) -> bool {
     }
 }
 
-pub const SUPPORTED_EVENT_KINDS: [&str; 5] = [
+pub const SUPPORTED_EVENT_KINDS: [&str; 6] = [
     "on_git_commit",
     "on_branch_change",
     "on_task_state_change",
     "on_teammate_message",
     "on_routine_complete",
+    "on_session_open",
 ];
 
 pub const SUPPORTED_OUTPUT_ACTIONS: [&str; 4] = [
@@ -138,6 +142,14 @@ pub struct RoutineRunRecord {
     pub changed_files_count: i64,
     pub retry_attempt: i64,
     pub error: Option<String>,
+    #[serde(default)]
+    pub worktree_branch: Option<String>,
+    #[serde(default)]
+    pub worktree_path: Option<String>,
+    #[serde(default)]
+    pub commit_sha: Option<String>,
+    #[serde(default)]
+    pub approval_item_id: Option<String>,
 }
 
 /// Zero-dependency 5-field UTC cron schedule (`min hour dom month dow`).
@@ -436,6 +448,7 @@ fn validate_cadence(value: Option<&Value>) -> RoutineResult<Value> {
             }
             Ok(out)
         }
+        Some("on_session_open") => Ok(json!({ "kind": "on_session_open" })),
         _ => Err(invalid("Routine cadence is invalid.")),
     }
 }
@@ -510,6 +523,23 @@ fn validate_precheck_command(value: Option<&Value>) -> RoutineResult<Option<Stri
     }
 }
 
+fn validate_precheck_expect(value: Option<&Value>) -> RoutineResult<String> {
+    match value {
+        None | Some(Value::Null) => Ok("zero".to_string()),
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed == "zero" {
+                Ok("zero".to_string())
+            } else if trimmed == "nonzero" {
+                Ok("nonzero".to_string())
+            } else {
+                Err(invalid("Routine precheckExpect must be 'zero' or 'nonzero'."))
+            }
+        }
+        Some(_) => Err(invalid("Routine precheckExpect must be 'zero' or 'nonzero'.")),
+    }
+}
+
 fn validate_one_shot(value: Option<&Value>) -> RoutineResult<bool> {
     match value {
         None | Some(Value::Null) => Ok(false),
@@ -538,7 +568,10 @@ fn validate_routine_mode(value: Option<&Value>) -> RoutineResult<Option<String>>
             if trimmed.is_empty() {
                 return Ok(None);
             }
-            if matches!(trimmed, "standard" | "look_around" | "watch_pr") {
+            if matches!(
+                trimmed,
+                "standard" | "look_around" | "watch_pr" | "safe_background"
+            ) {
                 Ok(Some(trimmed.to_string()))
             } else {
                 Err(invalid("Routine mode is invalid."))
@@ -546,6 +579,108 @@ fn validate_routine_mode(value: Option<&Value>) -> RoutineResult<Option<String>>
         }
         Some(_) => Err(invalid("Routine mode is invalid.")),
     }
+}
+
+fn validate_background_preset(value: Option<&Value>) -> RoutineResult<Option<String>> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            if matches!(
+                trimmed,
+                "commit_safety" | "reference_cleanup" | "daily_commits" | "custom"
+            ) {
+                Ok(Some(trimmed.to_string()))
+            } else {
+                Err(invalid("Routine backgroundPreset is invalid."))
+            }
+        }
+        Some(_) => Err(invalid("Routine backgroundPreset is invalid.")),
+    }
+}
+
+fn validate_isolation_mode(value: Option<&Value>) -> RoutineResult<Option<String>> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            if matches!(trimmed, "none" | "worktree") {
+                Ok(Some(trimmed.to_string()))
+            } else {
+                Err(invalid("Routine isolationMode is invalid."))
+            }
+        }
+        Some(_) => Err(invalid("Routine isolationMode is invalid.")),
+    }
+}
+
+fn validate_commit_policy(value: Option<&Value>) -> RoutineResult<Option<String>> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            if matches!(trimmed, "none" | "local_only_guarded") {
+                Ok(Some(trimmed.to_string()))
+            } else {
+                Err(invalid("Routine commitPolicy is invalid."))
+            }
+        }
+        Some(_) => Err(invalid("Routine commitPolicy is invalid.")),
+    }
+}
+
+fn validate_sensitive_approval_policy(value: Option<&Value>) -> RoutineResult<Option<String>> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            if matches!(trimmed, "inherit_strict" | "always_ask") {
+                Ok(Some(trimmed.to_string()))
+            } else {
+                Err(invalid("Routine sensitiveApprovalPolicy is invalid."))
+            }
+        }
+        Some(_) => Err(invalid("Routine sensitiveApprovalPolicy is invalid.")),
+    }
+}
+
+fn validate_linked_skill_refs(value: Option<&Value>) -> RoutineResult<Vec<String>> {
+    let Some(val) = value else {
+        return Ok(Vec::new());
+    };
+    if val.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(arr) = val.as_array() else {
+        return Err(invalid("Routine linkedSkillRefs must be an array."));
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        let Some(raw) = item.as_str() else {
+            return Err(invalid("Routine linkedSkillRefs entries must be strings."));
+        };
+        let normalized = crate::agent_mind::skills::validate_linked_skill_ref(raw)
+            .map_err(|err| invalid(&err.message))?;
+        if !out.iter().any(|existing| existing == &normalized) {
+            out.push(normalized);
+            if out.len() >= MAX_LINKED_SKILL_REFS {
+                break;
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn effective_routine_mode(record: &Value) -> &str {
@@ -557,30 +692,158 @@ fn effective_routine_mode(record: &Value) -> &str {
         .unwrap_or("standard")
 }
 
+fn effective_background_preset(record: &Value) -> Option<&str> {
+    record
+        .get("backgroundPreset")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn effective_isolation_mode(record: &Value) -> &str {
+    if effective_routine_mode(record) != "safe_background" {
+        return "none";
+    }
+    if matches!(
+        effective_background_preset(record),
+        Some("commit_safety" | "daily_commits")
+    ) {
+        return "none";
+    }
+    match record.get("isolationMode").and_then(Value::as_str).map(str::trim) {
+        Some("none") => "none",
+        Some("worktree") => "worktree",
+        _ => "worktree",
+    }
+}
+
+fn effective_precheck_expect(record: &Value) -> &str {
+    match record.get("precheckExpect").and_then(Value::as_str).map(str::trim) {
+        Some("nonzero") => "nonzero",
+        _ => "zero",
+    }
+}
+
+fn effective_commit_policy(record: &Value) -> &str {
+    if effective_background_preset(record) == Some("commit_safety") {
+        return "none";
+    }
+    match record.get("commitPolicy").and_then(Value::as_str).map(str::trim) {
+        Some("local_only_guarded") => "local_only_guarded",
+        _ => "none",
+    }
+}
+
 fn effective_permission_mode(record: &Value) -> String {
-    if effective_routine_mode(record) == "look_around" {
+    if effective_routine_mode(record) == "look_around"
+        || effective_background_preset(record) == Some("commit_safety")
+    {
         return "readOnly".to_string();
     }
     validate_permission_mode(record.get("permissionMode"))
         .unwrap_or_else(|_| DEFAULT_PERMISSION_MODE.to_string())
 }
 
-fn compile_routine_prompt(agent_id: &str, record: &Value) -> String {
+fn render_linked_skills_block(record: &Value, cwd: Option<&Path>) -> String {
+    let refs = validate_linked_skill_refs(record.get("linkedSkillRefs")).unwrap_or_default();
+    if refs.is_empty() {
+        return String::new();
+    }
+    let home = crate::chat::utils::user_home_dir();
+    let mut blocks = Vec::new();
+    let mut total_chars = 0usize;
+    for ref_key in refs {
+        let Ok(loaded) =
+            crate::agent_mind::skills::read_linked_skill_content(&ref_key, cwd, &home)
+        else {
+            continue;
+        };
+        let (eligible, _) = crate::agent_mind::skills::check_skill_eligibility(&loaded.frontmatter);
+        if !eligible {
+            continue;
+        }
+        let title = loaded
+            .frontmatter
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&loaded.id);
+        let mut entry = format!("### Skill: {title} ({})", loaded.ref_key);
+        if let Some(desc) = loaded
+            .frontmatter
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            entry.push('\n');
+            entry.push_str(desc);
+        }
+        let body = loaded.body.trim();
+        if !body.is_empty() {
+            entry.push('\n');
+            entry.push_str(body);
+        }
+        let entry_chars = entry.chars().count();
+        if total_chars + entry_chars > MAX_LINKED_SKILLS_PROMPT_CHARS && !blocks.is_empty() {
+            break;
+        }
+        total_chars += entry_chars;
+        blocks.push(entry);
+    }
+    blocks.join("\n\n")
+}
+
+fn compile_routine_prompt_with_root_at(root: &Path, agent_id: &str, record: &Value) -> String {
     let base = record
         .get("prompt")
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim();
-    if effective_routine_mode(record) == "look_around" {
-        let suffix = crate::agent_suggestions::build_look_around_instruction_suffix(agent_id);
-        if base.is_empty() {
-            suffix
-        } else {
-            format!("{base}\n\n{suffix}")
-        }
-    } else {
-        base.to_string()
+    let workspace = record.get("workspaceId").and_then(Value::as_str);
+    let cwd = resolve_routine_cwd_for_agent(Some(agent_id), workspace);
+    let mode = effective_routine_mode(record);
+
+    let mut sections: Vec<String> = Vec::new();
+    if !base.is_empty() {
+        sections.push(base.to_string());
     }
+    if mode == "look_around" {
+        let suffix = crate::agent_suggestions::build_look_around_instruction_suffix_with_workspace_at(
+            root,
+            agent_id,
+            cwd.as_deref(),
+        );
+        if !suffix.trim().is_empty() {
+            sections.push(suffix);
+        }
+    } else if mode == "safe_background" {
+        let skills_block = render_linked_skills_block(record, cwd.as_deref());
+        let suffix = crate::routines_safety::build_safe_background_instruction_suffix(
+            effective_background_preset(record),
+            effective_isolation_mode(record),
+            effective_commit_policy(record),
+            &skills_block,
+        );
+        if !suffix.trim().is_empty() {
+            sections.push(suffix);
+        }
+    }
+    let learned = crate::agent_mind::learning::render_learned_guardrails_section_for_routine(
+        root,
+        agent_id,
+        cwd.as_deref(),
+        1_200,
+    );
+    if !learned.trim().is_empty() {
+        sections.push(learned.trim_end().to_string());
+    }
+    sections.join("\n\n")
+}
+
+fn compile_routine_prompt(agent_id: &str, record: &Value) -> String {
+    compile_routine_prompt_with_root_at(&crate::agent_mind::agents_root(), agent_id, record)
 }
 
 pub(crate) fn is_routine_expired(record: &Value, now: i64) -> bool {
@@ -610,38 +873,81 @@ pub(crate) fn apply_oneshot_disable_in_list(
     false
 }
 
-fn resolve_routine_cwd(workspace: Option<&str>) -> Option<PathBuf> {
-    let ws = workspace.map(str::trim).filter(|s| !s.is_empty())?;
-    if let Some(mapped) = crate::persist::workspace_path(ws) {
-        let pb = PathBuf::from(mapped);
-        if pb.is_dir() {
-            return Some(pb);
+fn resolve_routine_cwd_for_agent(agent_id: Option<&str>, workspace: Option<&str>) -> Option<PathBuf> {
+    let stores_ready = crate::persist::stores_initialized();
+    if let Some(ws) = workspace.map(str::trim).filter(|s| !s.is_empty()) {
+        if stores_ready {
+            if let Some(mapped) = crate::persist::workspace_path(ws) {
+                let pb = PathBuf::from(mapped);
+                if pb.is_dir() {
+                    return Some(pb);
+                }
+            }
+        }
+        let direct = PathBuf::from(ws);
+        if direct.is_dir() {
+            return Some(direct);
+        }
+        if stores_ready {
+            for candidate in crate::persist::list_workspaces_snapshot() {
+                if candidate.id == ws || candidate.display_name.eq_ignore_ascii_case(ws) {
+                    if let Some(mapped) = crate::persist::workspace_path(&candidate.id) {
+                        let pb = PathBuf::from(mapped);
+                        if pb.is_dir() {
+                            return Some(pb);
+                        }
+                    }
+                }
+            }
         }
     }
-    let direct = PathBuf::from(ws);
-    if direct.is_dir() {
-        return Some(direct);
+
+    if !stores_ready {
+        return None;
     }
+
+    if let Some(aid) = agent_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let agent_home = crate::agent_mind::get_agent_home_dir(aid);
+        let agent_home_canon = agent_home.canonicalize().unwrap_or(agent_home);
+        for root in crate::agents::resolve_agent_authorized_roots(Some(aid), None) {
+            let root_canon = root.canonicalize().unwrap_or_else(|_| root.clone());
+            if root_canon != agent_home_canon && root.is_dir() {
+                return Some(root);
+            }
+        }
+    }
+
+    for candidate in crate::persist::list_workspaces_snapshot() {
+        if let Some(mapped) = crate::persist::workspace_path(&candidate.id) {
+            let pb = PathBuf::from(mapped);
+            if pb.is_dir() {
+                return Some(pb);
+            }
+        }
+    }
+
     None
 }
 
-pub(crate) fn run_precheck_command(
+fn resolve_routine_cwd(workspace: Option<&str>) -> Option<PathBuf> {
+    resolve_routine_cwd_for_agent(None, workspace)
+}
+
+fn run_precheck_command_status(
     command: &str,
     cwd: Option<&Path>,
     timeout: Duration,
-) -> Result<(), (i32, String)> {
+) -> Result<i32, String> {
     #[cfg(windows)]
     let mut cmd = {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let mut c = std::process::Command::new("cmd.exe");
+        let mut c = crate::hidden_exec::hidden_command("cmd.exe");
         c.arg("/S").arg("/C").raw_arg(format!("\"{command}\""));
-        c.creation_flags(CREATE_NO_WINDOW);
         c
     };
     #[cfg(not(windows))]
     let mut cmd = {
-        let mut c = std::process::Command::new("sh");
+        let mut c = crate::hidden_exec::hidden_command("sh");
         c.arg("-c").arg(command);
         c
     };
@@ -656,7 +962,7 @@ pub(crate) fn run_precheck_command(
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(err) => {
-            return Err((-1, format!("Precheck exited with code -1 (0 tokens used): {err}")));
+            return Err(format!("Precheck exited with code -1 (0 tokens used): {err}"));
         }
     };
 
@@ -664,22 +970,15 @@ pub(crate) fn run_precheck_command(
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                if status.success() {
-                    return Ok(());
-                }
-                let code = status.code().unwrap_or(-1);
-                return Err((code, format!("Precheck exited with code {code} (0 tokens used)")));
+                return Ok(status.code().unwrap_or(-1));
             }
             Ok(None) => {
                 if started.elapsed() >= timeout {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err((
-                        -1,
-                        format!(
-                            "Precheck exited with code -1 (0 tokens used): timed out after {}s",
-                            timeout.as_secs()
-                        ),
+                    return Err(format!(
+                        "Precheck exited with code -1 (0 tokens used): timed out after {}s",
+                        timeout.as_secs()
                     ));
                 }
                 std::thread::sleep(Duration::from_millis(25));
@@ -687,10 +986,107 @@ pub(crate) fn run_precheck_command(
             Err(err) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err((-1, format!("Precheck exited with code -1 (0 tokens used): {err}")));
+                return Err(format!("Precheck exited with code -1 (0 tokens used): {err}"));
             }
         }
     }
+}
+
+pub(crate) fn run_precheck_command(
+    command: &str,
+    cwd: Option<&Path>,
+    timeout: Duration,
+) -> Result<(), (i32, String)> {
+    match run_precheck_command_status(command, cwd, timeout) {
+        Ok(0) => Ok(()),
+        Ok(code) => Err((code, format!("Precheck exited with code {code} (0 tokens used)"))),
+        Err(msg) => Err((-1, msg)),
+    }
+}
+
+pub(crate) fn run_precheck_command_with_expect(
+    command: &str,
+    cwd: Option<&Path>,
+    timeout: Duration,
+    expect: &str,
+) -> Result<(), (i32, String)> {
+    match (expect, run_precheck_command_status(command, cwd, timeout)) {
+        ("nonzero", Ok(0)) => Err((
+            0,
+            "Precheck exited with code 0 (clean, 0 tokens used)".to_string(),
+        )),
+        ("nonzero", Ok(_nonzero)) => Ok(()),
+        ("nonzero", Err(msg)) => Err((-1, msg)),
+        (_, Ok(0)) => Ok(()),
+        (_, Ok(code)) => Err((code, format!("Precheck exited with code {code} (0 tokens used)"))),
+        (_, Err(msg)) => Err((-1, msg)),
+    }
+}
+
+fn evaluate_routine_precheck(
+    routine: &Value,
+    agent_id: &str,
+    workspace: Option<&str>,
+) -> RoutineResult<Result<Option<String>, (i32, String)>> {
+    let cwd = resolve_routine_cwd_for_agent(Some(agent_id), workspace);
+    let preset = effective_background_preset(routine);
+    let precheck_cmd = validate_precheck_command(routine.get("precheckCommand"))?;
+    let precheck_expect = effective_precheck_expect(routine);
+
+    if preset == Some("commit_safety")
+        && matches!(precheck_cmd.as_deref(), None | Some("git status --porcelain"))
+    {
+        if let Some(dir) = cwd.as_deref() {
+            let head_sha = read_git_head_sha(dir).ok();
+            let dirty = crate::routines_safety::collect_repo_uncommitted_files(dir).unwrap_or_default();
+            let prev_fp = routine
+                .get("lastPrecheckFingerprint")
+                .and_then(Value::as_str);
+            if dirty.is_empty() && head_sha.is_some() && head_sha.as_deref() == prev_fp {
+                return Ok(Err((
+                    0,
+                    "Precheck skipped: repository clean and HEAD unchanged since last audit (0 tokens used)".to_string(),
+                )));
+            }
+            return Ok(Ok(head_sha));
+        }
+        return Ok(Ok(None));
+    }
+
+    if (preset == Some("daily_commits")
+        && matches!(precheck_cmd.as_deref(), None | Some("git status --porcelain")))
+        || (precheck_cmd.as_deref() == Some("git status --porcelain")
+            && precheck_expect == "nonzero")
+    {
+        if let Some(dir) = cwd.as_deref() {
+            return match crate::routines_safety::collect_repo_uncommitted_files(dir) {
+                Ok(files) if files.is_empty() => Ok(Err((
+                    0,
+                    "Precheck skipped: working tree is clean (0 tokens used)".to_string(),
+                ))),
+                Ok(_) => Ok(Ok(None)),
+                Err(err) => Ok(Err((-1, format!("Precheck skipped (0 tokens used): {err}")))),
+            };
+        }
+        return Ok(Err((
+            -1,
+            "Precheck skipped: workspace directory unavailable (0 tokens used)".to_string(),
+        )));
+    }
+
+    if let Some(cmd) = precheck_cmd {
+        return match run_precheck_command_with_expect(
+            &cmd,
+            cwd.as_deref(),
+            Duration::from_secs(PRECHECK_TIMEOUT_SECS),
+            precheck_expect,
+        ) {
+            Ok(()) => Ok(Ok(None)),
+            Err(err) => Ok(Err(err)),
+        };
+    }
+
+    Ok(Ok(None))
 }
 
 // Older records stored `author` as `{ "kind": "user" }`; the UI contract is "builder" | "agent".
@@ -700,8 +1096,16 @@ fn normalize_record(record: &Value) -> Value {
         Some(Value::Object(object)) => object.get("kind").and_then(Value::as_str) == Some("agent"),
         _ => false,
     };
-    let permission_mode = validate_permission_mode(record.get("permissionMode"))
-        .unwrap_or_else(|_| DEFAULT_PERMISSION_MODE.to_string());
+    let permission_mode = if effective_routine_mode(record) == "look_around"
+        || effective_background_preset(record) == Some("commit_safety")
+    {
+        "readOnly".to_string()
+    } else {
+        validate_permission_mode(record.get("permissionMode"))
+            .unwrap_or_else(|_| DEFAULT_PERMISSION_MODE.to_string())
+    };
+    let linked_skills = validate_linked_skill_refs(record.get("linkedSkillRefs")).unwrap_or_default();
+    let precheck_expect = effective_precheck_expect(record).to_string();
     let mut normalized = record.clone();
     if let Some(object) = normalized.as_object_mut() {
         object.insert(
@@ -709,6 +1113,23 @@ fn normalize_record(record: &Value) -> Value {
             json!(if agent_authored { "agent" } else { "builder" }),
         );
         object.insert("permissionMode".to_string(), json!(permission_mode));
+        object.insert("linkedSkillRefs".to_string(), json!(linked_skills));
+        object.insert("precheckExpect".to_string(), json!(precheck_expect));
+        if effective_background_preset(record) == Some("commit_safety") {
+            object.insert("isolationMode".to_string(), json!("none"));
+            object.insert("commitPolicy".to_string(), json!("none"));
+        } else if effective_background_preset(record) == Some("daily_commits") {
+            object.insert("isolationMode".to_string(), json!("none"));
+            if object
+                .get("commitPolicy")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none()
+            {
+                object.insert("commitPolicy".to_string(), json!("local_only_guarded"));
+            }
+        }
     }
     normalized
 }
@@ -747,7 +1168,7 @@ fn next_run_after(cadence: &Value, from_ms: i64) -> i64 {
                 .unwrap_or("0 * * * *");
             return next_cron_after(expr, from_ms);
         }
-        Some("event") => {
+        Some("event" | "on_session_open") => {
             return from_ms.saturating_add(MS_PER_DAY * 365);
         }
         _ => {}
@@ -933,16 +1354,71 @@ impl Drop for InFlightRoutineGuard {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RoutineTurnSettlement {
+    Succeeded {
+        assistant_text: String,
+    },
+    WaitingApproval {
+        assistant_text: String,
+    },
+    Failed {
+        timed_out: bool,
+        assistant_text: String,
+        error: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct WorktreeRunContext {
+    repo_root: PathBuf,
+    worktree_path: PathBuf,
+    worktree_branch: String,
+    base_sha: String,
+}
+
+fn classify_thread_settlement_status<F>(
+    status: &str,
+    assistant_text: String,
+    failure_msg: Option<String>,
+    thread_tail_fn: F,
+) -> RoutineTurnSettlement
+where
+    F: FnOnce() -> String,
+{
+    if status == "waiting" {
+        return RoutineTurnSettlement::WaitingApproval { assistant_text };
+    }
+    if status == "error" {
+        let err = failure_msg
+            .or_else(|| {
+                let tail = thread_tail_fn();
+                (!tail.trim().is_empty()).then_some(tail)
+            })
+            .unwrap_or_else(|| "Routine turn failed.".to_string());
+        return RoutineTurnSettlement::Failed {
+            timed_out: false,
+            assistant_text,
+            error: err,
+        };
+    }
+    RoutineTurnSettlement::Succeeded { assistant_text }
+}
+
 fn await_routine_turn_settlement(
     thread_id: &str,
     run_id: &str,
     timeout: Duration,
-) -> (bool, bool, String, Option<String>) {
+) -> RoutineTurnSettlement {
     let deadline = Instant::now() + timeout;
     let mut timed_out = false;
     {
         let Ok(mut live) = crate::chat::runtime::live_turns().lock() else {
-            return (false, false, String::new(), Some("live_turns lock poisoned".to_string()));
+            return RoutineTurnSettlement::Failed {
+                timed_out: false,
+                assistant_text: String::new(),
+                error: "live_turns lock poisoned".to_string(),
+            };
         };
         loop {
             let finished = match live.runs.get(run_id) {
@@ -959,7 +1435,11 @@ fn await_routine_turn_settlement(
             }
             let remaining = deadline.saturating_duration_since(now);
             let Ok((guard, wait_res)) = crate::chat::runtime::live_cv().wait_timeout(live, remaining) else {
-                return (false, false, String::new(), Some("live_cv wait failed".to_string()));
+                return RoutineTurnSettlement::Failed {
+                    timed_out: false,
+                    assistant_text: String::new(),
+                    error: "live_cv wait failed".to_string(),
+                };
             };
             live = guard;
             if wait_res.timed_out()
@@ -975,12 +1455,20 @@ fn await_routine_turn_settlement(
     if timed_out {
         crate::chat::cancel_turn(thread_id);
         let msg = format!("Routine turn timed out after {}s.", timeout.as_secs());
-        return (false, true, String::new(), Some(msg));
+        return RoutineTurnSettlement::Failed {
+            timed_out: true,
+            assistant_text: String::new(),
+            error: msg,
+        };
     }
 
     let (status, failure_msg) = {
         let Ok(all) = crate::persist::threads().lock() else {
-            return (false, false, String::new(), Some("threads lock poisoned".to_string()));
+            return RoutineTurnSettlement::Failed {
+                timed_out: false,
+                assistant_text: String::new(),
+                error: "threads lock poisoned".to_string(),
+            };
         };
         let thread = all
             .iter()
@@ -998,23 +1486,9 @@ fn await_routine_turn_settlement(
     };
 
     let assistant_text = crate::chat::subagents::extract_final_assistant_text(thread_id);
-    if status == "waiting" {
-        return (
-            false,
-            false,
-            assistant_text,
-            Some("Routine turn paused waiting for approval or user input.".to_string()),
-        );
-    }
-    if status == "error" {
-        let err = failure_msg.or_else(|| {
-            let tail = crate::dispatch_wire::protocol::thread_tail(thread_id);
-            (!tail.trim().is_empty()).then_some(tail)
-        });
-        return (false, false, assistant_text, err.or_else(|| Some("Routine turn failed.".to_string())));
-    }
-
-    (true, false, assistant_text, None)
+    classify_thread_settlement_status(&status, assistant_text, failure_msg, || {
+        crate::dispatch_wire::protocol::thread_tail(thread_id)
+    })
 }
 
 fn archive_quiet_routine_thread(thread_id: &str, now: i64) {
@@ -1034,6 +1508,7 @@ fn archive_quiet_routine_thread(thread_id: &str, now: i64) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn launch_routine_chat_turn(
     agent_id: &str,
     routine_id: &str,
@@ -1044,6 +1519,7 @@ fn launch_routine_chat_turn(
     workspace: Option<&str>,
     permission_mode: &str,
     agent_profile: Option<&crate::persist::AgentProfile>,
+    worktree_path: Option<&Path>,
 ) -> RoutineResult<(String, String)> {
     let thread = crate::chat::create_thread(
         Some(agent_id),
@@ -1063,7 +1539,11 @@ fn launch_routine_chat_turn(
         ));
     }
 
-    let mut patch = json!({ "provider": provider, "mode": permission_mode });
+    let mut patch = json!({
+        "provider": provider,
+        "mode": permission_mode,
+        "routineId": routine_id,
+    });
     if let Some(ag) = agent_profile {
         if let Some(model) = ag.default_model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             patch["model"] = json!(model);
@@ -1083,6 +1563,39 @@ fn launch_routine_chat_turn(
         }
     }
     crate::chat::configure_thread(&thread_id, &patch);
+
+    {
+        let mut updated = false;
+        if let Ok(mut all) = crate::persist::threads().lock() {
+            if let Some(t) = all
+                .iter_mut()
+                .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id.as_str()))
+            {
+                t["routineId"] = json!(routine_id);
+                t["titleOrigin"] = json!("routine");
+                if let Some(wt) = worktree_path {
+                    let wt_str = wt.to_string_lossy().to_string();
+                    t["workspaceMode"] = json!("branch");
+                    t["worktreePath"] = json!(wt_str);
+                    t["workingDirectory"] = json!(wt_str);
+                } else if let Some(cwd) = resolve_routine_cwd_for_agent(Some(agent_id), workspace) {
+                    if t.get("workingDirectory")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .is_none()
+                    {
+                        t["workingDirectory"] = json!(cwd.to_string_lossy().to_string());
+                    }
+                }
+                crate::chat::threads::touch(t);
+                updated = true;
+            }
+        }
+        if updated {
+            persist();
+        }
+    }
 
     let started = crate::chat::start_turn(
         &thread_id,
@@ -1106,6 +1619,371 @@ fn launch_routine_chat_turn(
     Ok((thread_id, run_id))
 }
 
+fn update_routine_run_metadata(
+    agent_id: &str,
+    routine_id: &str,
+    last_run_status: &str,
+    pending_approval_item_id: Option<&str>,
+    last_error: Option<&str>,
+) {
+    let updated = {
+        let mut list = routines().lock().unwrap();
+        if let Some(item) = list
+            .iter_mut()
+            .find(|item| is_routine(item, agent_id, routine_id))
+        {
+            item["lastRunStatus"] = json!(last_run_status);
+            item["pendingApprovalItemId"] = match pending_approval_item_id {
+                Some(id) if !id.trim().is_empty() => json!(id),
+                _ => Value::Null,
+            };
+            item["lastError"] = match last_error {
+                Some(err) if !err.trim().is_empty() => json!(err),
+                _ => Value::Null,
+            };
+            true
+        } else {
+            false
+        }
+    };
+    if updated {
+        persist();
+    }
+}
+
+fn find_active_approval_item_id_for_routine(
+    agent_id: &str,
+    routine_id: &str,
+    thread_id: &str,
+) -> Option<String> {
+    let listed = crate::agent_items::list_agent_work_items(Some(json!({
+        "agentId": agent_id,
+        "status": "needs_you",
+    })))
+    .ok()?;
+    let items = listed.get("items").and_then(Value::as_array)?;
+    for item in items {
+        let matches_routine =
+            item.get("linkedRoutineId").and_then(Value::as_str) == Some(routine_id);
+        let matches_thread =
+            item.get("linkedThreadId").and_then(Value::as_str) == Some(thread_id);
+        if matches_routine || matches_thread {
+            if let Some(id) = item.get("id").and_then(Value::as_str) {
+                return Some(id.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_clean_routine_summary_and_count(raw: &str) -> (String, usize) {
+    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let mut kept_lines: Vec<&str> = Vec::new();
+    let mut suggestion_count = 0usize;
+    let mut in_regular_fence = false;
+    let mut in_directive_fence = false;
+    let mut in_suggestion = false;
+
+    for raw_line in normalized.lines() {
+        let trimmed = raw_line.trim();
+        if in_suggestion {
+            if trimmed.starts_with(":::") || trimmed.ends_with(":::") {
+                in_suggestion = false;
+            }
+            continue;
+        }
+        if in_directive_fence {
+            if trimmed.starts_with("```") {
+                in_directive_fence = false;
+            }
+            continue;
+        }
+        if !in_regular_fence && trimmed.starts_with(":::") {
+            let after_colons = trimmed[3..].trim();
+            let lower = after_colons.to_ascii_lowercase();
+            let is_suggestion = lower == "suggestion"
+                || lower.starts_with("suggestion ")
+                || lower.starts_with("suggestion\t")
+                || lower.starts_with("suggestion{");
+            if is_suggestion {
+                suggestion_count += 1;
+                let single_line = after_colons.trim_end().ends_with(":::");
+                if !single_line {
+                    in_suggestion = true;
+                }
+                continue;
+            }
+            if !after_colons.is_empty() {
+                let single_line = after_colons.trim_end().ends_with(":::");
+                if !single_line {
+                    in_suggestion = true;
+                }
+                continue;
+            }
+        }
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            if !in_regular_fence {
+                let tag = trimmed
+                    .trim_start_matches(|c: char| c == '`' || c == '~')
+                    .trim()
+                    .to_ascii_lowercase();
+                if tag.starts_with("kite-agent-offer") {
+                    in_directive_fence = true;
+                    continue;
+                }
+                in_regular_fence = true;
+            } else {
+                in_regular_fence = false;
+            }
+        }
+
+        if trimmed.is_empty() {
+            if kept_lines.last().is_some_and(|prev| !prev.is_empty()) {
+                kept_lines.push("");
+            }
+        } else {
+            kept_lines.push(raw_line.trim_end());
+        }
+    }
+
+    while kept_lines.last().is_some_and(|l| l.is_empty()) {
+        kept_lines.pop();
+    }
+    (kept_lines.join("\n").trim().to_string(), suggestion_count)
+}
+
+#[cfg(test)]
+pub(crate) fn strip_structured_directives_from_text(raw: &str) -> String {
+    extract_clean_routine_summary_and_count(raw).0
+}
+
+fn strip_markdown_inline_links(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(open) = rest.find('[') {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open + 1..];
+        if let Some(mid) = after_open.find("](") {
+            let label = &after_open[..mid];
+            let after_mid = &after_open[mid + 2..];
+            if !label.contains('\n') {
+                if let Some(close) = after_mid.find(')') {
+                    if !after_mid[..close].contains('\n') {
+                        out.push_str(label);
+                        rest = &after_mid[close + 1..];
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push('[');
+        rest = after_open;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn strip_plain_line_markdown_prefix(mut line: &str) -> &str {
+    loop {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix('>') {
+            line = rest;
+            continue;
+        }
+        if let Some(after_hashes) = trimmed.strip_prefix('#') {
+            let stripped_hashes = after_hashes.trim_start_matches('#');
+            if stripped_hashes.is_empty() || stripped_hashes.starts_with(char::is_whitespace) {
+                line = stripped_hashes.trim_start();
+                continue;
+            }
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("+ "))
+            .or_else(|| trimmed.strip_prefix("• "))
+        {
+            line = rest;
+            continue;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("[ ] ")
+            .or_else(|| trimmed.strip_prefix("[x] "))
+            .or_else(|| trimmed.strip_prefix("[X] "))
+        {
+            line = rest;
+            continue;
+        }
+        let digit_len = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if (1..=3).contains(&digit_len) {
+            let after_digits = &trimmed[digit_len..];
+            if let Some(rest) = after_digits
+                .strip_prefix(". ")
+                .or_else(|| after_digits.strip_prefix(") "))
+            {
+                line = rest;
+                continue;
+            }
+        }
+        return trimmed;
+    }
+}
+
+fn truncate_notification_summary(text: &str, max_chars: usize) -> String {
+    let total = text.chars().count();
+    if total <= max_chars || max_chars == 0 {
+        return text.to_string();
+    }
+    if max_chars <= 1 {
+        return "…".to_string();
+    }
+    let prefix: String = text.chars().take(max_chars - 1).collect();
+    let trimmed = prefix
+        .rfind(char::is_whitespace)
+        .filter(|&idx| prefix[..idx].chars().count() >= max_chars / 2)
+        .map(|idx| prefix[..idx].trim_end())
+        .unwrap_or_else(|| prefix.trim_end());
+    format!("{trimmed}…")
+}
+
+pub(crate) fn sanitize_routine_notification_summary(
+    raw: &str,
+    routine_name: &str,
+    max_chars: usize,
+) -> String {
+    let (without_directives, suggestion_count) = extract_clean_routine_summary_and_count(raw);
+    let mut in_fence = false;
+    let mut parts: Vec<String> = Vec::new();
+
+    for raw_line in without_directives.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence || trimmed.is_empty() {
+            continue;
+        }
+        let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+        if compact.len() >= 3
+            && (compact.chars().all(|c| c == '-')
+                || compact.chars().all(|c| c == '*')
+                || compact.chars().all(|c| c == '='))
+        {
+            continue;
+        }
+        let no_prefix = strip_plain_line_markdown_prefix(trimmed);
+        let no_links = strip_markdown_inline_links(no_prefix);
+        let no_markers = no_links.replace("**", "").replace('`', "");
+        let collapsed = no_markers.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !collapsed.is_empty() {
+            parts.push(collapsed);
+        }
+    }
+
+    let plain = parts.join(" ");
+    let final_text = if !plain.is_empty() {
+        plain
+    } else if suggestion_count > 0 {
+        let plural = if suggestion_count == 1 { "" } else { "s" };
+        format!("{suggestion_count} proposal{plural} ready to review")
+    } else {
+        format!("Routine '{routine_name}' completed.")
+    };
+    truncate_notification_summary(&final_text, max_chars)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_waiting_approval_with<R, U>(
+    agent_id: &str,
+    routine_id: &str,
+    routine: &Value,
+    trigger_kind: &str,
+    run_id: &str,
+    thread_id: &str,
+    started_at_unix_ms: i64,
+    retry_attempt: i64,
+    assistant_text: &str,
+    changed_files_count: i64,
+    worktree_branch: Option<&str>,
+    worktree_path: Option<&str>,
+    approval_item_id: Option<&str>,
+    mut record_run: R,
+    mut update_routine_meta: U,
+) where
+    R: FnMut(&RoutineRunRecord),
+    U: FnMut(&str, Option<&str>, Option<&str>),
+{
+    let name = routine
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("Routine");
+    let preserved_item_id = approval_item_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            routine
+                .get("pendingApprovalItemId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        });
+    let summary_text = {
+        let (cleaned, suggestion_count) = extract_clean_routine_summary_and_count(assistant_text);
+        if !cleaned.is_empty() {
+            cleaned.chars().take(2000).collect::<String>()
+        } else if suggestion_count > 0 {
+            let plural = if suggestion_count == 1 { "" } else { "s" };
+            format!("{suggestion_count} proposal{plural} ready to review ({trigger_kind}).")
+        } else {
+            format!("Routine '{name}' is waiting for approval ({trigger_kind}).")
+        }
+    };
+    record_run(&RoutineRunRecord {
+        run_id: run_id.to_string(),
+        routine_id: routine_id.to_string(),
+        agent_id: agent_id.to_string(),
+        trigger_kind: trigger_kind.to_string(),
+        status: "waiting_approval".to_string(),
+        started_at_unix_ms,
+        finished_at_unix_ms: None,
+        thread_id: Some(thread_id.to_string()),
+        summary: Some(summary_text),
+        changed_files_count,
+        retry_attempt,
+        error: None,
+        worktree_branch: worktree_branch.map(ToString::to_string),
+        worktree_path: worktree_path.map(ToString::to_string),
+        commit_sha: None,
+        approval_item_id: preserved_item_id.clone(),
+    });
+    update_routine_meta("waiting_approval", preserved_item_id.as_deref(), None);
+}
+
+fn persist_routine_precheck_fingerprint(agent_id: &str, routine_id: &str, fp: &str) {
+    let trimmed = fp.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let updated = {
+        let mut list = routines().lock().unwrap();
+        if let Some(item) = list
+            .iter_mut()
+            .find(|item| is_routine(item, agent_id, routine_id))
+        {
+            item["lastPrecheckFingerprint"] = json!(trimmed);
+            true
+        } else {
+            false
+        }
+    };
+    if updated {
+        persist();
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn finalize_routine_turn_outcome_with<R, A, O>(
     agent_id: &str,
@@ -1119,6 +1997,7 @@ fn finalize_routine_turn_outcome_with<R, A, O>(
     ok: bool,
     assistant_text: &str,
     failure_msg: Option<&str>,
+    pending_precheck_fp: Option<&str>,
     mut record_run: R,
     mut archive_thread: A,
     mut emit_actions: O,
@@ -1148,15 +2027,25 @@ where
             changed_files_count: 0,
             retry_attempt,
             error: None,
+            worktree_branch: None,
+            worktree_path: None,
+            commit_sha: None,
+            approval_item_id: None,
         });
+        if let Some(fp) = pending_precheck_fp {
+            persist_routine_precheck_fingerprint(agent_id, routine_id, fp);
+        }
         archive_thread(thread_id, now);
         return true;
     }
 
     if ok {
-        let trimmed = assistant_text.trim();
-        let summary_text = if !trimmed.is_empty() {
-            trimmed.chars().take(2000).collect::<String>()
+        let (cleaned, suggestion_count) = extract_clean_routine_summary_and_count(assistant_text);
+        let summary_text = if !cleaned.is_empty() {
+            cleaned.chars().take(2000).collect::<String>()
+        } else if suggestion_count > 0 {
+            let plural = if suggestion_count == 1 { "" } else { "s" };
+            format!("{suggestion_count} proposal{plural} ready to review.")
         } else {
             format!("Routine '{name}' completed ({trigger_kind}).")
         };
@@ -1173,7 +2062,14 @@ where
             changed_files_count: 0,
             retry_attempt,
             error: None,
+            worktree_branch: None,
+            worktree_path: None,
+            commit_sha: None,
+            approval_item_id: None,
         });
+        if let Some(fp) = pending_precheck_fp {
+            persist_routine_precheck_fingerprint(agent_id, routine_id, fp);
+        }
         emit_actions(&summary_text, false);
         true
     } else {
@@ -1199,6 +2095,10 @@ where
             changed_files_count: 0,
             retry_attempt,
             error: Some(err_msg.clone()),
+            worktree_branch: None,
+            worktree_path: None,
+            commit_sha: None,
+            approval_item_id: None,
         });
         {
             let mut list = routines().lock().unwrap();
@@ -1207,10 +2107,394 @@ where
                 .find(|item| is_routine(item, agent_id, routine_id))
             {
                 item["lastError"] = json!(err_msg);
+                item["lastRunStatus"] = json!("failed");
             }
         }
         persist();
         false
+    }
+}
+
+fn sanitize_routine_worktree_slug(raw: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+        if slug.len() >= 48 {
+            break;
+        }
+    }
+    let trimmed = slug.trim_matches('-');
+    if trimmed.is_empty() {
+        "run".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn read_git_head_sha(dir: &Path) -> Result<String, String> {
+    let out = crate::hidden_exec::hidden_command("git")
+        .current_dir(dir)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .map_err(|e| format!("Failed to resolve HEAD SHA: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            "git rev-parse HEAD failed".to_string()
+        } else {
+            stderr
+        });
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn cleanup_routine_worktree_ctx(wt: &WorktreeRunContext, force: bool) {
+    let _ = crate::chat::subagents::remove_routine_worktree(&wt.repo_root, &wt.worktree_path, force);
+    let _ = crate::chat::subagents::delete_routine_branch(&wt.repo_root, &wt.worktree_branch);
+}
+
+fn maybe_extract_routine_suggestions_at(
+    root: &Path,
+    agent_id: &str,
+    routine_id: Option<&str>,
+    routine: &Value,
+    assistant_text: &str,
+) -> usize {
+    if !matches!(
+        effective_routine_mode(routine),
+        "look_around" | "standard" | "watch_pr" | "safe_background"
+    ) {
+        return 0;
+    }
+    let workspace = routine.get("workspaceId").and_then(Value::as_str);
+    crate::agent_suggestions::extract_suggestions_from_output_at(
+        root,
+        agent_id,
+        routine_id,
+        workspace,
+        assistant_text,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn settle_safe_background_post_run(
+    agent_id: &str,
+    routine_id: &str,
+    routine: &Value,
+    name: &str,
+    trigger_kind: &str,
+    cur_run_id: &str,
+    cur_thread_id: &str,
+    cur_started_at: i64,
+    cur_attempt: i64,
+    assistant_text: &str,
+    background_preset: Option<&str>,
+    commit_policy: &str,
+    wt: Option<WorktreeRunContext>,
+    target_dir: &Path,
+    pre_run_base_sha: Option<&str>,
+    pending_precheck_fp: Option<&str>,
+) -> bool {
+    let custom_rules = crate::agents::load_agent_autonomy_config(agent_id).sensitive_path_rules;
+    let base_sha = wt.as_ref().map(|w| w.base_sha.as_str()).or(pre_run_base_sha);
+    let verdict = crate::routines_safety::evaluate_routine_post_run_gate(
+        target_dir,
+        base_sha,
+        &custom_rules,
+        commit_policy,
+        background_preset,
+    );
+    match verdict {
+        crate::routines_safety::RoutineSafetyVerdict::CleanNoChanges => {
+            if let Some(wt_ctx) = wt.as_ref() {
+                cleanup_routine_worktree_ctx(wt_ctx, false);
+            }
+            let settled_clean = finalize_routine_turn_outcome_with(
+                agent_id,
+                routine_id,
+                routine,
+                trigger_kind,
+                cur_run_id,
+                cur_thread_id,
+                cur_started_at,
+                cur_attempt,
+                true,
+                assistant_text,
+                None,
+                pending_precheck_fp,
+                |rec| {
+                    let _ = record_routine_run(rec);
+                },
+                archive_quiet_routine_thread,
+                |summary_text, failed| {
+                    dispatch_output_actions(
+                        agent_id,
+                        routine_id,
+                        routine,
+                        Some(cur_thread_id),
+                        summary_text,
+                        failed,
+                        0,
+                    );
+                },
+            );
+            if settled_clean {
+                let status = if is_heartbeat_ok(assistant_text) {
+                    "quiet"
+                } else {
+                    "succeeded"
+                };
+                update_routine_run_metadata(agent_id, routine_id, status, None, None);
+            }
+            false
+        }
+        crate::routines_safety::RoutineSafetyVerdict::BlockedViolation { violations } => {
+            if let Some(wt_ctx) = wt.as_ref() {
+                cleanup_routine_worktree_ctx(wt_ctx, true);
+            }
+            let err_msg = format!(
+                "Safety guardrail blocked routine changes: {}",
+                violations.join("; ")
+            );
+            let now = now_ms();
+            let _ = record_routine_run(&RoutineRunRecord {
+                run_id: cur_run_id.to_string(),
+                routine_id: routine_id.to_string(),
+                agent_id: agent_id.to_string(),
+                trigger_kind: trigger_kind.to_string(),
+                status: "failed".to_string(),
+                started_at_unix_ms: cur_started_at,
+                finished_at_unix_ms: Some(now),
+                thread_id: Some(cur_thread_id.to_string()),
+                summary: Some(err_msg.clone()),
+                changed_files_count: 0,
+                retry_attempt: cur_attempt,
+                error: Some(err_msg.clone()),
+                worktree_branch: None,
+                worktree_path: None,
+                commit_sha: None,
+                approval_item_id: None,
+            });
+            update_routine_run_metadata(agent_id, routine_id, "failed", None, Some(&err_msg));
+            dispatch_output_actions(
+                agent_id,
+                routine_id,
+                routine,
+                Some(cur_thread_id),
+                &err_msg,
+                true,
+                0,
+            );
+            true
+        }
+        crate::routines_safety::RoutineSafetyVerdict::NeedsApprovalDot {
+            reason,
+            gate_kind,
+            sensitive_modules,
+            target_paths,
+            diff_stat,
+        } => {
+            let wt_branch = wt.as_ref().map(|w| w.worktree_branch.clone());
+            let wt_path_str = wt
+                .as_ref()
+                .map(|w| w.worktree_path.to_string_lossy().to_string());
+            let modules_label = if sensitive_modules.is_empty() {
+                "protected scope".to_string()
+            } else {
+                sensitive_modules.join(", ")
+            };
+            let approval_item_id = crate::agent_items::upsert_sensitive_approval_work_item(
+                crate::agent_items::SensitiveApprovalWorkItemRequest {
+                    agent_id: agent_id.to_string(),
+                    gate_kind,
+                    title: format!("Routine '{name}' requires approval ({modules_label})"),
+                    description: Some(format!("{reason}\n\nDiff summary:\n{diff_stat}")),
+                    question: Some(format!(
+                        "Approve quarantined changes from routine '{name}' touching {modules_label}?"
+                    )),
+                    linked_thread_id: Some(cur_thread_id.to_string()),
+                    approval_request_id: None,
+                    linked_routine_id: Some(routine_id.to_string()),
+                    sensitive_modules,
+                    target_paths: target_paths.clone(),
+                    command_preview: None,
+                    diff_stat: Some(diff_stat),
+                    worktree_branch: wt_branch.clone(),
+                    worktree_path: wt_path_str.clone(),
+                },
+            )
+            .ok()
+            .and_then(|v| {
+                v.pointer("/item/id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            });
+            finalize_waiting_approval_with(
+                agent_id,
+                routine_id,
+                routine,
+                trigger_kind,
+                cur_run_id,
+                cur_thread_id,
+                cur_started_at,
+                cur_attempt,
+                assistant_text,
+                target_paths.len() as i64,
+                wt_branch.as_deref(),
+                wt_path_str.as_deref(),
+                approval_item_id.as_deref(),
+                |rec| {
+                    let _ = record_routine_run(rec);
+                },
+                |status, pending_id, err| {
+                    update_routine_run_metadata(agent_id, routine_id, status, pending_id, err);
+                },
+            );
+            true
+        }
+        crate::routines_safety::RoutineSafetyVerdict::ApprovedSafeChanges {
+            changed_files,
+            diff_stat,
+        } => {
+            let mut commit_sha = None;
+            if commit_policy == "local_only_guarded" {
+                if let Ok(uncommitted) =
+                    crate::routines_safety::collect_repo_uncommitted_files(target_dir)
+                {
+                    if !uncommitted.is_empty() {
+                        let subject = format!(
+                            "chore(routine): {}",
+                            name.chars().take(72).collect::<String>()
+                        );
+                        match crate::routines_safety::execute_guarded_local_commit(
+                            target_dir,
+                            &uncommitted,
+                            &subject,
+                            &custom_rules,
+                        ) {
+                            Ok(sha) => commit_sha = Some(sha),
+                            Err(err) => {
+                                if let Some(wt_ctx) = wt.as_ref() {
+                                    cleanup_routine_worktree_ctx(wt_ctx, true);
+                                }
+                                let now = now_ms();
+                                let _ = record_routine_run(&RoutineRunRecord {
+                                    run_id: cur_run_id.to_string(),
+                                    routine_id: routine_id.to_string(),
+                                    agent_id: agent_id.to_string(),
+                                    trigger_kind: trigger_kind.to_string(),
+                                    status: "failed".to_string(),
+                                    started_at_unix_ms: cur_started_at,
+                                    finished_at_unix_ms: Some(now),
+                                    thread_id: Some(cur_thread_id.to_string()),
+                                    summary: Some(err.clone()),
+                                    changed_files_count: 0,
+                                    retry_attempt: cur_attempt,
+                                    error: Some(err.clone()),
+                                    worktree_branch: None,
+                                    worktree_path: None,
+                                    commit_sha: None,
+                                    approval_item_id: None,
+                                });
+                                update_routine_run_metadata(
+                                    agent_id,
+                                    routine_id,
+                                    "failed",
+                                    None,
+                                    Some(&err),
+                                );
+                                dispatch_output_actions(
+                                    agent_id,
+                                    routine_id,
+                                    routine,
+                                    Some(cur_thread_id),
+                                    &err,
+                                    true,
+                                    0,
+                                );
+                                return true;
+                            }
+                        }
+                    }
+                }
+                if commit_sha.is_none() {
+                    if let Some(base) = base_sha {
+                        let scan_dir = wt
+                            .as_ref()
+                            .map(|w| w.worktree_path.as_path())
+                            .unwrap_or(target_dir);
+                        if let Ok(head_sha) = read_git_head_sha(scan_dir) {
+                            if head_sha != base {
+                                commit_sha = Some(head_sha);
+                            }
+                        }
+                    }
+                }
+            }
+
+            let now = now_ms();
+            let (cleaned, suggestion_count) = extract_clean_routine_summary_and_count(assistant_text);
+            let summary_text = if !cleaned.is_empty() {
+                cleaned.chars().take(2000).collect::<String>()
+            } else if suggestion_count > 0 {
+                let plural = if suggestion_count == 1 { "" } else { "s" };
+                format!("{suggestion_count} proposal{plural} ready to review.")
+            } else if let Some(wt_ctx) = wt.as_ref() {
+                format!(
+                    "Routine '{name}' completed with {} safe change(s) on {}.\n{}",
+                    changed_files.len(),
+                    wt_ctx.worktree_branch,
+                    diff_stat
+                )
+            } else {
+                format!(
+                    "Routine '{name}' committed {} safe change(s) locally.\n{}",
+                    changed_files.len(),
+                    diff_stat
+                )
+            };
+            let _ = record_routine_run(&RoutineRunRecord {
+                run_id: cur_run_id.to_string(),
+                routine_id: routine_id.to_string(),
+                agent_id: agent_id.to_string(),
+                trigger_kind: trigger_kind.to_string(),
+                status: "succeeded".to_string(),
+                started_at_unix_ms: cur_started_at,
+                finished_at_unix_ms: Some(now),
+                thread_id: Some(cur_thread_id.to_string()),
+                summary: Some(summary_text.clone()),
+                changed_files_count: changed_files.len() as i64,
+                retry_attempt: cur_attempt,
+                error: None,
+                worktree_branch: wt.as_ref().map(|w| w.worktree_branch.clone()),
+                worktree_path: wt
+                    .as_ref()
+                    .map(|w| w.worktree_path.to_string_lossy().to_string()),
+                commit_sha,
+                approval_item_id: None,
+            });
+            update_routine_run_metadata(agent_id, routine_id, "succeeded", None, None);
+            if let Some(fp) = pending_precheck_fp {
+                persist_routine_precheck_fingerprint(agent_id, routine_id, fp);
+            }
+            dispatch_output_actions(
+                agent_id,
+                routine_id,
+                routine,
+                Some(cur_thread_id),
+                &summary_text,
+                false,
+                0,
+            );
+            false
+        }
     }
 }
 
@@ -1226,6 +2510,9 @@ fn spawn_routine_settlement_waiter(
     initial_run_id: String,
     initial_started_at: i64,
     initial_retry_attempt: i64,
+    initial_worktree: Option<WorktreeRunContext>,
+    initial_base_sha: Option<String>,
+    pending_precheck_fp: Option<String>,
 ) {
     let max_retries = routine
         .get("maxRetries")
@@ -1247,7 +2534,8 @@ fn spawn_routine_settlement_waiter(
         .and_then(Value::as_str)
         .map(str::to_string);
     let permission_mode = effective_permission_mode(&routine);
-    let is_look_around = effective_routine_mode(&routine) == "look_around";
+    let background_preset = effective_background_preset(&routine).map(str::to_string);
+    let commit_policy = effective_commit_policy(&routine).to_string();
 
     std::thread::spawn(move || {
         let _guard = InFlightRoutineGuard(routine_id.clone());
@@ -1255,160 +2543,349 @@ fn spawn_routine_settlement_waiter(
         let mut cur_run_id = initial_run_id;
         let mut cur_started_at = initial_started_at;
         let mut cur_attempt = initial_retry_attempt;
+        let mut cur_worktree = initial_worktree;
+        let cur_base_sha = initial_base_sha;
 
         loop {
-            let (ok, _timed_out, assistant_text, failure_msg) =
+            let settlement =
                 await_routine_turn_settlement(&cur_thread_id, &cur_run_id, timeout);
 
-            let settled_clean = finalize_routine_turn_outcome_with(
-                &agent_id,
-                &routine_id,
-                &routine,
-                &trigger_kind,
-                &cur_run_id,
-                &cur_thread_id,
-                cur_started_at,
-                cur_attempt,
-                ok,
-                &assistant_text,
-                failure_msg.as_deref(),
-                |rec| {
-                    let _ = record_routine_run(rec);
-                },
-                archive_quiet_routine_thread,
-                |summary_text, failed| {
-                    dispatch_output_actions(
+            match settlement {
+                RoutineTurnSettlement::WaitingApproval { assistant_text } => {
+                    let active_item_id = find_active_approval_item_id_for_routine(
+                        &agent_id,
+                        &routine_id,
+                        &cur_thread_id,
+                    );
+                    let wt_branch = cur_worktree.as_ref().map(|w| w.worktree_branch.clone());
+                    let wt_path = cur_worktree
+                        .as_ref()
+                        .map(|w| w.worktree_path.to_string_lossy().to_string());
+                    finalize_waiting_approval_with(
                         &agent_id,
                         &routine_id,
                         &routine,
-                        Some(&cur_thread_id),
-                        summary_text,
-                        failed,
-                        0,
-                    );
-                },
-            );
-
-            if settled_clean {
-                if is_look_around && ok {
-                    let _ = crate::agent_suggestions::extract_suggestions_from_output(
-                        &agent_id,
-                        Some(&routine_id),
-                        workspace.as_deref(),
+                        &trigger_kind,
+                        &cur_run_id,
+                        &cur_thread_id,
+                        cur_started_at,
+                        cur_attempt,
                         &assistant_text,
-                    );
-                }
-                let disabled_one_shot = {
-                    let mut list = routines().lock().unwrap();
-                    apply_oneshot_disable_in_list(&mut list, &agent_id, &routine_id)
-                };
-                if disabled_one_shot {
-                    persist();
-                }
-                break;
-            }
-
-            if cur_attempt >= max_retries {
-                let err_summary = failure_msg
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .or_else(|| {
-                        let t = assistant_text.trim();
-                        (!t.is_empty()).then(|| t.chars().take(1000).collect())
-                    })
-                    .unwrap_or_else(|| format!("Routine '{name}' failed ({trigger_kind})."));
-                dispatch_output_actions(
-                    &agent_id,
-                    &routine_id,
-                    &routine,
-                    Some(&cur_thread_id),
-                    &err_summary,
-                    true,
-                    0,
-                );
-                break;
-            }
-
-            let next_attempt = cur_attempt + 1;
-            let delay_secs = retry_backoff_secs(next_attempt as u32);
-            if delay_secs > 0 {
-                std::thread::sleep(Duration::from_secs(delay_secs));
-            }
-
-            let retry_now = now_ms();
-            match launch_routine_chat_turn(
-                &agent_id,
-                &routine_id,
-                &routine,
-                provider,
-                &name,
-                &prompt,
-                workspace.as_deref(),
-                &permission_mode,
-                agent_profile.as_ref(),
-            ) {
-                Ok((next_tid, next_rid)) => {
-                    cur_thread_id = next_tid;
-                    cur_run_id = next_rid;
-                    cur_started_at = retry_now;
-                    cur_attempt = next_attempt;
-
-                    let _ = record_routine_run(&RoutineRunRecord {
-                        run_id: cur_run_id.clone(),
-                        routine_id: routine_id.clone(),
-                        agent_id: agent_id.clone(),
-                        trigger_kind: trigger_kind.clone(),
-                        status: "running".to_string(),
-                        started_at_unix_ms: cur_started_at,
-                        finished_at_unix_ms: None,
-                        thread_id: Some(cur_thread_id.clone()),
-                        summary: Some(format!(
-                            "Routine '{name}' retrying (attempt {next_attempt}) on {trigger_kind}."
-                        )),
-                        changed_files_count: 0,
-                        retry_attempt: cur_attempt,
-                        error: None,
-                    });
-                    {
-                        let mut list = routines().lock().unwrap();
-                        if let Some(record) = list
-                            .iter_mut()
-                            .find(|record| is_routine(record, &agent_id, &routine_id))
-                        {
-                            record["lastRunAtUnixMs"] = json!(retry_now);
-                            record["lastRunThreadId"] = json!(cur_thread_id);
-                            record["lastError"] = Value::Null;
-                        }
-                    }
-                    persist();
-                }
-                Err(err) => {
-                    let _ = record_routine_run(&RoutineRunRecord {
-                        run_id: Uuid::new_v4().to_string(),
-                        routine_id: routine_id.clone(),
-                        agent_id: agent_id.clone(),
-                        trigger_kind: trigger_kind.clone(),
-                        status: "failed".to_string(),
-                        started_at_unix_ms: retry_now,
-                        finished_at_unix_ms: Some(retry_now),
-                        thread_id: Some(cur_thread_id.clone()),
-                        summary: Some(err.message.clone()),
-                        changed_files_count: 0,
-                        retry_attempt: next_attempt,
-                        error: Some(err.message.clone()),
-                    });
-                    dispatch_output_actions(
-                        &agent_id,
-                        &routine_id,
-                        &routine,
-                        Some(&cur_thread_id),
-                        &err.message,
-                        true,
                         0,
+                        wt_branch.as_deref(),
+                        wt_path.as_deref(),
+                        active_item_id.as_deref(),
+                        |rec| {
+                            let _ = record_routine_run(rec);
+                        },
+                        |status, pending_id, err| {
+                            update_routine_run_metadata(
+                                &agent_id,
+                                &routine_id,
+                                status,
+                                pending_id,
+                                err,
+                            );
+                        },
                     );
                     break;
+                }
+                RoutineTurnSettlement::Succeeded { assistant_text } => {
+                    if let Some(wt) = cur_worktree.take() {
+                        let target_dir = wt.worktree_path.clone();
+                        let halt = settle_safe_background_post_run(
+                            &agent_id,
+                            &routine_id,
+                            &routine,
+                            &name,
+                            &trigger_kind,
+                            &cur_run_id,
+                            &cur_thread_id,
+                            cur_started_at,
+                            cur_attempt,
+                            &assistant_text,
+                            background_preset.as_deref(),
+                            &commit_policy,
+                            Some(wt),
+                            &target_dir,
+                            cur_base_sha.as_deref(),
+                            pending_precheck_fp.as_deref(),
+                        );
+                        if halt {
+                            break;
+                        }
+                    } else if effective_routine_mode(&routine) == "safe_background"
+                        && commit_policy == "local_only_guarded"
+                    {
+                        let cwd = resolve_routine_cwd_for_agent(
+                            Some(&agent_id),
+                            workspace.as_deref(),
+                        );
+                        if let Some(repo_root) = cwd
+                            .as_deref()
+                            .and_then(crate::chat::subagents::resolve_canonical_git_repo_root)
+                        {
+                            let halt = settle_safe_background_post_run(
+                                &agent_id,
+                                &routine_id,
+                                &routine,
+                                &name,
+                                &trigger_kind,
+                                &cur_run_id,
+                                &cur_thread_id,
+                                cur_started_at,
+                                cur_attempt,
+                                &assistant_text,
+                                background_preset.as_deref(),
+                                &commit_policy,
+                                None,
+                                &repo_root,
+                                cur_base_sha.as_deref(),
+                                pending_precheck_fp.as_deref(),
+                            );
+                            if halt {
+                                break;
+                            }
+                        } else {
+                            let err_msg = "Safe background commit routine requires a valid Git workspace.".to_string();
+                            update_routine_run_metadata(
+                                &agent_id,
+                                &routine_id,
+                                "failed",
+                                None,
+                                Some(&err_msg),
+                            );
+                            dispatch_output_actions(
+                                &agent_id,
+                                &routine_id,
+                                &routine,
+                                Some(&cur_thread_id),
+                                &err_msg,
+                                true,
+                                0,
+                            );
+                            break;
+                        }
+                    } else {
+                        let settled_clean = finalize_routine_turn_outcome_with(
+                            &agent_id,
+                            &routine_id,
+                            &routine,
+                            &trigger_kind,
+                            &cur_run_id,
+                            &cur_thread_id,
+                            cur_started_at,
+                            cur_attempt,
+                            true,
+                            &assistant_text,
+                            None,
+                            pending_precheck_fp.as_deref(),
+                            |rec| {
+                                let _ = record_routine_run(rec);
+                            },
+                            archive_quiet_routine_thread,
+                            |summary_text, failed| {
+                                dispatch_output_actions(
+                                    &agent_id,
+                                    &routine_id,
+                                    &routine,
+                                    Some(&cur_thread_id),
+                                    summary_text,
+                                    failed,
+                                    0,
+                                );
+                            },
+                        );
+                        if settled_clean {
+                            let status = if is_heartbeat_ok(&assistant_text) {
+                                "quiet"
+                            } else {
+                                "succeeded"
+                            };
+                            update_routine_run_metadata(
+                                &agent_id,
+                                &routine_id,
+                                status,
+                                None,
+                                None,
+                            );
+                        }
+                    }
+
+                    let _ = maybe_extract_routine_suggestions_at(
+                        &crate::agent_mind::agents_root(),
+                        &agent_id,
+                        Some(&routine_id),
+                        &routine,
+                        &assistant_text,
+                    );
+                    let disabled_one_shot = {
+                        let mut list = routines().lock().unwrap();
+                        apply_oneshot_disable_in_list(&mut list, &agent_id, &routine_id)
+                    };
+                    if disabled_one_shot {
+                        persist();
+                    }
+                    break;
+                }
+                RoutineTurnSettlement::Failed {
+                    timed_out: _,
+                    assistant_text,
+                    error,
+                } => {
+                    if let Some(wt) = cur_worktree.take() {
+                        cleanup_routine_worktree_ctx(&wt, false);
+                    }
+                    let _ = finalize_routine_turn_outcome_with(
+                        &agent_id,
+                        &routine_id,
+                        &routine,
+                        &trigger_kind,
+                        &cur_run_id,
+                        &cur_thread_id,
+                        cur_started_at,
+                        cur_attempt,
+                        false,
+                        &assistant_text,
+                        Some(&error),
+                        None,
+                        |rec| {
+                            let _ = record_routine_run(rec);
+                        },
+                        archive_quiet_routine_thread,
+                        |summary_text, failed| {
+                            dispatch_output_actions(
+                                &agent_id,
+                                &routine_id,
+                                &routine,
+                                Some(&cur_thread_id),
+                                summary_text,
+                                failed,
+                                0,
+                            );
+                        },
+                    );
+
+                    if cur_attempt >= max_retries {
+                        let err_summary = if !error.trim().is_empty() {
+                            error
+                        } else {
+                            let t = assistant_text.trim();
+                            if !t.is_empty() {
+                                t.chars().take(1000).collect()
+                            } else {
+                                format!("Routine '{name}' failed ({trigger_kind}).")
+                            }
+                        };
+                        dispatch_output_actions(
+                            &agent_id,
+                            &routine_id,
+                            &routine,
+                            Some(&cur_thread_id),
+                            &err_summary,
+                            true,
+                            0,
+                        );
+                        break;
+                    }
+
+                    let next_attempt = cur_attempt + 1;
+                    let delay_secs = retry_backoff_secs(next_attempt as u32);
+                    if delay_secs > 0 {
+                        std::thread::sleep(Duration::from_secs(delay_secs));
+                    }
+
+                    let retry_now = now_ms();
+                    match launch_routine_chat_turn(
+                        &agent_id,
+                        &routine_id,
+                        &routine,
+                        provider,
+                        &name,
+                        &prompt,
+                        workspace.as_deref(),
+                        &permission_mode,
+                        agent_profile.as_ref(),
+                        None,
+                    ) {
+                        Ok((next_tid, next_rid)) => {
+                            cur_thread_id = next_tid;
+                            cur_run_id = next_rid;
+                            cur_started_at = retry_now;
+                            cur_attempt = next_attempt;
+
+                            let _ = record_routine_run(&RoutineRunRecord {
+                                run_id: cur_run_id.clone(),
+                                routine_id: routine_id.clone(),
+                                agent_id: agent_id.clone(),
+                                trigger_kind: trigger_kind.clone(),
+                                status: "running".to_string(),
+                                started_at_unix_ms: cur_started_at,
+                                finished_at_unix_ms: None,
+                                thread_id: Some(cur_thread_id.clone()),
+                                summary: Some(format!(
+                                    "Routine '{name}' retrying (attempt {next_attempt}) on {trigger_kind}."
+                                )),
+                                changed_files_count: 0,
+                                retry_attempt: cur_attempt,
+                                error: None,
+                                worktree_branch: None,
+                                worktree_path: None,
+                                commit_sha: None,
+                                approval_item_id: None,
+                            });
+                            {
+                                let mut list = routines().lock().unwrap();
+                                if let Some(record) = list
+                                    .iter_mut()
+                                    .find(|record| is_routine(record, &agent_id, &routine_id))
+                                {
+                                    record["lastRunAtUnixMs"] = json!(retry_now);
+                                    record["lastRunThreadId"] = json!(cur_thread_id);
+                                    record["lastRunStatus"] = json!("running");
+                                    record["lastError"] = Value::Null;
+                                }
+                            }
+                            persist();
+                        }
+                        Err(err) => {
+                            let _ = record_routine_run(&RoutineRunRecord {
+                                run_id: Uuid::new_v4().to_string(),
+                                routine_id: routine_id.clone(),
+                                agent_id: agent_id.clone(),
+                                trigger_kind: trigger_kind.clone(),
+                                status: "failed".to_string(),
+                                started_at_unix_ms: retry_now,
+                                finished_at_unix_ms: Some(retry_now),
+                                thread_id: Some(cur_thread_id.clone()),
+                                summary: Some(err.message.clone()),
+                                changed_files_count: 0,
+                                retry_attempt: next_attempt,
+                                error: Some(err.message.clone()),
+                                worktree_branch: None,
+                                worktree_path: None,
+                                commit_sha: None,
+                                approval_item_id: None,
+                            });
+                            update_routine_run_metadata(
+                                &agent_id,
+                                &routine_id,
+                                "failed",
+                                None,
+                                Some(&err.message),
+                            );
+                            dispatch_output_actions(
+                                &agent_id,
+                                &routine_id,
+                                &routine,
+                                Some(&cur_thread_id),
+                                &err.message,
+                                true,
+                                0,
+                            );
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -1477,6 +2954,10 @@ fn execute_routine_record_with_meta(
             changed_files_count: 0,
             retry_attempt,
             error: None,
+            worktree_branch: None,
+            worktree_path: None,
+            commit_sha: None,
+            approval_item_id: None,
         });
         if let Ok(mut in_flight) = in_flight_routines().lock() {
             in_flight.remove(routine_id);
@@ -1484,13 +2965,9 @@ fn execute_routine_record_with_meta(
         return Ok((String::new(), run_id));
     }
 
-    if let Some(precheck_cmd) = validate_precheck_command(routine.get("precheckCommand"))? {
-        let cwd = resolve_routine_cwd(workspace.as_deref());
-        if let Err((_code, summary_msg)) = run_precheck_command(
-            &precheck_cmd,
-            cwd.as_deref(),
-            Duration::from_secs(PRECHECK_TIMEOUT_SECS),
-        ) {
+    let pending_precheck_fp = match evaluate_routine_precheck(routine, agent_id, workspace.as_deref())? {
+        Ok(maybe_fp) => maybe_fp,
+        Err((_code, summary_msg)) => {
             let run_id = Uuid::new_v4().to_string();
             let finish_now = now_ms();
             let _ = record_routine_run(&RoutineRunRecord {
@@ -1506,6 +2983,10 @@ fn execute_routine_record_with_meta(
                 changed_files_count: 0,
                 retry_attempt,
                 error: None,
+                worktree_branch: None,
+                worktree_path: None,
+                commit_sha: None,
+                approval_item_id: None,
             });
             {
                 let mut list = routines().lock().unwrap();
@@ -1527,7 +3008,7 @@ fn execute_routine_record_with_meta(
             }
             return Ok((String::new(), run_id));
         }
-    }
+    };
 
     let prompt = compile_routine_prompt(agent_id, routine);
     let agent_profile = {
@@ -1555,9 +3036,89 @@ fn execute_routine_record_with_meta(
                 changed_files_count: 0,
                 retry_attempt,
                 error: Some(err.message.clone()),
+                worktree_branch: None,
+                worktree_path: None,
+                commit_sha: None,
+                approval_item_id: None,
             });
             return Err(err);
         }
+    };
+
+    let worktree_ctx = if effective_routine_mode(routine) == "safe_background"
+        && effective_isolation_mode(routine) == "worktree"
+    {
+        let cwd = resolve_routine_cwd_for_agent(Some(agent_id), workspace.as_deref());
+        let Some(repo_root) = cwd
+            .as_deref()
+            .and_then(crate::chat::subagents::resolve_canonical_git_repo_root)
+        else {
+            let err = RoutineCommandError::new(
+                "routine_worktree_failed",
+                "Safe background routine requires a valid Git workspace for worktree isolation.",
+            );
+            update_routine_run_metadata(agent_id, routine_id, "failed", None, Some(&err.message));
+            return Err(err);
+        };
+        let base_sha = match read_git_head_sha(&repo_root) {
+            Ok(sha) => sha,
+            Err(msg) => {
+                let err = RoutineCommandError::new("routine_worktree_failed", &msg);
+                update_routine_run_metadata(
+                    agent_id,
+                    routine_id,
+                    "failed",
+                    None,
+                    Some(&err.message),
+                );
+                return Err(err);
+            }
+        };
+        let slug = format!(
+            "{}-{}",
+            sanitize_routine_worktree_slug(&name),
+            &Uuid::new_v4().simple().to_string()[..8]
+        );
+        let branch_name = format!("auto/routine-{slug}");
+        let wt_path = match crate::chat::subagents::provision_routine_worktree(
+            &repo_root,
+            &branch_name,
+            &slug,
+        ) {
+            Ok(p) => p,
+            Err(msg) => {
+                let err = RoutineCommandError::new("routine_worktree_failed", &msg);
+                update_routine_run_metadata(
+                    agent_id,
+                    routine_id,
+                    "failed",
+                    None,
+                    Some(&err.message),
+                );
+                return Err(err);
+            }
+        };
+        Some(WorktreeRunContext {
+            repo_root,
+            worktree_path: wt_path,
+            worktree_branch: branch_name,
+            base_sha,
+        })
+    } else {
+        None
+    };
+
+    let pre_run_base_sha = if let Some(wt) = worktree_ctx.as_ref() {
+        Some(wt.base_sha.clone())
+    } else if effective_routine_mode(routine) == "safe_background"
+        && effective_commit_policy(routine) == "local_only_guarded"
+    {
+        resolve_routine_cwd_for_agent(Some(agent_id), workspace.as_deref())
+            .as_deref()
+            .and_then(crate::chat::subagents::resolve_canonical_git_repo_root)
+            .and_then(|repo_root| read_git_head_sha(&repo_root).ok())
+    } else {
+        None
     };
 
     let launch_now = now_ms();
@@ -1571,9 +3132,13 @@ fn execute_routine_record_with_meta(
         workspace.as_deref(),
         &permission_mode,
         Some(&agent_profile),
+        worktree_ctx.as_ref().map(|w| w.worktree_path.as_path()),
     ) {
         Ok(pair) => pair,
         Err(err) => {
+            if let Some(wt) = worktree_ctx.as_ref() {
+                cleanup_routine_worktree_ctx(wt, true);
+            }
             let _ = record_routine_run(&RoutineRunRecord {
                 run_id: Uuid::new_v4().to_string(),
                 routine_id: routine_id.to_string(),
@@ -1587,7 +3152,12 @@ fn execute_routine_record_with_meta(
                 changed_files_count: 0,
                 retry_attempt,
                 error: Some(err.message.clone()),
+                worktree_branch: None,
+                worktree_path: None,
+                commit_sha: None,
+                approval_item_id: None,
             });
+            update_routine_run_metadata(agent_id, routine_id, "failed", None, Some(&err.message));
             return Err(err);
         }
     };
@@ -1595,6 +3165,11 @@ fn execute_routine_record_with_meta(
     if let Ok(mut in_flight) = in_flight_routines().lock() {
         in_flight.insert(routine_id.to_string());
     }
+
+    let wt_branch_str = worktree_ctx.as_ref().map(|w| w.worktree_branch.clone());
+    let wt_path_str = worktree_ctx
+        .as_ref()
+        .map(|w| w.worktree_path.to_string_lossy().to_string());
 
     let _ = record_routine_run(&RoutineRunRecord {
         run_id: run_id.clone(),
@@ -1609,6 +3184,10 @@ fn execute_routine_record_with_meta(
         changed_files_count: 0,
         retry_attempt,
         error: None,
+        worktree_branch: wt_branch_str,
+        worktree_path: wt_path_str,
+        commit_sha: None,
+        approval_item_id: None,
     });
 
     {
@@ -1619,6 +3198,8 @@ fn execute_routine_record_with_meta(
         {
             record["lastRunAtUnixMs"] = json!(launch_now);
             record["lastRunThreadId"] = json!(thread_id);
+            record["lastRunStatus"] = json!("running");
+            record["pendingApprovalItemId"] = Value::Null;
             record["lastError"] = Value::Null;
             if record.get("enabled").and_then(Value::as_bool) == Some(true) {
                 let next = next_run_after(&record["cadence"], launch_now);
@@ -1639,21 +3220,54 @@ fn execute_routine_record_with_meta(
         run_id.clone(),
         launch_now,
         retry_attempt,
+        worktree_ctx,
+        pre_run_base_sha,
+        pending_precheck_fp,
     );
 
     Ok((thread_id, run_id))
+}
+
+fn ensure_routine_runs_columns(conn: &rusqlite::Connection) -> Result<(), String> {
+    let mut existing = HashSet::new();
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(routine_runs)")
+        .map_err(|e| format!("Failed to inspect routine_runs schema: {e}"))?;
+    let cols = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| format!("Failed to read routine_runs columns: {e}"))?;
+    for col in cols.flatten() {
+        existing.insert(col);
+    }
+    for col in [
+        "worktree_branch",
+        "worktree_path",
+        "commit_sha",
+        "approval_item_id",
+    ] {
+        if !existing.contains(col) {
+            conn.execute(
+                &format!("ALTER TABLE routine_runs ADD COLUMN {col} TEXT"),
+                [],
+            )
+            .map_err(|e| format!("Failed to add routine_runs.{col}: {e}"))?;
+        }
+    }
+    Ok(())
 }
 
 pub fn record_routine_run_in_conn(
     conn: &rusqlite::Connection,
     run: &RoutineRunRecord,
 ) -> Result<(), String> {
+    ensure_routine_runs_columns(conn)?;
     conn.execute(
         "INSERT OR REPLACE INTO routine_runs (
             run_id, routine_id, agent_id, trigger_kind, status,
             started_at_unix_ms, finished_at_unix_ms, thread_id,
-            summary, changed_files_count, retry_attempt, error
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            summary, changed_files_count, retry_attempt, error,
+            worktree_branch, worktree_path, commit_sha, approval_item_id
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         rusqlite::params![
             run.run_id,
             run.routine_id,
@@ -1667,6 +3281,10 @@ pub fn record_routine_run_in_conn(
             run.changed_files_count,
             run.retry_attempt,
             run.error,
+            run.worktree_branch,
+            run.worktree_path,
+            run.commit_sha,
+            run.approval_item_id,
         ],
     )
     .map(|_| ())
@@ -1684,25 +3302,26 @@ pub fn list_routine_runs_in_conn(
     agent_id: Option<&str>,
     limit: usize,
 ) -> Result<Vec<RoutineRunRecord>, String> {
+    ensure_routine_runs_columns(conn)?;
     let capped = limit.clamp(1, 200) as i64;
     let (sql, p1, p2): (&str, Option<String>, Option<String>) = match (routine_id, agent_id) {
         (Some(rid), Some(aid)) => (
-            "SELECT run_id, routine_id, agent_id, trigger_kind, status, started_at_unix_ms, finished_at_unix_ms, thread_id, summary, changed_files_count, retry_attempt, error FROM routine_runs WHERE routine_id = ?1 AND agent_id = ?2 ORDER BY started_at_unix_ms DESC LIMIT ?3",
+            "SELECT run_id, routine_id, agent_id, trigger_kind, status, started_at_unix_ms, finished_at_unix_ms, thread_id, summary, changed_files_count, retry_attempt, error, worktree_branch, worktree_path, commit_sha, approval_item_id FROM routine_runs WHERE routine_id = ?1 AND agent_id = ?2 ORDER BY started_at_unix_ms DESC LIMIT ?3",
             Some(rid.to_string()),
             Some(aid.to_string()),
         ),
         (Some(rid), None) => (
-            "SELECT run_id, routine_id, agent_id, trigger_kind, status, started_at_unix_ms, finished_at_unix_ms, thread_id, summary, changed_files_count, retry_attempt, error FROM routine_runs WHERE routine_id = ?1 ORDER BY started_at_unix_ms DESC LIMIT ?2",
+            "SELECT run_id, routine_id, agent_id, trigger_kind, status, started_at_unix_ms, finished_at_unix_ms, thread_id, summary, changed_files_count, retry_attempt, error, worktree_branch, worktree_path, commit_sha, approval_item_id FROM routine_runs WHERE routine_id = ?1 ORDER BY started_at_unix_ms DESC LIMIT ?2",
             Some(rid.to_string()),
             None,
         ),
         (None, Some(aid)) => (
-            "SELECT run_id, routine_id, agent_id, trigger_kind, status, started_at_unix_ms, finished_at_unix_ms, thread_id, summary, changed_files_count, retry_attempt, error FROM routine_runs WHERE agent_id = ?1 ORDER BY started_at_unix_ms DESC LIMIT ?2",
+            "SELECT run_id, routine_id, agent_id, trigger_kind, status, started_at_unix_ms, finished_at_unix_ms, thread_id, summary, changed_files_count, retry_attempt, error, worktree_branch, worktree_path, commit_sha, approval_item_id FROM routine_runs WHERE agent_id = ?1 ORDER BY started_at_unix_ms DESC LIMIT ?2",
             None,
             Some(aid.to_string()),
         ),
         (None, None) => (
-            "SELECT run_id, routine_id, agent_id, trigger_kind, status, started_at_unix_ms, finished_at_unix_ms, thread_id, summary, changed_files_count, retry_attempt, error FROM routine_runs ORDER BY started_at_unix_ms DESC LIMIT ?1",
+            "SELECT run_id, routine_id, agent_id, trigger_kind, status, started_at_unix_ms, finished_at_unix_ms, thread_id, summary, changed_files_count, retry_attempt, error, worktree_branch, worktree_path, commit_sha, approval_item_id FROM routine_runs ORDER BY started_at_unix_ms DESC LIMIT ?1",
             None,
             None,
         ),
@@ -1722,6 +3341,10 @@ pub fn list_routine_runs_in_conn(
             changed_files_count: row.get(9)?,
             retry_attempt: row.get(10)?,
             error: row.get(11)?,
+            worktree_branch: row.get(12)?,
+            worktree_path: row.get(13)?,
+            commit_sha: row.get(14)?,
+            approval_item_id: row.get(15)?,
         })
     };
     let rows = match (p1, p2) {
@@ -1818,6 +3441,7 @@ pub fn dispatch_output_actions(
                 } else {
                     json!(agent_id)
                 };
+                let clean_body = sanitize_routine_notification_summary(summary, routine_name, 160);
                 let notice = json!({
                     "id": Uuid::new_v4().to_string(),
                     "runId": Value::Null,
@@ -1830,7 +3454,7 @@ pub fn dispatch_output_actions(
                     "module": "agent",
                     "kind": { "kind": "settled", "outcome": outcome },
                     "title": title,
-                    "body": summary,
+                    "body": clean_body,
                     "resolution": "runSettled",
                     "createdAtUnixMs": now_ms(),
                     "isRead": false,
@@ -1857,11 +3481,13 @@ pub fn dispatch_output_actions(
                         .and_then(|list| list.iter().find(|a| a.id == agent_id).map(|a| a.name.clone()))
                         .filter(|s| !s.trim().is_empty())
                         .unwrap_or_else(|| routine_name.to_string());
+                    let clean_summary =
+                        sanitize_routine_notification_summary(summary, routine_name, 240);
                     let status = if failed { "failed" } else { "succeeded" };
                     let message = if failed {
-                        format!("Routine '{routine_name}' failed: {summary}")
+                        format!("Routine '{routine_name}' failed: {clean_summary}")
                     } else {
-                        format!("Routine '{routine_name}': {summary}")
+                        format!("Routine '{routine_name}': {clean_summary}")
                     };
                     let already_persisted =
                         thread_id.is_some() || actions.iter().any(|a| a == "notify_desktop");
@@ -1876,7 +3502,7 @@ pub fn dispatch_output_actions(
                             "threadId": thread_id,
                             "status": status,
                             "message": message,
-                            "summary": summary,
+                            "summary": clean_summary,
                             "failed": failed,
                             "alreadyPersisted": already_persisted,
                         }),
@@ -2017,6 +3643,10 @@ where
                 changed_files_count: 0,
                 retry_attempt: 0,
                 error: None,
+                worktree_branch: None,
+                worktree_path: None,
+                commit_sha: None,
+                approval_item_id: None,
             });
             skipped.push(routine_id);
             continue;
@@ -2202,12 +3832,32 @@ pub fn create_routine(request: Option<Value>) -> RoutineResult<Value> {
     let cadence = validate_cadence(draft.get("cadence"))?;
     let workspace = validate_workspace(draft.get("workspaceId"))?;
     let precheck_command = validate_precheck_command(draft.get("precheckCommand"))?;
+    let precheck_expect = validate_precheck_expect(draft.get("precheckExpect"))?;
     let one_shot = validate_one_shot(draft.get("oneShot"))?;
     let deadline_unix_ms = validate_deadline_unix_ms(draft.get("deadlineUnixMs"))?;
     let routine_mode = validate_routine_mode(draft.get("routineMode"))?;
+    let background_preset = validate_background_preset(draft.get("backgroundPreset"))?;
+    let mut isolation_mode = validate_isolation_mode(draft.get("isolationMode"))?;
+    let linked_skill_refs = validate_linked_skill_refs(draft.get("linkedSkillRefs"))?;
+    let mut commit_policy = validate_commit_policy(draft.get("commitPolicy"))?;
+    let sensitive_approval_policy =
+        validate_sensitive_approval_policy(draft.get("sensitiveApprovalPolicy"))?;
     let mut permission_mode = validate_permission_mode(draft.get("permissionMode"))?;
-    if routine_mode.as_deref() == Some("look_around") {
+    if routine_mode.as_deref() == Some("look_around")
+        || background_preset.as_deref() == Some("commit_safety")
+    {
         permission_mode = "readOnly".to_string();
+    }
+    if background_preset.as_deref() == Some("commit_safety") {
+        isolation_mode = Some("none".to_string());
+        commit_policy = Some("none".to_string());
+    } else if background_preset.as_deref() == Some("daily_commits") {
+        isolation_mode = Some("none".to_string());
+        if commit_policy.is_none() {
+            commit_policy = Some("local_only_guarded".to_string());
+        }
+    } else if routine_mode.as_deref() == Some("safe_background") && isolation_mode.is_none() {
+        isolation_mode = Some("worktree".to_string());
     }
     let max_retries = validate_max_retries(draft.get("maxRetries"))?;
     let output_actions = validate_output_actions(draft.get("outputActions"))?;
@@ -2220,6 +3870,7 @@ pub fn create_routine(request: Option<Value>) -> RoutineResult<Value> {
         .unwrap_or_else(|| match cadence.get("kind").and_then(Value::as_str) {
             Some("event") => "event".to_string(),
             Some("cron") => "cron".to_string(),
+            Some("on_session_open") => "on_session_open".to_string(),
             _ => "schedule".to_string(),
         });
     let notify_teammate_id = draft
@@ -2244,9 +3895,17 @@ pub fn create_routine(request: Option<Value>) -> RoutineResult<Value> {
         "outputActions": output_actions,
         "notifyTeammateId": notify_teammate_id,
         "precheckCommand": precheck_command,
+        "precheckExpect": precheck_expect,
         "oneShot": one_shot,
         "deadlineUnixMs": deadline_unix_ms,
         "routineMode": routine_mode,
+        "backgroundPreset": background_preset,
+        "isolationMode": isolation_mode,
+        "linkedSkillRefs": linked_skill_refs,
+        "commitPolicy": commit_policy,
+        "sensitiveApprovalPolicy": sensitive_approval_policy,
+        "lastRunStatus": Value::Null,
+        "pendingApprovalItemId": Value::Null,
         "enabled": true,
         "author": "builder",
         "workspaceId": workspace,
@@ -2320,6 +3979,11 @@ pub fn update_routine(request: Option<Value>) -> RoutineResult<Value> {
     } else {
         None
     };
+    let next_precheck_expect = if update.get("precheckExpect").is_some() {
+        Some(validate_precheck_expect(update.get("precheckExpect"))?)
+    } else {
+        None
+    };
     let next_one_shot = if update.get("oneShot").is_some() {
         Some(validate_one_shot(update.get("oneShot"))?)
     } else {
@@ -2335,12 +3999,51 @@ pub fn update_routine(request: Option<Value>) -> RoutineResult<Value> {
     } else {
         None
     };
-    let next_teammate_id = update
+    let next_background_preset = if update.get("backgroundPreset").is_some() {
+        Some(validate_background_preset(update.get("backgroundPreset"))?)
+    } else {
+        None
+    };
+    let next_isolation_mode = if update.get("isolationMode").is_some() {
+        Some(validate_isolation_mode(update.get("isolationMode"))?)
+    } else {
+        None
+    };
+    let next_linked_skill_refs = if update.get("linkedSkillRefs").is_some() {
+        Some(validate_linked_skill_refs(update.get("linkedSkillRefs"))?)
+    } else {
+        None
+    };
+    let next_commit_policy = if update.get("commitPolicy").is_some() {
+        Some(validate_commit_policy(update.get("commitPolicy"))?)
+    } else {
+        None
+    };
+    let next_sensitive_approval_policy = if update.get("sensitiveApprovalPolicy").is_some() {
+        Some(validate_sensitive_approval_policy(
+            update.get("sensitiveApprovalPolicy"),
+        )?)
+    } else {
+        None
+    };
+    let next_teammate_id: Option<Option<String>> = update
         .get("notifyTeammateId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
+        .or_else(|| update.get("notify_teammate_id"))
+        .map(|val| {
+            if val.is_null() {
+                Ok(None)
+            } else if let Some(raw) = val.as_str() {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    Ok(None)
+                } else {
+                    Ok(Some(trimmed.to_string()))
+                }
+            } else {
+                Err(invalid("Routine notifyTeammateId must be a string or null."))
+            }
+        })
+        .transpose()?;
     {
         let mut list = routines().lock().unwrap();
         ensure_revision(&list, &agent_id, &expected)?;
@@ -2367,11 +4070,17 @@ pub fn update_routine(request: Option<Value>) -> RoutineResult<Value> {
         if let Some(tt) = next_trigger_type {
             record["triggerType"] = json!(tt);
         }
-        if let Some(tm) = next_teammate_id {
-            record["notifyTeammateId"] = json!(tm);
+        if let Some(tm_opt) = next_teammate_id {
+            record["notifyTeammateId"] = match tm_opt {
+                Some(tm) => json!(tm),
+                None => Value::Null,
+            };
         }
         if let Some(cmd_opt) = next_precheck_command {
             record["precheckCommand"] = json!(cmd_opt);
+        }
+        if let Some(expect_str) = next_precheck_expect {
+            record["precheckExpect"] = json!(expect_str);
         }
         if let Some(flag) = next_one_shot {
             record["oneShot"] = json!(flag);
@@ -2382,8 +4091,49 @@ pub fn update_routine(request: Option<Value>) -> RoutineResult<Value> {
         if let Some(mode_opt) = next_routine_mode {
             record["routineMode"] = json!(mode_opt);
         }
-        if effective_routine_mode(record) == "look_around" {
+        if let Some(preset_opt) = next_background_preset {
+            record["backgroundPreset"] = json!(preset_opt);
+        }
+        if let Some(iso_opt) = next_isolation_mode {
+            record["isolationMode"] = json!(iso_opt);
+        }
+        if let Some(skills) = next_linked_skill_refs {
+            record["linkedSkillRefs"] = json!(skills);
+        }
+        if let Some(cp_opt) = next_commit_policy {
+            record["commitPolicy"] = json!(cp_opt);
+        }
+        if let Some(sap_opt) = next_sensitive_approval_policy {
+            record["sensitiveApprovalPolicy"] = json!(sap_opt);
+        }
+        if effective_routine_mode(record) == "look_around"
+            || effective_background_preset(record) == Some("commit_safety")
+        {
             record["permissionMode"] = json!("readOnly");
+        }
+        if effective_background_preset(record) == Some("commit_safety") {
+            record["isolationMode"] = json!("none");
+            record["commitPolicy"] = json!("none");
+        } else if effective_background_preset(record) == Some("daily_commits") {
+            record["isolationMode"] = json!("none");
+            if record
+                .get("commitPolicy")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none()
+            {
+                record["commitPolicy"] = json!("local_only_guarded");
+            }
+        } else if effective_routine_mode(record) == "safe_background"
+            && record
+                .get("isolationMode")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none()
+        {
+            record["isolationMode"] = json!("worktree");
         }
         if record.get("enabled").and_then(Value::as_bool) == Some(true) {
             record["nextRunAtUnixMs"] = json!(next_run_after(&cadence, now));
@@ -2546,11 +4296,12 @@ where
             }
             continue;
         }
-        if record
-            .get("cadence")
-            .and_then(|c| c.get("kind"))
-            .and_then(Value::as_str)
-            == Some("event")
+        if is_session_open_routine(record)
+            || record
+                .get("cadence")
+                .and_then(|c| c.get("kind"))
+                .and_then(Value::as_str)
+                == Some("event")
         {
             continue;
         }
@@ -2641,6 +4392,10 @@ pub fn tick_due_routines_at(now: i64) -> usize {
             changed_files_count: 0,
             retry_attempt: 0,
             error: None,
+            worktree_branch: None,
+            worktree_path: None,
+            commit_sha: None,
+            approval_item_id: None,
         });
     }
 
@@ -2784,12 +4539,10 @@ fn has_enabled_git_event_routines() -> bool {
 }
 
 pub fn poll_workspace_git_events(now: i64) {
-    if !has_enabled_git_event_routines() {
-        if let Ok(mut snaps) = git_workspace_snapshots().lock() {
-            snaps.clear();
-        }
+    if !crate::persist::stores_initialized() {
         return;
     }
+    let dispatch_events = has_enabled_git_event_routines();
     let workspaces = crate::persist::list_workspaces_snapshot();
     let mut observed = Vec::new();
     for ws in workspaces {
@@ -2811,7 +4564,365 @@ pub fn poll_workspace_git_events(now: i64) {
         evaluate_git_snapshot_transitions(&mut snaps, observed)
     };
     for (kind, payload) in events {
-        let _ = dispatch_routine_event_internal(kind, &payload, now, 0);
+        if kind == "on_git_commit" {
+            if let (Some(dir_str), Some(prev), Some(head)) = (
+                payload.get("path").and_then(Value::as_str),
+                payload.get("previousHead").and_then(Value::as_str),
+                payload.get("head").and_then(Value::as_str),
+            ) {
+                let dir_path = Path::new(dir_str);
+                let touches_odd = crate::hidden_exec::hidden_command("git")
+                    .args(["diff", "--name-only", prev, head])
+                    .current_dir(dir_path)
+                    .output()
+                    .ok()
+                    .filter(|out| out.status.success())
+                    .map(|out| {
+                        String::from_utf8_lossy(&out.stdout)
+                            .lines()
+                            .any(|line| line.trim().replace('\\', "/").starts_with("odd/tasks/"))
+                    })
+                    .unwrap_or(false);
+                if touches_odd {
+                    crate::agent_mind::learning::sync_odd_learnings_for_workspace_dir(dir_path);
+                }
+            }
+        }
+        if dispatch_events {
+            let _ = dispatch_routine_event_internal(kind, &payload, now, 0);
+        }
+    }
+}
+
+fn is_session_open_routine(record: &Value) -> bool {
+    if record
+        .get("triggerType")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        == Some("on_session_open")
+    {
+        return true;
+    }
+    if record
+        .pointer("/trigger/type")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        == Some("on_session_open")
+    {
+        return true;
+    }
+    let Some(cad) = record.get("cadence") else {
+        return false;
+    };
+    match cad.get("kind").and_then(Value::as_str).map(str::trim) {
+        Some("on_session_open") => true,
+        Some("event") => {
+            cad.get("eventKind").and_then(Value::as_str).map(str::trim) == Some("on_session_open")
+        }
+        _ => false,
+    }
+}
+
+fn session_open_cooldown_key(routine_id: &str, workspace_id: Option<&str>) -> String {
+    let scope = workspace_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("global");
+    format!("{routine_id}::{scope}")
+}
+
+fn routine_matches_workspace_scope(record: &Value, workspace_id: Option<&str>) -> bool {
+    let Some(target_ws) = workspace_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    match record
+        .get("workspaceId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => true,
+        Some(rec_ws) => rec_ws == target_ws,
+    }
+}
+
+fn trigger_session_open_routines_with<E>(
+    workspace_id: Option<&str>,
+    now: i64,
+    mut execute_fn: E,
+) -> usize
+where
+    E: FnMut(&str, &str, &Value, &str, i64) -> RoutineResult<(String, String)>,
+{
+    let normalized_ws = workspace_id.map(str::trim).filter(|s| !s.is_empty());
+    let candidates: Vec<(String, String, String, Value)> = {
+        let Ok(list) = routines().lock() else {
+            return 0;
+        };
+        list.iter()
+            .filter_map(|rec| {
+                if rec.get("enabled").and_then(Value::as_bool) != Some(true) {
+                    return None;
+                }
+                if is_routine_expired(rec, now)
+                    || !is_session_open_routine(rec)
+                    || !routine_matches_workspace_scope(rec, normalized_ws)
+                {
+                    return None;
+                }
+                let aid = rec.get("agentId").and_then(Value::as_str)?.to_string();
+                let rid = rec.get("id").and_then(Value::as_str)?.to_string();
+                if !agent_allows_scheduling(&aid) || is_routine_currently_running(rec) {
+                    return None;
+                }
+                let cooldown_key = session_open_cooldown_key(&rid, normalized_ws);
+                let persisted_last = rec.get("lastRunAtUnixMs").and_then(Value::as_i64);
+                let (mem_last, other_scope_ran_in_session) = last_event_trigger_map()
+                    .lock()
+                    .ok()
+                    .map(|m| {
+                        let hit = m.get(&cooldown_key).copied();
+                        let is_global_routine = rec
+                            .get("workspaceId")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .is_none();
+                        let other = normalized_ws.is_some()
+                            && is_global_routine
+                            && hit.is_none()
+                            && m.keys().any(|k| k.starts_with(&format!("{rid}::")));
+                        (hit, other)
+                    })
+                    .unwrap_or((None, false));
+                let effective_persisted = if other_scope_ran_in_session {
+                    None
+                } else {
+                    persisted_last
+                };
+                let latest = match (effective_persisted, mem_last) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (a, b) => a.or(b),
+                };
+                if let Some(prev) = latest {
+                    if now.saturating_sub(prev) < SESSION_OPEN_MIN_COOLDOWN_MS {
+                        return None;
+                    }
+                }
+                let mut exec_rec = rec.clone();
+                if let Some(ws) = normalized_ws {
+                    let has_ws = exec_rec
+                        .get("workspaceId")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .is_some_and(|s| !s.is_empty());
+                    if !has_ws {
+                        exec_rec["workspaceId"] = json!(ws);
+                    }
+                }
+                Some((aid, rid, cooldown_key, exec_rec))
+            })
+            .collect()
+    };
+
+    let mut triggered = 0usize;
+    for (agent_id, routine_id, cooldown_key, record) in candidates {
+        if let Ok(mut map) = last_event_trigger_map().lock() {
+            map.insert(cooldown_key, now);
+        }
+        if execute_fn(&agent_id, &routine_id, &record, "on_session_open", 0).is_ok() {
+            triggered += 1;
+        }
+    }
+    triggered
+}
+
+pub fn trigger_session_open_routines_for_workspace_at(
+    workspace_id: Option<&str>,
+    now: i64,
+) -> usize {
+    if !crate::persist::stores_initialized() {
+        return 0;
+    }
+    trigger_session_open_routines_with(
+        workspace_id,
+        now,
+        |agent_id, routine_id, record, trigger_kind, attempt| {
+            if let Ok(mut in_flight) = in_flight_routines().lock() {
+                if !in_flight.insert(routine_id.to_string()) {
+                    return Err(invalid("Routine already in flight."));
+                }
+            }
+            match execute_routine_record_with_meta(
+                agent_id,
+                routine_id,
+                record,
+                trigger_kind,
+                attempt,
+            ) {
+                Ok(res) => Ok(res),
+                Err(err) => {
+                    if let Ok(mut in_flight) = in_flight_routines().lock() {
+                        in_flight.remove(routine_id);
+                    }
+                    Err(err)
+                }
+            }
+        },
+    )
+}
+
+pub fn trigger_session_open_routines_for_workspace(workspace_id: Option<&str>) -> usize {
+    trigger_session_open_routines_for_workspace_at(workspace_id, now_ms())
+}
+
+pub fn trigger_session_open_routines_at(now: i64) -> usize {
+    trigger_session_open_routines_for_workspace_at(None, now)
+}
+
+pub fn trigger_session_open_routines() -> usize {
+    trigger_session_open_routines_at(now_ms())
+}
+
+pub fn ensure_starter_routine_for_posture(
+    agent_id: &str,
+    agent_name: &str,
+    posture: &str,
+    workspace_id: Option<&str>,
+) {
+    let aid = agent_id.trim();
+    if aid.is_empty() || !crate::persist::stores_initialized() {
+        return;
+    }
+    let clean_posture = posture.trim();
+    let resolved_ws: Value = workspace_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|raw| {
+            if is_uuid(raw) {
+                return Some(json!(raw));
+            }
+            let raw_path = Path::new(raw);
+            let raw_canon = raw_path.canonicalize().ok();
+            for ws in crate::persist::list_workspaces_snapshot() {
+                if ws.id == raw || ws.display_name.eq_ignore_ascii_case(raw) {
+                    return Some(json!(ws.id));
+                }
+                if let Some(mapped) = crate::persist::workspace_path(&ws.id) {
+                    let mapped_pb = PathBuf::from(&mapped);
+                    if mapped == raw
+                        || raw_canon
+                            .as_ref()
+                            .zip(mapped_pb.canonicalize().ok())
+                            .is_some_and(|(a, b)| a == &b)
+                    {
+                        return Some(json!(ws.id));
+                    }
+                }
+            }
+            None
+        })
+        .unwrap_or(Value::Null);
+
+    let mut changed = false;
+    {
+        let Ok(mut list) = routines().lock() else {
+            return;
+        };
+        if matches!(clean_posture, "proactive" | "autonomous") {
+            let has_enabled_look_around = list.iter().any(|rec| {
+                owned_by(rec, aid)
+                    && rec.get("enabled").and_then(Value::as_bool) == Some(true)
+                    && effective_routine_mode(rec) == "look_around"
+            });
+            if has_enabled_look_around {
+                return;
+            }
+            let now = now_ms();
+            if let Some(disabled_starter) = list.iter_mut().find(|rec| {
+                owned_by(rec, aid)
+                    && rec.get("starterPosture").and_then(Value::as_bool) == Some(true)
+                    && rec.get("enabled").and_then(Value::as_bool) != Some(true)
+            }) {
+                disabled_starter["enabled"] = json!(true);
+                disabled_starter["nextRunAtUnixMs"] =
+                    json!(next_run_after(&disabled_starter["cadence"], now));
+                if disabled_starter
+                    .get("workspaceId")
+                    .and_then(Value::as_str)
+                    .is_none()
+                    && !resolved_ws.is_null()
+                {
+                    disabled_starter["workspaceId"] = resolved_ws;
+                }
+                changed = true;
+            } else if ensure_capacity(&list, aid).is_ok() {
+                let clean_name = agent_name.trim();
+                let base_title = if clean_name.is_empty() {
+                    "Proactive Look-Around".to_string()
+                } else {
+                    format!("{clean_name} — Proactive Look-Around")
+                };
+                let mut candidate_name: String = base_title.chars().take(MAX_NAME_CHARS).collect();
+                let mut suffix = 2usize;
+                while ensure_name_free(&list, aid, &candidate_name, None).is_err() {
+                    let tag = format!(" ({suffix})");
+                    let head_len = MAX_NAME_CHARS.saturating_sub(tag.chars().count());
+                    candidate_name =
+                        format!("{}{tag}", base_title.chars().take(head_len).collect::<String>());
+                    suffix += 1;
+                }
+                let cadence = json!({ "kind": "interval", "seconds": 3600 });
+                let record = json!({
+                    "id": Uuid::new_v4().to_string(),
+                    "agentId": aid,
+                    "name": candidate_name,
+                    "prompt": "Perform a read-only look-around sweep of the workspace for open ODD tasks, failing checks, hygiene issues, or actionable next steps. Emit :::suggestion blocks for concrete improvements, or reply HEARTBEAT_OK if nothing needs attention.",
+                    "cadence": cadence,
+                    "triggerType": "schedule",
+                    "maxRetries": 0,
+                    "outputActions": ["notify_desktop"],
+                    "notifyTeammateId": Value::Null,
+                    "precheckCommand": Value::Null,
+                    "precheckExpect": "zero",
+                    "oneShot": false,
+                    "deadlineUnixMs": Value::Null,
+                    "routineMode": "look_around",
+                    "backgroundPreset": Value::Null,
+                    "isolationMode": "none",
+                    "linkedSkillRefs": [],
+                    "commitPolicy": "none",
+                    "sensitiveApprovalPolicy": "inherit_strict",
+                    "starterPosture": true,
+                    "lastRunStatus": Value::Null,
+                    "pendingApprovalItemId": Value::Null,
+                    "enabled": true,
+                    "author": "builder",
+                    "workspaceId": resolved_ws,
+                    "permissionMode": "readOnly",
+                    "createdAtUnixMs": now,
+                    "nextRunAtUnixMs": next_run_after(&cadence, now),
+                    "lastRunAtUnixMs": Value::Null,
+                    "lastRunThreadId": Value::Null,
+                    "lastError": Value::Null
+                });
+                list.push(record);
+                changed = true;
+            }
+        } else if clean_posture == "on_demand" {
+            for rec in list.iter_mut() {
+                if owned_by(rec, aid)
+                    && rec.get("starterPosture").and_then(Value::as_bool) == Some(true)
+                    && rec.get("enabled").and_then(Value::as_bool) == Some(true)
+                {
+                    rec["enabled"] = json!(false);
+                    changed = true;
+                }
+            }
+        }
+    }
+    if changed {
+        persist();
     }
 }
 
@@ -2820,6 +4931,20 @@ pub fn start_routine_scheduler() {
         return;
     }
     tauri::async_runtime::spawn(async move {
+        // Wait briefly for initial_state() to finish loading stores before firing session-open routines.
+        for _ in 0..50 {
+            if crate::persist::stores_initialized() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        if crate::persist::stores_initialized() {
+            let startup_now = now_ms();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = trigger_session_open_routines_at(startup_now);
+            })
+            .await;
+        }
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(
             ROUTINE_TICK_INTERVAL_SECS,
         ));
@@ -3218,6 +5343,10 @@ mod tests {
             changed_files_count: 3,
             retry_attempt: 1,
             error: None,
+            worktree_branch: None,
+            worktree_path: None,
+            commit_sha: None,
+            approval_item_id: None,
         };
         record_routine_run_in_conn(&conn, &rec).unwrap();
         let listed = list_routine_runs_in_conn(&conn, Some("r-1"), None, 10).unwrap();
@@ -3270,6 +5399,7 @@ mod tests {
             true,
             "  heartbeat_ok! ",
             None,
+            None,
             |rec| recorded.push(rec.clone()),
             |tid, ts| archived.push((tid.to_string(), ts)),
             |_summary, _failed| actions_called += 1,
@@ -3298,6 +5428,7 @@ mod tests {
             0,
             true,
             "Detected unused export in src/app.ts.",
+            None,
             None,
             |rec| recorded_ok.push(rec.clone()),
             |_, _| archived_ok += 1,
@@ -3337,6 +5468,7 @@ mod tests {
                 default_provider_options: vec![],
                 place_display_names: vec![],
                 disabled_plugin_ids: vec![],
+                proactive_posture: None,
             });
             let mut list = routines().lock().unwrap();
             list.push(json!({
@@ -3592,5 +5724,1096 @@ mod tests {
         let compiled = compile_routine_prompt("agent-nonexistent-test", &look_around_routine);
         assert!(compiled.contains("Sweep codebase"));
         assert!(compiled.contains("[Look-Around Mode (Read-Only)]"));
+
+        let ws = std::env::temp_dir().join(format!(
+            "kite_routine_odd_test_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(ws.join("odd").join("tasks")).unwrap();
+        std::fs::write(
+            ws.join("odd").join("tasks").join("demo-odd.md"),
+            "# Demo ODD\n\n- [ ] Complete routine taste wiring\n\n> \"Evitar banners invasivos.\"\n",
+        )
+        .unwrap();
+        let ws_routine = json!({
+            "routineMode": "look_around",
+            "workspaceId": ws.to_string_lossy().to_string(),
+            "prompt": "Check workspace"
+        });
+        let compiled_ws = compile_routine_prompt("agent-nonexistent-test", &ws_routine);
+        assert!(compiled_ws.contains("Complete routine taste wiring"));
+        assert!(compiled_ws.contains("Evitar banners invasivos"));
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn compile_routine_prompt_injects_learned_guardrails_across_all_modes() {
+        use crate::agent_mind::learning::{record_learning_entry_at, NewLearningInput};
+
+        let root = std::env::temp_dir().join(format!(
+            "kite_routine_learned_root_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws = std::env::temp_dir().join(format!(
+            "kite_routine_learned_ws_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(ws.join("odd").join("tasks")).unwrap();
+        std::fs::write(
+            ws.join("odd").join("tasks").join("guardrail.md"),
+            "# Guardrails\n\n> \"Evitar botones sin token semántico.\"\n",
+        )
+        .unwrap();
+
+        let agent_id = uuid::Uuid::new_v4().to_string();
+        record_learning_entry_at(
+            &root,
+            &agent_id,
+            NewLearningInput {
+                text: "Nunca hacer push automático desde rutinas.".to_string(),
+                summary: None,
+                category: "constraint".to_string(),
+                source_kind: "prompt".to_string(),
+                source_ref: "thread:t-routine".to_string(),
+                workspace_id: None,
+                linked_thread_id: Some("t-routine".to_string()),
+                status: "active".to_string(),
+                confidence: "explicit".to_string(),
+                pinned: true,
+            },
+            1_700_000_000_000,
+        )
+        .unwrap();
+
+        for mode in ["standard", "watch_pr", "look_around"] {
+            let routine = json!({
+                "routineMode": mode,
+                "workspaceId": ws.to_string_lossy().to_string(),
+                "prompt": "Run periodic check"
+            });
+            let compiled = compile_routine_prompt_with_root_at(&root, &agent_id, &routine);
+            assert!(compiled.contains("Run periodic check"), "mode={mode}");
+            assert!(
+                compiled.contains("## Learned Preferences & Guardrails"),
+                "mode={mode} missing learned guardrails section"
+            );
+            assert!(
+                compiled.contains("Nunca hacer push automático"),
+                "mode={mode} missing prompt constraint"
+            );
+            assert!(
+                compiled.contains("Evitar botones sin token semántico"),
+                "mode={mode} missing ODD dislike"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn legacy_routine_backwards_compat_and_safe_background_validation_and_skills() {
+        // Legacy record missing all Wave 3 fields normalizes cleanly without failing.
+        let legacy = json!({
+            "id": "r-legacy",
+            "agentId": "a-legacy",
+            "name": "Legacy Routine",
+            "prompt": "Check logs",
+            "cadence": { "kind": "interval", "seconds": 900 },
+            "author": { "kind": "user" }
+        });
+        let norm = normalize_record(&legacy);
+        assert_eq!(norm["author"], json!("builder"));
+        assert_eq!(norm["permissionMode"], json!("readOnly"));
+        assert_eq!(norm["linkedSkillRefs"], json!([]));
+        assert_eq!(effective_routine_mode(&norm), "standard");
+        assert_eq!(effective_isolation_mode(&norm), "none");
+        assert_eq!(effective_commit_policy(&norm), "none");
+
+        // safe_background mode validation & preset enforcement
+        assert_eq!(
+            validate_routine_mode(Some(&json!("safe_background")))
+                .unwrap()
+                .as_deref(),
+            Some("safe_background")
+        );
+        assert_eq!(
+            validate_background_preset(Some(&json!("commit_safety")))
+                .unwrap()
+                .as_deref(),
+            Some("commit_safety")
+        );
+        assert_eq!(
+            validate_background_preset(Some(&json!("reference_cleanup")))
+                .unwrap()
+                .as_deref(),
+            Some("reference_cleanup")
+        );
+        assert_eq!(
+            validate_background_preset(Some(&json!("daily_commits")))
+                .unwrap()
+                .as_deref(),
+            Some("daily_commits")
+        );
+        assert!(validate_background_preset(Some(&json!("unknown_preset"))).is_err());
+        assert!(validate_isolation_mode(Some(&json!("worktree"))).is_ok());
+        assert!(validate_isolation_mode(Some(&json!("bad"))).is_err());
+        assert!(validate_commit_policy(Some(&json!("local_only_guarded"))).is_ok());
+        assert!(validate_commit_policy(Some(&json!("push_always"))).is_err());
+        assert!(validate_sensitive_approval_policy(Some(&json!("inherit_strict"))).is_ok());
+        assert!(validate_sensitive_approval_policy(Some(&json!("bypass"))).is_err());
+
+        // Deduplicated and capped at 12 skill refs
+        let mut refs_input = Vec::new();
+        refs_input.push(json!("workspace:clean-a"));
+        refs_input.push(json!("workspace:clean-a"));
+        for i in 0..15 {
+            refs_input.push(json!(format!("workspace:skill-{i}")));
+        }
+        let validated_refs = validate_linked_skill_refs(Some(&Value::Array(refs_input))).unwrap();
+        assert_eq!(validated_refs.len(), 12);
+        assert_eq!(validated_refs[0], "workspace:clean-a");
+
+        // commit_safety forces readOnly + isolationMode none even if draft passed fullAccess
+        let commit_safety_record = json!({
+            "routineMode": "safe_background",
+            "backgroundPreset": "commit_safety",
+            "permissionMode": "fullAccess",
+            "isolationMode": "worktree",
+            "commitPolicy": "local_only_guarded",
+            "prompt": "Audit last commit"
+        });
+        assert_eq!(effective_permission_mode(&commit_safety_record), "readOnly");
+        assert_eq!(effective_isolation_mode(&commit_safety_record), "none");
+        assert_eq!(effective_commit_policy(&commit_safety_record), "none");
+
+        // Write-capable safe_background defaults isolationMode to worktree
+        let cleanup_default = json!({
+            "routineMode": "safe_background",
+            "backgroundPreset": "reference_cleanup",
+            "prompt": "Clean docs"
+        });
+        assert_eq!(effective_isolation_mode(&cleanup_default), "worktree");
+
+        // Skill compilation in compile_routine_prompt_with_root_at respects eligibility
+        let root = std::env::temp_dir().join(format!(
+            "kite_routine_sb_root_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws = std::env::temp_dir().join(format!(
+            "kite_routine_sb_ws_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(ws.join(".agents/skills/clean-helper")).unwrap();
+        std::fs::create_dir_all(ws.join(".agents/skills/missing-bin-skill")).unwrap();
+        std::fs::write(
+            ws.join(".agents/skills/clean-helper/SKILL.md"),
+            "---\nname: Clean Helper\ndescription: Cleans wording\n---\nAlways verify audit clean.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ws.join(".agents/skills/missing-bin-skill/SKILL.md"),
+            "---\nname: Missing Bin\nrequires:\n  bins: [definitely-nonexistent-kite-bin-999]\n---\nShould not appear.\n",
+        )
+        .unwrap();
+
+        let sb_routine = json!({
+            "routineMode": "safe_background",
+            "backgroundPreset": "reference_cleanup",
+            "isolationMode": "worktree",
+            "commitPolicy": "local_only_guarded",
+            "linkedSkillRefs": ["workspace:clean-helper", "workspace:missing-bin-skill"],
+            "workspaceId": ws.to_string_lossy().to_string(),
+            "prompt": "Run cleanroom sweep"
+        });
+        let compiled = compile_routine_prompt_with_root_at(&root, "agent-sb-test", &sb_routine);
+        assert!(compiled.contains("Run cleanroom sweep"));
+        assert!(compiled.contains("[Safe Background Routine"));
+        assert!(compiled.contains("Always verify audit clean."));
+        assert!(!compiled.contains("Should not appear."));
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn waiting_approval_settlement_does_not_mark_failed_or_burn_retries_and_sqlite_roundtrips() {
+        let settlement = classify_thread_settlement_status(
+            "waiting",
+            "Paused for sensitive module approval.".to_string(),
+            None,
+            || String::new(),
+        );
+        assert!(matches!(
+            settlement,
+            RoutineTurnSettlement::WaitingApproval { .. }
+        ));
+
+        let routine = json!({
+            "id": "r-wait-1",
+            "agentId": "a-wait-1",
+            "name": "Safe Cleanup",
+            "pendingApprovalItemId": "item-existing-1",
+        });
+        let mut recorded = Vec::new();
+        let mut meta_updates: Vec<(String, Option<String>, Option<String>)> = Vec::new();
+        finalize_waiting_approval_with(
+            "a-wait-1",
+            "r-wait-1",
+            &routine,
+            "schedule",
+            "run-wait-1",
+            "thread-wait-1",
+            10_000,
+            0,
+            "Waiting for Swarm dot approval.",
+            2,
+            Some("auto/routine-safe-cleanup-1234"),
+            Some("C:/repo/.kite/worktrees/routine-safe-cleanup-1234"),
+            None,
+            |rec| recorded.push(rec.clone()),
+            |status, pending_id, err| {
+                meta_updates.push((
+                    status.to_string(),
+                    pending_id.map(ToString::to_string),
+                    err.map(ToString::to_string),
+                ));
+            },
+        );
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].status, "waiting_approval");
+        assert!(recorded[0].error.is_none());
+        assert_eq!(recorded[0].finished_at_unix_ms, None);
+        assert_eq!(recorded[0].retry_attempt, 0);
+        assert_eq!(
+            recorded[0].approval_item_id.as_deref(),
+            Some("item-existing-1")
+        );
+        assert_eq!(
+            recorded[0].worktree_branch.as_deref(),
+            Some("auto/routine-safe-cleanup-1234")
+        );
+        assert_eq!(
+            meta_updates,
+            vec![(
+                "waiting_approval".to_string(),
+                Some("item-existing-1".to_string()),
+                None
+            )]
+        );
+
+        // SQLite schema migration + round-trip of new RoutineRunRecord columns
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE routine_runs (
+                run_id TEXT PRIMARY KEY,
+                routine_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                trigger_kind TEXT NOT NULL,
+                status TEXT NOT NULL,
+                started_at_unix_ms INTEGER NOT NULL,
+                finished_at_unix_ms INTEGER,
+                thread_id TEXT,
+                summary TEXT,
+                changed_files_count INTEGER NOT NULL DEFAULT 0,
+                retry_attempt INTEGER NOT NULL DEFAULT 0,
+                error TEXT
+            );",
+        )
+        .unwrap();
+
+        record_routine_run_in_conn(&conn, &recorded[0]).unwrap();
+        let listed = list_routine_runs_in_conn(&conn, Some("r-wait-1"), None, 10).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0], recorded[0]);
+    }
+
+    #[test]
+    fn precheck_expect_supports_nonzero_inversion_and_validation() {
+        assert_eq!(validate_precheck_expect(None).unwrap(), "zero");
+        assert_eq!(validate_precheck_expect(Some(&json!("zero"))).unwrap(), "zero");
+        assert_eq!(
+            validate_precheck_expect(Some(&json!("nonzero"))).unwrap(),
+            "nonzero"
+        );
+        assert!(validate_precheck_expect(Some(&json!("invalid"))).is_err());
+
+        let legacy = json!({ "id": "r-pre-1", "agentId": "a-pre-1", "name": "Legacy" });
+        assert_eq!(normalize_record(&legacy)["precheckExpect"], json!("zero"));
+
+        let cwd = std::env::temp_dir();
+        assert!(
+            run_precheck_command_with_expect("exit 1", Some(&cwd), Duration::from_secs(5), "nonzero")
+                .is_ok(),
+            "nonzero precheck should pass when exit code != 0"
+        );
+        let skipped =
+            run_precheck_command_with_expect("exit 0", Some(&cwd), Duration::from_secs(5), "nonzero")
+                .expect_err("nonzero precheck should skip at 0 tokens when exit code == 0");
+        assert_eq!(skipped.0, 0);
+        assert!(skipped.1.contains("0 tokens used"));
+    }
+
+    #[test]
+    fn daily_commits_and_commit_safety_prechecks_skip_clean_and_run_on_changes() {
+        let dir = std::env::temp_dir().join(format!("kite-routine-git-pre-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let init = crate::hidden_exec::hidden_command("git")
+            .current_dir(&dir)
+            .args(["init"])
+            .output()
+            .unwrap();
+        assert!(init.status.success());
+        let _ = crate::hidden_exec::hidden_command("git")
+            .current_dir(&dir)
+            .args(["config", "user.email", "test@kite.local"])
+            .output();
+        let _ = crate::hidden_exec::hidden_command("git")
+            .current_dir(&dir)
+            .args(["config", "user.name", "Kite Test"])
+            .output();
+        std::fs::write(dir.join("README.md"), "base\n").unwrap();
+        let _ = crate::hidden_exec::hidden_command("git")
+            .current_dir(&dir)
+            .args(["add", "README.md"])
+            .output();
+        assert!(crate::hidden_exec::hidden_command("git")
+            .current_dir(&dir)
+            .args(["commit", "-m", "chore: initial"])
+            .output()
+            .unwrap()
+            .status
+            .success());
+        let head1 = read_git_head_sha(&dir).unwrap();
+
+        let ws_str = dir.to_string_lossy().to_string();
+
+        // daily_commits skips cleanly when working tree is clean
+        let daily_clean = json!({
+            "routineMode": "safe_background",
+            "backgroundPreset": "daily_commits",
+            "isolationMode": "none",
+            "commitPolicy": "local_only_guarded",
+            "precheckCommand": "git status --porcelain",
+            "precheckExpect": "nonzero",
+            "workspaceId": ws_str,
+        });
+        assert_eq!(effective_isolation_mode(&daily_clean), "none");
+        let res_clean = evaluate_routine_precheck(&daily_clean, "a-pre", Some(&ws_str))
+            .unwrap()
+            .expect_err("clean working tree should skip daily_commits at 0 tokens");
+        assert_eq!(res_clean.0, 0);
+
+        // Dirty file makes daily_commits precheck pass
+        std::fs::write(dir.join("notes.md"), "uncommitted change\n").unwrap();
+        let res_dirty = evaluate_routine_precheck(&daily_clean, "a-pre", Some(&ws_str)).unwrap();
+        assert!(res_dirty.is_ok(), "dirty working tree must pass daily_commits precheck");
+
+        // Clean tree again for commit_safety fingerprint check
+        let _ = crate::hidden_exec::hidden_command("git")
+            .current_dir(&dir)
+            .args(["add", "notes.md"])
+            .output();
+        let _ = crate::hidden_exec::hidden_command("git")
+            .current_dir(&dir)
+            .args(["commit", "-m", "docs: add notes"])
+            .output();
+        let head2 = read_git_head_sha(&dir).unwrap();
+        assert_ne!(head1, head2);
+
+        let commit_safety_unchanged = json!({
+            "routineMode": "safe_background",
+            "backgroundPreset": "commit_safety",
+            "precheckCommand": "git status --porcelain",
+            "precheckExpect": "nonzero",
+            "lastPrecheckFingerprint": head2,
+            "workspaceId": ws_str,
+        });
+        let cs_skip = evaluate_routine_precheck(&commit_safety_unchanged, "a-pre", Some(&ws_str))
+            .unwrap()
+            .expect_err("unchanged clean repo should skip commit_safety at 0 tokens");
+        assert_eq!(cs_skip.0, 0);
+
+        let commit_safety_new_head = json!({
+            "routineMode": "safe_background",
+            "backgroundPreset": "commit_safety",
+            "precheckCommand": "git status --porcelain",
+            "precheckExpect": "nonzero",
+            "lastPrecheckFingerprint": head1,
+            "workspaceId": ws_str,
+        });
+        let cs_pass = evaluate_routine_precheck(&commit_safety_new_head, "a-pre", Some(&ws_str))
+            .unwrap()
+            .expect("new HEAD SHA should trigger commit_safety");
+        assert_eq!(cs_pass.as_deref(), Some(head2.as_str()));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_open_trigger_enforces_four_hour_cooldown_and_skips_regular_ticks() {
+        crate::persist::initial_state();
+        let aid = Uuid::new_v4().to_string();
+        let rid_due = Uuid::new_v4().to_string();
+        let rid_cooldown = Uuid::new_v4().to_string();
+        let now = 1_800_000_000_000i64;
+
+        {
+            let mut roster = agents().lock().unwrap();
+            roster.push(crate::persist::AgentProfile {
+                id: aid.clone(),
+                name: "SessionWatcher".into(),
+                engine: "antigravity".into(),
+                purpose: "Test".into(),
+                brief: "Test".into(),
+                avatar: None,
+                created_at_unix_ms: 1,
+                pinned: false,
+                order: 99,
+                memory_budget: None,
+                reflection_mode: None,
+                allow_agent_scheduling: Some(true),
+                allow_agent_messaging: Some(true),
+                default_mode: None,
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec![],
+                disabled_plugin_ids: vec![],
+                proactive_posture: None,
+            });
+            let mut list = routines().lock().unwrap();
+            list.push(json!({
+                "id": rid_due,
+                "agentId": aid,
+                "name": "Session Open Ready",
+                "prompt": "Greet and check status",
+                "triggerType": "on_session_open",
+                "cadence": { "kind": "on_session_open" },
+                "enabled": true,
+                "lastRunAtUnixMs": now - SESSION_OPEN_MIN_COOLDOWN_MS - 1_000,
+                "nextRunAtUnixMs": now - 1_000,
+            }));
+            list.push(json!({
+                "id": rid_cooldown,
+                "agentId": aid,
+                "name": "Session Open Cooling",
+                "prompt": "Wait 4h",
+                "cadence": { "kind": "event", "eventKind": "on_session_open" },
+                "enabled": true,
+                "lastRunAtUnixMs": now - (2 * MS_PER_HOUR),
+                "nextRunAtUnixMs": now - 1_000,
+            }));
+        }
+
+        // Regular clock/interval tick must NOT fire on_session_open routines
+        {
+            let mut list = routines().lock().unwrap();
+            let (due, _) = select_and_advance_due_routines_with_expired(
+                &mut list,
+                now,
+                |_| true,
+                |_| false,
+            );
+            assert!(
+                !due.iter().any(|(_, id)| id == &rid_due || id == &rid_cooldown),
+                "regular scheduler ticks must skip on_session_open routines: {due:?}"
+            );
+        }
+
+        let mut fired = Vec::new();
+        let count = trigger_session_open_routines_with(None, now, |_aid, rid, _rec, kind, _att| {
+            assert_eq!(kind, "on_session_open");
+            fired.push(rid.to_string());
+            Ok(("th-so".into(), "run-so".into()))
+        });
+        assert_eq!(count, 1);
+        assert_eq!(fired, vec![rid_due.clone()]);
+
+        // Re-running 1 hour later (3h < 4h for rid_cooldown) must stay suppressed by the 4h cooldown
+        let mut fired_again = Vec::new();
+        let count_again = trigger_session_open_routines_with(
+            None,
+            now + MS_PER_HOUR,
+            |_aid, rid, _rec, _kind, _att| {
+                fired_again.push(rid.to_string());
+                Ok(("th-so-2".into(), "run-so-2".into()))
+            },
+        );
+        assert_eq!(count_again, 0);
+        assert!(fired_again.is_empty());
+
+        // Re-running 2 hours later (4h elapsed for rid_cooldown) fires rid_cooldown while rid_due remains cooling
+        let mut fired_after_4h = Vec::new();
+        let count_after_4h = trigger_session_open_routines_with(
+            None,
+            now + (2 * MS_PER_HOUR),
+            |_aid, rid, _rec, kind, _att| {
+                assert_eq!(kind, "on_session_open");
+                fired_after_4h.push(rid.to_string());
+                Ok(("th-so-3".into(), "run-so-3".into()))
+            },
+        );
+        assert_eq!(count_after_4h, 1);
+        assert_eq!(fired_after_4h, vec![rid_cooldown.clone()]);
+
+        // Cleanup
+        routines()
+            .lock()
+            .unwrap()
+            .retain(|r| {
+                let id = r.get("id").and_then(Value::as_str);
+                id != Some(rid_due.as_str()) && id != Some(rid_cooldown.as_str())
+            });
+        agents().lock().unwrap().retain(|a| a.id != aid);
+        if let Ok(mut map) = last_event_trigger_map().lock() {
+            map.retain(|k, _| !k.starts_with(&rid_due) && !k.starts_with(&rid_cooldown));
+        }
+    }
+
+    #[test]
+    fn session_open_routines_isolate_cooldown_by_workspace_and_filter_scope() {
+        let now = now_ms();
+        let aid = Uuid::new_v4().to_string();
+        let ws_a = Uuid::new_v4().to_string();
+        let ws_b = Uuid::new_v4().to_string();
+        let rid_global = Uuid::new_v4().to_string();
+        let rid_ws_a = Uuid::new_v4().to_string();
+
+        {
+            let mut list = agents().lock().unwrap();
+            list.push(crate::persist::AgentProfile {
+                id: aid.clone(),
+                name: "Scoped Session Open Agent".into(),
+                engine: "antigravity".into(),
+                purpose: "Test".into(),
+                brief: "Test".into(),
+                avatar: None,
+                created_at_unix_ms: 1,
+                pinned: false,
+                order: 1,
+                memory_budget: None,
+                reflection_mode: None,
+                allow_agent_scheduling: Some(true),
+                allow_agent_messaging: None,
+                default_mode: None,
+                default_plan: None,
+                default_model: None,
+                default_provider_options: Vec::new(),
+                place_display_names: Vec::new(),
+                disabled_plugin_ids: Vec::new(),
+                proactive_posture: None,
+            });
+        }
+        {
+            let mut list = routines().lock().unwrap();
+            list.push(json!({
+                "id": rid_global,
+                "agentId": aid,
+                "name": "Global Session Pulse",
+                "prompt": "Check global",
+                "triggerType": "on_session_open",
+                "cadence": { "kind": "on_session_open" },
+                "workspaceId": Value::Null,
+                "enabled": true,
+            }));
+            list.push(json!({
+                "id": rid_ws_a,
+                "agentId": aid,
+                "name": "Workspace A Pulse",
+                "prompt": "Check ws A",
+                "triggerType": "on_session_open",
+                "cadence": { "kind": "on_session_open" },
+                "workspaceId": ws_a,
+                "enabled": true,
+            }));
+        }
+
+        // Opening Workspace A fires both the global routine and Workspace A's routine
+        let mut fired_a = Vec::new();
+        let count_a = trigger_session_open_routines_with(
+            Some(&ws_a),
+            now,
+            |_aid, rid, rec, _kind, _att| {
+                fired_a.push((
+                    rid.to_string(),
+                    rec.get("workspaceId").and_then(Value::as_str).map(str::to_string),
+                ));
+                Ok(("th-a".into(), "run-a".into()))
+            },
+        );
+        assert_eq!(count_a, 2);
+        assert!(fired_a.contains(&(rid_global.clone(), Some(ws_a.clone()))));
+        assert!(fired_a.contains(&(rid_ws_a.clone(), Some(ws_a.clone()))));
+
+        // Re-opening Workspace A 10 minutes later stays cooled down
+        let count_a_repeat = trigger_session_open_routines_with(
+            Some(&ws_a),
+            now + 600_000,
+            |_aid, _rid, _rec, _kind, _att| Ok(("th-a2".into(), "run-a2".into())),
+        );
+        assert_eq!(count_a_repeat, 0);
+
+        // Opening Workspace B 10 minutes later still fires the global routine (isolated cooldown)
+        // while excluding Workspace A's bound routine
+        let mut fired_b = Vec::new();
+        let count_b = trigger_session_open_routines_with(
+            Some(&ws_b),
+            now + 600_000,
+            |_aid, rid, rec, _kind, _att| {
+                fired_b.push((
+                    rid.to_string(),
+                    rec.get("workspaceId").and_then(Value::as_str).map(str::to_string),
+                ));
+                Ok(("th-b".into(), "run-b".into()))
+            },
+        );
+        assert_eq!(count_b, 1);
+        assert_eq!(fired_b, vec![(rid_global.clone(), Some(ws_b.clone()))]);
+
+        // Cleanup
+        routines().lock().unwrap().retain(|r| {
+            let id = r.get("id").and_then(Value::as_str);
+            id != Some(rid_global.as_str()) && id != Some(rid_ws_a.as_str())
+        });
+        agents().lock().unwrap().retain(|a| a.id != aid);
+        if let Ok(mut map) = last_event_trigger_map().lock() {
+            map.retain(|k, _| !k.starts_with(&rid_global) && !k.starts_with(&rid_ws_a));
+        }
+    }
+
+    #[test]
+    fn resolve_routine_cwd_falls_back_to_authorized_roots_and_starter_posture_syncs() {
+        crate::persist::initial_state();
+        let ws_dir = std::env::temp_dir().join(format!("kite-routine-cwd-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(ws_dir.join("odd").join("tasks")).unwrap();
+        std::fs::write(
+            ws_dir.join("odd").join("tasks").join("check.md"),
+            "# Check\n\n- [ ] Finish cwd fallback verification\n",
+        )
+        .unwrap();
+
+        let ws_id = Uuid::new_v4().to_string();
+        let aid = Uuid::new_v4().to_string();
+        {
+            crate::persist::workspaces()
+                .lock()
+                .unwrap()
+                .push(crate::persist::Workspace {
+                    id: ws_id.clone(),
+                    display_name: "FallbackWS".into(),
+                    created_at_unix_ms: 1,
+                    last_opened_at_unix_ms: 1,
+                    pinned: false,
+                    available: true,
+                });
+            crate::persist::paths()
+                .lock()
+                .unwrap()
+                .insert(ws_id.clone(), ws_dir.to_string_lossy().to_string());
+            agents().lock().unwrap().push(crate::persist::AgentProfile {
+                id: aid.clone(),
+                name: "PostureAgent".into(),
+                engine: "antigravity".into(),
+                purpose: "Test".into(),
+                brief: "Test".into(),
+                avatar: None,
+                created_at_unix_ms: 1,
+                pinned: false,
+                order: 99,
+                memory_budget: None,
+                reflection_mode: None,
+                allow_agent_scheduling: Some(true),
+                allow_agent_messaging: Some(true),
+                default_mode: None,
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec!["FallbackWS".into()],
+                disabled_plugin_ids: vec![],
+                proactive_posture: Some("proactive".into()),
+            });
+        }
+
+        // Null or stale workspaceId falls back to agent's authorized workspace root
+        let resolved_none = resolve_routine_cwd_for_agent(Some(&aid), None).unwrap();
+        assert_eq!(
+            resolved_none.canonicalize().unwrap(),
+            ws_dir.canonicalize().unwrap()
+        );
+        let resolved_stale =
+            resolve_routine_cwd_for_agent(Some(&aid), Some("nonexistent-stale-id")).unwrap();
+        assert_eq!(
+            resolved_stale.canonicalize().unwrap(),
+            ws_dir.canonicalize().unwrap()
+        );
+
+        // ensure_starter_routine_for_posture creates enabled look_around with notify_desktop, disables on on_demand, re-enables on autonomous
+        ensure_starter_routine_for_posture(&aid, "PostureAgent", "proactive", Some(&ws_id));
+        {
+            let list = routines().lock().unwrap();
+            let starters: Vec<&Value> = list
+                .iter()
+                .filter(|r| {
+                    owned_by(r, &aid)
+                        && r.get("starterPosture").and_then(Value::as_bool) == Some(true)
+                })
+                .collect();
+            assert_eq!(starters.len(), 1);
+            assert_eq!(starters[0]["enabled"], json!(true));
+            assert_eq!(starters[0]["routineMode"], json!("look_around"));
+            assert_eq!(starters[0]["outputActions"], json!(["notify_desktop"]));
+            assert_eq!(starters[0]["workspaceId"], json!(ws_id));
+        }
+
+        // Idempotent when already enabled
+        ensure_starter_routine_for_posture(&aid, "PostureAgent", "proactive", Some(&ws_id));
+        {
+            let list = routines().lock().unwrap();
+            let count = list.iter().filter(|r| owned_by(r, &aid)).count();
+            assert_eq!(count, 1);
+        }
+
+        // Switching to on_demand disables starter cleanly
+        ensure_starter_routine_for_posture(&aid, "PostureAgent", "on_demand", Some(&ws_id));
+        {
+            let list = routines().lock().unwrap();
+            let starter = list.iter().find(|r| owned_by(r, &aid)).unwrap();
+            assert_eq!(starter["enabled"], json!(false));
+        }
+
+        // Switching to autonomous re-enables the disabled starter without duplicating
+        ensure_starter_routine_for_posture(&aid, "PostureAgent", "autonomous", Some(&ws_id));
+        {
+            let list = routines().lock().unwrap();
+            let starters: Vec<&Value> = list.iter().filter(|r| owned_by(r, &aid)).collect();
+            assert_eq!(starters.len(), 1);
+            assert_eq!(starters[0]["enabled"], json!(true));
+        }
+
+        // Multi-mode suggestion extraction works across look_around, standard, watch_pr, and safe_background
+        let mind_root = std::env::temp_dir().join(format!("kite-routine-sugg-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&mind_root).unwrap();
+        for mode in ["look_around", "standard", "watch_pr", "safe_background"] {
+            let rec = json!({ "routineMode": mode, "workspaceId": ws_id });
+            let out = format!(
+                ":::suggestion\n{{\"title\": \"Suggestion from {mode}\", \"why\": \"Evidence\", \"ask\": \"Do {mode}\"}}\n:::"
+            );
+            let added = maybe_extract_routine_suggestions_at(
+                &mind_root,
+                &aid,
+                Some("r-multi"),
+                &rec,
+                &out,
+            );
+            assert_eq!(added, 1, "mode={mode} should extract suggestion");
+        }
+        let store = crate::agent_suggestions::load_suggestions_store_at(&mind_root, &aid);
+        assert_eq!(store.suggestions.len(), 4);
+
+        // Cleanup
+        routines().lock().unwrap().retain(|r| !owned_by(r, &aid));
+        agents().lock().unwrap().retain(|a| a.id != aid);
+        crate::persist::workspaces()
+            .lock()
+            .unwrap()
+            .retain(|w| w.id != ws_id);
+        crate::persist::paths().lock().unwrap().remove(&ws_id);
+        let _ = std::fs::remove_dir_all(&ws_dir);
+        let _ = std::fs::remove_dir_all(&mind_root);
+    }
+
+    #[test]
+    fn commit_safety_defers_precheck_fingerprint_until_succeeded_and_update_clears_notify_teammate() {
+        crate::persist::initial_state();
+        let dir = std::env::temp_dir().join(format!("kite-routine-cs-fp-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let init = crate::hidden_exec::hidden_command("git")
+            .current_dir(&dir)
+            .args(["init"])
+            .output()
+            .unwrap();
+        assert!(init.status.success());
+        let _ = crate::hidden_exec::hidden_command("git")
+            .current_dir(&dir)
+            .args(["config", "user.email", "test@kite.local"])
+            .output();
+        let _ = crate::hidden_exec::hidden_command("git")
+            .current_dir(&dir)
+            .args(["config", "user.name", "Kite Test"])
+            .output();
+        std::fs::write(dir.join("README.md"), "base\n").unwrap();
+        let _ = crate::hidden_exec::hidden_command("git")
+            .current_dir(&dir)
+            .args(["add", "README.md"])
+            .output();
+        assert!(crate::hidden_exec::hidden_command("git")
+            .current_dir(&dir)
+            .args(["commit", "-m", "chore: initial"])
+            .output()
+            .unwrap()
+            .status
+            .success());
+        let head1 = read_git_head_sha(&dir).unwrap();
+
+        std::fs::write(dir.join("notes.md"), "second commit\n").unwrap();
+        let _ = crate::hidden_exec::hidden_command("git")
+            .current_dir(&dir)
+            .args(["add", "notes.md"])
+            .output();
+        assert!(crate::hidden_exec::hidden_command("git")
+            .current_dir(&dir)
+            .args(["commit", "-m", "docs: second"])
+            .output()
+            .unwrap()
+            .status
+            .success());
+        let head2 = read_git_head_sha(&dir).unwrap();
+        assert_ne!(head1, head2);
+
+        let aid = Uuid::new_v4().to_string();
+        let rid = Uuid::new_v4().to_string();
+        let ws_str = dir.to_string_lossy().to_string();
+        {
+            agents().lock().unwrap().push(crate::persist::AgentProfile {
+                id: aid.clone(),
+                name: "SafetyReviewer".into(),
+                engine: "unsupported-test-engine".into(),
+                purpose: "Test".into(),
+                brief: "Test".into(),
+                avatar: None,
+                created_at_unix_ms: 1,
+                pinned: false,
+                order: 99,
+                memory_budget: None,
+                reflection_mode: None,
+                allow_agent_scheduling: Some(true),
+                allow_agent_messaging: Some(true),
+                default_mode: None,
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec![],
+                disabled_plugin_ids: vec![],
+                proactive_posture: None,
+            });
+            routines().lock().unwrap().push(json!({
+                "id": rid,
+                "agentId": aid,
+                "name": "Commit Safety Probe",
+                "prompt": "Audit commit",
+                "cadence": { "kind": "interval", "seconds": 3600 },
+                "enabled": true,
+                "routineMode": "safe_background",
+                "backgroundPreset": "commit_safety",
+                "precheckCommand": "git status --porcelain",
+                "precheckExpect": "nonzero",
+                "lastPrecheckFingerprint": head1,
+                "notifyTeammateId": "tm-initial",
+                "workspaceId": ws_str,
+            }));
+        }
+
+        // 1. Failing execute_routine_record_with_meta (unavailable provider) must NOT advance lastPrecheckFingerprint
+        let routine_snapshot = routines()
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| is_routine(r, &aid, &rid))
+            .unwrap()
+            .clone();
+        let exec_err = execute_routine_record_with_meta(&aid, &rid, &routine_snapshot, "schedule", 0)
+            .expect_err("unsupported test engine should fail before launch");
+        assert_eq!(exec_err.code, "routine_runtime_unavailable");
+        {
+            let list = routines().lock().unwrap();
+            let rec = list.iter().find(|r| is_routine(r, &aid, &rid)).unwrap();
+            assert_eq!(
+                rec.get("lastPrecheckFingerprint").and_then(Value::as_str),
+                Some(head1.as_str()),
+                "failed execution must not persist new precheck fingerprint"
+            );
+        }
+
+        // 2. Failed turn finalization must NOT advance lastPrecheckFingerprint
+        let failed_res = finalize_routine_turn_outcome_with(
+            &aid,
+            &rid,
+            &routine_snapshot,
+            "schedule",
+            "run-fail",
+            "th-fail",
+            1_000,
+            0,
+            false,
+            "",
+            Some("provider error"),
+            Some(&head2),
+            |_| {},
+            |_, _| {},
+            |_, _| {},
+        );
+        assert!(!failed_res);
+        {
+            let list = routines().lock().unwrap();
+            let rec = list.iter().find(|r| is_routine(r, &aid, &rid)).unwrap();
+            assert_eq!(
+                rec.get("lastPrecheckFingerprint").and_then(Value::as_str),
+                Some(head1.as_str()),
+                "ok=false outcome must not persist lastPrecheckFingerprint"
+            );
+        }
+
+        // 3. Succeeded turn finalization (including HEARTBEAT_OK) persists lastPrecheckFingerprint
+        let ok_res = finalize_routine_turn_outcome_with(
+            &aid,
+            &rid,
+            &routine_snapshot,
+            "schedule",
+            "run-ok",
+            "th-ok",
+            2_000,
+            0,
+            true,
+            "HEARTBEAT_OK",
+            None,
+            Some(&head2),
+            |_| {},
+            |_, _| {},
+            |_, _| {},
+        );
+        assert!(ok_res);
+        {
+            let list = routines().lock().unwrap();
+            let rec = list.iter().find(|r| is_routine(r, &aid, &rid)).unwrap();
+            assert_eq!(
+                rec.get("lastPrecheckFingerprint").and_then(Value::as_str),
+                Some(head2.as_str()),
+                "succeeded outcome must persist lastPrecheckFingerprint"
+            );
+        }
+
+        // 4. update_routine clears notifyTeammateId on null and empty string
+        let snap1 = list_routines(None);
+        let rev1 = revision_of(&snap1, &aid);
+        let cleared_null = update_routine(Some(json!({
+            "request": {
+                "agentId": aid,
+                "routineId": rid,
+                "expectedRevision": rev1,
+                "update": {
+                    "name": "Commit Safety Probe",
+                    "prompt": "Audit commit",
+                    "cadence": { "kind": "interval", "seconds": 3600 },
+                    "workspaceId": Value::Null,
+                    "notifyTeammateId": Value::Null,
+                }
+            }
+        })))
+        .expect("update with null notifyTeammateId should succeed");
+        let rec_null = cleared_null["routines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == rid.as_str())
+            .unwrap();
+        assert_eq!(rec_null["notifyTeammateId"], Value::Null);
+
+        let rev2 = revision_of(&cleared_null, &aid);
+        let restored = update_routine(Some(json!({
+            "request": {
+                "agentId": aid,
+                "routineId": rid,
+                "expectedRevision": rev2,
+                "update": {
+                    "name": "Commit Safety Probe",
+                    "prompt": "Audit commit",
+                    "cadence": { "kind": "interval", "seconds": 3600 },
+                    "workspaceId": Value::Null,
+                    "notifyTeammateId": "tm-restored",
+                }
+            }
+        })))
+        .expect("restore notifyTeammateId should succeed");
+        let rev3 = revision_of(&restored, &aid);
+        let cleared_empty = update_routine(Some(json!({
+            "request": {
+                "agentId": aid,
+                "routineId": rid,
+                "expectedRevision": rev3,
+                "update": {
+                    "name": "Commit Safety Probe",
+                    "prompt": "Audit commit",
+                    "cadence": { "kind": "interval", "seconds": 3600 },
+                    "workspaceId": Value::Null,
+                    "notify_teammate_id": "",
+                }
+            }
+        })))
+        .expect("update with empty notify_teammate_id should succeed");
+        let rec_empty = cleared_empty["routines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == rid.as_str())
+            .unwrap();
+        assert_eq!(rec_empty["notifyTeammateId"], Value::Null);
+
+        routines().lock().unwrap().retain(|r| !owned_by(r, &aid));
+        agents().lock().unwrap().retain(|a| a.id != aid);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sanitize_routine_notification_summary_strips_markdown_and_suggestions() {
+        let raw_markdown_and_directives = concat!(
+            "### Resumen del Product Owner\n",
+            "- **Contexto**: Revisar [QA Baseline](docs/QA_BASELINE.md) y `scripts/seed.ts`.\n",
+            "> Nota importante de WIP 2/2\n\n",
+            ":::suggestion {\"title\": \"Sanear correos\", \"why\": \"Acentos\"} :::\n\n",
+            ":::suggestion\n",
+            "{\"title\": \"Playbooks\", \"why\": \"ODD abierto\"}\n",
+            ":::\n\n",
+            "```kite-agent-offer\n{\"name\": \"QA Bot\"}\n```\n"
+        );
+        let stripped = strip_structured_directives_from_text(raw_markdown_and_directives);
+        assert!(!stripped.contains(":::suggestion"));
+        assert!(!stripped.contains("kite-agent-offer"));
+        assert!(stripped.contains("Resumen del Product Owner"));
+
+        let clean = sanitize_routine_notification_summary(
+            raw_markdown_and_directives,
+            "Roadmap Pulse",
+            160,
+        );
+        assert!(!clean.contains("###"));
+        assert!(!clean.contains("**"));
+        assert!(!clean.contains(":::suggestion"));
+        assert!(clean.contains("QA Baseline"));
+        assert!(!clean.contains("docs/QA_BASELINE.md"));
+        assert!(clean.chars().count() <= 160);
+
+        let suggestions_only = concat!(
+            ":::suggestion {\"title\": \"One\"} :::\n",
+            ":::suggestion\n{\"title\": \"Two\"}\n:::\n",
+            ":::suggestion\n{\"title\": \"Three\"}\n:::"
+        );
+        assert_eq!(
+            sanitize_routine_notification_summary(suggestions_only, "Roadmap Pulse", 160),
+            "3 proposals ready to review"
+        );
+
+        let one_suggestion = ":::suggestion {\"title\": \"Solo\"} :::";
+        assert_eq!(
+            sanitize_routine_notification_summary(one_suggestion, "Roadmap Pulse", 160),
+            "1 proposal ready to review"
+        );
+
+        let long_prose = "palabra ".repeat(40);
+        let clamped = sanitize_routine_notification_summary(&long_prose, "Roadmap Pulse", 160);
+        assert!(clamped.chars().count() <= 160);
+        assert!(clamped.ends_with('…'));
     }
 }

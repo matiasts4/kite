@@ -1546,3 +1546,132 @@ fn generic_acp_pool_shards_overflow_drains_and_wakes_via_notify() {
     s2.stop().unwrap();
     drain_pool.lock().unwrap().shutdown_all();
 }
+
+#[test]
+fn pooled_acp_session_load_retries_eof_and_preserves_session_on_non_eof_control_errors() {
+    assert_eq!(ACP_SESSION_LOAD_TIMEOUT, Duration::from_secs(45));
+
+    let load_calls = Arc::new(AtomicUsize::new(0));
+    let load_calls_cb = Arc::clone(&load_calls);
+    let closed_ids: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let closed_ids_cb = Arc::clone(&closed_ids);
+
+    let spawner = Arc::new(MockAcpSpawner::new(Arc::new(move |frame, writer, _| {
+        let method = frame.get("method").and_then(Value::as_str);
+        let id = frame.get("id").cloned().unwrap_or(Value::Null);
+        match method {
+            Some("initialize") => {
+                send_json(writer, json!({ "jsonrpc": "2.0", "id": id, "result": {} }));
+            }
+            Some("session/load") => {
+                let attempt = load_calls_cb.fetch_add(1, Ordering::SeqCst) + 1;
+                if attempt == 1 {
+                    // Simulate pooled daemon crashing/EOF mid session/load on first attempt.
+                    writer.close();
+                    return;
+                }
+                let sid = frame
+                    .pointer("/params/sessionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("pooled-resumed");
+                send_json(
+                    writer,
+                    json!({ "jsonrpc": "2.0", "id": id, "result": { "sessionId": sid } }),
+                );
+            }
+            Some("session/set_config_option") => {
+                send_json(
+                    writer,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": -32602, "message": "temporary config rejection" }
+                    }),
+                );
+            }
+            Some("session/prompt") => {
+                let sid = frame
+                    .pointer("/params/sessionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("pooled-resumed");
+                send_json(
+                    writer,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": sid,
+                            "update": { "sessionUpdate": "agent_message_chunk", "content": { "text": "pooled-ok" } }
+                        }
+                    }),
+                );
+                send_json(
+                    writer,
+                    json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": "end_turn" } }),
+                );
+            }
+            Some("session/close") => {
+                if let Some(sid) = frame.pointer("/params/sessionId").and_then(Value::as_str) {
+                    closed_ids_cb.lock().unwrap().push(sid.to_string());
+                }
+                send_json(writer, json!({ "jsonrpc": "2.0", "id": id, "result": {} }));
+            }
+            _ => {}
+        }
+    })));
+    let pool = Arc::new(Mutex::new(GenericAcpDaemonPool::with_spawner(
+        spawner.clone(),
+    )));
+
+    let grok_spec = acp_spec("grok").unwrap();
+    let mut handle = PooledAcpSessionHandle::with_pool(
+        grok_spec,
+        PersistentControls {
+            model: Some("grok-4".to_string()),
+            effort: None,
+            permission_mode: None,
+            orchestrator: None,
+        },
+        Arc::clone(&pool),
+        Some(std::path::PathBuf::from("mock-grok")),
+    );
+    handle
+        .spawn(&test_transport_spec("grok", Some("/repo-recover"), Some("pooled-resumed")))
+        .expect("pooled session/load must retry once on EOF and survive post-load control rejection");
+    assert_eq!(spawner.spawns.load(Ordering::SeqCst), 2);
+    assert_eq!(load_calls.load(Ordering::SeqCst), 2);
+    assert!(handle.is_alive());
+    assert_eq!(handle.resume_handle().as_deref(), Some("pooled-resumed"));
+    assert!(closed_ids.lock().unwrap().is_empty());
+
+    handle.write_turn("continue").unwrap();
+    let evs = wait_for_events(&mut handle, |e| {
+        e.iter().any(|ev| matches!(ev, TransportEvent::TurnEnded))
+    });
+    assert!(
+        evs.iter().any(|ev| matches!(ev, TransportEvent::Notice(msg) if msg.contains("continuing with current session controls"))),
+        "post-load control notice must reach caller: {evs:?}"
+    );
+    assert!(
+        evs.iter().any(|ev| matches!(ev, TransportEvent::Text(t) if t == "pooled-ok")),
+        "turn output must stream cleanly: {evs:?}"
+    );
+
+    assert!(
+        handle.update_controls(&PersistentControls {
+            model: Some("grok-4-fast".to_string()),
+            effort: None,
+            permission_mode: None,
+            orchestrator: None,
+        }),
+        "non-EOF live control rejection must keep pooled session warm"
+    );
+    let live_evs = handle.drain();
+    assert!(
+        live_evs.iter().any(|ev| matches!(ev, TransportEvent::Notice(msg) if msg.contains("keeping warm session active"))),
+        "live control rejection must queue visible notice: {live_evs:?}"
+    );
+
+    handle.stop().unwrap();
+    pool.lock().unwrap().shutdown_all();
+}

@@ -7,11 +7,16 @@ members = [
     "crates/kite-acp",
     "crates/kite-show",
     "crates/kite-tickets",
+    "crates/kite-vt",
+    "crates/kite-templates",
+    "crates/kite-native-agent",
+    "crates/kite-browser-core",
+    "crates/kite-cli-core",
 ]
 
 [package]
 name = "kite-code"
-version = "0.1.110"
+version = "0.1.117"
 description = "Kite Code Desktop Application"
 authors = ["Kite Code Authors"]
 edition = "2021"
@@ -49,6 +54,11 @@ kite-exec = { path = "crates/kite-exec" }
 kite-acp = { path = "crates/kite-acp" }
 kite-show = { path = "crates/kite-show" }
 kite-tickets = { path = "crates/kite-tickets" }
+kite-vt = { path = "crates/kite-vt" }
+kite-templates = { path = "crates/kite-templates" }
+kite-native-agent = { path = "crates/kite-native-agent" }
+kite-browser-core = { path = "crates/kite-browser-core" }
+kite-cli-core = { path = "crates/kite-cli-core" }
 cpal = "0.15"
 tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
 futures-util = "0.3"
@@ -75,7 +85,7 @@ windows = { version = "0.62", features = [
 tauri-build = { version = "2", features = [] }
 
 [features]
-default = ["custom-protocol"]
+default = []
 custom-protocol = ["tauri/custom-protocol"]
 
 [profile.dev]
@@ -89,11 +99,55 @@ opt-level = 2
 overflow-checks = false
 
 [profile.release]
-opt-level = 2
+opt-level = 1
 codegen-units = 64
 lto = false
 incremental = false
 strip = "symbols"
+overflow-checks = false
+
+[profile.release.package."*"]
+opt-level = 2
+overflow-checks = false
+
+[profile.release.package.kite-ctx]
+opt-level = 2
+overflow-checks = false
+
+[profile.release.package.kite-acp]
+opt-level = 2
+overflow-checks = false
+
+[profile.release.package.kite-exec]
+opt-level = 2
+overflow-checks = false
+
+[profile.release.package.kite-show]
+opt-level = 2
+overflow-checks = false
+
+[profile.release.package.kite-tickets]
+opt-level = 2
+overflow-checks = false
+
+[profile.release.package.kite-vt]
+opt-level = 2
+overflow-checks = false
+
+[profile.release.package.kite-templates]
+opt-level = 2
+overflow-checks = false
+
+[profile.release.package.kite-native-agent]
+opt-level = 2
+overflow-checks = false
+
+[profile.release.package.kite-browser-core]
+opt-level = 2
+overflow-checks = false
+
+[profile.release.package.kite-cli-core]
+opt-level = 2
 overflow-checks = false
 
 [patch.crates-io]

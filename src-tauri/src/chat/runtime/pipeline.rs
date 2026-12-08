@@ -71,6 +71,320 @@ pub(crate) fn clear_session_auto_approved(thread_id: &str) {
         approved.remove(tid);
         approved.remove(thread_id);
     }
+    if tid.is_empty() {
+        return;
+    }
+    let mut mutated = false;
+    if let Ok(mut items) = threads().lock() {
+        if let Some(thread) = items.iter_mut().find(|t| {
+            t.get("id").and_then(Value::as_str).map(clean_thread_id) == Some(tid)
+        }) {
+            if thread.get("proposalApproved").is_some_and(|v| !v.is_null()) {
+                thread["proposalApproved"] = Value::Null;
+                touch(thread);
+                mutated = true;
+            }
+        }
+    }
+    if mutated {
+        crate::persist::persist();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn clear_ram_proposal_approval_for_test(thread_id: &str) {
+    let tid = clean_thread_id(thread_id);
+    if let Ok(mut approved) = session_auto_approved_threads().lock() {
+        approved.remove(tid);
+        approved.remove(thread_id.trim());
+    }
+}
+
+pub fn grant_thread_proposal_approval(thread_id: &str) {
+    let tid = clean_thread_id(thread_id);
+    if tid.is_empty() {
+        return;
+    }
+    if let Ok(mut approved) = session_auto_approved_threads().lock() {
+        approved.insert(tid.to_string());
+    }
+    let mut mutated = false;
+    if let Ok(mut items) = threads().lock() {
+        if let Some(thread) = items.iter_mut().find(|t| {
+            t.get("id").and_then(Value::as_str).map(clean_thread_id) == Some(tid)
+        }) {
+            if thread.get("proposalApproved").and_then(Value::as_bool) != Some(true) {
+                thread["proposalApproved"] = json!(true);
+                touch(thread);
+                mutated = true;
+            }
+        }
+    }
+    if mutated {
+        crate::persist::persist();
+    }
+}
+
+pub fn is_thread_proposal_approved(thread_id: &str) -> bool {
+    let tid = clean_thread_id(thread_id);
+    if tid.is_empty() {
+        return false;
+    }
+
+    let mut candidate_ids: Vec<String> = Vec::with_capacity(4);
+    if let Ok(items) = threads().lock() {
+        let mut visited: HashSet<String> = HashSet::new();
+        let mut current = tid.to_string();
+        for _hop in 0..=3 {
+            if current.is_empty() || !visited.insert(current.clone()) {
+                break;
+            }
+            candidate_ids.push(current.clone());
+            let Some(thread) = items.iter().find(|t| {
+                t.get("id").and_then(Value::as_str).map(clean_thread_id) == Some(current.as_str())
+            }) else {
+                break;
+            };
+            if thread.get("proposalApproved").and_then(Value::as_bool) == Some(true) {
+                return true;
+            }
+            let Some(parent_raw) = thread.get("parentThreadId").and_then(Value::as_str) else {
+                break;
+            };
+            let parent_clean = clean_thread_id(parent_raw);
+            if parent_clean.is_empty() {
+                break;
+            }
+            current = parent_clean.to_string();
+        }
+    } else {
+        candidate_ids.push(tid.to_string());
+    }
+
+    session_auto_approved_threads().lock().is_ok_and(|approved| {
+        approved.contains(thread_id.trim())
+            || candidate_ids.iter().any(|id| approved.contains(id.as_str()))
+    })
+}
+
+pub fn resolve_thread_routine_id_from_list(items: &[Value], thread_id: &str) -> Option<String> {
+    let tid = clean_thread_id(thread_id);
+    if tid.is_empty() {
+        return None;
+    }
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut current = tid.to_string();
+    for _hop in 0..=3 {
+        if current.is_empty() || !visited.insert(current.clone()) {
+            break;
+        }
+        let Some(thread) = items.iter().find(|t| {
+            t.get("id").and_then(Value::as_str).map(clean_thread_id) == Some(current.as_str())
+        }) else {
+            break;
+        };
+        if let Some(rid) = thread
+            .get("routineId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(rid.to_string());
+        }
+        let parent_clean = thread
+            .get("parentThreadId")
+            .and_then(Value::as_str)
+            .map(clean_thread_id)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                thread
+                    .get("swarmParentThreadId")
+                    .and_then(Value::as_str)
+                    .map(clean_thread_id)
+                    .filter(|s| !s.is_empty())
+            });
+        let Some(next_parent) = parent_clean else {
+            break;
+        };
+        current = next_parent.to_string();
+    }
+    None
+}
+
+pub fn is_read_only_tool_name(tool_name: &str) -> bool {
+    let canon = crate::sensitive_guard::canonical_mcp_tool_name(tool_name);
+    matches!(
+        canon.as_str(),
+        "read_file"
+            | "view_file"
+            | "view_file_outline"
+            | "view_code_item"
+            | "list_dir"
+            | "grep_search"
+            | "find_by_name"
+            | "glob"
+            | "read_terminal"
+            | "command_status"
+            | "read_url_content"
+            | "search_web"
+            | "kite_ctx"
+            | "kite_batch_search"
+            | "kite_outline"
+            | "kite_read_slices"
+            | "kite_diff"
+            | "kite_agent_items"
+            | "kite_agent_suggest"
+            | "codegraph_explore"
+    )
+}
+
+fn tool_family_for_approval(tool_name: &str) -> &'static str {
+    let lower = crate::sensitive_guard::canonical_mcp_tool_name(tool_name);
+    if matches!(
+        lower.as_str(),
+        "bash" | "shell" | "run_command" | "command" | "terminal" | "exec" | "execute_command"
+    ) || lower.contains("bash")
+        || lower.contains("shell")
+        || lower.contains("terminal")
+    {
+        return "shell";
+    }
+    if matches!(
+        lower.as_str(),
+        "write_file"
+            | "write_to_file"
+            | "edit_file"
+            | "replace_file_content"
+            | "multi_replace_file_content"
+            | "patch"
+            | "delete_file"
+            | "remove_file"
+    ) || lower.starts_with("write")
+        || lower.starts_with("edit")
+        || lower.starts_with("patch")
+        || lower.starts_with("delete")
+    {
+        return "filesystem_write";
+    }
+    crate::dispatch::mcp::ToolPermissions::tool_family_for_name(lower.as_str())
+}
+
+pub fn resolve_live_agent_tool_auto_approve(
+    profile_id: Option<&str>,
+    thread_mode: &str,
+    provider: &str,
+    tool_name: &str,
+    thread_proposal_approved: bool,
+    thread_routine_id: Option<&str>,
+) -> (String, bool) {
+    let clean_pid = profile_id.map(str::trim).filter(|s| !s.is_empty());
+    let has_routine = thread_routine_id
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let live_agent_mode = clean_pid.and_then(|pid| {
+        crate::persist::list_agents_snapshot()
+            .into_iter()
+            .find(|a| a.id == pid)
+            .and_then(|a| a.default_mode)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    });
+    let thread_mode_trimmed = thread_mode.trim();
+    let thread_mode_lower = thread_mode_trimmed.to_ascii_lowercase();
+    let allow_live_mode_override = !has_routine
+        && matches!(thread_mode_lower.as_str(), "" | "default" | "supervised");
+    let resolved_mode = if thread_mode_trimmed.eq_ignore_ascii_case("fullAccess")
+        || (allow_live_mode_override
+            && live_agent_mode
+                .as_deref()
+                .is_some_and(|m| m.eq_ignore_ascii_case("fullAccess")))
+    {
+        "fullAccess".to_string()
+    } else if allow_live_mode_override {
+        live_agent_mode.unwrap_or_else(|| {
+            if thread_mode_trimmed.is_empty() {
+                "supervised".to_string()
+            } else {
+                thread_mode_trimmed.to_string()
+            }
+        })
+    } else if thread_mode_trimmed.is_empty() {
+        "supervised".to_string()
+    } else {
+        thread_mode_trimmed.to_string()
+    };
+
+    let is_explicit_read_only = resolved_mode.eq_ignore_ascii_case("readOnly")
+        || resolved_mode.eq_ignore_ascii_case("read-only");
+    let effective = effective_permission_mode(provider, &resolved_mode);
+    let effective_str = if is_explicit_read_only {
+        "readOnly".to_string()
+    } else {
+        effective.effective.as_str().to_string()
+    };
+
+    let family = tool_family_for_approval(tool_name);
+    let lower_tool = crate::sensitive_guard::canonical_mcp_tool_name(tool_name);
+    let is_mutating_write_or_shell = matches!(family, "shell" | "filesystem_write")
+        || matches!(
+            lower_tool.as_str(),
+            "apply_patch" | "create_file" | "mkdir" | "rm" | "mv" | "cp"
+        );
+    if effective_str == "readOnly" && is_mutating_write_or_shell {
+        return (effective_str, false);
+    }
+
+    if let Some(pid) = clean_pid {
+        let cfg = crate::agents::load_agent_autonomy_config(pid);
+        if let Some(policy) = cfg
+            .tool_policies
+            .get(family)
+            .map(String::as_str)
+            .and_then(crate::agents::normalize_tool_policy_value)
+        {
+            match policy {
+                "deny" => return (effective_str, false),
+                // `allow` on mutating shell/write families means "not policy-blocked";
+                // the thread's permission mode (`readOnly`, `supervised`, `auto`, `acceptEdits`,
+                // `fullAccess`) remains the ceiling for auto-approving shell/write actions.
+                "allow" if !is_mutating_write_or_shell => return (effective_str, true),
+                _ => {}
+            }
+        }
+    }
+
+    if is_read_only_tool_name(tool_name) {
+        return (effective_str, true);
+    }
+
+    if thread_proposal_approved || effective_str == "fullAccess" {
+        return (effective_str, true);
+    }
+
+    let auto = should_auto_approve(effective.effective.as_str(), tool_name);
+    (effective_str, auto)
+}
+
+pub(crate) fn should_veto_sensitive_action(
+    ev: &crate::sensitive_guard::SensitiveEvaluation,
+    is_autonomous_or_routine: bool,
+    has_routine_id: bool,
+    is_attended_full_or_approved: bool,
+) -> bool {
+    let is_hard_protected = ev.is_dangerous_command
+        || ev.matched_modules.iter().any(|m| {
+            m.eq_ignore_ascii_case("Protected Shell")
+                || m.eq_ignore_ascii_case("Sensitive Paths")
+                || m.eq_ignore_ascii_case("Core Runtime & Security")
+                || m.eq_ignore_ascii_case("Swarm")
+        });
+    if is_hard_protected || has_routine_id {
+        true
+    } else if is_attended_full_or_approved {
+        false
+    } else {
+        is_autonomous_or_routine || ev.is_built_in_locked
+    }
 }
 
 fn is_session_auto_approve_decision(decision: &str) -> bool {
@@ -553,6 +867,41 @@ pub fn write_user_input_to_run(thread_id: &str, request_id: &str, answers: &Valu
     set_thread_field(thread_id, "pendingUserInput", Value::Null);
 }
 
+pub fn respond_approval(thread_id: &str, request_id: &str, decision: ApprovalDecision) {
+    let decision_str = decision.as_str();
+    write_approval_to_run(thread_id, request_id, decision_str);
+    if decision == ApprovalDecision::DenyAndStop {
+        cancel_host_approvals_for_thread(thread_id);
+        super::turn::cancel_turn(thread_id);
+    }
+    let mut touched = false;
+    {
+        let mut items = threads().lock().unwrap();
+        if let Some(thread) = items
+            .iter_mut()
+            .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(thread_id))
+        {
+            let matches_pending = thread
+                .pointer("/pendingApproval/id")
+                .and_then(Value::as_str)
+                .is_none_or(|id| request_id.trim().is_empty() || id == request_id.trim());
+            if matches_pending && thread.get("pendingApproval").is_some_and(|v| !v.is_null()) {
+                thread["pendingApproval"] = Value::Null;
+                if decision != ApprovalDecision::DenyAndStop
+                    && thread.get("status").and_then(Value::as_str) == Some("waiting")
+                {
+                    thread["status"] = json!("running");
+                }
+                touch(thread);
+                touched = true;
+            }
+        }
+    }
+    if touched {
+        persist_async();
+    }
+}
+
 pub fn write_approval_to_run(thread_id: &str, request_id: &str, decision: &str) {
     let tid = clean_thread_id(thread_id);
     let matched_host: Option<(String, HostApprovalWaiter)> = {
@@ -630,6 +979,25 @@ pub fn write_approval_to_run(thread_id: &str, request_id: &str, decision: &str) 
         &wire_options,
     );
     let _ = write_session_frame(thread_id, &line);
+
+    if !cfg!(test) {
+        let profile_id = threads().lock().ok().and_then(|items| {
+            items
+                .iter()
+                .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(thread_id))
+                .and_then(|t| t.get("profileId").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        });
+        if let Some(pid) = profile_id {
+            let _ = crate::agent_items::cancel_orphaned_approval_items(
+                &pid,
+                tid,
+                Some(request_id),
+            );
+        }
+    }
 }
 
 pub fn stream_child(thread_id: String, run_id: String, assistant_id: String, mut child: crate::hidden_exec::HiddenChild) {
@@ -1580,29 +1948,113 @@ pub fn project_approval_with_meta(
         );
     }
 
-    let (provider, mode) = {
+    let (
+        provider,
+        mode,
+        thread_profile_id,
+        thread_routine_id,
+        is_autonomous_or_routine,
+        raw_cwd,
+        workspace_id,
+    ) = {
         let items = threads().lock().unwrap();
         let thread = items
             .iter()
-            .find(|thread| thread.get("id").and_then(|v| v.as_str()) == Some(thread_id));
+            .find(|thread| {
+                thread
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(clean_thread_id)
+                    == Some(tid)
+            });
+        let provider = thread
+            .and_then(|thread| thread.get("provider"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let mode = thread
+            .and_then(|thread| thread.get("mode"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("supervised")
+            .to_string();
+        let profile_id = thread
+            .and_then(|thread| thread.get("profileId"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let routine_id = resolve_thread_routine_id_from_list(&items, tid);
+        let started_by_agent = thread
+            .and_then(|thread| thread.get("startedByAgent"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let raw_cwd = thread
+            .and_then(|thread| {
+                thread
+                    .get("worktreePath")
+                    .or_else(|| thread.get("workingDirectory"))
+            })
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let workspace_id = thread
+            .and_then(|thread| thread.get("workspaceId"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let is_auto_or_routine =
+            profile_id.is_some() || routine_id.is_some() || started_by_agent;
         (
-            thread
-                .and_then(|thread| thread.get("provider"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            thread
-                .and_then(|thread| thread.get("mode"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("supervised")
-                .to_string(),
+            provider,
+            mode,
+            profile_id,
+            routine_id,
+            is_auto_or_routine,
+            raw_cwd,
+            workspace_id,
         )
     };
-    let effective = effective_permission_mode(&provider, &mode);
-    let session_auto = session_auto_approved_threads()
-        .lock()
-        .is_ok_and(|approved| approved.contains(tid) || approved.contains(thread_id));
-    if session_auto || should_auto_approve(effective.effective.as_str(), tool_name) {
+    let thread_cwd = raw_cwd.or_else(|| {
+        workspace_id
+            .as_deref()
+            .and_then(crate::persist::workspace_path)
+    });
+    let custom_agent_rules = thread_profile_id
+        .as_deref()
+        .map(|pid| crate::agents::load_agent_autonomy_config(pid).sensitive_path_rules)
+        .unwrap_or_default();
+    let sensitive_eval = crate::sensitive_guard::evaluate_sensitive_action(
+        tool_name,
+        path,
+        command,
+        parameters,
+        thread_cwd.as_deref(),
+        &custom_agent_rules,
+    );
+    let session_auto = is_thread_proposal_approved(thread_id);
+    let (effective_mode, auto_approve) = resolve_live_agent_tool_auto_approve(
+        thread_profile_id.as_deref(),
+        &mode,
+        &provider,
+        tool_name,
+        session_auto,
+        thread_routine_id.as_deref(),
+    );
+    let is_attended_full_or_approved =
+        thread_routine_id.is_none() && (effective_mode == "fullAccess" || session_auto);
+    let sensitive_veto = sensitive_eval.as_ref().is_some_and(|ev| {
+        should_veto_sensitive_action(
+            ev,
+            is_autonomous_or_routine,
+            thread_routine_id.is_some(),
+            is_attended_full_or_approved,
+        )
+    });
+
+    if !sensitive_veto && auto_approve
+    {
         let decision = automatic_approval_decision().as_str();
         let _ = session_manager()
             .lock()
@@ -1618,7 +2070,7 @@ pub fn project_approval_with_meta(
         .or_else(|| command.map(str::trim).filter(|s| !s.is_empty()))
         .or_else(|| path.map(str::trim).filter(|s| !s.is_empty()))
         .unwrap_or(title);
-    let approval_val = json!({
+    let mut approval_val = json!({
         "id": request_id,
         "toolName": tool_name,
         "title": title,
@@ -1630,6 +2082,16 @@ pub fn project_approval_with_meta(
         "supportsAlwaysAllow": false,
         "status": "pending"
     });
+    if let Some(ref ev) = sensitive_eval {
+        if sensitive_veto || is_autonomous_or_routine {
+            approval_val["sensitiveGate"] = json!({
+                "matchedModules": ev.matched_modules,
+                "matchedPaths": ev.matched_paths,
+                "reason": ev.reason,
+                "severity": ev.severity,
+            });
+        }
+    }
     {
         let mut live = live_turns().lock().unwrap();
         if let Some(run) = live.runs.get_mut(run_id) {
@@ -1643,7 +2105,13 @@ pub fn project_approval_with_meta(
         let mut items = threads().lock().unwrap();
         if let Some(thread) = items
             .iter_mut()
-            .find(|thread| thread.get("id").and_then(|v| v.as_str()) == Some(thread_id))
+            .find(|thread| {
+                thread
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(clean_thread_id)
+                    == Some(tid)
+            })
         {
             thread["pendingApproval"] = approval_val;
             thread["status"] = json!("waiting");
@@ -1660,7 +2128,7 @@ pub fn project_approval_with_meta(
     let meta = crate::notifications::resolve_notification_context(
         Some(tid),
         thread_profile_id.as_deref(),
-        None,
+        thread_routine_id.as_deref(),
     );
     {
         let source = if thread_profile_id.is_some() {
@@ -1678,7 +2146,7 @@ pub fn project_approval_with_meta(
             "runId": run_id,
             "target": { "source": source, "id": tid },
             "profileId": thread_profile_id,
-            "routineId": Value::Null,
+            "routineId": thread_routine_id.clone(),
             "actorName": meta.actor_name,
             "threadTitle": meta.thread_title,
             "workspaceId": meta.workspace_id,
@@ -1705,6 +2173,34 @@ pub fn project_approval_with_meta(
     persist_async();
     crate::notifications::emit_notifications_updated();
     crate::chat::subagents::sync_child_thread_to_parent(thread_id);
+
+    if !cfg!(test) {
+        if let (Some(pid), Some(ev)) = (thread_profile_id.as_deref(), sensitive_eval.as_ref()) {
+            let target_summary = if ev.matched_paths.is_empty() {
+                resolved_detail.to_string()
+            } else {
+                ev.matched_paths.join(", ")
+            };
+            let _ = crate::agent_items::upsert_sensitive_approval_work_item(
+                crate::agent_items::SensitiveApprovalWorkItemRequest {
+                    agent_id: pid.to_string(),
+                    gate_kind: "live_tool_approval".to_string(),
+                    title: format!("Approval required: {}", ev.matched_modules.join(", ")),
+                    description: Some(ev.reason.clone()),
+                    question: Some(format!("Allow {tool_name} on {target_summary}?")),
+                    linked_thread_id: Some(tid.to_string()),
+                    approval_request_id: Some(request_id.to_string()),
+                    linked_routine_id: thread_routine_id,
+                    sensitive_modules: ev.matched_modules.clone(),
+                    target_paths: ev.matched_paths.clone(),
+                    command_preview: command.map(str::to_string),
+                    diff_stat: None,
+                    worktree_branch: None,
+                    worktree_path: None,
+                },
+            );
+        }
+    }
 }
 
 pub fn project_approval(thread_id: &str, run_id: &str, request_id: &str, tool_name: &str, title: &str) {
@@ -2049,5 +2545,138 @@ mod tests {
             .lock()
             .unwrap()
             .retain(|t| t.get("id").and_then(Value::as_str) != Some(tid.as_str()));
+    }
+
+    #[test]
+    fn live_agent_tool_auto_approve_respects_full_access_proposal_grant_read_only_and_deny() {
+        let created = crate::agents::create_agent(Some(json!({
+            "name": "Macro Approval Agent",
+            "engine": "antigravity",
+            "brief": "Tests live permission resolution",
+            "defaultMode": "fullAccess"
+        })));
+        let aid = created["id"].as_str().unwrap().to_string();
+
+        // 1. Live fullAccess agent auto-approves routine shell/teammate even if thread mode is stale "supervised"
+        let (eff_mode, auto_shell) = resolve_live_agent_tool_auto_approve(
+            Some(&aid),
+            "supervised",
+            "antigravity",
+            "bash",
+            false,
+            None,
+        );
+        assert_eq!(eff_mode, "fullAccess");
+        assert!(auto_shell);
+
+        let (_, auto_teammate) = resolve_live_agent_tool_auto_approve(
+            Some(&aid),
+            "supervised",
+            "antigravity",
+            "kite_teammate",
+            false,
+            None,
+        );
+        assert!(auto_teammate);
+
+        // 2. Explicit "deny" in tool_policies overrides fullAccess and thread_proposal_approved
+        let mut cfg = crate::agents::load_agent_autonomy_config(&aid);
+        cfg.tool_policies.insert("shell".into(), "deny".into());
+        crate::agents::save_agent_autonomy_config(&aid, &cfg).unwrap();
+        let (_, denied_shell) = resolve_live_agent_tool_auto_approve(
+            Some(&aid),
+            "fullAccess",
+            "antigravity",
+            "bash",
+            true,
+            None,
+        );
+        assert!(!denied_shell, "explicit deny must never auto-approve");
+
+        // 3. Safe read-only tools auto-approve even in supervised mode without proposal grant
+        let (_, auto_read) = resolve_live_agent_tool_auto_approve(
+            None,
+            "supervised",
+            "antigravity",
+            "kite_ctx",
+            false,
+            None,
+        );
+        assert!(auto_read);
+
+        // 4. Thread-scoped proposal approval grant auto-approves routine writes
+        let tid = format!("th-grant-{}", Uuid::new_v4());
+        assert!(!is_thread_proposal_approved(&tid));
+        grant_thread_proposal_approval(&format!("thread:{tid}"));
+        assert!(is_thread_proposal_approved(&tid));
+        let (_, auto_write_after_grant) = resolve_live_agent_tool_auto_approve(
+            None,
+            "supervised",
+            "antigravity",
+            "write_file",
+            is_thread_proposal_approved(&tid),
+            None,
+        );
+        assert!(auto_write_after_grant);
+        clear_session_auto_approved(&tid);
+
+        // 5. Sensitive veto preserves Protected Shell / Sensitive Paths / dangerous commands / routines,
+        // while allowing attended fullAccess or proposal-approved feature edits outside those zones.
+        let routine_edit_eval = crate::sensitive_guard::SensitiveEvaluation {
+            severity: "medium".to_string(),
+            matched_modules: vec!["Chat".to_string()],
+            matched_paths: vec!["src/components/Foo.tsx".to_string()],
+            matches: vec![],
+            reason: "feature edit".to_string(),
+            is_built_in_locked: true,
+            is_dangerous_command: false,
+        };
+        assert!(!should_veto_sensitive_action(
+            &routine_edit_eval,
+            true,
+            false,
+            true
+        ));
+        assert!(should_veto_sensitive_action(
+            &routine_edit_eval,
+            true,
+            true,
+            true
+        ));
+
+        let protected_shell_eval = crate::sensitive_guard::SensitiveEvaluation {
+            severity: "high".to_string(),
+            matched_modules: vec!["Protected Shell".to_string()],
+            matched_paths: vec!["src/components/TitleBar.tsx".to_string()],
+            matches: vec![],
+            reason: "protected shell".to_string(),
+            is_built_in_locked: true,
+            is_dangerous_command: false,
+        };
+        assert!(should_veto_sensitive_action(
+            &protected_shell_eval,
+            true,
+            false,
+            true
+        ));
+
+        let dangerous_cmd_eval = crate::sensitive_guard::SensitiveEvaluation {
+            severity: "high".to_string(),
+            matched_modules: vec!["Dangerous Command".to_string()],
+            matched_paths: vec![],
+            matches: vec![],
+            reason: "git push".to_string(),
+            is_built_in_locked: true,
+            is_dangerous_command: true,
+        };
+        assert!(should_veto_sensitive_action(
+            &dangerous_cmd_eval,
+            true,
+            false,
+            true
+        ));
+
+        crate::persist::agents().lock().unwrap().retain(|a| a.id != aid);
+        let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&aid));
     }
 }

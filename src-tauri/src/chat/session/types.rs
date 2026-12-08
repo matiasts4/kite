@@ -42,6 +42,7 @@ impl SessionMode {
 pub const DEFAULT_MAX_WARM_SESSIONS: usize = 1;
 pub const DEFAULT_MAX_WARM_MULTIPLEXED_SESSIONS: usize = 8;
 pub const DEFAULT_IDLE_TIMEOUT_MS: i64 = 5 * 60 * 1000;
+pub const DEFAULT_MULTIPLEXED_IDLE_TIMEOUT_MS: i64 = 20 * 60 * 1000;
 pub const DEFAULT_MAX_SESSION_EVENTS: usize = 500;
 pub const DEFAULT_MAX_COMMAND_RECORDS: usize = 500;
 pub const DEFAULT_MAX_TERMINAL_SESSIONS: usize = 64;
@@ -278,6 +279,27 @@ impl ApprovalDecision {
     }
 }
 
+/// Context captured when resuming a provider session handle fails and
+/// `SessionManager` falls back to spawning a fresh session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumeFallbackInfo {
+    pub prior_handle: String,
+    pub reason: String,
+}
+
+/// Prompt variants supplied to [`send_turn_lockfree_with_delivery`] so the
+/// manager selects the right payload once it knows whether the turn hit a
+/// warm process, a cleanly resumed session, or a fresh cold session.
+#[derive(Debug, Clone, Copy)]
+pub struct TurnPromptDelivery<'a> {
+    /// Bare user delta for an already-warm persistent session (preserves KV cache).
+    pub warm_prompt: &'a str,
+    /// Prompt for a reaped/persisted session whose provider handle cleanly resumed.
+    pub resumed_prompt: &'a str,
+    /// Full reconstructed context prompt for fresh cold starts and failed-resume fallbacks.
+    pub cold_prompt: &'a str,
+}
+
 /// The stable receipt of one thread command. Replaying the same id returns the
 /// same receipt and never writes twice.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -287,6 +309,7 @@ pub struct SendReceipt {
     pub generation: u64,
     pub accepted: bool,
     pub duplicate: bool,
+    pub resume_fallback: Option<ResumeFallbackInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

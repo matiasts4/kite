@@ -1,7 +1,21 @@
 use crate::logger::log_trace;
 use serde::Serialize;
 use std::sync::{Mutex, OnceLock};
-use tauri::Manager;
+
+/// Reveals and focuses the main window without unmaximizing an already-visible
+/// maximized window on Windows (`unminimize` runs only when actually minimized).
+/// When `ensure_maximized` is true (initial startup / post-update launch),
+/// guarantees the window opens maximized.
+pub fn present_main_window(window: &tauri::WebviewWindow, ensure_maximized: bool) {
+    if window.is_minimized().unwrap_or(false) {
+        let _ = window.unminimize();
+    }
+    let _ = window.show();
+    if ensure_maximized && !window.is_maximized().unwrap_or(false) {
+        let _ = window.maximize();
+    }
+    let _ = window.set_focus();
+}
 
 #[tauri::command]
 pub fn app_window_minimize(window: tauri::Window) {
@@ -284,9 +298,7 @@ mod win_hotkey {
                 while GetMessageW(&mut msg as *mut Msg, std::ptr::null_mut(), 0, 0) > 0 {
                     if msg.message == WM_HOTKEY && msg.wparam == HOTKEY_ID as usize {
                         if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.unminimize();
-                            let _ = w.show();
-                            let _ = w.set_focus();
+                            super::present_main_window(&w, false);
                         }
                         let _ = app.emit(
                             COMPANION_HOTKEY_EVENT,
@@ -508,6 +520,10 @@ mod tests {
         assert_eq!(main_window.width, 1400.0);
         assert_eq!(main_window.height, 900.0);
         assert!(main_window.center);
+        assert!(
+            main_window.maximized,
+            "main window must launch maximized by default so cold launches and post-update restarts open expanded"
+        );
 
         if cfg!(debug_assertions) {
             assert_eq!(config.product_name.as_deref(), Some("Kite Code (Dev)"));

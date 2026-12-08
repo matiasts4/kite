@@ -427,6 +427,15 @@ pub fn persistent_fallback_notice(driver: &str, reason: &str) -> String {
     ))
 }
 
+/// The bounded statement a thread receives when resuming an existing provider
+/// session fails and Kite automatically starts a fresh session with reconstructed
+/// thread context.
+pub fn format_resume_fallback_notice(driver: &str, reason: &str) -> String {
+    bounded_notice(&format!(
+        "Previous {driver} session could not be resumed ({reason}). Started a fresh session with reconstructed thread context."
+    ))
+}
+
 /// Writes one bounded `notice` item into the live run and the durable thread.
 /// The user item is already stored, so a failed route never removes it.
 pub fn emit_notice_item(thread_id: &str, run_id: &str, message: &str) {

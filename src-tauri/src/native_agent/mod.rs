@@ -4,13 +4,10 @@
 //! officially supported HTTPS/SSE API keys and OpenCode Go gateway sessions,
 //! alongside persistent runtime resource settings and live transport telemetry.
 
-pub mod compaction;
+pub use kite_native_agent::{compaction, providers, tools, types};
 pub mod loop_engine;
 pub mod mcp_client;
-pub mod providers;
-pub mod tools;
 pub mod transport;
-pub mod types;
 
 use std::path::{Path, PathBuf};
 

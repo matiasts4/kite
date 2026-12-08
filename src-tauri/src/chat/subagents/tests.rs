@@ -2840,6 +2840,7 @@ fn spawn_child_subagent_thread_persists_profile_id_and_mode_and_compiles_charter
             default_provider_options: vec![json!({ "id": "effort", "value": "high" })],
             place_display_names: Vec::new(),
             disabled_plugin_ids: Vec::new(),
+            proactive_posture: None,
         });
     }
 
@@ -4486,6 +4487,7 @@ fn make_test_agent_profile(
         default_provider_options: Vec::new(),
         place_display_names: Vec::new(),
         disabled_plugin_ids,
+        proactive_posture: None,
     }
 }
 

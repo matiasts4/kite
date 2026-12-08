@@ -25,6 +25,24 @@ This agent has 0 completed turns so far. On your first interaction:
 
 ";
 
+pub const PROACTIVE_FIRST_RUN_RULES: &str = "\
+## First-Run Onboarding Rules
+
+This proactive agent has 0 completed turns so far. On your first interaction:
+1. Read `SOUL.md`, `MEMORY.md`, and any listed `memory/*.md` topics, then immediately explore the active workspace context (status, recent changes, open task specs, or test health) before speaking.
+2. Do NOT stall passively with generic onboarding questionnaires. Lead with 1–3 concrete, high-leverage findings or starter checks grounded in observed workspace facts.
+3. Propose actionable next steps via `:::suggestion` / `kite_agent_suggest`, or offer specialized recurring follow-ups via fenced ```` ```kite-agent-offer ```` cards — and for `autonomous` posture, execute safe bounded read-only/local hygiene checks directly within your configured policies.
+4. Persist newly discovered durable conventions or preferences to `MEMORY.md` or `memory/<topic>.md`, escalating via `needs_you` only if genuinely blocked by ambiguity, an unauthorized Place, or a sensitive gate.
+
+";
+
+pub fn first_run_rules_for_posture(posture: &str) -> &'static str {
+    match posture.trim().to_ascii_lowercase().as_str() {
+        "proactive" | "autonomous" => PROACTIVE_FIRST_RUN_RULES,
+        _ => FIRST_RUN_RULES,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryTopicSummary {
@@ -568,6 +586,7 @@ pub fn sync_agent_home_metadata_at(root: &Path, agent_id: &str) -> Result<(), Ag
         "brief": agent_opt.as_ref().map(|a| a.brief.as_str()),
         "memoryBudget": agent_opt.as_ref().and_then(|a| a.memory_budget),
         "reflectionMode": agent_opt.as_ref().and_then(|a| a.reflection_mode.as_deref()),
+        "proactivePosture": agent_opt.as_ref().map(|a| a.effective_proactive_posture()),
         "placeDisplayNames": agent_opt.as_ref().map(|a| &a.place_display_names),
         "hasSoul": has_soul,
         "hasMemory": has_memory,

@@ -19,6 +19,7 @@ struct ScriptedState {
     pending: Vec<TransportEvent>,
     resume_handle: Option<String>,
     fail_spawn: Option<String>,
+    fail_resume_spawn: Option<String>,
     fail_write: Option<String>,
     alive: bool,
     controls: Option<PersistentControls>,
@@ -36,6 +37,7 @@ impl Default for ScriptedState {
             pending: Vec::new(),
             resume_handle: None,
             fail_spawn: None,
+            fail_resume_spawn: None,
             fail_write: None,
             alive: true,
             controls: None,
@@ -71,6 +73,11 @@ impl ScriptedTransport {
 
     pub fn failing_spawn(self, reason: &str) -> Self {
         self.state.lock().unwrap().fail_spawn = Some(reason.to_string());
+        self
+    }
+
+    pub fn failing_resume_spawn(self, reason: &str) -> Self {
+        self.state.lock().unwrap().fail_resume_spawn = Some(reason.to_string());
         self
     }
 
@@ -119,6 +126,11 @@ impl SessionTransport for ScriptedTransport {
         let mut state = self.state.lock().unwrap();
         if let Some(reason) = state.fail_spawn.clone() {
             return Err(reason);
+        }
+        if spec.resume_handle.is_some() {
+            if let Some(reason) = state.fail_resume_spawn.clone() {
+                return Err(reason);
+            }
         }
         state.spawns += 1;
         state.specs.push(spec.clone());

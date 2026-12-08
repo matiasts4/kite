@@ -32,5 +32,5 @@ pub use transport::{
     normalize_reply_frame_id, parse_acp_line, resolve_acp_program, rpc_error_text,
     rpc_request_id, rpc_request_id_value, session_id_of, verify_acp_version, AcpProcessSpawner,
     GenericAcpSession, ParsedAcpLine, RealAcpProcessSpawner, RpcId, SpawnedAcpProcess,
-    ACP_CLOSE_TIMEOUT, ACP_HANDSHAKE_TIMEOUT,
+    ACP_CLOSE_TIMEOUT, ACP_HANDSHAKE_TIMEOUT, ACP_SESSION_LOAD_TIMEOUT,
 };

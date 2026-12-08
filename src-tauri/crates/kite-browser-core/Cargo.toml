@@ -1,0 +1,13 @@
+[package]
+name = "kite-browser-core"
+version = "0.1.0"
+edition = "2021"
+description = "Browser actuation policy, CDP DOM helpers, local dev-server discovery, and Android policy guardrails for Kite Code"
+
+[dependencies]
+kite-ctx = { path = "../kite-ctx" }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync"] }
+uuid = { version = "1", features = ["v4"] }

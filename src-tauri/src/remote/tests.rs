@@ -3768,3 +3768,233 @@ async fn ws_campaign_and_agent_hitl_rpcs_and_evidence_auth() {
     .await;
     assert_eq!(items["ok"], true, "agent.items.list failed: {items}");
 }
+
+#[tokio::test]
+async fn ws_agent_hitl_list_preserves_sensitive_approval_fields() {
+    let dir = TempDirGuard::new();
+    let (auth, _events, addr, _srv) = spawn_test_gateway(&dir).await;
+    let pairing = auth.create_pairing(Some(addr.port())).unwrap();
+    let (_device, token) = auth
+        .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Android HITL", "android")
+        .unwrap();
+
+    let agent_id = format!("test-hitl-sens-{}", Uuid::new_v4().simple());
+    let agents_root = crate::agent_mind::agents_root();
+    struct AgentDirCleanup(PathBuf);
+    impl Drop for AgentDirCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = AgentDirCleanup(agents_root.join(&agent_id));
+
+    crate::agent_items::upsert_sensitive_approval_work_item_at(
+        &agents_root,
+        crate::agent_items::SensitiveApprovalWorkItemRequest {
+            agent_id: agent_id.clone(),
+            gate_kind: "worktree_merge_approval".to_string(),
+            title: "Merge Swarm routine branch".to_string(),
+            description: Some("Verified clean-room diff touching Swarm".to_string()),
+            question: Some("Approve local merge?".to_string()),
+            linked_thread_id: Some("thr-hitl-1".to_string()),
+            approval_request_id: None,
+            linked_routine_id: Some("rout-hitl-1".to_string()),
+            sensitive_modules: vec!["Swarm".to_string()],
+            target_paths: vec!["src-tauri/src/chat/swarm/state.rs".to_string()],
+            command_preview: None,
+            diff_stat: Some("1 file changed, 12 insertions(+)".to_string()),
+            worktree_branch: Some("auto/routine-swarm-1".to_string()),
+            worktree_path: None,
+        },
+    )
+    .unwrap();
+
+    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={token}"))
+        .await
+        .expect("authorized WS");
+    let (mut ws_tx, mut ws_rx) = ws.split();
+
+    let items = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "s1",
+        "agent.items.list",
+        json!({ "agentId": agent_id }),
+    )
+    .await;
+    assert_eq!(items["ok"], true, "agent.items.list failed: {items}");
+    let row = &items["result"]["items"][0];
+    assert_eq!(row["gateKind"], "worktree_merge_approval");
+    assert_eq!(row["sensitiveModules"], json!(["Swarm"]));
+    assert_eq!(
+        row["targetPaths"],
+        json!(["src-tauri/src/chat/swarm/state.rs"])
+    );
+    assert_eq!(row["diffStat"], "1 file changed, 12 insertions(+)");
+    assert_eq!(items["result"]["summary"]["sensitiveApprovalCount"], 1);
+    assert_eq!(
+        items["result"]["summary"]["sensitiveModules"],
+        json!(["Swarm"])
+    );
+}
+
+#[tokio::test]
+async fn ws_voice_realtime_start_rejects_when_desktop_session_active_and_isolates_stop() {
+    use tokio::net::TcpListener;
+
+    struct RealtimeDisconnectGuard;
+    impl Drop for RealtimeDisconnectGuard {
+        fn drop(&mut self) {
+            crate::voice_realtime::disconnect_realtime();
+        }
+    }
+    crate::voice_realtime::disconnect_realtime();
+    let _rt_guard = RealtimeDisconnectGuard;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rt_addr = listener.local_addr().unwrap();
+    let (close_tx, close_rx) = tokio::sync::oneshot::channel::<()>();
+    let mock_rt_server = tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            if let Ok(ws) = tokio_tungstenite::accept_async(stream).await {
+                let (mut tx, mut rx) = ws.split();
+                tokio::select! {
+                    _ = close_rx => {
+                        let _ = tx.close().await;
+                    }
+                    _ = async {
+                        while let Some(Ok(_)) = rx.next().await {}
+                    } => {}
+                }
+            }
+        }
+    });
+
+    let dir = TempDirGuard::new();
+    let (auth, _events, addr, _srv) = spawn_test_gateway(&dir).await;
+    let pairing = auth.create_pairing(Some(addr.port())).unwrap();
+    let (_device, token) = auth
+        .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Pixel 9", "android")
+        .unwrap();
+
+    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={token}"))
+        .await
+        .expect("authorized WS");
+    let (mut ws_tx, mut ws_rx) = ws.split();
+
+    // Desktop-owned realtime session (capture_local_mic=true) blocks start, audio, truncate, and stop from mobile.
+    crate::voice_realtime::install_test_realtime_handle(true);
+    assert!(crate::voice_realtime::is_realtime_desktop_active());
+
+    let desktop_audio_blocked = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "rt-audio-blocked",
+        "voice.realtime.audio",
+        json!({ "pcm16Base64": "AAAA" }),
+    )
+    .await;
+    assert_eq!(desktop_audio_blocked["result"]["ok"], json!(false));
+    assert_eq!(desktop_audio_blocked["result"]["error"], json!("desktop_voice_session_active"));
+
+    let desktop_trunc_blocked = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "rt-trunc-blocked",
+        "voice.realtime.truncate",
+        json!({ "itemId": "item-1", "audioEndMs": 120 }),
+    )
+    .await;
+    assert_eq!(desktop_trunc_blocked["result"]["ok"], json!(false));
+    assert_eq!(desktop_trunc_blocked["result"]["error"], json!("desktop_voice_session_active"));
+
+    let desktop_stop_blocked = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "rt-stop-blocked",
+        "voice.realtime.stop",
+        json!({}),
+    )
+    .await;
+    assert_eq!(desktop_stop_blocked["result"]["ok"], json!(false));
+    assert_eq!(desktop_stop_blocked["result"]["error"], json!("desktop_voice_session_active"));
+    assert!(
+        crate::voice_realtime::is_realtime_desktop_active(),
+        "mobile voice.realtime.stop must not disconnect an active desktop realtime session"
+    );
+
+    crate::voice_realtime::disconnect_realtime();
+
+    // Remote-owned session (capture_local_mic=Some(false)) blocks concurrent start but allows remote stop.
+    let connect_res = crate::voice_realtime::voice_realtime_connect(
+        Some(format!("ws://{rt_addr}/v1/realtime")),
+        Some("Ara".to_string()),
+        Some("Remote realtime session".to_string()),
+        None,
+        None,
+        None,
+        None,
+        Some("xai".to_string()),
+        Some("xai-test-key".to_string()),
+        None,
+        Some(false),
+    )
+    .await;
+    assert_eq!(connect_res["ok"], json!(true), "connect_res={connect_res}");
+    assert!(crate::voice_realtime::is_realtime_connected());
+    assert!(!crate::voice_realtime::is_realtime_desktop_active());
+
+    let blocked = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "rt-start-blocked",
+        "voice.realtime.start",
+        json!({ "provider": "xai" }),
+    )
+    .await;
+    assert_eq!(blocked["ok"], json!(true), "blocked={blocked}");
+    assert_eq!(blocked["result"]["ok"], json!(false));
+    assert_eq!(
+        blocked["result"]["error"],
+        json!("desktop_voice_session_active")
+    );
+    assert_eq!(blocked["result"]["status"]["connected"], json!(true));
+    assert_eq!(blocked["result"]["status"]["provider"], json!("xai"));
+    assert!(
+        crate::voice_realtime::is_realtime_connected(),
+        "active realtime session must remain connected when mobile start is rejected"
+    );
+
+    let stopped = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "rt-stop",
+        "voice.realtime.stop",
+        json!({}),
+    )
+    .await;
+    assert_eq!(stopped["ok"], json!(true));
+    assert_eq!(stopped["result"]["ok"], json!(true));
+    assert!(!crate::voice_realtime::is_realtime_connected());
+
+    // Once disconnected, voice.realtime.start reaches voice_realtime_connect(..., capture_local_mic=false)
+    // and reports missing_credentials cleanly in isolated test vault without touching desktop mic.
+    let unconfigured = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "rt-start-unconfigured",
+        "voice.realtime.start",
+        json!({ "provider": "xai" }),
+    )
+    .await;
+    assert_eq!(unconfigured["ok"], json!(true), "unconfigured={unconfigured}");
+    assert_eq!(unconfigured["result"]["ok"], json!(false));
+    assert_eq!(
+        unconfigured["result"]["error"],
+        json!("missing_credentials")
+    );
+    assert_eq!(unconfigured["result"]["status"]["connected"], json!(false));
+
+    let _ = close_tx.send(());
+    mock_rt_server.abort();
+}

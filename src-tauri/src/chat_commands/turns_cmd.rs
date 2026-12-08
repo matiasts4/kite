@@ -1,11 +1,17 @@
+use crate::chat::threads::{
+    apply_derived_title_if_needed, chat_item, is_internal_dispatch_item, sanitize_chat_text, touch,
+    upsert_item,
+};
+use crate::chat::utils::now_ms;
 use crate::chat::{
     apply_launch_choices, archived_at_ms, cancel_turn, configure_thread, create_thread, history, live_turns,
     load_thread, parse_attachments, provider_models_for, provider_ok, read_turn_updates, recover_thread,
     release_staged_attachment, remove_thread, rename_thread, set_agent_model, set_agent_plan, set_pinned,
-    stage_blob_attachment, stage_dropped_path, stage_dropped_paths, start_turn_with_display_prompt_and_user_id, touch,
+    stage_blob_attachment, stage_dropped_path, stage_dropped_paths, start_turn_with_display_prompt_and_user_id,
     SendBinding, ThreadEventLog,
 };
-use crate::persist::{body, load_grid, persist, save_grid, threads};
+use crate::persist::{agents, body, load_grid, persist, save_grid, threads};
+use std::path::Path;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -399,5 +405,493 @@ pub fn save_thread_grid(request: Value) -> Value {
     let grid = req.get("grid").cloned().unwrap_or(Value::Null);
     save_grid(grid);
     Value::Null
+}
+
+fn sanitize_voice_item_suffix(raw: &str) -> String {
+    let filtered: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(48)
+        .collect();
+    if filtered.is_empty() {
+        Uuid::new_v4().simple().to_string()
+    } else {
+        filtered
+    }
+}
+
+fn clip_voice_chars(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || max_chars == 0 {
+        return String::new();
+    }
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        return trimmed.to_string();
+    }
+    let take = max_chars.saturating_sub(1);
+    let prefix: String = trimmed.chars().take(take).collect();
+    format!("{}…", prefix.trim_end())
+}
+
+pub fn sync_voice_turn_to_thread(request: Option<Value>) -> Result<Value, String> {
+    let req = body(&request).ok_or_else(|| "request payload is required".to_string())?;
+    let thread_id = req
+        .get("threadId")
+        .or_else(|| req.get("thread_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "threadId is required".to_string())?
+        .to_string();
+    let voice_turn_id = req
+        .get("voiceTurnId")
+        .or_else(|| req.get("voice_turn_id"))
+        .or_else(|| req.get("turnId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "voiceTurnId is required".to_string())?
+        .to_string();
+
+    let user_prompt = req
+        .get("userPrompt")
+        .or_else(|| req.get("user_prompt"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let assistant_reply = req
+        .get("assistantReply")
+        .or_else(|| req.get("assistant_reply"))
+        .or_else(|| req.get("reply"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if user_prompt.is_empty() && assistant_reply.is_empty() {
+        return Ok(json!({
+            "ok": true,
+            "threadId": thread_id,
+            "voiceTurnId": voice_turn_id,
+            "updated": false,
+        }));
+    }
+
+    let strategy = req
+        .get("strategy")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let source = req
+        .get("source")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("voice");
+    let input_source = if source == "texto" || source == "text" {
+        "text"
+    } else {
+        "voice"
+    };
+    let explicit_created_ms = req
+        .get("createdAtUnixMs")
+        .or_else(|| req.get("createdAt"))
+        .and_then(Value::as_i64)
+        .filter(|ts| *ts > 0);
+    let created_ms = explicit_created_ms.unwrap_or_else(now_ms);
+    let completed_ms = req
+        .get("completedAtUnixMs")
+        .or_else(|| req.get("completedAt"))
+        .and_then(Value::as_i64)
+        .filter(|ts| *ts > 0)
+        .map(|ts| {
+            if explicit_created_ms.is_some() && ts < created_ms {
+                created_ms.saturating_add(1)
+            } else {
+                ts
+            }
+        })
+        .unwrap_or_else(|| created_ms.saturating_add(1));
+
+    let suffix = sanitize_voice_item_suffix(&voice_turn_id);
+    let user_item_id = format!("vu_{suffix}");
+    let assistant_item_id = format!("va_{suffix}");
+
+    crate::persist::hydrate_thread(&thread_id);
+
+    let mut mutated = false;
+    let mut found_thread = false;
+    {
+        let mut all_threads = threads().lock().unwrap();
+        if let Some(thread) = all_threads
+            .iter_mut()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id.as_str()))
+        {
+            found_thread = true;
+            if !thread.get("items").is_some_and(Value::is_array) {
+                thread["items"] = json!([]);
+            }
+
+            let existing_user = thread["items"].as_array().is_some_and(|arr| {
+                arr.iter().any(|it| {
+                    it.get("kind").and_then(Value::as_str) == Some("user")
+                        && (it.get("voiceTurnId").and_then(Value::as_str)
+                            == Some(voice_turn_id.as_str())
+                            || it.get("id").and_then(Value::as_str) == Some(user_item_id.as_str()))
+                })
+            });
+            if !user_prompt.is_empty() && !existing_user {
+                let mut user_item = chat_item(&user_item_id, "user", &user_prompt, false);
+                user_item["voiceTurnId"] = json!(voice_turn_id);
+                user_item["origin"] = json!("voice");
+                user_item["inputSource"] = json!(input_source);
+                user_item["createdAtUnixMs"] = json!(created_ms);
+                upsert_item(thread, &user_item);
+                mutated = true;
+            }
+
+            if !assistant_reply.is_empty() {
+                let existing_assistant_idx = thread["items"].as_array().and_then(|arr| {
+                    arr.iter().position(|it| {
+                        it.get("kind").and_then(Value::as_str) == Some("assistant")
+                            && (it.get("voiceTurnId").and_then(Value::as_str)
+                                == Some(voice_turn_id.as_str())
+                                || it.get("id").and_then(Value::as_str)
+                                    == Some(assistant_item_id.as_str()))
+                    })
+                });
+                if let Some(idx) = existing_assistant_idx {
+                    let sanitized = sanitize_chat_text(&assistant_reply);
+                    let prev = thread["items"][idx]
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if prev != sanitized {
+                        thread["items"][idx]["text"] = json!(sanitized);
+                        thread["items"][idx]["streaming"] = json!(false);
+                        thread["items"][idx]["completedAtUnixMs"] = json!(completed_ms);
+                        mutated = true;
+                    }
+                } else {
+                    let mut assistant_item =
+                        chat_item(&assistant_item_id, "assistant", &assistant_reply, false);
+                    assistant_item["voiceTurnId"] = json!(voice_turn_id);
+                    assistant_item["origin"] = json!("voice");
+                    assistant_item["createdAtUnixMs"] = json!(completed_ms);
+                    assistant_item["completedAtUnixMs"] = json!(completed_ms);
+                    if let Some(ref strat) = strategy {
+                        assistant_item["strategy"] = json!(strat);
+                    }
+                    upsert_item(thread, &assistant_item);
+                    mutated = true;
+                }
+            }
+
+            if mutated {
+                apply_derived_title_if_needed(thread, "provisional", false);
+                touch(thread);
+            }
+        }
+    }
+
+    if !found_thread {
+        return Err(format!("Thread not found: {thread_id}"));
+    }
+
+    if mutated {
+        persist();
+        if let Some(app) = crate::get_app_handle() {
+            use tauri::Emitter;
+            let _ = app.emit(
+                "kite:thread-settled",
+                json!({
+                    "threadId": thread_id,
+                    "origin": "voice",
+                    "voiceTurnId": voice_turn_id,
+                }),
+            );
+        }
+    }
+
+    Ok(json!({
+        "ok": true,
+        "threadId": thread_id,
+        "voiceTurnId": voice_turn_id,
+        "updated": mutated,
+    }))
+}
+
+pub(crate) fn get_agent_voice_context_at(root: &Path, request: Option<Value>) -> Result<Value, String> {
+    let req = body(&request).ok_or_else(|| "request payload is required".to_string())?;
+    let agent_id = req
+        .get("agentId")
+        .or_else(|| req.get("agent_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "agentId is required".to_string())?
+        .to_string();
+    let thread_id = req
+        .get("threadId")
+        .or_else(|| req.get("thread_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let workspace_id = req
+        .get("workspaceId")
+        .or_else(|| req.get("workspace_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let profile = {
+        let list = agents().lock().unwrap();
+        list.iter().find(|a| a.id == agent_id).cloned()
+    };
+
+    let agent_name = profile
+        .as_ref()
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| "Agent".to_string());
+    let engine = profile
+        .as_ref()
+        .map(|p| p.engine.clone())
+        .unwrap_or_else(|| "antigravity".to_string());
+    let role_brief = profile
+        .as_ref()
+        .map(|p| {
+            if !p.brief.trim().is_empty() {
+                p.brief.clone()
+            } else {
+                p.purpose.clone()
+            }
+        })
+        .unwrap_or_default();
+
+    let soul_text = crate::agent_mind::home::load_agent_soul_at(root, &agent_id)
+        .ok()
+        .and_then(|v| v.get("soul").and_then(Value::as_str).map(ToString::to_string))
+        .unwrap_or_default();
+    let mind = crate::agent_mind::memory::load_agent_mind_at(root, &agent_id).ok();
+    let memory_text = mind
+        .as_ref()
+        .and_then(|m| m.get("memory").and_then(Value::as_str))
+        .unwrap_or("")
+        .to_string();
+
+    let enabled_skills: Vec<Value> = mind
+        .as_ref()
+        .and_then(|m| m.get("skills").and_then(Value::as_array))
+        .map(|arr| {
+            arr.iter()
+                .filter(|s| s.get("enabled").and_then(Value::as_bool) != Some(false))
+                .take(6)
+                .map(|s| {
+                    json!({
+                        "id": s.get("id").and_then(Value::as_str).unwrap_or(""),
+                        "name": s.get("name").and_then(Value::as_str).unwrap_or(""),
+                        "description": clip_voice_chars(
+                            s.get("description").and_then(Value::as_str).unwrap_or(""),
+                            120
+                        ),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let ws_ids: Vec<String> = workspace_id.iter().cloned().collect();
+    let learned_guardrails = crate::agent_mind::learning::render_learned_guardrails_section_at(
+        root,
+        &agent_id,
+        &ws_ids,
+        600,
+    );
+
+    let agent_req = json!({ "agentId": agent_id });
+    let pending_needs_you: Vec<Value> = crate::agent_items::list_agent_work_items_at(root, &agent_req)
+        .ok()
+        .and_then(|v| v.get("items").and_then(Value::as_array).cloned())
+        .map(|arr| {
+            arr.into_iter()
+                .filter(|it| it.get("status").and_then(Value::as_str) == Some("needs_you"))
+                .take(3)
+                .map(|it| {
+                    json!({
+                        "id": it.get("id").and_then(Value::as_str).unwrap_or(""),
+                        "title": clip_voice_chars(it.get("title").and_then(Value::as_str).unwrap_or(""), 90),
+                        "question": clip_voice_chars(it.get("question").and_then(Value::as_str).unwrap_or(""), 140),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let pending_suggestions: Vec<Value> =
+        crate::agent_suggestions::list_agent_suggestions_at(root, &agent_req)
+            .ok()
+            .and_then(|v| v.get("suggestions").and_then(Value::as_array).cloned())
+            .map(|arr| {
+                arr.into_iter()
+                    .filter(|s| s.get("status").and_then(Value::as_str) == Some("pending"))
+                    .take(3)
+                    .map(|s| {
+                        json!({
+                            "id": s.get("id").and_then(Value::as_str).unwrap_or(""),
+                            "title": clip_voice_chars(s.get("title").and_then(Value::as_str).unwrap_or(""), 90),
+                            "why": clip_voice_chars(s.get("why").and_then(Value::as_str).unwrap_or(""), 120),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+    let recent_messages: Vec<Value> = if let Some(ref tid) = thread_id {
+        crate::persist::hydrate_thread(tid);
+        let items_snapshot = {
+            let all = threads().lock().unwrap();
+            all.iter()
+                .find(|t| t.get("id").and_then(Value::as_str) == Some(tid.as_str()))
+                .and_then(|t| t.get("items").and_then(Value::as_array).cloned())
+                .unwrap_or_default()
+        };
+        let mut msgs: Vec<Value> = items_snapshot
+            .iter()
+            .filter_map(|item| {
+                let kind = item.get("kind").and_then(Value::as_str)?;
+                if kind == "user" {
+                    if is_internal_dispatch_item(item) {
+                        return None;
+                    }
+                    let txt = clip_voice_chars(
+                        item.get("text").and_then(Value::as_str).unwrap_or(""),
+                        220,
+                    );
+                    if txt.is_empty() {
+                        return None;
+                    }
+                    Some(json!({ "role": "user", "text": txt }))
+                } else if kind == "assistant" {
+                    let txt = clip_voice_chars(
+                        item.get("text").and_then(Value::as_str).unwrap_or(""),
+                        240,
+                    );
+                    if txt.is_empty() {
+                        return None;
+                    }
+                    Some(json!({ "role": "assistant", "text": txt }))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if msgs.len() > 6 {
+            msgs = msgs.split_off(msgs.len() - 6);
+        }
+        msgs
+    } else {
+        Vec::new()
+    };
+
+    let soul_summary = clip_voice_chars(&soul_text, 420);
+    let memory_summary = clip_voice_chars(&memory_text, 420);
+    let brief_summary = clip_voice_chars(&role_brief, 240);
+
+    let mut sections: Vec<String> = Vec::new();
+    sections.push(format!("Agente activo: {agent_name} (motor: {engine})"));
+    if !brief_summary.is_empty() {
+        sections.push(format!("Rol: {brief_summary}"));
+    }
+    if !soul_summary.is_empty() {
+        sections.push(format!("SOUL:\n{soul_summary}"));
+    }
+    if !memory_summary.is_empty() {
+        sections.push(format!("Memoria:\n{memory_summary}"));
+    }
+    if !learned_guardrails.trim().is_empty() {
+        sections.push(clip_voice_chars(&learned_guardrails, 460));
+    }
+    if !enabled_skills.is_empty() {
+        let skill_lines: Vec<String> = enabled_skills
+            .iter()
+            .filter_map(|s| {
+                let name = s.get("name").and_then(Value::as_str).unwrap_or("");
+                if name.is_empty() {
+                    None
+                } else {
+                    Some(name.to_string())
+                }
+            })
+            .collect();
+        if !skill_lines.is_empty() {
+            sections.push(format!("Skills activas: {}", skill_lines.join(", ")));
+        }
+    }
+    if !pending_needs_you.is_empty() {
+        let lines: Vec<String> = pending_needs_you
+            .iter()
+            .map(|it| {
+                format!(
+                    "- {} ({})",
+                    it["title"].as_str().unwrap_or(""),
+                    it["question"].as_str().unwrap_or("")
+                )
+            })
+            .collect();
+        sections.push(format!("Needs You pendientes:\n{}", lines.join("\n")));
+    }
+    if !pending_suggestions.is_empty() {
+        let lines: Vec<String> = pending_suggestions
+            .iter()
+            .map(|s| {
+                format!(
+                    "- {} ({})",
+                    s["title"].as_str().unwrap_or(""),
+                    s["why"].as_str().unwrap_or("")
+                )
+            })
+            .collect();
+        sections.push(format!("Sugerencias pendientes:\n{}", lines.join("\n")));
+    }
+    if !recent_messages.is_empty() {
+        let lines: Vec<String> = recent_messages
+            .iter()
+            .map(|m| {
+                let who = if m["role"].as_str() == Some("user") {
+                    "Usuario"
+                } else {
+                    agent_name.as_str()
+                };
+                format!("{who}: {}", m["text"].as_str().unwrap_or(""))
+            })
+            .collect();
+        sections.push(format!("Mensajes recientes del hilo:\n{}", lines.join("\n")));
+    }
+
+    let compiled_summary = clip_voice_chars(&sections.join("\n\n"), 2_500);
+
+    Ok(json!({
+        "agentId": agent_id,
+        "agentName": agent_name,
+        "engine": engine,
+        "roleBrief": brief_summary,
+        "soulSummary": soul_summary,
+        "memorySummary": memory_summary,
+        "learnedGuardrails": clip_voice_chars(&learned_guardrails, 500),
+        "enabledSkills": enabled_skills,
+        "pendingNeedsYou": pending_needs_you,
+        "pendingSuggestions": pending_suggestions,
+        "recentMessages": recent_messages,
+        "compiledSummary": compiled_summary,
+    }))
+}
+
+pub fn get_agent_voice_context(request: Option<Value>) -> Result<Value, String> {
+    let root = crate::agent_mind::agents_root();
+    get_agent_voice_context_at(&root, request)
 }
 

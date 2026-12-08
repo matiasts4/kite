@@ -449,6 +449,15 @@ pub enum OddSpecStatus {
     Completed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OddLifecycleStatus {
+    Active,
+    Completed,
+    Superseded,
+    Parked,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OddSpecTaskItemDto {
@@ -469,6 +478,11 @@ pub struct OddSpecItemDto {
     pub tier: OddSpecTier,
     pub relative_path: String,
     pub status: OddSpecStatus,
+    pub lifecycle_status: OddLifecycleStatus,
+    pub module: Option<String>,
+    pub supersedes: Vec<String>,
+    pub fixes: Vec<String>,
+    pub superseded_by: Vec<String>,
     pub specs_count: usize,
     pub total_tasks: usize,
     pub completed_tasks: usize,
@@ -487,6 +501,8 @@ pub struct OddSpecsSnapshotDto {
     pub open_count: usize,
     pub in_progress_count: usize,
     pub completed_count: usize,
+    pub superseded_count: usize,
+    pub parked_count: usize,
     pub total_tasks: usize,
     pub total_completed_tasks: usize,
     pub total_pending_tasks: usize,
@@ -862,6 +878,119 @@ fn parse_odd_task_line(
     })
 }
 
+pub(crate) fn strip_header_field<'a>(trimmed: &'a str, key: &str) -> Option<&'a str> {
+    let s = trimmed
+        .strip_prefix("- ")
+        .or_else(|| trimmed.strip_prefix("* "))
+        .unwrap_or(trimmed)
+        .trim_start();
+    let after_bold = s.strip_prefix("**").unwrap_or(s);
+    if !after_bold.is_char_boundary(key.len()) {
+        return None;
+    }
+    let (prefix, rest) = after_bold.split_at(key.len());
+    if !prefix.eq_ignore_ascii_case(key) {
+        return None;
+    }
+    let rest = rest.trim_start();
+    let after_colon = if let Some(r) = rest.strip_prefix("**:") {
+        r
+    } else if let Some(r) = rest.strip_prefix(":**") {
+        r
+    } else if let Some(r) = rest.strip_prefix(':') {
+        r
+    } else {
+        return None;
+    };
+    Some(after_colon.trim())
+}
+
+fn parse_lifecycle_status(raw: &str) -> Option<OddLifecycleStatus> {
+    let cleaned = raw.trim().trim_matches('`').trim_matches('*').trim();
+    let token = cleaned
+        .split(|c: char| c.is_whitespace() || matches!(c, '(' | ',' | ';' | '—' | '–'))
+        .next()
+        .unwrap_or("")
+        .trim_matches('`')
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "active" => Some(OddLifecycleStatus::Active),
+        "completed" => Some(OddLifecycleStatus::Completed),
+        "superseded" => Some(OddLifecycleStatus::Superseded),
+        "parked" => Some(OddLifecycleStatus::Parked),
+        _ => None,
+    }
+}
+
+fn parse_header_module(raw: &str) -> Option<String> {
+    let cleaned = raw
+        .trim()
+        .trim_matches('`')
+        .trim_matches('*')
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim();
+    if cleaned.is_empty()
+        || cleaned.eq_ignore_ascii_case("none")
+        || cleaned.eq_ignore_ascii_case("(none)")
+        || cleaned.eq_ignore_ascii_case("n/a")
+        || cleaned == "-"
+    {
+        None
+    } else {
+        Some(cleaned.to_string())
+    }
+}
+
+fn normalize_odd_slug_ref(raw: &str, self_slug: &str) -> Option<String> {
+    let cleaned = raw
+        .trim()
+        .trim_matches('`')
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim_matches('*')
+        .trim();
+    if cleaned.is_empty()
+        || cleaned.eq_ignore_ascii_case("none")
+        || cleaned.eq_ignore_ascii_case("(none)")
+        || cleaned.eq_ignore_ascii_case("n/a")
+        || cleaned == "-"
+    {
+        return None;
+    }
+    let forward = cleaned.replace('\\', "/");
+    let leaf = forward.rsplit('/').next().unwrap_or(&forward).trim();
+    let stem = if leaf.len() > 3
+        && leaf
+            .get(leaf.len() - 3..)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(".md"))
+    {
+        &leaf[..leaf.len() - 3]
+    } else {
+        leaf
+    };
+    let final_slug = stem.trim();
+    if final_slug.is_empty() || final_slug.eq_ignore_ascii_case(self_slug) {
+        None
+    } else {
+        Some(final_slug.to_string())
+    }
+}
+
+pub(crate) fn parse_slug_list(raw: &str, self_slug: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for part in raw.split(',') {
+        if let Some(slug) = normalize_odd_slug_ref(part, self_slug) {
+            let key = slug.to_ascii_lowercase();
+            if seen.insert(key) {
+                out.push(slug);
+            }
+        }
+    }
+    out
+}
+
 /// Parse an ODD markdown document into a structured DTO without mutating anything on disk.
 pub fn parse_odd_spec_markdown(
     slug: &str,
@@ -870,8 +999,22 @@ pub fn parse_odd_spec_markdown(
     content: &str,
     modified_at_unix_ms: u64,
 ) -> OddSpecItemDto {
+    parse_odd_spec_markdown_with_meta(slug, relative_path, tier, content, modified_at_unix_ms).0
+}
+
+fn parse_odd_spec_markdown_with_meta(
+    slug: &str,
+    relative_path: &str,
+    tier: OddSpecTier,
+    content: &str,
+    modified_at_unix_ms: u64,
+) -> (OddSpecItemDto, Option<OddLifecycleStatus>) {
     let mut title: Option<String> = None;
     let mut objective: Option<String> = None;
+    let mut explicit_lifecycle: Option<OddLifecycleStatus> = None;
+    let mut module: Option<String> = None;
+    let mut supersedes: Vec<String> = Vec::new();
+    let mut fixes: Vec<String> = Vec::new();
     let mut specs_count = 0usize;
     let mut section = OddSection::Header;
     let mut saw_tasks_heading = false;
@@ -928,6 +1071,33 @@ pub fn parse_odd_spec_markdown(
             continue;
         }
 
+        if section == OddSection::Header {
+            if explicit_lifecycle.is_none() {
+                if let Some(val) = strip_header_field(trimmed, "Status") {
+                    explicit_lifecycle = parse_lifecycle_status(val);
+                    continue;
+                }
+            }
+            if module.is_none() {
+                if let Some(val) = strip_header_field(trimmed, "Module") {
+                    module = parse_header_module(val);
+                    continue;
+                }
+            }
+            if supersedes.is_empty() {
+                if let Some(val) = strip_header_field(trimmed, "Supersedes") {
+                    supersedes = parse_slug_list(val, slug);
+                    continue;
+                }
+            }
+            if fixes.is_empty() {
+                if let Some(val) = strip_header_field(trimmed, "Fixes") {
+                    fixes = parse_slug_list(val, slug);
+                    continue;
+                }
+            }
+        }
+
         if section == OddSection::Specs && is_specs_entry_line(trimmed) {
             specs_count += 1;
         }
@@ -976,29 +1146,46 @@ pub fn parse_odd_spec_markdown(
     } else {
         OddSpecStatus::Pending
     };
+    let lifecycle_status = explicit_lifecycle.unwrap_or(match status {
+        OddSpecStatus::Completed => OddLifecycleStatus::Completed,
+        OddSpecStatus::Pending | OddSpecStatus::InProgress => OddLifecycleStatus::Active,
+    });
 
-    OddSpecItemDto {
-        slug: slug.to_string(),
-        title: title.unwrap_or_else(|| humanize_slug(slug)),
-        objective,
-        tier,
-        relative_path: relative_path.to_string(),
-        status,
-        specs_count,
-        total_tasks,
-        completed_tasks,
-        pending_tasks,
-        progress_pct,
-        modified_at_unix_ms,
-        tasks,
-    }
+    (
+        OddSpecItemDto {
+            slug: slug.to_string(),
+            title: title.unwrap_or_else(|| humanize_slug(slug)),
+            objective,
+            tier,
+            relative_path: relative_path.to_string(),
+            status,
+            lifecycle_status,
+            module,
+            supersedes,
+            fixes,
+            superseded_by: Vec::new(),
+            specs_count,
+            total_tasks,
+            completed_tasks,
+            pending_tasks,
+            progress_pct,
+            modified_at_unix_ms,
+            tasks,
+        },
+        explicit_lifecycle,
+    )
 }
 
-fn status_sort_rank(status: OddSpecStatus) -> u8 {
-    match status {
-        OddSpecStatus::InProgress => 0,
-        OddSpecStatus::Pending => 1,
-        OddSpecStatus::Completed => 2,
+fn lifecycle_sort_rank(lifecycle: OddLifecycleStatus, status: OddSpecStatus) -> u8 {
+    match lifecycle {
+        OddLifecycleStatus::Active => match status {
+            OddSpecStatus::InProgress => 0,
+            OddSpecStatus::Pending => 1,
+            OddSpecStatus::Completed => 2,
+        },
+        OddLifecycleStatus::Completed => 3,
+        OddLifecycleStatus::Parked => 4,
+        OddLifecycleStatus::Superseded => 5,
     }
 }
 
@@ -1007,7 +1194,7 @@ fn scan_odd_dir(
     relative_prefix: &str,
     tier: OddSpecTier,
     remaining_budget: &mut usize,
-    specs: &mut Vec<OddSpecItemDto>,
+    specs: &mut Vec<(OddSpecItemDto, Option<OddLifecycleStatus>)>,
 ) {
     let Ok(dir_meta) = fs::symlink_metadata(dir) else {
         return;
@@ -1068,7 +1255,7 @@ fn scan_odd_dir(
             .unwrap_or(0);
         let relative_path = format!("{relative_prefix}/{slug}.md");
 
-        specs.push(parse_odd_spec_markdown(
+        specs.push(parse_odd_spec_markdown_with_meta(
             slug,
             &relative_path,
             tier,
@@ -1084,7 +1271,7 @@ pub fn scan_odd_specs_at(cwd_opt: Option<&str>, include_internal: bool) -> OddSp
     let workspace_path = workspace_root.to_string_lossy().into_owned();
     let scanned_at_ms = now_unix_ms_u64();
 
-    let mut specs = Vec::new();
+    let mut parsed_specs = Vec::new();
     let mut remaining_budget = MAX_ODD_FILES_SCANNED;
 
     let public_dir = workspace_root.join("odd").join("tasks");
@@ -1093,7 +1280,7 @@ pub fn scan_odd_specs_at(cwd_opt: Option<&str>, include_internal: bool) -> OddSp
         "odd/tasks",
         OddSpecTier::Public,
         &mut remaining_budget,
-        &mut specs,
+        &mut parsed_specs,
     );
 
     if include_internal && remaining_budget > 0 {
@@ -1103,13 +1290,47 @@ pub fn scan_odd_specs_at(cwd_opt: Option<&str>, include_internal: bool) -> OddSp
             ".kite/tasks",
             OddSpecTier::Internal,
             &mut remaining_budget,
-            &mut specs,
+            &mut parsed_specs,
         );
     }
 
+    let mut reverse_superseded: Vec<Vec<String>> = vec![Vec::new(); parsed_specs.len()];
+    for (src_idx, (src_spec, _)) in parsed_specs.iter().enumerate() {
+        for target_slug in &src_spec.supersedes {
+            for (dst_idx, (dst_spec, _)) in parsed_specs.iter().enumerate() {
+                if src_idx != dst_idx && dst_spec.slug.eq_ignore_ascii_case(target_slug) {
+                    if !reverse_superseded[dst_idx]
+                        .iter()
+                        .any(|s| s.eq_ignore_ascii_case(&src_spec.slug))
+                    {
+                        reverse_superseded[dst_idx].push(src_spec.slug.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    let mut specs: Vec<OddSpecItemDto> = parsed_specs
+        .into_iter()
+        .zip(reverse_superseded)
+        .map(|((mut item, explicit_lifecycle), mut sup_by)| {
+            sup_by.sort();
+            item.superseded_by = sup_by;
+            if !item.superseded_by.is_empty()
+                && !matches!(
+                    explicit_lifecycle,
+                    Some(OddLifecycleStatus::Parked) | Some(OddLifecycleStatus::Completed)
+                )
+            {
+                item.lifecycle_status = OddLifecycleStatus::Superseded;
+            }
+            item
+        })
+        .collect();
+
     specs.sort_by(|a, b| {
-        status_sort_rank(a.status)
-            .cmp(&status_sort_rank(b.status))
+        lifecycle_sort_rank(a.lifecycle_status, a.status)
+            .cmp(&lifecycle_sort_rank(b.lifecycle_status, b.status))
             .then_with(|| b.modified_at_unix_ms.cmp(&a.modified_at_unix_ms))
             .then_with(|| a.slug.cmp(&b.slug))
     });
@@ -1117,19 +1338,40 @@ pub fn scan_odd_specs_at(cwd_opt: Option<&str>, include_internal: bool) -> OddSp
     let total_odd_count = specs.len();
     let in_progress_count = specs
         .iter()
-        .filter(|s| s.status == OddSpecStatus::InProgress)
+        .filter(|s| {
+            s.lifecycle_status == OddLifecycleStatus::Active && s.status == OddSpecStatus::InProgress
+        })
         .count();
     let completed_count = specs
         .iter()
-        .filter(|s| s.status == OddSpecStatus::Completed)
+        .filter(|s| s.lifecycle_status == OddLifecycleStatus::Completed)
+        .count();
+    let superseded_count = specs
+        .iter()
+        .filter(|s| s.lifecycle_status == OddLifecycleStatus::Superseded)
+        .count();
+    let parked_count = specs
+        .iter()
+        .filter(|s| s.lifecycle_status == OddLifecycleStatus::Parked)
         .count();
     let open_count = specs
         .iter()
-        .filter(|s| s.status != OddSpecStatus::Completed)
+        .filter(|s| s.lifecycle_status == OddLifecycleStatus::Active)
         .count();
     let total_tasks = specs.iter().map(|s| s.total_tasks).sum();
     let total_completed_tasks = specs.iter().map(|s| s.completed_tasks).sum();
-    let total_pending_tasks = specs.iter().map(|s| s.pending_tasks).sum();
+    let total_pending_tasks = specs
+        .iter()
+        .filter(|s| {
+            !matches!(
+                s.lifecycle_status,
+                OddLifecycleStatus::Superseded
+                    | OddLifecycleStatus::Parked
+                    | OddLifecycleStatus::Completed
+            )
+        })
+        .map(|s| s.pending_tasks)
+        .sum();
 
     OddSpecsSnapshotDto {
         workspace_path,
@@ -1138,6 +1380,8 @@ pub fn scan_odd_specs_at(cwd_opt: Option<&str>, include_internal: bool) -> OddSp
         open_count,
         in_progress_count,
         completed_count,
+        superseded_count,
+        parked_count,
         total_tasks,
         total_completed_tasks,
         total_pending_tasks,
@@ -1462,5 +1706,132 @@ Objective: {long_obj}\n\n\
         assert_eq!(tracker_spec.tasks[4].specs, vec!["S1", "S2", "S3"]);
         assert_eq!(tracker_spec.tasks[5].id, "T6");
         assert_eq!(tracker_spec.tasks[5].specs, vec!["S3"]);
+    }
+
+    #[test]
+    fn test_parse_odd_lifecycle_headers_and_reverse_superseded_by_links() {
+        let temp_dir = std::env::temp_dir().join(format!("kite_odd_lifecycle_{}", now_unix_ms()));
+        let public_dir = temp_dir.join("odd").join("tasks");
+        fs::create_dir_all(&public_dir).unwrap();
+
+        fs::write(
+            public_dir.join("legacy-panel.md"),
+            "# Legacy Panel\n\
+             Module: ui-shell\n\n\
+             ## Specs\n\
+             - **S1**: Old spec\n\n\
+             ## Tasks\n\
+             - [ ] **T1**: Stale unchecked task\n",
+        )
+        .unwrap();
+
+        fs::write(
+            public_dir.join("next-panel.md"),
+            "# Next Panel\n\
+             **Status**: active\n\
+             **Module**: `ui-shell`\n\
+             **Supersedes**: odd/tasks/legacy-panel.md, nonexistent-old\n\
+             **Fixes**: bug-a, odd/tasks/bug-b.md\n\n\
+             ## Specs\n\
+             - **S1**: Replacement spec\n\n\
+             ## Tasks\n\
+             - [ ] **T1**: Active work\n",
+        )
+        .unwrap();
+
+        fs::write(
+            public_dir.join("parked-idea.md"),
+            "# Parked Idea\n\
+             Status: parked\n\
+             Module: experiments\n\n\
+             ## Tasks\n\
+             - [ ] **T1**: Deferred task 1\n\
+             - [ ] **T2**: Deferred task 2\n",
+        )
+        .unwrap();
+
+        fs::write(
+            public_dir.join("explicit-done.md"),
+            "# Explicit Done\n\
+             Status: completed\n\
+             Module: ui-shell\n\n\
+             ## Tasks\n\
+             - [x] **T1**: Shipped\n\
+             - [ ] **T2**: Optional follow-up\n",
+        )
+        .unwrap();
+
+        fs::write(
+            public_dir.join("v2-done-override.md"),
+            "# V2 Done Override\n\
+             Supersedes: explicit-done\n\n\
+             ## Tasks\n\
+             - [x] **T1**: Done\n",
+        )
+        .unwrap();
+
+        let snap = scan_odd_specs_at(Some(temp_dir.to_str().unwrap()), false);
+        assert_eq!(snap.total_odd_count, 5);
+        assert_eq!(snap.open_count, 1);
+        assert_eq!(snap.completed_count, 2);
+        assert_eq!(snap.superseded_count, 1);
+        assert_eq!(snap.parked_count, 1);
+        // Only `next-panel` is active with 1 pending task; parked/superseded/explicit-completed are excluded
+        assert_eq!(snap.total_pending_tasks, 1);
+
+        let legacy = snap.specs.iter().find(|s| s.slug == "legacy-panel").unwrap();
+        assert_eq!(legacy.lifecycle_status, OddLifecycleStatus::Superseded);
+        assert_eq!(legacy.superseded_by, vec!["next-panel"]);
+        assert_eq!(legacy.module.as_deref(), Some("ui-shell"));
+
+        let next = snap.specs.iter().find(|s| s.slug == "next-panel").unwrap();
+        assert_eq!(next.lifecycle_status, OddLifecycleStatus::Active);
+        assert_eq!(next.supersedes, vec!["legacy-panel", "nonexistent-old"]);
+        assert_eq!(next.fixes, vec!["bug-a", "bug-b"]);
+        assert_eq!(next.module.as_deref(), Some("ui-shell"));
+
+        let parked = snap.specs.iter().find(|s| s.slug == "parked-idea").unwrap();
+        assert_eq!(parked.lifecycle_status, OddLifecycleStatus::Parked);
+
+        // Explicit `Status: completed` stays Completed even if another spec lists `Supersedes: explicit-done`
+        let explicit_done = snap.specs.iter().find(|s| s.slug == "explicit-done").unwrap();
+        assert_eq!(explicit_done.lifecycle_status, OddLifecycleStatus::Completed);
+        assert_eq!(explicit_done.superseded_by, vec!["v2-done-override"]);
+
+        let json_val = serde_json::to_value(&snap).unwrap();
+        assert_eq!(json_val["supersededCount"], 1);
+        assert_eq!(json_val["parkedCount"], 1);
+        assert_eq!(
+            json_val["specs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["slug"] == "legacy-panel")
+                .unwrap()["lifecycleStatus"],
+            "superseded"
+        );
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_normalize_odd_slug_ref_handles_multibyte_utf8_safely() {
+        assert_eq!(
+            normalize_odd_slug_ref("odd/tasks/spec—1", "other"),
+            Some("spec—1".to_string())
+        );
+        assert_eq!(
+            normalize_odd_slug_ref("odd/tasks/spec—1.MD", "other"),
+            Some("spec—1".to_string())
+        );
+        assert_eq!(
+            normalize_odd_slug_ref("—.md", "other"),
+            Some("—".to_string())
+        );
+        assert_eq!(
+            normalize_odd_slug_ref("café", "other"),
+            Some("café".to_string())
+        );
+        assert_eq!(normalize_odd_slug_ref("spec—1.md", "spec—1"), None);
     }
 }

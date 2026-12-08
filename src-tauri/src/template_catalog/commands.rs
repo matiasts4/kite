@@ -7,52 +7,18 @@ use crate::template_catalog::catalog::{
 use crate::template_catalog::preview_images::{
     read_gallery_preview_image_sync, GalleryPreviewImageDto,
 };
-use crate::template_catalog::schema::{is_valid_template_slug, DEFAULT_TEMPLATE_ID};
+use crate::template_catalog::schema::DEFAULT_TEMPLATE_ID;
+pub use crate::template_catalog::store::{
+    resolve_active_template_id_at, validate_active_template_id_at,
+};
 use crate::template_catalog::store::{
     list_installed_templates as list_installed_templates_sync,
-    read_installed_template_manifest as read_installed_template_manifest_sync,
-    read_installed_template_manifest_at, templates_dir,
+    read_installed_template_manifest as read_installed_template_manifest_sync, templates_dir,
     uninstall_template_pack as uninstall_template_pack_sync, InstalledTemplateDto,
     InstalledTemplateManifestDto, UninstallTemplateResultDto,
 };
-use std::path::Path;
 
 pub const ACTIVE_TEMPLATE_APP_STATE_KEY: &str = "active_template_id";
-
-/// Resolves the persisted `active_template_id`, falling back to `"default"` if the
-/// stored pack is missing or invalid on disk.
-pub fn resolve_active_template_id_at(
-    templates_root: &Path,
-    stored_id: Option<&str>,
-) -> (String, bool) {
-    let Some(candidate) = stored_id.map(str::trim).filter(|s| !s.is_empty()) else {
-        return (DEFAULT_TEMPLATE_ID.to_string(), false);
-    };
-    if candidate == DEFAULT_TEMPLATE_ID {
-        return (DEFAULT_TEMPLATE_ID.to_string(), false);
-    }
-    if !is_valid_template_slug(candidate) {
-        return (DEFAULT_TEMPLATE_ID.to_string(), true);
-    }
-    if read_installed_template_manifest_at(templates_root, candidate).is_ok() {
-        (candidate.to_string(), false)
-    } else {
-        (DEFAULT_TEMPLATE_ID.to_string(), true)
-    }
-}
-
-/// Validates that `id` is either `"default"` or an installed, valid template pack on disk.
-pub fn validate_active_template_id_at(templates_root: &Path, id: &str) -> Result<String, String> {
-    let trimmed = id.trim();
-    if trimmed == DEFAULT_TEMPLATE_ID {
-        return Ok(DEFAULT_TEMPLATE_ID.to_string());
-    }
-    if !is_valid_template_slug(trimmed) {
-        return Err(format!("Invalid template id '{id}'."));
-    }
-    read_installed_template_manifest_at(templates_root, trimmed)?;
-    Ok(trimmed.to_string())
-}
 
 #[tauri::command]
 pub async fn list_template_catalog(
@@ -141,9 +107,16 @@ pub async fn read_gallery_preview_image(
     id: String,
     variant: Option<String>,
     preview_url: Option<String>,
+    expected_sha256: Option<String>,
 ) -> Result<Option<GalleryPreviewImageDto>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        read_gallery_preview_image_sync(&kind, &id, variant.as_deref(), preview_url.as_deref())
+        read_gallery_preview_image_sync(
+            &kind,
+            &id,
+            variant.as_deref(),
+            preview_url.as_deref(),
+            expected_sha256.as_deref(),
+        )
     })
     .await
     .map_err(|e| format!("read_gallery_preview_image task failed: {e}"))?

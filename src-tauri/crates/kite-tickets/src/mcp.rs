@@ -15,6 +15,51 @@ fn optional_trimmed_arg(args: &Value, key: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+pub fn normalize_odd_path(raw: &str) -> Result<Option<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let norm = trimmed.replace('\\', "/");
+    if norm.starts_with('/') {
+        return Err(
+            "Invalid oddPath: absolute paths are not allowed (expected relative path under odd/)."
+                .to_string(),
+        );
+    }
+    let bytes = norm.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err(
+            "Invalid oddPath: drive-qualified absolute paths are not allowed (expected relative path under odd/)."
+                .to_string(),
+        );
+    }
+    let mut stripped = norm.as_str();
+    while let Some(rest) = stripped.strip_prefix("./") {
+        stripped = rest;
+    }
+    let mut segments: Vec<&str> = Vec::new();
+    for seg in stripped.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            return Err("Invalid oddPath: '..' path traversal segments are not allowed.".to_string());
+        }
+        segments.push(seg);
+    }
+    if segments.is_empty() {
+        return Ok(None);
+    }
+    if !matches!(segments[0], "odd" | ".kite") {
+        return Err(format!(
+            "Invalid oddPath '{}': path must stay under 'odd/' (or '.kite/').",
+            segments.join("/")
+        ));
+    }
+    Ok(Some(segments.join("/")))
+}
+
 pub fn resolve_source_thread_id(explicit: Option<String>) -> Option<String> {
     explicit.or_else(|| {
         std::env::var("KITE_ADDRESS")
@@ -405,7 +450,23 @@ pub fn handle_mcp_tool_call_in(base_dir: &Path, name: &str, args: &Value, read_o
                 .and_then(|v| v.as_array())
                 .map(|arr| arr.iter().filter_map(|l| l.as_str().map(|s| s.to_string())).collect())
                 .unwrap_or_default();
-            let odd_path = optional_trimmed_arg(args, "oddPath");
+            let odd_path = match optional_trimmed_arg(args, "oddPath") {
+                Some(raw) => match normalize_odd_path(&raw) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        return json!({
+                            "isError": true,
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": err
+                                }
+                            ]
+                        });
+                    }
+                },
+                None => None,
+            };
             let source_agent = optional_trimmed_arg(args, "sourceAgent");
             let source_thread_id = resolve_source_thread_id(optional_trimmed_arg(args, "sourceThreadId"));
             let branch = optional_trimmed_arg(args, "branch");
@@ -466,6 +527,28 @@ pub fn handle_mcp_tool_call_in(base_dir: &Path, name: &str, args: &Value, read_o
             let existing_idx = doc.issues.iter().position(|i| i.id.eq_ignore_ascii_case(id) || i.uuid.eq_ignore_ascii_case(id));
 
             if let Some(idx) = existing_idx {
+                let normalized_odd_update = if args.get("oddPath").is_some() {
+                    match optional_trimmed_arg(args, "oddPath") {
+                        Some(raw) => match normalize_odd_path(&raw) {
+                            Ok(v) => Some(v),
+                            Err(err) => {
+                                return json!({
+                                    "isError": true,
+                                    "content": [
+                                        {
+                                            "type": "text",
+                                            "text": err
+                                        }
+                                    ]
+                                });
+                            }
+                        },
+                        None => Some(None),
+                    }
+                } else {
+                    None
+                };
+
                 let issue = &mut doc.issues[idx];
                 let mut changes = serde_json::Map::new();
 
@@ -493,8 +576,7 @@ pub fn handle_mcp_tool_call_in(base_dir: &Path, name: &str, args: &Value, read_o
                     issue.labels = labels.iter().filter_map(|l| l.as_str().map(|s| s.to_string())).collect();
                     changes.insert("labels".into(), json!(issue.labels));
                 }
-                if args.get("oddPath").is_some() {
-                    let odd_path = optional_trimmed_arg(args, "oddPath");
+                if let Some(odd_path) = normalized_odd_update {
                     issue.odd_path = odd_path.clone();
                     changes.insert("oddPath".into(), json!(odd_path));
                 }
@@ -777,4 +859,108 @@ pub fn run_mcp_server_in(base_dir: &Path, args: &[String]) {
 
 pub fn run_mcp_server(args: &[String]) {
     run_mcp_server_in(&default_roaming_app_dir(), args);
+}
+
+#[cfg(test)]
+mod odd_path_tests {
+    use super::*;
+
+    #[test]
+    fn normalize_odd_path_cleans_slashes_and_rejects_traversal_or_outside_paths() {
+        assert_eq!(normalize_odd_path("  ").unwrap(), None);
+        assert_eq!(
+            normalize_odd_path(r".\odd\tasks\project-memory.md").unwrap().as_deref(),
+            Some("odd/tasks/project-memory.md")
+        );
+        assert_eq!(
+            normalize_odd_path("./odd//tasks/./roadmap.md").unwrap().as_deref(),
+            Some("odd/tasks/roadmap.md")
+        );
+        assert_eq!(
+            normalize_odd_path(".kite/tasks/legacy.md").unwrap().as_deref(),
+            Some(".kite/tasks/legacy.md")
+        );
+
+        for bad in [
+            "../secret.md",
+            "odd/../../etc/passwd",
+            "/etc/passwd",
+            "/odd/tasks/abs.md",
+            r"C:\Users\secret\odd\tasks\x.md",
+            "src/lib.rs",
+        ] {
+            assert!(
+                normalize_odd_path(bad).is_err(),
+                "expected oddPath '{bad}' to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn mcp_create_and_update_normalize_and_validate_odd_path() {
+        let dir = std::env::temp_dir().join(format!(
+            "kite-tickets-oddpath-{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let created = handle_mcp_tool_call_in(
+            &dir,
+            "create_task",
+            &json!({
+                "title": "Normalized oddPath test",
+                "oddPath": r".\odd\tasks\clean-spec.md"
+            }),
+            false,
+        );
+        assert!(created.get("isError").is_none());
+        let doc = load_ticket_document_in(&dir);
+        assert_eq!(doc.issues[0].odd_path.as_deref(), Some("odd/tasks/clean-spec.md"));
+        let issue_id = doc.issues[0].id.clone();
+
+        let bad_create = handle_mcp_tool_call_in(
+            &dir,
+            "create_task",
+            &json!({
+                "title": "Bad traversal",
+                "oddPath": "odd/../../secret.md"
+            }),
+            false,
+        );
+        assert_eq!(bad_create["isError"], json!(true));
+
+        let bad_update = handle_mcp_tool_call_in(
+            &dir,
+            "update_task",
+            &json!({
+                "id": issue_id,
+                "oddPath": "/etc/passwd"
+            }),
+            false,
+        );
+        assert_eq!(bad_update["isError"], json!(true));
+        let doc_after_bad = load_ticket_document_in(&dir);
+        assert_eq!(
+            doc_after_bad.issues[0].odd_path.as_deref(),
+            Some("odd/tasks/clean-spec.md")
+        );
+
+        let good_update = handle_mcp_tool_call_in(
+            &dir,
+            "update_task",
+            &json!({
+                "id": issue_id,
+                "oddPath": "./odd/ROADMAP.md"
+            }),
+            false,
+        );
+        assert!(good_update.get("isError").is_none());
+        let doc_after_good = load_ticket_document_in(&dir);
+        assert_eq!(
+            doc_after_good.issues[0].odd_path.as_deref(),
+            Some("odd/ROADMAP.md")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

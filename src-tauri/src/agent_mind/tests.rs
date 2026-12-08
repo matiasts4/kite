@@ -310,6 +310,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
                 default_provider_options: Vec::new(),
                 place_display_names: Vec::new(),
                 disabled_plugin_ids: Vec::new(),
+                proactive_posture: None,
             });
         }
         struct Cleanup(String);
@@ -417,6 +418,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
                 default_provider_options: Vec::new(),
                 place_display_names: vec![ws_name.clone(), dir_place.0.to_string_lossy().to_string()],
                 disabled_plugin_ids: Vec::new(),
+                proactive_posture: None,
             });
         }
         struct Cleanup(String, String);
@@ -527,6 +529,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
                 default_provider_options: Vec::new(),
                 place_display_names: Vec::new(),
                 disabled_plugin_ids: Vec::new(),
+                proactive_posture: None,
             });
         }
         struct Cleanup(String);
@@ -991,6 +994,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
                 default_provider_options: Vec::new(),
                 place_display_names: vec!["SkillRepo".into()],
                 disabled_plugin_ids: Vec::new(),
+                proactive_posture: None,
             });
         }
         crate::persist::persist();
@@ -1521,6 +1525,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
                 default_provider_options: Vec::new(),
                 place_display_names: Vec::new(),
                 disabled_plugin_ids: Vec::new(),
+                proactive_posture: None,
             });
             agents.push(crate::persist::AgentProfile {
                 id: peer_id.clone(),
@@ -1542,6 +1547,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
                 default_provider_options: Vec::new(),
                 place_display_names: Vec::new(),
                 disabled_plugin_ids: Vec::new(),
+                proactive_posture: None,
             });
         }
         struct Cleanup(String, String);
@@ -1747,6 +1753,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
                 default_provider_options: Vec::new(),
                 place_display_names: Vec::new(),
                 disabled_plugin_ids: Vec::new(),
+                proactive_posture: None,
             });
         }
         struct Cleanup(String);
@@ -1948,5 +1955,688 @@ use std::time::{SystemTime, UNIX_EPOCH};
         }
         let (entries, _) = list_agent_learnings_at(&root.0, &agent_id).unwrap();
         assert_eq!(entries.len(), MAX_LEARNED_ENTRIES_PER_AGENT);
+    }
+
+    #[test]
+    fn builder_proposal_language_defaults_to_spanish_and_honors_user_txt_override() {
+        use crate::agent_mind::memory::resolve_builder_proposal_language_at;
+        let root = TempRoot::new();
+        // Default without user.txt is Spanish
+        assert_eq!(resolve_builder_proposal_language_at(&root.0), "Spanish");
+
+        // Explicit Language: English in user.txt overrides default
+        fs::write(root.0.join("user.txt"), "Name: Builder\nLanguage: English\n").unwrap();
+        assert_eq!(resolve_builder_proposal_language_at(&root.0), "English");
+
+        // Explicit Idioma: Español restores Spanish
+        fs::write(root.0.join("user.txt"), "Idioma: Español\n").unwrap();
+        assert_eq!(resolve_builder_proposal_language_at(&root.0), "Spanish");
+
+        // Trailing explanation containing "in English" after Language: Spanish must stay "Spanish"
+        fs::write(
+            root.0.join("user.txt"),
+            "Language: Spanish — Write all user-facing proposals in Spanish. Keep source code in English.\n",
+        )
+        .unwrap();
+        assert_eq!(resolve_builder_proposal_language_at(&root.0), "Spanish");
+
+        // Free-form Spanish preference mentioning source code in English must stay "Spanish"
+        fs::write(
+            root.0.join("user.txt"),
+            "Propuestas siempre en español; keep source code and identifiers in English.\n",
+        )
+        .unwrap();
+        assert_eq!(resolve_builder_proposal_language_at(&root.0), "Spanish");
+    }
+
+    #[test]
+    fn instruction_document_injects_proposal_language_and_macro_approval_policy() {
+        use crate::agent_mind::memory::{instruction_document, InstructionSource};
+        let doc = instruction_document(&InstructionSource {
+            agent_id: "agent-lang-macro",
+            title: "Evolution Architect",
+            engine: Some("antigravity"),
+            role: "Architect",
+            memory: "",
+            user: "Idioma: Español",
+            skills: &[],
+        });
+        assert!(doc.contains("## Proposal & Builder Language"));
+        assert!(doc.contains("**Builder Language**: `Spanish`"));
+        assert!(doc.contains("kite_agent_items"));
+        assert!(doc.contains("kite_agent_suggest"));
+        assert!(doc.contains("## Autonomy & Macro-Approval Policy"));
+        assert!(doc.contains("**Macro-Approval Rule**"));
+        assert!(doc.contains("macro decisions"));
+    }
+
+    #[test]
+    fn proactive_initiative_contract_and_turn_zero_rules_follow_agent_posture() {
+        use crate::agent_mind::home::{FIRST_RUN_RULES, PROACTIVE_FIRST_RUN_RULES};
+        use crate::agent_mind::memory::compile_snapshot_instructions_with_turn_context_at;
+
+        let root = TempRoot::new();
+        let ws = TempRoot::new();
+        let home = TempRoot::new();
+        let on_demand_id = format!("on-demand-{}", uuid::Uuid::new_v4().simple());
+        let proactive_id = format!("proactive-{}", uuid::Uuid::new_v4().simple());
+        let autonomous_id = format!("autonomous-{}", uuid::Uuid::new_v4().simple());
+
+        {
+            let mut agents = crate::persist::agents().lock().unwrap();
+            let make_profile = |id: &str, name: &str, posture: Option<&str>| crate::persist::AgentProfile {
+                id: id.to_string(),
+                name: name.to_string(),
+                engine: "antigravity".into(),
+                purpose: "Test posture".into(),
+                brief: "Test posture".into(),
+                avatar: None,
+                created_at_unix_ms: 1_700_000_000_000,
+                pinned: false,
+                order: 99,
+                memory_budget: None,
+                reflection_mode: None,
+                allow_agent_scheduling: None,
+                allow_agent_messaging: Some(false),
+                default_mode: None,
+                default_plan: None,
+                default_model: None,
+                default_provider_options: Vec::new(),
+                place_display_names: Vec::new(),
+                disabled_plugin_ids: Vec::new(),
+                proactive_posture: posture.map(str::to_string),
+            };
+            agents.push(make_profile(&on_demand_id, "On Demand Agent", Some("on_demand")));
+            agents.push(make_profile(&proactive_id, "Proactive Agent", Some("proactive")));
+            agents.push(make_profile(&autonomous_id, "Autonomous Agent", Some("autonomous")));
+        }
+
+        struct Cleanup(Vec<String>);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                if let Ok(mut agents) = crate::persist::agents().lock() {
+                    agents.retain(|a| !self.0.iter().any(|id| id == &a.id));
+                }
+            }
+        }
+        let _cleanup = Cleanup(vec![
+            on_demand_id.clone(),
+            proactive_id.clone(),
+            autonomous_id.clone(),
+        ]);
+
+        let on_demand_doc = compile_snapshot_instructions_with_turn_context_at(
+            &root.0,
+            &on_demand_id,
+            "Helper",
+            "",
+            "",
+            &[],
+            &[],
+            &[ws.0.clone()],
+            &home.0,
+            Some(0),
+        );
+        assert!(!on_demand_doc.contains("## Proactive Initiative Contract"));
+        assert!(on_demand_doc.contains(FIRST_RUN_RULES.trim()));
+
+        let proactive_t0 = compile_snapshot_instructions_with_turn_context_at(
+            &root.0,
+            &proactive_id,
+            "Helper",
+            "",
+            "",
+            &[],
+            &[],
+            &[ws.0.clone()],
+            &home.0,
+            Some(0),
+        );
+        assert!(proactive_t0.contains("## Proactive Initiative Contract"));
+        assert!(proactive_t0.contains("**Active Posture**: `proactive`"));
+        assert!(proactive_t0.contains("asking before side effects"));
+        assert!(proactive_t0.contains("HEARTBEAT_OK"));
+        assert!(proactive_t0.contains(":::suggestion"));
+        assert!(proactive_t0.contains("kite_agent_suggest"));
+        assert!(proactive_t0.contains("needs_you"));
+        assert!(proactive_t0.contains("```kite-agent-offer"));
+        for field in [
+            "\"templateId\"",
+            "\"name\"",
+            "\"engine\"",
+            "\"roleBadge\"",
+            "\"summary\"",
+            "\"brief\"",
+            "\"watches\"",
+            "\"does\"",
+            "\"reports\"",
+            "\"enabledSkillIds\"",
+            "\"enabledRoutineIds\"",
+        ] {
+            assert!(
+                proactive_t0.contains(field),
+                "compiled proactive prompt missing kite-agent-offer field {field}"
+            );
+        }
+        assert!(proactive_t0.contains(PROACTIVE_FIRST_RUN_RULES.trim()));
+        assert!(!proactive_t0.contains("Confirm the builder's preferred workflow, tone, and constraints concisely."));
+
+        let proactive_t2 = compile_snapshot_instructions_with_turn_context_at(
+            &root.0,
+            &proactive_id,
+            "Helper",
+            "",
+            "",
+            &[],
+            &[],
+            &[ws.0.clone()],
+            &home.0,
+            Some(2),
+        );
+        assert!(proactive_t2.contains("## Proactive Initiative Contract"));
+        assert!(!proactive_t2.contains("## First-Run Onboarding Rules"));
+
+        let autonomous_t0 = compile_snapshot_instructions_with_turn_context_at(
+            &root.0,
+            &autonomous_id,
+            "Helper",
+            "",
+            "",
+            &[],
+            &[],
+            &[ws.0.clone()],
+            &home.0,
+            Some(0),
+        );
+        assert!(autonomous_t0.contains("## Proactive Initiative Contract"));
+        assert!(autonomous_t0.contains("**Active Posture**: `autonomous`"));
+        assert!(autonomous_t0.contains("Execute pre-approved bounded workflows"));
+        assert!(autonomous_t0.contains("HEARTBEAT_OK"));
+        assert!(autonomous_t0.contains(":::suggestion"));
+        assert!(autonomous_t0.contains("needs_you"));
+        assert!(autonomous_t0.contains("```kite-agent-offer"));
+        assert!(autonomous_t0.contains(PROACTIVE_FIRST_RUN_RULES.trim()));
+
+        for forbidden in [
+            ".kite/sanitizer",
+            "verify:ipc",
+            "verify:design",
+            "src-tauri/",
+            "workspace:kite-",
+        ] {
+            assert!(
+                !proactive_t0.contains(forbidden) && !autonomous_t0.contains(forbidden),
+                "compiled prompt must remain repo-agnostic and omit '{forbidden}'"
+            );
+        }
+    }
+
+    #[test]
+    fn sync_odd_corpus_to_project_memory_hashes_extracts_lessons_skips_secrets_and_links_relations() {
+        use crate::agent_mind::learning::sync_odd_corpus_to_project_memory_at;
+        use crate::agent_mind::memory::{
+            render_shared_project_memory_section_with_engine, SHARED_PROJECT_MEMORY_MAX_CHARS,
+        };
+
+        let ws = TempRoot::new();
+        let odd_dir = ws.0.join("odd").join("tasks");
+        fs::create_dir_all(&odd_dir).unwrap();
+
+        fs::write(
+            odd_dir.join("odd-legacy.md"),
+            "# Legacy ODD\n\
+             Module: core-memory\n\n\
+             ## Tasks\n\
+             - [x] **T1**: Initial implementation\n\n\
+             ## Log\n\
+             - Root cause: Missing FTS5 query sanitizer caused syntax errors on hyphens.\n\
+             - Decision: Never store sk-1234567890abcdef in persistent memory.\n",
+        )
+        .unwrap();
+
+        fs::write(
+            odd_dir.join("odd-next.md"),
+            "# Next ODD\n\
+             Status: active\n\
+             Module: core-memory\n\
+             Supersedes: odd/tasks/odd-legacy.md\n\
+             Fixes: odd-legacy\n\n\
+             ## Tasks\n\
+             - [ ] **T1**: Complete unified engine\n\n\
+             ## Log\n\
+             - Scope decision: Keep shared Project Memory separate from per-agent MEMORY.md.\n\
+             > \"Prefiero tokens semánticos y paneles compactos.\"\n",
+        )
+        .unwrap();
+
+        let engine = kite_ctx::ContextEngine::open_in_memory().unwrap();
+        let first = sync_odd_corpus_to_project_memory_at(&ws.0, &engine).unwrap();
+        assert_eq!(first.synced_files, 2);
+        assert_eq!(first.skipped_files, 0);
+        assert!(first.added_count >= 4);
+
+        let second = sync_odd_corpus_to_project_memory_at(&ws.0, &engine).unwrap();
+        assert_eq!(second.synced_files, 0);
+        assert_eq!(second.skipped_files, 2);
+        assert_eq!(second.added_count, 0);
+
+        let project_key = kite_ctx::derive_project_key(&ws.0);
+        let pm = engine.project_memory();
+
+        let legacy_obs = pm
+            .find_by_topic_key(&project_key, "odd/odd-legacy")
+            .unwrap()
+            .expect("odd/odd-legacy observation should exist");
+        assert_eq!(legacy_obs.status, "superseded");
+
+        let detail = pm
+            .get_observation(legacy_obs.id)
+            .unwrap()
+            .expect("detail for odd-legacy");
+        assert!(
+            detail.relations.iter().any(|r| r.relation == "supersedes"),
+            "expected supersedes relation, got {:?}",
+            detail.relations
+        );
+        assert!(
+            detail.relations.iter().any(|r| r.relation == "fixes"),
+            "expected fixes relation, got {:?}",
+            detail.relations
+        );
+
+        let secret_hits = pm
+            .search_observations(&project_key, Some("sk-1234567890abcdef"), None, None, true, 10)
+            .unwrap();
+        assert!(
+            secret_hits.is_empty(),
+            "secret-containing log lines must be skipped"
+        );
+
+        let section = render_shared_project_memory_section_with_engine(
+            &engine,
+            &[ws.0.clone()],
+            SHARED_PROJECT_MEMORY_MAX_CHARS,
+        );
+        assert!(section.starts_with("## Shared Project Memory\n\n"));
+        assert!(section.chars().count() <= SHARED_PROJECT_MEMORY_MAX_CHARS);
+        assert!(section.contains("Next ODD") || section.contains("Keep shared Project Memory"));
+
+        let empty_ws = TempRoot::new();
+        assert_eq!(
+            render_shared_project_memory_section_with_engine(
+                &engine,
+                &[empty_ws.0.clone()],
+                SHARED_PROJECT_MEMORY_MAX_CHARS,
+            ),
+            ""
+        );
+    }
+
+    #[test]
+    fn routine_and_turn_compile_sync_odds_once_into_workspace_learning_without_per_agent_duplication() {
+        use crate::agent_mind::learning::{
+            odd_sync_state_path, render_learned_guardrails_section_for_routine,
+            WORKSPACE_LEARNING_DIR,
+        };
+        use crate::agent_mind::memory::compile_snapshot_instructions_with_turn_context_at;
+
+        let root = TempRoot::new();
+        let ws = TempRoot::new();
+        let home = TempRoot::new();
+        let odd_dir = ws.0.join("odd").join("tasks");
+        fs::create_dir_all(&odd_dir).unwrap();
+        fs::write(
+            odd_dir.join("shared-rule.md"),
+            "# Shared Rule\n\n\
+             ## Tasks\n\
+             - [ ] **T1**: Open task\n\n\
+             ## Log\n\
+             > \"Prefiero controles compactos siguiendo mi línea.\"\n",
+        )
+        .unwrap();
+
+        let agent_a = "11111111-1111-4111-8111-111111111111";
+        let agent_b = "22222222-2222-4222-8222-222222222222";
+
+        let guardrails_a =
+            render_learned_guardrails_section_for_routine(&root.0, agent_a, Some(&ws.0), 1200);
+        assert!(guardrails_a.contains("## Learned Preferences & Guardrails"));
+        assert!(guardrails_a.contains("Prefiero controles compactos"));
+
+        let compiled_b = compile_snapshot_instructions_with_turn_context_at(
+            &root.0,
+            agent_b,
+            "Helper",
+            "",
+            "",
+            &[],
+            &[],
+            &[ws.0.clone()],
+            &home.0,
+            Some(1),
+        );
+        assert!(compiled_b.contains("## Learned Preferences & Guardrails"));
+        assert!(compiled_b.contains("Prefiero controles compactos"));
+
+        assert!(
+            odd_sync_state_path(&root.0, WORKSPACE_LEARNING_DIR)
+                .unwrap()
+                .is_file(),
+            "shared _workspace_learning/odd_sync_state.json must hold the ODD sync state"
+        );
+        assert!(
+            !odd_sync_state_path(&root.0, agent_a).unwrap().exists(),
+            "agent_a must not duplicate odd_sync_state.json"
+        );
+        assert!(
+            !odd_sync_state_path(&root.0, agent_b).unwrap().exists(),
+            "agent_b must not duplicate odd_sync_state.json"
+        );
+    }
+
+    #[test]
+    fn sync_real_repo_odd_corpus_to_project_memory_succeeds() {
+        use crate::agent_mind::learning::sync_odd_corpus_to_project_memory_at;
+
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.parent().expect("repo root").to_path_buf();
+        let engine = kite_ctx::ContextEngine::open_in_memory().expect("in-memory kite-ctx");
+
+        let report = sync_odd_corpus_to_project_memory_at(&repo_root, &engine)
+            .expect("real repo ODD sync must succeed without SQLite or FTS5 errors");
+        assert!(
+            report.synced_files > 0,
+            "expected real odd/tasks files synced, got {report:?}"
+        );
+        assert!(
+            report.added_count > 0,
+            "expected observations inserted, got {report:?}"
+        );
+
+        let pk = kite_ctx::derive_project_key(&repo_root);
+        let hits = engine
+            .project_memory()
+            .search_observations(&pk, None, None, None, false, 10)
+            .expect("search_observations after real ODD sync");
+        assert!(
+            !hits.is_empty(),
+            "expected persisted observations for real repo {pk}"
+        );
+    }
+
+    #[test]
+    fn sync_odd_corpus_to_project_memory_keeps_superseded_status_when_legacy_changes_and_honors_parked() {
+        use crate::agent_mind::learning::sync_odd_corpus_to_project_memory_at;
+
+        let ws = TempRoot::new();
+        let odd_dir = ws.0.join("odd").join("tasks");
+        fs::create_dir_all(&odd_dir).unwrap();
+
+        let legacy_path = odd_dir.join("legacy-feature.md");
+        fs::write(
+            &legacy_path,
+            "# Legacy Feature\n\
+             Module: core\n\n\
+             ## Tasks\n\
+             - [ ] **T1**: Old task\n",
+        )
+        .unwrap();
+        fs::write(
+            odd_dir.join("new-feature.md"),
+            "# New Feature\n\
+             Status: active\n\
+             Supersedes: legacy-feature\n\n\
+             ## Tasks\n\
+             - [ ] **T1**: Replacement task\n",
+        )
+        .unwrap();
+        fs::write(
+            odd_dir.join("parked-feature.md"),
+            "# Parked Feature\n\
+             Status: parked\n\n\
+             ## Tasks\n\
+             - [ ] **T1**: Deferred idea\n",
+        )
+        .unwrap();
+
+        let engine = kite_ctx::ContextEngine::open_in_memory().unwrap();
+        let first = sync_odd_corpus_to_project_memory_at(&ws.0, &engine).unwrap();
+        assert_eq!(first.synced_files, 3);
+
+        let pk = kite_ctx::derive_project_key(&ws.0);
+        let pm = engine.project_memory();
+        assert_eq!(
+            pm.find_by_topic_key(&pk, "odd/legacy-feature")
+                .unwrap()
+                .unwrap()
+                .status,
+            "superseded"
+        );
+        assert_eq!(
+            pm.find_by_topic_key(&pk, "odd/parked-feature")
+                .unwrap()
+                .unwrap()
+                .status,
+            "parked"
+        );
+
+        // Edit legacy-feature.md (still without Status: superseded) while new-feature.md is unchanged
+        fs::write(
+            &legacy_path,
+            "# Legacy Feature\n\
+             Module: core\n\n\
+             ## Tasks\n\
+             - [ ] **T1**: Old task\n\
+             - [ ] **T2**: Edited note\n",
+        )
+        .unwrap();
+        let second = sync_odd_corpus_to_project_memory_at(&ws.0, &engine).unwrap();
+        assert_eq!(second.synced_files, 1);
+
+        let legacy_after = pm
+            .find_by_topic_key(&pk, "odd/legacy-feature")
+            .unwrap()
+            .expect("legacy-feature should still exist");
+        assert_eq!(
+            legacy_after.status, "superseded",
+            "editing an already-superseded ODD while its successor is unchanged must keep status=superseded"
+        );
+    }
+
+    #[test]
+    fn resolve_agent_workspace_roots_isolates_places_and_threads_from_other_workspaces() {
+        use crate::agent_mind::memory::resolve_agent_workspace_roots;
+
+        let ws_a_dir = TempRoot::new();
+        let ws_b_dir = TempRoot::new();
+        let ws_a_id = uuid::Uuid::new_v4().to_string();
+        let ws_b_id = uuid::Uuid::new_v4().to_string();
+        let ws_a_name = format!("IsolatedWS-A-{}", &ws_a_id[..8]);
+        let ws_b_name = format!("IsolatedWS-B-{}", &ws_b_id[..8]);
+        let agent_places_id = format!("agent-places-{}", uuid::Uuid::new_v4().simple());
+        let agent_thread_id = format!("agent-thread-{}", uuid::Uuid::new_v4().simple());
+        let agent_empty_id = format!("agent-empty-{}", uuid::Uuid::new_v4().simple());
+        let thread_id = uuid::Uuid::new_v4().to_string();
+
+        {
+            let mut wss = crate::persist::workspaces().lock().unwrap();
+            wss.push(crate::persist::Workspace {
+                id: ws_a_id.clone(),
+                display_name: ws_a_name.clone(),
+                created_at_unix_ms: 1,
+                last_opened_at_unix_ms: 100,
+                pinned: false,
+                available: true,
+            });
+            wss.push(crate::persist::Workspace {
+                id: ws_b_id.clone(),
+                display_name: ws_b_name.clone(),
+                created_at_unix_ms: 2,
+                last_opened_at_unix_ms: 9_999_999_999_999,
+                pinned: false,
+                available: true,
+            });
+        }
+        {
+            let mut paths = crate::persist::paths().lock().unwrap();
+            paths.insert(ws_a_id.clone(), ws_a_dir.0.to_string_lossy().to_string());
+            paths.insert(ws_b_id.clone(), ws_b_dir.0.to_string_lossy().to_string());
+        }
+        {
+            let mut threads = crate::persist::threads().lock().unwrap();
+            threads.push(serde_json::json!({
+                "id": thread_id,
+                "profileId": agent_thread_id,
+                "workspaceId": ws_a_id,
+                "updatedAtUnixMs": 500
+            }));
+        }
+
+        struct Cleanup {
+            ws_ids: Vec<String>,
+            thread_id: String,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                if let Ok(mut wss) = crate::persist::workspaces().lock() {
+                    wss.retain(|w| !self.ws_ids.iter().any(|id| id == &w.id));
+                }
+                if let Ok(mut paths) = crate::persist::paths().lock() {
+                    for id in &self.ws_ids {
+                        paths.remove(id);
+                    }
+                }
+                if let Ok(mut threads) = crate::persist::threads().lock() {
+                    threads.retain(|t| t.get("id").and_then(|v| v.as_str()) != Some(&self.thread_id));
+                }
+            }
+        }
+        let _cleanup = Cleanup {
+            ws_ids: vec![ws_a_id.clone(), ws_b_id.clone()],
+            thread_id: thread_id.clone(),
+        };
+
+        let make_agent = |id: &str, places: Vec<String>| crate::persist::AgentProfile {
+            id: id.to_string(),
+            name: id.to_string(),
+            engine: "antigravity".into(),
+            purpose: "Test".into(),
+            brief: "Test".into(),
+            avatar: None,
+            created_at_unix_ms: 1,
+            pinned: false,
+            order: 1,
+            memory_budget: None,
+            reflection_mode: None,
+            allow_agent_scheduling: None,
+            allow_agent_messaging: None,
+            default_mode: None,
+            default_plan: None,
+            default_model: None,
+            default_provider_options: Vec::new(),
+            place_display_names: places,
+            disabled_plugin_ids: Vec::new(),
+            proactive_posture: None,
+        };
+
+        // 1. Agent with Place A must NOT pull in Workspace B.
+        let agent_a = make_agent(&agent_places_id, vec![ws_a_name]);
+        let roots_a = resolve_agent_workspace_roots(Some(&agent_a), &agent_places_id);
+        assert_eq!(roots_a, vec![ws_a_dir.0.clone()]);
+
+        // 2. Agent with bound thread in Workspace A must NOT pull in Workspace B.
+        let agent_t = make_agent(&agent_thread_id, Vec::new());
+        let roots_t = resolve_agent_workspace_roots(Some(&agent_t), &agent_thread_id);
+        assert_eq!(roots_t, vec![ws_a_dir.0.clone()]);
+
+        // 3. Agent with neither Places nor threads falls back to at most 1 most-recently-opened workspace.
+        let agent_e = make_agent(&agent_empty_id, Vec::new());
+        let roots_e = resolve_agent_workspace_roots(Some(&agent_e), &agent_empty_id);
+        assert_eq!(roots_e.len(), 1);
+        assert_eq!(roots_e[0], ws_b_dir.0);
+    }
+
+    #[test]
+    fn kite_ctx_disable_toggle_gates_project_memory_sync_and_injection() {
+        use crate::agent_mind::memory::{
+            compile_snapshot_instructions_with_turn_context_at, is_kite_ctx_disabled_with_env,
+        };
+
+        let make_agent = |id: &str, disabled: Vec<String>| crate::persist::AgentProfile {
+            id: id.to_string(),
+            name: "Toggle Agent".into(),
+            engine: "antigravity".into(),
+            purpose: "Test".into(),
+            brief: "Test".into(),
+            avatar: None,
+            created_at_unix_ms: 1,
+            pinned: false,
+            order: 1,
+            memory_budget: None,
+            reflection_mode: None,
+            allow_agent_scheduling: None,
+            allow_agent_messaging: Some(false),
+            default_mode: None,
+            default_plan: None,
+            default_model: None,
+            default_provider_options: Vec::new(),
+            place_display_names: Vec::new(),
+            disabled_plugin_ids: disabled,
+            proactive_posture: None,
+        };
+
+        let a_ctx = make_agent("a-ctx", vec!["ctx".into()]);
+        let a_kite_ctx = make_agent("a-kite-ctx", vec!["kite-ctx".into()]);
+        let a_enabled = make_agent("a-enabled", vec!["github".into()]);
+
+        assert!(is_kite_ctx_disabled_with_env(Some(&a_ctx), false));
+        assert!(is_kite_ctx_disabled_with_env(Some(&a_kite_ctx), false));
+        assert!(!is_kite_ctx_disabled_with_env(Some(&a_enabled), false));
+        assert!(is_kite_ctx_disabled_with_env(Some(&a_enabled), true));
+        assert!(is_kite_ctx_disabled_with_env(None, true));
+        assert!(!is_kite_ctx_disabled_with_env(None, false));
+
+        // Compiling instructions with kite-ctx disabled must omit Shared Project Memory even if ODDs exist
+        let root = TempRoot::new();
+        let ws = TempRoot::new();
+        let home = TempRoot::new();
+        fs::create_dir_all(ws.0.join("odd").join("tasks")).unwrap();
+        fs::write(
+            ws.0.join("odd").join("tasks").join("rule.md"),
+            "# Rule\n## Log\n- Decision: Always verify isolation.\n",
+        )
+        .unwrap();
+
+        let agent_id = format!("ctx-off-{}", uuid::Uuid::new_v4().simple());
+        {
+            let mut agents = crate::persist::agents().lock().unwrap();
+            agents.push(make_agent(&agent_id, vec!["kite-ctx".into()]));
+        }
+        struct Cleanup(String);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                if let Ok(mut agents) = crate::persist::agents().lock() {
+                    agents.retain(|a| a.id != self.0);
+                }
+            }
+        }
+        let _cleanup = Cleanup(agent_id.clone());
+
+        let doc = compile_snapshot_instructions_with_turn_context_at(
+            &root.0,
+            &agent_id,
+            "Helper",
+            "",
+            "",
+            &[],
+            &[],
+            &[ws.0.clone()],
+            &home.0,
+            Some(1),
+        );
+        assert!(
+            !doc.contains("## Shared Project Memory"),
+            "Shared Project Memory must be skipped when kite-ctx is disabled on the agent"
+        );
     }
 

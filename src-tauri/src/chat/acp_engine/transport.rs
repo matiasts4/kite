@@ -28,8 +28,12 @@ use crate::hidden_exec::{spawn_streaming_with_owned_env_and_strips, HiddenChild}
 use super::dialect::{AcpDialectId, AcpRequestPresentation};
 use super::spec::AcpLaunchSpec;
 
-/// Default handshake timeout for `initialize`, `session/new`, `session/load`, and config RPCs.
+/// Default handshake timeout for `initialize`, `session/new`, and config RPCs.
 pub const ACP_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Extended timeout for `session/load` because replaying long transcripts and
+/// initializing configured MCP servers can legitimately exceed the 15s control RPC budget.
+pub const ACP_SESSION_LOAD_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Bounded best-effort wait for `session/close` when shutting down a multiplexed session.
 pub const ACP_CLOSE_TIMEOUT: Duration = Duration::from_millis(750);
@@ -1048,7 +1052,11 @@ impl GenericAcpSession {
     }
 
     fn wait_response(&self, id: u64) -> Result<Value, String> {
-        let deadline = Instant::now() + ACP_HANDSHAKE_TIMEOUT;
+        self.wait_response_with_timeout(id, ACP_HANDSHAKE_TIMEOUT)
+    }
+
+    fn wait_response_with_timeout(&self, id: u64, timeout: Duration) -> Result<Value, String> {
+        let deadline = Instant::now() + timeout;
         let mut queue = self
             .responses
             .lock()
@@ -1065,7 +1073,7 @@ impl GenericAcpSession {
                 return Err(format!(
                     "the {} session did not answer within {} ms",
                     self.spec.id,
-                    ACP_HANDSHAKE_TIMEOUT.as_millis()
+                    timeout.as_millis()
                 ));
             }
             let (next, _) = self
@@ -1228,7 +1236,12 @@ impl GenericAcpSession {
             format_session_new_line(open_id, cwd)
         };
         self.write_raw(&open_line)?;
-        let opened = self.wait_response(open_id)?;
+        let open_timeout = if requested_resume.is_some() {
+            ACP_SESSION_LOAD_TIMEOUT
+        } else {
+            ACP_HANDSHAKE_TIMEOUT
+        };
+        let opened = self.wait_response_with_timeout(open_id, open_timeout)?;
         if opened.get("error").is_some() {
             return Err(format!(
                 "the {} session refused to open: {}",
@@ -1251,7 +1264,22 @@ impl GenericAcpSession {
         }
 
         let initial_controls = self.controls.clone();
-        self.apply_controls_to_session(&session_id, &initial_controls, None)?;
+        if let Err(err) = self.apply_controls_to_session(&session_id, &initial_controls, None) {
+            if requested_resume.is_some() && !self.eof.load(Ordering::SeqCst) {
+                crate::logger::log_session_diag(&format!(
+                    "acp_post_load_controls_failed provider={} session_id={} reason={}",
+                    self.spec.id, session_id, err
+                ));
+                if let Ok(mut queue) = self.events.lock() {
+                    queue.push_back(TransportEvent::Notice(bounded_notice(&format!(
+                        "Resumed {} session, but applying updated controls failed ({err}); continuing with current session controls.",
+                        self.spec.id
+                    ))));
+                }
+            } else {
+                return Err(err);
+            }
+        }
         self.applied_controls = initial_controls;
 
         Ok(())
@@ -1411,7 +1439,9 @@ impl SessionTransport for GenericAcpSession {
 
         let prompt_id = self.alloc_id();
         if let Ok(mut queue) = self.events.lock() {
-            queue.retain(|ev| matches!(ev, TransportEvent::Exit { .. }));
+            queue.retain(|ev| {
+                matches!(ev, TransportEvent::Exit { .. } | TransportEvent::Notice(_))
+            });
         }
         if let Ok(mut id) = self.in_flight_prompt_id.lock() {
             *id = Some(prompt_id);

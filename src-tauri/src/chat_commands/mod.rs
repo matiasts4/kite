@@ -282,6 +282,20 @@ pub async fn save_thread_grid(request: Value) -> Value {
 }
 
 #[tauri::command]
+pub async fn sync_voice_turn_to_thread(request: Option<Value>) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || turns_cmd::sync_voice_turn_to_thread(request))
+        .await
+        .map_err(|e| format!("sync_voice_turn_to_thread task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_agent_voice_context(request: Option<Value>) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || turns_cmd::get_agent_voice_context(request))
+        .await
+        .map_err(|e| format!("get_agent_voice_context task failed: {e}"))?
+}
+
+#[tauri::command]
 pub async fn stage_chat_blob(request: Option<Value>) -> Value {
     tokio::task::spawn_blocking(move || attachments_cmd::stage_chat_blob(request))
         .await

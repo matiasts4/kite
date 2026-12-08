@@ -816,6 +816,22 @@ export function useAllThreadsAgents({
     workspaceNameById,
   ]);
 
+  // Any thread observed live during this app session must remain in `This session`
+  // after it settles instead of vanishing when its status transitions to idle.
+  useEffect(() => {
+    for (const entry of allEntries) {
+      if (
+        entry.threadId &&
+        (entry.status === 'running' ||
+          entry.status === 'waiting' ||
+          entry.liveSubagentCount > 0 ||
+          entry.waitingSubagentCount > 0)
+      ) {
+        recordSessionThreadActivity(entry.threadId);
+      }
+    }
+  }, [allEntries]);
+
   const sessionEntries = useMemo<AllThreadsAgentEntry[]>(() => {
     void sessionActivityVersion;
     return allEntries.filter((entry) => {

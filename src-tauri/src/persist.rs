@@ -415,9 +415,9 @@ CREATE INDEX IF NOT EXISTS idx_agent_audit_agent_created
 
 pub(crate) fn configure_sqlite_pragmas(conn: &Connection) -> Result<(), rusqlite::Error> {
     conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
+        "PRAGMA busy_timeout = 5000;
+         PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
-         PRAGMA busy_timeout = 5000;
          PRAGMA cache_size = -8000;
          PRAGMA wal_autocheckpoint = 1000;",
     )

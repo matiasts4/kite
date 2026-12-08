@@ -211,6 +211,7 @@ pub fn compose_thread_dispatch_env(
         ("KITE_DISPATCH".to_string(), "1".to_string()),
         ("KITE_ADDRESS".to_string(), format!("thread:{thread_id}")),
         ("KITE_THREAD_ID".to_string(), thread_id.to_string()),
+        ("KITE_MULTIPLEXED_DAEMON".to_string(), "0".to_string()),
         (
             "KITE_SKILL_FILE".to_string(),
             skill_path.display().to_string(),
@@ -3191,6 +3192,28 @@ mod tests {
         assert_eq!(
             prepare_warm_prompt_with_mind_delta_in_map(&tracked, tid, Some(&fp2), "All good?"),
             "All good?"
+        );
+    }
+
+    #[test]
+    fn compose_thread_dispatch_env_clears_inherited_multiplexed_daemon_flag() {
+        let env = compose_thread_dispatch_env(
+            "thr-ded-1",
+            Some("ws-1"),
+            Path::new("C:/kite/skill.md"),
+            Path::new("C:/kite/bin"),
+            None,
+            "C:/Windows/System32",
+        );
+        assert!(
+            env.iter()
+                .any(|(k, v)| k == "KITE_MULTIPLEXED_DAEMON" && v == "0"),
+            "dedicated per-thread dispatch env must explicitly clear KITE_MULTIPLEXED_DAEMON"
+        );
+        assert!(
+            env.iter()
+                .any(|(k, v)| k == "KITE_ADDRESS" && v == "thread:thr-ded-1"),
+            "dedicated per-thread dispatch env must preserve KITE_ADDRESS"
         );
     }
 }

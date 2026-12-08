@@ -588,6 +588,56 @@ describe('Unified Agents Dock Panel (All Threads | Sub-agents | This Thread)', (
     expect(screen.getByText('Old Session Thread 7')).toBeInTheDocument();
   });
 
+  it('keeps a thread observed running in This session visible after it settles to idle', async () => {
+    const now = Date.now();
+    setSessionStartedAtMsForTest(now + 60_000);
+
+    const runningSummary = {
+      id: 'thr-live-settle',
+      title: 'Live Then Settled Thread',
+      provider: 'claude',
+      workspaceId: 'ws-kite',
+      status: 'running' as const,
+      hasContent: true,
+      unread: false,
+      createdAtUnixMs: now - 5_000,
+      updatedAtUnixMs: now - 5_000,
+      lastTurnAtUnixMs: now - 5_000,
+      subagentCount: 1,
+      liveSubagentCount: 1,
+    };
+
+    listChatSummariesMock.mockResolvedValue([runningSummary]);
+    listLiveChatRunsMock.mockResolvedValue([
+      {
+        threadId: 'thr-live-settle',
+        runId: 'run-live-1',
+        provider: 'claude',
+        workspaceId: 'ws-kite',
+        title: 'Live Then Settled Thread',
+        startedAtUnixMs: now - 5_000,
+      },
+    ]);
+
+    render(<SubagentInspectorView workspaceId="ws-kite" workspaces={WORKSPACES} />);
+    await screen.findByText('Live Then Settled Thread');
+
+    // Now the run finishes and transitions to idle with a timestamp older than sessionStartedAtMs.
+    listChatSummariesMock.mockResolvedValue([
+      { ...runningSummary, status: 'idle', liveSubagentCount: 0 },
+    ]);
+    listLiveChatRunsMock.mockResolvedValue([]);
+
+    act(() => {
+      window.dispatchEvent(new Event('kite:thread-settled'));
+    });
+    await waitFor(() => {
+      expect(listLiveChatRunsMock).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.getByText('Live Then Settled Thread')).toBeInTheDocument();
+    expect(screen.queryByText('No threads active in this session yet')).not.toBeInTheDocument();
+  });
+
   it('switches All Threads and Global Subagents UI live between English and Spanish', async () => {
     render(<SubagentInspectorView workspaceId="ws-kite" workspaces={WORKSPACES} />);
     await screen.findByTestId('all-threads-agents-view');

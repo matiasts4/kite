@@ -54,23 +54,33 @@ pub fn audit_db() -> Option<rusqlite::Connection> {
         let _ = std::fs::create_dir_all(parent);
     }
     let conn = rusqlite::Connection::open(path).ok()?;
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS dispatch_audit (
-            id TEXT PRIMARY KEY,
-            op TEXT NOT NULL,
-            address TEXT NOT NULL,
-            body TEXT NOT NULL,
-            status TEXT NOT NULL,
-            submitted INTEGER NOT NULL,
-            historical INTEGER NOT NULL,
-            sender_name TEXT NOT NULL,
-            profile_id TEXT NOT NULL,
-            error TEXT,
-            created_ms INTEGER NOT NULL,
-            thread_id TEXT
-        );",
-    )
-    .ok()?;
+    crate::persist::configure_sqlite_pragmas(&conn).ok()?;
+    let has_table: bool = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dispatch_audit' LIMIT 1",
+            [],
+            |_| Ok(true),
+        )
+        .unwrap_or(false);
+    if !has_table {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS dispatch_audit (
+                id TEXT PRIMARY KEY,
+                op TEXT NOT NULL,
+                address TEXT NOT NULL,
+                body TEXT NOT NULL,
+                status TEXT NOT NULL,
+                submitted INTEGER NOT NULL,
+                historical INTEGER NOT NULL,
+                sender_name TEXT NOT NULL,
+                profile_id TEXT NOT NULL,
+                error TEXT,
+                created_ms INTEGER NOT NULL,
+                thread_id TEXT
+            );",
+        )
+        .ok()?;
+    }
     let has_thread_id = conn
         .prepare("PRAGMA table_info(dispatch_audit)")
         .ok()

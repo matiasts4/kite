@@ -138,8 +138,32 @@ export async function createDesktopSandbox(options = {}) {
   const fixedWebView2Dir = ensureWindowsFixedWebView2Dir();
 
   const env = { ...process.env };
-  // Strip ambient overrides that could leak a developer's active daemon or WebView profile.
+  // Strip ambient overrides that could leak a developer's active daemon, agent session, or WebView profile.
   delete env.KITE_CORE_PIPE;
+  delete env.KITE_MULTIPLEXED_DAEMON;
+  delete env.KITE_THREAD_MODE;
+  delete env.KITE_DISPATCH;
+  delete env.KITE_ADDRESS;
+  delete env.KITE_THREAD_ID;
+  delete env.KITE_SESSION_ID;
+  delete env.KITE_AGENT_ID;
+  delete env.KITE_AGENT_NAME;
+  delete env.KITE_WORKSPACE_ID;
+  delete env.KITE_PROJECT;
+  delete env.KITE_PROVIDER;
+  delete env.KITE_MODEL;
+  delete env.KITE_DAEMON_TIER;
+  delete env.KITE_SKILL_FILE;
+  delete env.KITE_DISABLED_PLUGINS;
+  delete env.KITE_ALLOW_SCHEDULING;
+  delete env.KITE_ALLOW_MESSAGING;
+  delete env.KITE_TOOL_POLICIES;
+  delete env.KITE_AUTHORIZED_ROOTS;
+  delete env.KITE_SUBAGENT_ROLE;
+  delete env.KITE_SWARM_MEMBER;
+  delete env.KITE_ROLE;
+  delete env.KITE_ACTIVE_SIDECARS_JSON;
+  delete env.KITE_MCP_HTTP_HUB;
   delete env.WEBVIEW2_USER_DATA_FOLDER;
   delete env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS;
   delete env.WEBVIEW2_BROWSER_EXECUTABLE_FOLDER;

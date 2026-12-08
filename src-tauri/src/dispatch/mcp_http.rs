@@ -1497,10 +1497,49 @@ mod tests {
 
     static HUB_ENV_TEST_LOCK: Mutex<()> = Mutex::new(());
 
+    struct HubEnvTestGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        prev_hub: Option<std::ffi::OsString>,
+        cleanup_dir: Option<std::path::PathBuf>,
+        shutdown_hub_on_drop: bool,
+    }
+
+    impl HubEnvTestGuard {
+        fn new(shutdown_hub_on_drop: bool) -> Self {
+            let lock = HUB_ENV_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            let prev_hub = std::env::var_os("KITE_MCP_HTTP_HUB");
+            Self {
+                _lock: lock,
+                prev_hub,
+                cleanup_dir: None,
+                shutdown_hub_on_drop,
+            }
+        }
+
+        fn with_cleanup_dir(mut self, dir: std::path::PathBuf) -> Self {
+            self.cleanup_dir = Some(dir);
+            self
+        }
+    }
+
+    impl Drop for HubEnvTestGuard {
+        fn drop(&mut self) {
+            if self.shutdown_hub_on_drop {
+                shutdown_mcp_http_hub();
+            }
+            match self.prev_hub.take() {
+                Some(v) => std::env::set_var("KITE_MCP_HTTP_HUB", v),
+                None => std::env::remove_var("KITE_MCP_HTTP_HUB"),
+            }
+            if let Some(dir) = self.cleanup_dir.take() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
     #[test]
     fn mcp_hub_enabled_from_env_defaults_true_and_respects_zero() {
-        let _guard = HUB_ENV_TEST_LOCK.lock().unwrap();
-        let prev = std::env::var_os("KITE_MCP_HTTP_HUB");
+        let _guard = HubEnvTestGuard::new(false);
 
         std::env::remove_var("KITE_MCP_HTTP_HUB");
         assert!(mcp_hub_enabled_from_env());
@@ -1510,11 +1549,6 @@ mod tests {
 
         std::env::set_var("KITE_MCP_HTTP_HUB", "0");
         assert!(!mcp_hub_enabled_from_env());
-
-        match prev {
-            Some(v) => std::env::set_var("KITE_MCP_HTTP_HUB", v),
-            None => std::env::remove_var("KITE_MCP_HTTP_HUB"),
-        }
     }
 
     #[tokio::test]
@@ -1727,8 +1761,7 @@ mod tests {
     fn background_hub_persists_mcp_hub_json_and_tracks_stats() {
         use std::io::{Read as _, Write as _};
 
-        let _guard = HUB_ENV_TEST_LOCK.lock().unwrap();
-        let prev = std::env::var_os("KITE_MCP_HTTP_HUB");
+        let _guard = HubEnvTestGuard::new(true);
         std::env::remove_var("KITE_MCP_HTTP_HUB");
 
         let started = start_mcp_http_hub_background().expect("background hub should start");
@@ -1770,10 +1803,6 @@ mod tests {
         assert_eq!(current_mcp_hub_info(), None);
         assert_eq!(mcp_http_hub_stats(), (false, None, 0));
         assert!(!mcp_hub_endpoint_path().exists());
-
-        if let Some(v) = prev {
-            std::env::set_var("KITE_MCP_HTTP_HUB", v);
-        }
     }
 
     #[test]
@@ -1842,34 +1871,42 @@ mod tests {
         assert!(!resolved_query.multiplexed);
 
         // 4. Endpoint persist + Antigravity mcp_config.json sync updates across port/token rotation.
-        let _guard = HUB_ENV_TEST_LOCK.lock().unwrap();
-        let prev_hub = std::env::var_os("KITE_MCP_HTTP_HUB");
-        std::env::remove_var("KITE_MCP_HTTP_HUB");
         let base = std::env::temp_dir().join(format!(
             "kite-mcp-http-sync-rot-{}",
             uuid::Uuid::new_v4().simple()
         ));
+        let _guard = HubEnvTestGuard::new(false).with_cleanup_dir(base.clone());
+        std::env::remove_var("KITE_MCP_HTTP_HUB");
         let endpoint_file = base.join("mcp-hub.json");
         let home_dir = base.join("home");
-        std::fs::create_dir_all(&home_dir).unwrap();
+        let agy_cfg_path = home_dir
+            .join(".gemini")
+            .join("config")
+            .join("plugins")
+            .join("kite-dispatch")
+            .join("mcp_config.json");
+        std::fs::create_dir_all(agy_cfg_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &agy_cfg_path,
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "kite-dispatch": {
+                        "command": "kite",
+                        "args": ["dispatch", "mcp"]
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
 
         persist_hub_endpoint_and_sync_at(&endpoint_file, Some(&home_dir), 45101, "tok-rot-1")
             .unwrap();
         persist_hub_endpoint_and_sync_at(&endpoint_file, Some(&home_dir), 45102, "tok-rot-2")
             .unwrap();
 
-        let agy_cfg: Value = serde_json::from_str(
-            &std::fs::read_to_string(
-                home_dir
-                    .join(".gemini")
-                    .join("config")
-                    .join("plugins")
-                    .join("kite-dispatch")
-                    .join("mcp_config.json"),
-            )
-            .unwrap(),
-        )
-        .unwrap();
+        let agy_cfg: Value =
+            serde_json::from_str(&std::fs::read_to_string(&agy_cfg_path).unwrap()).unwrap();
         assert_eq!(
             agy_cfg["mcpServers"]["kite-dispatch"]["url"],
             "http://127.0.0.1:45102/mcp"
@@ -1878,10 +1915,6 @@ mod tests {
             agy_cfg["mcpServers"]["kite-dispatch"]["headers"]["Authorization"],
             "Bearer tok-rot-2"
         );
-        if let Some(v) = prev_hub {
-            std::env::set_var("KITE_MCP_HTTP_HUB", v);
-        }
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[tokio::test]

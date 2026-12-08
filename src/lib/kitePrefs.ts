@@ -1,6 +1,7 @@
 export const KITE_PREF_NAMES = [
   'palette',
   'theme',
+  'locale',
   'settingsTab',
   'terminalShell',
   'showPaneContext',

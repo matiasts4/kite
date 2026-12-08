@@ -9,6 +9,8 @@ export interface Workspace {
   available: boolean;
 }
 
+export type ProactivePosture = 'on_demand' | 'proactive' | 'autonomous';
+
 export interface AgentProfile {
   id: string;
   name: string;
@@ -30,6 +32,7 @@ export interface AgentProfile {
   allowAgentScheduling?: boolean | null;
   allowAgentMessaging?: boolean | null;
   disabledPluginIds?: string[];
+  proactivePosture?: ProactivePosture | null;
 }
 
 export interface BootstrapResponse {
@@ -440,6 +443,7 @@ export interface ChatThread {
   sessionState?: string;
   isWarm?: boolean;
   isSettled?: boolean;
+  unread?: boolean;
   availableCommands?: ProviderSlashCommand[];
   createdAtUnixMs: number;
   updatedAtUnixMs: number;

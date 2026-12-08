@@ -1,3 +1,6 @@
+import { afterEach } from 'vitest';
+import { resetAppLocaleForTests } from '../lib/i18n/core';
+
 export {};
 
 if (typeof window !== 'undefined') {
@@ -85,3 +88,7 @@ try {
     configurable: true,
   });
 } catch {}
+
+afterEach(() => {
+  resetAppLocaleForTests();
+});

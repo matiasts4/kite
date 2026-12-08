@@ -1680,6 +1680,7 @@ fn agent_service_tools_enforce_thread_pagination_memory_budget_and_permissions()
             default_provider_options: Vec::new(),
             place_display_names: Vec::new(),
             disabled_plugin_ids: vec!["kite-dispatch".to_string()],
+            proactive_posture: None,
         });
     }
 
@@ -1818,6 +1819,7 @@ fn profile_first_role_resolution_prefers_agent_profile_over_markdown_and_falls_b
             default_provider_options: vec![json!({ "id": "effort", "value": "high" })],
             place_display_names: Vec::new(),
             disabled_plugin_ids: Vec::new(),
+            proactive_posture: None,
         });
     }
 
@@ -2002,6 +2004,7 @@ fn agent_profile_resolution_canonicalizes_all_seven_engines_and_fails_over_on_qu
             default_provider_options: Vec::new(),
             place_display_names: Vec::new(),
             disabled_plugin_ids: Vec::new(),
+            proactive_posture: None,
         });
     }
 
@@ -2169,6 +2172,7 @@ fn wake_on_message_attaches_existing_persisted_cold_thread_and_routes_delivery()
             default_provider_options: Vec::new(),
             place_display_names: Vec::new(),
             disabled_plugin_ids: Vec::new(),
+            proactive_posture: None,
         });
     }
     {
@@ -2273,6 +2277,7 @@ fn wake_on_message_creates_canonical_thread_across_persistent_and_oneshot_engine
             default_provider_options: vec![json!({ "id": "effort", "value": "high" })],
             place_display_names: Vec::new(),
             disabled_plugin_ids: Vec::new(),
+            proactive_posture: None,
         });
         list.push(AgentProfile {
             id: claude_id.clone(),
@@ -2294,6 +2299,7 @@ fn wake_on_message_creates_canonical_thread_across_persistent_and_oneshot_engine
             default_provider_options: vec![json!({ "id": "effort", "value": "medium" })],
             place_display_names: Vec::new(),
             disabled_plugin_ids: Vec::new(),
+            proactive_posture: None,
         });
     }
 
@@ -2413,6 +2419,7 @@ fn wake_on_message_respects_allow_agent_messaging_false() {
             default_provider_options: Vec::new(),
             place_display_names: Vec::new(),
             disabled_plugin_ids: Vec::new(),
+            proactive_posture: None,
         });
     }
 
@@ -2828,6 +2835,7 @@ fn thread_launch_parses_and_creates_top_level_thread_with_worktree_orchestrate_a
             default_provider_options: Vec::new(),
             place_display_names: Vec::new(),
             disabled_plugin_ids: Vec::new(),
+            proactive_posture: None,
         });
     }
 
@@ -2947,6 +2955,7 @@ fn agent_audit_log_records_thread_memory_routine_teammate_dispatch_and_policy_de
                 default_provider_options: Vec::new(),
                 place_display_names: Vec::new(),
                 disabled_plugin_ids: disabled,
+                proactive_posture: None,
             });
         }
     }

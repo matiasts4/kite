@@ -1317,3 +1317,256 @@ fn bench_ab_8_agent_lockfree_poll_during_spawn() {
     assert_eq!(total_errors, 0);
     assert!(b_med < 25.0 && a_med > 150.0);
 }
+
+#[test]
+fn send_turn_lockfree_with_delivery_reconstructs_context_and_reports_fallback_when_resume_fails() {
+    let manager = Mutex::new(SessionManager::new());
+
+    // Simulate a reaped thread with a persisted providerSessionId whose session/load fails
+    // (e.g. 15s timeout or refused handle), forcing fallback to a fresh session/new.
+    let transport = ScriptedTransport::new()
+        .with_resume_handle("new-session-abc")
+        .failing_resume_spawn("session/load timed out after 45000 ms");
+
+    let receipt = send_turn_lockfree_with_delivery(
+        &manager,
+        spec("resume-fb-1", SessionMode::Persistent, None)
+            .with_resume_handle(Some("old-session-ac0".to_string())),
+        Box::new(transport.clone()),
+        "cmd-fb-1",
+        TurnPromptDelivery {
+            warm_prompt: "como va?",
+            resumed_prompt: "INST + como va?",
+            cold_prompt: "INST + [RECONSTRUCTED HISTORY] + como va?",
+        },
+        || Ok(()),
+    )
+    .expect("fallback spawn should succeed");
+
+    assert_eq!(
+        receipt.resume_fallback,
+        Some(ResumeFallbackInfo {
+            prior_handle: "old-session-ac0".to_string(),
+            reason: "session failed to start: session/load timed out after 45000 ms".to_string(),
+        })
+    );
+    assert_eq!(
+        transport.written_turns(),
+        vec!["INST + [RECONSTRUCTED HISTORY] + como va?".to_string()],
+        "when session/load falls back to session/new, the new session must receive reconstructed cold_prompt instead of bare delta"
+    );
+    let specs = transport.spawned_specs();
+    assert_eq!(specs.len(), 1, "only the successful fresh spawn increments spawn_count");
+    assert_eq!(specs[0].resume_handle, None);
+
+    let events = manager.lock().unwrap().events_since("resume-fb-1", 0);
+    assert!(
+        events.iter().any(|ev| {
+            ev.kind == "resumeFallback"
+                && ev.payload["priorHandle"] == "old-session-ac0"
+                && ev.payload["reason"]
+                    .as_str()
+                    .is_some_and(|r| r.contains("session/load timed out"))
+        }),
+        "must emit resumeFallback event: {events:?}"
+    );
+}
+
+#[test]
+fn send_turn_lockfree_with_delivery_selects_cold_warm_and_resumed_prompts_accurately() {
+    let manager = Mutex::new(SessionManager::new());
+
+    // 1. Fresh cold start (no resume handle) -> must deliver cold_prompt (includes assembled history
+    //    after account/provider switch or prior handle loss).
+    let t1 = MuxTestTransport::new(true).with_resume_handle("sess-1");
+    let r1 = send_turn_lockfree_with_delivery(
+        &manager,
+        spec("delivery-1", SessionMode::Persistent, None),
+        Box::new(t1.clone()),
+        "cmd-d1",
+        TurnPromptDelivery {
+            warm_prompt: "delta-1",
+            resumed_prompt: "resumed-1",
+            cold_prompt: "cold-1",
+        },
+        || Ok(()),
+    )
+    .unwrap();
+    assert_eq!(r1.resume_fallback, None);
+    assert_eq!(t1.written_turns(), vec!["cold-1".to_string()]);
+
+    // 2. Follow-up on alive warm session -> must deliver pure warm_prompt delta (KV cache pure).
+    t1.inner.script(TransportEvent::TurnEnded);
+    poll_thread_lockfree(&manager, "delivery-1").unwrap();
+    let r2 = send_turn_lockfree_with_delivery(
+        &manager,
+        spec("delivery-1", SessionMode::Persistent, None)
+            .with_resume_handle(Some("sess-1".to_string())),
+        Box::new(MuxTestTransport::new(true)),
+        "cmd-d2",
+        TurnPromptDelivery {
+            warm_prompt: "delta-2",
+            resumed_prompt: "resumed-2",
+            cold_prompt: "cold-2",
+        },
+        || Ok(()),
+    )
+    .unwrap();
+    assert_eq!(r2.resume_fallback, None);
+    assert_eq!(t1.written_turns(), vec!["cold-1".to_string(), "delta-2".to_string()]);
+
+    // 3. Reaped session that cleanly resumes -> must deliver resumed_prompt (never re-pasting full transcript).
+    t1.inner.script(TransportEvent::TurnEnded);
+    poll_thread_lockfree(&manager, "delivery-1").unwrap();
+    manager.lock().unwrap().reap_session("delivery-1").unwrap();
+    let r3 = send_turn_lockfree_with_delivery(
+        &manager,
+        spec("delivery-1", SessionMode::Persistent, None)
+            .with_resume_handle(Some("sess-1".to_string())),
+        Box::new(MuxTestTransport::new(true)),
+        "cmd-d3",
+        TurnPromptDelivery {
+            warm_prompt: "delta-3",
+            resumed_prompt: "resumed-3",
+            cold_prompt: "cold-3",
+        },
+        || Ok(()),
+    )
+    .unwrap();
+    assert_eq!(r3.resume_fallback, None);
+    assert_eq!(
+        t1.written_turns(),
+        vec![
+            "cold-1".to_string(),
+            "delta-2".to_string(),
+            "resumed-3".to_string()
+        ]
+    );
+}
+
+#[test]
+fn stop_preserves_resume_handle_across_closed_reattach_while_invalidate_and_evict_clear_it() {
+    let mut manager = SessionManager::new();
+
+    // 1. Explicit stop() (e.g. fallback recycle) captures handle and re-attaching from Closed carries it.
+    let t1 = ScriptedTransport::new().with_resume_handle("closed-handle-1");
+    manager
+        .attach(spec("closed-carry", SessionMode::Persistent, None), Box::new(t1))
+        .unwrap();
+    manager.start("closed-carry").unwrap();
+    manager.stop("closed-carry").unwrap();
+    assert_eq!(
+        manager.status("closed-carry").unwrap().state,
+        SessionState::Closed
+    );
+    assert_eq!(
+        manager.status("closed-carry").unwrap().resume_handle.as_deref(),
+        Some("closed-handle-1")
+    );
+
+    let t2 = ScriptedTransport::new();
+    manager
+        .attach(spec("closed-carry", SessionMode::Persistent, None), Box::new(t2.clone()))
+        .unwrap();
+    manager.start("closed-carry").unwrap();
+    assert_eq!(
+        t2.spawned_specs()[0].resume_handle.as_deref(),
+        Some("closed-handle-1"),
+        "re-attaching after stop() on same driver/connection must preserve resume_handle"
+    );
+
+    // 2. invalidate_session() (/new freshContext) drops the slot so next attach starts cold.
+    manager.invalidate_session("closed-carry");
+    let t3 = ScriptedTransport::new();
+    manager
+        .attach(spec("closed-carry", SessionMode::Persistent, None), Box::new(t3.clone()))
+        .unwrap();
+    manager.start("closed-carry").unwrap();
+    assert_eq!(
+        t3.spawned_specs()[0].resume_handle, None,
+        "invalidate_session must not carry prior handle"
+    );
+
+    // 3. evict_provider_sessions() (account switch) prevents stale transport handle from resurrecting
+    //    even if a re-attach happens with same driver/connection.
+    let t4 = ScriptedTransport::new().with_resume_handle("old-account-handle");
+    let mut s_evict = spec("evict-guard", SessionMode::Persistent, None);
+    s_evict.driver = "antigravity".to_string();
+    manager.attach(s_evict.clone(), Box::new(t4.clone())).unwrap();
+    manager.start("evict-guard").unwrap();
+    t4.script(TransportEvent::TurnEnded);
+    manager.poll("evict-guard").unwrap();
+
+    manager.evict_provider_sessions("antigravity");
+    assert_eq!(manager.status("evict-guard").unwrap().resume_handle, None);
+
+    // Force a re-attach (e.g. working directory change) on the evicted slot: must NEVER re-capture old handle!
+    let mut s_evict_new_cwd = s_evict;
+    s_evict_new_cwd.working_directory = Some("/other".to_string());
+    let t5 = ScriptedTransport::new();
+    manager.attach(s_evict_new_cwd, Box::new(t5.clone())).unwrap();
+    manager.start("evict-guard").unwrap();
+    assert_eq!(
+        t5.spawned_specs()[0].resume_handle, None,
+        "evicted account handle must never resurrect from transport on re-attach"
+    );
+}
+
+#[test]
+fn tiered_reaper_keeps_multiplexed_sessions_warm_longer_than_heavy_sessions() {
+    assert_eq!(DEFAULT_MULTIPLEXED_IDLE_TIMEOUT_MS, 20 * 60 * 1000);
+
+    let manager = Mutex::new(SessionManager::new());
+    let heavy = ScriptedTransport::new().with_resume_handle("h-heavy");
+    let mux = MuxTestTransport::new(true).with_resume_handle("h-mux");
+
+    send_turn_lockfree(
+        &manager,
+        spec("tier-heavy", SessionMode::Persistent, None),
+        Box::new(heavy.clone()),
+        "cmd-th",
+        "hi",
+        || Ok(()),
+    )
+    .unwrap();
+    heavy.script(TransportEvent::TurnEnded);
+    poll_thread_lockfree(&manager, "tier-heavy").unwrap();
+
+    send_turn_lockfree(
+        &manager,
+        spec("tier-mux", SessionMode::Persistent, None),
+        Box::new(mux.clone()),
+        "cmd-tm",
+        "hi",
+        || Ok(()),
+    )
+    .unwrap();
+    mux.inner.script(TransportEvent::TurnEnded);
+    poll_thread_lockfree(&manager, "tier-mux").unwrap();
+
+    // Age both sessions to 10 minutes idle (> 5m heavy timeout, < 20m multiplexed timeout).
+    {
+        let mgr = manager.lock().unwrap();
+        let ten_mins_ago = now_ms() - 10 * 60 * 1000;
+        for tid in ["tier-heavy", "tier-mux"] {
+            let arc = mgr.sessions.get(tid).unwrap().clone();
+            lock_session(&arc).record.last_active_at_ms = ten_mins_ago;
+        }
+    }
+
+    let reaped = reap_idle_sessions_tiered_lockfree(
+        &manager,
+        DEFAULT_IDLE_TIMEOUT_MS,
+        DEFAULT_MULTIPLEXED_IDLE_TIMEOUT_MS,
+    );
+    assert_eq!(reaped, vec!["tier-heavy".to_string()]);
+    assert_eq!(
+        manager.lock().unwrap().status("tier-heavy").unwrap().state,
+        SessionState::Reaped
+    );
+    assert_eq!(
+        manager.lock().unwrap().status("tier-mux").unwrap().state,
+        SessionState::Idle,
+        "multiplexed session at 10m idle must stay warm under 20m tiered timeout"
+    );
+}

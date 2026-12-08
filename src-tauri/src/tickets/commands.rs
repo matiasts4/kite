@@ -74,6 +74,19 @@ pub fn ticket_call(request: Option<Value>) -> Value {
                 });
 
                 if let Some(idx) = existing_idx {
+                    let normalized_odd_update =
+                        if let Some(odd_opt) = extract_optional_trimmed_field(b, issue_obj, "oddPath") {
+                            match odd_opt {
+                                Some(raw) => match kite_tickets::mcp::normalize_odd_path(&raw) {
+                                    Ok(v) => Some(v),
+                                    Err(err) => return json!({ "ok": false, "error": err }),
+                                },
+                                None => Some(None),
+                            }
+                        } else {
+                            None
+                        };
+
                     let prev_state = doc.issues[idx].state.clone();
                     let issue = &mut doc.issues[idx];
                     let mut changes = serde_json::Map::new();
@@ -166,7 +179,7 @@ pub fn ticket_call(request: Option<Value>) -> Value {
                         changes.insert("branch".into(), v.clone());
                     }
 
-                    if let Some(odd_path) = extract_optional_trimmed_field(b, issue_obj, "oddPath") {
+                    if let Some(odd_path) = normalized_odd_update {
                         issue.odd_path = odd_path.clone();
                         changes.insert("oddPath".into(), json!(odd_path));
                     }
@@ -274,7 +287,13 @@ pub fn ticket_call(request: Option<Value>) -> Value {
                         .unwrap_or_default();
 
                     let branch = extract_optional_trimmed_field(b, issue_obj, "branch").flatten();
-                    let odd_path = extract_optional_trimmed_field(b, issue_obj, "oddPath").flatten();
+                    let odd_path = match extract_optional_trimmed_field(b, issue_obj, "oddPath").flatten() {
+                        Some(raw) => match kite_tickets::mcp::normalize_odd_path(&raw) {
+                            Ok(v) => v,
+                            Err(err) => return json!({ "ok": false, "error": err }),
+                        },
+                        None => None,
+                    };
                     let source_agent = extract_optional_trimmed_field(b, issue_obj, "sourceAgent").flatten();
                     let source_thread_id = extract_optional_trimmed_field(b, issue_obj, "sourceThreadId").flatten();
 
@@ -606,5 +625,44 @@ mod tests {
         assert_eq!(cfg["mcpServers"]["kite-tasks"]["command"], "kite");
         assert_eq!(cfg["mcpServers"]["kite-tasks"]["args"][0], "mcp");
         assert_eq!(cfg["mcpServers"]["kite-tasks"]["args"][1], "tasks");
+    }
+
+    #[test]
+    fn test_save_issue_normalizes_and_validates_odd_path() {
+        let created = ticket_call(Some(json!({
+            "tool": "save_issue",
+            "title": "Normalize oddPath in command",
+            "oddPath": r".\odd\tasks\normalized.md"
+        })));
+        assert_eq!(created["ok"], true);
+        let id = created["result"]["id"].as_str().expect("id").to_string();
+        assert_eq!(created["result"]["oddPath"], "odd/tasks/normalized.md");
+
+        let bad_create = ticket_call(Some(json!({
+            "tool": "save_issue",
+            "title": "Traversal oddPath",
+            "oddPath": "../outside.md"
+        })));
+        assert_eq!(bad_create["ok"], false);
+        assert!(bad_create["error"].as_str().unwrap().contains("oddPath"));
+
+        let bad_update = ticket_call(Some(json!({
+            "tool": "save_issue",
+            "id": id,
+            "title": "Should not apply",
+            "oddPath": r"C:\Windows\win.ini"
+        })));
+        assert_eq!(bad_update["ok"], false);
+        assert!(bad_update["error"].as_str().unwrap().contains("oddPath"));
+
+        let snap = ticket_snapshot();
+        let persisted = snap["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == id)
+            .unwrap();
+        assert_eq!(persisted["title"], "Normalize oddPath in command");
+        assert_eq!(persisted["oddPath"], "odd/tasks/normalized.md");
     }
 }

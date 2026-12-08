@@ -841,7 +841,8 @@ fn drain_server_streams(
 }
 
 /// Spawns a background thread that periodically reaps idle sessions
-/// exceeding `DEFAULT_IDLE_TIMEOUT_MS`.
+/// using tiered windows (`DEFAULT_IDLE_TIMEOUT_MS` for heavy processes,
+/// `DEFAULT_MULTIPLEXED_IDLE_TIMEOUT_MS` for lightweight multiplexed transports).
 pub fn start_idle_reaper() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -849,9 +850,10 @@ pub fn start_idle_reaper() {
             .name("chat-session-reaper".to_string())
             .spawn(|| loop {
                 std::thread::sleep(std::time::Duration::from_secs(60));
-                let reaped = crate::chat::session::reap_idle_sessions_lockfree(
+                let reaped = crate::chat::session::reap_idle_sessions_tiered_lockfree(
                     crate::chat::runtime::session_manager(),
                     crate::chat::session::DEFAULT_IDLE_TIMEOUT_MS,
+                    crate::chat::session::DEFAULT_MULTIPLEXED_IDLE_TIMEOUT_MS,
                 );
                 if !reaped.is_empty() {
                     crate::chat::utils::chat_log(&format!(
@@ -866,7 +868,7 @@ pub fn start_idle_reaper() {
                 if crate::chat::title_gen::reap_idle_warm_title_daemon() {
                     crate::chat::utils::chat_log("reaped idle warm title antigravity daemon");
                 }
-                let idle_ttl = std::time::Duration::from_secs(180);
+                let idle_ttl = std::time::Duration::from_secs(300);
                 let _ = super::antigravity_acp::reap_idle_agy_acp_daemons(idle_ttl);
                 let _ = super::opencode_pool::reap_idle_opencode_servers(idle_ttl);
                 let _ = super::grok_pool::reap_idle_grok_daemons(idle_ttl);

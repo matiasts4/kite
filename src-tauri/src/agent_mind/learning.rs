@@ -7,7 +7,7 @@ use crate::agent_mind::utils::{
     windows_device_name,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -914,6 +914,418 @@ pub fn resolve_workspace_id_for_dir(dir: &Path) -> Option<String> {
     None
 }
 
+fn extract_odd_log_learnings(
+    slug: &str,
+    fname: &str,
+    source_key: &str,
+    content: &str,
+) -> Vec<(&'static str, String, String)> {
+    let mut out: Vec<(&'static str, String, String)> = Vec::new();
+    let mut seen_keys: HashSet<String> = HashSet::new();
+
+    let mut push_item = |obs_type: &'static str, raw_text: &str| {
+        if out.len() >= 12 {
+            return;
+        }
+        let cleaned = clean_single_line(raw_text, 400);
+        if cleaned.is_empty() || contains_sensitive_token(&cleaned) {
+            return;
+        }
+        let norm = normalized_learning_key(&cleaned);
+        if norm.is_empty() || !seen_keys.insert(norm) {
+            return;
+        }
+        let short_title = clean_single_line(&cleaned, 72);
+        let title = format!("{short_title} ({slug})");
+        out.push((obs_type, title, cleaned));
+    };
+
+    let mut in_log = false;
+    let mut in_code_fence = false;
+    for raw_line in content.lines() {
+        let t = raw_line.trim();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            in_code_fence = !in_code_fence;
+            continue;
+        }
+        if in_code_fence {
+            continue;
+        }
+        if let Some(h2) = t.strip_prefix("## ") {
+            let h_low = h2.trim().to_ascii_lowercase();
+            in_log = h_low == "log" || h_low.starts_with("log ");
+            continue;
+        }
+        if !in_log || t.starts_with('>') {
+            continue;
+        }
+        let body = t
+            .strip_prefix("- ")
+            .or_else(|| t.strip_prefix("* "))
+            .unwrap_or(t)
+            .trim();
+        let lower = body.to_ascii_lowercase();
+        let obs_type_opt = if lower.starts_with("scope decision:")
+            || lower.starts_with("decision:")
+            || lower.starts_with("decisión:")
+            || lower.starts_with("architecture decision:")
+        {
+            Some("decision")
+        } else if lower.starts_with("root cause confirmed:")
+            || lower.starts_with("root cause:")
+            || lower.starts_with("learned:")
+            || lower.starts_with("lesson:")
+            || lower.starts_with("lección:")
+            || lower.starts_with("gotcha:")
+            || lower.starts_with("bugfix:")
+            || lower.starts_with("fixed root cause")
+        {
+            Some("lesson")
+        } else {
+            None
+        };
+        if let Some(obs_type) = obs_type_opt {
+            push_item(obs_type, body);
+        }
+    }
+
+    for sig in extract_odd_signals_from_content(fname, source_key, content) {
+        match sig.category.as_str() {
+            "dislike" => push_item("lesson", &format!("Dislike: {}", sig.text)),
+            "preference" => push_item("decision", &format!("Preference: {}", sig.text)),
+            _ => {}
+        }
+    }
+
+    out
+}
+
+fn lifecycle_label(status: crate::odd_tasks::OddLifecycleStatus) -> &'static str {
+    match status {
+        crate::odd_tasks::OddLifecycleStatus::Active => "active",
+        crate::odd_tasks::OddLifecycleStatus::Completed => "completed",
+        crate::odd_tasks::OddLifecycleStatus::Superseded => "superseded",
+        crate::odd_tasks::OddLifecycleStatus::Parked => "parked",
+    }
+}
+
+fn spec_status_label(status: crate::odd_tasks::OddSpecStatus) -> &'static str {
+    match status {
+        crate::odd_tasks::OddSpecStatus::Pending => "pending",
+        crate::odd_tasks::OddSpecStatus::InProgress => "in-progress",
+        crate::odd_tasks::OddSpecStatus::Completed => "completed",
+    }
+}
+
+/// Incrementally hashes `<workspace_dir>/odd/tasks/*.md` via `pm_sync_state`, persists
+/// `odd_state` observations (`topic_key = odd/<slug>`), extracts sanitized `## Log` lessons and
+/// decisions (skipping sensitive tokens), and creates `supersedes`/`fixes` edges in `pm_relations`.
+pub fn sync_odd_corpus_to_project_memory_at(
+    workspace_dir: &Path,
+    engine: &kite_ctx::ContextEngine,
+) -> Result<OddSyncReport, String> {
+    const MAX_ODD_BYTES: u64 = 512 * 1024;
+    let project_key = kite_ctx::derive_project_key(workspace_dir);
+    let pm = engine.project_memory();
+    let odd_dir = workspace_dir.join("odd").join("tasks");
+
+    let Ok(dir_meta) = fs::symlink_metadata(&odd_dir) else {
+        let _ = pm.prune_sync_fingerprints(&project_key, &[]);
+        return Ok(OddSyncReport::default());
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        let _ = pm.prune_sync_fingerprints(&project_key, &[]);
+        return Ok(OddSyncReport::default());
+    }
+
+    let entries = fs::read_dir(&odd_dir).map_err(|e| format!("failed to read odd/tasks: {e}"))?;
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+        })
+        .collect();
+    paths.sort();
+
+    let mut report = OddSyncReport::default();
+    let mut active_keys: Vec<String> = Vec::new();
+    let mut pending_relations: Vec<(i64, String, String, Vec<String>, Vec<String>)> = Vec::new();
+    let mut skipped_files: Vec<(PathBuf, String, String)> = Vec::new();
+    let mut touched_slugs: HashSet<String> = HashSet::new();
+    let mut slug_to_topic_key: HashMap<String, String> = HashMap::new();
+
+    for path in paths {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.len() > MAX_ODD_BYTES {
+            continue;
+        }
+        let Some(fname) = path.file_name().and_then(|s| s.to_str()).map(str::to_string) else {
+            continue;
+        };
+        let Some(slug) = path.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).map(str::to_string) else {
+            continue;
+        };
+        let source_key = format!("odd/tasks/{fname}");
+        active_keys.push(source_key.clone());
+        slug_to_topic_key.insert(slug.to_ascii_lowercase(), format!("odd/{slug}"));
+
+        let byte_len = meta.len() as i64;
+        let mtime_ms = modified_ms(&path);
+
+        let prev_fp = pm
+            .get_sync_fingerprint(&project_key, &source_key)
+            .map_err(|e| e.to_string())?;
+        if let Some(ref prev) = prev_fp {
+            if prev.mtime_ms.is_some() && prev.mtime_ms == mtime_ms && prev.byte_len == byte_len {
+                report.skipped_files += 1;
+                skipped_files.push((path, slug, source_key));
+                continue;
+            }
+        }
+
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let hash = sha256_hex(&bytes);
+
+        if let Some(ref prev) = prev_fp {
+            if prev.sha256 == hash {
+                let _ = pm.upsert_sync_fingerprint(
+                    &project_key,
+                    &source_key,
+                    mtime_ms,
+                    byte_len,
+                    &hash,
+                );
+                report.skipped_files += 1;
+                skipped_files.push((path, slug, source_key));
+                continue;
+            }
+        }
+
+        let content = String::from_utf8_lossy(&bytes);
+        let item = crate::odd_tasks::parse_odd_spec_markdown(
+            &slug,
+            &source_key,
+            crate::odd_tasks::OddSpecTier::Public,
+            &content,
+            mtime_ms.unwrap_or(0).max(0) as u64,
+        );
+
+        let safe_title = if contains_sensitive_token(&item.title) {
+            slug.clone()
+        } else {
+            item.title.clone()
+        };
+        let mut state_parts = vec![
+            format!(
+                "Lifecycle: {} ({}, {}/{} tasks, {}%)",
+                lifecycle_label(item.lifecycle_status),
+                spec_status_label(item.status),
+                item.completed_tasks,
+                item.total_tasks,
+                item.progress_pct
+            ),
+            format!("Module: {}", item.module.as_deref().unwrap_or("unassigned")),
+        ];
+        if let Some(ref obj) = item.objective {
+            if !contains_sensitive_token(obj) {
+                state_parts.push(format!("Objective: {obj}"));
+            }
+        }
+        if !item.supersedes.is_empty() {
+            state_parts.push(format!("Supersedes: {}", item.supersedes.join(", ")));
+        }
+        if !item.fixes.is_empty() {
+            state_parts.push(format!("Fixes: {}", item.fixes.join(", ")));
+        }
+
+        let existing_obs = pm
+            .find_by_topic_key(&project_key, &format!("odd/{slug}"))
+            .ok()
+            .flatten();
+        let already_superseded_by_rel = existing_obs.as_ref().is_some_and(|existing| {
+            pm.get_observation(existing.id)
+                .ok()
+                .flatten()
+                .is_some_and(|detail| {
+                    detail.relations.iter().any(|r| {
+                        r.relation == "supersedes"
+                            && r.judgment_status == "confirmed"
+                            && r.target_id == existing.id
+                    })
+                })
+        });
+        let odd_obs_status = if matches!(
+            item.lifecycle_status,
+            crate::odd_tasks::OddLifecycleStatus::Parked
+        ) {
+            Some("parked".to_string())
+        } else if matches!(
+            item.lifecycle_status,
+            crate::odd_tasks::OddLifecycleStatus::Superseded
+        ) || already_superseded_by_rel
+        {
+            Some("superseded".to_string())
+        } else {
+            Some("active".to_string())
+        };
+
+        let odd_outcome = pm
+            .save_observation(kite_ctx::SaveObservationInput {
+                project_key: project_key.clone(),
+                scope: "project".to_string(),
+                obs_type: "odd_state".to_string(),
+                topic_key: Some(format!("odd/{slug}")),
+                title: safe_title,
+                content: state_parts.join(" | "),
+                source_kind: "odd".to_string(),
+                source_ref: source_key.clone(),
+                source_agent: None,
+                session_id: None,
+                pinned: false,
+                status: odd_obs_status,
+            })
+            .map_err(|e| e.to_string())?;
+        touched_slugs.insert(slug.to_ascii_lowercase());
+        if odd_outcome.created {
+            report.added_count += 1;
+        } else {
+            report.updated_count += 1;
+        }
+
+        for (obs_type, obs_title, obs_content) in
+            extract_odd_log_learnings(&slug, &fname, &source_key, &content)
+        {
+            if contains_sensitive_token(&obs_content) {
+                continue;
+            }
+            let norm = normalized_learning_key(&obs_content);
+            if norm.is_empty() {
+                continue;
+            }
+            let hash12 = &sha256_hex(norm.as_bytes())[..12];
+            let outcome = pm
+                .save_observation(kite_ctx::SaveObservationInput {
+                    project_key: project_key.clone(),
+                    scope: "project".to_string(),
+                    obs_type: obs_type.to_string(),
+                    topic_key: Some(format!("odd/{slug}/{obs_type}/{hash12}")),
+                    title: obs_title,
+                    content: obs_content,
+                    source_kind: "odd".to_string(),
+                    source_ref: source_key.clone(),
+                    source_agent: None,
+                    session_id: None,
+                    pinned: false,
+                    status: None,
+                })
+                .map_err(|e| e.to_string())?;
+            if outcome.created {
+                report.added_count += 1;
+            } else {
+                report.updated_count += 1;
+            }
+        }
+
+        if !item.supersedes.is_empty() || !item.fixes.is_empty() {
+            pending_relations.push((
+                odd_outcome.observation.id,
+                slug,
+                source_key.clone(),
+                item.supersedes,
+                item.fixes,
+            ));
+        }
+
+        pm.upsert_sync_fingerprint(&project_key, &source_key, mtime_ms, byte_len, &hash)
+            .map_err(|e| e.to_string())?;
+        report.synced_files += 1;
+    }
+
+    // If any ODDs were created or updated, ensure unchanged ODDs that supersede/fix them also link edges
+    if !touched_slugs.is_empty() {
+        for (path, slug, source_key) in skipped_files {
+            let Ok(content) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let item = crate::odd_tasks::parse_odd_spec_markdown(
+                &slug,
+                &source_key,
+                crate::odd_tasks::OddSpecTier::Public,
+                &content,
+                0,
+            );
+            let touches_synced = item
+                .supersedes
+                .iter()
+                .chain(item.fixes.iter())
+                .any(|t| touched_slugs.contains(&t.to_ascii_lowercase()));
+            if touches_synced {
+                if let Ok(Some(src_obs)) = pm.find_by_topic_key(&project_key, &format!("odd/{slug}")) {
+                    pending_relations.push((
+                        src_obs.id,
+                        slug,
+                        source_key,
+                        item.supersedes,
+                        item.fixes,
+                    ));
+                }
+            }
+        }
+    }
+
+    for (src_id, slug, source_key, supersedes, fixes) in pending_relations {
+        for target_slug in supersedes {
+            let target_topic = slug_to_topic_key
+                .get(&target_slug.to_ascii_lowercase())
+                .cloned()
+                .unwrap_or_else(|| format!("odd/{target_slug}"));
+            if let Ok(Some(target_obs)) = pm.find_by_topic_key(&project_key, &target_topic) {
+                if target_obs.id != src_id {
+                    let _ = pm.add_relation(
+                        src_id,
+                        target_obs.id,
+                        "supersedes",
+                        &format!("ODD {slug} supersedes {target_slug}"),
+                        &source_key,
+                        1.0,
+                        "confirmed",
+                    );
+                }
+            }
+        }
+        for target_slug in fixes {
+            let target_topic = slug_to_topic_key
+                .get(&target_slug.to_ascii_lowercase())
+                .cloned()
+                .unwrap_or_else(|| format!("odd/{target_slug}"));
+            if let Ok(Some(target_obs)) = pm.find_by_topic_key(&project_key, &target_topic) {
+                if target_obs.id != src_id {
+                    let _ = pm.add_relation(
+                        src_id,
+                        target_obs.id,
+                        "fixes",
+                        &format!("ODD {slug} fixes {target_slug}"),
+                        &source_key,
+                        1.0,
+                        "confirmed",
+                    );
+                }
+            }
+        }
+    }
+
+    let _ = pm.prune_sync_fingerprints(&project_key, &active_keys);
+    report.last_odd_sync_unix_ms = Some(now_unix_ms());
+    Ok(report)
+}
+
 /// Incrementally scans `odd/tasks/*.md` across `workspace_roots` using per-file mtime + SHA-256
 /// fingerprints (`odd_sync_state.json`) so unchanged files skip parsing in O(1).
 pub fn sync_odd_learnings_in_roots_at(
@@ -928,14 +1340,25 @@ pub fn sync_odd_learnings_in_roots_at(
 
     for ws_root in workspace_roots {
         let odd_dir = ws_root.join("odd").join("tasks");
+        let Ok(dir_meta) = fs::symlink_metadata(&odd_dir) else {
+            continue;
+        };
+        if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+            continue;
+        }
         let Ok(entries) = fs::read_dir(&odd_dir) else {
             continue;
         };
-        let ws_id = resolve_workspace_id_for_dir(ws_root);
+        let ws_id = resolve_workspace_id_for_dir(ws_root)
+            .or_else(|| Some(format!("project:{}", kite_ctx::derive_project_key(ws_root))));
         let mut dir_files: Vec<PathBuf> = entries
             .flatten()
             .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("md"))
+            .filter(|p| {
+                p.extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+            })
             .collect();
         dir_files.sort();
         for file_path in dir_files {
@@ -960,7 +1383,15 @@ pub fn sync_odd_learnings_in_roots_at(
     let mut state_dirty = false;
     let mut store_dirty = false;
 
+    const MAX_ODD_BYTES: u64 = 512 * 1024;
     for (ws_root, ws_id, path) in odd_files {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.len() > MAX_ODD_BYTES {
+            continue;
+        }
+        let byte_len = meta.len();
         let fname = path
             .file_name()
             .and_then(|s| s.to_str())
@@ -970,10 +1401,6 @@ pub fn sync_odd_learnings_in_roots_at(
         let cache_key = format!("{}::{source_ref}", ws_root.to_string_lossy());
         active_cache_keys.insert(cache_key.clone());
 
-        let Ok(meta) = fs::metadata(&path) else {
-            continue;
-        };
-        let byte_len = meta.len();
         let mtime = modified_ms(&path);
 
         if !force {
@@ -1171,13 +1598,28 @@ pub fn render_learned_guardrails_section_for_routine(
         if let Some(ws_id) = resolve_workspace_id_for_dir(dir) {
             workspace_ids.push(ws_id);
         }
+        let project_scope_id = format!("project:{}", kite_ctx::derive_project_key(dir));
+        if !workspace_ids.contains(&project_scope_id) {
+            workspace_ids.push(project_scope_id);
+        }
     }
 
-    // Only write ODD sync state if this agent home already exists or is a real UUID agent.
+    // Sync ODD learnings ONCE into shared WORKSPACE_LEARNING_DIR + ProjectMemoryStore
+    // rather than duplicating odd_sync_state.json per agent.
     let allow_persist = crate::agent_mind::utils::is_uuid(agent_id) || root.join(agent_id).is_dir();
     if allow_persist {
         if let Some(dir) = workspace_dir {
-            let _ = sync_odd_learnings_in_roots_at(root, agent_id, &[dir.to_path_buf()], false);
+            let _ = sync_odd_learnings_in_roots_at(
+                root,
+                WORKSPACE_LEARNING_DIR,
+                &[dir.to_path_buf()],
+                false,
+            );
+            if dir.join("odd").join("tasks").is_dir() {
+                if let Ok(engine) = crate::context_monitor::shared_context_engine() {
+                    let _ = sync_odd_corpus_to_project_memory_at(dir, &engine);
+                }
+            }
         }
     }
 
@@ -1547,18 +1989,44 @@ pub fn emit_agent_learning_updated(agent_id: &str, summary: &AgentLearningSummar
     }
 }
 
-/// Triggers incremental ODD sync for all agents bound to `workspace_dir` when `odd/tasks/*.md` changes.
+/// Triggers incremental ODD sync ONCE into `_workspace_learning` + `ProjectMemoryStore`
+/// when `odd/tasks/*.md` changes, and notifies bound agents.
 pub fn sync_odd_learnings_for_workspace_dir(workspace_dir: &Path) {
     let ws_id = resolve_workspace_id_for_dir(workspace_dir);
+    let project_scope_id = format!("project:{}", kite_ctx::derive_project_key(workspace_dir));
+    let root = crate::agent_mind::agents_root();
+    let roots = [workspace_dir.to_path_buf()];
+
+    let ws_report = sync_odd_learnings_in_roots_at(&root, WORKSPACE_LEARNING_DIR, &roots, false);
+    let pm_report = if !crate::agent_mind::memory::is_kite_ctx_disabled(None) {
+        crate::context_monitor::shared_context_engine()
+            .map_err(|e| e.to_string())
+            .and_then(|engine| sync_odd_corpus_to_project_memory_at(workspace_dir, &engine))
+    } else {
+        Ok(OddSyncReport::default())
+    };
+
+    let ws_changed = ws_report
+        .as_ref()
+        .is_ok_and(|r| r.added_count > 0 || r.updated_count > 0);
+    let pm_changed = pm_report
+        .as_ref()
+        .is_ok_and(|r| r.added_count > 0 || r.updated_count > 0 || r.synced_files > 0);
+    if !ws_changed && !pm_changed {
+        return;
+    }
+
+    if let Ok((_, ws_summary)) = list_agent_learnings_at(&root, WORKSPACE_LEARNING_DIR) {
+        emit_agent_learning_updated(WORKSPACE_LEARNING_DIR, &ws_summary);
+    }
+
     let agents_list: Vec<crate::persist::AgentProfile> = crate::persist::agents()
         .lock()
         .map(|list| list.clone())
         .unwrap_or_default();
-    let root = crate::agent_mind::agents_root();
-    let roots = [workspace_dir.to_path_buf()];
 
     for agent in agents_list {
-        let bound_ids = resolve_agent_bound_workspace_ids(&agent.id);
+        let mut bound_ids = resolve_agent_bound_workspace_ids(&agent.id);
         let matches_id = ws_id
             .as_ref()
             .is_some_and(|id| bound_ids.iter().any(|b| b == id));
@@ -1577,12 +2045,11 @@ pub fn sync_odd_learnings_for_workspace_dir(workspace_dir: &Path) {
         if !matches_id && !matches_path {
             continue;
         }
-        if let Ok(report) = sync_odd_learnings_in_roots_at(&root, &agent.id, &roots, false) {
-            if report.added_count > 0 || report.updated_count > 0 {
-                if let Ok(summary) = get_agent_learning_summary_at(&root, &agent.id, &bound_ids) {
-                    emit_agent_learning_updated(&agent.id, &summary);
-                }
-            }
+        if !bound_ids.contains(&project_scope_id) {
+            bound_ids.push(project_scope_id.clone());
+        }
+        if let Ok(summary) = get_agent_learning_summary_at(&root, &agent.id, &bound_ids) {
+            emit_agent_learning_updated(&agent.id, &summary);
         }
     }
 }

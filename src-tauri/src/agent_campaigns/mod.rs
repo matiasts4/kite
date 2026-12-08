@@ -2,8 +2,11 @@ pub mod debate;
 pub mod media;
 pub mod quota_guard;
 pub mod runner;
-#[cfg(test)]
-mod tests;
+
+pub use runner::{
+    auto_resume_scheduled_campaigns_in_conn_at, maybe_auto_resume_scheduled_campaigns,
+    start_campaign_scheduler,
+};
 
 use crate::persist::{body, db_connection};
 use rusqlite::{params, Connection};
@@ -218,6 +221,24 @@ pub fn effective_execution_mode(
         }
     }
     normalize_execution_mode(&campaign.execution_mode)
+}
+
+/// Returns `true` when `pause_reason` represents a recoverable system pause
+/// (`active_hours` window exit or `app_restart` reconciliation) rather than an
+/// explicit user pause, quota guard pause, circuit breaker, or approval gate.
+pub fn is_system_pause_reason(reason: &str) -> bool {
+    let norm = reason.trim().to_ascii_lowercase();
+    if norm.is_empty() || norm == "manual" || norm.starts_with("paused by user") {
+        return false;
+    }
+    norm == "active_hours"
+        || norm == "app_restart"
+        || norm.starts_with("[system:active_hours]")
+        || norm.starts_with("[system:app_restart]")
+        || norm.starts_with("system:active_hours")
+        || norm.starts_with("system:app_restart")
+        || norm.contains("outside configured active hours")
+        || norm.contains("interrupted by app restart")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -608,9 +629,15 @@ pub fn reconcile_interrupted_campaigns_in_conn(conn: &Connection) -> Result<usiz
 }
 
 pub fn reconcile_interrupted_campaigns() {
-    if let Ok(conn) = db_connection().lock() {
-        let _ = reconcile_interrupted_campaigns_in_conn(&conn);
+    let reconciled = if let Ok(conn) = db_connection().lock() {
+        reconcile_interrupted_campaigns_in_conn(&conn).unwrap_or(0)
+    } else {
+        0
+    };
+    if reconciled > 0 {
+        emit_campaigns_changed("");
     }
+    runner::start_campaign_scheduler();
 }
 
 pub fn emit_campaigns_changed(campaign_id: &str) {
@@ -986,8 +1013,13 @@ pub fn pause_agent_campaign(request: Option<Value>) -> Result<Value, String> {
     let req = body(&request).cloned().unwrap_or_else(|| json!({}));
     let cid = req_str(&req, "campaignId", "campaign_id")
         .ok_or_else(|| "campaignId is required.".to_string())?;
-    let reason = req_str(&req, "reason", "reason")
+    let raw_reason = req_str(&req, "reason", "reason")
         .unwrap_or_else(|| "Paused by user.".to_string());
+    let reason = if is_system_pause_reason(&raw_reason) {
+        format!("Paused by user ({raw_reason})")
+    } else {
+        raw_reason
+    };
     runner::signal_stop_campaign(&cid);
     let campaign = {
         let conn = db_connection().lock().map_err(|_| "DB lock poisoned".to_string())?;
@@ -1148,4 +1180,230 @@ pub fn approve_campaign_proposal(request: Option<Value>) -> Result<Value, String
     }
     emit_campaigns_changed(&slice.campaign_id);
     Ok(json!({ "slice": slice, "started": auto_start }))
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+
+    #[test]
+    fn is_system_pause_reason_distinguishes_system_from_manual_and_other_pauses() {
+        assert!(is_system_pause_reason("active_hours"));
+        assert!(is_system_pause_reason("Outside configured active hours window."));
+        assert!(is_system_pause_reason(
+            "[system:active_hours] Outside configured active hours window."
+        ));
+        assert!(is_system_pause_reason("app_restart"));
+        assert!(is_system_pause_reason(
+            "Interrupted by app restart — stage checkpoint preserved; ready to resume."
+        ));
+        assert!(is_system_pause_reason(
+            "[system:app_restart] Interrupted by app restart."
+        ));
+
+        assert!(!is_system_pause_reason(""));
+        assert!(!is_system_pause_reason("   "));
+        assert!(!is_system_pause_reason("manual"));
+        assert!(!is_system_pause_reason("Paused by user"));
+        assert!(!is_system_pause_reason("Paused by user."));
+        assert!(!is_system_pause_reason("Paused by user (active_hours)"));
+        assert!(!is_system_pause_reason(
+            "Proposals awaiting your approval in Campaigns."
+        ));
+        assert!(!is_system_pause_reason(
+            "Circuit breaker tripped after 3 consecutive failed slices."
+        ));
+        assert!(!is_system_pause_reason(
+            "Campaign consumed 20.4% of 'Weekly Limit' (limit 20%)."
+        ));
+    }
+
+    #[test]
+    fn auto_resume_scheduled_campaigns_resumes_active_hours_and_app_restart_within_window() {
+        let store = TempSqliteCampaignStore::new("auto_resume_window", None);
+        let cases = [
+            ("camp-ah-msg", "Outside configured active hours window.", Some(22), Some(7)),
+            ("camp-ah-key", "active_hours", Some(22), Some(7)),
+            (
+                "camp-restart-msg",
+                "Interrupted by app restart — stage checkpoint preserved; ready to resume.",
+                Some(22),
+                Some(7),
+            ),
+            ("camp-restart-unbounded", "app_restart", None, None),
+        ];
+
+        for (id, reason, start_h, end_h) in cases {
+            let mut c = make_campaign(vec![make_focus("f1", "Focus", 1, 2)]);
+            c.id = id.to_string();
+            c.status = "paused".to_string();
+            c.pause_reason = Some(reason.to_string());
+            c.quota_policy.active_window_start_hour = start_h;
+            c.quota_policy.active_window_end_hour = end_h;
+            c.quota_policy.utc_offset_minutes = 0;
+            upsert_campaign_in_conn(&store.conn, &c).unwrap();
+        }
+
+        let h23 = 23 * 3600 * 1000;
+        let resumed =
+            auto_resume_scheduled_campaigns_in_conn_at(&store.conn, h23, |_| None).unwrap();
+        assert_eq!(resumed.len(), 4);
+        for (id, _, _, _) in cases {
+            assert!(resumed.contains(&id.to_string()), "expected {id} to auto-resume");
+            let updated = get_campaign_in_conn(&store.conn, id).unwrap().unwrap();
+            assert_eq!(updated.status, "running");
+            assert!(updated.pause_reason.is_none());
+        }
+    }
+
+    #[test]
+    fn auto_resume_scheduled_campaigns_keeps_system_paused_while_outside_active_hours() {
+        let store = TempSqliteCampaignStore::new("auto_resume_outside", None);
+        for (id, reason) in [
+            ("camp-ah", "Outside configured active hours window."),
+            ("camp-restart-windowed", "app_restart"),
+        ] {
+            let mut c = make_campaign(vec![make_focus("f1", "Focus", 1, 2)]);
+            c.id = id.to_string();
+            c.status = "paused".to_string();
+            c.pause_reason = Some(reason.to_string());
+            c.quota_policy.active_window_start_hour = Some(22);
+            c.quota_policy.active_window_end_hour = Some(7);
+            c.quota_policy.utc_offset_minutes = 0;
+            upsert_campaign_in_conn(&store.conn, &c).unwrap();
+        }
+
+        // 14:00 UTC is outside 22:00..07:00
+        let h14 = 14 * 3600 * 1000;
+        let resumed_outside =
+            auto_resume_scheduled_campaigns_in_conn_at(&store.conn, h14, |_| None).unwrap();
+        assert!(resumed_outside.is_empty());
+        assert_eq!(
+            get_campaign_in_conn(&store.conn, "camp-ah")
+                .unwrap()
+                .unwrap()
+                .status,
+            "paused"
+        );
+        assert_eq!(
+            get_campaign_in_conn(&store.conn, "camp-restart-windowed")
+                .unwrap()
+                .unwrap()
+                .status,
+            "paused"
+        );
+
+        // 23:00 UTC enters 22:00..07:00 -> both resume
+        let h23 = 23 * 3600 * 1000;
+        let resumed_inside =
+            auto_resume_scheduled_campaigns_in_conn_at(&store.conn, h23, |_| None).unwrap();
+        assert_eq!(resumed_inside.len(), 2);
+        assert_eq!(
+            get_campaign_in_conn(&store.conn, "camp-ah")
+                .unwrap()
+                .unwrap()
+                .status,
+            "running"
+        );
+        assert_eq!(
+            get_campaign_in_conn(&store.conn, "camp-restart-windowed")
+                .unwrap()
+                .unwrap()
+                .status,
+            "running"
+        );
+    }
+
+    #[test]
+    fn auto_resume_scheduled_campaigns_never_resumes_manual_or_non_system_pauses() {
+        let store = TempSqliteCampaignStore::new("auto_resume_manual", None);
+        let manual_cases: [(&str, Option<&str>); 6] = [
+            ("camp-user-dot", Some("Paused by user.")),
+            ("camp-user", Some("Paused by user")),
+            ("camp-manual", Some("manual")),
+            ("camp-none", None),
+            ("camp-empty", Some("")),
+            ("camp-approval", Some("Proposals awaiting your approval in Campaigns.")),
+        ];
+
+        for (id, reason) in manual_cases {
+            let mut c = make_campaign(vec![make_focus("f1", "Focus", 1, 2)]);
+            c.id = id.to_string();
+            c.status = "paused".to_string();
+            c.pause_reason = reason.map(ToString::to_string);
+            c.quota_policy.active_window_start_hour = Some(22);
+            c.quota_policy.active_window_end_hour = Some(7);
+            c.quota_policy.utc_offset_minutes = 0;
+            upsert_campaign_in_conn(&store.conn, &c).unwrap();
+        }
+
+        let h23 = 23 * 3600 * 1000;
+        let resumed =
+            auto_resume_scheduled_campaigns_in_conn_at(&store.conn, h23, |_| None).unwrap();
+        assert!(resumed.is_empty());
+
+        for (id, expected_reason) in manual_cases {
+            let persisted = get_campaign_in_conn(&store.conn, id).unwrap().unwrap();
+            assert_eq!(persisted.status, "paused", "{id} must stay paused");
+            assert_eq!(persisted.pause_reason.as_deref(), expected_reason);
+        }
+    }
+
+    #[test]
+    fn auto_resume_scheduled_campaigns_respects_quota_guards_and_circuit_breaker() {
+        let store = TempSqliteCampaignStore::new("auto_resume_guards", None);
+
+        let mut c_quota = make_campaign(vec![make_focus("f1", "Focus", 1, 2)]);
+        c_quota.id = "camp-quota".to_string();
+        c_quota.status = "paused".to_string();
+        c_quota.pause_reason = Some("Outside configured active hours window.".to_string());
+        c_quota.quota_policy.active_window_start_hour = Some(22);
+        c_quota.quota_policy.active_window_end_hour = Some(7);
+        upsert_campaign_in_conn(&store.conn, &c_quota).unwrap();
+
+        let mut c_cb = make_campaign(vec![make_focus("f1", "Focus", 1, 2)]);
+        c_cb.id = "camp-cb".to_string();
+        c_cb.status = "paused".to_string();
+        c_cb.pause_reason = Some("app_restart".to_string());
+        c_cb.consecutive_failures = 3;
+        c_cb.quota_policy.max_consecutive_failures = 3;
+        c_cb.quota_policy.active_window_start_hour = Some(22);
+        c_cb.quota_policy.active_window_end_hour = Some(7);
+        upsert_campaign_in_conn(&store.conn, &c_cb).unwrap();
+
+        let exhausted_quota = make_quota_status(
+            vec![QuotaWindow {
+                name: "Weekly Limit".to_string(),
+                usage_percent: 100.0,
+                remaining_fraction: 0.0,
+                resets_at: Some("2026-12-13T00:00:00Z".to_string()),
+                time_until_reset_ms: Some(100_000),
+                is_exhausted: true,
+            }],
+            0.0,
+        );
+
+        let h23 = 23 * 3600 * 1000;
+        let resumed = auto_resume_scheduled_campaigns_in_conn_at(&store.conn, h23, |_| {
+            Some(exhausted_quota.clone())
+        })
+        .unwrap();
+        assert!(resumed.is_empty());
+
+        let q_after = get_campaign_in_conn(&store.conn, "camp-quota").unwrap().unwrap();
+        assert_eq!(q_after.status, "paused");
+        assert!(q_after
+            .pause_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("exhausted"));
+
+        let cb_after = get_campaign_in_conn(&store.conn, "camp-cb").unwrap().unwrap();
+        assert_eq!(cb_after.status, "paused");
+        assert!(cb_after
+            .pause_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("Circuit breaker"));
+    }
 }

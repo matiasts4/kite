@@ -1282,6 +1282,7 @@ mod tests {
             default_provider_options: Vec::new(),
             place_display_names: Vec::new(),
             disabled_plugin_ids: Vec::new(),
+            proactive_posture: None,
         }
     }
 

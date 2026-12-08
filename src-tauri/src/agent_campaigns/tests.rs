@@ -1384,3 +1384,27 @@ fn extract_odd_taste_profile_parses_dislikes_preferences_and_open_tasks_bounded(
 
     let _ = fs::remove_dir_all(&repo);
 }
+
+#[test]
+fn campaign_scout_and_judge_prompts_enforce_builder_proposal_language() {
+    let focus = make_focus("focus-lang", "Language Focus", 1, 2);
+    let camp = make_campaign(vec![focus.clone()]);
+    let corpus = super::debate::OddCorpusSummary::default();
+    let prop = sample_proposal("focus-lang", "Propuesta de prueba");
+
+    let expected_lang = crate::agent_mind::memory::resolve_builder_proposal_language();
+    let scout = super::debate::build_scout_prompt(&camp, &focus, &corpus);
+    assert!(scout.contains(&format!("in {expected_lang}")));
+
+    let revise = super::debate::build_scout_revise_prompt(
+        &camp,
+        &focus,
+        &prop,
+        &["obj".to_string()],
+        &["guard".to_string()],
+    );
+    assert!(revise.contains(&format!("in {expected_lang}")));
+
+    let judge = super::debate::build_judge_prompt("skeptic", &focus, &prop, "fn demo() {}");
+    assert!(judge.contains(&format!("in {expected_lang}")));
+}

@@ -961,6 +961,15 @@ Here are findings:
         assert!(suffix.contains("No me convence usar modales pesados"));
         assert!(suffix.contains("Prefiero tarjetas inline compactas"));
         assert!(suffix.contains("Old Dismissed Idea"));
+        assert!(suffix.contains("Write all user-facing fields (`title`, `why`, `ask`) in Spanish"));
+
+        fs::write(root.join("user.txt"), "Language: English\n").unwrap();
+        let suffix_en = build_look_around_instruction_suffix_with_workspace_at(
+            &root,
+            &agent_id,
+            Some(&ws),
+        );
+        assert!(suffix_en.contains("Write all user-facing fields (`title`, `why`, `ask`) in English"));
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&ws);

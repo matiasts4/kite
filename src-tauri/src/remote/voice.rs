@@ -39,9 +39,6 @@ const ELEVENLABS_MODEL: &str = "eleven_v4_turbo";
 const DEFAULT_ELEVENLABS_STABILITY: f64 = 0.5;
 const DEFAULT_ELEVENLABS_SIMILARITY: f64 = 0.8;
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct DesktopVoiceSettings {
     pub grok_base_url: String,
@@ -336,6 +333,13 @@ pub async fn handle_voice(ctx: &RpcContext, method: &str, params: Value) -> Resu
         "voice.tts" => handle_voice_tts(params).await,
         "voice.argos.turn" => handle_argos_turn(ctx, params).await,
         "voice.realtime.start" => {
+            if crate::voice_realtime::is_realtime_busy_for_remote() {
+                return Ok(json!({
+                    "ok": false,
+                    "error": "desktop_voice_session_active",
+                    "status": crate::voice_realtime::voice_realtime_status().await,
+                }));
+            }
             let res = crate::voice_realtime::voice_realtime_connect(
                 None,
                 opt_str(&params, "voice"),
@@ -347,6 +351,7 @@ pub async fn handle_voice(ctx: &RpcContext, method: &str, params: Value) -> Resu
                 opt_str(&params, "provider"),
                 None,
                 None,
+                Some(false),
             )
             .await;
             let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(false);
@@ -366,6 +371,12 @@ pub async fn handle_voice(ctx: &RpcContext, method: &str, params: Value) -> Resu
             Ok(out)
         }
         "voice.realtime.audio" => {
+            if crate::voice_realtime::is_realtime_desktop_active() {
+                return Ok(json!({
+                    "ok": false,
+                    "error": "desktop_voice_session_active",
+                }));
+            }
             let raw_b64 = req_str(&params, "pcm16Base64")?;
             let bytes = decode_bounded_audio(&raw_b64)?;
             if bytes.len() % 2 != 0 {
@@ -390,6 +401,12 @@ pub async fn handle_voice(ctx: &RpcContext, method: &str, params: Value) -> Resu
             Ok(json!({ "ok": res.get("ok").and_then(Value::as_bool).unwrap_or(false) }))
         }
         "voice.realtime.truncate" => {
+            if crate::voice_realtime::is_realtime_desktop_active() {
+                return Ok(json!({
+                    "ok": false,
+                    "error": "desktop_voice_session_active",
+                }));
+            }
             let item_id = req_str(&params, "itemId")?;
             let audio_end_ms = params
                 .get("audioEndMs")
@@ -399,6 +416,12 @@ pub async fn handle_voice(ctx: &RpcContext, method: &str, params: Value) -> Resu
             Ok(json!({ "ok": res.get("ok").and_then(Value::as_bool).unwrap_or(false) }))
         }
         "voice.realtime.stop" => {
+            if crate::voice_realtime::is_realtime_desktop_active() {
+                return Ok(json!({
+                    "ok": false,
+                    "error": "desktop_voice_session_active",
+                }));
+            }
             let _ = crate::voice_realtime::voice_realtime_disconnect().await;
             Ok(json!({ "ok": true }))
         }
@@ -1540,7 +1563,7 @@ fn transcode_audio_to_wav_ffmpeg(input_bytes: &[u8], ext: &str) -> Result<Vec<u8
     std::fs::write(&in_path, input_bytes)
         .map_err(|e| format!("Failed writing audio buffer for transcoding: {e}"))?;
 
-    let mut cmd = std::process::Command::new("ffmpeg");
+    let mut cmd = crate::hidden_exec::hidden_command("ffmpeg");
     cmd.args([
         "-y",
         "-hide_banner",
@@ -1551,11 +1574,6 @@ fn transcode_audio_to_wav_ffmpeg(input_bytes: &[u8], ext: &str) -> Result<Vec<u8
     .arg(&in_path)
     .args(["-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le"])
     .arg(&out_path);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
     let output = cmd.output().map_err(|_| {
         "Offline STT received compressed mobile audio without ffmpeg installed; configure a Cloud STT key (xAI/OpenAI) or install ffmpeg.".to_string()
     })?;

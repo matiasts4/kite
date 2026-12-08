@@ -1,0 +1,16 @@
+[package]
+name = "kite-native-agent"
+version = "0.1.0"
+edition = "2021"
+description = "Native Rust agent types, compaction, HTTPS/SSE provider adapters, and workspace-sandboxed tools for Kite Code"
+
+[dependencies]
+kite-ctx = { path = "../kite-ctx" }
+kite-exec = { path = "../kite-exec" }
+reqwest = { version = "0.12", features = ["json", "blocking", "multipart"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }
+uuid = { version = "1", features = ["v4", "v5"] }

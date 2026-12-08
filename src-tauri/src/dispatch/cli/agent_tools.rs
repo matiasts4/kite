@@ -20,15 +20,32 @@ pub fn tool_family_for_command(cmd: &AgentToolCommand) -> &'static str {
         AgentToolCommand::Browser { .. } => "browser",
         AgentToolCommand::Android { .. } => "android",
         AgentToolCommand::Show { .. } => "show",
+        AgentToolCommand::MemorySaveObservation { .. }
+        | AgentToolCommand::MemorySearchProject { .. }
+        | AgentToolCommand::MemoryGetObservation { .. }
+        | AgentToolCommand::MemoryProjectContext { .. }
+        | AgentToolCommand::MemoryRelate { .. }
+        | AgentToolCommand::MemoryPin { .. }
+        | AgentToolCommand::MemoryReviewQueue { .. }
+        | AgentToolCommand::MemoryMarkReviewed { .. }
+        | AgentToolCommand::MemorySessionSummary { .. } => "memory",
     }
 }
 
 fn describe_agent_tool_command(cmd: &AgentToolCommand) -> String {
     match cmd {
-        AgentToolCommand::TasksList { state, label, .. } => format!(
-            "kite_tasks.list (state={}, label={})",
+        AgentToolCommand::TasksList {
+            state,
+            label,
+            project,
+            odd_path,
+            ..
+        } => format!(
+            "kite_tasks.list (state={}, label={}, project={}, odd={})",
             state.as_deref().unwrap_or("*"),
-            label.as_deref().unwrap_or("*")
+            label.as_deref().unwrap_or("*"),
+            project.as_deref().unwrap_or("*"),
+            odd_path.as_deref().unwrap_or("*")
         ),
         AgentToolCommand::TasksGet { id } => format!("kite_tasks.get id={id}"),
         AgentToolCommand::TasksCreate { title, state, .. } => format!(
@@ -131,6 +148,63 @@ fn describe_agent_tool_command(cmd: &AgentToolCommand) -> String {
                 format!("kite_show.{action} pane={pane}")
             }
         }
+        AgentToolCommand::MemorySaveObservation {
+            title,
+            obs_type,
+            project_key,
+            ..
+        } => format!(
+            "kite_memory.save_observation project={} type={} title=\"{}\"",
+            project_key.as_deref().unwrap_or("auto"),
+            obs_type.as_deref().unwrap_or("note"),
+            title.as_deref().unwrap_or("(auto)").chars().take(60).collect::<String>()
+        ),
+        AgentToolCommand::MemorySearchProject {
+            query,
+            project_key,
+            ..
+        } => format!(
+            "kite_memory.search_project project={} query=\"{}\"",
+            project_key.as_deref().unwrap_or("auto"),
+            query.as_deref().unwrap_or("").chars().take(60).collect::<String>()
+        ),
+        AgentToolCommand::MemoryGetObservation { id, project_key } => format!(
+            "kite_memory.get_observation id={id} project={}",
+            project_key.as_deref().unwrap_or("auto")
+        ),
+        AgentToolCommand::MemoryProjectContext {
+            max_chars,
+            project_key,
+        } => format!(
+            "kite_memory.project_context project={} max_chars={max_chars}",
+            project_key.as_deref().unwrap_or("auto")
+        ),
+        AgentToolCommand::MemoryRelate {
+            source_id,
+            target_id,
+            relation,
+            ..
+        } => format!("kite_memory.relate {source_id}->{target_id} ({relation})"),
+        AgentToolCommand::MemoryPin { id, pinned, .. } => {
+            format!("kite_memory.pin id={id} pinned={pinned}")
+        }
+        AgentToolCommand::MemoryReviewQueue { project_key, .. } => format!(
+            "kite_memory.review_queue project={}",
+            project_key.as_deref().unwrap_or("auto")
+        ),
+        AgentToolCommand::MemoryMarkReviewed { id, project_key } => format!(
+            "kite_memory.mark_reviewed id={id} project={}",
+            project_key.as_deref().unwrap_or("auto")
+        ),
+        AgentToolCommand::MemorySessionSummary {
+            session_id,
+            project_key,
+            ..
+        } => format!(
+            "kite_memory.session_summary project={} session={}",
+            project_key.as_deref().unwrap_or("auto"),
+            session_id.as_deref().unwrap_or("auto")
+        ),
     }
 }
 
@@ -160,6 +234,53 @@ pub fn check_agent_tool_policy(
     }
 }
 
+fn is_read_only_agent_tool_call(tool_name: &str, detail: &str) -> bool {
+    let tool = tool_name.trim().to_ascii_lowercase();
+    if matches!(
+        tool.as_str(),
+        "kite_ctx" | "kite_batch_search" | "kite_outline" | "kite_read_slices" | "kite_diff"
+    ) {
+        return true;
+    }
+    let op = detail.trim().to_ascii_lowercase();
+    let head = op.split_whitespace().next().unwrap_or("");
+    let verb = head.rsplit('.').next().unwrap_or(head);
+    if tool == "kite_tasks" {
+        return matches!(verb, "list" | "get");
+    }
+    if tool == "kite_memory" {
+        return matches!(
+            verb,
+            "read"
+                | "search"
+                | "search_project"
+                | "project_context"
+                | "get_observation"
+                | "review_queue"
+                | "list_topics"
+                | "list_learned"
+        );
+    }
+    matches!(
+        verb,
+        "list"
+            | "read"
+            | "get"
+            | "status"
+            | "search"
+            | "read_compact"
+            | "file_diff"
+            | "discover"
+            | "snapshot"
+            | "logs"
+            | "errors"
+            | "view"
+            | "digest"
+            | "list_slices"
+            | "list_topics"
+    )
+}
+
 pub fn check_agent_tool_policy_interactive(
     agent_id: Option<&str>,
     thread_id: Option<&str>,
@@ -182,10 +303,24 @@ pub fn check_agent_tool_policy_interactive(
             "Policy denied: tool family '{family}' is set to 'deny' for agent '{aid}'."
         )),
         "ask" => {
+            let is_full_access = crate::persist::list_agents_snapshot()
+                .into_iter()
+                .find(|a| a.id == aid)
+                .and_then(|a| a.default_mode)
+                .is_some_and(|m| m.trim().eq_ignore_ascii_case("fullAccess"));
+            if is_full_access {
+                return Ok("allow");
+            }
             let clean_tid = thread_id
                 .map(str::trim)
                 .map(|s| s.strip_prefix("thread:").unwrap_or(s).trim())
                 .filter(|s| !s.is_empty());
+            if clean_tid.is_some_and(crate::chat::runtime::pipeline::is_thread_proposal_approved) {
+                return Ok("allow");
+            }
+            if is_read_only_agent_tool_call(tool_name, detail) {
+                return Ok("allow");
+            }
             let Some(tid) = clean_tid else {
                 return Err(format!(
                     "Policy denied: tool family '{family}' is set to 'ask' for agent '{aid}', and no active thread session is available for interactive approval."
@@ -368,6 +503,71 @@ pub fn execute_agent_tool_with_caller(
     result
 }
 
+fn filter_task_issues(
+    issues: Vec<Value>,
+    state: Option<&str>,
+    label: Option<&str>,
+    project: Option<&str>,
+    odd_path: Option<&str>,
+    limit: usize,
+) -> Vec<Value> {
+    let state_filter = state.map(str::trim).filter(|s| !s.is_empty());
+    let label_filter = label.map(str::trim).filter(|s| !s.is_empty());
+    let project_filter = project.map(str::trim).filter(|s| !s.is_empty());
+    let odd_filter = odd_path
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.replace('\\', "/").to_ascii_lowercase());
+
+    issues
+        .into_iter()
+        .filter(|issue| {
+            if let Some(st) = state_filter {
+                let actual = issue.get("state").and_then(Value::as_str).unwrap_or("");
+                if !actual.eq_ignore_ascii_case(st) {
+                    return false;
+                }
+            }
+            if let Some(lbl) = label_filter {
+                let has_lbl = issue
+                    .get("labels")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| {
+                        arr.iter()
+                            .any(|l| l.as_str().is_some_and(|s| s.eq_ignore_ascii_case(lbl)))
+                    });
+                if !has_lbl {
+                    return false;
+                }
+            }
+            if let Some(proj) = project_filter {
+                let actual = issue
+                    .get("projectId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if !actual.eq_ignore_ascii_case(proj) {
+                    return false;
+                }
+            }
+            if let Some(ref norm_odd) = odd_filter {
+                let actual = issue
+                    .get("oddPath")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .replace('\\', "/")
+                    .to_ascii_lowercase();
+                if actual.is_empty() || (actual != *norm_odd && !actual.contains(norm_odd.as_str())) {
+                    return false;
+                }
+            }
+            true
+        })
+        .take(limit.clamp(1, 100))
+        .collect()
+}
+
 fn execute_agent_tool_inner(
     cmd: &AgentToolCommand,
     agent_id: Option<&str>,
@@ -375,40 +575,27 @@ fn execute_agent_tool_inner(
     workspace: Option<&Path>,
 ) -> Result<Value, String> {
     match cmd {
-        AgentToolCommand::TasksList { state, label, limit } => {
+        AgentToolCommand::TasksList {
+            state,
+            label,
+            project,
+            odd_path,
+            limit,
+        } => {
             let snap = crate::tickets::ticket_snapshot();
             let issues = snap
                 .get("issues")
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            let filtered: Vec<Value> = issues
-                .into_iter()
-                .filter(|issue| {
-                    if let Some(st) = state.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        let actual = issue.get("state").and_then(Value::as_str).unwrap_or("");
-                        if !actual.eq_ignore_ascii_case(st) {
-                            return false;
-                        }
-                    }
-                    if let Some(lbl) = label.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        let has_lbl = issue
-                            .get("labels")
-                            .and_then(Value::as_array)
-                            .is_some_and(|arr| {
-                                arr.iter().any(|l| {
-                                    l.as_str()
-                                        .is_some_and(|s| s.eq_ignore_ascii_case(lbl))
-                                })
-                            });
-                        if !has_lbl {
-                            return false;
-                        }
-                    }
-                    true
-                })
-                .take((*limit).clamp(1, 100))
-                .collect();
+            let filtered = filter_task_issues(
+                issues,
+                state.as_deref(),
+                label.as_deref(),
+                project.as_deref(),
+                odd_path.as_deref(),
+                *limit,
+            );
             Ok(json!({ "tasks": filtered, "count": filtered.len() }))
         }
         AgentToolCommand::TasksGet { id } => {
@@ -438,6 +625,7 @@ fn execute_agent_tool_inner(
             state,
             priority,
             labels,
+            project,
             odd_path,
             source_agent,
             source_thread_id,
@@ -457,6 +645,10 @@ fn execute_agent_tool_inner(
                         Some(trimmed.to_string())
                     }
                 });
+            let clean_project = project
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let res = crate::tickets::ticket_call(Some(json!({
                 "tool": "save_issue",
                 "title": title,
@@ -464,6 +656,7 @@ fn execute_agent_tool_inner(
                 "state": state.as_deref().unwrap_or("To Do"),
                 "priority": priority.as_deref().unwrap_or("Medium"),
                 "labels": labels,
+                "projectId": clean_project,
                 "oddPath": odd_path,
                 "sourceAgent": resolved_agent,
                 "sourceThreadId": resolved_thread,
@@ -485,6 +678,8 @@ fn execute_agent_tool_inner(
             state,
             priority,
             labels,
+            project,
+            odd_path,
         } => {
             let mut payload = serde_json::Map::new();
             payload.insert("tool".into(), json!("save_issue"));
@@ -503,6 +698,12 @@ fn execute_agent_tool_inner(
             }
             if let Some(l) = labels {
                 payload.insert("labels".into(), json!(l));
+            }
+            if let Some(proj) = project.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                payload.insert("projectId".into(), json!(proj));
+            }
+            if let Some(odd) = odd_path {
+                payload.insert("oddPath".into(), json!(odd));
             }
             if let Some(sa) = resolve_agent_handle(agent_id) {
                 payload.insert("sourceAgent".into(), json!(sa));
@@ -1090,6 +1291,278 @@ fn execute_agent_tool_inner(
                 )),
             }
         }
+        AgentToolCommand::MemorySaveObservation { .. }
+        | AgentToolCommand::MemorySearchProject { .. }
+        | AgentToolCommand::MemoryGetObservation { .. }
+        | AgentToolCommand::MemoryProjectContext { .. }
+        | AgentToolCommand::MemoryRelate { .. }
+        | AgentToolCommand::MemoryPin { .. }
+        | AgentToolCommand::MemoryReviewQueue { .. }
+        | AgentToolCommand::MemoryMarkReviewed { .. }
+        | AgentToolCommand::MemorySessionSummary { .. } => {
+            let engine = ContextEngine::open_default()
+                .map_err(|e| format!("Failed to open kite-ctx project memory store: {e}"))?;
+            execute_project_memory_tool_with_engine(&engine, cmd, agent_id, caller_from, workspace)
+        }
+    }
+}
+
+fn resolve_cli_project_key(
+    project_key: Option<&str>,
+    agent_id: Option<&str>,
+    workspace: Option<&Path>,
+) -> Result<String, String> {
+    let roots = crate::agents::resolve_agent_authorized_roots(agent_id, workspace);
+    if let Some(pk) = project_key.map(str::trim).filter(|s| !s.is_empty()) {
+        let norm_pk = kite_ctx::normalize_project_slug(pk);
+        if !roots.is_empty()
+            && !roots
+                .iter()
+                .any(|r| kite_ctx::derive_project_key(r) == norm_pk)
+        {
+            return Err(format!(
+                "Permission denied: project_key '{norm_pk}' is outside the authorized agent Places."
+            ));
+        }
+        return Ok(norm_pk);
+    }
+    if let Some(ws) = workspace {
+        return Ok(kite_ctx::derive_project_key(ws));
+    }
+    if let Some(first) = roots.first() {
+        return Ok(kite_ctx::derive_project_key(first));
+    }
+    Ok(std::env::current_dir()
+        .ok()
+        .as_deref()
+        .map(kite_ctx::derive_project_key)
+        .unwrap_or_else(|| "default-workspace".to_string()))
+}
+
+fn execute_project_memory_tool_with_engine(
+    engine: &ContextEngine,
+    cmd: &AgentToolCommand,
+    agent_id: Option<&str>,
+    caller_from: &str,
+    workspace: Option<&Path>,
+) -> Result<Value, String> {
+    let pm = engine.project_memory();
+    let caller_sid = {
+        let trimmed = caller_from.trim();
+        let stripped = trimmed.strip_prefix("thread:").unwrap_or(trimmed).trim();
+        if stripped.is_empty() {
+            None
+        } else {
+            Some(stripped.to_string())
+        }
+    };
+    match cmd {
+        AgentToolCommand::MemorySaveObservation {
+            title,
+            content,
+            obs_type,
+            topic_key,
+            source_ref,
+            pinned,
+            project_key,
+            session_id,
+            agent_id: explicit_agent_id,
+        } => {
+            let eff_aid = explicit_agent_id.as_deref().or(agent_id);
+            let pk = resolve_cli_project_key(project_key.as_deref(), eff_aid, workspace)?;
+            let raw_content = content.as_deref().map(str::trim).unwrap_or("");
+            let raw_title = title.as_deref().map(str::trim).unwrap_or("");
+            if raw_title.is_empty() && raw_content.is_empty() {
+                return Err(
+                    "kite_memory save_observation requires non-empty title and/or content."
+                        .to_string(),
+                );
+            }
+            let resolved_title = if raw_title.is_empty() {
+                raw_content
+                    .lines()
+                    .next()
+                    .unwrap_or("Project note")
+                    .chars()
+                    .take(120)
+                    .collect::<String>()
+            } else {
+                raw_title.to_string()
+            };
+            let resolved_content = if raw_content.is_empty() {
+                resolved_title.clone()
+            } else {
+                raw_content.to_string()
+            };
+            let resolved_obs_type = obs_type
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("note")
+                .to_string();
+            let resolved_topic = topic_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let resolved_ref = source_ref.as_deref().unwrap_or("").trim().to_string();
+            let resolved_agent = resolve_agent_handle(eff_aid);
+            let resolved_session = session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or(caller_sid);
+            let outcome = pm
+                .save_observation(kite_ctx::SaveObservationInput {
+                    project_key: pk,
+                    scope: "project".to_string(),
+                    obs_type: resolved_obs_type,
+                    topic_key: resolved_topic,
+                    title: resolved_title,
+                    content: resolved_content,
+                    source_kind: "manual".to_string(),
+                    source_ref: resolved_ref,
+                    source_agent: resolved_agent,
+                    session_id: resolved_session,
+                    pinned: *pinned,
+                    status: None,
+                })
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(outcome).map_err(|e| e.to_string())
+        }
+        AgentToolCommand::MemorySearchProject {
+            query,
+            obs_type,
+            status,
+            include_superseded,
+            limit,
+            project_key,
+        } => {
+            let pk = resolve_cli_project_key(project_key.as_deref(), agent_id, workspace)?;
+            let capped = (*limit).clamp(1, 200);
+            let rows = pm
+                .search_observations(
+                    &pk,
+                    query.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                    obs_type.as_deref(),
+                    status.as_deref(),
+                    *include_superseded,
+                    capped,
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(json!({
+                "projectKey": pk,
+                "count": rows.len(),
+                "observations": rows,
+            }))
+        }
+        AgentToolCommand::MemoryGetObservation { id, project_key } => {
+            let pk = resolve_cli_project_key(project_key.as_deref(), agent_id, workspace)?;
+            let detail = pm
+                .get_observation_for_project(*id, Some(&pk))
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("Project memory observation {id} not found."))?;
+            serde_json::to_value(detail).map_err(|e| e.to_string())
+        }
+        AgentToolCommand::MemoryProjectContext {
+            max_chars,
+            project_key,
+        } => {
+            let pk = resolve_cli_project_key(project_key.as_deref(), agent_id, workspace)?;
+            let digest = pm
+                .get_project_context(&pk, (*max_chars).min(32_000))
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(digest).map_err(|e| e.to_string())
+        }
+        AgentToolCommand::MemoryRelate {
+            source_id,
+            target_id,
+            relation,
+            reason,
+            evidence,
+            confidence_bits,
+            project_key,
+        } => {
+            let pk = resolve_cli_project_key(project_key.as_deref(), agent_id, workspace)?;
+            let confidence = confidence_bits.map(f64::from_bits).unwrap_or(1.0);
+            let rel = pm
+                .add_relation_for_project(
+                    *source_id,
+                    *target_id,
+                    relation,
+                    reason.as_deref().unwrap_or(""),
+                    evidence.as_deref().unwrap_or(""),
+                    confidence,
+                    "confirmed",
+                    Some(&pk),
+                )
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(rel).map_err(|e| e.to_string())
+        }
+        AgentToolCommand::MemoryPin {
+            id,
+            pinned,
+            project_key,
+        } => {
+            let pk = resolve_cli_project_key(project_key.as_deref(), agent_id, workspace)?;
+            let updated = pm
+                .pin_observation_for_project(*id, *pinned, Some(&pk))
+                .map_err(|e| e.to_string())?;
+            if !updated {
+                return Err(format!("Project memory observation {id} not found."));
+            }
+            Ok(json!({ "ok": true, "id": id, "pinned": pinned }))
+        }
+        AgentToolCommand::MemoryReviewQueue { limit, project_key } => {
+            let pk = resolve_cli_project_key(project_key.as_deref(), agent_id, workspace)?;
+            let rows = pm
+                .list_review_queue(&pk, kite_ctx::now_unix_secs(), (*limit).clamp(1, 200))
+                .map_err(|e| e.to_string())?;
+            Ok(json!({
+                "projectKey": pk,
+                "count": rows.len(),
+                "observations": rows,
+            }))
+        }
+        AgentToolCommand::MemoryMarkReviewed { id, project_key } => {
+            let pk = resolve_cli_project_key(project_key.as_deref(), agent_id, workspace)?;
+            let updated = pm
+                .mark_reviewed_for_project(*id, Some(&pk))
+                .map_err(|e| e.to_string())?;
+            if !updated {
+                return Err(format!("Project memory observation {id} not found."));
+            }
+            Ok(json!({ "ok": true, "id": id }))
+        }
+        AgentToolCommand::MemorySessionSummary {
+            session_id,
+            title,
+            content,
+            project_key,
+            agent_id: explicit_agent_id,
+        } => {
+            let eff_aid = explicit_agent_id.as_deref().or(agent_id);
+            let pk = resolve_cli_project_key(project_key.as_deref(), eff_aid, workspace)?;
+            let clean_title = title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Session summary");
+            let sid = session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or(caller_sid)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let resolved_agent = resolve_agent_handle(eff_aid);
+            let saved = pm
+                .save_session_summary(&sid, &pk, resolved_agent.as_deref(), clean_title, content)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(saved).map_err(|e| e.to_string())
+        }
+        _ => Err("Unsupported command for project memory executor.".to_string()),
     }
 }
 
@@ -1113,10 +1586,28 @@ mod tests {
         assert!(!err.contains("approved=true"), "self-bypass hint must be gone: {err}");
         assert!(err.contains("Policy denied"));
 
-        let cmd = AgentToolCommand::TasksList {
+        let read_cmd = AgentToolCommand::TasksList {
             state: None,
             label: None,
+            project: None,
+            odd_path: None,
             limit: 5,
+        };
+        assert!(
+            execute_agent_tool(&read_cmd, Some(&aid), "", None, true).is_ok(),
+            "read-only kite_tasks.list must pass under 'ask' policy"
+        );
+
+        let cmd = AgentToolCommand::TasksCreate {
+            title: "Policy headless check".to_string(),
+            description: String::new(),
+            state: None,
+            priority: None,
+            labels: Vec::new(),
+            project: None,
+            odd_path: None,
+            source_agent: None,
+            source_thread_id: None,
         };
         let exec_err = execute_agent_tool(&cmd, Some(&aid), "", None, true)
             .expect_err("headless execution with no thread_id must fail closed");
@@ -1161,10 +1652,16 @@ mod tests {
             }
         });
 
-        let cmd = AgentToolCommand::TasksList {
+        let cmd = AgentToolCommand::TasksCreate {
+            title: "Interactive policy test".to_string(),
+            description: String::new(),
             state: None,
-            label: None,
-            limit: 3,
+            priority: None,
+            labels: Vec::new(),
+            project: None,
+            odd_path: None,
+            source_agent: None,
+            source_thread_id: None,
         };
         let res = execute_agent_tool(&cmd, Some(&aid), &format!("thread:{tid}"), None, false);
         responder_allow.join().unwrap();
@@ -1232,5 +1729,360 @@ mod tests {
         );
 
         threads().lock().unwrap().retain(|t| t.get("id").and_then(Value::as_str) != Some(tid.as_str()));
+    }
+
+    #[test]
+    fn interactive_policy_auto_allows_full_access_approved_thread_and_read_only_while_blocking_deny() {
+        let created = crate::agents::create_agent(Some(json!({
+            "name": "Policy Agent",
+            "engine": "antigravity",
+            "brief": "Checks fullAccess & thread grant",
+            "defaultMode": "fullAccess"
+        })));
+        let full_aid = created["id"].as_str().unwrap().to_string();
+        let mut full_cfg = AgentAutonomyConfig::default();
+        full_cfg.tool_policies.insert("teammate".into(), "ask".into());
+        full_cfg.tool_policies.insert("shell".into(), "deny".into());
+        save_agent_autonomy_config(&full_aid, &full_cfg).unwrap();
+
+        // fullAccess bypasses "ask" even without thread_id
+        assert_eq!(
+            check_agent_tool_policy_interactive(
+                Some(&full_aid),
+                None,
+                "teammate",
+                "kite_teammate",
+                "delegate"
+            )
+            .unwrap(),
+            "allow"
+        );
+        // Explicit "deny" still blocks even in fullAccess
+        let deny_err = check_agent_tool_policy_interactive(
+            Some(&full_aid),
+            None,
+            "shell",
+            "bash",
+            "ls",
+        )
+        .unwrap_err();
+        assert!(deny_err.contains("set to 'deny'"));
+
+        // Supervised agent with thread_proposal_approved bypasses "ask" for teammate delegation
+        let sup_aid = format!("ag-sup-{}", Uuid::new_v4());
+        let mut sup_cfg = AgentAutonomyConfig::default();
+        sup_cfg.tool_policies.insert("teammate".into(), "ask".into());
+        save_agent_autonomy_config(&sup_aid, &sup_cfg).unwrap();
+        let tid = format!("th-sup-{}", Uuid::new_v4());
+        crate::chat::runtime::pipeline::grant_thread_proposal_approval(&tid);
+        assert_eq!(
+            check_agent_tool_policy_interactive(
+                Some(&sup_aid),
+                Some(&tid),
+                "teammate",
+                "kite_teammate",
+                "delegate"
+            )
+            .unwrap(),
+            "allow"
+        );
+        // Read-only kite_ctx bypasses "ask" even without thread_id
+        assert_eq!(
+            check_agent_tool_policy_interactive(
+                Some(&sup_aid),
+                None,
+                "teammate",
+                "kite_ctx",
+                "read_compact"
+            )
+            .unwrap(),
+            "allow"
+        );
+        crate::chat::runtime::pipeline::clear_session_auto_approved(&tid);
+
+        crate::persist::agents().lock().unwrap().retain(|a| a.id != full_aid);
+        let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&full_aid));
+    }
+
+    #[test]
+    fn read_only_policy_boundary_gates_tasks_and_project_memory_mutations() {
+        assert!(is_read_only_agent_tool_call("kite_tasks", "list"));
+        assert!(is_read_only_agent_tool_call("kite_tasks", "get"));
+        assert!(!is_read_only_agent_tool_call("kite_tasks", "create"));
+        assert!(!is_read_only_agent_tool_call("kite_tasks", "update"));
+        assert!(!is_read_only_agent_tool_call("kite_tasks", "move_state"));
+
+        // Prefixed describe_agent_tool_command strings (<tool>.<verb> ...)
+        assert!(is_read_only_agent_tool_call(
+            "kite_tasks",
+            "kite_tasks.list (state=*, label=*, project=*, odd=*)"
+        ));
+        assert!(is_read_only_agent_tool_call(
+            "kite_tasks",
+            "kite_tasks.get id=KITE-1"
+        ));
+        assert!(!is_read_only_agent_tool_call(
+            "kite_tasks",
+            "kite_tasks.create title=\"New\" state=To Do"
+        ));
+        assert!(is_read_only_agent_tool_call(
+            "kite_memory",
+            "kite_memory.search_project project=kite query=\"fts\""
+        ));
+        assert!(!is_read_only_agent_tool_call(
+            "kite_memory",
+            "kite_memory.save_observation project=kite type=note title=\"x\""
+        ));
+
+        for ro in [
+            "read",
+            "search",
+            "search_project",
+            "project_context",
+            "get_observation",
+            "review_queue",
+            "list_topics",
+            "list_learned",
+            "kite_memory.project_context project=auto max_chars=4000",
+            "kite_memory.get_observation id=7 project=auto",
+            "kite_memory.review_queue project=auto",
+        ] {
+            assert!(
+                is_read_only_agent_tool_call("kite_memory", ro),
+                "expected kite_memory.{ro} to be read-only"
+            );
+        }
+
+        for mutating in [
+            "add",
+            "save_observation",
+            "relate",
+            "pin",
+            "mark_reviewed",
+            "session_summary",
+            "forget_fact",
+            "write_topic",
+            "kite_memory.relate 1->2 (supersedes)",
+            "kite_memory.pin id=1 pinned=true",
+            "kite_memory.mark_reviewed id=1 project=auto",
+            "kite_memory.session_summary project=auto session=s1",
+        ] {
+            assert!(
+                !is_read_only_agent_tool_call("kite_memory", mutating),
+                "expected kite_memory.{mutating} to require mutation policy check"
+            );
+        }
+    }
+
+    #[test]
+    fn cli_project_memory_commands_round_trip_and_enforce_project_ownership() {
+        let engine = ContextEngine::open_in_memory().unwrap();
+        let pk_a = "cli-proj-a";
+        let pk_b = "cli-proj-b";
+
+        let obs1 = execute_project_memory_tool_with_engine(
+            &engine,
+            &AgentToolCommand::MemorySaveObservation {
+                title: Some("Old Design".to_string()),
+                content: Some("Legacy flat file".to_string()),
+                obs_type: Some("architecture".to_string()),
+                topic_key: Some("arch/store".to_string()),
+                source_ref: Some("odd/ROADMAP.md".to_string()),
+                pinned: false,
+                project_key: Some("CLI Proj A".to_string()),
+                session_id: Some("sess-cli-1".to_string()),
+                agent_id: None,
+            },
+            None,
+            "thread:thr-1",
+            None,
+        )
+        .unwrap();
+        let id1 = obs1["observation"]["id"].as_i64().unwrap();
+        assert_eq!(obs1["observation"]["projectKey"], pk_a);
+
+        let obs2 = execute_project_memory_tool_with_engine(
+            &engine,
+            &AgentToolCommand::MemorySaveObservation {
+                title: Some("New SQLite Design".to_string()),
+                content: Some("FTS5 project memory".to_string()),
+                obs_type: Some("decision".to_string()),
+                topic_key: None,
+                source_ref: None,
+                pinned: true,
+                project_key: Some(pk_a.to_string()),
+                session_id: None,
+                agent_id: None,
+            },
+            None,
+            "",
+            None,
+        )
+        .unwrap();
+        let id2 = obs2["observation"]["id"].as_i64().unwrap();
+
+        let rel = execute_project_memory_tool_with_engine(
+            &engine,
+            &AgentToolCommand::MemoryRelate {
+                source_id: id2,
+                target_id: id1,
+                relation: "supersedes".to_string(),
+                reason: Some("Replaced flat file".to_string()),
+                evidence: Some("v6".to_string()),
+                confidence_bits: Some(0.9f64.to_bits()),
+                project_key: Some(pk_a.to_string()),
+            },
+            None,
+            "",
+            None,
+        )
+        .unwrap();
+        assert_eq!(rel["relation"], "supersedes");
+
+        let found = execute_project_memory_tool_with_engine(
+            &engine,
+            &AgentToolCommand::MemorySearchProject {
+                query: Some("FTS5".to_string()),
+                obs_type: None,
+                status: None,
+                include_superseded: false,
+                limit: 10,
+                project_key: Some(pk_a.to_string()),
+            },
+            None,
+            "",
+            None,
+        )
+        .unwrap();
+        assert_eq!(found["count"], 1);
+        assert_eq!(found["observations"][0]["id"], id2);
+
+        let detail = execute_project_memory_tool_with_engine(
+            &engine,
+            &AgentToolCommand::MemoryGetObservation {
+                id: id2,
+                project_key: Some(pk_a.to_string()),
+            },
+            None,
+            "",
+            None,
+        )
+        .unwrap();
+        assert_eq!(detail["observation"]["id"], id2);
+
+        // Cross-project get/pin/mark_reviewed fail closed
+        assert!(execute_project_memory_tool_with_engine(
+            &engine,
+            &AgentToolCommand::MemoryGetObservation {
+                id: id2,
+                project_key: Some(pk_b.to_string()),
+            },
+            None,
+            "",
+            None,
+        )
+        .is_err());
+        assert!(execute_project_memory_tool_with_engine(
+            &engine,
+            &AgentToolCommand::MemoryPin {
+                id: id2,
+                pinned: false,
+                project_key: Some(pk_b.to_string()),
+            },
+            None,
+            "",
+            None,
+        )
+        .is_err());
+
+        let ctx_digest = execute_project_memory_tool_with_engine(
+            &engine,
+            &AgentToolCommand::MemoryProjectContext {
+                max_chars: 2000,
+                project_key: Some(pk_a.to_string()),
+            },
+            None,
+            "",
+            None,
+        )
+        .unwrap();
+        assert!(ctx_digest["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("New SQLite Design"));
+
+        let sess = execute_project_memory_tool_with_engine(
+            &engine,
+            &AgentToolCommand::MemorySessionSummary {
+                session_id: None,
+                title: Some("Checkpoint".to_string()),
+                content: "Wrapped CLI parity".to_string(),
+                project_key: Some(pk_a.to_string()),
+                agent_id: None,
+            },
+            None,
+            "thread:thr-1",
+            None,
+        )
+        .unwrap();
+        assert_eq!(sess["sessionId"], "thr-1");
+    }
+
+    #[test]
+    fn filter_task_issues_matches_project_id_and_normalized_odd_path() {
+        let issues = vec![
+            json!({
+                "id": "KITE-1",
+                "state": "To Do",
+                "labels": ["roadmap"],
+                "projectId": "proj-Kite",
+                "oddPath": "odd\\tasks\\project-memory-product-owner-and-roadmap.md"
+            }),
+            json!({
+                "id": "KITE-2",
+                "state": "To Do",
+                "labels": ["roadmap"],
+                "projectId": "proj-other",
+                "oddPath": "odd/tasks/other.md"
+            }),
+            json!({
+                "id": "KITE-3",
+                "state": "Done",
+                "labels": ["roadmap"],
+                "projectId": "proj-kite"
+            }),
+        ];
+
+        let by_project = filter_task_issues(
+            issues.clone(),
+            None,
+            None,
+            Some("proj-kite"),
+            None,
+            10,
+        );
+        assert_eq!(by_project.len(), 2);
+
+        let by_odd = filter_task_issues(
+            issues.clone(),
+            None,
+            None,
+            Some("proj-kite"),
+            Some("odd/tasks/project-memory-product-owner-and-roadmap.md"),
+            10,
+        );
+        assert_eq!(by_odd.len(), 1);
+        assert_eq!(by_odd[0]["id"], "KITE-1");
+
+        let by_odd_sub = filter_task_issues(
+            issues,
+            None,
+            None,
+            None,
+            Some("product-owner"),
+            10,
+        );
+        assert_eq!(by_odd_sub.len(), 1);
+        assert_eq!(by_odd_sub[0]["id"], "KITE-1");
     }
 }

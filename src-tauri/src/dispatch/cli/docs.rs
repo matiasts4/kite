@@ -195,9 +195,9 @@ Agent service tools (`kite agent` / `kite dispatch agent` or MCP `kite_thread`, 
 - `kite agent thread search --query \"<text>\" [--workspace-id <id>] [--agent-id <id>] [--cursor <n>] [--limit <n>]`
 - `kite agent thread read --thread-id <id> [--cursor <n>] [--limit <n>]`
 - `kite agent thread launch --prompt \"<task>\" [--title \"<title>\"] [--workspace <id|path>] [--provider <p>] [--model <m>] [--mode <m>] [--effort <e>] [--worktree] [--odd <path>] [--open] [--orchestrate]` (ONLY when the user explicitly requests opening a separate top-level conversation — NEVER for subtasks, parallel ODD tasks, reviews, or fallback when subagents fail; use `kite_subagent_run` / `kite dispatch run --via thread` or `kite_swarm` for all subtasks)
-- `kite agent memory read [--target agent|user] [--agent-id <id>]`
-- `kite agent memory add --text \"<fact>\" [--target agent|user] [--agent-id <id>]`
-- `kite agent memory search --query \"<text>\" [--target agent|user] [--agent-id <id>] [--limit <n>]`
+- `kite agent memory read [--target agent|user|project] [--agent-id <id>] [--project-key <key>]` (`kite_memory`; also `kite agent memory <save-observation|search-project|get-observation|project-context|relate|pin|review-queue|mark-reviewed|session-summary> [--project-key <key>] ...`)
+- `kite agent memory add --text \"<fact>\" [--target agent|user|project] [--agent-id <id>] [--project-key <key>]`
+- `kite agent memory search --query \"<text>\" [--target agent|user|project] [--agent-id <id>] [--project-key <key>] [--limit <n>]`
 - `kite_agent_items` (MCP: `action=list|create|update|answer`, `title`, `status=planned|working|waiting|needs_you|done|canceled`, `question`, `options`, `wait_note`, `linked_thread_id`, `expected_version`) — track deliverables and post structured `needs_you` decision prompts (auto-linked to `KITE_ADDRESS` on `create`) that resume the thread when answered in Control Panel
 - `kite_agent_suggest` (MCP: `action=list|create|dismiss`, `title`, `why`, `ask`, `link`) — emit proactive read-only Look-Around suggestions for the builder to review or start in chat
 - `kite_campaign` (MCP: `action=list|status|start|pause|resume|approve_proposal|accept_slice|reject_slice|list_slices|digest`, `campaign_id`, `slice_id`, `agent_id`, `auto_start`, `reason`, `add_quota_budget_percent`) / CLI `kite agent campaign <list|status|digest|start|pause|resume|approve-proposal|accept-slice|reject-slice> [--campaign-id <id>] [--slice-id <id>] [--agent-id <id>] [--auto-start] [--reason \"<text>\"] [--add-quota <pct>]` — inspect or control continuous Focus Evolution Campaigns and morning review digests
@@ -208,7 +208,7 @@ Agent service tools (`kite agent` / `kite dispatch agent` or MCP `kite_thread`, 
 - `kite agent teammate list` (requires `allowAgentMessaging`)
 - `kite agent teammate send --target <agent_id|name> --message \"<text>\"` (requires `allowAgentMessaging`)
 - `kite agent teammate delegate --target <agent_id|name> --task \"<task>\" [--wait] [--timeout-ms <ms>]` (requires `allowAgentMessaging`)
-- `kite agent tasks <list|get|create|update|move_state> ...` (`kite_tasks`)
+- `kite agent tasks <list|get|create|update|move_state> [--project <id>] [--odd-path <path>] ...` (`kite_tasks`)
 - `kite agent ctx <read_compact|search|share_put|share_get|ccr_retrieve> ...` (`kite_ctx`; standardize cross-agent handoffs with `share_put`/`share_get` keys and `<<ccr:HASH>>` refs alongside `kite_batch_search`, `kite_outline`, `kite_read_slices`, and `kite_run_checks`)
 - `kite agent diff <status|file_diff> [--path <file>] [--workspace-id <id>] [--staged]` (`kite_diff`)
 - `kite browser <discover|tabs|open|close|snapshot|act|batch|replay|save_recipe|console|network|errors|screenshot|eval|takeover|resume|receipt> ...` (`kite_browser`; built-in `--role browser` subagent uses lightweight routing + Kite's embedded RightDock browser with 1-turn `open` snapshots, `kite-ctx` AX diffs, Set-of-Mark screenshots, and 0-token replay recipes)

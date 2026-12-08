@@ -23,6 +23,7 @@ pub mod mcp_proxy;
 pub mod output_budget;
 pub mod pipeline;
 pub mod pricing;
+pub mod project_memory;
 pub mod read_cache;
 pub mod shared_ctx;
 pub mod snapshot;
@@ -97,6 +98,7 @@ pub use pricing::{
     cache_read_factor_for_model, resolve_input_usd_rates_with_conn, weighted_input_usd_per_token,
     DEFAULT_CACHED_CONTEXT_SHARE,
 };
+pub use project_memory::*;
 pub use read_cache::{
     extract_file_outline, extract_outline_symbols, OutlineSymbol, ReadCache, ReadMode, ReadResult,
     ReadStatus,
@@ -162,6 +164,7 @@ pub struct ContextEngine {
     browser_cache: BrowserReadCache,
     browser_recipes: BrowserRecipeStore,
     browser_cost: BrowserCostStore,
+    project_memory: ProjectMemoryStore,
 }
 
 impl ContextEngine {
@@ -186,6 +189,7 @@ impl ContextEngine {
         let browser_cache = BrowserReadCache::new(store.clone());
         let browser_recipes = BrowserRecipeStore::new(store.clone());
         let browser_cost = BrowserCostStore::new(store.clone());
+        let project_memory = ProjectMemoryStore::new(store.clone());
         Ok(Self {
             store,
             ccr,
@@ -196,6 +200,7 @@ impl ContextEngine {
             browser_cache,
             browser_recipes,
             browser_cost,
+            project_memory,
         })
     }
 
@@ -233,6 +238,10 @@ impl ContextEngine {
 
     pub fn browser_cost(&self) -> &BrowserCostStore {
         &self.browser_cost
+    }
+
+    pub fn project_memory(&self) -> &ProjectMemoryStore {
+        &self.project_memory
     }
 
     /// Compress arbitrary text through `SmartCrusher` (JSON) or Stage-0 lossless folds,

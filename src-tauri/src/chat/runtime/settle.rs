@@ -320,6 +320,44 @@ pub fn heal_orphaned_running_thread(thread: &mut Value, stopped_by_user: bool) -
     heal_orphaned_thread_with_options(thread, stopped_by_user, stopped_by_user)
 }
 
+pub(crate) fn build_thread_settled_event_payload(
+    thread_id: &str,
+    run_id: &str,
+    ok: bool,
+    stopped: bool,
+    waiting_for_permission: bool,
+    is_subagent: bool,
+    profile_id: Option<&str>,
+) -> Value {
+    let status = if waiting_for_permission {
+        "waiting"
+    } else if ok || stopped {
+        "idle"
+    } else {
+        "error"
+    };
+    json!({
+        "kind": "threadSettled",
+        "threadId": thread_id,
+        "runId": run_id,
+        "status": status,
+        "ok": ok && !stopped,
+        "stopped": stopped,
+        "waitingForPermission": waiting_for_permission,
+        "isSubagent": is_subagent,
+        "profileId": profile_id,
+    })
+}
+
+fn emit_thread_settled_event(payload: Value) {
+    if let Some(app) = crate::get_app_handle() {
+        use tauri::Emitter;
+        let _ = app.emit("chat-thread-event", payload);
+    } else {
+        crate::core_daemon::broadcast_daemon_ui_event("chat-thread-event", payload);
+    }
+}
+
 pub fn finish_run(run_id: &str, ok: bool, stopped: bool, error_text: &str) {
     finish_run_with_options(run_id, ok, stopped, error_text, false);
 }
@@ -369,7 +407,8 @@ pub fn finish_run_with_options(
         || (!stopped
             && super::post_reply::absorb_connection_loss_after_reply(&thread_id, run_id, error_text));
     let mut profile_for_routine: Option<String> = None;
-    let mut reflection_task: Option<(String, String, String)> = None;
+    let mut reflection_task: Option<(String, Option<String>, String, String)> = None;
+    let mut workspace_learning_task: Option<(Option<String>, String, String)> = None;
     let mut quota_events: Option<(Value, Value)> = None;
     let mut exhausted_turn_ctx: Option<ExhaustedThreadTurnContext> = None;
 
@@ -569,12 +608,43 @@ pub fn finish_run_with_options(
                 None
             };
 
-            profile_for_routine = thread.get("profileId").and_then(|v| v.as_str()).map(|s| s.to_string());
-            if ok {
-                if let Some(ref pid) = profile_for_routine {
-                    let user_prompt = human_user_prompt(&thread, true).unwrap_or("");
-                    if !user_prompt.is_empty() {
-                        reflection_task = Some((pid.clone(), user_prompt.to_string(), assistant_text.clone()));
+            profile_for_routine = thread
+                .get("profileId")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
+            let last_user_is_internal = thread
+                .get("items")
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter()
+                        .rev()
+                        .find(|it| it.get("kind").and_then(Value::as_str) == Some("user"))
+                })
+                .is_some_and(crate::chat::threads::is_internal_dispatch_item);
+            let thread_workspace_id = thread
+                .get("workspaceId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            if ok && !stopped && !last_user_is_internal && !settled_is_subagent {
+                let user_prompt = human_user_prompt(&thread, true).unwrap_or("");
+                if !user_prompt.is_empty() {
+                    if let Some(ref pid) = profile_for_routine {
+                        reflection_task = Some((
+                            pid.clone(),
+                            thread_workspace_id,
+                            user_prompt.to_string(),
+                            assistant_text.clone(),
+                        ));
+                    } else {
+                        workspace_learning_task = Some((
+                            thread_workspace_id,
+                            user_prompt.to_string(),
+                            assistant_text.clone(),
+                        ));
                     }
                 }
             }
@@ -659,11 +729,36 @@ pub fn finish_run_with_options(
         }
     }
 
-    let reflection_candidate = if let Some((ref pid, ref user_prompt, ref a_text)) = reflection_task {
-        crate::agent_mind::apply_post_turn_reflection(pid, user_prompt, a_text)
-    } else {
-        None
-    };
+    let reflection_candidate =
+        if let Some((ref pid, ref ws_id, ref user_prompt, ref a_text)) = reflection_task {
+            crate::agent_mind::apply_post_turn_reflection_with_context(
+                pid,
+                Some(&thread_id),
+                ws_id.as_deref(),
+                user_prompt,
+                a_text,
+            )
+        } else {
+            None
+        };
+    if let Some((ref ws_id, ref user_prompt, ref a_text)) = workspace_learning_task {
+        crate::agent_mind::record_workspace_prompt_learning(
+            ws_id.as_deref(),
+            &thread_id,
+            user_prompt,
+            a_text,
+        );
+    }
+
+    if (!waiting_for_permission || stopped) && !thread_id.is_empty() {
+        if let Some(pid) = profile_for_routine
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let _ = crate::agent_items::cancel_orphaned_approval_items(pid, &thread_id, None);
+        }
+    }
 
     if !waiting_for_permission {
         if let Some(pid) = profile_for_routine
@@ -788,6 +883,18 @@ pub fn finish_run_with_options(
         crate::chat::subagents::reconcile_antigravity_subagents_for_thread(&thread_id, None);
     }
     persist();
+    if !thread_id.is_empty() {
+        let settled_payload = build_thread_settled_event_payload(
+            &thread_id,
+            run_id,
+            ok,
+            stopped,
+            waiting_for_permission,
+            settled_is_subagent,
+            profile_for_routine.as_deref(),
+        );
+        emit_thread_settled_event(settled_payload);
+    }
     if !thread_id.is_empty() && !waiting_for_permission && !settled_is_subagent && ok && !stopped {
         crate::chat::title_gen::schedule_async_semantic_title(&thread_id);
     }
@@ -1859,5 +1966,62 @@ mod tests {
             live.by_thread.remove(tid);
             live.runs.remove(rid);
         }
+    }
+
+    #[test]
+    fn build_thread_settled_event_payload_maps_idle_error_and_waiting_statuses() {
+        let idle = build_thread_settled_event_payload(
+            "t-1",
+            "r-1",
+            true,
+            false,
+            false,
+            false,
+            None,
+        );
+        assert_eq!(idle["kind"], "threadSettled");
+        assert_eq!(idle["threadId"], "t-1");
+        assert_eq!(idle["status"], "idle");
+        assert_eq!(idle["ok"], true);
+        assert_eq!(idle["stopped"], false);
+        assert_eq!(idle["isSubagent"], false);
+
+        let waiting = build_thread_settled_event_payload(
+            "t-2",
+            "r-2",
+            true,
+            false,
+            true,
+            false,
+            Some("agent-orion"),
+        );
+        assert_eq!(waiting["status"], "waiting");
+        assert_eq!(waiting["waitingForPermission"], true);
+        assert_eq!(waiting["profileId"], "agent-orion");
+
+        let err = build_thread_settled_event_payload(
+            "t-3",
+            "r-3",
+            false,
+            false,
+            false,
+            false,
+            None,
+        );
+        assert_eq!(err["status"], "error");
+        assert_eq!(err["ok"], false);
+
+        let stopped = build_thread_settled_event_payload(
+            "t-4",
+            "r-4",
+            false,
+            true,
+            false,
+            false,
+            None,
+        );
+        assert_eq!(stopped["status"], "idle");
+        assert_eq!(stopped["ok"], false);
+        assert_eq!(stopped["stopped"], true);
     }
 }

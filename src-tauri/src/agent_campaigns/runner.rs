@@ -9,12 +9,14 @@ use crate::agent_campaigns::quota_guard::{
 };
 use crate::agent_campaigns::{
     effective_execution_mode, emit_campaigns_changed, get_campaign_in_conn, get_slice_in_conn,
-    list_slices_in_conn, now_ms, upsert_campaign_in_conn, upsert_debate_in_conn,
-    upsert_slice_in_conn, CampaignQuotaSnapshot, CampaignSlice, DebateJudgeVerdict, DebateRecord,
-    EvidenceArtifact, EvidenceBundle, EvolutionCampaign, FocusCharter, TasteRejection,
+    is_system_pause_reason, list_campaigns_in_conn, list_slices_in_conn, now_ms,
+    upsert_campaign_in_conn, upsert_debate_in_conn, upsert_slice_in_conn, CampaignQuotaSnapshot,
+    CampaignSlice, DebateJudgeVerdict, DebateRecord, EvidenceArtifact, EvidenceBundle,
+    EvolutionCampaign, FocusCharter, TasteRejection,
 };
 use crate::persist::db_connection;
 use crate::quota::types::ProviderQuotaStatus;
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -33,9 +35,19 @@ struct ActiveCampaignRun {
 
 static NEXT_RUN_TOKEN: AtomicU64 = AtomicU64::new(1);
 static ACTIVE_CAMPAIGNS: OnceLock<Mutex<HashMap<String, ActiveCampaignRun>>> = OnceLock::new();
+static CAMPAIGN_SCHEDULER_STARTED: AtomicBool = AtomicBool::new(false);
+const CAMPAIGN_SCHEDULER_TICK_SECS: u64 = 60;
 
 fn active_map() -> &'static Mutex<HashMap<String, ActiveCampaignRun>> {
     ACTIVE_CAMPAIGNS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn is_campaign_active(campaign_id: &str) -> bool {
+    active_map()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(campaign_id).map(|e| !e.stop.load(Ordering::SeqCst)))
+        .unwrap_or(false)
 }
 
 pub fn signal_stop_campaign(campaign_id: &str) {
@@ -988,6 +1000,136 @@ pub fn spawn_campaign_loop(campaign_id: String) {
         }
         unregister_active_flag(&campaign_id, run_token);
     });
+}
+
+fn auto_resume_scheduled_campaigns_in_conn_at_filtered<F, A>(
+    conn: &Connection,
+    now_unix_ms: i64,
+    mut is_active: A,
+    mut fetch_quota: F,
+) -> Result<Vec<String>, String>
+where
+    F: FnMut(&str) -> Option<ProviderQuotaStatus>,
+    A: FnMut(&str) -> bool,
+{
+    let campaigns = list_campaigns_in_conn(conn, None)?;
+    let mut resumed_ids = Vec::new();
+    for mut c in campaigns {
+        if c.status != "paused" || is_active(&c.id) {
+            continue;
+        }
+        let Some(reason) = c.pause_reason.as_deref() else {
+            continue;
+        };
+        if !is_system_pause_reason(reason) {
+            continue;
+        }
+        if !is_within_active_hours(
+            now_unix_ms,
+            c.quota_policy.active_window_start_hour,
+            c.quota_policy.active_window_end_hour,
+            c.quota_policy.utc_offset_minutes,
+        ) {
+            continue;
+        }
+        if c.consecutive_failures >= c.quota_policy.max_consecutive_failures {
+            c.pause_reason = Some(format!(
+                "Circuit breaker tripped after {} consecutive failed slices.",
+                c.consecutive_failures
+            ));
+            c.current_stage = "idle".to_string();
+            c.updated_at_unix_ms = now_unix_ms;
+            upsert_campaign_in_conn(conn, &c)?;
+            continue;
+        }
+
+        let provider_id = provider_id_for_agent(&c.agent_id);
+        let live_quota = fetch_quota(&provider_id);
+        let mut snapshot = c.quota_snapshot.clone().unwrap_or_else(|| {
+            CampaignQuotaSnapshot {
+                provider_id: provider_id.clone(),
+                ..Default::default()
+            }
+        });
+        if let QuotaDecision::Pause { reason, .. } =
+            evaluate_quota_budget(&c.quota_policy, &mut snapshot, live_quota.as_ref())
+        {
+            c.quota_snapshot = Some(snapshot);
+            c.pause_reason = Some(reason);
+            c.current_stage = "idle".to_string();
+            c.updated_at_unix_ms = now_unix_ms;
+            upsert_campaign_in_conn(conn, &c)?;
+            continue;
+        }
+
+        c.status = "running".to_string();
+        c.pause_reason = None;
+        c.updated_at_unix_ms = now_unix_ms;
+        upsert_campaign_in_conn(conn, &c)?;
+        resumed_ids.push(c.id);
+    }
+    Ok(resumed_ids)
+}
+
+/// Evaluates system-paused campaigns (`active_hours` / `app_restart`) at `now_unix_ms`
+/// and transitions eligible campaigns back to `"running"` when inside `active_hours`
+/// and within quota/circuit-breaker limits. Explicit manual pauses are never touched.
+pub fn auto_resume_scheduled_campaigns_in_conn_at<F>(
+    conn: &Connection,
+    now_unix_ms: i64,
+    fetch_quota: F,
+) -> Result<Vec<String>, String>
+where
+    F: FnMut(&str) -> Option<ProviderQuotaStatus>,
+{
+    auto_resume_scheduled_campaigns_in_conn_at_filtered(conn, now_unix_ms, |_| false, fetch_quota)
+}
+
+/// Checks for system-paused campaigns whose `active_hours` window is now active
+/// (and quota/circuit-breaker guards permit execution) and spawns their loops.
+pub fn maybe_auto_resume_scheduled_campaigns() -> usize {
+    let now = now_ms();
+    let resumed_ids = {
+        let Ok(conn) = db_connection().lock() else {
+            return 0;
+        };
+        auto_resume_scheduled_campaigns_in_conn_at_filtered(
+            &conn,
+            now,
+            is_campaign_active,
+            |provider_id| {
+                let val = crate::quota::service::get_subscription_quotas_direct(
+                    Some(json!({ "providers": [provider_id], "force": false })),
+                    Some(false),
+                );
+                val.get(provider_id)
+                    .and_then(|v| serde_json::from_value::<ProviderQuotaStatus>(v.clone()).ok())
+            },
+        )
+        .unwrap_or_default()
+    };
+    for cid in &resumed_ids {
+        spawn_campaign_loop(cid.clone());
+        emit_campaigns_changed(cid);
+    }
+    resumed_ids.len()
+}
+
+/// Starts the background campaign scheduler loop once per process to auto-resume
+/// system-paused campaigns (`active_hours` / `app_restart`) on startup and tick.
+pub fn start_campaign_scheduler() {
+    if CAMPAIGN_SCHEDULER_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("kite-campaign-scheduler".to_string())
+        .spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            loop {
+                maybe_auto_resume_scheduled_campaigns();
+                std::thread::sleep(std::time::Duration::from_secs(CAMPAIGN_SCHEDULER_TICK_SECS));
+            }
+        });
 }
 
 /// Checks DB campaign status before saving so an exiting stage never overwrites

@@ -27,7 +27,7 @@ use super::transport::{
     json_rpc_id_u64, launch_env_with_strip_overrides, normalize_reply_frame_id, parse_acp_line,
     record_pending_reverse_id, resolve_acp_program, rpc_error_text, session_id_of,
     write_line_to_writer, AcpProcessSpawner, RealAcpProcessSpawner, RpcId, ACP_CLOSE_TIMEOUT,
-    ACP_HANDSHAKE_TIMEOUT,
+    ACP_HANDSHAKE_TIMEOUT, ACP_SESSION_LOAD_TIMEOUT,
 };
 
 /// Canonical pool isolation key `(provider, cwd, env_fingerprint)`.
@@ -1509,7 +1509,7 @@ impl SessionTransport for PooledAcpSessionHandle {
             .build_args(self.controls.permission_mode.as_deref());
         let daemon_cwd = spec.working_directory.as_deref().map(Path::new);
         let daemon_env = shared_daemon_env_for_spec(self.spec, &spec.extra_env);
-        let daemon = acquire_or_create_daemon(
+        let mut daemon = acquire_or_create_daemon(
             self.target_pool(),
             &pool_key,
             self.spec,
@@ -1533,36 +1533,75 @@ impl SessionTransport for PooledAcpSessionHandle {
             .map(str::to_string);
 
         let (session_id, mailbox, event_cv, open_response) = if let Some(ref handle) = requested_resume {
-            let (mailbox, event_cv) = daemon.register_session_with_cv(handle);
-            let open_id = daemon.alloc_id();
-            let open_line = format_session_load_line(open_id, handle, session_cwd);
-            match daemon.call_rpc(open_id, &open_line, ACP_HANDSHAKE_TIMEOUT) {
-                Ok(resp) if resp.get("error").is_none() => {
-                    let resolved_sid = session_id_of(&resp).unwrap_or_else(|| handle.clone());
-                    let (final_mb, final_cv) = if resolved_sid != *handle {
-                        daemon.unregister_session(handle);
-                        daemon.register_session_with_cv(&resolved_sid)
-                    } else {
-                        (mailbox, event_cv)
-                    };
-                    if let Ok(mut mb) = final_mb.lock() {
-                        mb.events.retain(|ev| matches!(ev, TransportEvent::Exit { .. }));
+            let mut loaded: Option<(String, Arc<Mutex<SessionMailbox>>, Arc<Condvar>, Value)> = None;
+            for attempt in 0..2 {
+                let (mailbox, event_cv) = daemon.register_session_with_cv(handle);
+                let open_id = daemon.alloc_id();
+                let open_line = format_session_load_line(open_id, handle, session_cwd);
+                match daemon.call_rpc(open_id, &open_line, ACP_SESSION_LOAD_TIMEOUT) {
+                    Ok(resp) if resp.get("error").is_none() => {
+                        let resolved_sid = session_id_of(&resp).unwrap_or_else(|| handle.clone());
+                        let (final_mb, final_cv) = if resolved_sid != *handle {
+                            daemon.unregister_session(handle);
+                            daemon.register_session_with_cv(&resolved_sid)
+                        } else {
+                            (mailbox, event_cv)
+                        };
+                        if let Ok(mut mb) = final_mb.lock() {
+                            mb.events.retain(|ev| matches!(ev, TransportEvent::Exit { .. }));
+                        }
+                        loaded = Some((resolved_sid, final_mb, final_cv, resp));
+                        break;
                     }
-                    (resolved_sid, final_mb, final_cv, resp)
+                    Ok(resp) => {
+                        let err_text = rpc_error_text(&resp);
+                        daemon.unregister_session(handle);
+                        daemon.release_lease();
+                        crate::logger::log_session_diag(&format!(
+                            "acp_pool_session_load_refused provider={} handle={} reason={}",
+                            self.spec.id, handle, err_text
+                        ));
+                        return Err(format!(
+                            "{} acp refused session/load: {}",
+                            self.spec.id, err_text
+                        ));
+                    }
+                    Err(err) => {
+                        let dead_daemon = daemon.is_eof()
+                            || (!err.contains("did not answer within") && !err.contains("poisoned"));
+                        daemon.unregister_session(handle);
+                        daemon.release_lease();
+                        if attempt == 0 && dead_daemon {
+                            crate::logger::log_session_diag(&format!(
+                                "acp_pool_session_load_retry_eof provider={} handle={} reason={}",
+                                self.spec.id, handle, err
+                            ));
+                            if let Ok(mut guard) = self.target_pool().lock() {
+                                guard.remove_if_same(&pool_key, &daemon);
+                            }
+                            daemon = acquire_or_create_daemon(
+                                self.target_pool(),
+                                &pool_key,
+                                self.spec,
+                                &program,
+                                &args,
+                                daemon_cwd,
+                                &daemon_env,
+                            )?;
+                            continue;
+                        }
+                        crate::logger::log_session_diag(&format!(
+                            "acp_pool_session_load_failed provider={} handle={} dead_daemon={} reason={}",
+                            self.spec.id, handle, dead_daemon, err
+                        ));
+                        return Err(err);
+                    }
                 }
-                Ok(resp) => {
-                    daemon.unregister_session(handle);
-                    daemon.release_lease();
-                    return Err(format!(
-                        "{} acp refused session/load: {}",
-                        self.spec.id,
-                        rpc_error_text(&resp)
-                    ));
-                }
-                Err(err) => {
-                    daemon.unregister_session(handle);
-                    daemon.release_lease();
-                    return Err(err);
+            }
+            match loaded {
+                Some(ok) => ok,
+                None => {
+                    return Err(format!("{} acp session/load did not complete", self.spec.id));
                 }
             }
         } else {
@@ -1610,13 +1649,29 @@ impl SessionTransport for PooledAcpSessionHandle {
             &mut available_thought_levels,
             Some(&mailbox),
         ) {
-            if !daemon.is_eof() {
-                let close_id = daemon.alloc_id();
-                let _ = daemon.write_raw(&format_close_line(close_id, &session_id));
+            if requested_resume.is_some() && !daemon.is_eof() {
+                crate::logger::log_session_diag(&format!(
+                    "acp_pool_post_load_controls_failed provider={} session_id={} reason={}",
+                    self.spec.id, session_id, err
+                ));
+                if let Ok(mut mb) = mailbox.lock() {
+                    push_bounded(
+                        &mut mb.events,
+                        TransportEvent::Notice(bounded_notice(&format!(
+                            "Resumed {} session, but applying updated controls failed ({err}); continuing with current session controls.",
+                            self.spec.id
+                        ))),
+                    );
+                }
+            } else {
+                if !daemon.is_eof() {
+                    let close_id = daemon.alloc_id();
+                    let _ = daemon.write_raw(&format_close_line(close_id, &session_id));
+                }
+                daemon.unregister_session(&session_id);
+                daemon.release_lease();
+                return Err(err);
             }
-            daemon.unregister_session(&session_id);
-            daemon.release_lease();
-            return Err(err);
         }
 
         if let Ok(mut resume) = self.resume.lock() {
@@ -1671,7 +1726,9 @@ impl SessionTransport for PooledAcpSessionHandle {
         let prompt_id = daemon.alloc_id();
         {
             if let Ok(mut mb) = mailbox.lock() {
-                mb.events.retain(|ev| matches!(ev, TransportEvent::Exit { .. }));
+                mb.events.retain(|ev| {
+                    matches!(ev, TransportEvent::Exit { .. } | TransportEvent::Notice(_))
+                });
                 mb.in_flight_prompt_id = Some(prompt_id);
                 mb.prompt_settled = false;
             }
@@ -1810,7 +1867,30 @@ impl SessionTransport for PooledAcpSessionHandle {
                 self.applied_controls = next.clone();
                 true
             }
-            Err(_) => false,
+            Err(err) => {
+                if !daemon.is_eof() {
+                    crate::logger::log_session_diag(&format!(
+                        "acp_pool_live_controls_failed provider={} session_id={} reason={}",
+                        self.spec.id, session_id, err
+                    ));
+                    if let Some(mb) = self.mailbox.as_ref() {
+                        if let Ok(mut guard) = mb.lock() {
+                            push_bounded(
+                                &mut guard.events,
+                                TransportEvent::Notice(bounded_notice(&format!(
+                                    "Could not update {} controls in-place ({err}); keeping warm session active.",
+                                    self.spec.id
+                                ))),
+                            );
+                        }
+                    }
+                    self.controls = next.clone();
+                    self.applied_controls = next.clone();
+                    true
+                } else {
+                    false
+                }
+            }
         }
     }
 

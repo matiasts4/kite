@@ -373,16 +373,30 @@ pub(crate) struct InstructionSource<'a> {
 pub(crate) const WORKSPACE_RECIPE_TITLE: &str = "Agent Instructions";
 
 fn normalize_language_label(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().trim_matches(|c| matches!(c, '"' | '\'' | '.' | ',' | ';'));
+    let trimmed = raw
+        .trim()
+        .trim_matches(|c| matches!(c, '"' | '\'' | '.' | ',' | ';'));
     if trimmed.is_empty() {
         return None;
     }
-    match trimmed.to_ascii_lowercase().as_str() {
+    let head = trimmed
+        .split(|c: char| {
+            c.is_whitespace() || matches!(c, '—' | '–' | ':' | ';' | ',' | '.' | '(' | '/' | '|')
+        })
+        .next()
+        .unwrap_or("")
+        .trim_matches(|c| matches!(c, '"' | '\'' | '-'));
+    if head.is_empty() {
+        return None;
+    }
+    let lower = head.to_ascii_lowercase();
+    let base = lower.split('-').next().unwrap_or(lower.as_str());
+    match base {
         "es" | "esp" | "spa" | "spanish" | "español" | "espanol" | "castellano" => {
             Some("Spanish".to_string())
         }
         "en" | "eng" | "english" | "inglés" | "ingles" => Some("English".to_string()),
-        _ => Some(trimmed.to_string()),
+        _ => Some(head.to_string()),
     }
 }
 
@@ -393,7 +407,12 @@ fn parse_language_from_user_text(text: &str) -> Option<String> {
             continue;
         }
         let lower = line.to_ascii_lowercase();
-        for prefix in ["language:", "idioma:", "proposal language:", "idioma de propuestas:"] {
+        for prefix in [
+            "language:",
+            "idioma:",
+            "proposal language:",
+            "idioma de propuestas:",
+        ] {
             if let Some(rest) = lower.strip_prefix(prefix) {
                 let offset = line.len().saturating_sub(rest.len());
                 if let Some(lang) = normalize_language_label(&line[offset..]) {
@@ -403,19 +422,19 @@ fn parse_language_from_user_text(text: &str) -> Option<String> {
         }
     }
     let lower_all = text.to_ascii_lowercase();
-    if lower_all.contains("in english")
-        || lower_all.contains("en inglés")
-        || lower_all.contains("en ingles")
-        || lower_all.contains("prefer english")
-    {
-        return Some("English".to_string());
-    }
     if lower_all.contains("en español")
         || lower_all.contains("en espanol")
         || lower_all.contains("in spanish")
         || lower_all.contains("prefer spanish")
     {
         return Some("Spanish".to_string());
+    }
+    if lower_all.contains("in english")
+        || lower_all.contains("en inglés")
+        || lower_all.contains("en ingles")
+        || lower_all.contains("prefer english")
+    {
+        return Some("English".to_string());
     }
     None
 }
@@ -452,10 +471,71 @@ pub fn resolve_builder_proposal_language() -> String {
     resolve_builder_proposal_language_at(&root)
 }
 
+fn resolve_effective_proactive_posture(agent_id: &str) -> String {
+    crate::persist::list_agents_snapshot()
+        .into_iter()
+        .find(|a| a.id == agent_id)
+        .map(|a| a.effective_proactive_posture().to_string())
+        .unwrap_or_else(|| "on_demand".to_string())
+}
+
+pub fn render_proactive_initiative_contract(posture: &str) -> String {
+    let normalized = posture.trim().to_ascii_lowercase();
+    if normalized != "proactive" && normalized != "autonomous" {
+        return String::new();
+    }
+
+    let posture_behavior = if normalized == "autonomous" {
+        "- **Autonomous Execution Boundary**: Execute pre-approved bounded workflows, scheduled routines, and safe local hygiene directly within your configured `toolPolicies`, `maxTurnsPerRun`, `maxDurationSecs`, and authorized `Places`. Never push, merge, delete data, or modify sensitive modules without explicit approval; escalate via `needs_you` whenever a sensitive gate, missing Place, or ambiguity is hit."
+    } else {
+        "- **Proactive Proposal Boundary**: Actively inspect workspace context, surface concrete findings, and draft plans or suggestions — while proposing and asking before side effects beyond safe read-only look-arounds (file edits, commits, external calls, or multi-step mutations require explicit builder approval or an accepted routine/suggestion)."
+    };
+
+    format!(
+        "\
+## Proactive Initiative Contract
+
+- **Active Posture**: `{normalized}`
+{posture_behavior}
+- **Silent Heartbeat (`HEARTBEAT_OK`)**: During background checks, scheduled routines, or look-arounds, if everything is healthy and nothing actionable is found, respond **solely** with `HEARTBEAT_OK` (no filler prose).
+- **Structured Suggestions (`:::suggestion` & `kite_agent_suggest`)**: Surface safe proactive improvements, open task completions, or hygiene proposals via `kite_agent_suggest` or by emitting a `:::suggestion` block so Kite extracts and tracks them (write `title`, `why`, and `ask` in the builder's language; keep technical identifiers and paths exact):
+```markdown
+:::suggestion
+{{\"title\": \"Short actionable title\", \"why\": \"Concrete evidence observed\", \"ask\": \"Prompt to execute if accepted\", \"link\": \"optional/relative/path\"}}
+:::
+```
+- **Escalation (`needs_you` / `kite_agent_items`)**: Escalate via `needs_you` only for genuine ambiguity, risky or sensitive operations, missing prerequisites/authorized Places, or blocked approval gates. Include a clear `question` and concise `options`.
+- **Inline Follow-Up & Specialist Offers (`kite-agent-offer`)**: When a recurring check or specialized delegation warrants spinning up or scheduling a follow-up agent inline in chat, emit a fenced ```` ```kite-agent-offer ```` JSON block matching Kite's offer card schema (`name` is required; omit `templateId` when proposing a custom specialist):
+````markdown
+```kite-agent-offer
+{{
+  \"templateId\": \"optional-template-id\",
+  \"name\": \"Specialist Name\",
+  \"engine\": \"antigravity\",
+  \"roleBadge\": \"Short role badge\",
+  \"summary\": \"One-sentence value proposition\",
+  \"brief\": \"Concise mission brief when not using templateId\",
+  \"watches\": \"Signals or files monitored\",
+  \"does\": \"Bounded actions or checks performed\",
+  \"reports\": \"How and where findings are surfaced\",
+  \"enabledSkillIds\": [\"optional-skill-id\"],
+  \"enabledRoutineIds\": [\"optional-routine-id\"]
+}}
+```
+````
+
+"
+    )
+}
+
 fn render_autonomy_macro_policy_section(agent_id: &str) -> String {
     let agent_opt = crate::persist::list_agents_snapshot()
         .into_iter()
         .find(|a| a.id == agent_id);
+    let effective_posture = agent_opt
+        .as_ref()
+        .map(|a| a.effective_proactive_posture())
+        .unwrap_or("on_demand");
     let effective_mode = agent_opt
         .as_ref()
         .and_then(|a| a.default_mode.as_deref())
@@ -499,6 +579,7 @@ fn render_autonomy_macro_policy_section(agent_id: &str) -> String {
     let mut out = String::new();
     out.push_str("## Autonomy & Macro-Approval Policy\n\n");
     out.push_str(&format!("- **Effective Mode**: `{effective_mode}`\n"));
+    out.push_str(&format!("- **Proactive Posture**: `{effective_posture}`\n"));
     out.push_str(&format!(
         "- **Allowed Tool Families**: {}\n",
         if allowed_families.is_empty() {
@@ -562,6 +643,8 @@ pub(crate) fn instruction_document(source: &InstructionSource<'_>) -> String {
     doc.push_str("- Keep source code, symbol identifiers, file paths, and clean-room technical ODD specs in English.\n\n");
 
     doc.push_str(&render_autonomy_macro_policy_section(source.agent_id));
+    let posture = resolve_effective_proactive_posture(source.agent_id);
+    doc.push_str(&render_proactive_initiative_contract(&posture));
 
     if !source.memory.trim().is_empty() {
         doc.push_str("## Long-Term Memory (memory.txt)\n\n");
@@ -676,15 +759,39 @@ pub(crate) fn resolve_agent_workspace_roots(
         }
     }
 
-    let mut sorted_ws = workspaces;
-    sorted_ws.sort_by(|a, b| b.last_opened_at_unix_ms.cmp(&a.last_opened_at_unix_ms));
-    for ws in sorted_ws {
-        if let Some(path) = crate::persist::workspace_path(&ws.id) {
-            push_unique_dir(&mut roots, PathBuf::from(path));
+    if roots.is_empty() {
+        let mut sorted_ws = workspaces;
+        sorted_ws.sort_by(|a, b| b.last_opened_at_unix_ms.cmp(&a.last_opened_at_unix_ms));
+        for ws in sorted_ws {
+            if let Some(path) = crate::persist::workspace_path(&ws.id) {
+                let prev_len = roots.len();
+                push_unique_dir(&mut roots, PathBuf::from(path));
+                if roots.len() > prev_len {
+                    break;
+                }
+            }
         }
     }
 
     roots
+}
+
+pub(crate) fn is_kite_ctx_disabled_with_env(
+    agent_opt: Option<&crate::persist::AgentProfile>,
+    env_disabled: bool,
+) -> bool {
+    if env_disabled {
+        return true;
+    }
+    agent_opt.is_some_and(|agent| {
+        let disabled = crate::plugins::normalize_disabled_plugins(&agent.disabled_plugin_ids);
+        crate::plugins::is_plugin_disabled(&disabled, "kite-ctx")
+    })
+}
+
+pub(crate) fn is_kite_ctx_disabled(agent_opt: Option<&crate::persist::AgentProfile>) -> bool {
+    let env_disabled = std::env::var("KITE_CTX_DISABLED").ok().as_deref() == Some("1");
+    is_kite_ctx_disabled_with_env(agent_opt, env_disabled)
 }
 
 /// Compiles agent instructions preserving snapshot isolation: `role`, `memory`, and `user`
@@ -741,6 +848,60 @@ pub fn compile_snapshot_instructions_with_context_at(
         home,
         None,
     )
+}
+
+pub const SHARED_PROJECT_MEMORY_MAX_CHARS: usize = 1400;
+
+/// Renders a bounded `## Shared Project Memory` section from `kite-ctx` `ProjectMemoryStore`
+/// across unique `workspace_roots`, returning an empty string when `entry_count == 0`.
+pub fn render_shared_project_memory_section_with_engine(
+    engine: &kite_ctx::ContextEngine,
+    workspace_roots: &[PathBuf],
+    max_chars: usize,
+) -> String {
+    if max_chars < 64 || workspace_roots.is_empty() {
+        return String::new();
+    }
+    let header = "## Shared Project Memory\n\n";
+    let footer = "\n\n";
+    let overhead = header.chars().count() + footer.chars().count();
+    if max_chars <= overhead {
+        return String::new();
+    }
+    let mut remaining_body = max_chars - overhead;
+    let mut seen_keys = HashSet::new();
+    let mut chunks: Vec<String> = Vec::new();
+    let pm = engine.project_memory();
+
+    for ws_root in workspace_roots {
+        let project_key = kite_ctx::derive_project_key(ws_root);
+        if !seen_keys.insert(project_key.clone()) {
+            continue;
+        }
+        if remaining_body < 80 {
+            break;
+        }
+        if let Ok(digest) = pm.get_project_context(&project_key, remaining_body) {
+            if digest.entry_count > 0 && !digest.markdown.trim().is_empty() {
+                let body = digest.markdown.trim().to_string();
+                let used = body.chars().count();
+                chunks.push(body);
+                remaining_body = remaining_body.saturating_sub(used + 1);
+            }
+        }
+    }
+
+    if chunks.is_empty() {
+        return String::new();
+    }
+    let joined = chunks.join("\n");
+    let section = format!("{header}{joined}{footer}");
+    if section.chars().count() <= max_chars {
+        section
+    } else {
+        let clipped: String = joined.chars().take(max_chars - overhead).collect();
+        format!("{header}{clipped}{footer}")
+    }
 }
 
 pub fn compile_snapshot_instructions_with_turn_context_at(
@@ -946,13 +1107,31 @@ pub fn compile_snapshot_instructions_with_turn_context_at(
         doc.push_str("\n\n");
     }
 
-    if crate::agent_mind::utils::is_uuid(agent_id) || dir.is_dir() {
+    let kite_ctx_disabled = is_kite_ctx_disabled(agent_opt.as_ref());
+    if !workspace_roots.is_empty() && (crate::agent_mind::utils::is_uuid(agent_id) || dir.is_dir())
+    {
         let _ = crate::agent_mind::learning::sync_odd_learnings_in_roots_at(
             root,
-            agent_id,
+            crate::agent_mind::learning::WORKSPACE_LEARNING_DIR,
             workspace_roots,
             false,
         );
+        if !kite_ctx_disabled
+            && workspace_roots
+                .iter()
+                .any(|ws| ws.join("odd").join("tasks").is_dir())
+        {
+            if let Ok(engine) = crate::context_monitor::shared_context_engine() {
+                for ws_root in workspace_roots {
+                    if ws_root.join("odd").join("tasks").is_dir() {
+                        let _ = crate::agent_mind::learning::sync_odd_corpus_to_project_memory_at(
+                            ws_root,
+                            &engine,
+                        );
+                    }
+                }
+            }
+        }
     }
     let mut bound_ws_ids = crate::agent_mind::learning::resolve_agent_bound_workspace_ids(agent_id);
     for ws_root in workspace_roots {
@@ -960,6 +1139,13 @@ pub fn compile_snapshot_instructions_with_turn_context_at(
             if !bound_ws_ids.iter().any(|existing| existing == &ws_id) {
                 bound_ws_ids.push(ws_id);
             }
+        }
+        let project_scope_id = format!("project:{}", kite_ctx::derive_project_key(ws_root));
+        if !bound_ws_ids
+            .iter()
+            .any(|existing| existing == &project_scope_id)
+        {
+            bound_ws_ids.push(project_scope_id);
         }
     }
     let guardrail_budget =
@@ -973,6 +1159,19 @@ pub fn compile_snapshot_instructions_with_turn_context_at(
     );
     if !learned_guardrails.is_empty() {
         doc.push_str(&learned_guardrails);
+    }
+
+    if !kite_ctx_disabled && !workspace_roots.is_empty() {
+        if let Ok(engine) = crate::context_monitor::shared_context_engine() {
+            let shared_pm = render_shared_project_memory_section_with_engine(
+                &engine,
+                workspace_roots,
+                SHARED_PROJECT_MEMORY_MAX_CHARS,
+            );
+            if !shared_pm.is_empty() {
+                doc.push_str(&shared_pm);
+            }
+        }
     }
 
     let topics = crate::agent_mind::home::list_agent_memory_topics_at(root, agent_id)
@@ -1012,7 +1211,11 @@ pub fn compile_snapshot_instructions_with_turn_context_at(
     let turns = completed_turns
         .unwrap_or_else(|| crate::agent_mind::home::count_completed_turns_for_agent(agent_id));
     if turns == 0 {
-        doc.push_str(crate::agent_mind::home::FIRST_RUN_RULES);
+        let posture = agent_opt
+            .as_ref()
+            .map(|a| a.effective_proactive_posture())
+            .unwrap_or("on_demand");
+        doc.push_str(crate::agent_mind::home::first_run_rules_for_posture(posture));
     }
 
     doc

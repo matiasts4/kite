@@ -81,8 +81,12 @@ fn parse_clamped_u64(raw: Option<&str>, default: u64, min: u64, max: u64) -> u64
 }
 
 /// Maximum time to wait for synchronous ACP control requests (`initialize`,
-/// `session/new`, `session/load`, `session/set_config_option`).
+/// `session/new`, `session/set_config_option`).
 pub const AGY_ACP_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Extended timeout for `session/load` because replaying long transcripts and
+/// initializing configured MCP servers can legitimately exceed the 15s control RPC budget.
+pub const AGY_ACP_SESSION_LOAD_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Best-effort bounded wait for `session/close` on explicit `stop()`.
 const AGY_ACP_CLOSE_TIMEOUT: Duration = Duration::from_millis(750);
@@ -2806,7 +2810,7 @@ impl SessionTransport for AgyAcpSessionHandle {
         let pool_key = pool_key_for_tier(self.connection_id.as_deref(), self.tier, &spec.extra_env);
         let daemon_cwd = spec.working_directory.as_deref().map(Path::new);
         let daemon_env = shared_daemon_env(&spec.extra_env);
-        let daemon = acquire_or_create_daemon(
+        let mut daemon = acquire_or_create_daemon(
             self.target_pool(),
             &pool_key,
             &program,
@@ -2844,100 +2848,150 @@ impl SessionTransport for AgyAcpSessionHandle {
             &already_configured,
         );
 
-        let (session_id, mailbox, event_cv, open_response) = {
+        let (session_id, mailbox, event_cv, open_response) = if let Some(ref handle) = requested_resume {
+            let mut loaded: Option<(String, Arc<Mutex<SessionMailbox>>, Arc<Condvar>, Value)> = None;
+            for attempt in 0..2 {
+                let open_result = {
+                    let _open_guard = daemon
+                        .session_open_lock
+                        .lock()
+                        .map_err(|_| "antigravity acp session open lock was poisoned".to_string())?;
+                    let (mailbox, event_cv) = daemon.register_session_with_cv(handle);
+                    let open_id = daemon.alloc_id();
+                    let open_line = agy_acp_session_load_line_with_mcp(
+                        open_id,
+                        handle,
+                        session_cwd,
+                        &session_mcp_servers,
+                    );
+                    match daemon.call_rpc(open_id, &open_line, AGY_ACP_SESSION_LOAD_TIMEOUT) {
+                        Ok(resp) if resp.get("error").is_none() => {
+                            let resolved_sid = extract_session_id(&resp)
+                                .map(str::to_string)
+                                .unwrap_or_else(|| handle.clone());
+                            let (final_mb, final_cv) = if resolved_sid != *handle {
+                                daemon.unregister_session(handle);
+                                daemon.register_session_with_cv(&resolved_sid)
+                            } else {
+                                (mailbox, event_cv)
+                            };
+                            if let Ok(mut mb) = final_mb.lock() {
+                                mb.events
+                                    .retain(|ev| matches!(ev, TransportEvent::Exit { .. }));
+                            }
+                            Ok((resolved_sid, final_mb, final_cv, resp))
+                        }
+                        Ok(resp) => {
+                            let err_text = rpc_error_text(&resp);
+                            daemon.unregister_session(handle);
+                            daemon.release_lease();
+                            crate::logger::log_session_diag(&format!(
+                                "agy_acp_session_load_refused handle={} reason={}",
+                                handle, err_text
+                            ));
+                            Err((
+                                format!("antigravity acp refused session/load: {err_text}"),
+                                false,
+                            ))
+                        }
+                        Err(err) => {
+                            let dead_daemon = daemon.is_eof()
+                                || (!err.contains("did not answer within")
+                                    && !err.contains("poisoned"));
+                            daemon.unregister_session(handle);
+                            daemon.release_lease();
+                            Err((err, dead_daemon))
+                        }
+                    }
+                };
+                match open_result {
+                    Ok(ok) => {
+                        loaded = Some(ok);
+                        break;
+                    }
+                    Err((err, true)) if attempt == 0 => {
+                        crate::logger::log_session_diag(&format!(
+                            "agy_acp_session_load_retry_eof handle={} reason={}",
+                            handle, err
+                        ));
+                        if let Ok(mut guard) = self.target_pool().lock() {
+                            guard.remove_if_same(&pool_key, &daemon);
+                        }
+                        daemon = acquire_or_create_daemon(
+                            self.target_pool(),
+                            &pool_key,
+                            &program,
+                            daemon_cwd,
+                            &daemon_env,
+                        )?;
+                    }
+                    Err((err, dead_daemon)) => {
+                        crate::logger::log_session_diag(&format!(
+                            "agy_acp_session_load_failed handle={} dead_daemon={} reason={}",
+                            handle, dead_daemon, err
+                        ));
+                        return Err(err);
+                    }
+                }
+            }
+            match loaded {
+                Some(ok) => ok,
+                None => {
+                    return Err("antigravity acp session/load did not complete".to_string());
+                }
+            }
+        } else {
             let _open_guard = daemon
                 .session_open_lock
                 .lock()
                 .map_err(|_| "antigravity acp session open lock was poisoned".to_string())?;
-            if let Some(ref handle) = requested_resume {
-                let (mailbox, event_cv) = daemon.register_session_with_cv(handle);
+            let retry_delay = Duration::from_millis(if cfg!(test) { 5 } else { 250 });
+            let mut last_resp: Option<Value> = None;
+            for attempt in 0..2 {
                 let open_id = daemon.alloc_id();
-                let open_line = agy_acp_session_load_line_with_mcp(
+                let open_line = agy_acp_session_new_line_with_mcp(
                     open_id,
-                    handle,
                     session_cwd,
                     &session_mcp_servers,
                 );
                 match daemon.call_rpc(open_id, &open_line, AGY_ACP_HANDSHAKE_TIMEOUT) {
                     Ok(resp) if resp.get("error").is_none() => {
-                        let resolved_sid = extract_session_id(&resp)
-                            .map(str::to_string)
-                            .unwrap_or_else(|| handle.clone());
-                        let (final_mb, final_cv) = if resolved_sid != *handle {
-                            daemon.unregister_session(handle);
-                            daemon.register_session_with_cv(&resolved_sid)
-                        } else {
-                            (mailbox, event_cv)
-                        };
-                        if let Ok(mut mb) = final_mb.lock() {
-                            mb.events
-                                .retain(|ev| matches!(ev, TransportEvent::Exit { .. }));
-                        }
-                        (resolved_sid, final_mb, final_cv, resp)
+                        last_resp = Some(resp);
+                        break;
                     }
                     Ok(resp) => {
-                        daemon.unregister_session(handle);
+                        let err_text = rpc_error_text(&resp);
+                        if attempt == 0
+                            && is_transient_session_new_error(&err_text)
+                            && !daemon.is_eof()
+                        {
+                            chat_log(&format!(
+                                "antigravity acp transient session/new failure, retrying: {err_text}"
+                            ));
+                            std::thread::sleep(retry_delay);
+                            continue;
+                        }
                         daemon.release_lease();
-                        return Err(format!(
-                            "antigravity acp refused session/load: {}",
-                            rpc_error_text(&resp)
-                        ));
+                        return Err(format!("antigravity acp refused session/new: {err_text}"));
                     }
                     Err(err) => {
-                        daemon.unregister_session(handle);
                         daemon.release_lease();
                         return Err(err);
                     }
                 }
-            } else {
-                let retry_delay = Duration::from_millis(if cfg!(test) { 5 } else { 250 });
-                let mut last_resp: Option<Value> = None;
-                for attempt in 0..2 {
-                    let open_id = daemon.alloc_id();
-                    let open_line = agy_acp_session_new_line_with_mcp(
-                        open_id,
-                        session_cwd,
-                        &session_mcp_servers,
-                    );
-                    match daemon.call_rpc(open_id, &open_line, AGY_ACP_HANDSHAKE_TIMEOUT) {
-                        Ok(resp) if resp.get("error").is_none() => {
-                            last_resp = Some(resp);
-                            break;
-                        }
-                        Ok(resp) => {
-                            let err_text = rpc_error_text(&resp);
-                            if attempt == 0
-                                && is_transient_session_new_error(&err_text)
-                                && !daemon.is_eof()
-                            {
-                                chat_log(&format!(
-                                    "antigravity acp transient session/new failure, retrying: {err_text}"
-                                ));
-                                std::thread::sleep(retry_delay);
-                                continue;
-                            }
-                            daemon.release_lease();
-                            return Err(format!("antigravity acp refused session/new: {err_text}"));
-                        }
-                        Err(err) => {
-                            daemon.release_lease();
-                            return Err(err);
-                        }
-                    }
-                }
-                let Some(resp) = last_resp else {
-                    daemon.release_lease();
-                    return Err("antigravity acp session/new did not complete".to_string());
-                };
-                let Some(sid) = extract_session_id(&resp).map(str::to_string) else {
-                    daemon.release_lease();
-                    return Err(
-                        "antigravity acp session/new did not return a sessionId".to_string()
-                    );
-                };
-                let (mailbox, event_cv) = daemon.register_session_with_cv(&sid);
-                (sid, mailbox, event_cv, resp)
             }
+            let Some(resp) = last_resp else {
+                daemon.release_lease();
+                return Err("antigravity acp session/new did not complete".to_string());
+            };
+            let Some(sid) = extract_session_id(&resp).map(str::to_string) else {
+                daemon.release_lease();
+                return Err(
+                    "antigravity acp session/new did not return a sessionId".to_string()
+                );
+            };
+            let (mailbox, event_cv) = daemon.register_session_with_cv(&sid);
+            (sid, mailbox, event_cv, resp)
         };
 
         let (mut available_models, mut available_thought_levels) =
@@ -2957,13 +3011,28 @@ impl SessionTransport for AgyAcpSessionHandle {
             declared.accepts_permission,
             Some(&mailbox),
         ) {
-            if !daemon.is_eof() {
-                let close_id = daemon.alloc_id();
-                let _ = daemon.write_raw(&agy_acp_close_line(close_id, &session_id));
+            if requested_resume.is_some() && !daemon.is_eof() {
+                crate::logger::log_session_diag(&format!(
+                    "agy_acp_post_load_controls_failed session_id={} reason={}",
+                    session_id, err
+                ));
+                if let Ok(mut mb) = mailbox.lock() {
+                    push_bounded(
+                        &mut mb.events,
+                        TransportEvent::Notice(bounded_notice(&format!(
+                            "Resumed antigravity session, but applying updated controls failed ({err}); continuing with current session controls."
+                        ))),
+                    );
+                }
+            } else {
+                if !daemon.is_eof() {
+                    let close_id = daemon.alloc_id();
+                    let _ = daemon.write_raw(&agy_acp_close_line(close_id, &session_id));
+                }
+                daemon.unregister_session(&session_id);
+                daemon.release_lease();
+                return Err(err);
             }
-            daemon.unregister_session(&session_id);
-            daemon.release_lease();
-            return Err(err);
         }
 
         if let Ok(mut resume) = self.resume.lock() {
@@ -3017,7 +3086,9 @@ impl SessionTransport for AgyAcpSessionHandle {
         let prompt_id = daemon.alloc_id();
         {
             if let Ok(mut mb) = mailbox.lock() {
-                mb.events.retain(|ev| matches!(ev, TransportEvent::Exit { .. }));
+                mb.events.retain(|ev| {
+                    matches!(ev, TransportEvent::Exit { .. } | TransportEvent::Notice(_))
+                });
                 mb.in_flight_prompt_id = Some(prompt_id);
                 mb.prompt_settled = false;
             }
@@ -3169,7 +3240,29 @@ impl SessionTransport for AgyAcpSessionHandle {
                 self.applied_controls = next.clone();
                 true
             }
-            Err(_) => false,
+            Err(err) => {
+                if !daemon.is_eof() {
+                    crate::logger::log_session_diag(&format!(
+                        "agy_acp_live_controls_failed session_id={} reason={}",
+                        session_id, err
+                    ));
+                    if let Some(mb) = self.mailbox.as_ref() {
+                        if let Ok(mut guard) = mb.lock() {
+                            push_bounded(
+                                &mut guard.events,
+                                TransportEvent::Notice(bounded_notice(&format!(
+                                    "Could not update antigravity controls in-place ({err}); keeping warm session active."
+                                ))),
+                            );
+                        }
+                    }
+                    self.controls = next.clone();
+                    self.applied_controls = next.clone();
+                    true
+                } else {
+                    false
+                }
+            }
         }
     }
 
@@ -5742,5 +5835,258 @@ mod tests {
         assert!(mcp_dir.join("kite-dispatch_kite-dispatch").is_dir());
 
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[derive(Debug)]
+    struct RecoveryTestAgySpawner {
+        spawns: Arc<AtomicUsize>,
+        closed_sessions: Arc<Mutex<Vec<String>>>,
+        eof_first_load: bool,
+        reject_set_config: bool,
+    }
+
+    impl AgyAcpSpawner for RecoveryTestAgySpawner {
+        fn spawn(
+            &self,
+            _program: &Path,
+            _cwd: Option<&Path>,
+            _extra_env: &[(String, String)],
+        ) -> Result<SpawnedAgyAcpProcess, String> {
+            let spawn_idx = self.spawns.fetch_add(1, Ordering::SeqCst) + 1;
+            let (c2s_w, c2s_r) = memory_pipe();
+            let (s2c_w, s2c_r) = memory_pipe();
+            let s2c_killer = s2c_w.clone();
+            let c2s_killer = c2s_w.clone();
+            let closed_sessions = Arc::clone(&self.closed_sessions);
+            let eof_first_load = self.eof_first_load;
+            let reject_set_config = self.reject_set_config;
+
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(c2s_r);
+                let mut line = String::new();
+                let mut s2c = s2c_w;
+                let write_frame = |writer: &mut PipeWriter, payload: Value| -> bool {
+                    let text = format!("{payload}\n");
+                    writer.write_all(text.as_bytes()).is_ok()
+                };
+
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            let Ok(req) = serde_json::from_str::<Value>(line.trim()) else {
+                                continue;
+                            };
+                            let id = req.get("id").cloned();
+                            let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                            match method {
+                                "initialize" => {
+                                    let _ = write_frame(
+                                        &mut s2c,
+                                        json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": {
+                                                "protocolVersion": 1,
+                                                "agentInfo": { "name": "Antigravity ACP Server", "version": "1.5.17" }
+                                            }
+                                        }),
+                                    );
+                                }
+                                "session/load" => {
+                                    if eof_first_load && spawn_idx == 1 {
+                                        s2c.close();
+                                        break;
+                                    }
+                                    let sid = req
+                                        .pointer("/params/sessionId")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("loaded-1");
+                                    let _ = write_frame(
+                                        &mut s2c,
+                                        json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": { "sessionId": sid, "configOptions": [] }
+                                        }),
+                                    );
+                                }
+                                "session/set_config_option" => {
+                                    if reject_set_config {
+                                        let _ = write_frame(
+                                            &mut s2c,
+                                            json!({
+                                                "jsonrpc": "2.0",
+                                                "id": id,
+                                                "error": { "code": -32602, "message": "temporary config rejection" }
+                                            }),
+                                        );
+                                    } else {
+                                        let _ = write_frame(
+                                            &mut s2c,
+                                            json!({ "jsonrpc": "2.0", "id": id, "result": { "configOptions": [] } }),
+                                        );
+                                    }
+                                }
+                                "session/prompt" => {
+                                    let sid = req
+                                        .pointer("/params/sessionId")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("loaded-1");
+                                    let _ = write_frame(
+                                        &mut s2c,
+                                        json!({
+                                            "jsonrpc": "2.0",
+                                            "method": "session/update",
+                                            "params": {
+                                                "sessionId": sid,
+                                                "update": {
+                                                    "sessionUpdate": "agent_message_chunk",
+                                                    "content": { "type": "text", "text": "ok-after-recovery" }
+                                                }
+                                            }
+                                        }),
+                                    );
+                                    let _ = write_frame(
+                                        &mut s2c,
+                                        json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": "end_turn" } }),
+                                    );
+                                }
+                                "session/close" => {
+                                    if let Some(sid) = req.pointer("/params/sessionId").and_then(Value::as_str) {
+                                        closed_sessions.lock().unwrap().push(sid.to_string());
+                                    }
+                                    let _ = write_frame(
+                                        &mut s2c,
+                                        json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                                    );
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                s2c.close();
+            });
+
+            Ok(SpawnedAgyAcpProcess {
+                stdin: Box::new(c2s_w),
+                stdout: Box::new(s2c_r),
+                stderr: None,
+                child: None,
+                killer: Some(Box::new(move || {
+                    c2s_killer.close();
+                    s2c_killer.close();
+                })),
+            })
+        }
+    }
+
+    #[test]
+    fn session_load_preserves_resumed_session_on_post_load_and_live_control_errors() {
+        assert_eq!(AGY_ACP_SESSION_LOAD_TIMEOUT, Duration::from_secs(45));
+
+        let spawns = Arc::new(AtomicUsize::new(0));
+        let closed_sessions = Arc::new(Mutex::new(Vec::new()));
+        let spawner = Arc::new(RecoveryTestAgySpawner {
+            spawns: Arc::clone(&spawns),
+            closed_sessions: Arc::clone(&closed_sessions),
+            eof_first_load: false,
+            reject_set_config: true,
+        });
+        let pool = Arc::new(Mutex::new(SharedAgyAcpPool::with_spawner(spawner)));
+
+        let mut handle = AgyAcpSessionHandle::with_pool_and_probe(
+            PersistentControls {
+                model: Some("gemini-4-neon".to_string()),
+                effort: Some("high".to_string()),
+                permission_mode: Some("fullAccess".to_string()),
+                orchestrator: None,
+            },
+            Arc::clone(&pool),
+            Some(PathBuf::from("mock-agy")),
+            fake_probe(),
+        );
+        handle
+            .spawn(&spec_for("t-post-ctrl", Some("existing-sid-1")))
+            .expect("resumed session must survive non-EOF post-load control rejection");
+        assert!(handle.is_alive());
+        assert_eq!(handle.resume_handle().as_deref(), Some("existing-sid-1"));
+        assert!(
+            closed_sessions.lock().unwrap().is_empty(),
+            "post-load control error must never send session/close on a live resumed session"
+        );
+
+        handle.write_turn("continue").expect("write_turn should succeed without re-failing controls");
+        let events = drain_until_turn_ended(&mut handle);
+        assert!(
+            events.iter().any(|ev| matches!(ev, TransportEvent::Notice(msg) if msg.contains("continuing with current session controls"))),
+            "notice must survive write_turn and reach transcript: {events:?}"
+        );
+        assert!(
+            events.iter().any(|ev| matches!(ev, TransportEvent::Text(t) if t == "ok-after-recovery")),
+            "turn text must stream normally: {events:?}"
+        );
+
+        // Live update_controls failure on a healthy daemon keeps warm session alive + emits notice.
+        assert!(
+            handle.update_controls(&PersistentControls {
+                model: Some("gemini-4-argon".to_string()),
+                effort: Some("medium".to_string()),
+                permission_mode: Some("fullAccess".to_string()),
+                orchestrator: None,
+            }),
+            "non-EOF live control rejection must keep warm session alive"
+        );
+        let live_events = handle.drain();
+        assert!(
+            live_events.iter().any(|ev| matches!(ev, TransportEvent::Notice(msg) if msg.contains("keeping warm session active"))),
+            "live control failure must emit visible notice: {live_events:?}"
+        );
+
+        // Orchestrator switch must still return false so SessionManager hands off to AntigravitySession.
+        assert!(!handle.update_controls(&PersistentControls {
+            model: Some("gemini-pro-orchestrator-neon".to_string()),
+            effort: None,
+            permission_mode: Some("fullAccess".to_string()),
+            orchestrator: None,
+        }));
+
+        handle.stop().unwrap();
+        reap_idle_in_pool(&pool, Duration::ZERO);
+    }
+
+    #[test]
+    fn session_load_retries_once_on_dead_daemon_eof() {
+        let spawns = Arc::new(AtomicUsize::new(0));
+        let closed_sessions = Arc::new(Mutex::new(Vec::new()));
+        let spawner = Arc::new(RecoveryTestAgySpawner {
+            spawns: Arc::clone(&spawns),
+            closed_sessions,
+            eof_first_load: true,
+            reject_set_config: false,
+        });
+        let pool = Arc::new(Mutex::new(SharedAgyAcpPool::with_spawner(spawner)));
+
+        let mut handle = AgyAcpSessionHandle::with_pool_and_probe(
+            PersistentControls::default(),
+            Arc::clone(&pool),
+            Some(PathBuf::from("mock-agy")),
+            fake_probe(),
+        );
+        handle
+            .spawn(&spec_for("t-eof-retry", Some("resumed-sid-9")))
+            .expect("session/load must recover by retrying once on a fresh daemon after EOF");
+        assert_eq!(
+            spawns.load(Ordering::SeqCst),
+            2,
+            "must spawn replacement daemon once after initial EOF"
+        );
+        assert!(handle.is_alive());
+        assert_eq!(handle.resume_handle().as_deref(), Some("resumed-sid-9"));
+
+        handle.stop().unwrap();
+        reap_idle_in_pool(&pool, Duration::ZERO);
     }
 }

@@ -762,3 +762,747 @@ fn malformed_function_call_payload_keywords_do_not_misclassify_as_usage_limit_or
         Some(TurnFailure::AuthRequired { .. })
     ));
 }
+
+#[test]
+fn sensitive_guard_vetoes_full_access_and_session_auto_while_preserving_non_sensitive_auto_approve() {
+    let tid = format!("thr-sens-veto-{}", uuid::Uuid::new_v4().simple());
+    let run_id = format!("run-sens-veto-{}", uuid::Uuid::new_v4().simple());
+
+    {
+        let mut list = crate::persist::threads().lock().unwrap();
+        let mut t = crate::chat::threads::blank_thread(
+            &tid,
+            Some("agent-veto-test"),
+            "Sensitive Veto Test",
+            "antigravity",
+            None,
+        );
+        t["mode"] = json!("fullAccess");
+        t["status"] = json!("running");
+        list.push(t);
+    }
+
+    // Grant session-wide auto-approval to verify sensitive guard vetoes even `session_auto`.
+    crate::chat::runtime::pipeline::write_approval_to_run(&tid, "warmup-req", "allowForSession");
+
+    // 1. Differential non-sensitive write in `fullAccess` + `session_auto` still auto-approves.
+    crate::chat::runtime::pipeline::project_approval_with_meta(
+        &tid,
+        &run_id,
+        "req-safe-doc",
+        true,
+        "write_file",
+        "Write docs/guide.md",
+        None,
+        None,
+        Some("docs/guide.md"),
+        None,
+        &json!({ "TargetFile": "docs/guide.md" }),
+        &[],
+    );
+    {
+        let list = crate::persist::threads().lock().unwrap();
+        let thread = list
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(tid.as_str()))
+            .unwrap();
+        assert!(
+            thread["pendingApproval"].is_null(),
+            "non-sensitive write under fullAccess must still auto-approve"
+        );
+    }
+
+    // 2. Read-only inspection of Swarm must NOT trigger a sensitive gate.
+    crate::chat::runtime::pipeline::project_approval_with_meta(
+        &tid,
+        &run_id,
+        "req-read-swarm",
+        true,
+        "read_file",
+        "Read swarm state",
+        None,
+        None,
+        Some("src-tauri/src/chat/swarm/state.rs"),
+        None,
+        &json!({ "Path": "src-tauri/src/chat/swarm/state.rs" }),
+        &[],
+    );
+    {
+        let list = crate::persist::threads().lock().unwrap();
+        let thread = list
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(tid.as_str()))
+            .unwrap();
+        assert!(
+            thread["pendingApproval"].is_null(),
+            "read_file on Swarm must not trigger false sensitive gate"
+        );
+    }
+
+    // 3. Swarm write via `..` traversal under `fullAccess` + `session_auto` MUST be vetoed!
+    crate::chat::runtime::pipeline::project_approval_with_meta(
+        &tid,
+        &run_id,
+        "req-swarm-veto",
+        true,
+        "edit_file",
+        "Edit Swarm state",
+        None,
+        None,
+        Some("../chat/swarm/state.rs"),
+        None,
+        &json!({ "Path": "../chat/swarm/state.rs" }),
+        &[],
+    );
+    {
+        let list = crate::persist::threads().lock().unwrap();
+        let thread = list
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(tid.as_str()))
+            .unwrap();
+        assert_eq!(thread["status"], json!("waiting"));
+        assert_eq!(thread["pendingApproval"]["id"], json!("req-swarm-veto"));
+        let modules = thread["pendingApproval"]["sensitiveGate"]["matchedModules"]
+            .as_array()
+            .expect("sensitiveGate.matchedModules");
+        assert!(modules.iter().any(|m| m == "Swarm"));
+        assert_eq!(
+            thread["pendingApproval"]["sensitiveGate"]["severity"],
+            json!("sensitive")
+        );
+    }
+
+    // 4. Resolving via `crate::chat::respond_approval` clears pendingApproval and resumes running.
+    crate::chat::respond_approval(&tid, "req-swarm-veto", ApprovalDecision::AllowOnce);
+    {
+        let list = crate::persist::threads().lock().unwrap();
+        let thread = list
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(tid.as_str()))
+            .unwrap();
+        assert!(thread["pendingApproval"].is_null());
+        assert_eq!(thread["status"], json!("running"));
+    }
+
+    // Clean up test thread + notifications.
+    crate::chat::runtime::pipeline::clear_session_auto_approved(&tid);
+    crate::persist::threads()
+        .lock()
+        .unwrap()
+        .retain(|t| t.get("id").and_then(Value::as_str) != Some(tid.as_str()));
+    crate::persist::notifications()
+        .lock()
+        .unwrap()
+        .retain(|n| n.pointer("/target/id").and_then(Value::as_str) != Some(tid.as_str()));
+}
+
+#[test]
+fn proposal_approval_persists_across_ram_clear_and_inherits_up_to_3_parent_hops_without_cycles() {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let root_id = format!("thr-prop-root-{suffix}");
+    let hop1_id = format!("thr-prop-hop1-{suffix}");
+    let hop2_id = format!("thr-prop-hop2-{suffix}");
+    let hop3_id = format!("thr-prop-hop3-{suffix}");
+    let hop4_id = format!("thr-prop-hop4-{suffix}");
+    let cyc_a = format!("thr-prop-cyca-{suffix}");
+    let cyc_b = format!("thr-prop-cycb-{suffix}");
+
+    {
+        let mut list = crate::persist::threads().lock().unwrap();
+        let make = |id: &str, parent: Option<&str>| {
+            let mut t = crate::chat::threads::blank_thread(
+                id,
+                Some("agent-prop-test"),
+                "Proposal Inheritance Test",
+                "antigravity",
+                None,
+            );
+            if let Some(p) = parent {
+                t["parentThreadId"] = json!(p);
+            }
+            t
+        };
+        list.push(make(&root_id, None));
+        list.push(make(&hop1_id, Some(&root_id)));
+        list.push(make(&hop2_id, Some(&hop1_id)));
+        list.push(make(&hop3_id, Some(&hop2_id)));
+        list.push(make(&hop4_id, Some(&hop3_id)));
+        list.push(make(&cyc_a, Some(&cyc_b)));
+        list.push(make(&cyc_b, Some(&cyc_a)));
+    }
+
+    assert!(!crate::chat::runtime::pipeline::is_thread_proposal_approved(&root_id));
+    crate::chat::runtime::pipeline::grant_thread_proposal_approval(&format!("thread:{root_id}"));
+
+    {
+        let list = crate::persist::threads().lock().unwrap();
+        let root = list
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(root_id.as_str()))
+            .unwrap();
+        assert_eq!(root["proposalApproved"], json!(true));
+    }
+
+    assert!(crate::chat::runtime::pipeline::is_thread_proposal_approved(&root_id));
+    assert!(crate::chat::runtime::pipeline::is_thread_proposal_approved(&hop1_id));
+    assert!(crate::chat::runtime::pipeline::is_thread_proposal_approved(&hop2_id));
+    assert!(crate::chat::runtime::pipeline::is_thread_proposal_approved(&hop3_id));
+    assert!(
+        !crate::chat::runtime::pipeline::is_thread_proposal_approved(&hop4_id),
+        "4th hop must exceed 3-hop parent inheritance limit"
+    );
+    assert!(
+        !crate::chat::runtime::pipeline::is_thread_proposal_approved(&cyc_a),
+        "parentThreadId cycles must terminate safely"
+    );
+
+    // Clear RAM cache to simulate restart; persisted proposalApproved must still resolve & inherit.
+    crate::chat::runtime::pipeline::clear_ram_proposal_approval_for_test(&root_id);
+    assert!(crate::chat::runtime::pipeline::is_thread_proposal_approved(&root_id));
+    assert!(crate::chat::runtime::pipeline::is_thread_proposal_approved(&hop1_id));
+    assert!(crate::chat::runtime::pipeline::is_thread_proposal_approved(&hop2_id));
+    assert!(crate::chat::runtime::pipeline::is_thread_proposal_approved(&hop3_id));
+    assert!(!crate::chat::runtime::pipeline::is_thread_proposal_approved(&hop4_id));
+
+    // Clearing session auto-approval clears both RAM and persisted proposalApproved.
+    crate::chat::runtime::pipeline::clear_session_auto_approved(&root_id);
+    {
+        let list = crate::persist::threads().lock().unwrap();
+        let root = list
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(root_id.as_str()))
+            .unwrap();
+        assert!(root["proposalApproved"].is_null());
+    }
+    assert!(!crate::chat::runtime::pipeline::is_thread_proposal_approved(&root_id));
+    assert!(!crate::chat::runtime::pipeline::is_thread_proposal_approved(&hop1_id));
+    assert!(!crate::chat::runtime::pipeline::is_thread_proposal_approved(&hop3_id));
+
+    crate::persist::threads().lock().unwrap().retain(|t| {
+        let id = t.get("id").and_then(Value::as_str).unwrap_or("");
+        ![&root_id, &hop1_id, &hop2_id, &hop3_id, &hop4_id, &cyc_a, &cyc_b]
+            .iter()
+            .any(|k| k.as_str() == id)
+    });
+}
+
+#[test]
+fn inherited_proposal_approval_auto_approves_non_sensitive_child_writes_but_vetoes_sensitive_modules() {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let parent_id = format!("thr-inh-parent-{suffix}");
+    let child_id = format!("thr-inh-child-{suffix}");
+    let run_id = format!("run-inh-child-{suffix}");
+
+    {
+        let mut list = crate::persist::threads().lock().unwrap();
+        let mut parent = crate::chat::threads::blank_thread(
+            &parent_id,
+            None,
+            "Parent Proposal Thread",
+            "antigravity",
+            None,
+        );
+        parent["mode"] = json!("supervised");
+        let mut child = crate::chat::threads::blank_thread(
+            &child_id,
+            None,
+            "Child Subagent Thread",
+            "antigravity",
+            None,
+        );
+        child["mode"] = json!("supervised");
+        child["parentThreadId"] = json!(parent_id);
+        child["startedByAgent"] = json!(true);
+        child["status"] = json!("running");
+        list.push(parent);
+        list.push(child);
+    }
+
+    // Grant on parent and wipe RAM cache so child exercises persisted parent inheritance.
+    crate::chat::runtime::pipeline::grant_thread_proposal_approval(&parent_id);
+    crate::chat::runtime::pipeline::clear_ram_proposal_approval_for_test(&parent_id);
+    assert!(crate::chat::runtime::pipeline::is_thread_proposal_approved(&child_id));
+
+    // 1. Non-sensitive write on child auto-approves via inherited proposalApproved.
+    crate::chat::runtime::pipeline::project_approval_with_meta(
+        &child_id,
+        &run_id,
+        "req-child-safe-doc",
+        true,
+        "write_file",
+        "Write docs/notes.md",
+        None,
+        None,
+        Some("docs/notes.md"),
+        None,
+        &json!({ "TargetFile": "docs/notes.md" }),
+        &[],
+    );
+    {
+        let list = crate::persist::threads().lock().unwrap();
+        let child = list
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(child_id.as_str()))
+            .unwrap();
+        assert!(
+            child["pendingApproval"].is_null(),
+            "non-sensitive child write must auto-approve via inherited proposalApproved"
+        );
+    }
+
+    // 2. Protected Shell write on child MUST still be vetoed even with proposalApproved == true.
+    crate::chat::runtime::pipeline::project_approval_with_meta(
+        &child_id,
+        &run_id,
+        "req-child-titlebar-veto",
+        true,
+        "edit_file",
+        "Edit TitleBar",
+        None,
+        None,
+        Some("src/components/TitleBar.tsx"),
+        None,
+        &json!({ "Path": "src/components/TitleBar.tsx" }),
+        &[],
+    );
+    {
+        let list = crate::persist::threads().lock().unwrap();
+        let child = list
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(child_id.as_str()))
+            .unwrap();
+        assert_eq!(child["status"], json!("waiting"));
+        assert_eq!(child["pendingApproval"]["id"], json!("req-child-titlebar-veto"));
+        let modules = child["pendingApproval"]["sensitiveGate"]["matchedModules"]
+            .as_array()
+            .expect("sensitiveGate.matchedModules");
+        assert!(modules.iter().any(|m| m == "Protected Shell"));
+    }
+
+    // Clear pending approval and verify Core Runtime & Security write is also vetoed.
+    crate::chat::respond_approval(&child_id, "req-child-titlebar-veto", ApprovalDecision::AllowOnce);
+    crate::chat::runtime::pipeline::project_approval_with_meta(
+        &child_id,
+        &run_id,
+        "req-child-persist-veto",
+        true,
+        "edit_file",
+        "Edit persist.rs",
+        None,
+        None,
+        Some("src-tauri/src/persist.rs"),
+        None,
+        &json!({ "Path": "src-tauri/src/persist.rs" }),
+        &[],
+    );
+    {
+        let list = crate::persist::threads().lock().unwrap();
+        let child = list
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(child_id.as_str()))
+            .unwrap();
+        assert_eq!(child["status"], json!("waiting"));
+        assert_eq!(child["pendingApproval"]["id"], json!("req-child-persist-veto"));
+        let modules = child["pendingApproval"]["sensitiveGate"]["matchedModules"]
+            .as_array()
+            .expect("sensitiveGate.matchedModules");
+        assert!(modules.iter().any(|m| m == "Core Runtime & Security"));
+    }
+
+    crate::chat::runtime::pipeline::clear_session_auto_approved(&parent_id);
+    crate::persist::threads().lock().unwrap().retain(|t| {
+        let id = t.get("id").and_then(Value::as_str).unwrap_or("");
+        id != parent_id && id != child_id
+    });
+    crate::persist::notifications().lock().unwrap().retain(|n| {
+        let tid = n.pointer("/target/id").and_then(Value::as_str).unwrap_or("");
+        tid != parent_id && tid != child_id
+    });
+}
+
+#[test]
+fn routine_thread_mode_isolation_blocks_full_access_elevation_and_inherits_veto_in_children() {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let created = crate::agents::create_agent(Some(json!({
+        "name": format!("Orion Routine Guard {suffix}"),
+        "engine": "antigravity",
+        "brief": "Tests routine mode isolation",
+        "defaultMode": "fullAccess",
+        "toolPolicies": {
+            "shell": "allow",
+            "filesystem_write": "allow"
+        }
+    })));
+    let aid = created["id"].as_str().unwrap().to_string();
+    let routine_id = format!("routine-guard-{suffix}");
+
+    // 1. Even with defaultMode=fullAccess and toolPolicies allow, a routine thread in readOnly
+    // MUST NOT elevate mode or auto-approve mutating write/shell tools.
+    assert_eq!(
+        crate::chat::runtime::pipeline::resolve_live_agent_tool_auto_approve(
+            Some(&aid),
+            "readOnly",
+            "antigravity",
+            "write_file",
+            false,
+            Some(&routine_id),
+        ),
+        ("readOnly".to_string(), false)
+    );
+    assert_eq!(
+        crate::chat::runtime::pipeline::resolve_live_agent_tool_auto_approve(
+            Some(&aid),
+            "readOnly",
+            "antigravity",
+            "bash",
+            true,
+            Some(&routine_id),
+        ),
+        ("readOnly".to_string(), false)
+    );
+    assert_eq!(
+        crate::chat::runtime::pipeline::resolve_live_agent_tool_auto_approve(
+            Some(&aid),
+            "readOnly",
+            "antigravity",
+            "read_file",
+            false,
+            Some(&routine_id),
+        ),
+        ("readOnly".to_string(), true)
+    );
+    assert_eq!(
+        crate::chat::runtime::pipeline::resolve_live_agent_tool_auto_approve(
+            Some(&aid),
+            "supervised",
+            "antigravity",
+            "bash",
+            false,
+            Some(&routine_id),
+        ),
+        ("supervised".to_string(), false)
+    );
+    assert_eq!(
+        crate::chat::runtime::pipeline::resolve_live_agent_tool_auto_approve(
+            Some(&aid),
+            "auto",
+            "antigravity",
+            "bash",
+            false,
+            None,
+        ),
+        ("auto".to_string(), false)
+    );
+    assert_eq!(
+        crate::chat::runtime::pipeline::resolve_live_agent_tool_auto_approve(
+            Some(&aid),
+            "readOnly",
+            "antigravity",
+            "write_file",
+            false,
+            None,
+        ),
+        ("readOnly".to_string(), false)
+    );
+
+    // 2. Build routine root thread -> swarm child (via prepare_swarm_member_thread) -> grandchild -> great-grandchild -> hop4 + cycle
+    let root_tid = format!("thr-rtn-root-{suffix}");
+    let grandchild_tid = format!("thr-rtn-hop2-{suffix}");
+    let great_grandchild_tid = format!("thr-rtn-hop3-{suffix}");
+    let hop4_tid = format!("thr-rtn-hop4-{suffix}");
+    let cyc_a = format!("thr-rtn-cyca-{suffix}");
+    let cyc_b = format!("thr-rtn-cycb-{suffix}");
+    let run_id = format!("run-rtn-{suffix}");
+
+    {
+        let mut list = crate::persist::threads().lock().unwrap();
+        let mut root = crate::chat::threads::blank_thread(
+            &root_tid,
+            Some(&aid),
+            "Routine Root Look-Around",
+            "antigravity",
+            None,
+        );
+        root["routineId"] = json!(routine_id);
+        root["mode"] = json!("readOnly");
+        root["status"] = json!("running");
+        list.push(root);
+    }
+
+    // Swarm child spawned from routine parent must inherit `routineId`.
+    let prepared = crate::chat::swarm::prepare_swarm_member_thread(
+        &root_tid,
+        &format!("swarm-{suffix}"),
+        "worker-1",
+        None,
+        None,
+        None,
+        Some("readOnly"),
+        Some(&aid),
+        "inherit",
+        Some("Scout"),
+        None,
+        None,
+        None,
+    )
+    .expect("prepare swarm child from routine thread");
+    let swarm_child_tid = prepared.child_id.clone();
+    assert_eq!(
+        prepared.child_thread.get("routineId").and_then(Value::as_str),
+        Some(routine_id.as_str()),
+        "prepare_swarm_member_thread must propagate parent routineId onto swarm member"
+    );
+
+    {
+        let mut list = crate::persist::threads().lock().unwrap();
+        let mut swarm_child = prepared.child_thread;
+        swarm_child["status"] = json!("running");
+        list.push(swarm_child);
+
+        // Grandchild without direct `routineId` linked via `swarmParentThreadId`
+        let mut grandchild = crate::chat::threads::blank_thread(
+            &grandchild_tid,
+            Some(&aid),
+            "Routine Grandchild Subagent",
+            "antigravity",
+            None,
+        );
+        grandchild["swarmParentThreadId"] = json!(swarm_child_tid);
+        grandchild["mode"] = json!("fullAccess");
+        grandchild["startedByAgent"] = json!(true);
+        grandchild["status"] = json!("running");
+        list.push(grandchild);
+
+        // Great-grandchild (3rd ancestor hop from root via hop2 -> swarm_child -> root, or hop1 -> root)
+        let mut great_grandchild = crate::chat::threads::blank_thread(
+            &great_grandchild_tid,
+            Some(&aid),
+            "Routine Great-Grandchild",
+            "antigravity",
+            None,
+        );
+        great_grandchild["parentThreadId"] = json!(grandchild_tid);
+        list.push(great_grandchild);
+
+        // 4th ancestor hop where parent itself lacks direct routineId (verify hop bound when root is 4 hops up)
+        let mut hop4 = crate::chat::threads::blank_thread(
+            &hop4_tid,
+            Some(&aid),
+            "Routine Hop4",
+            "antigravity",
+            None,
+        );
+        hop4["parentThreadId"] = json!(great_grandchild_tid);
+        list.push(hop4);
+
+        let mut ca = crate::chat::threads::blank_thread(&cyc_a, None, "CycA", "antigravity", None);
+        ca["parentThreadId"] = json!(cyc_b);
+        let mut cb = crate::chat::threads::blank_thread(&cyc_b, None, "CycB", "antigravity", None);
+        cb["parentThreadId"] = json!(cyc_a);
+        list.push(ca);
+        list.push(cb);
+
+        assert_eq!(
+            crate::chat::runtime::pipeline::resolve_thread_routine_id_from_list(&list, &grandchild_tid)
+                .as_deref(),
+            Some(routine_id.as_str())
+        );
+        assert_eq!(
+            crate::chat::runtime::pipeline::resolve_thread_routine_id_from_list(
+                &list,
+                &great_grandchild_tid
+            )
+            .as_deref(),
+            Some(routine_id.as_str())
+        );
+        assert_eq!(
+            crate::chat::runtime::pipeline::resolve_thread_routine_id_from_list(&list, &cyc_a),
+            None,
+            "cycles must terminate safely"
+        );
+    }
+
+    // 3. project_approval_with_meta on readOnly routine root blocks write_file despite fullAccess agent
+    crate::chat::runtime::pipeline::project_approval_with_meta(
+        &root_tid,
+        &run_id,
+        "req-rtn-readonly-write",
+        true,
+        "write_file",
+        "Write docs/notes.md",
+        None,
+        None,
+        Some("docs/notes.md"),
+        None,
+        &json!({ "TargetFile": "docs/notes.md" }),
+        &[],
+    );
+    {
+        let list = crate::persist::threads().lock().unwrap();
+        let root = list
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(root_tid.as_str()))
+            .unwrap();
+        assert_eq!(root["status"], json!("waiting"));
+        assert_eq!(root["pendingApproval"]["id"], json!("req-rtn-readonly-write"));
+
+        let notifs = crate::persist::notifications().lock().unwrap();
+        let notice = notifs
+            .iter()
+            .find(|n| n.get("id").and_then(Value::as_str) == Some("req-rtn-readonly-write"))
+            .expect("routine approval notice emitted");
+        assert_eq!(notice["routineId"], json!(routine_id));
+    }
+
+    // 4. Grandchild spawned from routine child inherits routineId + sensitive veto even in fullAccess
+    crate::chat::runtime::pipeline::project_approval_with_meta(
+        &grandchild_tid,
+        &run_id,
+        "req-rtn-child-sensitive",
+        true,
+        "edit_file",
+        "Edit TitleBar",
+        None,
+        None,
+        Some("src/components/TitleBar.tsx"),
+        None,
+        &json!({ "Path": "src/components/TitleBar.tsx" }),
+        &[],
+    );
+    {
+        let list = crate::persist::threads().lock().unwrap();
+        let grandchild = list
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(grandchild_tid.as_str()))
+            .unwrap();
+        assert_eq!(grandchild["status"], json!("waiting"));
+        assert_eq!(grandchild["pendingApproval"]["id"], json!("req-rtn-child-sensitive"));
+        assert!(grandchild["pendingApproval"]["sensitiveGate"]["matchedModules"]
+            .as_array()
+            .is_some_and(|mods| mods.iter().any(|m| m == "Protected Shell")));
+
+        let notifs = crate::persist::notifications().lock().unwrap();
+        let notice = notifs
+            .iter()
+            .find(|n| n.get("id").and_then(Value::as_str) == Some("req-rtn-child-sensitive"))
+            .expect("child routine approval notice emitted");
+        assert_eq!(notice["routineId"], json!(routine_id));
+    }
+
+    // Cleanup
+    crate::persist::threads().lock().unwrap().retain(|t| {
+        let id = t.get("id").and_then(Value::as_str).unwrap_or("");
+        ![
+            &root_tid,
+            &swarm_child_tid,
+            &grandchild_tid,
+            &great_grandchild_tid,
+            &hop4_tid,
+            &cyc_a,
+            &cyc_b,
+        ]
+        .iter()
+        .any(|k| k.as_str() == id)
+    });
+    crate::persist::notifications().lock().unwrap().retain(|n| {
+        let tid = n.pointer("/target/id").and_then(Value::as_str).unwrap_or("");
+        tid != root_tid && tid != swarm_child_tid && tid != grandchild_tid
+    });
+    crate::persist::agents().lock().unwrap().retain(|a| a.id != aid);
+    let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&aid));
+}
+
+#[test]
+fn mcp_tool_name_normalization_allows_trusted_readonly_and_blocks_spoof_or_deny() {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let created = crate::agents::create_agent(Some(json!({
+        "name": format!("Orion MCP Norm Guard {suffix}"),
+        "engine": "antigravity",
+        "brief": "Tests MCP tool normalization under readOnly routines",
+        "defaultMode": "acceptEdits",
+        "toolPolicies": {
+            "diff": "allow",
+            "ctx": "allow"
+        }
+    })));
+    let aid = created["id"].as_str().unwrap().to_string();
+    let routine_id = format!("routine-mcp-norm-{suffix}");
+
+    assert_eq!(
+        crate::chat::runtime::pipeline::resolve_live_agent_tool_auto_approve(
+            Some(&aid),
+            "readOnly",
+            "antigravity",
+            "mcp_kite-dispatch_33b92270_kite_diff",
+            false,
+            Some(&routine_id),
+        ),
+        ("readOnly".to_string(), true)
+    );
+    assert_eq!(
+        crate::chat::runtime::pipeline::resolve_live_agent_tool_auto_approve(
+            Some(&aid),
+            "readOnly",
+            "antigravity",
+            "mcp__kite-dispatch__kite_ctx",
+            false,
+            Some(&routine_id),
+        ),
+        ("readOnly".to_string(), true)
+    );
+    assert_eq!(
+        crate::chat::runtime::pipeline::resolve_live_agent_tool_auto_approve(
+            Some(&aid),
+            "readOnly",
+            "antigravity",
+            "mcp_codegraph_1234abcd_codegraph_explore",
+            false,
+            Some(&routine_id),
+        ),
+        ("readOnly".to_string(), true)
+    );
+
+    // Explicit family deny overrides allow/readOnly for namespaced tools too.
+    let mut cfg = crate::agents::load_agent_autonomy_config(&aid);
+    cfg.tool_policies
+        .insert("diff".to_string(), "deny".to_string());
+    crate::agents::save_agent_autonomy_config(&aid, &cfg).unwrap();
+    assert_eq!(
+        crate::chat::runtime::pipeline::resolve_live_agent_tool_auto_approve(
+            Some(&aid),
+            "readOnly",
+            "antigravity",
+            "mcp_kite-dispatch_33b92270_kite_diff",
+            false,
+            Some(&routine_id),
+        ),
+        ("readOnly".to_string(), false)
+    );
+
+    // Spoofed server and shell tool remain blocked under readOnly.
+    assert_eq!(
+        crate::chat::runtime::pipeline::resolve_live_agent_tool_auto_approve(
+            Some(&aid),
+            "readOnly",
+            "antigravity",
+            "mcp_evil_33b92270_kite_diff",
+            false,
+            Some(&routine_id),
+        ),
+        ("readOnly".to_string(), false)
+    );
+    assert_eq!(
+        crate::chat::runtime::pipeline::resolve_live_agent_tool_auto_approve(
+            Some(&aid),
+            "readOnly",
+            "antigravity",
+            "mcp_kite-dispatch_33b92270_bash",
+            false,
+            Some(&routine_id),
+        ),
+        ("readOnly".to_string(), false)
+    );
+
+    crate::persist::agents().lock().unwrap().retain(|a| a.id != aid);
+    let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&aid));
+}

@@ -1465,9 +1465,15 @@ pub fn cancel_turn_with_options(thread_id: &str, preserve_children: bool) {
 }
 
 pub fn assemble_thread_context(thread: &Value, current_prompt: &str) -> String {
-    let Some(items) = thread.get("items").and_then(|v| v.as_array()) else {
+    let Some(all_items) = thread.get("items").and_then(|v| v.as_array()) else {
         return current_prompt.to_string();
     };
+    let reset_idx = thread
+        .get("contextResetItemCount")
+        .and_then(|v| v.as_u64())
+        .map(|n| (n as usize).min(all_items.len()))
+        .unwrap_or(0);
+    let items = &all_items[reset_idx..];
     let normalized_current = strip_active_subagents_context(current_prompt);
 
     let mut past_items: Vec<&Value> = items

@@ -4,14 +4,41 @@
 //! starts. The session never reads the agent again, so editing the agent later
 //! cannot rewrite a session that already started.
 
+use std::collections::BTreeMap;
+use std::fs;
 use std::io;
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::agent_mind::memory::{read_agent_recipe_at, write_recipe_instructions};
+use crate::agent_mind::memory::{read_agent_recipe_at, write_recipe_instructions, AgentRecipeFiles};
 use crate::chat::session::RecipeSnapshot;
 use crate::persist::AgentProfile;
+
+/// Structured per-section fingerprint for an agent's mind, skills, and policies.
+///
+/// Used both to compute [`RecipeSnapshot::revision`] and to detect warm-session
+/// deltas without re-sending full instruction envelopes when nothing changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AgentMindFingerprint {
+    pub(crate) revision: String,
+    pub(crate) soul_hash: String,
+    pub(crate) soul_summary: String,
+    pub(crate) guardrails_hash: String,
+    pub(crate) guardrails_lines: Vec<String>,
+    pub(crate) memory_hash: String,
+    pub(crate) memory_topics: Vec<String>,
+    pub(crate) memory_preview: String,
+    pub(crate) skills_hash: String,
+    pub(crate) skills_list: Vec<String>,
+    pub(crate) policy_hash: String,
+    pub(crate) policy_summary: String,
+    #[serde(default)]
+    pub project_memory_hash: String,
+    #[serde(default)]
+    pub project_memory_summary: String,
+}
 
 /// Copies the current recipe of a known agent. A loose chat has no agent, so it
 /// never calls this and starts from the inherited CLI configuration instead.
@@ -24,6 +51,75 @@ pub fn snapshot_for_agent(agent_id: &str) -> Option<RecipeSnapshot> {
     snapshot_from_profiles(&root, &agents, agent_id)
 }
 
+/// Computes the current [`AgentMindFingerprint`] for `agent_id` at the canonical
+/// agents root, reusing `profile` when already loaded.
+#[allow(dead_code)]
+pub(crate) fn fingerprint_for_agent(
+    agent_id: &str,
+    profile: Option<&AgentProfile>,
+) -> Option<AgentMindFingerprint> {
+    fingerprint_for_agent_in_workspace(agent_id, profile, None)
+}
+
+/// Computes the current [`AgentMindFingerprint`] for `agent_id`, including shared Project
+/// Memory for `cwd_opt` (or the agent's primary authorized workspace root) when `kite-ctx` is enabled.
+pub(crate) fn fingerprint_for_agent_in_workspace(
+    agent_id: &str,
+    profile: Option<&AgentProfile>,
+    cwd_opt: Option<&Path>,
+) -> Option<AgentMindFingerprint> {
+    let root = crate::agent_mind::agents_root();
+    let owned_profile;
+    let agent = match profile {
+        Some(p) => p,
+        None => {
+            let agents = crate::persist::list_agents_snapshot();
+            owned_profile = agents.into_iter().find(|a| a.id == agent_id)?;
+            &owned_profile
+        }
+    };
+    let role = effective_role(agent);
+    let files = read_agent_recipe_at(&root, agent_id);
+    let linked_skill_refs = crate::persist::get_agent_linked_skill_refs(agent_id);
+    let tool_policies = crate::agents::load_agent_autonomy_config(agent_id).tool_policies;
+    let kite_ctx_disabled = crate::agent_mind::memory::is_kite_ctx_disabled(Some(agent));
+    let pm_engine = if !kite_ctx_disabled {
+        crate::context_monitor::shared_context_engine().ok()
+    } else {
+        None
+    };
+    let resolved_cwd = cwd_opt
+        .filter(|p| p.is_dir())
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            crate::agent_mind::memory::resolve_agent_workspace_roots(Some(agent), agent_id)
+                .into_iter()
+                .next()
+        });
+    let pm_ctx = pm_engine
+        .as_deref()
+        .zip(resolved_cwd.as_deref())
+        .map(|(engine, cwd)| (engine, cwd, kite_ctx_disabled));
+    Some(compute_agent_mind_fingerprint_with_project_memory_at(
+        &root,
+        agent_id,
+        role,
+        &files,
+        &linked_skill_refs,
+        &tool_policies,
+        agent.proactive_posture.as_deref(),
+        pm_ctx,
+    ))
+}
+
+fn effective_role(agent: &AgentProfile) -> &str {
+    if !agent.brief.trim().is_empty() {
+        agent.brief.trim()
+    } else {
+        agent.purpose.trim()
+    }
+}
+
 /// The record lookup is a parameter so a snapshot can be built and tested
 /// without global state.
 pub(crate) fn snapshot_from_profiles(
@@ -31,17 +127,39 @@ pub(crate) fn snapshot_from_profiles(
     agents: &[AgentProfile],
     agent_id: &str,
 ) -> Option<RecipeSnapshot> {
+    let linked_skill_refs = crate::persist::get_agent_linked_skill_refs(agent_id);
+    let tool_policies = crate::agents::load_agent_autonomy_config(agent_id).tool_policies;
+    snapshot_from_profiles_with_policy(
+        root,
+        agents,
+        agent_id,
+        &linked_skill_refs,
+        &tool_policies,
+    )
+}
+
+pub(crate) fn snapshot_from_profiles_with_policy(
+    root: &Path,
+    agents: &[AgentProfile],
+    agent_id: &str,
+    linked_skill_refs: &[String],
+    tool_policies: &BTreeMap<String, String>,
+) -> Option<RecipeSnapshot> {
     let agent = agents.iter().find(|agent| agent.id == agent_id)?;
-    let role = if !agent.brief.trim().is_empty() {
-        agent.brief.trim()
-    } else {
-        agent.purpose.trim()
-    };
+    let role = effective_role(agent);
     let files = read_agent_recipe_at(root, agent_id);
-    let revision = recipe_revision(agent_id, role, &files.memory, &files.user, &files.skills);
+    let fingerprint = compute_agent_mind_fingerprint_at(
+        root,
+        agent_id,
+        role,
+        &files,
+        linked_skill_refs,
+        tool_policies,
+        agent.proactive_posture.as_deref(),
+    );
     Some(RecipeSnapshot {
         agent_id: agent_id.to_string(),
-        revision,
+        revision: fingerprint.revision,
         role: role.to_string(),
         memory: files.memory,
         user: files.user,
@@ -72,26 +190,318 @@ pub fn compile_instructions_for_snapshot(snapshot: &RecipeSnapshot) -> String {
     snapshot.compile_instructions()
 }
 
-/// A content revision is stable for identical recipe fields. Each field is
-/// length-prefixed so content cannot shift across a boundary and collide.
-fn recipe_revision(agent_id: &str, role: &str, memory: &str, user: &str, skills: &[String]) -> String {
-    let mut canonical = String::from("recipe-v1\n");
-    for part in [agent_id, role, memory, user] {
-        canonical.push_str(&part.len().to_string());
-        canonical.push(':');
-        canonical.push_str(part);
-        canonical.push('\n');
+pub(crate) fn render_shared_project_memory_block_with_engine(
+    engine: &kite_ctx::ContextEngine,
+    cwd: &Path,
+    max_chars: usize,
+) -> Option<String> {
+    let project_key = kite_ctx::derive_project_key(cwd);
+    let digest = engine
+        .project_memory()
+        .get_project_context(&project_key, max_chars)
+        .ok()?;
+    let trimmed = digest.markdown.trim();
+    if digest.entry_count == 0 || trimmed.is_empty() {
+        return None;
     }
-    canonical.push_str(&skills.len().to_string());
-    canonical.push('\n');
-    for skill in skills {
-        canonical.push_str(&skill.len().to_string());
-        canonical.push(':');
-        canonical.push_str(skill);
-        canonical.push('\n');
+    Some(format!(
+        "## Shared Project Memory ({})\n\n{}",
+        digest.project_key, trimmed
+    ))
+}
+
+/// Renders a bounded Layer-1 Project Memory digest block for main workspace threads.
+pub fn render_shared_project_memory_block(cwd: &Path, max_chars: usize) -> Option<String> {
+    let engine = crate::context_monitor::shared_context_engine().ok()?;
+    render_shared_project_memory_block_with_engine(&engine, cwd, max_chars)
+}
+
+pub(crate) fn project_memory_digest_fingerprint_with_engine(
+    engine: &kite_ctx::ContextEngine,
+    cwd: &Path,
+) -> String {
+    match render_shared_project_memory_block_with_engine(engine, cwd, 1000) {
+        Some(block) => sha256_hex_bytes(block.as_bytes()),
+        None => String::new(),
     }
-    let digest = Sha256::digest(canonical.as_bytes());
+}
+
+pub(crate) fn project_memory_digest_and_summary_with_engine(
+    engine: &kite_ctx::ContextEngine,
+    cwd: &Path,
+) -> (String, String) {
+    let hash = project_memory_digest_fingerprint_with_engine(engine, cwd);
+    if hash.is_empty() {
+        return (String::new(), String::new());
+    }
+    let summary = render_shared_project_memory_block_with_engine(engine, cwd, 1000)
+        .map(|block| {
+            let body = block
+                .split_once("\n\n")
+                .map(|(_, rest)| rest)
+                .unwrap_or(&block);
+            concise_preview(body, 220)
+        })
+        .unwrap_or_default();
+    (hash, summary)
+}
+
+fn sha256_hex_bytes(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn append_len_str(buf: &mut String, part: &str) {
+    buf.push_str(&part.len().to_string());
+    buf.push(':');
+    buf.push_str(part);
+    buf.push('\n');
+}
+
+fn read_optional_bytes(path: &Path) -> Option<Vec<u8>> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    fs::read(path).ok()
+}
+
+fn concise_preview(raw: &str, max_chars: usize) -> String {
+    let mut joined = String::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !joined.is_empty() {
+            joined.push_str(" | ");
+        }
+        joined.push_str(trimmed);
+        if joined.chars().count() >= max_chars {
+            break;
+        }
+    }
+    let count = joined.chars().count();
+    if count > max_chars {
+        let mut clipped: String = joined.chars().take(max_chars.saturating_sub(1)).collect();
+        clipped.push('…');
+        clipped
+    } else {
+        joined
+    }
+}
+
+pub(crate) fn compute_agent_mind_fingerprint_at(
+    root: &Path,
+    agent_id: &str,
+    role: &str,
+    files: &AgentRecipeFiles,
+    linked_skill_refs: &[String],
+    tool_policies: &BTreeMap<String, String>,
+    proactive_posture: Option<&str>,
+) -> AgentMindFingerprint {
+    compute_agent_mind_fingerprint_with_project_memory_at(
+        root,
+        agent_id,
+        role,
+        files,
+        linked_skill_refs,
+        tool_policies,
+        proactive_posture,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_agent_mind_fingerprint_with_project_memory_at(
+    root: &Path,
+    agent_id: &str,
+    role: &str,
+    files: &AgentRecipeFiles,
+    linked_skill_refs: &[String],
+    tool_policies: &BTreeMap<String, String>,
+    proactive_posture: Option<&str>,
+    project_memory_ctx: Option<(&kite_ctx::ContextEngine, &Path, bool)>,
+) -> AgentMindFingerprint {
+    let dir = root.join(agent_id);
+
+    // 1. Soul (`role` + `SOUL.md`)
+    let soul_bytes = read_optional_bytes(&dir.join("SOUL.md"));
+    let soul_text = soul_bytes
+        .as_deref()
+        .map(|b| String::from_utf8_lossy(b).into_owned())
+        .unwrap_or_default();
+    let mut soul_canon = String::from("soul-v1\n");
+    append_len_str(&mut soul_canon, role);
+    append_len_str(
+        &mut soul_canon,
+        soul_bytes
+            .as_deref()
+            .map(sha256_hex_bytes)
+            .as_deref()
+            .unwrap_or(""),
+    );
+    let soul_hash = sha256_hex_bytes(soul_canon.as_bytes());
+    let soul_summary = if !soul_text.trim().is_empty() {
+        concise_preview(&soul_text, 220)
+    } else {
+        concise_preview(role, 220)
+    };
+
+    // 2. Guardrails (active `learned.json` entries)
+    let mut active_learnings = crate::agent_mind::learning::list_agent_learnings_at(root, agent_id)
+        .map(|(entries, _)| entries)
+        .unwrap_or_default();
+    active_learnings.retain(|entry| entry.status == "active");
+    active_learnings.sort_by(|a, b| {
+        (!a.pinned)
+            .cmp(&(!b.pinned))
+            .then_with(|| a.category.cmp(&b.category))
+            .then_with(|| a.text.cmp(&b.text))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let mut guard_canon = String::from("guardrails-v1\n");
+    guard_canon.push_str(&active_learnings.len().to_string());
+    guard_canon.push('\n');
+    let mut guardrails_lines = Vec::new();
+    for entry in &active_learnings {
+        append_len_str(&mut guard_canon, &entry.id);
+        append_len_str(&mut guard_canon, &entry.category);
+        append_len_str(&mut guard_canon, &entry.text);
+        append_len_str(&mut guard_canon, &entry.summary);
+        append_len_str(&mut guard_canon, if entry.pinned { "1" } else { "0" });
+        append_len_str(&mut guard_canon, &entry.source_ref);
+        if guardrails_lines.len() < 12 {
+            guardrails_lines.push(format!(
+                "[{}] {}",
+                entry.category,
+                concise_preview(&entry.text, 120)
+            ));
+        }
+    }
+    let guardrails_hash = sha256_hex_bytes(guard_canon.as_bytes());
+
+    // 3. Memory (`memory.txt`, `user.txt`, `MEMORY.md`, `memory/*.md` topic index)
+    let memory_md_bytes = read_optional_bytes(&dir.join("MEMORY.md"));
+    let memory_md_text = memory_md_bytes
+        .as_deref()
+        .map(|b| String::from_utf8_lossy(b).into_owned())
+        .unwrap_or_default();
+    let topics = crate::agent_mind::home::list_agent_memory_topics_at(root, agent_id)
+        .unwrap_or_default();
+    let mut mem_canon = String::from("memory-v1\n");
+    append_len_str(&mut mem_canon, &files.memory);
+    append_len_str(&mut mem_canon, &files.user);
+    append_len_str(
+        &mut mem_canon,
+        memory_md_bytes
+            .as_deref()
+            .map(sha256_hex_bytes)
+            .as_deref()
+            .unwrap_or(""),
+    );
+    mem_canon.push_str(&topics.len().to_string());
+    mem_canon.push('\n');
+    let mut memory_topics = Vec::with_capacity(topics.len());
+    for topic in &topics {
+        append_len_str(&mut mem_canon, &topic.slug);
+        append_len_str(&mut mem_canon, &topic.title);
+        append_len_str(&mut mem_canon, &topic.byte_size.to_string());
+        append_len_str(&mut mem_canon, &topic.revision);
+        memory_topics.push(format!("memory/{}.md", topic.slug));
+    }
+    let memory_hash = sha256_hex_bytes(mem_canon.as_bytes());
+    let memory_preview = if !memory_md_text.trim().is_empty() {
+        concise_preview(&memory_md_text, 160)
+    } else {
+        concise_preview(&files.memory, 160)
+    };
+
+    // 4. Skills (home `skills/*.md` + `linked_skill_refs`)
+    let mut skills_canon = String::from("skills-v1\n");
+    skills_canon.push_str(&files.skills.len().to_string());
+    skills_canon.push('\n');
+    let mut skills_list = Vec::new();
+    for skill in &files.skills {
+        append_len_str(&mut skills_canon, skill);
+        let skill_bytes_hash = read_optional_bytes(&dir.join("skills").join(format!("{skill}.md")))
+            .as_deref()
+            .map(sha256_hex_bytes)
+            .unwrap_or_default();
+        append_len_str(&mut skills_canon, &skill_bytes_hash);
+        skills_list.push(skill.clone());
+    }
+    let clean_linked: Vec<String> = linked_skill_refs
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    skills_canon.push_str(&clean_linked.len().to_string());
+    skills_canon.push('\n');
+    for linked in &clean_linked {
+        append_len_str(&mut skills_canon, linked);
+        if !skills_list.iter().any(|existing| existing == linked) {
+            skills_list.push(linked.clone());
+        }
+    }
+    let skills_hash = sha256_hex_bytes(skills_canon.as_bytes());
+
+    // 5. Tool policies & proactive posture
+    let posture = proactive_posture.map(str::trim).unwrap_or("");
+    let mut policy_canon = String::from("policy-v1\n");
+    append_len_str(&mut policy_canon, posture);
+    policy_canon.push_str(&tool_policies.len().to_string());
+    policy_canon.push('\n');
+    let mut policy_parts = Vec::new();
+    if !posture.is_empty() {
+        policy_parts.push(format!("posture={posture}"));
+    }
+    for (family, decision) in tool_policies {
+        append_len_str(&mut policy_canon, family);
+        append_len_str(&mut policy_canon, decision);
+        policy_parts.push(format!("{family}={decision}"));
+    }
+    let policy_hash = sha256_hex_bytes(policy_canon.as_bytes());
+    let policy_summary = policy_parts.join(", ");
+
+    // 6. Shared Project Memory digest (honoring kite-ctx disable toggle)
+    let (project_memory_hash, project_memory_summary) = match project_memory_ctx {
+        Some((engine, cwd, false)) => project_memory_digest_and_summary_with_engine(engine, cwd),
+        _ => (String::new(), String::new()),
+    };
+
+    // Combined deterministic recipe revision.
+    let mut rev_canon = String::from("recipe-v2\n");
+    for part in [
+        agent_id,
+        &soul_hash,
+        &guardrails_hash,
+        &memory_hash,
+        &skills_hash,
+        &policy_hash,
+        &project_memory_hash,
+    ] {
+        append_len_str(&mut rev_canon, part);
+    }
+    let revision = sha256_hex_bytes(rev_canon.as_bytes());
+
+    AgentMindFingerprint {
+        revision,
+        soul_hash,
+        soul_summary,
+        guardrails_hash,
+        guardrails_lines,
+        memory_hash,
+        memory_topics,
+        memory_preview,
+        skills_hash,
+        skills_list,
+        policy_hash,
+        policy_summary,
+        project_memory_hash,
+        project_memory_summary,
+    }
 }
 
 #[cfg(test)]
@@ -219,11 +629,46 @@ mod tests {
 
         let agents = fs::read_to_string(workspace.path().join("AGENTS.md")).unwrap();
         let claude = fs::read_to_string(workspace.path().join("CLAUDE.md")).unwrap();
-        let expected = format!(
-            "# Agent Instructions\n\nAgent ID: `{AGENT_ID}`\n\n## Role & Charter\n\nShip the local note.\n\nKite Code automatically synchronizes this context from memory, builder context, skills, and teammates.\nOperating Context Rule: Learned and linked skills listed below are focus accelerators, never a closed ceiling. Always inspect and use the active workspace's own conventions, scripts, global or workspace skills, MCP servers, and available tools whenever the task calls for them.\n\n## Long-Term Memory (memory.txt)\n\nremember the release date\n\n## Builder Context & Preferences (user.txt)\n\nprefers short replies\n\n## Learned Skills\n\n- `root-cause`\n\n"
+        let expected_skills = [crate::agent_mind::memory::InstructionSkill {
+            id: "root-cause",
+            name: None,
+            description: "",
+            body: None,
+            context_mode: None,
+        }];
+        let expected = crate::agent_mind::memory::instruction_document(
+            &crate::agent_mind::memory::InstructionSource {
+                agent_id: AGENT_ID,
+                title: crate::agent_mind::memory::WORKSPACE_RECIPE_TITLE,
+                engine: None,
+                role: &recipe.role,
+                memory: &recipe.memory,
+                user: &recipe.user,
+                skills: &expected_skills,
+            },
         );
+        assert_eq!(agents, claude);
         assert_eq!(agents, expected);
-        assert_eq!(claude, expected);
+        for required_section in [
+            "# Agent Instructions",
+            &format!("Agent ID: `{AGENT_ID}`"),
+            "## Role & Charter",
+            "## Proposal & Builder Language",
+            "## Autonomy & Macro-Approval Policy",
+            "- **Proactive Posture**:",
+            "## Long-Term Memory (memory.txt)",
+            "## Builder Context & Preferences (user.txt)",
+            "## Learned Skills",
+        ] {
+            assert!(
+                agents.contains(required_section),
+                "missing section '{required_section}' in workspace AGENTS.md"
+            );
+        }
+        assert!(
+            !agents.contains("## Proactive Initiative Contract"),
+            "on_demand baseline recipe must omit proactive initiative contract"
+        );
         assert_eq!(
             fs::read_to_string(workspace.path().join("README.md")).unwrap(),
             "project readme"
@@ -303,5 +748,254 @@ mod tests {
         assert!(!compiled.contains("new disk memory"));
         assert!(!compiled.contains("new disk user"));
         assert!(compiled.contains("### root-cause (`root-cause`)"));
+    }
+
+    #[test]
+    fn recipe_revision_invalidates_on_soul_learned_topics_linked_skills_and_tool_policies() {
+        let root = TempDir::new("mind-invalidation");
+        write_agent_files(root.path(), "core memory", "user prefs", &["root-cause"]);
+        let home = root.path().join(AGENT_ID);
+        fs::write(home.join("SOUL.md"), "# Soul\nBe concise and thorough.").unwrap();
+
+        let profiles = vec![profile("Ship carefully.")];
+        let base_linked = vec!["global:review".to_string()];
+        let mut base_policies = BTreeMap::new();
+        base_policies.insert("shell".to_string(), "ask".to_string());
+
+        let snap_base = snapshot_from_profiles_with_policy(
+            root.path(),
+            &profiles,
+            AGENT_ID,
+            &base_linked,
+            &base_policies,
+        )
+        .unwrap();
+
+        // Identical inputs yield identical revision.
+        let snap_repeat = snapshot_from_profiles_with_policy(
+            root.path(),
+            &profiles,
+            AGENT_ID,
+            &base_linked,
+            &base_policies,
+        )
+        .unwrap();
+        assert_eq!(snap_base.revision, snap_repeat.revision);
+
+        // 1. SOUL.md change invalidates revision.
+        fs::write(home.join("SOUL.md"), "# Soul\nPrefer test-first fixes.").unwrap();
+        let snap_soul = snapshot_from_profiles_with_policy(
+            root.path(),
+            &profiles,
+            AGENT_ID,
+            &base_linked,
+            &base_policies,
+        )
+        .unwrap();
+        assert_ne!(snap_base.revision, snap_soul.revision);
+
+        // 2. Pending learned.json entry does NOT invalidate revision, while active entry DOES.
+        crate::agent_mind::learning::record_learning_entry_at(
+            root.path(),
+            AGENT_ID,
+            crate::agent_mind::learning::NewLearningInput {
+                text: "Pending suggestion".to_string(),
+                summary: Some("Pending suggestion".to_string()),
+                category: "convention".to_string(),
+                source_kind: "prompt".to_string(),
+                source_ref: "turn:1".to_string(),
+                workspace_id: None,
+                linked_thread_id: None,
+                status: "pending_review".to_string(),
+                confidence: "medium".to_string(),
+                pinned: false,
+            },
+            1_700_000_000_100,
+        )
+        .unwrap();
+        let snap_pending = snapshot_from_profiles_with_policy(
+            root.path(),
+            &profiles,
+            AGENT_ID,
+            &base_linked,
+            &base_policies,
+        )
+        .unwrap();
+        assert_eq!(snap_soul.revision, snap_pending.revision);
+
+        crate::agent_mind::learning::record_learning_entry_at(
+            root.path(),
+            AGENT_ID,
+            crate::agent_mind::learning::NewLearningInput {
+                text: "Always keep IPC helpers synchronized.".to_string(),
+                summary: Some("Keep IPC helpers synchronized.".to_string()),
+                category: "constraint".to_string(),
+                source_kind: "manual".to_string(),
+                source_ref: "user".to_string(),
+                workspace_id: None,
+                linked_thread_id: None,
+                status: "active".to_string(),
+                confidence: "high".to_string(),
+                pinned: true,
+            },
+            1_700_000_000_200,
+        )
+        .unwrap();
+        let snap_active_learning = snapshot_from_profiles_with_policy(
+            root.path(),
+            &profiles,
+            AGENT_ID,
+            &base_linked,
+            &base_policies,
+        )
+        .unwrap();
+        assert_ne!(snap_soul.revision, snap_active_learning.revision);
+
+        // 3. memory/*.md topic addition & edit invalidate revision.
+        fs::create_dir_all(home.join("memory")).unwrap();
+        fs::write(
+            home.join("memory").join("architecture.md"),
+            "# Architecture\nUse clean seams.\n",
+        )
+        .unwrap();
+        let snap_topic = snapshot_from_profiles_with_policy(
+            root.path(),
+            &profiles,
+            AGENT_ID,
+            &base_linked,
+            &base_policies,
+        )
+        .unwrap();
+        assert_ne!(snap_active_learning.revision, snap_topic.revision);
+
+        // 4. linked_skill_refs change invalidates revision.
+        let updated_linked = vec!["global:review".to_string(), "workspace:qa-gate".to_string()];
+        let snap_linked = snapshot_from_profiles_with_policy(
+            root.path(),
+            &profiles,
+            AGENT_ID,
+            &updated_linked,
+            &base_policies,
+        )
+        .unwrap();
+        assert_ne!(snap_topic.revision, snap_linked.revision);
+
+        // 5. tool_policies change invalidates revision.
+        let mut updated_policies = base_policies.clone();
+        updated_policies.insert("shell".to_string(), "allow".to_string());
+        let snap_policy = snapshot_from_profiles_with_policy(
+            root.path(),
+            &profiles,
+            AGENT_ID,
+            &updated_linked,
+            &updated_policies,
+        )
+        .unwrap();
+        assert_ne!(snap_linked.revision, snap_policy.revision);
+    }
+
+    #[test]
+    fn shared_project_memory_block_formats_bounded_digest_and_fingerprint() {
+        let dir = TempDir::new("shared-pm-block");
+        let engine = kite_ctx::ContextEngine::open_in_memory().unwrap();
+        let project_key = kite_ctx::derive_project_key(dir.path());
+        assert!(render_shared_project_memory_block_with_engine(&engine, dir.path(), 1000).is_none());
+
+        engine
+            .project_memory()
+            .save_observation(kite_ctx::SaveObservationInput {
+                project_key,
+                scope: "project".into(),
+                obs_type: "decision".into(),
+                topic_key: Some("architecture/roadmap-engine".into()),
+                title: "Two-layer memory separation".into(),
+                content: "Keep shared ODD and project lessons in kite-ctx Project Memory.".into(),
+                source_kind: "manual".into(),
+                source_ref: "odd/ROADMAP.md".into(),
+                source_agent: None,
+                session_id: None,
+                pinned: true,
+                status: None,
+            })
+            .unwrap();
+
+        let block = render_shared_project_memory_block_with_engine(&engine, dir.path(), 1000)
+            .expect("expected non-empty project memory digest");
+        assert!(block.contains("## Shared Project Memory"));
+        assert!(block.contains("Two-layer memory separation"));
+        assert!(!project_memory_digest_fingerprint_with_engine(&engine, dir.path()).is_empty());
+    }
+
+    #[test]
+    fn compute_agent_mind_fingerprint_tracks_project_memory_delta_and_honors_disabled_ctx() {
+        let root = TempDir::new("pm-fp-mind");
+        let ws = TempDir::new("pm-fp-ws");
+        write_agent_files(root.path(), "core memory", "user prefs", &["root-cause"]);
+        let files = read_agent_recipe_at(root.path(), AGENT_ID);
+        let policies = BTreeMap::new();
+        let engine = kite_ctx::ContextEngine::open_in_memory().unwrap();
+
+        let fp_empty = compute_agent_mind_fingerprint_with_project_memory_at(
+            root.path(),
+            AGENT_ID,
+            "Product Owner",
+            &files,
+            &[],
+            &policies,
+            Some("proactive"),
+            Some((&engine, ws.path(), false)),
+        );
+        assert!(fp_empty.project_memory_hash.is_empty());
+        assert!(fp_empty.project_memory_summary.is_empty());
+
+        let project_key = kite_ctx::derive_project_key(ws.path());
+        engine
+            .project_memory()
+            .save_observation(kite_ctx::SaveObservationInput {
+                project_key,
+                scope: "project".into(),
+                obs_type: "decision".into(),
+                topic_key: Some("architecture/wip-limit".into()),
+                title: "WIP limit is 2 modules".into(),
+                content: "Never open a third active module without swapping focus.".into(),
+                source_kind: "manual".into(),
+                source_ref: "odd/ROADMAP.md".into(),
+                source_agent: None,
+                session_id: None,
+                pinned: true,
+                status: None,
+            })
+            .unwrap();
+
+        let fp_with_pm = compute_agent_mind_fingerprint_with_project_memory_at(
+            root.path(),
+            AGENT_ID,
+            "Product Owner",
+            &files,
+            &[],
+            &policies,
+            Some("proactive"),
+            Some((&engine, ws.path(), false)),
+        );
+        assert!(!fp_with_pm.project_memory_hash.is_empty());
+        assert!(fp_with_pm
+            .project_memory_summary
+            .contains("WIP limit is 2 modules"));
+        assert_ne!(fp_empty.revision, fp_with_pm.revision);
+
+        // When kite-ctx is disabled, Project Memory hash/summary stay empty and revision matches empty baseline
+        let fp_disabled = compute_agent_mind_fingerprint_with_project_memory_at(
+            root.path(),
+            AGENT_ID,
+            "Product Owner",
+            &files,
+            &[],
+            &policies,
+            Some("proactive"),
+            Some((&engine, ws.path(), true)),
+        );
+        assert!(fp_disabled.project_memory_hash.is_empty());
+        assert!(fp_disabled.project_memory_summary.is_empty());
+        assert_eq!(fp_disabled.revision, fp_empty.revision);
     }
 }

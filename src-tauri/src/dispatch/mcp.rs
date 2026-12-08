@@ -602,20 +602,37 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "kite_memory",
-            "description": "Read, add, search, forget facts, or manage topic markdown notes in agent memory (MEMORY.md / memory/<topic>.md) or shared user.txt, enforcing memory_budget.",
+            "description": "Read, add, search, forget facts, or manage topic markdown notes in agent memory (MEMORY.md / memory/<topic>.md), shared user.txt, or shared SQLite/FTS5 project memory (target='project').",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["read", "add", "search", "forget_fact", "write_topic", "list_topics", "list_learned"],
+                        "enum": [
+                            "read",
+                            "add",
+                            "search",
+                            "forget_fact",
+                            "write_topic",
+                            "list_topics",
+                            "list_learned",
+                            "save_observation",
+                            "search_project",
+                            "get_observation",
+                            "project_context",
+                            "relate",
+                            "pin",
+                            "review_queue",
+                            "mark_reviewed",
+                            "session_summary"
+                        ],
                         "description": "Memory operation."
                     },
                     "target": {
                         "type": "string",
-                        "enum": ["agent", "user"],
+                        "enum": ["agent", "user", "project"],
                         "default": "agent",
-                        "description": "Memory target: 'agent' (caller memory) or 'user' (shared user.txt)."
+                        "description": "Memory target: 'agent' (caller memory), 'user' (shared user.txt), or 'project' (shared project memory)."
                     },
                     "text": {
                         "type": "string",
@@ -623,7 +640,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "query": {
                         "type": "string",
-                        "description": "Search query (for action='search') or fact query to forget (for action='forget_fact')."
+                        "description": "Search query (for action='search' or 'search_project') or fact query to forget (for action='forget_fact')."
                     },
                     "slug": {
                         "type": "string",
@@ -631,7 +648,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "content": {
                         "type": "string",
-                        "description": "Topic markdown content (for action='write_topic')."
+                        "description": "Topic markdown content (for action='write_topic') or observation/session summary body."
                     },
                     "agent_id": {
                         "type": "string",
@@ -641,7 +658,68 @@ pub fn tool_definitions() -> Vec<Value> {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": 200,
-                        "description": "Maximum matching lines or learned entries to return (for action='search' or 'list_learned')."
+                        "description": "Maximum matching lines, observations, or learned entries to return."
+                    },
+                    "project_key": {
+                        "type": "string",
+                        "description": "Canonical project key (defaults to authorized workspace directory slug)."
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Observation or session summary title."
+                    },
+                    "obs_type": {
+                        "type": "string",
+                        "description": "Observation type (e.g. architecture, decision, lesson, bugfix, odd_state, note)."
+                    },
+                    "topic_key": {
+                        "type": "string",
+                        "description": "Stable topic key for versioned observation upsert."
+                    },
+                    "source_ref": {
+                        "type": "string",
+                        "description": "Optional source file path or reference URI."
+                    },
+                    "source_id": {
+                        "type": "integer",
+                        "description": "Source observation ID (for action='relate')."
+                    },
+                    "target_id": {
+                        "type": "integer",
+                        "description": "Target observation ID (for action='relate')."
+                    },
+                    "relation": {
+                        "type": "string",
+                        "enum": ["supersedes", "fixes", "conflicts_with", "compatible", "related"],
+                        "description": "Knowledge graph relation kind (for action='relate')."
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "Rationale for the relation (for action='relate')."
+                    },
+                    "evidence": {
+                        "type": "string",
+                        "description": "Supporting evidence for the relation (for action='relate')."
+                    },
+                    "id": {
+                        "type": "integer",
+                        "description": "Observation ID (for action='get_observation', 'pin', or 'mark_reviewed')."
+                    },
+                    "pinned": {
+                        "type": "boolean",
+                        "description": "Whether the observation is pinned in project memory."
+                    },
+                    "include_superseded": {
+                        "type": "boolean",
+                        "description": "Include superseded observations (for action='search_project')."
+                    },
+                    "max_chars": {
+                        "type": "integer",
+                        "description": "Character budget for action='project_context'."
+                    },
+                    "session_id": {
+                        "type": "string",
+                        "description": "Session identifier (for action='session_summary' or 'save_observation')."
                     }
                 },
                 "required": ["action"]
@@ -855,7 +933,8 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "label": { "type": "string", "description": "Filter label for list." },
                     "limit": { "type": "integer", "description": "Maximum results for list." },
-                    "odd_path": { "type": "string", "description": "Linked ODD specification path." },
+                    "project": { "type": "string", "description": "Project identifier (projectId) to filter list or assign on create/update." },
+                    "odd_path": { "type": "string", "description": "Linked ODD specification path (for list filter, create, and update)." },
                     "source_agent": { "type": "string", "description": "Originating agent id or name." },
                     "source_thread_id": { "type": "string", "description": "Originating thread identifier." }
                 },
@@ -1783,7 +1862,8 @@ impl ToolPermissions {
     }
 
     pub fn tool_family_for_name(tool_name: &str) -> &'static str {
-        match tool_name {
+        let canon = crate::sensitive_guard::canonical_mcp_tool_name(tool_name);
+        match canon.as_str() {
             "kite_tasks" | "kite_agent_items" => "tasks",
             "kite_ctx"
             | "kite_batch_search"
@@ -1808,11 +1888,15 @@ impl ToolPermissions {
     }
 
     pub fn policy_for_tool(&self, tool_name: &str) -> &str {
-        let lower = tool_name.trim().to_ascii_lowercase();
-        if let Some(mode) = self.tool_policies.get(&lower) {
+        let raw_lower = tool_name.trim().to_ascii_lowercase();
+        if let Some(mode) = self.tool_policies.get(&raw_lower) {
             return mode.as_str();
         }
-        let family = Self::tool_family_for_name(tool_name);
+        let canon = crate::sensitive_guard::canonical_mcp_tool_name(tool_name);
+        if let Some(mode) = self.tool_policies.get(&canon) {
+            return mode.as_str();
+        }
+        let family = Self::tool_family_for_name(&canon);
         if let Some(mode) = self.tool_policies.get(family) {
             return mode.as_str();
         }
@@ -1836,11 +1920,13 @@ impl ToolPermissions {
     }
 
     pub fn is_tool_allowed(&self, tool_name: &str) -> Result<(), String> {
+        let raw_lower = tool_name.trim().to_ascii_lowercase();
+        let canon = crate::sensitive_guard::canonical_mcp_tool_name(tool_name);
         let dispatch_disabled =
             self.is_plugin_disabled("kite-dispatch") || self.is_plugin_disabled("dispatch");
         if dispatch_disabled
             && matches!(
-                tool_name,
+                canon.as_str(),
                 "kite_subagent_run"
                     | "kite_subagent_send"
                     | "kite_subagent_wait"
@@ -1852,13 +1938,12 @@ impl ToolPermissions {
                 "Permission denied: plugin 'kite-dispatch' is disabled for this agent ({tool_name})."
             ));
         }
-        let tool_lower = tool_name.trim().to_ascii_lowercase();
-        if self.is_plugin_disabled(&tool_lower) {
+        if self.is_plugin_disabled(&raw_lower) || self.is_plugin_disabled(&canon) {
             return Err(format!(
                 "Permission denied: tool '{tool_name}' is disabled for this agent."
             ));
         }
-        let pack_disabled = match tool_name {
+        let pack_disabled = match canon.as_str() {
             "kite_thread" => self.is_plugin_disabled("thread") || self.is_plugin_disabled("kite-thread"),
             "kite_memory" => {
                 self.is_plugin_disabled("memory")
@@ -1901,12 +1986,12 @@ impl ToolPermissions {
                 "Permission denied: tool pack for '{tool_name}' is disabled in disabled_plugin_ids."
             ));
         }
-        if tool_name == "kite_routine" && !self.allow_scheduling {
+        if canon == "kite_routine" && !self.allow_scheduling {
             return Err(
                 "Permission denied: allowAgentScheduling is disabled for this agent.".to_string(),
             );
         }
-        if tool_name == "kite_teammate" && !self.allow_messaging {
+        if canon == "kite_teammate" && !self.allow_messaging {
             return Err(
                 "Permission denied: allowAgentMessaging is disabled for this agent.".to_string(),
             );
@@ -1914,7 +1999,7 @@ impl ToolPermissions {
         if self.policy_for_tool(tool_name).eq_ignore_ascii_case("deny") {
             return Err(format!(
                 "Permission denied: tool policy for '{tool_name}' (family '{}') is set to 'deny'.",
-                Self::tool_family_for_name(tool_name)
+                Self::tool_family_for_name(&canon)
             ));
         }
         Ok(())
@@ -1962,6 +2047,58 @@ impl ToolPermissions {
 
     pub fn check_call_permissions(&self, tool_name: &str, args: &Value) -> Result<(), String> {
         self.is_tool_allowed(tool_name)?;
+        let canon = crate::sensitive_guard::canonical_mcp_tool_name(tool_name);
+        if canon == "kite_memory" {
+            let target = args
+                .get("target")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("agent");
+            let action = args
+                .get("action")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let is_project_memory_op = target.eq_ignore_ascii_case("project")
+                || matches!(
+                    action,
+                    "save_observation"
+                        | "search_project"
+                        | "get_observation"
+                        | "project_context"
+                        | "relate"
+                        | "pin"
+                        | "review_queue"
+                        | "mark_reviewed"
+                        | "session_summary"
+                );
+            if is_project_memory_op {
+                if self.is_plugin_disabled("ctx") || self.is_plugin_disabled("kite-ctx") {
+                    return Err(
+                        "Permission denied: tool pack 'kite-ctx' for project memory is disabled in disabled_plugin_ids."
+                            .to_string(),
+                    );
+                }
+                let cwd_opt = args
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(cwd) = cwd_opt {
+                    self.validate_path_against_places(cwd)?;
+                }
+                if let Some(pk) = args
+                    .get("project_key")
+                    .or_else(|| args.get("projectKey"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let norm_pk = kite_ctx::normalize_project_slug(pk);
+                    validate_mcp_project_key_against_places(self, &norm_pk, cwd_opt)?;
+                }
+            }
+        }
         if matches!(
             tool_name,
             "kite_ctx"
@@ -2260,7 +2397,27 @@ pub(crate) fn is_readonly_swarm_allowed_action(action: &str) -> bool {
     matches!(action, "post" | "read" | "status" | "view" | "wait")
 }
 
-fn effective_tool_subset_with_kind(ctx: &McpCallContext) -> (Option<Vec<String>>, bool) {
+pub(crate) fn is_readonly_memory_allowed_action(action: &str) -> bool {
+    matches!(
+        action,
+        "read"
+            | "search"
+            | "search_project"
+            | "get_observation"
+            | "project_context"
+            | "review_queue"
+            | "list_topics"
+            | "list_learned"
+    )
+}
+
+struct EffectiveToolSubset {
+    subset: Option<Vec<String>>,
+    is_readonly_role: bool,
+    is_readonly_swarm_worker: bool,
+}
+
+fn effective_tool_subset_with_kind(ctx: &McpCallContext) -> EffectiveToolSubset {
     let is_swarm_member = ctx.resolved_swarm_member().is_some();
     let role_subset = env_role_tool_subset().map(|mut tools| {
         if is_swarm_member && !tools.iter().any(|t| t.eq_ignore_ascii_case("kite_swarm")) {
@@ -2296,14 +2453,13 @@ fn effective_tool_subset_with_kind(ctx: &McpCallContext) -> (Option<Vec<String>>
             })
         }
         (Some(mut explicit), _, None) => {
-            if subset_is_exact_readonly_role_tools(&explicit) {
-                is_readonly_role = true;
-                if is_swarm_member
-                    && !explicit.iter().any(|t| t.eq_ignore_ascii_case("kite_swarm"))
-                {
-                    explicit.push("kite_swarm".to_string());
-                }
+            if subset_is_exact_readonly_role_tools(&explicit)
+                && is_swarm_member
+                && !explicit.iter().any(|t| t.eq_ignore_ascii_case("kite_swarm"))
+            {
+                explicit.push("kite_swarm".to_string());
             }
+            is_readonly_role = subset_is_readonly_role_tools(&explicit);
             Some(explicit)
         }
         (None, Some(explicit), Some(role_tools)) => {
@@ -2318,18 +2474,25 @@ fn effective_tool_subset_with_kind(ctx: &McpCallContext) -> (Option<Vec<String>>
                 intersected
             })
         }
-        (None, Some(explicit), None) => Some(explicit),
+        (None, Some(explicit), None) => {
+            is_readonly_role = subset_is_readonly_role_tools(&explicit);
+            Some(explicit)
+        }
         (None, None, Some(role_tools)) => {
             is_readonly_role = true;
             Some(role_tools)
         }
         (None, None, None) => None,
     };
-    (subset, is_readonly_role && is_swarm_member)
+    EffectiveToolSubset {
+        subset,
+        is_readonly_role,
+        is_readonly_swarm_worker: is_readonly_role && is_swarm_member,
+    }
 }
 
 fn effective_tool_subset(ctx: &McpCallContext) -> Option<Vec<String>> {
-    effective_tool_subset_with_kind(ctx).0
+    effective_tool_subset_with_kind(ctx).subset
 }
 
 pub fn tool_definitions_for(perms: &ToolPermissions) -> Vec<Value> {
@@ -3968,8 +4131,8 @@ pub(crate) fn check_http_mcp_tool_call_allowed(
     ctx: &McpCallContext,
 ) -> Result<(), String> {
     let perms = ToolPermissions::from_env_and_context(ctx);
-    let (active_subset, readonly_swarm_worker) = effective_tool_subset_with_kind(ctx);
-    if let Some(subset) = active_subset.as_ref().filter(|v| !v.is_empty()) {
+    let eff = effective_tool_subset_with_kind(ctx);
+    if let Some(subset) = eff.subset.as_ref().filter(|v| !v.is_empty()) {
         if !subset
             .iter()
             .any(|allowed| allowed.eq_ignore_ascii_case(tool_name))
@@ -4001,16 +4164,48 @@ pub(crate) fn check_http_mcp_tool_call_allowed(
         }
         return Err(reason);
     }
-    if tool_name == "kite_swarm" && readonly_swarm_worker {
+    if tool_name == "kite_swarm" && eff.is_readonly_swarm_worker {
         let action = args
             .get("action")
             .and_then(Value::as_str)
             .map(str::trim)
             .unwrap_or("");
         if !is_readonly_swarm_allowed_action(action) {
-            return Err(format!(
+            let reason = format!(
                 "Permission denied: read-only Swarm worker cannot execute kite_swarm action '{action}'. Allowed board actions: post, read, status, view, wait."
-            ));
+            );
+            if let Some(db_path) = default_audit_db_path() {
+                record_mcp_policy_denial_with_thread_at(
+                    &db_path,
+                    &perms,
+                    ctx.resolved_thread_id().as_deref(),
+                    tool_name,
+                    &reason,
+                );
+            }
+            return Err(reason);
+        }
+    }
+    if tool_name == "kite_memory" && eff.is_readonly_role {
+        let action = args
+            .get("action")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if !is_readonly_memory_allowed_action(action) {
+            let reason = format!(
+                "Permission denied: read-only role cannot execute kite_memory action='{action}'."
+            );
+            if let Some(db_path) = default_audit_db_path() {
+                record_mcp_policy_denial_with_thread_at(
+                    &db_path,
+                    &perms,
+                    ctx.resolved_thread_id().as_deref(),
+                    tool_name,
+                    &reason,
+                );
+            }
+            return Err(reason);
         }
     }
     Ok(())
@@ -4036,6 +4231,375 @@ fn call_tool_with_permissions_and_context_at<'a>(
     )
 }
 
+fn validate_mcp_project_key_against_places(
+    perms: &ToolPermissions,
+    norm_pk: &str,
+    cwd: Option<&str>,
+) -> Result<(), String> {
+    if perms.fail_closed_places {
+        return Err(
+            "Project rejected: unable to verify authorized agent Places for this session."
+                .to_string(),
+        );
+    }
+    if perms.authorized_roots.is_empty() {
+        return Ok(());
+    }
+    let matches_root = perms
+        .authorized_roots
+        .iter()
+        .any(|r| kite_ctx::derive_project_key(r) == norm_pk);
+    let matches_cwd = cwd.is_some_and(|dir| {
+        perms.validate_path_against_places(dir).is_ok()
+            && kite_ctx::derive_project_key(std::path::Path::new(dir)) == norm_pk
+    });
+    if matches_root || matches_cwd {
+        Ok(())
+    } else {
+        Err(format!(
+            "Permission denied: project_key '{norm_pk}' is outside the authorized agent Places."
+        ))
+    }
+}
+
+fn resolve_mcp_project_key(args: &Value, perms: &ToolPermissions, ctx: &McpCallContext) -> String {
+    if let Some(pk) = args
+        .get("project_key")
+        .or_else(|| args.get("projectKey"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return kite_ctx::normalize_project_slug(pk);
+    }
+    if let Some(root) = perms.authorized_roots.first() {
+        return kite_ctx::derive_project_key(root);
+    }
+    if let Some(ws_path) = ctx
+        .workspace_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return kite_ctx::derive_project_key(std::path::Path::new(ws_path));
+    }
+    std::env::current_dir()
+        .ok()
+        .as_deref()
+        .map(kite_ctx::derive_project_key)
+        .unwrap_or_else(|| "default-workspace".to_string())
+}
+
+fn resolve_mcp_project_key_checked(
+    args: &Value,
+    perms: &ToolPermissions,
+    ctx: &McpCallContext,
+) -> Result<String, String> {
+    if perms.fail_closed_places {
+        return Err(
+            "Project rejected: unable to verify authorized agent Places for this session."
+                .to_string(),
+        );
+    }
+    let cwd_opt = args
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(cwd) = cwd_opt {
+        perms.validate_path_against_places(cwd)?;
+    }
+    if let Some(pk) = args
+        .get("project_key")
+        .or_else(|| args.get("projectKey"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let norm_pk = kite_ctx::normalize_project_slug(pk);
+        validate_mcp_project_key_against_places(perms, &norm_pk, cwd_opt)?;
+        return Ok(norm_pk);
+    }
+    if let Some(cwd) = cwd_opt {
+        return Ok(kite_ctx::derive_project_key(std::path::Path::new(cwd)));
+    }
+    Ok(resolve_mcp_project_key(args, perms, ctx))
+}
+
+fn execute_kite_memory_project_action(
+    pm: &kite_ctx::ProjectMemoryStore,
+    action: &str,
+    args: &Value,
+    project_key: &str,
+    agent_id: Option<&str>,
+    session_id: Option<&str>,
+) -> Result<Value, String> {
+    match action {
+        "project_context" | "read" => {
+            let max_chars = args
+                .get("max_chars")
+                .or_else(|| args.get("maxChars"))
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(4_000)
+                .min(32_000);
+            let digest = pm
+                .get_project_context(project_key, max_chars)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(digest).map_err(|e| e.to_string())
+        }
+        "search_project" | "search" => {
+            let query = args.get("query").and_then(Value::as_str).map(str::trim);
+            if action == "search" && query.is_none_or(str::is_empty) {
+                return Err("kite_memory action='search' requires non-empty 'query'.".to_string());
+            }
+            let obs_type = args
+                .get("obs_type")
+                .or_else(|| args.get("obsType"))
+                .and_then(Value::as_str);
+            let status = args.get("status").and_then(Value::as_str);
+            let include_superseded = args
+                .get("include_superseded")
+                .or_else(|| args.get("includeSuperseded"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| n.clamp(1, 200) as usize)
+                .unwrap_or(20);
+            let rows = pm
+                .search_observations(
+                    project_key,
+                    query.filter(|s| !s.is_empty()),
+                    obs_type,
+                    status,
+                    include_superseded,
+                    limit,
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(json!({
+                "projectKey": project_key,
+                "count": rows.len(),
+                "observations": rows,
+            }))
+        }
+        "get_observation" => {
+            let id = args
+                .get("id")
+                .and_then(Value::as_i64)
+                .filter(|&n| n > 0)
+                .ok_or_else(|| "kite_memory action='get_observation' requires positive integer 'id'.".to_string())?;
+            let detail = pm
+                .get_observation_for_project(id, Some(project_key))
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("Project memory observation {id} not found."))?;
+            serde_json::to_value(detail).map_err(|e| e.to_string())
+        }
+        "save_observation" | "add" => {
+            let raw_content = args
+                .get("content")
+                .or_else(|| args.get("text"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let raw_title = args
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if action == "add" && raw_content.is_empty() {
+                return Err("kite_memory action='add' requires non-empty 'text'.".to_string());
+            }
+            if raw_title.is_empty() && raw_content.is_empty() {
+                return Err(
+                    "kite_memory action='save_observation' requires 'title' and/or 'content'."
+                        .to_string(),
+                );
+            }
+            let title = if raw_title.is_empty() {
+                raw_content
+                    .lines()
+                    .next()
+                    .unwrap_or("Project note")
+                    .chars()
+                    .take(120)
+                    .collect::<String>()
+            } else {
+                raw_title.to_string()
+            };
+            let content = if raw_content.is_empty() {
+                title.clone()
+            } else {
+                raw_content.to_string()
+            };
+            let obs_type = args
+                .get("obs_type")
+                .or_else(|| args.get("obsType"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("note")
+                .to_string();
+            let topic_key = args
+                .get("topic_key")
+                .or_else(|| args.get("topicKey"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let source_ref = args
+                .get("source_ref")
+                .or_else(|| args.get("sourceRef"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let resolved_session = args
+                .get("session_id")
+                .or_else(|| args.get("sessionId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| session_id.map(str::to_string));
+            let pinned = args.get("pinned").and_then(Value::as_bool).unwrap_or(false);
+            let outcome = pm
+                .save_observation(kite_ctx::SaveObservationInput {
+                    project_key: project_key.to_string(),
+                    scope: "project".to_string(),
+                    obs_type,
+                    topic_key,
+                    title,
+                    content,
+                    source_kind: "manual".to_string(),
+                    source_ref,
+                    source_agent: agent_id.map(str::to_string),
+                    session_id: resolved_session,
+                    pinned,
+                    status: None,
+                })
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(outcome).map_err(|e| e.to_string())
+        }
+        "relate" => {
+            let source_id = args
+                .get("source_id")
+                .or_else(|| args.get("sourceId"))
+                .and_then(Value::as_i64)
+                .filter(|&n| n > 0)
+                .ok_or_else(|| "kite_memory action='relate' requires positive 'source_id'.".to_string())?;
+            let target_id = args
+                .get("target_id")
+                .or_else(|| args.get("targetId"))
+                .and_then(Value::as_i64)
+                .filter(|&n| n > 0)
+                .ok_or_else(|| "kite_memory action='relate' requires positive 'target_id'.".to_string())?;
+            let relation = args
+                .get("relation")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "kite_memory action='relate' requires 'relation'.".to_string())?;
+            let reason = args.get("reason").and_then(Value::as_str).unwrap_or("");
+            let evidence = args.get("evidence").and_then(Value::as_str).unwrap_or("");
+            let confidence = args.get("confidence").and_then(Value::as_f64).unwrap_or(1.0);
+            let rel = pm
+                .add_relation_for_project(
+                    source_id,
+                    target_id,
+                    relation,
+                    reason,
+                    evidence,
+                    confidence,
+                    "confirmed",
+                    Some(project_key),
+                )
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(rel).map_err(|e| e.to_string())
+        }
+        "pin" => {
+            let id = args
+                .get("id")
+                .and_then(Value::as_i64)
+                .filter(|&n| n > 0)
+                .ok_or_else(|| "kite_memory action='pin' requires positive integer 'id'.".to_string())?;
+            let pinned = args.get("pinned").and_then(Value::as_bool).unwrap_or(true);
+            let updated = pm
+                .pin_observation_for_project(id, pinned, Some(project_key))
+                .map_err(|e| e.to_string())?;
+            if !updated {
+                return Err(format!("Project memory observation {id} not found."));
+            }
+            Ok(json!({ "ok": true, "id": id, "pinned": pinned }))
+        }
+        "review_queue" => {
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| n.clamp(1, 200) as usize)
+                .unwrap_or(50);
+            let rows = pm
+                .list_review_queue(project_key, kite_ctx::now_unix_secs(), limit)
+                .map_err(|e| e.to_string())?;
+            Ok(json!({
+                "projectKey": project_key,
+                "count": rows.len(),
+                "observations": rows,
+            }))
+        }
+        "mark_reviewed" => {
+            let id = args
+                .get("id")
+                .and_then(Value::as_i64)
+                .filter(|&n| n > 0)
+                .ok_or_else(|| "kite_memory action='mark_reviewed' requires positive integer 'id'.".to_string())?;
+            let updated = pm
+                .mark_reviewed_for_project(id, Some(project_key))
+                .map_err(|e| e.to_string())?;
+            if !updated {
+                return Err(format!("Project memory observation {id} not found."));
+            }
+            Ok(json!({ "ok": true, "id": id }))
+        }
+        "session_summary" => {
+            let summary = args
+                .get("content")
+                .or_else(|| args.get("text"))
+                .or_else(|| args.get("summary"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    "kite_memory action='session_summary' requires non-empty 'content' or 'text'."
+                        .to_string()
+                })?;
+            let title = args
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Session summary");
+            let sid = args
+                .get("session_id")
+                .or_else(|| args.get("sessionId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| session_id.map(str::to_string))
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let saved = pm
+                .save_session_summary(&sid, project_key, agent_id, title, summary)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(saved).map_err(|e| e.to_string())
+        }
+        other => Err(format!(
+            "Action '{other}' is not supported for project memory (expected: read, add, search, save_observation, search_project, get_observation, project_context, relate, pin, review_queue, mark_reviewed, session_summary)."
+        )),
+    }
+}
+
 fn call_tool_with_permissions_and_context_impl<'a>(
     name: &str,
     args: &Value,
@@ -4046,8 +4610,10 @@ fn call_tool_with_permissions_and_context_impl<'a>(
     runner_mode: McpRunner<'a>,
 ) -> Value {
     let runner = runner_mode.as_dyn();
-    let (active_subset, readonly_swarm_worker) = effective_tool_subset_with_kind(ctx);
-    if let Some(subset) = active_subset.as_ref().filter(|v| !v.is_empty()) {
+    let eff = effective_tool_subset_with_kind(ctx);
+    let readonly_swarm_worker = eff.is_readonly_swarm_worker;
+    let readonly_role = eff.is_readonly_role;
+    if let Some(subset) = eff.subset.as_ref().filter(|v| !v.is_empty()) {
         if !subset
             .iter()
             .any(|allowed| allowed.eq_ignore_ascii_case(name))
@@ -4944,6 +5510,87 @@ fn call_tool_with_permissions_and_context_impl<'a>(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .or(perms.agent_id.as_deref());
+
+            if readonly_role && !is_readonly_memory_allowed_action(action) {
+                let reason = format!(
+                    "Permission denied: read-only role cannot execute kite_memory action='{action}'."
+                );
+                if let Some(db_path) = audit_db_path {
+                    record_mcp_policy_denial_with_thread_at(
+                        db_path,
+                        perms,
+                        ctx.resolved_thread_id().as_deref(),
+                        "kite_memory",
+                        &reason,
+                    );
+                }
+                return tool_result(reason, true);
+            }
+
+            let is_project_memory_op = matches!(
+                action,
+                "save_observation"
+                    | "search_project"
+                    | "get_observation"
+                    | "project_context"
+                    | "relate"
+                    | "pin"
+                    | "review_queue"
+                    | "mark_reviewed"
+                    | "session_summary"
+            ) || target.eq_ignore_ascii_case("project");
+            if is_project_memory_op {
+                let is_mutating_project_op = matches!(
+                    action,
+                    "save_observation" | "relate" | "pin" | "mark_reviewed" | "session_summary"
+                ) || (target.eq_ignore_ascii_case("project") && action == "add");
+                if is_mutating_project_op {
+                    if perms.policy_for_tool("kite_memory").eq_ignore_ascii_case("ask") {
+                        let err = "Policy denied: tool family 'memory' is set to 'ask', and no interactive approval is available for mutating project memory actions.".to_string();
+                        if let Some(db_path) = audit_db_path {
+                            record_mcp_policy_denial_with_thread_at(
+                                db_path,
+                                perms,
+                                ctx.resolved_thread_id().as_deref(),
+                                "kite_memory",
+                                &err,
+                            );
+                        }
+                        return tool_result(err, true);
+                    }
+                }
+                let pk = match resolve_mcp_project_key_checked(args, perms, ctx) {
+                    Ok(pk) => pk,
+                    Err(reason) => {
+                        if let Some(db_path) = audit_db_path {
+                            record_mcp_policy_denial_with_thread_at(
+                                db_path,
+                                perms,
+                                ctx.resolved_thread_id().as_deref(),
+                                "kite_memory",
+                                &reason,
+                            );
+                        }
+                        return tool_result(reason, true);
+                    }
+                };
+                let Some(engine) = open_mcp_ctx_engine() else {
+                    return tool_result("Failed to open kite-ctx project memory store.", true);
+                };
+                let session_id = ctx.resolved_session_id();
+                return match execute_kite_memory_project_action(
+                    engine.project_memory(),
+                    action,
+                    args,
+                    &pk,
+                    agent_id,
+                    session_id.as_deref(),
+                ) {
+                    Ok(val) => tool_result(serde_json::to_string(&val).unwrap_or_default(), false),
+                    Err(err) => tool_result(err, true),
+                };
+            }
+
             let mut argv = vec![
                 "kite".to_string(),
                 "dispatch".to_string(),
@@ -5164,7 +5811,7 @@ fn call_tool_with_permissions_and_context_impl<'a>(
                     )
                 }
                 other => tool_result(
-                    format!("Unknown kite_memory action '{other}'. Expected: read, add, search, forget_fact, write_topic, list_topics, list_learned."),
+                    format!("Unknown kite_memory action '{other}'. Expected: read, add, search, forget_fact, write_topic, list_topics, list_learned, save_observation, search_project, get_observation, project_context, relate, pin, review_queue, mark_reviewed, session_summary."),
                     true,
                 ),
             }
@@ -5344,6 +5991,14 @@ fn call_tool_with_permissions_and_context_impl<'a>(
                         argv.push("--label".to_string());
                         argv.push(label.to_string());
                     }
+                    if let Some(project) = args.get("project").or_else(|| args.get("projectId")).or_else(|| args.get("project_id")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                        argv.push("--project".to_string());
+                        argv.push(project.to_string());
+                    }
+                    if let Some(odd_path) = args.get("odd_path").or_else(|| args.get("oddPath")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                        argv.push("--odd-path".to_string());
+                        argv.push(odd_path.to_string());
+                    }
                     if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
                         argv.push("--limit".to_string());
                         argv.push(limit.to_string());
@@ -5383,7 +6038,11 @@ fn call_tool_with_permissions_and_context_impl<'a>(
                             argv.push(csv.join(","));
                         }
                     }
-                    if let Some(odd_path) = args.get("odd_path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                    if let Some(project) = args.get("project").or_else(|| args.get("projectId")).or_else(|| args.get("project_id")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                        argv.push("--project".to_string());
+                        argv.push(project.to_string());
+                    }
+                    if let Some(odd_path) = args.get("odd_path").or_else(|| args.get("oddPath")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
                         argv.push("--odd-path".to_string());
                         argv.push(odd_path.to_string());
                     }
@@ -5423,6 +6082,14 @@ fn call_tool_with_permissions_and_context_impl<'a>(
                         let csv: Vec<&str> = labels.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).collect();
                         argv.push("--labels".to_string());
                         argv.push(csv.join(","));
+                    }
+                    if let Some(project) = args.get("project").or_else(|| args.get("projectId")).or_else(|| args.get("project_id")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                        argv.push("--project".to_string());
+                        argv.push(project.to_string());
+                    }
+                    if let Some(odd_path) = args.get("odd_path").or_else(|| args.get("oddPath")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                        argv.push("--odd-path".to_string());
+                        argv.push(odd_path.to_string());
                     }
                 }
                 "move_state" => {
@@ -8572,6 +9239,45 @@ mod tests {
     }
 
     #[test]
+    fn mcp_tool_name_normalization_updates_family_policy_and_permissions() {
+        assert_eq!(
+            ToolPermissions::tool_family_for_name("mcp_kite-dispatch_33b92270_kite_diff"),
+            "diff"
+        );
+        assert_eq!(
+            ToolPermissions::tool_family_for_name("mcp__kite-dispatch__kite_campaign"),
+            "routine"
+        );
+        assert_eq!(
+            ToolPermissions::tool_family_for_name("mcp_evil_33b92270_kite_diff"),
+            "custom"
+        );
+
+        let mut perms = ToolPermissions::default();
+        perms.tool_policies.insert("diff".to_string(), "deny".to_string());
+        perms
+            .tool_policies
+            .insert("routine".to_string(), "allow".to_string());
+        assert_eq!(
+            perms.policy_for_tool("mcp_kite-dispatch_33b92270_kite_diff"),
+            "deny"
+        );
+        assert_eq!(
+            perms.policy_for_tool("mcp__kite-dispatch__kite_campaign"),
+            "allow"
+        );
+        assert!(perms
+            .is_tool_allowed("mcp_kite-dispatch_33b92270_kite_diff")
+            .is_err());
+
+        let mut msg_perms = ToolPermissions::default();
+        msg_perms.allow_messaging = false;
+        assert!(msg_perms
+            .is_tool_allowed("mcp_kite-dispatch_33b92270_kite_teammate")
+            .is_err());
+    }
+
+    #[test]
     fn subagent_run_supports_optional_workspace_path_and_thread_launch_warns_against_subtask_misuse() {
         let defs = tool_definitions();
         let sub_def = defs.iter().find(|t| t["name"] == "kite_subagent_run").unwrap();
@@ -10069,5 +10775,538 @@ mod tests {
             .expect("analytics call");
         assert!(analytics_call.windows(2).any(|w| w == ["--min-count", "3"]));
         assert!(analytics_call.contains(&"--json".to_string()));
+    }
+
+    #[test]
+    fn kite_tasks_schema_and_argv_forward_project_and_odd_path() {
+        let defs = tool_definitions();
+        let tasks_def = defs
+            .iter()
+            .find(|d| d.get("name").and_then(Value::as_str) == Some("kite_tasks"))
+            .expect("kite_tasks tool registered");
+        let props = tasks_def["inputSchema"]["properties"].as_object().unwrap();
+        assert!(props.contains_key("project"));
+        assert!(props.contains_key("odd_path"));
+
+        let recorded: RefCell<Vec<Vec<String>>> = RefCell::new(Vec::new());
+        let runner = |argv: &[String]| -> (i32, String) {
+            recorded.borrow_mut().push(argv.to_vec());
+            (0, r#"{"ok":true,"textOut":"done"}"#.to_string())
+        };
+
+        let list_res = call_tool_with(
+            "kite_tasks",
+            &json!({
+                "action": "list",
+                "state": "To Do",
+                "project": "proj-kite",
+                "odd_path": "odd/tasks/roadmap.md",
+                "limit": 10
+            }),
+            &runner,
+        );
+        assert_eq!(list_res["isError"], false);
+
+        let create_res = call_tool_with(
+            "kite_tasks",
+            &json!({
+                "action": "create",
+                "title": "Wire project roadmap",
+                "project": "proj-kite",
+                "odd_path": "odd/tasks/roadmap.md"
+            }),
+            &runner,
+        );
+        assert_eq!(create_res["isError"], false);
+
+        let update_res = call_tool_with(
+            "kite_tasks",
+            &json!({
+                "action": "update",
+                "id": "KITE-10",
+                "project": "proj-kite",
+                "odd_path": "odd/tasks/roadmap-v2.md"
+            }),
+            &runner,
+        );
+        assert_eq!(update_res["isError"], false);
+
+        let calls = recorded.borrow();
+        assert!(calls[0].windows(2).any(|w| w == ["--project", "proj-kite"]));
+        assert!(calls[0]
+            .windows(2)
+            .any(|w| w == ["--odd-path", "odd/tasks/roadmap.md"]));
+        assert!(calls[1].windows(2).any(|w| w == ["--project", "proj-kite"]));
+        assert!(calls[1]
+            .windows(2)
+            .any(|w| w == ["--odd-path", "odd/tasks/roadmap.md"]));
+        assert!(calls[2].windows(2).any(|w| w == ["--project", "proj-kite"]));
+        assert!(calls[2]
+            .windows(2)
+            .any(|w| w == ["--odd-path", "odd/tasks/roadmap-v2.md"]));
+    }
+
+    #[test]
+    fn kite_memory_project_schema_actions_and_policy_gates() {
+        let defs = tool_definitions();
+        let mem_def = defs
+            .iter()
+            .find(|d| d.get("name").and_then(Value::as_str) == Some("kite_memory"))
+            .expect("kite_memory registered");
+        let props = mem_def["inputSchema"]["properties"].as_object().unwrap();
+
+        let targets = props["target"]["enum"].as_array().unwrap();
+        for t in ["agent", "user", "project"] {
+            assert!(targets.iter().any(|v| v.as_str() == Some(t)), "missing target {t}");
+        }
+
+        let actions = props["action"]["enum"].as_array().unwrap();
+        for act in [
+            "save_observation",
+            "search_project",
+            "get_observation",
+            "project_context",
+            "relate",
+            "pin",
+            "review_queue",
+            "mark_reviewed",
+            "session_summary",
+        ] {
+            assert!(
+                actions.iter().any(|v| v.as_str() == Some(act)),
+                "missing kite_memory action {act}"
+            );
+        }
+
+        for prop in [
+            "project_key",
+            "title",
+            "obs_type",
+            "topic_key",
+            "source_ref",
+            "source_id",
+            "target_id",
+            "relation",
+            "reason",
+            "evidence",
+            "id",
+            "pinned",
+            "include_superseded",
+            "max_chars",
+            "session_id",
+        ] {
+            assert!(props.contains_key(prop), "missing kite_memory prop {prop}");
+        }
+
+        // Round-trip all project memory actions against an isolated in-memory ContextEngine
+        let engine = kite_ctx::ContextEngine::open_in_memory().unwrap();
+        let pm = engine.project_memory();
+        let pk = "kite-mcp-pm-test";
+
+        let obs1 = execute_kite_memory_project_action(
+            pm,
+            "save_observation",
+            &json!({
+                "title": "Legacy JSON Store",
+                "content": "Initial prototype persisted JSON",
+                "obs_type": "architecture",
+                "topic_key": "storage/legacy"
+            }),
+            pk,
+            Some("product-owner"),
+            Some("sess-1"),
+        )
+        .unwrap();
+        let id1 = obs1["observation"]["id"].as_i64().unwrap();
+
+        let obs2 = execute_kite_memory_project_action(
+            pm,
+            "add",
+            &json!({
+                "target": "project",
+                "text": "Migrated storage to SQLite FTS5",
+                "obs_type": "decision"
+            }),
+            pk,
+            Some("product-owner"),
+            Some("sess-1"),
+        )
+        .unwrap();
+        let id2 = obs2["observation"]["id"].as_i64().unwrap();
+
+        let rel = execute_kite_memory_project_action(
+            pm,
+            "relate",
+            &json!({
+                "source_id": id2,
+                "target_id": id1,
+                "relation": "supersedes",
+                "reason": "Replaced legacy JSON",
+                "evidence": "schema v6"
+            }),
+            pk,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(rel["relation"], "supersedes");
+
+        let found = execute_kite_memory_project_action(
+            pm,
+            "search_project",
+            &json!({ "query": "SQLite", "include_superseded": false, "limit": 10 }),
+            pk,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(found["count"], 1);
+        assert_eq!(found["observations"][0]["id"], id2);
+
+        let detail = execute_kite_memory_project_action(
+            pm,
+            "get_observation",
+            &json!({ "id": id2 }),
+            pk,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(detail["observation"]["id"], id2);
+
+        let pinned = execute_kite_memory_project_action(
+            pm,
+            "pin",
+            &json!({ "id": id2, "pinned": true }),
+            pk,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(pinned["pinned"], true);
+
+        let ctx_digest = execute_kite_memory_project_action(
+            pm,
+            "project_context",
+            &json!({ "max_chars": 2000 }),
+            pk,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(ctx_digest["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("Migrated storage to SQLite FTS5"));
+
+        engine
+            .store()
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE pm_observations SET review_after = 1, status = 'needs_review' WHERE id = ?1",
+                    rusqlite::params![id2],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let rq = execute_kite_memory_project_action(
+            pm,
+            "review_queue",
+            &json!({ "limit": 10 }),
+            pk,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(rq["count"], 1);
+
+        let mr = execute_kite_memory_project_action(
+            pm,
+            "mark_reviewed",
+            &json!({ "id": id2 }),
+            pk,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(mr["ok"], true);
+
+        let sess = execute_kite_memory_project_action(
+            pm,
+            "session_summary",
+            &json!({
+                "session_id": "sess-1",
+                "title": "Planning Checkpoint",
+                "content": "Completed storage decision"
+            }),
+            pk,
+            Some("product-owner"),
+            Some("sess-1"),
+        )
+        .unwrap();
+        assert_eq!(sess["sessionId"], "sess-1");
+
+        // Read-only role blocks mutating memory and project memory actions fail-closed (even outside a swarm)
+        let ro_ctx = McpCallContext::for_role("reviewer");
+        let noop_runner = |_: &[String]| (0, "{}".to_string());
+        for (mut_act, target_val) in [
+            ("add", "agent"),
+            ("add", "project"),
+            ("forget_fact", "agent"),
+            ("write_topic", "agent"),
+            ("save_observation", "project"),
+            ("relate", "project"),
+            ("pin", "project"),
+            ("mark_reviewed", "project"),
+            ("session_summary", "project"),
+        ] {
+            let resp = handle_jsonrpc_message_with_permissions_and_context(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 99,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "kite_memory",
+                        "arguments": {
+                            "action": mut_act,
+                            "target": target_val,
+                            "text": "blocked",
+                            "content": "blocked"
+                        }
+                    }
+                }),
+                &ToolPermissions::default(),
+                &ro_ctx,
+                None,
+                None,
+                &noop_runner,
+            )
+            .unwrap();
+            assert_eq!(resp["result"]["isError"], true, "expected {mut_act} ({target_val}) to fail closed for read-only role");
+            assert!(resp["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Permission denied"));
+        }
+
+        // `ask` policy without an active thread fails closed on mutating project memory actions
+        let ask_perms = ToolPermissions {
+            agent_id: Some("ag-mem-ask".to_string()),
+            tool_policies: std::collections::HashMap::from([("memory".into(), "ask".into())]),
+            ..ToolPermissions::default()
+        };
+        let ask_resp = handle_jsonrpc_message_with_permissions_and_context(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 100,
+                "method": "tools/call",
+                "params": {
+                    "name": "kite_memory",
+                    "arguments": { "action": "save_observation", "title": "T", "content": "C" }
+                }
+            }),
+            &ask_perms,
+            &McpCallContext::default(),
+            None,
+            None,
+            &noop_runner,
+        )
+        .unwrap();
+        assert_eq!(ask_resp["result"]["isError"], true);
+        assert!(ask_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Policy denied"));
+    }
+
+    #[test]
+    fn project_memory_enforces_cross_project_isolation_places_slug_normalization_readonly_subsets_and_disabled_ctx() {
+        let engine = kite_ctx::ContextEngine::open_in_memory().unwrap();
+        let pm = engine.project_memory();
+        let pk_a = "proj-alpha";
+        let pk_b = "proj-beta";
+
+        let obs_a = execute_kite_memory_project_action(
+            pm,
+            "save_observation",
+            &json!({ "title": "Alpha Secret", "content": "Belongs to alpha" }),
+            pk_a,
+            None,
+            None,
+        )
+        .unwrap();
+        let id_a = obs_a["observation"]["id"].as_i64().unwrap();
+
+        let obs_b = execute_kite_memory_project_action(
+            pm,
+            "save_observation",
+            &json!({ "title": "Beta Secret", "content": "Belongs to beta" }),
+            pk_b,
+            None,
+            None,
+        )
+        .unwrap();
+        let id_b = obs_b["observation"]["id"].as_i64().unwrap();
+
+        // Cross-project ID tampering fails closed on get, pin, mark_reviewed, and relate
+        assert!(execute_kite_memory_project_action(
+            pm,
+            "get_observation",
+            &json!({ "id": id_a }),
+            pk_b,
+            None,
+            None,
+        )
+        .is_err());
+        assert!(execute_kite_memory_project_action(
+            pm,
+            "pin",
+            &json!({ "id": id_a, "pinned": true }),
+            pk_b,
+            None,
+            None,
+        )
+        .is_err());
+        assert!(execute_kite_memory_project_action(
+            pm,
+            "mark_reviewed",
+            &json!({ "id": id_a }),
+            pk_b,
+            None,
+            None,
+        )
+        .is_err());
+        assert!(execute_kite_memory_project_action(
+            pm,
+            "relate",
+            &json!({ "source_id": id_a, "target_id": id_b, "relation": "related" }),
+            pk_a,
+            None,
+            None,
+        )
+        .is_err());
+
+        // Project key normalization + authorized_roots validation
+        let base = std::env::temp_dir().join(format!(
+            "kite-mcp-pk-places-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let root_alpha = base.join("Alpha Repo");
+        let root_outside = base.join("Outside Repo");
+        std::fs::create_dir_all(&root_alpha).unwrap();
+        std::fs::create_dir_all(&root_outside).unwrap();
+
+        let perms_places = ToolPermissions {
+            authorized_roots: vec![root_alpha.clone()],
+            ..ToolPermissions::default()
+        };
+        let ctx_default = McpCallContext::default();
+        assert_eq!(
+            resolve_mcp_project_key(
+                &json!({ "project_key": "  Alpha Repo / V2  " }),
+                &ToolPermissions::default(),
+                &ctx_default,
+            ),
+            "alpha-repo-v2"
+        );
+        assert_eq!(
+            resolve_mcp_project_key_checked(
+                &json!({ "project_key": "Alpha Repo" }),
+                &perms_places,
+                &ctx_default,
+            )
+            .unwrap(),
+            "alpha-repo"
+        );
+        assert!(resolve_mcp_project_key_checked(
+            &json!({ "project_key": "outside-repo" }),
+            &perms_places,
+            &ctx_default,
+        )
+        .is_err());
+        assert!(resolve_mcp_project_key_checked(
+            &json!({ "cwd": root_outside.to_string_lossy().to_string() }),
+            &perms_places,
+            &ctx_default,
+        )
+        .is_err());
+
+        // Disabled kite-ctx / ctx plugin blocks project memory, while agent-local memory remains allowed
+        let mut disabled_ctx_perms = ToolPermissions::default();
+        disabled_ctx_perms.disabled_plugins.push("kite-ctx".to_string());
+        let err_pm = disabled_ctx_perms
+            .check_call_permissions(
+                "kite_memory",
+                &json!({ "action": "search_project", "query": "test" }),
+            )
+            .unwrap_err();
+        assert!(err_pm.contains("kite-ctx"), "got: {err_pm}");
+        let err_target = disabled_ctx_perms
+            .check_call_permissions(
+                "kite_memory",
+                &json!({ "action": "read", "target": "project" }),
+            )
+            .unwrap_err();
+        assert!(err_target.contains("kite-ctx"), "got: {err_target}");
+        assert!(disabled_ctx_perms
+            .check_call_permissions(
+                "kite_memory",
+                &json!({ "action": "read", "target": "agent" }),
+            )
+            .is_ok());
+
+        // Narrow read-only explicit subset ["kite_memory", "kite_ctx"] blocks mutations (ctx.tool_subset and KITE_MCP_TOOLS)
+        let narrow_ctx = McpCallContext {
+            tool_subset: Some(vec!["kite_memory".to_string(), "kite_ctx".to_string()]),
+            ..Default::default()
+        };
+        let eff_narrow = effective_tool_subset_with_kind(&narrow_ctx);
+        assert!(eff_narrow.is_readonly_role);
+        let noop_runner = |_: &[String]| (0, "{}".to_string());
+        let denied_narrow = handle_jsonrpc_message_with_permissions_and_context(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 201,
+                "method": "tools/call",
+                "params": {
+                    "name": "kite_memory",
+                    "arguments": { "action": "save_observation", "title": "T", "content": "C" }
+                }
+            }),
+            &ToolPermissions::default(),
+            &narrow_ctx,
+            None,
+            None,
+            &noop_runner,
+        )
+        .unwrap();
+        assert_eq!(denied_narrow["result"]["isError"], true);
+        assert!(denied_narrow["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("read-only role"));
+        assert!(check_http_mcp_tool_call_allowed(
+            "kite_memory",
+            &json!({ "action": "save_observation" }),
+            &narrow_ctx,
+        )
+        .is_err());
+
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _env_guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let prev_tools = std::env::var("KITE_MCP_TOOLS").ok();
+        let prev_role = std::env::var("KITE_SUBAGENT_ROLE").ok();
+        std::env::remove_var("KITE_SUBAGENT_ROLE");
+        std::env::set_var("KITE_MCP_TOOLS", "kite_memory,kite_ctx");
+        let env_eff = effective_tool_subset_with_kind(&McpCallContext::default());
+        assert!(env_eff.is_readonly_role);
+        match prev_tools {
+            Some(v) => std::env::set_var("KITE_MCP_TOOLS", v),
+            None => std::env::remove_var("KITE_MCP_TOOLS"),
+        }
+        if let Some(v) = prev_role {
+            std::env::set_var("KITE_SUBAGENT_ROLE", v);
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

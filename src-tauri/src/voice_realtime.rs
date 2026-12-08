@@ -3,7 +3,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::Emitter;
@@ -84,6 +84,7 @@ struct RealtimeHandle {
     endpoint: String,
     provider: RealtimeProviderKind,
     input_sample_rate: u32,
+    capture_local_mic: bool,
     muted: Arc<AtomicBool>,
     outbound_tx: mpsc::UnboundedSender<String>,
     item_tracker: Mutex<MidWorkItemTracker>,
@@ -93,6 +94,23 @@ struct RealtimeHandle {
 
 static REALTIME_SESSION: OnceLock<Mutex<Option<RealtimeHandle>>> = OnceLock::new();
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+// 0 = idle, 1 = connecting remote (capture_local_mic=false), 2 = connecting desktop (capture_local_mic=true)
+static REALTIME_CONNECTING_MODE: AtomicU8 = AtomicU8::new(0);
+
+struct RealtimeConnectGuard;
+
+impl RealtimeConnectGuard {
+    fn acquire(capture_local_mic: bool) -> Self {
+        REALTIME_CONNECTING_MODE.store(if capture_local_mic { 2 } else { 1 }, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for RealtimeConnectGuard {
+    fn drop(&mut self) {
+        REALTIME_CONNECTING_MODE.store(0, Ordering::SeqCst);
+    }
+}
 
 fn session_slot() -> &'static Mutex<Option<RealtimeHandle>> {
     REALTIME_SESSION.get_or_init(|| Mutex::new(None))
@@ -965,7 +983,8 @@ pub fn parse_gemini_server_message(parsed: &Value) -> GeminiServerParseResult {
             result.events.push(ParsedRealtimeEvent {
                 event_name: "voice:realtime-transcript",
                 payload: json!({
-                    "type": "response.audio_transcript.done"
+                    "type": "response.audio_transcript.done",
+                    "turnComplete": true
                 }),
             });
         }
@@ -1151,6 +1170,47 @@ pub fn parse_openai_xai_server_message(
     result
 }
 
+pub fn is_realtime_connected() -> bool {
+    session_slot()
+        .lock()
+        .map(|slot| slot.is_some())
+        .unwrap_or(false)
+}
+
+pub fn is_realtime_desktop_active() -> bool {
+    if REALTIME_CONNECTING_MODE.load(Ordering::SeqCst) == 2 {
+        return true;
+    }
+    session_slot()
+        .lock()
+        .map(|slot| slot.as_ref().is_some_and(|h| h.capture_local_mic))
+        .unwrap_or(false)
+}
+
+pub fn is_realtime_busy_for_remote() -> bool {
+    REALTIME_CONNECTING_MODE.load(Ordering::SeqCst) != 0 || is_realtime_connected()
+}
+
+#[cfg(test)]
+pub(crate) fn install_test_realtime_handle(capture_local_mic: bool) {
+    let (outbound_tx, _outbound_rx) = mpsc::unbounded_channel::<String>();
+    let (stop_tx, _stop_rx) = tokio::sync::watch::channel(false);
+    let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
+    let mut slot = session_slot().lock().unwrap();
+    *slot = Some(RealtimeHandle {
+        session_id,
+        endpoint: "wss://test.invalid/v1/realtime".to_string(),
+        provider: RealtimeProviderKind::Xai,
+        input_sample_rate: REALTIME_SAMPLE_RATE,
+        capture_local_mic,
+        muted: Arc::new(AtomicBool::new(false)),
+        outbound_tx,
+        item_tracker: Mutex::new(MidWorkItemTracker::new(MAX_MID_WORK_ITEMS)),
+        pending_tool_calls: Mutex::new(HashMap::new()),
+        stop_tx,
+    });
+}
+
 pub fn get_realtime_status() -> RealtimeStatus {
     let slot = session_slot().lock().unwrap();
     if let Some(handle) = slot.as_ref() {
@@ -1246,7 +1306,10 @@ pub async fn voice_realtime_connect(
     provider: Option<String>,
     api_key: Option<String>,
     model: Option<String>,
+    capture_local_mic: Option<bool>,
 ) -> Value {
+    let should_capture_local = capture_local_mic.unwrap_or(true);
+    let _connecting_guard = RealtimeConnectGuard::acquire(should_capture_local);
     disconnect_realtime();
 
     let provider_kind = resolve_provider_kind(provider.as_deref(), endpoint.as_deref());
@@ -1320,19 +1383,23 @@ pub async fn voice_realtime_connect(
     };
 
     let capture_sample_rate = provider_kind.capture_sample_rate();
-    let mut capture_rx = match crate::voice_audio::capture::start_capture(device_id, capture_sample_rate) {
-        Ok(rx) => rx,
-        Err(err) => {
-            let mut ws_stream = ws_stream;
-            let _ = tokio::time::timeout(Duration::from_millis(400), ws_stream.close(None)).await;
-            return json!({
-                "ok": false,
-                "connected": false,
-                "fallbackToCascaded": true,
-                "provider": provider_kind.as_str(),
-                "reason": err
-            });
+    let mut capture_rx = if should_capture_local {
+        match crate::voice_audio::capture::start_capture(device_id, capture_sample_rate) {
+            Ok(rx) => Some(rx),
+            Err(err) => {
+                let mut ws_stream = ws_stream;
+                let _ = tokio::time::timeout(Duration::from_millis(400), ws_stream.close(None)).await;
+                return json!({
+                    "ok": false,
+                    "connected": false,
+                    "fallbackToCascaded": true,
+                    "provider": provider_kind.as_str(),
+                    "reason": err
+                });
+            }
         }
+    } else {
+        None
     };
 
     let (outbound_tx, mut outbound_rx) = mpsc::unbounded_channel::<String>();
@@ -1396,6 +1463,7 @@ pub async fn voice_realtime_connect(
             endpoint: target_endpoint.clone(),
             provider: provider_kind,
             input_sample_rate: capture_sample_rate,
+            capture_local_mic: should_capture_local,
             muted: muted_flag,
             outbound_tx: outbound_tx.clone(),
             item_tracker: Mutex::new(MidWorkItemTracker::new(MAX_MID_WORK_ITEMS)),
@@ -1424,7 +1492,13 @@ pub async fn voice_realtime_connect(
                         None => break,
                     }
                 }
-                pcm_frame = capture_rx.recv() => {
+                pcm_frame = async {
+                    if let Some(rx) = capture_rx.as_mut() {
+                        rx.recv().await
+                    } else {
+                        std::future::pending().await
+                    }
+                } => {
                     match pcm_frame {
                         Ok(pcm) => {
                             if !loop_muted.load(Ordering::Relaxed) && !pcm.is_empty() {
@@ -1626,6 +1700,38 @@ pub async fn voice_realtime_send_text(
             "provider": handle.provider.as_str(),
             "sentEvents": sent
         });
+    }
+    json!({ "ok": false, "error": "Realtime session not connected" })
+}
+
+#[tauri::command]
+pub async fn voice_realtime_update_instructions(instructions: String) -> Value {
+    let trimmed = instructions.trim();
+    if trimmed.is_empty() {
+        return json!({ "ok": false, "error": "empty_instructions" });
+    }
+    let slot = session_slot().lock().unwrap();
+    if let Some(handle) = slot.as_ref() {
+        let ev = match handle.provider {
+            RealtimeProviderKind::GeminiLive => {
+                build_gemini_text_event(&format!("[Actualización de contexto del sistema]\n{trimmed}"), false)
+            }
+            RealtimeProviderKind::Xai | RealtimeProviderKind::OpenAi => json!({
+                "type": "session.update",
+                "session": {
+                    "instructions": trimmed
+                }
+            }),
+            RealtimeProviderKind::ElevenLabs => json!({
+                "type": "session.update",
+                "session": {
+                    "type": "realtime",
+                    "instructions": trimmed
+                }
+            }),
+        };
+        let ok = handle.outbound_tx.send(ev.to_string()).is_ok();
+        return json!({ "ok": ok, "provider": handle.provider.as_str() });
     }
     json!({ "ok": false, "error": "Realtime session not connected" })
 }

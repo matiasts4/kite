@@ -1,20 +1,199 @@
 use crate::chat::drivers::declaration;
 use crate::chat::normalize::follow_up_uses_delta_only;
 use crate::chat::persistent::{opencode_model_arg, PersistentControls};
-use crate::chat::recipe::snapshot_for_agent;
+use crate::chat::recipe::{fingerprint_for_agent_in_workspace, snapshot_for_agent, AgentMindFingerprint};
 use crate::chat::session::{SessionMode, SessionSpec};
 use crate::chat::utils::{chat_log, clip_argv, resolve_bin};
 use crate::connections::EndpointVerification;
 use crate::persist::workspace_path;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+static THREAD_AGENT_MIND_FINGERPRINTS: OnceLock<Mutex<HashMap<String, AgentMindFingerprint>>> =
+    OnceLock::new();
+
+fn thread_agent_mind_fingerprints() -> &'static Mutex<HashMap<String, AgentMindFingerprint>> {
+    THREAD_AGENT_MIND_FINGERPRINTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn format_agent_mind_update_delta(
+    prev: &AgentMindFingerprint,
+    curr: &AgentMindFingerprint,
+) -> Option<String> {
+    if prev.revision == curr.revision {
+        return None;
+    }
+
+    let mut lines = Vec::new();
+
+    if prev.soul_hash != curr.soul_hash {
+        if curr.soul_summary.is_empty() {
+            lines.push("- Soul: updated".to_string());
+        } else {
+            lines.push(format!("- Soul: {}", curr.soul_summary));
+        }
+    }
+
+    if prev.guardrails_hash != curr.guardrails_hash {
+        let added: Vec<&str> = curr
+            .guardrails_lines
+            .iter()
+            .filter(|line| !prev.guardrails_lines.contains(line))
+            .take(4)
+            .map(String::as_str)
+            .collect();
+        if !added.is_empty() {
+            lines.push(format!(
+                "- Guardrails ({} active): {}",
+                curr.guardrails_lines.len(),
+                added.join("; ")
+            ));
+        } else {
+            lines.push(format!(
+                "- Guardrails: updated ({} active)",
+                curr.guardrails_lines.len()
+            ));
+        }
+    }
+
+    if prev.memory_hash != curr.memory_hash {
+        let added_topics: Vec<String> = curr
+            .memory_topics
+            .iter()
+            .filter(|t| !prev.memory_topics.contains(t))
+            .take(4)
+            .map(|t| format!("+{t}"))
+            .collect();
+        let removed_topics: Vec<String> = prev
+            .memory_topics
+            .iter()
+            .filter(|t| !curr.memory_topics.contains(t))
+            .take(4)
+            .map(|t| format!("-{t}"))
+            .collect();
+        let mut parts = Vec::new();
+        parts.extend(added_topics);
+        parts.extend(removed_topics);
+        if !curr.memory_preview.is_empty() {
+            parts.push(curr.memory_preview.clone());
+        }
+        if parts.is_empty() {
+            lines.push("- Memory: updated".to_string());
+        } else {
+            lines.push(format!("- Memory: {}", parts.join(" | ")));
+        }
+    }
+
+    if prev.skills_hash != curr.skills_hash {
+        let added_skills: Vec<String> = curr
+            .skills_list
+            .iter()
+            .filter(|s| !prev.skills_list.contains(s))
+            .take(6)
+            .map(|s| format!("+{s}"))
+            .collect();
+        let removed_skills: Vec<String> = prev
+            .skills_list
+            .iter()
+            .filter(|s| !curr.skills_list.contains(s))
+            .take(6)
+            .map(|s| format!("-{s}"))
+            .collect();
+        let mut diff_parts = Vec::new();
+        diff_parts.extend(added_skills);
+        diff_parts.extend(removed_skills);
+        if diff_parts.is_empty() {
+            lines.push(format!(
+                "- Skills: updated ({})",
+                curr.skills_list.join(", ")
+            ));
+        } else {
+            lines.push(format!("- Skills: {}", diff_parts.join(", ")));
+        }
+    }
+
+    if prev.policy_hash != curr.policy_hash {
+        if curr.policy_summary.is_empty() {
+            lines.push("- Policies: updated".to_string());
+        } else {
+            lines.push(format!("- Policies: {}", curr.policy_summary));
+        }
+    }
+
+    if prev.project_memory_hash != curr.project_memory_hash {
+        if curr.project_memory_summary.is_empty() {
+            lines.push("- Shared Project Memory: updated".to_string());
+        } else {
+            lines.push(format!(
+                "- Shared Project Memory: {}",
+                curr.project_memory_summary
+            ));
+        }
+    }
+
+    if lines.is_empty() {
+        lines.push("- Mind context updated.".to_string());
+    }
+
+    Some(format!("[Agent Mind Update]\n{}", lines.join("\n")))
+}
+
+fn prepare_warm_prompt_with_mind_delta_in_map(
+    map: &HashMap<String, AgentMindFingerprint>,
+    thread_id: &str,
+    current: Option<&AgentMindFingerprint>,
+    prompt: &str,
+) -> String {
+    let Some(curr) = current else {
+        return prompt.to_string();
+    };
+    let Some(prev) = map.get(thread_id) else {
+        return prompt.to_string();
+    };
+    let Some(delta) = format_agent_mind_update_delta(prev, curr) else {
+        return prompt.to_string();
+    };
+    format!("{delta}\n\n{prompt}")
+}
+
+fn commit_thread_mind_fingerprint_in_map(
+    map: &mut HashMap<String, AgentMindFingerprint>,
+    thread_id: &str,
+    current: Option<&AgentMindFingerprint>,
+) {
+    if let Some(curr) = current {
+        map.insert(thread_id.to_string(), curr.clone());
+    }
+}
+
+fn prepare_warm_prompt_with_mind_delta(
+    thread_id: &str,
+    current: Option<&AgentMindFingerprint>,
+    prompt: &str,
+) -> String {
+    let Ok(map) = thread_agent_mind_fingerprints().lock() else {
+        return prompt.to_string();
+    };
+    prepare_warm_prompt_with_mind_delta_in_map(&map, thread_id, current, prompt)
+}
+
+fn commit_thread_mind_fingerprint(
+    thread_id: &str,
+    current: Option<&AgentMindFingerprint>,
+) {
+    if let Ok(mut map) = thread_agent_mind_fingerprints().lock() {
+        commit_thread_mind_fingerprint_in_map(&mut map, thread_id, current);
+    }
+}
 
 use super::pipeline::stream_child;
 use super::settle::finish_run;
 use super::state::{
-    emit_notice_item, live_turns, persistent_fallback_notice, persistent_sessions_enabled,
-    select_persistent_transport_with_options, send_route, session_manager, ManagedSendError,
-    SendBinding, SendRoute,
+    emit_notice_item, format_resume_fallback_notice, live_turns, persistent_fallback_notice,
+    persistent_sessions_enabled, select_persistent_transport_with_options, send_route,
+    session_manager, ManagedSendError, SendBinding, SendRoute,
 };
 use super::turn::{
     apply_agent_recipe, assemble_thread_context, one_shot_notice, starts_new_session,
@@ -817,6 +996,14 @@ pub fn launch_provider(
         // Snapshot once. The same value is written before the process starts
         // and stored on the session, so a later agent edit cannot reach it.
         let recipe = profile_id.as_deref().and_then(snapshot_for_agent);
+        let mind_fingerprint = profile_id.as_deref().and_then(|aid| {
+            let attached_cwd = if is_attached_workspace {
+                Some(cwd.as_path())
+            } else {
+                None
+            };
+            fingerprint_for_agent_in_workspace(aid, agent_profile.as_ref(), attached_cwd)
+        });
         let base_instructions = recipe
             .as_ref()
             .map(|r| r.compile_instructions())
@@ -841,9 +1028,21 @@ pub fn launch_provider(
             is_attached_workspace,
             &disabled_plugin_ids,
         );
+        let shared_project_memory = if profile_id.is_none()
+            && is_attached_workspace
+            && !crate::plugins::is_plugin_disabled(&disabled_plugin_ids, "kite-ctx")
+            && std::env::var("KITE_CTX_DISABLED").ok().as_deref() != Some("1")
+        {
+            crate::chat::recipe::render_shared_project_memory_block(&cwd, 1000)
+        } else {
+            None
+        };
         let compiled_instructions = merge_instructions_with_plugin_context(
-            merge_instructions_with_plugin_context(base_instructions, plugin_ctx),
-            turn0_snapshot,
+            merge_instructions_with_plugin_context(
+                merge_instructions_with_plugin_context(base_instructions, plugin_ctx),
+                turn0_snapshot,
+            ),
+            shared_project_memory,
         );
 
         let autonomy_cfg = profile_id
@@ -1074,7 +1273,12 @@ pub fn launch_provider(
                         };
                         let cwd_for_prepare = cwd.clone();
                         let recipe_for_prepare = recipe.clone();
-                        let effective_managed_prompt = if first_session {
+                        let warm_prompt = prepare_warm_prompt_with_mind_delta(
+                            &thread_id,
+                            mind_fingerprint.as_ref(),
+                            &prompt,
+                        );
+                        let resumed_prompt = if first_session {
                             if let Some(ref inst) = compiled_instructions {
                                 format_instruction_envelope(inst, &prompt)
                             } else {
@@ -1082,6 +1286,12 @@ pub fn launch_provider(
                             }
                         } else {
                             prompt.clone()
+                        };
+                        let cold_base_prompt = assemble_thread_context(&thread_clone, &prompt);
+                        let cold_prompt = if let Some(ref inst) = compiled_instructions {
+                            format_instruction_envelope(inst, &cold_base_prompt)
+                        } else {
+                            cold_base_prompt
                         };
                         let is_ephemeral_subagent = crate::persist::threads()
                             .lock()
@@ -1133,12 +1343,16 @@ pub fn launch_provider(
                                             manager.set_ephemeral(&thread_id, true);
                                         }
                                     }
-                                    crate::chat::session::send_turn_lockfree(
+                                    crate::chat::session::send_turn_lockfree_with_delivery(
                                         session_manager(),
                                         spec,
                                         selected.transport,
                                         &run_id,
-                                        &effective_managed_prompt,
+                                        crate::chat::session::TurnPromptDelivery {
+                                            warm_prompt: &warm_prompt,
+                                            resumed_prompt: &resumed_prompt,
+                                            cold_prompt: &cold_prompt,
+                                        },
                                         move || {
                                             if !first_session || is_attached_workspace {
                                                 return Ok(());
@@ -1166,7 +1380,18 @@ pub fn launch_provider(
                             }
                         };
                         match outcome {
-                            Ok(_) => {
+                            Ok(receipt) => {
+                                commit_thread_mind_fingerprint(
+                                    &thread_id,
+                                    mind_fingerprint.as_ref(),
+                                );
+                                if let Some(fb) = receipt.resume_fallback {
+                                    emit_notice_item(
+                                        &thread_id,
+                                        &run_id,
+                                        &format_resume_fallback_notice(&active_provider, &fb.reason),
+                                    );
+                                }
                                 super::turn::pump_persistent_session_with_permit(
                                     thread_id.clone(),
                                     run_id.clone(),
@@ -1237,7 +1462,10 @@ pub fn launch_provider(
                     Some(&cwd),
                     &dispatch_env,
                 ) {
-                    Ok(child) => stream_child(thread_id, run_id, assistant_id, child),
+                    Ok(child) => {
+                        commit_thread_mind_fingerprint(&thread_id, mind_fingerprint.as_ref());
+                        stream_child(thread_id, run_id, assistant_id, child)
+                    }
                     Err(err) => {
                         let err_str = err.to_string();
                         if !switched_provider && !autonomy_cfg.failover_engines.is_empty() && is_spawn_failover_eligible_error(&err_str) {
@@ -1281,6 +1509,10 @@ pub fn launch_provider(
                                             &thread_id,
                                             &run_id,
                                             &format!("Primary provider '{active_provider}' failed to launch ({err}); failing over to '{fb}'."),
+                                        );
+                                        commit_thread_mind_fingerprint(
+                                            &thread_id,
+                                            mind_fingerprint.as_ref(),
                                         );
                                         stream_child(thread_id, run_id, assistant_id, fb_child);
                                         return;
@@ -2069,6 +2301,7 @@ mod tests {
             default_provider_options: Vec::new(),
             place_display_names: Vec::new(),
             disabled_plugin_ids: disabled.into_iter().map(str::to_string).collect(),
+            proactive_posture: None,
         }
     }
 
@@ -2851,5 +3084,113 @@ mod tests {
             "share",
         );
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_mind_fingerprint(
+        revision: &str,
+        soul_hash: &str,
+        soul_summary: &str,
+        guardrails_hash: &str,
+        guardrails_lines: Vec<&str>,
+        memory_hash: &str,
+        memory_topics: Vec<&str>,
+        skills_hash: &str,
+        skills_list: Vec<&str>,
+        policy_hash: &str,
+        policy_summary: &str,
+        project_memory_hash: &str,
+        project_memory_summary: &str,
+    ) -> AgentMindFingerprint {
+        AgentMindFingerprint {
+            revision: revision.to_string(),
+            soul_hash: soul_hash.to_string(),
+            soul_summary: soul_summary.to_string(),
+            guardrails_hash: guardrails_hash.to_string(),
+            guardrails_lines: guardrails_lines.into_iter().map(str::to_string).collect(),
+            memory_hash: memory_hash.to_string(),
+            memory_topics: memory_topics.into_iter().map(str::to_string).collect(),
+            memory_preview: "core notes".to_string(),
+            skills_hash: skills_hash.to_string(),
+            skills_list: skills_list.into_iter().map(str::to_string).collect(),
+            policy_hash: policy_hash.to_string(),
+            policy_summary: policy_summary.to_string(),
+            project_memory_hash: project_memory_hash.to_string(),
+            project_memory_summary: project_memory_summary.to_string(),
+        }
+    }
+
+    #[test]
+    fn warm_mind_delta_prepends_only_when_changed_and_zero_overhead_when_unchanged_or_cold() {
+        let mut tracked: HashMap<String, AgentMindFingerprint> = HashMap::new();
+        let tid = "thr-warm-mind-1";
+        let fp1 = make_mind_fingerprint(
+            "rev-1",
+            "soul-1",
+            "Concise engineer",
+            "guard-1",
+            vec!["[constraint] Never skip tests"],
+            "mem-1",
+            vec!["memory/arch.md"],
+            "skills-1",
+            vec!["root-cause"],
+            "pol-1",
+            "posture=proactive",
+            "pm-1",
+            "Keep shared ODDs in Project Memory.",
+        );
+
+        // 1. Loose chat (None) -> zero overhead.
+        assert_eq!(
+            prepare_warm_prompt_with_mind_delta_in_map(&tracked, tid, None, "Check build"),
+            "Check build"
+        );
+
+        // 2. Cold start (no prior fingerprint) -> zero overhead on warm_prompt.
+        assert_eq!(
+            prepare_warm_prompt_with_mind_delta_in_map(&tracked, tid, Some(&fp1), "Check build"),
+            "Check build"
+        );
+        commit_thread_mind_fingerprint_in_map(&mut tracked, tid, Some(&fp1));
+
+        // 3. Subsequent warm turn with unchanged mind -> zero overhead.
+        assert_eq!(
+            prepare_warm_prompt_with_mind_delta_in_map(&tracked, tid, Some(&fp1), "Run next step"),
+            "Run next step"
+        );
+
+        // 4. Subsequent warm turn after Soul, Guardrails, Memory, Skills, and Shared Project Memory changed -> prepends [Agent Mind Update].
+        let fp2 = make_mind_fingerprint(
+            "rev-2",
+            "soul-2",
+            "Proactive delivery lead",
+            "guard-2",
+            vec!["[constraint] Never skip tests", "[preference] Keep replies short"],
+            "mem-2",
+            vec!["memory/arch.md", "memory/release.md"],
+            "skills-2",
+            vec!["root-cause", "global:review"],
+            "pol-1",
+            "posture=proactive",
+            "pm-2",
+            "[pinned] [decision] WIP limit is 2 modules",
+        );
+        let warm_updated =
+            prepare_warm_prompt_with_mind_delta_in_map(&tracked, tid, Some(&fp2), "Deploy check");
+        assert!(warm_updated.starts_with("[Agent Mind Update]\n"));
+        assert!(warm_updated.contains("- Soul: Proactive delivery lead"));
+        assert!(warm_updated.contains("- Guardrails (2 active): [preference] Keep replies short"));
+        assert!(warm_updated.contains("- Memory: +memory/release.md"));
+        assert!(warm_updated.contains("- Skills: +global:review"));
+        assert!(!warm_updated.contains("- Policies:"));
+        assert!(warm_updated.contains("- Shared Project Memory: [pinned] [decision] WIP limit is 2 modules"));
+        assert!(warm_updated.ends_with("\n\nDeploy check"));
+
+        // 5. Once committed, the next warm turn with fp2 again emits zero overhead.
+        commit_thread_mind_fingerprint_in_map(&mut tracked, tid, Some(&fp2));
+        assert_eq!(
+            prepare_warm_prompt_with_mind_delta_in_map(&tracked, tid, Some(&fp2), "All good?"),
+            "All good?"
+        );
     }
 }

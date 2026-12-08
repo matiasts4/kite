@@ -351,6 +351,160 @@ pub fn delete_campaign_branch(repo_root: &Path, branch_name: &str) -> Result<(),
     Ok(())
 }
 
+/// Validates an isolated routine branch name (`auto/routine-<slug>` or `auto/daily-<slug>`).
+pub fn validate_routine_branch_name(branch_name: &str) -> Result<(), String> {
+    let trimmed = branch_name.trim();
+    let valid_prefix = if let Some(rest) = trimmed.strip_prefix("auto/routine-") {
+        !rest.is_empty()
+    } else if let Some(rest) = trimmed.strip_prefix("auto/daily-") {
+        !rest.is_empty()
+    } else {
+        false
+    };
+    if !valid_prefix {
+        return Err(
+            "Routine branch name must start with 'auto/routine-' or 'auto/daily-'.".to_string(),
+        );
+    }
+    if trimmed.len() > 160
+        || trimmed.contains("..")
+        || trimmed.contains("//")
+        || trimmed.ends_with('/')
+        || trimmed.ends_with(".lock")
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_'))
+    {
+        return Err(format!("Unsafe routine branch name: {trimmed}"));
+    }
+    Ok(())
+}
+
+/// Provisions an isolated routine worktree under `.kite/worktrees/routine-<dir_slug>`
+/// on an `auto/routine-*` or `auto/daily-*` branch created from current `HEAD`.
+pub fn provision_routine_worktree(
+    repo_root: &Path,
+    branch_name: &str,
+    dir_slug: &str,
+) -> Result<PathBuf, String> {
+    validate_routine_branch_name(branch_name)?;
+    let safe_slug = validate_campaign_dir_slug(dir_slug)?;
+    let worktrees_dir = repo_root.join(".kite").join("worktrees");
+    fs::create_dir_all(&worktrees_dir).map_err(|err| err.to_string())?;
+    let wt_path = worktrees_dir.join(format!("routine-{safe_slug}"));
+    let wt_str = wt_path.to_string_lossy().to_string();
+    let out = crate::git::run_git(repo_root, &["worktree", "add", "-b", branch_name, &wt_str])
+        .map_err(|err| err.message)?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("git worktree add ({branch_name}) failed")
+        } else {
+            stderr
+        });
+    }
+    link_worktree_node_modules(repo_root, &wt_path);
+    Ok(wt_path)
+}
+
+/// Removes a routine worktree safely when it resides inside `<repo_root>/.kite/worktrees/`.
+pub fn remove_routine_worktree(
+    repo_root: &Path,
+    wt_path: &Path,
+    force: bool,
+) -> Result<(), String> {
+    remove_campaign_worktree(repo_root, wt_path, force)
+}
+
+/// Deletes a local `auto/routine-*` or `auto/daily-*` branch safely.
+pub fn delete_routine_branch(repo_root: &Path, branch_name: &str) -> Result<(), String> {
+    validate_routine_branch_name(branch_name)?;
+    let out = crate::git::run_git(repo_root, &["branch", "-D", branch_name])
+        .map_err(|e| e.message)?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("Failed to delete local branch '{branch_name}'.")
+        } else {
+            stderr
+        });
+    }
+    Ok(())
+}
+
+/// Locally merges an isolated `auto/evolve-*`, `auto/routine-*`, or `auto/daily-*` branch
+/// (`--no-ff`) after verifying no uncommitted changes in the main repo collide with its diff.
+/// Never pushes to any remote.
+pub fn merge_isolated_branch_into_current(
+    repo_root: &Path,
+    branch_name: &str,
+) -> Result<String, String> {
+    if branch_name.trim().starts_with("auto/evolve-") {
+        return merge_campaign_branch_into_current(repo_root, branch_name);
+    }
+    validate_routine_branch_name(branch_name)?;
+
+    let status_out =
+        crate::git::run_git(repo_root, &["status", "--porcelain"]).map_err(|e| e.message)?;
+    if !status_out.status.success() {
+        return Err("Failed to inspect repository status before merge.".to_string());
+    }
+    let dirty_lines: Vec<String> = String::from_utf8_lossy(&status_out.stdout)
+        .lines()
+        .filter(|l| l.len() > 3)
+        .map(|l| l[3..].trim().replace('\\', "/"))
+        .collect();
+
+    if !dirty_lines.is_empty() {
+        let range = format!("HEAD...{branch_name}");
+        let diff_out = crate::git::run_git(repo_root, &["diff", "--name-only", &range])
+            .map_err(|e| e.message)?;
+        if !diff_out.status.success() {
+            return Err(format!(
+                "Could not inspect branch diff for '{branch_name}' against dirty working tree."
+            ));
+        }
+        let touched: HashSet<String> = String::from_utf8_lossy(&diff_out.stdout)
+            .lines()
+            .map(|l| l.trim().replace('\\', "/"))
+            .filter(|l| !l.is_empty())
+            .collect();
+        let conflicts: Vec<&str> = dirty_lines
+            .iter()
+            .filter(|p| touched.contains(*p))
+            .map(String::as_str)
+            .collect();
+        if !conflicts.is_empty() {
+            return Err(format!(
+                "Main workspace has uncommitted edits colliding with '{branch_name}': {}",
+                conflicts.join(", ")
+            ));
+        }
+    }
+
+    let merge_msg = format!("merge(routine): accept {branch_name}");
+    let merge_out = crate::git::run_git(
+        repo_root,
+        &["merge", "--no-ff", branch_name, "-m", &merge_msg],
+    )
+    .map_err(|e| e.message)?;
+    if !merge_out.status.success() {
+        let _ = crate::git::run_git(repo_root, &["merge", "--abort"]);
+        let stderr = String::from_utf8_lossy(&merge_out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&merge_out.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        return Err(if detail.is_empty() {
+            format!("Local merge failed for '{branch_name}'.")
+        } else {
+            format!("Local merge failed for '{branch_name}': {detail}")
+        });
+    }
+
+    let sha_out =
+        crate::git::run_git(repo_root, &["rev-parse", "HEAD"]).map_err(|e| e.message)?;
+    Ok(String::from_utf8_lossy(&sha_out.stdout).trim().to_string())
+}
+
 #[cfg(test)]
 mod campaign_worktree_tests {
     use super::*;

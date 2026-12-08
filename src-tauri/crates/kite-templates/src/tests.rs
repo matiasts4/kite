@@ -1,7 +1,8 @@
 use crate::catalog::{
     bundled_offline_template_entries, fetch_bundled_offline_template_catalog_at,
-    fetch_template_catalog_at, install_template_from_catalog_at, is_trusted_https_url,
-    HttpFetchError, BUNDLED_OFFLINE_TEMPLATE_SOURCE,
+    fetch_template_catalog_at, find_bundled_dist_file_in_exe_dir,
+    install_template_from_catalog_at, is_trusted_https_url, HttpFetchError,
+    BUNDLED_OFFLINE_TEMPLATE_SOURCE,
 };
 use crate::mod_catalog::{
     bundled_offline_mod_entries, fetch_bundled_offline_mod_catalog_at, fetch_mod_catalog_at,
@@ -22,7 +23,8 @@ use crate::mod_store::{
 };
 use crate::preview_images::{
     detect_preview_image_mime, read_gallery_preview_image_at,
-    read_gallery_preview_image_at_with_fetcher, PreviewImageRoots, MAX_PREVIEW_IMAGE_BYTES,
+    read_gallery_preview_image_at_with_fetcher, resolve_dist_previews_dir_in_exe_dir,
+    PreviewImageRoots, MAX_PREVIEW_IMAGE_BYTES,
 };
 use crate::schema::{
     parse_and_validate_manifest, DEFAULT_TEMPLATE_ID, MAX_MANIFEST_BYTES,
@@ -2680,4 +2682,98 @@ fn template_and_mod_schemas_allow_project_roadmap_panel_and_action() {
         ]
     });
     assert!(parse_and_validate_mod_manifest(&serde_json::to_vec(&mod_v2).unwrap()).is_ok());
+}
+
+#[test]
+fn hybrid_release_exe_dir_resolves_webp_previews_offline_without_catalog_json() {
+    let webp_bytes = b"RIFF\x00\x00\x00\x00WEBPVP8 ";
+
+    // (a) Windows NSIS $RESOURCE layout: exe_dir/template-packs/dist/previews/{layouts,mods}/*.webp
+    let nsis_exe = TempTestDir::new("hybrid-nsis-exe");
+    let layouts_dir = nsis_exe.path.join("template-packs/dist/previews/layouts");
+    let mods_dir = nsis_exe.path.join("template-packs/dist/previews/mods");
+    fs::create_dir_all(&layouts_dir).unwrap();
+    fs::create_dir_all(&mods_dir).unwrap();
+    fs::write(layouts_dir.join("default.webp"), webp_bytes).unwrap();
+    fs::write(mods_dir.join("agent-pulse.webp"), webp_bytes).unwrap();
+
+    assert_eq!(find_bundled_dist_file_in_exe_dir(&nsis_exe.path, "catalog.json"), None);
+    assert_eq!(
+        find_bundled_dist_file_in_exe_dir(&nsis_exe.path, "mods-catalog.json"),
+        None
+    );
+    assert!(
+        find_bundled_dist_file_in_exe_dir(&nsis_exe.path, "previews/layouts/default.webp")
+            .is_some()
+    );
+    assert!(
+        find_bundled_dist_file_in_exe_dir(&nsis_exe.path, "previews/mods/agent-pulse.webp")
+            .is_some()
+    );
+
+    let resolved_previews = resolve_dist_previews_dir_in_exe_dir(&nsis_exe.path)
+        .expect("NSIS exe_dir should resolve template-packs/dist/previews");
+    let roots = PreviewImageRoots {
+        dist_previews_root: Some(resolved_previews),
+        templates_root: nsis_exe.path.join("templates"),
+        mods_root: nsis_exe.path.join("mods"),
+        cache_root: nsis_exe.path.join("cache"),
+    };
+
+    let layout_dto = read_gallery_preview_image_at_with_fetcher(
+        &roots,
+        "layout",
+        "default",
+        None,
+        Some("https://templates.kitecode.dev/v1/previews/layouts/default.webp"),
+        None,
+        |_url, _timeout, _max| Err(HttpFetchError::Transport("offline".to_string())),
+    )
+    .expect("offline layout preview should not error")
+    .expect("offline layout preview should resolve from local-dist");
+    assert_eq!(layout_dto.source, "local-dist");
+    assert_eq!(layout_dto.mime_type, "image/webp");
+
+    let mod_dto = read_gallery_preview_image_at_with_fetcher(
+        &roots,
+        "mod",
+        "agent-pulse",
+        None,
+        Some("https://templates.kitecode.dev/v1/previews/mods/agent-pulse.webp"),
+        None,
+        |_url, _timeout, _max| Err(HttpFetchError::Transport("offline".to_string())),
+    )
+    .expect("offline mod preview should not error")
+    .expect("offline mod preview should resolve from local-dist");
+    assert_eq!(mod_dto.source, "local-dist");
+    assert_eq!(mod_dto.mime_type, "image/webp");
+
+    // (b) Linux/macOS resources subfolder & _up_ fallback
+    let res_exe = TempTestDir::new("hybrid-resources-exe");
+    let res_layouts = res_exe
+        .path
+        .join("resources/template-packs/dist/previews/layouts");
+    fs::create_dir_all(&res_layouts).unwrap();
+    fs::write(res_layouts.join("code-cockpit.webp"), webp_bytes).unwrap();
+    assert!(resolve_dist_previews_dir_in_exe_dir(&res_exe.path).is_some());
+    assert!(find_bundled_dist_file_in_exe_dir(
+        &res_exe.path,
+        "previews/layouts/code-cockpit.webp"
+    )
+    .is_some());
+    assert_eq!(
+        find_bundled_dist_file_in_exe_dir(&res_exe.path, "catalog.json"),
+        None
+    );
+
+    let up_exe = TempTestDir::new("hybrid-up-exe");
+    let up_mods = up_exe.path.join("_up_/template-packs/dist/previews/mods");
+    fs::create_dir_all(&up_mods).unwrap();
+    fs::write(up_mods.join("agent-pulse.webp"), webp_bytes).unwrap();
+    assert!(resolve_dist_previews_dir_in_exe_dir(&up_exe.path).is_some());
+    assert!(find_bundled_dist_file_in_exe_dir(
+        &up_exe.path,
+        "previews/mods/agent-pulse.webp"
+    )
+    .is_some());
 }

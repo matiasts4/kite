@@ -18,6 +18,7 @@ import {
   computeGateVerdict,
   extractE2eArtifactDirs,
 } from './verify-gate.mjs';
+import { verifyTemplateBundle } from './verify-template-bundle.mjs';
 
 const CONFIG_PATH = path.resolve(import.meta.dirname, 'gate.config.json');
 const GATE_CONFIG = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
@@ -986,5 +987,91 @@ test('verify-gate batches monolith --bin kite-code filters and -p workspace crat
       cratesStage.command.includes(`-p ${crateName}`),
       `expected -p ${crateName} in ${cratesStage.command}`,
     );
+  }
+});
+
+test('verify-template-bundle allows hybrid .webp preview mappings and rejects catalogs, packs, archives, broad dirs, and public/dist leaks', () => {
+  // (a) Hybrid .webp-only bundle.resources map passes cleanly
+  const validRoot = createTempRepo({
+    'public/index.html': '<html></html>',
+    'dist/index.html': '<html></html>',
+    'src-tauri/tauri.conf.json': JSON.stringify({
+      bundle: {
+        resources: {
+          '../template-packs/previews/layouts/*.webp': 'template-packs/dist/previews/layouts/',
+          '../template-packs/previews/mods/*.webp': 'template-packs/dist/previews/mods/',
+          '../template-packs/dist/previews/layouts/default.webp':
+            'template-packs/dist/previews/layouts/default.webp',
+        },
+      },
+    }),
+  });
+  try {
+    const validRes = verifyTemplateBundle(validRoot);
+    assert.equal(validRes.ok, true, `expected valid hybrid bundle to pass: ${JSON.stringify(validRes.findings)}`);
+    assert.equal(validRes.findings.length, 0);
+  } finally {
+    fs.rmSync(validRoot, { recursive: true, force: true });
+  }
+
+  // (b) Forbidden catalog.json, packs/*.json, .zip, broad template-packs/dist/ dir, and non-.webp in bundle.resources
+  const forbiddenResourcesCases = [
+    {
+      label: 'catalog.json',
+      resources: { '../template-packs/dist/catalog.json': 'template-packs/dist/' },
+    },
+    {
+      label: 'packs/*.json',
+      resources: { '../template-packs/packs/nord-slate/template.json': 'template-packs/packs/' },
+    },
+    {
+      label: 'zip archive',
+      resources: { '../downloads/nord-slate.zip': 'resources/' },
+    },
+    {
+      label: 'broad template-packs/dist/ dir',
+      resources: { '../template-packs/dist/': 'template-packs/dist/' },
+    },
+    {
+      label: 'non-.webp under template-packs',
+      resources: { '../template-packs/previews/layouts/*.png': 'template-packs/dist/previews/layouts/' },
+    },
+  ];
+
+  for (const tc of forbiddenResourcesCases) {
+    const badRoot = createTempRepo({
+      'src-tauri/tauri.conf.json': JSON.stringify({ bundle: { resources: tc.resources } }),
+    });
+    try {
+      const res = verifyTemplateBundle(badRoot);
+      assert.equal(res.ok, false, `expected '${tc.label}' to fail verifyTemplateBundle`);
+      assert.ok(
+        res.findings.some((f) => f.scope === 'tauri.conf.json'),
+        `expected tauri.conf.json finding for '${tc.label}'`,
+      );
+    } finally {
+      fs.rmSync(badRoot, { recursive: true, force: true });
+    }
+  }
+
+  // (c) Forbidden files in public/ or dist/ still fail
+  const leakRoot = createTempRepo({
+    'public/template-packs/previews/layouts/default.webp': 'fake',
+    'dist/catalog.json': '{}',
+    'src-tauri/tauri.conf.json': JSON.stringify({
+      bundle: {
+        resources: {
+          '../template-packs/previews/layouts/*.webp': 'template-packs/dist/previews/layouts/',
+        },
+      },
+    }),
+  });
+  try {
+    const leakRes = verifyTemplateBundle(leakRoot);
+    assert.equal(leakRes.ok, false);
+    assert.ok(leakRes.findings.some((f) => f.scope === 'public'));
+    assert.ok(leakRes.findings.some((f) => f.scope === 'dist'));
+  } finally {
+    fs.rmSync(leakRoot, { recursive: true, force: true });
   }
 });

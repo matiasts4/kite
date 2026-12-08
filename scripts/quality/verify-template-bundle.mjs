@@ -66,6 +66,39 @@ function walkFiles(dirPath, rootDir, findings, label) {
   }
 }
 
+const ALLOWED_PREVIEW_SOURCE_RE =
+  /^(?:\.\.\/)+template-packs\/(?:dist\/)?previews\/(layouts|mods)\/(?:\*|[a-z0-9][a-z0-9._-]*)\.webp$/;
+const ALLOWED_PREVIEW_TARGET_RE =
+  /^template-packs\/dist\/previews\/(layouts|mods)\/(?:[a-z0-9][a-z0-9._-]*\.webp)?$/;
+
+function isAllowedPreviewResourceMapping(source, target) {
+  if (typeof source !== 'string' || typeof target !== 'string') return false;
+  const src = source.replace(/\\/g, '/').trim().toLowerCase();
+  const dst = target.replace(/\\/g, '/').trim().toLowerCase();
+  const srcMatch = src.match(ALLOWED_PREVIEW_SOURCE_RE);
+  const dstMatch = dst.match(ALLOWED_PREVIEW_TARGET_RE);
+  return Boolean(srcMatch && dstMatch && srcMatch[1] === dstMatch[1]);
+}
+
+function isForbiddenResourceString(entry) {
+  const normalized = String(entry).replace(/\\/g, '/').trim().toLowerCase();
+  return (
+    ARCHIVE_EXT_RE.test(normalized) ||
+    FORBIDDEN_PATH_FRAGMENT_RE.test(normalized) ||
+    /(?:^|\/)packs(?:\/|$)/i.test(normalized) ||
+    normalized.endsWith('/template.json') ||
+    normalized.endsWith('/catalog.json') ||
+    normalized.endsWith('/mod.json') ||
+    normalized.endsWith('/mods-catalog.json') ||
+    normalized === 'template.json' ||
+    normalized === 'catalog.json' ||
+    normalized === 'mod.json' ||
+    normalized === 'mods-catalog.json' ||
+    ((normalized.includes('template-packs') || normalized.includes('previews')) &&
+      normalized.endsWith('.json'))
+  );
+}
+
 function collectResourceStrings(resourcesValue, out = []) {
   if (typeof resourcesValue === 'string') {
     out.push(resourcesValue);
@@ -112,26 +145,35 @@ export function verifyTemplateBundle(repoRoot = DEFAULT_REPO_ROOT, options = {})
       const conf = JSON.parse(fs.readFileSync(tauriConfPath, 'utf8'));
       const resources = conf?.bundle?.resources;
       if (resources !== undefined) {
-        const resourceEntries = collectResourceStrings(resources);
-        for (const entry of resourceEntries) {
-          const normalized = String(entry).replace(/\\/g, '/').toLowerCase();
-          if (
-            ARCHIVE_EXT_RE.test(normalized) ||
-            FORBIDDEN_PATH_FRAGMENT_RE.test(normalized) ||
-            normalized.endsWith('/template.json') ||
-            normalized.endsWith('/catalog.json') ||
-            normalized.endsWith('/mod.json') ||
-            normalized.endsWith('/mods-catalog.json') ||
-            normalized === 'template.json' ||
-            normalized === 'catalog.json' ||
-            normalized === 'mod.json' ||
-            normalized === 'mods-catalog.json'
-          ) {
-            findings.push({
-              scope: 'tauri.conf.json',
-              path: `src-tauri/tauri.conf.json (bundle.resources: ${entry})`,
-              reason: 'Tauri bundle.resources references an optional template pack or archive',
-            });
+        if (resources && typeof resources === 'object' && !Array.isArray(resources)) {
+          for (const [source, target] of Object.entries(resources)) {
+            if (isAllowedPreviewResourceMapping(source, target)) {
+              continue;
+            }
+            const candidates =
+              typeof target === 'string'
+                ? [source, target]
+                : [source, ...collectResourceStrings(target)];
+            const flagged = candidates.find((entry) => isForbiddenResourceString(entry));
+            if (flagged !== undefined) {
+              findings.push({
+                scope: 'tauri.conf.json',
+                path: `src-tauri/tauri.conf.json (bundle.resources: ${source} -> ${String(target)})`,
+                reason:
+                  'Tauri bundle.resources references a forbidden template/mod pack, catalog, archive, or non-.webp preview resource',
+              });
+            }
+          }
+        } else {
+          const resourceEntries = collectResourceStrings(resources);
+          for (const entry of resourceEntries) {
+            if (isForbiddenResourceString(entry)) {
+              findings.push({
+                scope: 'tauri.conf.json',
+                path: `src-tauri/tauri.conf.json (bundle.resources: ${entry})`,
+                reason: 'Tauri bundle.resources references an optional template pack or archive',
+              });
+            }
           }
         }
       }

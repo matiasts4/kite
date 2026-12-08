@@ -87,6 +87,8 @@ describe('modCatalog IPC + pack validation', () => {
           'right-dock': 'previews/mods/focus-timer.webp',
           sidebar: 'previews/mods/focus-timer--sidebar.webp',
           'status-bar': 'https://cdn.kitecode.dev/v1/previews/mods/focus-timer--status-bar.webp',
+          composer: 'previews/mods/focus-timer--composer.webp',
+          context: 'previews/mods/focus-timer--context.webp',
         },
         previewImageSha256: validSha.toUpperCase(),
       },
@@ -94,6 +96,8 @@ describe('modCatalog IPC + pack validation', () => {
     expect(valid).not.toBeNull();
     expect(valid?.previewImageUrl).toBe('previews/mods/focus-timer.webp');
     expect(valid?.previewImages?.sidebar).toBe('previews/mods/focus-timer--sidebar.webp');
+    expect(valid?.previewImages?.composer).toBe('previews/mods/focus-timer--composer.webp');
+    expect(valid?.previewImages?.context).toBe('previews/mods/focus-timer--context.webp');
     expect(valid?.previewImageSha256).toBe(validSha);
 
     // Reject unknown variant key, traversal, javascript:, data:, untrusted host, and bad sha256.

@@ -767,10 +767,11 @@ export async function seedShowCanvasViews(page) {
   }, [SEEDED_THREAD_ID, 'thread-rate-tests', 'thread-telemetry-metrics', 'default']);
 }
 
-export async function applyRegionFocusOverlay(page, selectors) {
+export async function applyRegionFocusOverlay(page, selectors, options = {}) {
   const list = Array.isArray(selectors) ? selectors.filter(Boolean) : [selectors].filter(Boolean);
   if (list.length === 0) return;
-  await page.evaluate((sels) => {
+  const { scrim = true, padding = 8 } = options;
+  await page.evaluate(({ sels, showScrim, padPx }) => {
     const existing = document.getElementById('kite-preview-focus-overlay');
     if (existing) existing.remove();
 
@@ -790,17 +791,19 @@ export async function applyRegionFocusOverlay(page, selectors) {
     }
     if (!Number.isFinite(minX) || maxX <= minX || maxY <= minY) return;
 
-    const pad = 6;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const left = Math.max(2, Math.round(minX - pad));
-    const top = Math.max(2, Math.round(minY - pad));
-    const right = Math.min(vw - 2, Math.round(maxX + pad));
-    const bottom = Math.min(vh - 2, Math.round(maxY + pad));
+    const left = Math.max(2, Math.round(minX - padPx));
+    const top = Math.max(2, Math.round(minY - padPx));
+    const right = Math.min(vw - 2, Math.round(maxX + padPx));
+    const bottom = Math.min(vh - 2, Math.round(maxY + padPx));
 
     const overlay = document.createElement('div');
     overlay.id = 'kite-preview-focus-overlay';
     overlay.setAttribute('aria-hidden', 'true');
+    const shadow = showScrim
+      ? '0 0 0 9999px rgba(7, 9, 15, 0.58), 0 0 22px rgba(92, 143, 255, 0.28)'
+      : '0 0 22px rgba(92, 143, 255, 0.28)';
     overlay.style.cssText = [
       'position: fixed',
       `left: ${left}px`,
@@ -808,13 +811,13 @@ export async function applyRegionFocusOverlay(page, selectors) {
       `width: ${Math.max(12, right - left)}px`,
       `height: ${Math.max(12, bottom - top)}px`,
       'border-radius: 10px',
-      'border: 2px solid rgba(56, 189, 248, 0.88)',
-      'box-shadow: 0 0 0 9999px rgba(7, 9, 15, 0.34), 0 0 22px rgba(56, 189, 248, 0.28)',
+      'border: 1.5px solid rgba(92, 143, 255, 0.72)',
+      `box-shadow: ${shadow}`,
       'pointer-events: none',
       'z-index: 99999',
     ].join(';');
     document.body.appendChild(overlay);
-  }, list);
+  }, { sels: list, showScrim: scrim, padPx: padding });
 }
 
 export async function clearRegionFocusOverlay(page) {
@@ -824,9 +827,19 @@ export async function clearRegionFocusOverlay(page) {
 }
 
 export async function captureWebp(page, outPath, options = {}) {
-  const { clip, quality = 0.88, focusSelectors = null } = options;
-  if (focusSelectors) {
-    await applyRegionFocusOverlay(page, focusSelectors);
+  const {
+    clip,
+    clipMode = null,
+    clipSelector = null,
+    quality = 0.88,
+    focusSelectors = null,
+    skipScrim = false,
+  } = options;
+  const isTightPanelClip = clipMode === 'right-dock' || clipMode === 'bottom-drawer';
+  const resolvedClip = clip ?? (clipMode ? await computeRegionClip(page, clipMode, clipSelector) : null);
+
+  if (focusSelectors && !isTightPanelClip) {
+    await applyRegionFocusOverlay(page, focusSelectors, { scrim: !skipScrim });
   }
   try {
     await page.evaluate(() => {
@@ -838,7 +851,11 @@ export async function captureWebp(page, outPath, options = {}) {
       return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     });
 
-    const pngBuffer = await page.screenshot({ type: 'png', fullPage: false, ...(clip ? { clip } : {}) });
+    const pngBuffer = await page.screenshot({
+      type: 'png',
+      fullPage: false,
+      ...(resolvedClip ? { clip: resolvedClip } : {}),
+    });
     const encoded = await page.evaluate(
       async ({ b64, q }) => {
         const img = new Image();
@@ -863,9 +880,16 @@ export async function captureWebp(page, outPath, options = {}) {
     await fs.mkdir(path.dirname(outPath), { recursive: true });
     await fs.writeFile(outPath, webpBytes);
     console.log(`[capture-previews] ${path.relative(REPO_ROOT, outPath).replace(/\\/g, '/')} (${encoded.width}x${encoded.height}, ${(webpBytes.length / 1024).toFixed(1)} KB)`);
-    return { path: outPath, bytes: webpBytes.length, width: encoded.width, height: encoded.height };
+    return {
+      path: outPath,
+      bytes: webpBytes.length,
+      width: encoded.width,
+      height: encoded.height,
+      outputWidth: encoded.width,
+      outputHeight: encoded.height,
+    };
   } finally {
-    if (focusSelectors) {
+    if (focusSelectors && !isTightPanelClip) {
       await clearRegionFocusOverlay(page);
     }
   }
@@ -878,27 +902,106 @@ export async function computeRegionClip(page, mode, selector) {
     const clamp = (x, y, w, h) => {
       const cw = Math.max(200, Math.min(Math.round(w), vw));
       const ch = Math.max(160, Math.min(Math.round(h), vh));
-      return { x: Math.max(0, Math.min(Math.round(x), vw - cw)), y: Math.max(0, Math.min(Math.round(y), vh - ch)), width: cw, height: ch };
+      return {
+        x: Math.max(0, Math.min(Math.round(x), vw - cw)),
+        y: Math.max(0, Math.min(Math.round(y), vh - ch)),
+        width: cw,
+        height: ch,
+      };
     };
-    const el = sel ? document.querySelector(sel) : null;
-    const r = el ? el.getBoundingClientRect() : null;
-
-    if (m === 'right-dock-tall' || m === 'right-dock') {
-      const dock = document.querySelector('[data-testid="app-browser-sidebar"]');
-      const dr = dock ? dock.getBoundingClientRect() : r;
-      // Anchor strictly at the dock edge or return full frame to avoid slicing mid-word chat text.
-      if (dr && dr.width >= 480 && m === 'right-dock') {
-        const w = Math.round(dr.width);
-        const h = Math.min(vh, Math.round((w * 10) / 16));
-        if (h >= vh - 80) {
-          return clamp(dr.left, 0, w, vh);
+    const queryUnionBox = (rawSel) => {
+      if (!rawSel) return null;
+      const sels = Array.isArray(rawSel) ? rawSel : [rawSel];
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const s of sels) {
+        if (!s) continue;
+        for (const el of document.querySelectorAll(s)) {
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) continue;
+          minX = Math.min(minX, r.left);
+          minY = Math.min(minY, r.top);
+          maxX = Math.max(maxX, r.right);
+          maxY = Math.max(maxY, r.bottom);
         }
+      }
+      if (!Number.isFinite(minX) || maxX <= minX || maxY <= minY) return null;
+      return {
+        left: minX,
+        top: minY,
+        right: maxX,
+        bottom: maxY,
+        width: maxX - minX,
+        height: maxY - minY,
+      };
+    };
+
+    if (m === 'context') {
+      return { x: 0, y: 0, width: vw, height: vh };
+    }
+
+    if (m === 'right-dock' || m === 'right-dock-tall') {
+      const dock =
+        (typeof sel === 'string' && document.querySelector(sel)) ||
+        document.querySelector('[data-testid="app-browser-sidebar"]');
+      const dr = dock ? dock.getBoundingClientRect() : null;
+      if (dr && dr.width >= 200 && dr.height >= 160) {
+        let w = Math.min(Math.round(dr.width), vw - Math.max(0, Math.round(dr.left)));
+        let h = Math.round((w * 10) / 16);
+        if (h > dr.height) {
+          h = Math.round(dr.height);
+          w = Math.min(Math.round(dr.width), Math.round((h * 16) / 10));
+        }
+        const x = Math.max(Math.round(dr.left), vw - w);
+        return clamp(x, dr.top, w, h);
       }
       return { x: 0, y: 0, width: vw, height: vh };
     }
-    if (m === 'sidebar-top' || m === 'sidebar-full' || m === 'sidebar' || m === 'sidebar-composer' || m === 'status-bar') {
+
+    if (m === 'bottom-drawer') {
+      const drawer =
+        (typeof sel === 'string' && document.querySelector(sel)) ||
+        document.querySelector('[data-testid="bottom-drawer"], .bottom-drawer');
+      const dr = drawer ? drawer.getBoundingClientRect() : null;
+      if (dr && dr.width >= 200 && dr.height >= 160) {
+        let w = Math.min(640, Math.round(dr.width));
+        let h = Math.round((w * 10) / 16);
+        if (h > dr.height) {
+          h = Math.round(dr.height);
+          w = Math.min(Math.round(dr.width), Math.round((h * 16) / 10));
+        }
+        const centerX = dr.left + dr.width / 2;
+        return clamp(centerX - w / 2, dr.bottom - h, w, h);
+      }
       return { x: 0, y: 0, width: vw, height: vh };
     }
+
+    if (m === 'sidebar' || m === 'sidebar-top' || m === 'sidebar-full' || m === 'sidebar-composer') {
+      const tr = queryUnionBox(sel || '[data-testid="sidebar-mod-strip"]');
+      const clipW = Math.min(560, vw);
+      const clipH = Math.min(350, Math.round((clipW * 10) / 16), vh);
+      const centerY = tr ? tr.top + tr.height / 2 : vh / 2;
+      return clamp(0, centerY - clipH / 2, clipW, clipH);
+    }
+
+    if (m === 'status-bar') {
+      const tr = queryUnionBox(sel || '[data-testid="workspace-status-bar"]');
+      const clipW = Math.min(640, vw);
+      const clipH = Math.min(400, Math.round((clipW * 10) / 16), vh);
+      const centerX = tr ? tr.left + tr.width / 2 : vw / 2;
+      return clamp(centerX - clipW / 2, vh - clipH, clipW, clipH);
+    }
+
+    if (m === 'composer') {
+      const tr = queryUnionBox(sel || '[data-testid="composer-mod-toolbar"]');
+      const clipW = Math.min(640, vw);
+      const clipH = Math.min(400, Math.round((clipW * 10) / 16), vh);
+      const centerX = tr ? tr.left + tr.width / 2 : vw / 2;
+      return clamp(centerX - clipW / 2, vh - clipH, clipW, clipH);
+    }
+
     return { x: 0, y: 0, width: vw, height: vh };
   }, { m: mode, sel: selector || null });
 }

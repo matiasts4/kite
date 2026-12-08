@@ -5,6 +5,13 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import {
+  getAppLocale,
+  translate,
+  useMessages,
+  type AppLocale,
+} from '../../lib/i18n';
+import { modsPrimaryMessages } from '../../lib/i18n/messages/modsPrimary';
+import {
   deriveLegacyModRuntimeData,
   evaluateModShowWhen,
   resolveModToneRules,
@@ -97,7 +104,8 @@ function collectModChips(
   activeMod: ActiveRegionMod,
   snapshot: ModHostSnapshot,
   legacyData: ModRuntimeDataContext,
-  config: Record<string, unknown>
+  config: Record<string, unknown>,
+  locale: AppLocale = getAppLocale()
 ): ResolvedComposerChip[] {
   const { manifest } = activeMod;
   const chips: ResolvedComposerChip[] = [];
@@ -139,7 +147,7 @@ function collectModChips(
   if (chips.length === 0 && !hiddenByCondition && modAllowsDock(manifest)) {
     chips.push({
       key: `${manifest.id}-open`, modId: manifest.id, iconName: manifest.iconName,
-      label: manifest.name, title: `Abrir ${manifest.name}`, tone: 'neutral',
+      label: manifest.name, title: translate(modsPrimaryMessages, 'openModTitle', { name: manifest.name }, locale), tone: 'neutral',
       intent: { type: 'mod.openDock', modId: manifest.id },
     });
   }
@@ -156,21 +164,22 @@ const ComposerModToolbarInner: React.FC<{
   getConfig: (id: string, workspaceId?: string | null) => Record<string, unknown>;
   workspaceId?: string | null;
 }> = ({ enabledMods, getConfig, workspaceId }) => {
+  const { locale, t } = useMessages(modsPrimaryMessages);
   const snapshot = useModHostSnapshot();
   const chips = useMemo(() => {
     const legacy = deriveLegacyModRuntimeData(snapshot);
     const out: ResolvedComposerChip[] = [];
     for (const activeMod of enabledMods) {
-      out.push(...collectModChips(activeMod, snapshot, legacy, getConfig(activeMod.manifest.id, workspaceId)));
+      out.push(...collectModChips(activeMod, snapshot, legacy, getConfig(activeMod.manifest.id, workspaceId), locale));
       if (out.length >= MAX_COMPOSER_CHIPS) break;
     }
     return out.slice(0, MAX_COMPOSER_CHIPS);
-  }, [enabledMods, getConfig, snapshot, workspaceId]);
+  }, [enabledMods, getConfig, locale, snapshot, workspaceId]);
 
   if (chips.length === 0) return null;
 
   return (
-    <div aria-label="Acciones rápidas de mods" className="composer-mod-toolbar" data-testid="composer-mod-toolbar" role="toolbar">
+    <div aria-label={t('composerQuickActionsAria')} className="composer-mod-toolbar" data-testid="composer-mod-toolbar" role="toolbar">
       {chips.map((chip) => {
         const Glyph = MOD_CHIP_ICONS[chip.iconName] ?? Puzzle;
         const toneClass = chip.tone !== 'neutral' ? ` composer-mod-chip--${chip.tone}` : '';

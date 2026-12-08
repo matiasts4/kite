@@ -33,6 +33,61 @@ export interface BuildQuickPreviewItemsParams {
   modCatalogById: Map<string, ModCatalogEntryDto>;
 }
 
+function buildDefaultLayoutQuickPreviewItem(params: {
+  isActive: boolean;
+  defaultCatalog?: TemplateCatalogEntryDto;
+  allowRemoteImage: boolean;
+}): GalleryQuickPreviewItem {
+  const { isActive, defaultCatalog, allowRemoteImage } = params;
+  return {
+    kind: 'layout',
+    id: DEFAULT_KITE_TEMPLATE.id,
+    name: 'Default (Integrado)',
+    version: DEFAULT_KITE_TEMPLATE.version,
+    description:
+      'Disposición base de Kite Code con paneles divididos, barra lateral estándar y dock derecho.',
+    sizeLabel: '0 B extra',
+    wireframe: {
+      sidebarPosition: DEFAULT_KITE_TEMPLATE.layout.sidebarPosition,
+      dockPosition: DEFAULT_KITE_TEMPLATE.layout.dockPosition,
+      surfaceStyle: DEFAULT_KITE_TEMPLATE.surfaceStyle,
+      stagePreset: 'default',
+      stageArrangement: 'single',
+      sidebarVariant: 'full',
+      sidebarMode: 'workspace-tree',
+      readingMeasure: 'fluid',
+      sideDockSplit: false,
+      bottomDrawerVisibility: 'closed',
+      statusBar: 'hidden',
+      accent: DEFAULT_KITE_TEMPLATE.preview.swatches[2],
+      surface: DEFAULT_KITE_TEMPLATE.preview.swatches[0],
+      ink: DEFAULT_KITE_TEMPLATE.preview.swatches[3],
+      muted: DEFAULT_KITE_TEMPLATE.preview.swatches[1],
+    },
+    layout: DEFAULT_KITE_TEMPLATE.layout,
+    swatches: DEFAULT_KITE_TEMPLATE.preview.swatches,
+    tags: [],
+    previewImageUrl:
+      DEFAULT_KITE_TEMPLATE.preview.previewImageUrl ??
+      defaultCatalog?.previewImageUrl ??
+      null,
+    previewImages:
+      DEFAULT_KITE_TEMPLATE.preview.previewImages ??
+      defaultCatalog?.previewImages ??
+      null,
+    previewImageSha256:
+      defaultCatalog?.previewImageSha256 ??
+      DEFAULT_KITE_TEMPLATE.preview.previewImageSha256 ??
+      null,
+    allowRemoteImage,
+    isInstalled: true,
+    isActive,
+    hasUpdate: false,
+    isDefault: true,
+    ...(defaultCatalog ? { catalogEntry: defaultCatalog } : {}),
+  };
+}
+
 export function buildGalleryQuickPreviewItems({
   quickPreview,
   installedLayouts,
@@ -52,49 +107,13 @@ export function buildGalleryQuickPreviewItems({
     const out: GalleryQuickPreviewItem[] = [];
     for (const id of quickPreview.orderedIds) {
       if (id === DEFAULT_KITE_TEMPLATE.id) {
-        const defaultCatalog = layoutCatalogById.get(DEFAULT_KITE_TEMPLATE.id);
-        out.push({
-          kind: 'layout',
-          id: DEFAULT_KITE_TEMPLATE.id,
-          name: 'Default (Integrado)',
-          version: DEFAULT_KITE_TEMPLATE.version,
-          description:
-            'Disposición base de Kite Code con paneles divididos, barra lateral estándar y dock derecho.',
-          sizeLabel: '0 B extra',
-          wireframe: {
-            sidebarPosition: DEFAULT_KITE_TEMPLATE.layout.sidebarPosition,
-            dockPosition: DEFAULT_KITE_TEMPLATE.layout.dockPosition,
-            surfaceStyle: DEFAULT_KITE_TEMPLATE.surfaceStyle,
-            stagePreset: 'default',
-            stageArrangement: 'single',
-            sidebarVariant: 'full',
-            sidebarMode: 'workspace-tree',
-            readingMeasure: 'fluid',
-            sideDockSplit: false,
-            bottomDrawerVisibility: 'closed',
-            statusBar: 'hidden',
-            accent: DEFAULT_KITE_TEMPLATE.preview.swatches[2],
-            surface: DEFAULT_KITE_TEMPLATE.preview.swatches[0],
-            ink: DEFAULT_KITE_TEMPLATE.preview.swatches[3],
-            muted: DEFAULT_KITE_TEMPLATE.preview.swatches[1],
-          },
-          layout: DEFAULT_KITE_TEMPLATE.layout,
-          swatches: DEFAULT_KITE_TEMPLATE.preview.swatches,
-          tags: [],
-          previewImageUrl:
-            DEFAULT_KITE_TEMPLATE.preview.previewImageUrl ??
-            defaultCatalog?.previewImageUrl ??
-            null,
-          previewImages:
-            DEFAULT_KITE_TEMPLATE.preview.previewImages ??
-            defaultCatalog?.previewImages ??
-            null,
-          allowRemoteImage: false,
-          isInstalled: true,
-          isActive: isLayoutActiveForScope(DEFAULT_KITE_TEMPLATE.id),
-          hasUpdate: false,
-          isDefault: true,
-        });
+        out.push(
+          buildDefaultLayoutQuickPreviewItem({
+            isActive: isLayoutActiveForScope(DEFAULT_KITE_TEMPLATE.id),
+            defaultCatalog: layoutCatalogById.get(DEFAULT_KITE_TEMPLATE.id),
+            allowRemoteImage: false,
+          })
+        );
         continue;
       }
       const pack = installedById.get(id);
@@ -122,6 +141,11 @@ export function buildGalleryQuickPreviewItems({
           pack.previewImages ??
           manifest?.preview.previewImages ??
           null,
+        previewImageSha256:
+          catalogEntry?.previewImageSha256 ??
+          pack.previewImageSha256 ??
+          manifest?.preview.previewImageSha256 ??
+          null,
         allowRemoteImage: false,
         isInstalled: true,
         isActive: isLayoutActiveForScope(pack.id),
@@ -137,6 +161,16 @@ export function buildGalleryQuickPreviewItems({
   if (quickPreview.source === 'layouts-catalog') {
     const out: GalleryQuickPreviewItem[] = [];
     for (const id of quickPreview.orderedIds) {
+      if (id === DEFAULT_KITE_TEMPLATE.id) {
+        out.push(
+          buildDefaultLayoutQuickPreviewItem({
+            isActive: isLayoutActiveForScope(DEFAULT_KITE_TEMPLATE.id),
+            defaultCatalog: layoutCatalogById.get(DEFAULT_KITE_TEMPLATE.id),
+            allowRemoteImage: !layoutCatalog?.offline,
+          })
+        );
+        continue;
+      }
       const entry = layoutCatalogById.get(id);
       if (!entry) continue;
       const manifest = manifestById.get(id) ?? null;
@@ -153,6 +187,8 @@ export function buildGalleryQuickPreviewItems({
         tags: entry.tags,
         previewImageUrl: entry.previewImageUrl ?? manifest?.preview.previewImageUrl ?? null,
         previewImages: entry.previewImages ?? manifest?.preview.previewImages ?? null,
+        previewImageSha256:
+          entry.previewImageSha256 ?? manifest?.preview.previewImageSha256 ?? null,
         allowRemoteImage: !layoutCatalog?.offline,
         isInstalled: entry.installed,
         isActive: isLayoutActiveForScope(entry.id),
@@ -199,6 +235,7 @@ export function buildGalleryQuickPreviewItems({
         hasUpdate: Boolean(catalogEntry?.updateAvailable),
         previewImageUrl: catalogEntry?.previewImageUrl ?? manifest.previewImageUrl ?? null,
         previewImages: catalogEntry?.previewImages ?? manifest.previewImages ?? null,
+        previewImageSha256: catalogEntry?.previewImageSha256 ?? manifest.previewImageSha256 ?? null,
         widgets: manifest.widgets,
         catalogEntry,
       });
@@ -234,6 +271,7 @@ export function buildGalleryQuickPreviewItems({
       hasUpdate: entry.updateAvailable,
       previewImageUrl: entry.previewImageUrl ?? null,
       previewImages: entry.previewImages ?? null,
+      previewImageSha256: entry.previewImageSha256 ?? null,
       catalogEntry: entry,
     });
   }

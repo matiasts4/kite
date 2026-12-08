@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import {
   CatalogModCard,
   InstalledModCard,
@@ -117,6 +118,7 @@ const CATALOG_V2_ENTRY: ModCatalogEntryDto = {
 describe('ModGalleryCards v2', () => {
   beforeEach(() => {
     localStorage.clear();
+    resetAppLocaleForTests('es');
     resetModRegistryForTests();
     resetModRendererRegistryForTests();
     resetRegionModsState();
@@ -128,6 +130,11 @@ describe('ModGalleryCards v2', () => {
     }));
     ipcMocks.listInstalledModsWithWarnings.mockResolvedValue({ mods: [], warnings: [] });
     ipcMocks.readGalleryPreviewImage.mockResolvedValue(null);
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetAppLocaleForTests();
   });
 
   it('toggles multiple regions independently without force-enabling a disabled mod and displays Dock hint', async () => {
@@ -595,5 +602,34 @@ describe('ModGalleryCards v2', () => {
       previewImageUrl: 'previews/mods/quality-gate-pulse.webp',
       previewImages: { sidebar: 'previews/mods/quality-gate-pulse-sidebar.webp' },
     });
+  });
+
+  it('switches InstalledModCard, CatalogModCard, and DefaultTemplateCard labels live between en and es', () => {
+    resetAppLocaleForTests();
+    registerInstalledMod(CONFIGURABLE_MOD_MANIFEST);
+    const entry: RegisteredModEntry = { manifest: CONFIGURABLE_MOD_MANIFEST, origin: 'installed' };
+
+    render(
+      <>
+        <InstalledModCard entry={entry} hasUpdate={false} isBusy={false} isEnabled={false} onToggle={vi.fn()} />
+        <CatalogModCard entry={CATALOG_V2_ENTRY} isBusy={false} isEnabled={false} onInstall={vi.fn()} onToggle={vi.fn()} />
+        <DefaultTemplateCard busy={false} isActive={true} onApply={vi.fn()} onImageError={vi.fn()} />
+      </>
+    );
+
+    const installedCard = screen.getByTestId('mod-card-git-worktree-pulse');
+    expect(installedCard).toHaveTextContent('Active projections');
+    expect(installedCard).toHaveTextContent('Disabled');
+    expect(screen.getByTestId('mod-card-quality-gate-pulse')).toHaveTextContent('Install & enable');
+    expect(screen.getByTestId('template-installed-card-default')).toHaveTextContent('Default (Built-in)');
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(installedCard).toHaveTextContent('Proyecciones activas');
+    expect(installedCard).toHaveTextContent('Desactivado');
+    expect(screen.getByTestId('mod-card-quality-gate-pulse')).toHaveTextContent('Instalar y activar');
+    expect(screen.getByTestId('template-installed-card-default')).toHaveTextContent('Default (Integrado)');
   });
 });

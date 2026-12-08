@@ -8,6 +8,8 @@ import {
   AlertTriangle,
   ArrowUpRight,
 } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import { modsSecondaryAndArgosUiMessages } from '../../../lib/i18n/messages/modsSecondaryAndArgosUi';
 import { dispatchModIntent } from '../../../lib/mods/modIntentDispatcher';
 import type { ModRendererProps } from '../../../lib/mods/modRendererRegistry';
 import type { ModAgentItem } from '../../../lib/mods/modTypes';
@@ -40,6 +42,7 @@ export const AgentTrailMod: React.FC<ModRendererProps> = ({
   onOpenFile,
   onOpenInDock,
 }) => {
+  const { t } = useMessages(modsSecondaryAndArgosUiMessages);
   const agents = useModHostSlice('agents');
   const git = useModHostSlice('git');
   const showCompleted = config?.showCompletedAgents !== false;
@@ -78,6 +81,22 @@ export const AgentTrailMod: React.FC<ModRendererProps> = ({
     dispatchModIntent({ type: 'file.open', path }, intentOpts);
   };
 
+  const resolveStatusLabel = (status: ModAgentItem['status']): string => {
+    switch (status) {
+      case 'running':
+        return t('agentStatusRunning');
+      case 'completed':
+        return t('agentStatusCompleted');
+      case 'needs-you':
+        return t('agentStatusNeedsYou');
+      case 'error':
+        return t('agentStatusError');
+      case 'idle':
+      default:
+        return t('agentStatusIdle');
+    }
+  };
+
   if (region === 'status-bar') {
     return (
       <button
@@ -93,8 +112,8 @@ export const AgentTrailMod: React.FC<ModRendererProps> = ({
         <Activity aria-hidden="true" size={11} />
         <span>
           {runningCount > 0
-            ? `${runningCount} en curso · ${touchedFiles.length} archivos`
-            : `Trail · ${touchedFiles.length} archivos`}
+            ? t('agentTrailStatusRunning', { running: runningCount, files: touchedFiles.length })
+            : t('agentTrailStatusIdle', { files: touchedFiles.length })}
         </span>
       </button>
     );
@@ -106,11 +125,11 @@ export const AgentTrailMod: React.FC<ModRendererProps> = ({
         <div className="imv3-sidebar-head">
           <span className="imv3-sidebar-title">
             <Activity aria-hidden="true" size={12} />
-            <span>Actividad ({agents.length})</span>
+            <span>{t('agentTrailSidebarTitle', { count: agents.length })}</span>
           </span>
           {onOpenInDock && (
             <button className="imv3-link-btn" onClick={onOpenInDock} type="button">
-              Mapa
+              {t('agentTrailSidebarMap')}
             </button>
           )}
         </div>
@@ -136,18 +155,18 @@ export const AgentTrailMod: React.FC<ModRendererProps> = ({
     <PanelShell className="hum-panel" data-testid="agent-trail-dock">
       <PanelHeader
         icon={<Activity size={15} />}
-        subtitle={`${runningCount} activos · ${touchedFiles.length} archivos modificados`}
-        title="Mapa de Actividad"
+        subtitle={t('agentTrailSubtitle', { running: runningCount, files: touchedFiles.length })}
+        title={t('agentTrailTitle')}
       />
 
       <div className="hum-body">
         <div className="imv3-subbox">
-          <span className="imv3-subbox__label">Pasos y subagentes</span>
+          <span className="imv3-subbox__label">{t('agentTrailStepsHeading')}</span>
           <ol className="imv3-timeline" data-testid="agent-trail-steps">
             {visibleAgents.length === 0 ? (
               <li className="imv3-empty-line">
                 <Bot aria-hidden="true" size={14} />
-                <span>Sin ejecuciones activas en esta sesión.</span>
+                <span>{t('agentTrailEmptySteps')}</span>
               </li>
             ) : (
               visibleAgents.map((agent, idx) => {
@@ -169,7 +188,7 @@ export const AgentTrailMod: React.FC<ModRendererProps> = ({
                         <span className={`hum-badge hum-tone--${tone}`}>
                           {agent.status === 'completed' && <CheckCircle2 aria-hidden="true" size={10} />}
                           {agent.status === 'needs-you' && <AlertTriangle aria-hidden="true" size={10} />}
-                          <span>{agent.tool || agent.status}</span>
+                          <span>{agent.tool || resolveStatusLabel(agent.status)}</span>
                         </span>
                         {agent.model && <span className="hum-mono">{agent.model}</span>}
                         <button
@@ -177,7 +196,7 @@ export const AgentTrailMod: React.FC<ModRendererProps> = ({
                           onClick={() => handleFocusAgent(agent)}
                           type="button"
                         >
-                          <span>Foco</span>
+                          <span>{t('agentTrailFocusBtn')}</span>
                           <ArrowUpRight aria-hidden="true" size={10} />
                         </button>
                       </div>
@@ -190,9 +209,11 @@ export const AgentTrailMod: React.FC<ModRendererProps> = ({
         </div>
 
         <div className="imv3-subbox">
-          <span className="imv3-subbox__label">Archivos tocados ({touchedFiles.length})</span>
+          <span className="imv3-subbox__label">
+            {t('agentTrailTouchedFiles', { count: touchedFiles.length })}
+          </span>
           {touchedFiles.length === 0 ? (
-            <div className="imv3-empty-line">Sin archivos editados todavía.</div>
+            <div className="imv3-empty-line">{t('agentTrailEmptyFiles')}</div>
           ) : (
             <div className="imv3-file-chips">
               {touchedFiles.map((file) => (

@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { Maximize2 } from 'lucide-react';
+import { getAppLocale, translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { settingsCustomizationMessages } from '../../../lib/i18n/messages/settingsCustomization';
 import { isTauriEnvironment } from '../../../lib/ipc/core';
 import {
   pickGalleryPreviewUrl,
@@ -193,30 +195,39 @@ export function deriveWireframeGeometry(
 
 export function getWireframeFeatureChips(
   wireframe: TemplateWireframeDto,
-  layout?: TemplateLayoutConfig | EffectiveLayoutStructure | null
+  layout?: TemplateLayoutConfig | EffectiveLayoutStructure | null,
+  locale: AppLocale = getAppLocale()
 ): string[] {
+  const tr = (
+    key: keyof typeof settingsCustomizationMessages.en,
+    params?: Record<string, string | number>
+  ) => translate(settingsCustomizationMessages, key, params, locale);
   const geo = deriveWireframeGeometry(wireframe, layout);
   const chips: string[] = [];
   if (geo.stagePreset === 'agent-board') chips.push('Agent Board');
   else if (geo.stagePreset === 'review-studio') chips.push('Review Studio');
   else if (geo.stageArrangement === 'command-center') chips.push('Command Center');
   else if (geo.stageArrangement === 'plans-board') chips.push('Plans Board');
-  else if (geo.stageArrangement === 'split-pair') chips.push('Split Par');
+  else if (geo.stageArrangement === 'split-pair') chips.push(tr('chipSplitPair'));
   if (geo.sidebarMode === 'icon-rail') chips.push('Icon Rail');
   else if (geo.sidebarMode === 'triage-inbox') chips.push('Triage Inbox');
-  else if (geo.sidebarMode === 'files-first') chips.push('Archivos primero');
-  else if (geo.sidebarMode === 'hidden') chips.push('Sidebar oculta');
-  else if (geo.sidebarVariant === 'compact-rail') chips.push('Rail compacto');
-  if (geo.sideDockSplit) chips.push('Dock dividido');
-  else if (geo.isWideDock && geo.dockRatioPct) chips.push(`Dock ancho ${geo.dockRatioPct}%`);
-  if (geo.bottomDrawerVisibility === 'open') chips.push(geo.hasSideDock ? 'Drawer inferior' : 'Dock inferior');
-  else if (geo.bottomDrawerVisibility === 'peek-strip') chips.push('Tira inferior');
-  if (geo.readingMeasure === 'focused') chips.push('Lectura 780px');
-  if (geo.statusBar === 'visible') chips.push('Barra de estado');
+  else if (geo.sidebarMode === 'files-first') chips.push(tr('chipFilesFirst'));
+  else if (geo.sidebarMode === 'hidden') chips.push(tr('chipHiddenSidebar'));
+  else if (geo.sidebarVariant === 'compact-rail') chips.push(tr('chipCompactRail'));
+  if (geo.sideDockSplit) chips.push(tr('chipSplitDock'));
+  else if (geo.isWideDock && geo.dockRatioPct) chips.push(tr('chipWideDock', { pct: geo.dockRatioPct }));
+  if (geo.bottomDrawerVisibility === 'open') chips.push(geo.hasSideDock ? tr('chipBottomDrawer') : tr('chipBottomDock'));
+  else if (geo.bottomDrawerVisibility === 'peek-strip') chips.push(tr('chipBottomStrip'));
+  if (geo.readingMeasure === 'focused') chips.push(tr('chipFocusedReading'));
+  if (geo.statusBar === 'visible') chips.push(tr('chipStatusBar'));
   if (geo.recommendedModsCount > 0) {
-    chips.push(`+${geo.recommendedModsCount} ${geo.recommendedModsCount === 1 ? 'mod' : 'mods'}`);
+    chips.push(
+      tr(geo.recommendedModsCount === 1 ? 'chipModSingular' : 'chipModPlural', {
+        count: geo.recommendedModsCount,
+      })
+    );
   }
-  if (chips.length === 0) chips.push('Paneles divididos', 'Dock derecho');
+  if (chips.length === 0) chips.push(tr('chipSplitPanels'), tr('chipRightDock'));
   return chips.slice(0, 4);
 }
 
@@ -247,6 +258,7 @@ export const WireframePreview: React.FC<WireframePreviewProps> = ({
   onImageError,
   onQuickPreview,
 }) => {
+  const { t } = useMessages(settingsCustomizationMessages);
   const accent = safeCssColor(wireframe.accent) ?? safeCssColor(swatches[2]);
   const surface = safeCssColor(wireframe.surface) ?? safeCssColor(swatches[0]);
   const ink = safeCssColor(wireframe.ink) ?? safeCssColor(swatches[3]);
@@ -287,7 +299,7 @@ export const WireframePreview: React.FC<WireframePreviewProps> = ({
   return (
     <div
       ref={containerRef}
-      aria-label={onQuickPreview ? `Abrir vista rápida de ${name}` : undefined}
+      aria-label={onQuickPreview ? t('openQuickPreviewAria', { name }) : undefined}
       className={`tpl-card__preview${showRealImg ? ' tpl-card__preview--has-image' : ''}${onQuickPreview ? ' tpl-card__preview--interactive' : ''}`}
       data-preview-mode={showRealImg ? 'image' : 'wireframe'}
       onClick={onQuickPreview}
@@ -308,12 +320,12 @@ export const WireframePreview: React.FC<WireframePreviewProps> = ({
       {onQuickPreview && (
         <span aria-hidden="true" className="tpl-card__preview-pill">
           <Maximize2 size={11} />
-          <span>Ampliar</span>
+          <span>{t('expandLabel')}</span>
         </span>
       )}
       {showRealImg ? (
         <img
-          alt={`Vista previa real de ${name}`}
+          alt={t('realPreviewAlt', { name })}
           className="tpl-card__thumb-img"
           data-testid={`layout-preview-img-${id}`}
           decoding="async"

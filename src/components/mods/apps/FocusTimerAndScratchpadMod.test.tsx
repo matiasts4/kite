@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import * as modCatalogIpc from '../../../lib/ipc/modCatalog';
 import {
   batchPublishModHostSlices,
@@ -44,6 +45,7 @@ describe('FocusTimerMod', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     localStorage.clear();
+    resetAppLocaleForTests();
     resetModHostStoreForTests();
     resetFocusTimerStoreForTests();
   });
@@ -51,6 +53,7 @@ describe('FocusTimerMod', () => {
   afterEach(() => {
     cleanup();
     act(() => {
+      resetAppLocaleForTests();
       resetFocusTimerStoreForTests();
       resetModHostStoreForTests();
     });
@@ -77,7 +80,7 @@ describe('FocusTimerMod', () => {
 
     // Start countdown
     fireEvent.click(screen.getByTestId('focus-timer-toggle-btn'));
-    expect(screen.getByText('Pausar')).toBeTruthy();
+    expect(screen.getByText('Pause')).toBeTruthy();
 
     act(() => {
       vi.advanceTimersByTime(3000);
@@ -109,7 +112,7 @@ describe('FocusTimerMod', () => {
     fireEvent.click(screen.getByRole('button', { name: '50/10' }));
     expect(screen.getByTestId('focus-timer-readout').textContent).toBe('50:00');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Aumentar minutos de Focus' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Increase Focus minutes' }));
     expect(screen.getByTestId('focus-timer-readout').textContent).toBe('55:00');
 
     // Reset back to 25/5 for 4-cycle progression check
@@ -131,7 +134,7 @@ describe('FocusTimerMod', () => {
     // Cycle 4: work -> longBreak
     fireEvent.click(nextPhaseBtn);
     expect(screen.getByTestId('focus-timer-readout').textContent).toBe('15:00');
-    expect(screen.getByText('Pausa larga')).toBeTruthy();
+    expect(screen.getByText('Long break')).toBeTruthy();
   });
 
   it('supports Stopwatch mode with lap delta splits and reset', () => {
@@ -143,7 +146,7 @@ describe('FocusTimerMod', () => {
       />
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Cronómetro' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Stopwatch' }));
     expect(screen.getByTestId('focus-timer-readout').textContent).toBe('00:00');
 
     fireEvent.click(screen.getByTestId('focus-timer-toggle-btn'));
@@ -201,7 +204,7 @@ describe('FocusTimerMod', () => {
     expect(sidebarCard.textContent).toContain('Focus Timer');
     expect(sidebarCard.textContent).toContain('25:00');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Iniciar temporizador' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start timer' }));
     act(() => {
       vi.advanceTimersByTime(2000);
     });
@@ -246,7 +249,7 @@ describe('FocusTimerMod', () => {
 
     render(<FocusTimerMod region="right-dock" data={MOCK_DATA} onAction={vi.fn()} />);
     expect(screen.getByTestId('focus-timer-readout').textContent).toBe('24:50');
-    expect(screen.getByText('Pausar')).toBeTruthy();
+    expect(screen.getByText('Pause')).toBeTruthy();
 
     // Pausing writes once with updated remainingSeconds and cleared endsAtMs
     fireEvent.click(screen.getByTestId('focus-timer-toggle-btn'));
@@ -265,7 +268,7 @@ describe('FocusTimerMod', () => {
     const setItemSpy = vi.spyOn(window.localStorage, 'setItem');
 
     const first = render(<FocusTimerMod region="right-dock" data={MOCK_DATA} onAction={vi.fn()} />);
-    fireEvent.click(screen.getByRole('tab', { name: 'Cronómetro' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Stopwatch' }));
     setItemSpy.mockClear();
 
     fireEvent.click(screen.getByTestId('focus-timer-toggle-btn'));
@@ -290,7 +293,7 @@ describe('FocusTimerMod', () => {
     });
     render(<FocusTimerMod region="right-dock" data={MOCK_DATA} onAction={vi.fn()} />);
     expect(screen.getByTestId('focus-timer-readout').textContent).toBe('00:10');
-    expect(screen.getByText('Pausar')).toBeTruthy();
+    expect(screen.getByText('Pause')).toBeTruthy();
     expect(setItemSpy).toHaveBeenCalledTimes(1);
 
     setItemSpy.mockRestore();
@@ -327,10 +330,10 @@ describe('FocusTimerMod', () => {
     // Complete sprint -> increments daily streak and displays notification banner
     fireEvent.click(screen.getByTestId('focus-timer-complete-sprint-btn'));
     expect(screen.getByTestId('focus-timer-sprint-streak').textContent).toContain('1');
-    expect(screen.getByTestId('focus-timer-notification').textContent).toContain('Racha diaria: 1');
+    expect(screen.getByTestId('focus-timer-notification').textContent).toContain('Daily streak: 1');
 
     // Dismiss notification
-    fireEvent.click(screen.getByRole('button', { name: 'Descartar aviso' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss notice' }));
     expect(screen.queryByTestId('focus-timer-notification')).toBeNull();
 
     setItemSpy.mockRestore();
@@ -370,17 +373,39 @@ describe('FocusTimerMod', () => {
     expect(tag.textContent).toContain('Layouts & Mods v2');
     expect(tag.textContent).toContain('T11');
   });
+
+  it('switches FocusTimerMod UI labels live between en and es', () => {
+    render(<FocusTimerMod region="right-dock" data={MOCK_DATA} onAction={vi.fn()} />);
+
+    expect(screen.getByRole('tab', { name: 'Stopwatch' })).toBeTruthy();
+    expect(screen.getByText('Start')).toBeTruthy();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('tab', { name: 'Cronómetro' })).toBeTruthy();
+    expect(screen.getByText('Iniciar')).toBeTruthy();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByRole('tab', { name: 'Stopwatch' })).toBeTruthy();
+  });
 });
 
 describe('ScratchpadMod', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     localStorage.clear();
+    resetAppLocaleForTests();
     resetScratchpadStoreForTests();
   });
 
   afterEach(() => {
     cleanup();
+    resetAppLocaleForTests();
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
@@ -395,17 +420,17 @@ describe('ScratchpadMod', () => {
     );
 
     expect(screen.getByTestId('mod-scratchpad')).toBeTruthy();
-    expect(screen.getByTestId('scratchpad-saved-pill').textContent).toContain('Guardado');
+    expect(screen.getByTestId('scratchpad-saved-pill').textContent).toContain('Saved');
 
     const textarea = screen.getByTestId('scratchpad-textarea') as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: 'Hola mundo\nSegunda línea' } });
 
-    expect(screen.getByTestId('scratchpad-counters').textContent).toContain('4 palabras · 2 líneas · 24 caracteres');
+    expect(screen.getByTestId('scratchpad-counters').textContent).toContain('4 words · 2 lines · 24 chars');
     expect(localStorage.getItem(SCRATCHPAD_STORAGE_KEY)).toContain('Hola mundo');
 
     // Rename active note
-    fireEvent.click(screen.getByRole('button', { name: 'Renombrar Nota 1' }));
-    const renameInput = screen.getByLabelText('Renombrar nota');
+    fireEvent.click(screen.getByRole('button', { name: 'Rename Note 1' }));
+    const renameInput = screen.getByLabelText('Rename note');
     fireEvent.change(renameInput, { target: { value: 'Plan QA' } });
     fireEvent.keyDown(renameInput, { key: 'Enter' });
     expect(screen.getByRole('tab', { name: 'Plan QA' })).toBeTruthy();
@@ -419,7 +444,7 @@ describe('ScratchpadMod', () => {
     expect(newBtn.disabled).toBe(true);
 
     // Delete a note re-enables creation
-    fireEvent.click(screen.getByRole('button', { name: 'Eliminar Nota 5' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Note 5' }));
     expect(newBtn.disabled).toBe(false);
   });
 
@@ -447,7 +472,7 @@ describe('ScratchpadMod', () => {
     });
 
     // Switch to preview mode
-    fireEvent.click(screen.getByRole('tab', { name: 'Vista previa' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Preview' }));
     const preview = screen.getByTestId('scratchpad-preview');
     expect(preview.querySelector('h1')?.textContent).toBe('Título');
     expect(preview.querySelector('h2')?.textContent).toBe('Sub');
@@ -461,7 +486,7 @@ describe('ScratchpadMod', () => {
       fireEvent.click(screen.getByTestId('scratchpad-copy-btn'));
     });
     expect(writeText).toHaveBeenCalledWith(sample);
-    expect(screen.getByTestId('scratchpad-copy-btn').textContent).toContain('Copiado');
+    expect(screen.getByTestId('scratchpad-copy-btn').textContent).toContain('Copied');
 
     // Send to thread action
     fireEvent.click(screen.getByTestId('scratchpad-send-btn'));
@@ -471,7 +496,7 @@ describe('ScratchpadMod', () => {
 
     // Clear action
     fireEvent.click(screen.getByTestId('scratchpad-clear-btn'));
-    expect(screen.getByTestId('scratchpad-preview').textContent).toContain('Sin contenido');
+    expect(screen.getByTestId('scratchpad-preview').textContent).toContain('Nothing to preview.');
 
     window.removeEventListener('kite:insert-prompt', insertListener);
   });
@@ -620,7 +645,7 @@ describe('ScratchpadMod', () => {
       expect(promptEvents).toEqual([expect.objectContaining({ text: '@src/App.tsx:42 ' })]);
 
       // Interactive preview checkboxes + fenced code blocks
-      fireEvent.click(screen.getByRole('tab', { name: 'Vista previa' }));
+      fireEvent.click(screen.getByRole('tab', { name: 'Preview' }));
       const preview = screen.getByTestId('scratchpad-preview');
       expect(preview.querySelector('pre code')?.textContent).toContain('const ok = true;');
       const checkboxBtn = screen.getByTestId('sp-preview-checkbox-0');
@@ -667,5 +692,25 @@ describe('ScratchpadMod', () => {
     expect(screen.getByTestId('mod-scratchpad-sidebar').textContent).toContain(
       'Revisar cuota antes de release'
     );
+  });
+
+  it('switches ScratchpadMod UI labels live between en and es', () => {
+    render(<ScratchpadMod region="right-dock" data={MOCK_DATA} onAction={vi.fn()} />);
+
+    expect(screen.getByText('Workspace Pinboard')).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Write' })).toBeTruthy();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Tablero del Workspace')).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Escribir' })).toBeTruthy();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('Workspace Pinboard')).toBeTruthy();
   });
 });

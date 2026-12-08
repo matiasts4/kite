@@ -1,7 +1,10 @@
 import React from 'react';
 import { ExternalLink, Presentation } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import { modsPrimaryMessages } from '../../../lib/i18n/messages/modsPrimary';
 import { requestOpenShowPane } from '../../../lib/ipc/showCanvas';
-import { blockTypeLabel, type ShowBlockType } from '../../../lib/show/types';
+import type { ShowBlockType } from '../../../lib/show/types';
+import { getLocalizedBlockTypeLabel } from './ShowBlockRenderer';
 import './show-panel.css';
 
 export interface ShowInlineCardProps {
@@ -23,6 +26,7 @@ export const ShowInlineCard: React.FC<ShowInlineCardProps> = ({
   threadId,
   onOpen,
 }) => {
+  const { locale, t } = useMessages(modsPrimaryMessages);
   const uniqueTypes = Array.from(new Set(blockTypes));
 
   const handleOpen = () => {
@@ -48,7 +52,7 @@ export const ShowInlineCard: React.FC<ShowInlineCardProps> = ({
             <span className="show-panel__pane-chip">{pane}</span>
             {hasPendingQuestion ? (
               <span className="show-micro-chip show-micro-chip--warn">
-                Requiere respuesta
+                {t('showNeedsResponse')}
               </span>
             ) : null}
           </div>
@@ -56,12 +60,14 @@ export const ShowInlineCard: React.FC<ShowInlineCardProps> = ({
           <div className="show-inline-card__chips">
             {typeof blockCount === 'number' && blockCount > 0 ? (
               <span className="show-micro-chip">
-                {blockCount} {blockCount === 1 ? 'bloque' : 'bloques'}
+                {t(blockCount === 1 ? 'showBlockCountOne' : 'showBlockCountMany', {
+                  count: blockCount,
+                })}
               </span>
             ) : null}
-            {uniqueTypes.slice(0, 4).map((t) => (
-              <span key={t} className="show-micro-chip">
-                {blockTypeLabel(t)}
+            {uniqueTypes.slice(0, 4).map((blockType) => (
+              <span key={blockType} className="show-micro-chip">
+                {getLocalizedBlockTypeLabel(blockType, locale)}
               </span>
             ))}
           </div>
@@ -75,7 +81,7 @@ export const ShowInlineCard: React.FC<ShowInlineCardProps> = ({
         data-testid="show-inline-open-btn"
       >
         <ExternalLink size={12} aria-hidden="true" />
-        <span>Abrir en Show</span>
+        <span>{t('showOpenInShow')}</span>
       </button>
     </article>
   );

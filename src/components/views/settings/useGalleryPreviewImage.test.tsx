@@ -3,12 +3,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   pickGalleryPreviewUrl,
   readGalleryPreviewImage,
+  resolveExpectedPreviewSha256,
+  resolvePrimaryModPreviewVariant,
   type GalleryPreviewImageDto,
   type GalleryPreviewKind,
   type GalleryPreviewVariant,
 } from '../../../lib/ipc/galleryPreviews';
 import {
+  GALLERY_PREVIEW_MISS_TTL_MS,
   MAX_GALLERY_PREVIEW_CACHE_ENTRIES,
+  clearGalleryPreviewImageCache,
   clearGalleryPreviewImageCacheForTests,
   getGalleryPreviewImageCacheSizeForTests,
   useGalleryPreviewImage,
@@ -19,6 +23,7 @@ function Probe(props: {
   id: string;
   variant?: GalleryPreviewVariant;
   previewUrl?: string | null;
+  expectedSha256?: string | null;
   eager?: boolean;
 }) {
   const { dataUrl, status, loading, containerRef } = useGalleryPreviewImage(props);
@@ -85,9 +90,69 @@ describe('galleryPreviews IPC & useGalleryPreviewImage hook', () => {
         id: 'focus-studio',
         variant: 'code',
         previewUrl: 'previews/layouts/focus-studio--code.webp',
+        expectedSha256: null,
       },
       undefined
     );
+
+    invokeMock.mockResolvedValueOnce(dto);
+    await readGalleryPreviewImage({
+      kind: 'layout',
+      id: 'focus-studio',
+      variant: 'default',
+      previewUrl: 'https://templates.kitecode.dev/v1/previews/layouts/focus-studio.webp',
+      expectedSha256: 'a'.repeat(64),
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      'read_gallery_preview_image',
+      {
+        kind: 'layout',
+        id: 'focus-studio',
+        variant: 'default',
+        previewUrl: 'https://templates.kitecode.dev/v1/previews/layouts/focus-studio.webp',
+        expectedSha256: 'a'.repeat(64),
+      },
+      undefined
+    );
+  });
+
+  it('resolvePrimaryModPreviewVariant and resolveExpectedPreviewSha256 handle slots and primary-only digests', () => {
+    expect(
+      resolvePrimaryModPreviewVariant({
+        defaultRegion: 'composer.toolbar',
+        previewImages: { default: 'a.webp', composer: 'c.webp' },
+      })
+    ).toBe('composer');
+    expect(
+      resolvePrimaryModPreviewVariant({
+        defaultRegion: 'sidebar.footer-slot',
+        previewImages: { default: 'a.webp', sidebar: 's.webp' },
+      })
+    ).toBe('sidebar');
+    expect(
+      resolvePrimaryModPreviewVariant({
+        defaultRegion: 'status-bar',
+        previewImages: { default: 'a.webp' },
+      })
+    ).toBe('default');
+
+    const sha = 'A'.repeat(64);
+    expect(
+      resolveExpectedPreviewSha256({
+        variant: 'default',
+        resolvedUrl: 'https://templates.kitecode.dev/v1/previews/mods/quotas.webp',
+        previewImageUrl: 'https://templates.kitecode.dev/v1/previews/mods/quotas.webp',
+        previewImageSha256: sha,
+      })
+    ).toBe('a'.repeat(64));
+    expect(
+      resolveExpectedPreviewSha256({
+        variant: 'sidebar',
+        resolvedUrl: 'https://templates.kitecode.dev/v1/previews/mods/quotas--sidebar.webp',
+        previewImageUrl: 'https://templates.kitecode.dev/v1/previews/mods/quotas.webp',
+        previewImageSha256: sha,
+      })
+    ).toBeNull();
   });
 
   it('pickGalleryPreviewUrl selects exact variants without silent mismatched substitution', () => {
@@ -171,7 +236,8 @@ describe('galleryPreviews IPC & useGalleryPreviewImage hook', () => {
     expect(invokeMock).toHaveBeenCalledTimes(2);
   });
 
-  it('enforces bounded LRU cache cap (max 64) and handles missing/error states cleanly', async () => {
+  it('enforces bounded LRU cache cap (max 128) and handles missing/error states cleanly', async () => {
+    expect(MAX_GALLERY_PREVIEW_CACHE_ENTRIES).toBe(128);
     setTauriInvoke(invokeMock);
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     invokeMock.mockImplementation(async (_cmd: string, args: { id: string }) => {
@@ -195,5 +261,45 @@ describe('galleryPreviews IPC & useGalleryPreviewImage hook', () => {
     });
     expect(getGalleryPreviewImageCacheSizeForTests()).toBeLessThanOrEqual(MAX_GALLERY_PREVIEW_CACHE_ENTRIES);
     expect(warnSpy).toHaveBeenCalled();
+  });
+
+  it('expires null misses after TTL, re-fetches on clearGalleryPreviewImageCache, and keys by expectedSha256', async () => {
+    setTauriInvoke(invokeMock);
+    let now = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+
+    invokeMock.mockResolvedValueOnce(null);
+    const { getByTestId, rerender, unmount } = render(
+      <Probe kind="mod" id="transient-mod" expectedSha256={'a'.repeat(64)} eager />
+    );
+
+    await waitFor(() => expect(getByTestId('probe-transient-mod-default').getAttribute('data-status')).toBe('missing'));
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+
+    // Changing expectedSha256 invalidates cache key and triggers a new fetch.
+    invokeMock.mockResolvedValueOnce(makeDto('transient-mod'));
+    rerender(<Probe kind="mod" id="transient-mod" expectedSha256={'b'.repeat(64)} eager />);
+    await waitFor(() => expect(getByTestId('probe-transient-mod-default').getAttribute('data-status')).toBe('ready'));
+    expect(invokeMock).toHaveBeenCalledTimes(2);
+
+    // clearGalleryPreviewImageCache() triggers immediate re-fetch on mounted hook.
+    invokeMock.mockResolvedValueOnce(null);
+    act(() => {
+      clearGalleryPreviewImageCache();
+    });
+    await waitFor(() => expect(getByTestId('probe-transient-mod-default').getAttribute('data-status')).toBe('missing'));
+    expect(invokeMock).toHaveBeenCalledTimes(3);
+
+    // After GALLERY_PREVIEW_MISS_TTL_MS elapses, remounting re-fetches instead of serving stale null.
+    unmount();
+    now += GALLERY_PREVIEW_MISS_TTL_MS + 1;
+    invokeMock.mockResolvedValueOnce(makeDto('transient-mod'));
+    const remounted = render(
+      <Probe kind="mod" id="transient-mod" expectedSha256={'b'.repeat(64)} eager />
+    );
+    await waitFor(() =>
+      expect(remounted.getByTestId('probe-transient-mod-default').getAttribute('data-status')).toBe('ready')
+    );
+    expect(invokeMock).toHaveBeenCalledTimes(4);
   });
 });

@@ -11,6 +11,8 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import { modsPrimaryMessages } from '../../../lib/i18n/messages/modsPrimary';
 import { runShowLogCommand } from '../../../lib/ipc/showCanvas';
 import type {
   ShowChoiceBlock as ShowChoiceBlockType,
@@ -33,6 +35,7 @@ export const ShowChoiceBlockView: React.FC<{
   onAnswer: (payload: ShowChoiceAnswerPayload) => Promise<void> | void;
   submitting?: boolean;
 }> = ({ block, onAnswer, submitting = false }) => {
+  const { t } = useMessages(modsPrimaryMessages);
   const [freeOpen, setFreeOpen] = useState(false);
   const [freeText, setFreeText] = useState('');
 
@@ -93,8 +96,8 @@ export const ShowChoiceBlockView: React.FC<{
             <input
               type="text"
               className="show-input"
-              aria-label="Otra respuesta"
-              placeholder="Escribe otra respuesta..."
+              aria-label={t('showChoiceOtherAria')}
+              placeholder={t('showChoiceOtherPlaceholder')}
               value={freeText}
               onChange={(e) => setFreeText(e.target.value)}
               onKeyDown={(e) => {
@@ -112,7 +115,7 @@ export const ShowChoiceBlockView: React.FC<{
               onClick={() => void handleSendFree()}
             >
               <Send size={12} aria-hidden="true" />
-              <span>Enviar</span>
+              <span>{t('send')}</span>
             </button>
           </div>
         ) : (
@@ -122,7 +125,7 @@ export const ShowChoiceBlockView: React.FC<{
             disabled={submitting}
             onClick={() => setFreeOpen(true)}
           >
-            Otra respuesta...
+            {t('showChoiceOtherButton')}
           </button>
         )
       ) : null}
@@ -130,7 +133,7 @@ export const ShowChoiceBlockView: React.FC<{
       {answered ? (
         <div className="show-receipt" data-testid="show-choice-receipt">
           <Check size={13} aria-hidden="true" />
-          <span>Respondido: {answered.label}</span>
+          <span>{t('showChoiceAnswered', { label: answered.label })}</span>
         </div>
       ) : null}
     </section>
@@ -142,12 +145,13 @@ export const ShowConfirmBlockView: React.FC<{
   onAnswer: (confirmed: boolean, note?: string) => Promise<void> | void;
   submitting?: boolean;
 }> = ({ block, onAnswer, submitting = false }) => {
+  const { t } = useMessages(modsPrimaryMessages);
   const extended = block as ShowConfirmBlockType & {
     confirm_label?: string;
     decline_label?: string;
   };
-  const confirmLabel = block.confirmLabel ?? extended.confirm_label ?? 'Confirmar';
-  const declineLabel = block.declineLabel ?? extended.decline_label ?? 'Cancelar';
+  const confirmLabel = block.confirmLabel ?? extended.confirm_label ?? t('confirm');
+  const declineLabel = block.declineLabel ?? extended.decline_label ?? t('cancel');
   const answered = block.answered ?? null;
 
   return (
@@ -171,7 +175,7 @@ export const ShowConfirmBlockView: React.FC<{
           ) : (
             <X size={13} aria-hidden="true" />
           )}
-          <span>{answered.confirmed ? 'Confirmado' : 'Declinado'}</span>
+          <span>{answered.confirmed ? t('showConfirmConfirmed') : t('showConfirmDeclined')}</span>
         </div>
       ) : (
         <div className="show-row show-row--wrap">
@@ -206,6 +210,7 @@ export const ShowLogBlockView: React.FC<{
   blockIndex: number;
   readOnly?: boolean;
 }> = ({ block, threadId, pane, blockIndex, readOnly = false }) => {
+  const { t } = useMessages(modsPrimaryMessages);
   const [approved, setApproved] = useState<boolean>(Boolean(block.approved));
   const [running, setRunning] = useState<boolean>(false);
   const [paused, setPaused] = useState<boolean>(false);
@@ -261,7 +266,7 @@ export const ShowLogBlockView: React.FC<{
   const streamText = output
     ? output.lines.length > 0
       ? output.lines.join('\n')
-      : [output.stdout, output.stderr].filter(Boolean).join('\n') || '(sin salida)'
+      : [output.stdout, output.stderr].filter(Boolean).join('\n') || t('showLogNoOutput')
     : '';
 
   const handleCopy = async () => {
@@ -282,7 +287,7 @@ export const ShowLogBlockView: React.FC<{
           <Terminal size={13} aria-hidden="true" />
           <code className="show-log__cmd">{block.command}</code>
           {refreshEverySec > 0 ? (
-            <span className="show-block__badge">cada {refreshEverySec}s</span>
+            <span className="show-block__badge">{t('showLogEverySec', { seconds: refreshEverySec })}</span>
           ) : null}
         </div>
 
@@ -290,7 +295,7 @@ export const ShowLogBlockView: React.FC<{
           <div className="show-row show-row--wrap">
             {output ? (
               <span className="show-block__badge">
-                {output.timedOut ? 'timeout' : `exit ${output.exitCode ?? 0}`}
+                {output.timedOut ? t('showLogTimedOut') : t('showLogExitCode', { code: output.exitCode ?? 0 })}
               </span>
             ) : null}
             {refreshEverySec > 0 ? (
@@ -300,7 +305,7 @@ export const ShowLogBlockView: React.FC<{
                 onClick={() => setPaused((p) => !p)}
               >
                 {paused ? <Play size={12} aria-hidden="true" /> : <Pause size={12} aria-hidden="true" />}
-                <span>{paused ? 'Reanudar' : 'Pausar'}</span>
+                <span>{paused ? t('resume') : t('pause')}</span>
               </button>
             ) : null}
             <button
@@ -310,7 +315,7 @@ export const ShowLogBlockView: React.FC<{
               onClick={() => void executeCommand()}
             >
               <RefreshCw size={12} aria-hidden="true" />
-              <span>Actualizar</span>
+              <span>{t('refresh')}</span>
             </button>
             <button
               type="button"
@@ -319,7 +324,7 @@ export const ShowLogBlockView: React.FC<{
               onClick={() => void handleCopy()}
             >
               {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
-              <span>{copied ? 'Copiado' : 'Copiar'}</span>
+              <span>{copied ? t('copied') : t('copy')}</span>
             </button>
           </div>
         ) : null}
@@ -330,11 +335,11 @@ export const ShowLogBlockView: React.FC<{
           <div className="show-row">
             <ShieldAlert size={15} aria-hidden="true" />
             <p className="show-log__gate-title">
-              Este bloque quiere ejecutar un comando local
+              {t('showLogGateTitle')}
             </p>
           </div>
           <p className="show-muted-note">
-            Revisa el comando antes de aprobar su ejecución en tu entorno local.
+            {t('showLogGateDesc')}
           </p>
           <div>
             <button
@@ -345,7 +350,7 @@ export const ShowLogBlockView: React.FC<{
               data-testid="show-log-approve-btn"
             >
               <Play size={12} aria-hidden="true" />
-              <span>{running ? 'Ejecutando...' : 'Aprobar y ejecutar'}</span>
+              <span>{running ? t('showLogRunningBtn') : t('showLogApproveAndRun')}</span>
             </button>
           </div>
         </div>
@@ -353,7 +358,7 @@ export const ShowLogBlockView: React.FC<{
         <>
           {error ? <div className="show-toast show-toast--error">{error}</div> : null}
           <pre className="show-log__terminal" data-testid="show-log-terminal">
-            {running && !output ? 'Ejecutando comando...' : streamText}
+            {running && !output ? t('showLogRunningOutput') : streamText}
           </pre>
         </>
       )}

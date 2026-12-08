@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Play } from 'lucide-react';
 import type { OddSpecItemDto } from '../../lib/ipc/oddTracker';
+import { useMessages } from '../../lib/i18n';
+import { modsPrimaryMessages } from '../../lib/i18n/messages/modsPrimary';
 import { dispatchModIntent } from '../../lib/mods/modIntentDispatcher';
 import {
   REGION_MODS_CHANGED_EVENT,
@@ -46,6 +48,7 @@ export const OddTrackerRegionWidget: React.FC<OddTrackerRegionWidgetProps> = ({
   onOpenFullPanel,
   onOpenFile,
 }) => {
+  const { t } = useMessages(modsPrimaryMessages);
   const includeInternal = useOddIncludeInternalConfig(workspaceId);
   const { snapshot, error } = useOddTrackerData(workspaceId, includeInternal);
   const [insertedSlug, setInsertedSlug] = useState<string | null>(null);
@@ -96,11 +99,14 @@ export const OddTrackerRegionWidget: React.FC<OddTrackerRegionWidgetProps> = ({
         className="odd-widget odd-statusbar-pill"
         data-testid="odd-tracker-statusbar-pill"
         onClick={onOpenFullPanel}
-        title="Abrir ODD Tracker"
+        title={t('openOddTracker')}
       >
         <Icon name="tasks" size="xs" />
         <span>
-          ODDs: {snapshot.openCount} abiertos · {snapshot.totalPendingTasks} T
+          {t('oddStatusBarSummary', {
+            openCount: snapshot.openCount,
+            pendingTasks: snapshot.totalPendingTasks,
+          })}
         </span>
         <span className="odd-statusbar-pill__track" aria-hidden="true">
           <span className="odd-progress-fill" style={overallStyle} />
@@ -120,13 +126,16 @@ export const OddTrackerRegionWidget: React.FC<OddTrackerRegionWidgetProps> = ({
         <div className="odd-widget-row__top">
           <span className="odd-widget-row__title">ODD Tracker</span>
           <span className="odd-ratio-badge">
-            {snapshot.openCount} abiertos · {snapshot.totalPendingTasks} T
+            {t('oddOpenAndTasks', {
+              openCount: snapshot.openCount,
+              pendingTasks: snapshot.totalPendingTasks,
+            })}
           </span>
         </div>
         <div
           className="odd-progress-track odd-progress-track--thin"
           role="progressbar"
-          aria-label="Avance global de ODDs"
+          aria-label={t('oddOverallProgressAria')}
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={overallPct}
@@ -136,7 +145,7 @@ export const OddTrackerRegionWidget: React.FC<OddTrackerRegionWidgetProps> = ({
         <div className="odd-card__actions">
           <button type="button" className="odd-action-btn" onClick={onOpenFullPanel}>
             <Icon name="tasks" size="xs" />
-            <span>Abrir ODD Tracker</span>
+            <span>{t('openOddTracker')}</span>
           </button>
           {leadSpec && (
             <button
@@ -144,10 +153,10 @@ export const OddTrackerRegionWidget: React.FC<OddTrackerRegionWidgetProps> = ({
               className={`odd-action-btn odd-action-btn--pill ${insertedSlug === leadSpec.slug ? 'odd-action-btn--done' : ''}`}
               data-testid={`odd-widget-continue-${leadSpec.slug}`}
               onClick={() => handleContinueSpec(leadSpec)}
-              title={`Continuar ${leadSpec.title} en el hilo`}
+              title={t('oddContinueInThreadTitle', { title: leadSpec.title })}
             >
               {insertedSlug === leadSpec.slug ? <Icon name="check" size="xs" /> : <Icon icon={Play} size="xs" />}
-              <span>{insertedSlug === leadSpec.slug ? 'Insertado' : 'Continuar'}</span>
+              <span>{insertedSlug === leadSpec.slug ? t('oddInserted') : t('oddContinue')}</span>
             </button>
           )}
         </div>
@@ -165,13 +174,13 @@ export const OddTrackerRegionWidget: React.FC<OddTrackerRegionWidgetProps> = ({
         type="button"
         className="odd-widget-sidebar__header"
         onClick={onOpenFullPanel}
-        title="Abrir ODD Tracker"
+        title={t('openOddTracker')}
       >
         <span className="odd-card__badges">
           <Icon name="tasks" size="xs" />
           <span>ODD Tracker</span>
         </span>
-        <span className="odd-ratio-badge">{snapshot.openCount} abiertos</span>
+        <span className="odd-ratio-badge">{t('oddOpenCount', { count: snapshot.openCount })}</span>
       </button>
 
       {error && (
@@ -183,9 +192,9 @@ export const OddTrackerRegionWidget: React.FC<OddTrackerRegionWidgetProps> = ({
       {openSpecs.length === 0 ? (
         <div className="odd-card__footer">
           {snapshot.totalOddCount === 0 ? (
-            <span className="odd-status-pill odd-status-pill--pending">Sin ODDs</span>
+            <span className="odd-status-pill odd-status-pill--pending">{t('oddEmpty')}</span>
           ) : (
-            <span className="odd-status-pill odd-status-pill--completed">Todo completo</span>
+            <span className="odd-status-pill odd-status-pill--completed">{t('oddAllComplete')}</span>
           )}
           <span className="odd-card__meta">
             {snapshot.totalCompletedTasks}/{snapshot.totalTasks} T
@@ -218,15 +227,15 @@ export const OddTrackerRegionWidget: React.FC<OddTrackerRegionWidgetProps> = ({
                   type="button"
                   className={`odd-action-btn odd-action-btn--pill ${isInserted ? 'odd-action-btn--done' : ''}`}
                   data-testid={`odd-widget-continue-${spec.slug}`}
-                  aria-label={`Continuar ${spec.title}`}
-                  title={`Continuar ${spec.title} en el hilo`}
+                  aria-label={t('oddContinueAria', { title: spec.title })}
+                  title={t('oddContinueInThreadTitle', { title: spec.title })}
                   onClick={(event) => {
                     event.stopPropagation();
                     handleContinueSpec(spec);
                   }}
                 >
                   {isInserted ? <Icon name="check" size="xs" /> : <Icon icon={Play} size="xs" />}
-                  <span>{isInserted ? 'Listo' : 'Continuar'}</span>
+                  <span>{isInserted ? t('oddDoneFeedback') : t('oddContinue')}</span>
                 </button>
               </div>
               <div className="odd-progress-track odd-progress-track--thin">

@@ -17,8 +17,9 @@ import {
   Terminal,
   Workflow,
 } from 'lucide-react';
+import { getAppLocale, translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { modsPrimaryMessages } from '../../../lib/i18n/messages/modsPrimary';
 import {
-  blockTypeLabel,
   type ShowAnswerRequest,
   type ShowBlock,
   type ShowBlockType,
@@ -51,6 +52,71 @@ export const WIDE_STAGE_BLOCK_TYPES = new Set<ShowBlockType>([
   'diff',
   'log',
 ]);
+
+export function getLocalizedBlockTypeLabel(
+  type: ShowBlockType,
+  locale: AppLocale = getAppLocale()
+): string {
+  switch (type) {
+    case 'markdown':
+      return translate(modsPrimaryMessages, 'showBlockTypeMarkdown', undefined, locale);
+    case 'stats':
+      return translate(modsPrimaryMessages, 'showBlockTypeStats', undefined, locale);
+    case 'table':
+      return translate(modsPrimaryMessages, 'showBlockTypeTable', undefined, locale);
+    case 'chart':
+      return translate(modsPrimaryMessages, 'showBlockTypeChart', undefined, locale);
+    case 'flow':
+      return translate(modsPrimaryMessages, 'showBlockTypeFlow', undefined, locale);
+    case 'sequence':
+      return translate(modsPrimaryMessages, 'showBlockTypeSequence', undefined, locale);
+    case 'mermaid':
+      return translate(modsPrimaryMessages, 'showBlockTypeMermaid', undefined, locale);
+    case 'blueprint':
+      return translate(modsPrimaryMessages, 'showBlockTypeBlueprint', undefined, locale);
+    case 'image':
+      return translate(modsPrimaryMessages, 'showBlockTypeImage', undefined, locale);
+    case 'compare':
+      return translate(modsPrimaryMessages, 'showBlockTypeCompare', undefined, locale);
+    case 'diff':
+      return translate(modsPrimaryMessages, 'showBlockTypeDiff', undefined, locale);
+    case 'log':
+      return translate(modsPrimaryMessages, 'showBlockTypeLog', undefined, locale);
+    case 'choice':
+      return translate(modsPrimaryMessages, 'showBlockTypeChoice', undefined, locale);
+    case 'confirm':
+      return translate(modsPrimaryMessages, 'showBlockTypeConfirm', undefined, locale);
+    default:
+      return type;
+  }
+}
+
+export function formatLocalizedRelativeTime(
+  ms: number,
+  locale: AppLocale = getAppLocale(),
+  nowMs: number = Date.now()
+): string {
+  if (!Number.isFinite(ms) || ms <= 0) {
+    return translate(modsPrimaryMessages, 'showRelativeJustNow', undefined, locale);
+  }
+  const deltaSec = Math.max(0, Math.floor((nowMs - ms) / 1000));
+  if (deltaSec < 5) {
+    return translate(modsPrimaryMessages, 'showRelativeJustNow', undefined, locale);
+  }
+  if (deltaSec < 60) {
+    return translate(modsPrimaryMessages, 'showRelativeSecondsAgo', { count: deltaSec }, locale);
+  }
+  const deltaMin = Math.floor(deltaSec / 60);
+  if (deltaMin < 60) {
+    return translate(modsPrimaryMessages, 'showRelativeMinutesAgo', { count: deltaMin }, locale);
+  }
+  const deltaHours = Math.floor(deltaMin / 60);
+  if (deltaHours < 24) {
+    return translate(modsPrimaryMessages, 'showRelativeHoursAgo', { count: deltaHours }, locale);
+  }
+  const deltaDays = Math.floor(deltaHours / 24);
+  return translate(modsPrimaryMessages, 'showRelativeDaysAgo', { count: deltaDays }, locale);
+}
 
 export function BlockTypeIcon({ type }: { type: ShowBlockType }): React.ReactElement {
   const size = 12;
@@ -240,6 +306,7 @@ export const ShowBlockFrame: React.FC<ShowBlockFrameProps> = ({
   onExpandBlockToStage,
   onDispatchAnswer,
 }) => {
+  const { locale, t } = useMessages(modsPrimaryMessages);
   const showFrameTitle =
     block.title &&
     block.type !== 'stats' &&
@@ -264,7 +331,7 @@ export const ShowBlockFrame: React.FC<ShowBlockFrameProps> = ({
         <div className="show-card-frame__left">
           <span className="show-card-frame__kind">
             <BlockTypeIcon type={block.type} />
-            <span>{blockTypeLabel(block.type)}</span>
+            <span>{getLocalizedBlockTypeLabel(block.type, locale)}</span>
           </span>
           {showFrameTitle ? (
             <span className="show-card-frame__title" title={block.title}>
@@ -279,8 +346,8 @@ export const ShowBlockFrame: React.FC<ShowBlockFrameProps> = ({
               type="button"
               className="show-btn show-btn--icon show-card-frame__icon-btn"
               aria-expanded={!isCollapsed}
-              aria-label={isCollapsed ? 'Expandir bloque' : 'Colapsar bloque'}
-              title={isCollapsed ? 'Expandir bloque' : 'Colapsar bloque'}
+              aria-label={isCollapsed ? t('showExpandBlock') : t('showCollapseBlock')}
+              title={isCollapsed ? t('showExpandBlock') : t('showCollapseBlock')}
               onClick={(e) => {
                 e.stopPropagation();
                 onToggleCollapse(idx);
@@ -296,8 +363,8 @@ export const ShowBlockFrame: React.FC<ShowBlockFrameProps> = ({
             <button
               type="button"
               className="show-btn show-btn--icon show-card-frame__icon-btn"
-              aria-label="Enfocar bloque en pantalla completa"
-              title="Enfocar bloque en pantalla completa"
+              aria-label={t('showFocusBlockFullScreen')}
+              title={t('showFocusBlockFullScreen')}
               onClick={(e) => {
                 e.stopPropagation();
                 onExpandBlockToStage(idx);

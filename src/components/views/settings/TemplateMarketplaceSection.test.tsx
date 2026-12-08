@@ -1,6 +1,7 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { act, cleanup, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import { TemplateMarketplaceSection } from './TemplateMarketplaceSection';
 import {
   getLayoutOptions,
@@ -274,6 +275,7 @@ describe('TemplateMarketplaceSection (Unified Layouts & Mods Gallery)', () => {
   beforeEach(() => {
     localStorage.clear();
     sessionStorage.clear();
+    resetAppLocaleForTests('es');
     resetTemplateRuntimeForTests();
     resetLayoutPreferencesForTests();
     resetModRegistryForTests();
@@ -284,6 +286,11 @@ describe('TemplateMarketplaceSection (Unified Layouts & Mods Gallery)', () => {
     modIpcMocks.listInstalledMods.mockResolvedValue([]);
     modIpcMocks.listInstalledModsWithWarnings.mockResolvedValue({ mods: [], warnings: [] });
     modIpcMocks.hydrateInstalledModsIntoRegistry.mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetAppLocaleForTests();
   });
 
   it('opens on Layouts -> Instalados with Default (0 B extra) and never fetches remote catalogs on mount', async () => {
@@ -1056,5 +1063,30 @@ describe('TemplateMarketplaceSection (Unified Layouts & Mods Gallery)', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('legacy-v1-cleanup-banner')).not.toBeInTheDocument();
     });
+  });
+
+  it('renders English default copy and updates gallery headings, scope bar, and tabs live when switching to Spanish', async () => {
+    resetAppLocaleForTests();
+    render(<TemplateMarketplaceSection />);
+
+    await waitFor(() => {
+      expect(templateIpcMocks.listInstalledTemplates).toHaveBeenCalledTimes(1);
+    });
+
+    expect(screen.getByRole('heading', { name: /Layouts & Mods Gallery/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Installed$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Gallery$/i })).toBeInTheDocument();
+    expect(screen.getByTestId('layout-scope-bar')).toHaveTextContent('Apply scope');
+    expect(screen.getByTestId('settings-open-full-marketplace')).toHaveTextContent('Open full Gallery');
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('heading', { name: /Galería de Layouts y Mods/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Instalados$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Galería$/i })).toBeInTheDocument();
+    expect(screen.getByTestId('layout-scope-bar')).toHaveTextContent('Aplicar alcance');
+    expect(screen.getByTestId('settings-open-full-marketplace')).toHaveTextContent('Abrir Galería completa');
   });
 });

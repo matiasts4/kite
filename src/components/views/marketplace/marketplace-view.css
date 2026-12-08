@@ -445,6 +445,10 @@
   transition: transform 220ms ease;
 }
 
+.mkt-tile__img--spotlight {
+  object-position: center center;
+}
+
 .mkt-tile:hover .mkt-tile__img {
   transform: scale(1.018);
 }

@@ -1,5 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Eye } from 'lucide-react';
+import { getAppLocale, translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import {
+  settingsCustomizationMessages,
+  type SettingsCustomizationMessageKey,
+} from '../../../lib/i18n/messages/settingsCustomization';
 import type { GalleryPreviewImagesMap } from '../../../lib/ipc/galleryPreviews';
 import {
   listInstalledModsWithWarnings,
@@ -57,34 +62,34 @@ import {
   XIcon,
 } from './icons';
 
-export const SLOT_LABELS: Record<ModExtensionSlot, string> = {
-  'right-dock': 'Dock derecho',
-  'bottom-drawer': 'Drawer inferior',
-  sidebar: 'Barra lateral',
-  'status-bar': 'Barra de estado',
-  'sidebar.top-bar': 'Barra superior lateral',
-  'sidebar.mod-dock': 'Dock lateral de mods',
-  'sidebar.footer-slot': 'Pie lateral',
-  'thread-row.badge': 'Insignia en hilos',
-  'workspace-row.badge': 'Insignia en workspaces',
-  'agent-row.badge': 'Insignia en agentes',
-  'composer.toolbar': 'Barra del compositor',
-  'command-palette.commands': 'Paleta de comandos',
+const SLOT_LABEL_KEYS: Record<ModExtensionSlot, SettingsCustomizationMessageKey> = {
+  'right-dock': 'slotRightDock',
+  'bottom-drawer': 'slotBottomDrawer',
+  sidebar: 'slotSidebar',
+  'status-bar': 'slotStatusBar',
+  'sidebar.top-bar': 'slotSidebarTopBar',
+  'sidebar.mod-dock': 'slotSidebarModDock',
+  'sidebar.footer-slot': 'slotSidebarFooter',
+  'thread-row.badge': 'slotThreadBadge',
+  'workspace-row.badge': 'slotWorkspaceBadge',
+  'agent-row.badge': 'slotAgentBadge',
+  'composer.toolbar': 'slotComposerToolbar',
+  'command-palette.commands': 'slotCommandPalette',
 };
 
-export const SLOT_COMPACT_LABELS: Record<ModExtensionSlot, string> = {
-  'right-dock': 'Dock',
-  'bottom-drawer': 'Drawer inferior',
-  sidebar: 'Barra lateral',
-  'status-bar': 'Barra de estado',
-  'sidebar.top-bar': 'Superior lateral',
-  'sidebar.mod-dock': 'Dock lateral',
-  'sidebar.footer-slot': 'Pie lateral',
-  'thread-row.badge': 'En hilos',
-  'workspace-row.badge': 'En workspaces',
-  'agent-row.badge': 'En agentes',
-  'composer.toolbar': 'Compositor',
-  'command-palette.commands': 'Paleta',
+const SLOT_COMPACT_KEYS: Record<ModExtensionSlot, SettingsCustomizationMessageKey> = {
+  'right-dock': 'slotCompactDock',
+  'bottom-drawer': 'slotCompactBottomDrawer',
+  sidebar: 'slotCompactSidebar',
+  'status-bar': 'slotCompactStatusBar',
+  'sidebar.top-bar': 'slotCompactSidebarTop',
+  'sidebar.mod-dock': 'slotCompactSidebarDock',
+  'sidebar.footer-slot': 'slotCompactSidebarFooter',
+  'thread-row.badge': 'slotCompactThreadBadge',
+  'workspace-row.badge': 'slotCompactWorkspaceBadge',
+  'agent-row.badge': 'slotCompactAgentBadge',
+  'composer.toolbar': 'slotCompactComposer',
+  'command-palette.commands': 'slotCompactPalette',
 };
 
 const PRIMARY_REGION_SET = new Set<ModExtensionSlot>([
@@ -94,34 +99,72 @@ const PRIMARY_REGION_SET = new Set<ModExtensionSlot>([
   'status-bar',
 ]);
 
-const CATEGORY_LABELS: Record<ModCategory, string> = {
-  telemetry: 'Telemetría',
-  workflow: 'Flujo',
-  navigation: 'Navegación',
-  extension: 'Extensión',
+const CATEGORY_KEYS: Record<ModCategory, SettingsCustomizationMessageKey> = {
+  telemetry: 'catTelemetry',
+  workflow: 'catWorkflow',
+  navigation: 'catNavigation',
+  extension: 'catExtension',
 };
 
-export const SOURCE_LABELS: Record<ModDataSource | ModDataSliceKey, string> = {
-  agents: 'Agentes',
-  subagents: 'Subagentes',
-  threads: 'Hilos',
-  quotas: 'Cuotas',
-  tasks: 'Tareas',
-  diffs: 'Diffs',
-  workspace: 'Workspace',
-  skills: 'Skills',
-  oddSpecs: 'Specs ODD',
-  git: 'Git',
-  asks: 'Aprobaciones',
-  ports: 'Puertos locales',
-  session: 'Sesión',
+const SOURCE_KEYS: Record<ModDataSource | ModDataSliceKey, SettingsCustomizationMessageKey> = {
+  agents: 'srcAgents',
+  subagents: 'srcSubagents',
+  threads: 'srcThreads',
+  quotas: 'srcQuotas',
+  tasks: 'srcTasks',
+  diffs: 'srcDiffs',
+  workspace: 'srcWorkspace',
+  skills: 'srcSkills',
+  oddSpecs: 'srcOddSpecs',
+  git: 'srcGit',
+  asks: 'srcAsks',
+  ports: 'srcPorts',
+  session: 'srcSession',
 };
 
-function runtimeBadgeLabel(kind: ModRuntimeKind, modId?: string): string {
-  if (kind === 'sandboxed-mcp') return 'MCP aislado';
-  if (kind === 'sandboxed-sidecar') return 'Sidecar aislado';
-  if (modId && hasModRenderer(modId)) return 'Interactivo';
-  return 'Declarativo';
+export function getSlotLabel(
+  slot: ModExtensionSlot,
+  locale: AppLocale = getAppLocale()
+): string {
+  const key = SLOT_LABEL_KEYS[slot];
+  return key ? translate(settingsCustomizationMessages, key, undefined, locale) : slot;
+}
+
+export function getSlotCompactLabel(
+  slot: ModExtensionSlot,
+  locale: AppLocale = getAppLocale()
+): string {
+  const key = SLOT_COMPACT_KEYS[slot];
+  return key ? translate(settingsCustomizationMessages, key, undefined, locale) : slot;
+}
+
+export function getSourceLabel(
+  source: ModDataSource | ModDataSliceKey,
+  locale: AppLocale = getAppLocale()
+): string {
+  const key = SOURCE_KEYS[source];
+  return key ? translate(settingsCustomizationMessages, key, undefined, locale) : source;
+}
+
+export function getModCategoryLabel(
+  category: ModCategory,
+  locale: AppLocale = getAppLocale()
+): string {
+  const key = CATEGORY_KEYS[category];
+  return key ? translate(settingsCustomizationMessages, key, undefined, locale) : category;
+}
+
+function runtimeBadgeLabel(
+  kind: ModRuntimeKind,
+  modId: string | undefined,
+  locale: AppLocale
+): string {
+  if (kind === 'sandboxed-mcp') return translate(settingsCustomizationMessages, 'runtimeMcp', undefined, locale);
+  if (kind === 'sandboxed-sidecar') return translate(settingsCustomizationMessages, 'runtimeSidecar', undefined, locale);
+  if (modId && hasModRenderer(modId)) {
+    return translate(settingsCustomizationMessages, 'runtimeInteractive', undefined, locale);
+  }
+  return translate(settingsCustomizationMessages, 'runtimeDeclarative', undefined, locale);
 }
 
 const GlyphSvg: React.FC<{ children: React.ReactNode }> = ({ children }) => (
@@ -234,6 +277,7 @@ export const InstalledModCard: React.FC<InstalledModCardProps> = ({
   onUninstall,
   onQuickPreview,
 }) => {
+  const { locale, t } = useMessages(settingsCustomizationMessages);
   const { manifest, origin } = entry;
   const isOfficial = origin === 'built-in';
   const isSandboxed = manifest.runtimeKind !== 'declarative';
@@ -288,9 +332,9 @@ export const InstalledModCard: React.FC<InstalledModCardProps> = ({
               <span className="mod-card__version">v{manifest.version}</span>
             </div>
             <div className="mod-card__submeta">
-              <span>{CATEGORY_LABELS[manifest.category]}</span>
+              <span>{getModCategoryLabel(manifest.category, locale)}</span>
               <span>·</span>
-              <span>{isOfficial ? '0 B extra' : formatBytes(diskSizeBytes ?? 0)}</span>
+              <span>{isOfficial ? t('zeroExtraBytes') : formatBytes(diskSizeBytes ?? 0)}</span>
             </div>
           </div>
         </div>
@@ -299,11 +343,11 @@ export const InstalledModCard: React.FC<InstalledModCardProps> = ({
           {isOfficial && (
             <span className="mod-card__badge mod-card__badge--official">
               <ShieldIcon aria-hidden="true" size={10} />
-              <span>Oficial</span>
+              <span>{t('officialBadge')}</span>
             </span>
           )}
           <span className={`mod-card__badge${isSandboxed ? ' mod-card__badge--sandboxed' : ''}`}>
-            <span>{runtimeBadgeLabel(manifest.runtimeKind, manifest.id)}</span>
+            <span>{runtimeBadgeLabel(manifest.runtimeKind, manifest.id, locale)}</span>
           </span>
         </div>
       </div>
@@ -325,16 +369,16 @@ export const InstalledModCard: React.FC<InstalledModCardProps> = ({
       />
 
       <div className="mod-card__regions">
-        <span className="mod-card__regions-label">Proyecciones activas</span>
+        <span className="mod-card__regions-label">{t('activeProjectionsLabel')}</span>
         {orderedSlots.length > 0 && (
           <div
-            aria-label={`Proyecciones de ${manifest.name}`}
+            aria-label={t('projectionsForAria', { name: manifest.name })}
             className="mod-card__slot-chips"
             data-testid={`mod-slots-${manifest.id}`}
             role="group"
           >
             {orderedSlots.map((slot) => {
-              const fullLabel = SLOT_LABELS[slot];
+              const fullLabel = getSlotLabel(slot, locale);
               const pressed = activeSlots.includes(slot);
               const slotKind = PRIMARY_REGION_SET.has(slot) ? 'region' : 'extension';
               return (
@@ -350,7 +394,7 @@ export const InstalledModCard: React.FC<InstalledModCardProps> = ({
                   title={fullLabel}
                   type="button"
                 >
-                  {SLOT_COMPACT_LABELS[slot]}
+                  {getSlotCompactLabel(slot, locale)}
                 </button>
               );
             })}
@@ -359,7 +403,7 @@ export const InstalledModCard: React.FC<InstalledModCardProps> = ({
 
         {dockCapable && (
           <p className="mod-card__dock-hint" data-testid={`mod-dock-hint-${manifest.id}`}>
-            Siempre disponible en Nueva pestaña → Mods al activarse.
+            {t('dockHint')}
           </p>
         )}
       </div>
@@ -374,7 +418,7 @@ export const InstalledModCard: React.FC<InstalledModCardProps> = ({
             onClick={() => setConfigOpen((prev) => !prev)}
             type="button"
           >
-            <span>Configuración ({configCount})</span>
+            <span>{t('modConfigToggle', { count: configCount })}</span>
             {configOpen ? (
               <ChevronUpIcon aria-hidden="true" size={13} />
             ) : (
@@ -397,7 +441,7 @@ export const InstalledModCard: React.FC<InstalledModCardProps> = ({
           type="button"
         >
           {isEnabled && <CheckIcon aria-hidden="true" size={11} />}
-          <span>{isEnabled ? 'Activado' : 'Desactivado'}</span>
+          <span>{isEnabled ? t('enabledLabel') : t('disabledLabel')}</span>
         </button>
 
         {hasUpdate && onUpdate && (
@@ -409,7 +453,7 @@ export const InstalledModCard: React.FC<InstalledModCardProps> = ({
             type="button"
           >
             <ArrowDownToLineIcon aria-hidden="true" size={12} />
-            <span>Actualizar</span>
+            <span>{t('updateBtn')}</span>
           </button>
         )}
 
@@ -423,13 +467,13 @@ export const InstalledModCard: React.FC<InstalledModCardProps> = ({
             type="button"
           >
             <Eye aria-hidden="true" size={12} />
-            <span>Vista rápida</span>
+            <span>{t('quickPreviewBtn')}</span>
           </button>
         )}
 
         {!isOfficial && onUninstall && (
           <button
-            aria-label={`Eliminar ${manifest.name}`}
+            aria-label={t('removeItemAria', { name: manifest.name })}
             className="ghost-button mod-card__btn mod-card__btn--danger"
             data-action="remove"
             disabled={isBusy}
@@ -437,7 +481,7 @@ export const InstalledModCard: React.FC<InstalledModCardProps> = ({
             type="button"
           >
             <TrashIcon aria-hidden="true" size={12} />
-            <span>Eliminar</span>
+            <span>{t('removeBtn')}</span>
           </button>
         )}
       </div>
@@ -462,6 +506,7 @@ export const CatalogModCard: React.FC<CatalogModCardProps> = ({
   onToggle,
   onQuickPreview,
 }) => {
+  const { locale, t } = useMessages(settingsCustomizationMessages);
   const isSandboxed = entry.runtimeKind !== 'declarative';
   const slotsToShow: ModExtensionSlot[] =
     entry.allowedSlots && entry.allowedSlots.length > 0
@@ -487,7 +532,7 @@ export const CatalogModCard: React.FC<CatalogModCardProps> = ({
               <span className="mod-card__version">v{entry.version}</span>
             </div>
             <div className="mod-card__submeta">
-              <span>{CATEGORY_LABELS[entry.category]}</span>
+              <span>{getModCategoryLabel(entry.category, locale)}</span>
               <span>·</span>
               <span>{formatBytes(entry.downloadSizeBytes)}</span>
             </div>
@@ -496,12 +541,12 @@ export const CatalogModCard: React.FC<CatalogModCardProps> = ({
 
         <div className="mod-card__badges">
           <span className={`mod-card__badge${isSandboxed ? ' mod-card__badge--sandboxed' : ''}`}>
-            <span>{runtimeBadgeLabel(entry.runtimeKind, entry.id)}</span>
+            <span>{runtimeBadgeLabel(entry.runtimeKind, entry.id, locale)}</span>
           </span>
           {entry.installed && !entry.updateAvailable && (
             <span className="mod-card__badge mod-card__badge--installed">
               <CheckIcon aria-hidden="true" size={10} />
-              <span>Instalado</span>
+              <span>{t('installedBadge')}</span>
             </span>
           )}
         </div>
@@ -525,12 +570,12 @@ export const CatalogModCard: React.FC<CatalogModCardProps> = ({
       <div className="mod-card__chips">
         {slotsToShow.map((slot) => (
           <span key={slot} className="mod-card__chip mod-card__chip--region">
-            {SLOT_LABELS[slot] ?? slot}
+            {getSlotLabel(slot, locale)}
           </span>
         ))}
         {sourcesToShow.slice(0, 4).map((src) => (
           <span key={src} className="mod-card__chip">
-            {SOURCE_LABELS[src] ?? src}
+            {getSourceLabel(src, locale)}
           </span>
         ))}
       </div>
@@ -547,7 +592,7 @@ export const CatalogModCard: React.FC<CatalogModCardProps> = ({
             >
               <ArrowDownToLineIcon aria-hidden="true" size={12} />
               <span>
-                {isBusy ? 'Instalando...' : entry.updateAvailable ? 'Actualizar' : 'Instalar'}
+                {isBusy ? t('installingBtn') : entry.updateAvailable ? t('updateBtn') : t('installBtn')}
               </span>
             </button>
             <button
@@ -557,7 +602,7 @@ export const CatalogModCard: React.FC<CatalogModCardProps> = ({
               onClick={() => onInstall(entry, true)}
               type="button"
             >
-              <span>Instalar y activar</span>
+              <span>{t('installEnableBtn')}</span>
             </button>
           </>
         ) : (
@@ -570,7 +615,7 @@ export const CatalogModCard: React.FC<CatalogModCardProps> = ({
             type="button"
           >
             {isEnabled && <CheckIcon aria-hidden="true" size={11} />}
-            <span>{isEnabled ? 'Activado' : 'Desactivado'}</span>
+            <span>{isEnabled ? t('enabledLabel') : t('disabledLabel')}</span>
           </button>
         )}
 
@@ -584,7 +629,7 @@ export const CatalogModCard: React.FC<CatalogModCardProps> = ({
             type="button"
           >
             <Eye aria-hidden="true" size={12} />
-            <span>Vista rápida</span>
+            <span>{t('quickPreviewBtn')}</span>
           </button>
         )}
       </div>
@@ -601,26 +646,29 @@ export const SideloadModControl: React.FC<SideloadModControlProps> = ({
   disabled = false,
   onSideloaded,
 }) => {
+  const { t } = useMessages(settingsCustomizationMessages);
   const [folderPath, setFolderPath] = useState('');
   const [busy, setBusy] = useState(false);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [loadedMeta, setLoadedMeta] = useState<{ name: string; version: string } | null>(null);
+  const [errorMsg, setErrorMsg] = useState<{ fallbackKey?: 'sideloadReadErr'; raw?: string } | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = folderPath.trim();
     if (!trimmed || busy || disabled) return;
     setBusy(true);
-    setStatusMsg(null);
+    setLoadedMeta(null);
     setErrorMsg(null);
     try {
       const dto = await sideloadLocalModPack(trimmed);
       setFolderPath('');
-      setStatusMsg(`Mod "${dto.name}" v${dto.version} cargado localmente.`);
+      setLoadedMeta({ name: dto.name, version: dto.version });
       onSideloaded?.(dto);
     } catch (err) {
       console.warn('[SideloadModControl] Failed sideloading local mod pack:', err);
-      setErrorMsg(err instanceof Error ? err.message : 'No se pudo cargar el paquete local.');
+      setErrorMsg(
+        err instanceof Error ? { raw: err.message } : { fallbackKey: 'sideloadReadErr' }
+      );
     } finally {
       setBusy(false);
     }
@@ -634,11 +682,11 @@ export const SideloadModControl: React.FC<SideloadModControlProps> = ({
     >
       <div className="mod-sideload__row">
         <input
-          aria-label="Ruta de carpeta de mod local"
+          aria-label={t('sideloadPathAria')}
           className="ui-field mod-sideload__input"
           disabled={disabled || busy}
           onChange={(e) => setFolderPath(e.target.value)}
-          placeholder="Ruta de carpeta del mod local (manifest.json)..."
+          placeholder={t('sideloadPathPlaceholder')}
           type="text"
           value={folderPath}
         />
@@ -648,17 +696,17 @@ export const SideloadModControl: React.FC<SideloadModControlProps> = ({
           type="submit"
         >
           <UploadIcon aria-hidden="true" size={12} />
-          <span>{busy ? 'Cargando...' : 'Cargar mod local'}</span>
+          <span>{busy ? t('sideloadLoadingBtn') : t('sideloadLoadBtn')}</span>
         </button>
       </div>
-      {statusMsg && (
+      {loadedMeta && (
         <p className="mod-sideload__status" data-testid="mod-sideload-status" role="status">
-          {statusMsg}
+          {t('sideloadLoadedStatus', loadedMeta)}
         </p>
       )}
       {errorMsg && (
         <p className="mod-sideload__error" data-testid="mod-sideload-error" role="alert">
-          {errorMsg}
+          {errorMsg.raw ?? (errorMsg.fallbackKey ? t(errorMsg.fallbackKey) : '')}
         </p>
       )}
     </form>
@@ -676,6 +724,7 @@ export const ModInventoryWarningsBanner: React.FC<ModInventoryWarningsBannerProp
   autoLoad = true,
   onDismiss,
 }) => {
+  const { t } = useMessages(settingsCustomizationMessages);
   const [loadedWarnings, setLoadedWarnings] = useState<InstalledModWarningDto[]>([]);
   const [dismissed, setDismissed] = useState(false);
 
@@ -710,12 +759,12 @@ export const ModInventoryWarningsBanner: React.FC<ModInventoryWarningsBannerProp
           <AlertCircleIcon aria-hidden="true" size={14} />
           <span>
             {activeWarnings.length === 1
-              ? 'Se omitió 1 paquete de mod con errores'
-              : `Se omitieron ${activeWarnings.length} paquetes de mod con errores`}
+              ? t('warningsSingle')
+              : t('warningsPlural', { count: activeWarnings.length })}
           </span>
         </div>
         <button
-          aria-label="Cerrar avisos de mods"
+          aria-label={t('closeWarningsAria')}
           className="ghost-button mod-warnings-banner__close"
           onClick={() => {
             setDismissed(true);
@@ -776,6 +825,7 @@ export const ModsPillarView: React.FC<ModsPillarViewProps> = ({
   onSideloaded,
   onQuickPreviewMod,
 }) => {
+  const { t } = useMessages(settingsCustomizationMessages);
   const [query, setQuery] = useState('');
   const [regionFilter, setRegionFilter] = useState<ModRegionFilter>('all');
   const [categoryFilter, setCategoryFilter] = useState<ModCategoryFilter>('all');
@@ -824,10 +874,10 @@ export const ModsPillarView: React.FC<ModsPillarViewProps> = ({
       {subTab === 'installed' ? (
         filteredInstalled.length === 0 && !installedModsLoading ? (
           <div className="tpl-marketplace__empty" data-testid="mods-filter-empty">
-            <div>Ningún mod instalado coincide con los filtros activos.</div>
+            <div>{t('emptyInstalledModsFiltered')}</div>
             <div className="mod-gallery__empty-actions">
               <button className="secondary-button mod-card__btn" onClick={resetFilters} type="button">
-                Limpiar filtros
+                {t('clearFiltersBtn')}
               </button>
             </div>
           </div>
@@ -869,7 +919,7 @@ export const ModsPillarView: React.FC<ModsPillarViewProps> = ({
               );
             })}
             {installedModsLoading && (
-              <div className="tpl-marketplace__empty">Sincronizando mods locales...</div>
+              <div className="tpl-marketplace__empty">{t('syncingLocalMods')}</div>
             )}
           </div>
         )
@@ -883,25 +933,25 @@ export const ModsPillarView: React.FC<ModsPillarViewProps> = ({
               <div className="tpl-marketplace__banner-copy">
                 <AlertCircleIcon aria-hidden="true" size={14} />
                 <span>
-                  Modo sin conexión para Mods. {modCatalog.warning ? `(${modCatalog.warning})` : ''}
+                  {t('offlineModsNotice')} {modCatalog.warning ? `(${modCatalog.warning})` : ''}
                 </span>
               </div>
             </div>
           )}
           {modCatalogLoading && !modCatalog ? (
-            <div className="tpl-marketplace__empty">Consultando galería de mods...</div>
+            <div className="tpl-marketplace__empty">{t('fetchingModCatalog')}</div>
           ) : modCatalog && modCatalog.entries.length === 0 ? (
             <div className="tpl-marketplace__empty">
               {modCatalog.offlineFallback
-                ? 'No se pudo conectar con la galería de mods. Los mods oficiales y locales siguen disponibles en Instalados.'
-                : 'No hay mods disponibles en la galería en este momento.'}
+                ? t('offlineModCatalogEmpty')
+                : t('emptyModCatalog')}
             </div>
           ) : filteredCatalog.length === 0 ? (
             <div className="tpl-marketplace__empty" data-testid="mods-filter-empty">
-              <div>Ningún mod de la galería coincide con los filtros activos.</div>
+              <div>{t('emptyCatalogModsFiltered')}</div>
               <div className="mod-gallery__empty-actions">
                 <button className="secondary-button mod-card__btn" onClick={resetFilters} type="button">
-                  Limpiar filtros
+                  {t('clearFiltersBtn')}
                 </button>
               </div>
             </div>

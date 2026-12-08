@@ -1,5 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { Layers, ShieldCheck, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import {
+  settingsCustomizationMessages,
+  type SettingsCustomizationMessageKey,
+} from '../../../lib/i18n/messages/settingsCustomization';
 import { getRegisteredModById } from '../../../lib/mods/modRegistry';
 import {
   REGION_MODS_CHANGED_EVENT,
@@ -10,7 +15,7 @@ import type { ModRegion } from '../../../lib/mods/modTypes';
 import type { KiteTemplateManifest } from '../../../lib/templates/templateSchema';
 import type { GalleryQuickPreviewItem } from './GalleryQuickPreviewModal';
 import { ModConfigForm } from './ModConfigForm';
-import { SLOT_COMPACT_LABELS, SOURCE_LABELS } from './ModGalleryCards';
+import { getSlotCompactLabel, getSourceLabel } from './ModGalleryCards';
 import {
   LayoutCompanionOptIns,
   LayoutOptionsInline,
@@ -20,10 +25,10 @@ import {
 } from './TemplateMarketplaceCards';
 import './gallery-detail-inspector.css';
 
-const PRIMARY_REGION_LABELS: Record<ModRegion, string> = {
-  'right-dock': 'Dock derecho',
-  sidebar: 'Barra lateral',
-  'status-bar': 'Barra de estado',
+const PRIMARY_REGION_KEYS: Record<ModRegion, SettingsCustomizationMessageKey> = {
+  'right-dock': 'slotRightDock',
+  sidebar: 'slotSidebar',
+  'status-bar': 'slotStatusBar',
 };
 
 export interface GalleryDetailInspectorProps {
@@ -51,6 +56,7 @@ export const GalleryDetailInspector: React.FC<GalleryDetailInspectorProps> = ({
   onUninstallLayout,
   onUninstallMod,
 }) => {
+  const { locale, t } = useMessages(settingsCustomizationMessages);
   const [, setRegionTick] = useState(0);
 
   useEffect(() => {
@@ -66,20 +72,21 @@ export const GalleryDetailInspector: React.FC<GalleryDetailInspectorProps> = ({
     const recommendedMods = item.recommendedMods ?? manifest?.layout.recommendedMods ?? [];
     const hasThemeDefaults = Boolean(item.themeDefaults ?? manifest?.themeDefaults);
     const wsId = workspaceContext?.currentWorkspaceId ?? null;
+    const displayDescription = item.isDefault ? t('defaultLayoutDescription') : item.description;
 
     const scopeOptions: ReadonlyArray<{ id: SelectedLayoutScope; label: string; disabled?: boolean }> = [
-      { id: 'global', label: 'Global' },
-      { id: 'mode:code', label: 'Modo Code' },
-      { id: 'mode:chat', label: 'Modo Thread' },
-      { id: 'workspace', label: 'Workspace', disabled: !wsId },
+      { id: 'global', label: t('scopeGlobal') },
+      { id: 'mode:code', label: t('scopeModeCode') },
+      { id: 'mode:chat', label: t('scopeModeThread') },
+      { id: 'workspace', label: t('modConfigWorkspace'), disabled: !wsId },
     ];
 
     return (
       <div className="gdi-split" data-testid="gallery-detail-inspector-layout">
         <div className="gdi-main">
           <div className="gdi-section">
-            <h3 className="gdi-section__heading">Descripción</h3>
-            <p className="gdi-description">{item.description}</p>
+            <h3 className="gdi-section__heading">{t('descriptionHeading')}</h3>
+            <p className="gdi-description">{displayDescription}</p>
             {item.tags.length > 0 && (
               <div className="gdi-chip-list">
                 {item.tags.map((tag) => (
@@ -95,7 +102,7 @@ export const GalleryDetailInspector: React.FC<GalleryDetailInspectorProps> = ({
             <div className="gdi-section">
               <h3 className="gdi-section__heading">
                 <SlidersHorizontal aria-hidden="true" size={12} />
-                <span>Opciones del layout</span>
+                <span>{t('layoutOptionsHeading')}</span>
               </h3>
               <LayoutOptionsInline layoutId={item.id} options={options} />
             </div>
@@ -106,16 +113,14 @@ export const GalleryDetailInspector: React.FC<GalleryDetailInspectorProps> = ({
           <div className="gdi-card">
             <div className="gdi-card__head">
               <ShieldCheck aria-hidden="true" size={13} />
-              <span>Seguridad y alcance</span>
+              <span>{t('securityScopeHeading')}</span>
             </div>
-            <p className="gdi-card__note">
-              Paquete declarativo verificado por SHA-256. Nunca altera tus archivos ni tus sesiones.
-            </p>
+            <p className="gdi-card__note">{t('securityLayoutNote')}</p>
 
             {onSelectScope && (
               <div className="gdi-field">
-                <span className="gdi-field__label">Alcance al aplicar</span>
-                <div className="gdi-scope-pills" role="group" aria-label="Alcance al aplicar layout">
+                <span className="gdi-field__label">{t('applyScopeLabel')}</span>
+                <div className="gdi-scope-pills" role="group" aria-label={t('applyLayoutScopeAria')}>
                   {scopeOptions.map((opt) => (
                     <button
                       key={opt.id}
@@ -151,7 +156,7 @@ export const GalleryDetailInspector: React.FC<GalleryDetailInspectorProps> = ({
                 type="button"
               >
                 <Trash2 aria-hidden="true" size={12} />
-                <span>Desinstalar paquete</span>
+                <span>{t('uninstallPackBtn')}</span>
               </button>
             )}
           </div>
@@ -170,27 +175,29 @@ export const GalleryDetailInspector: React.FC<GalleryDetailInspectorProps> = ({
     <div className="gdi-split" data-testid="gallery-detail-inspector-mod">
       <div className="gdi-main">
         <div className="gdi-section">
-          <h3 className="gdi-section__heading">Descripción y capacidades</h3>
+          <h3 className="gdi-section__heading">{t('descCapabilitiesHeading')}</h3>
           <p className="gdi-description">{item.description}</p>
 
           <div className="gdi-cap-grid">
             <div className="gdi-cap-group">
-              <span className="gdi-cap-label">Superficies ({item.allowedSlots.length})</span>
+              <span className="gdi-cap-label">
+                {t('inspectorSurfacesHeading', { count: item.allowedSlots.length })}
+              </span>
               <div className="gdi-chip-list">
                 {item.allowedSlots.map((slot) => (
                   <span key={slot} className="gdi-chip">
-                    {SLOT_COMPACT_LABELS[slot] ?? slot}
+                    {getSlotCompactLabel(slot, locale)}
                   </span>
                 ))}
               </div>
             </div>
             {item.dataSlices.length > 0 && (
               <div className="gdi-cap-group">
-                <span className="gdi-cap-label">Datos en vivo</span>
+                <span className="gdi-cap-label">{t('liveDataHeading')}</span>
                 <div className="gdi-chip-list">
                   {item.dataSlices.map((slice) => (
                     <span key={slice} className="gdi-chip gdi-chip--accent">
-                      {SOURCE_LABELS[slice] ?? slice}
+                      {getSourceLabel(slice, locale)}
                     </span>
                   ))}
                 </div>
@@ -203,7 +210,7 @@ export const GalleryDetailInspector: React.FC<GalleryDetailInspectorProps> = ({
           <div className="gdi-section">
             <h3 className="gdi-section__heading">
               <SlidersHorizontal aria-hidden="true" size={12} />
-              <span>Configuración del mod</span>
+              <span>{t('modConfigHeading')}</span>
             </h3>
             <ModConfigForm disabled={busy} manifest={manifest} />
           </div>
@@ -214,16 +221,14 @@ export const GalleryDetailInspector: React.FC<GalleryDetailInspectorProps> = ({
         <div className="gdi-card">
           <div className="gdi-card__head">
             <Layers aria-hidden="true" size={13} />
-            <span>Regiones y sandbox</span>
+            <span>{t('regionsSandboxHeading')}</span>
           </div>
-          <p className="gdi-card__note">
-            Ejecución aislada bajo el sandbox de Kite sin código arbitrario. Activa las regiones donde quieres proyectarlo.
-          </p>
+          <p className="gdi-card__note">{t('sandboxNote')}</p>
 
           {item.isInstalled && item.allowedRegions.length > 0 && (
             <div className="gdi-field">
-              <span className="gdi-field__label">Proyecciones activas</span>
-              <div className="gdi-scope-pills" role="group" aria-label="Regiones del mod">
+              <span className="gdi-field__label">{t('activeProjectionsLabel')}</span>
+              <div className="gdi-scope-pills" role="group" aria-label={t('modRegionsAria')}>
                 {item.allowedRegions.map((region) => {
                   const active = assignedRegions.includes(region);
                   return (
@@ -236,7 +241,7 @@ export const GalleryDetailInspector: React.FC<GalleryDetailInspectorProps> = ({
                       onClick={() => toggleModRegion(item.id, region)}
                       type="button"
                     >
-                      {PRIMARY_REGION_LABELS[region] ?? region}
+                      {PRIMARY_REGION_KEYS[region] ? t(PRIMARY_REGION_KEYS[region]) : region}
                     </button>
                   );
                 })}
@@ -253,7 +258,7 @@ export const GalleryDetailInspector: React.FC<GalleryDetailInspectorProps> = ({
               type="button"
             >
               <Trash2 aria-hidden="true" size={12} />
-              <span>Desinstalar mod</span>
+              <span>{t('uninstallModBtn')}</span>
             </button>
           )}
         </div>

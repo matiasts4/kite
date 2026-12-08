@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpDown, Check, Copy, Search } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import { modsPrimaryMessages } from '../../../lib/i18n/messages/modsPrimary';
 import { tableToCsv } from '../../../lib/show/chartUtils';
 import type { ShowTableBlock as ShowTableBlockType, ShowTableCell } from '../../../lib/show/types';
 import './show-blocks-data.css';
@@ -55,6 +57,7 @@ function formatCell(cell: ShowTableCell | undefined): string {
 }
 
 export const ShowTableBlock: React.FC<ShowTableBlockProps> = ({ block }) => {
+  const { t } = useMessages(modsPrimaryMessages);
   const columns = Array.isArray(block.columns) ? block.columns : [];
   const allRows = Array.isArray(block.rows) ? block.rows : [];
 
@@ -162,7 +165,11 @@ export const ShowTableBlock: React.FC<ShowTableBlockProps> = ({ block }) => {
         <div className="show-block__title-row">
           {block.title ? <h3 className="show-block__title">{block.title}</h3> : null}
           <span className="show-block__badge" data-testid="show-table-count">
-            {query.trim() ? `${sortedRows.length} / ${allRows.length}` : `${allRows.length} filas`}
+            {query.trim()
+              ? `${sortedRows.length} / ${allRows.length}`
+              : t(allRows.length === 1 ? 'showTableRowCountOne' : 'showTableRowCountMany', {
+                  count: allRows.length,
+                })}
           </span>
         </div>
 
@@ -173,13 +180,13 @@ export const ShowTableBlock: React.FC<ShowTableBlockProps> = ({ block }) => {
               <input
                 type="search"
                 className="show-table__search-input"
-                placeholder="Filtrar filas..."
+                placeholder={t('showTableFilterPlaceholder')}
                 value={query}
                 onChange={(e) => {
                   setQuery(e.target.value);
                   setVisibleLimit(PAGE_SIZE);
                 }}
-                aria-label="Filtrar tabla"
+                aria-label={t('showTableFilterAria')}
               />
             </label>
           ) : null}
@@ -191,7 +198,7 @@ export const ShowTableBlock: React.FC<ShowTableBlockProps> = ({ block }) => {
             data-testid="show-table-copy-csv"
           >
             {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-            <span>{copied ? 'Copiado' : 'Copiar CSV'}</span>
+            <span>{copied ? t('copied') : t('copyCsv')}</span>
           </button>
         </div>
       </header>
@@ -248,7 +255,7 @@ export const ShowTableBlock: React.FC<ShowTableBlockProps> = ({ block }) => {
                         onPointerDown={(e) => startResize(colIdx, e)}
                         role="separator"
                         aria-orientation="vertical"
-                        aria-label={`Redimensionar columna ${col}`}
+                        aria-label={t('showTableResizeColAria', { column: col })}
                       />
                     </div>
                   </th>
@@ -260,7 +267,7 @@ export const ShowTableBlock: React.FC<ShowTableBlockProps> = ({ block }) => {
             {visibleRows.length === 0 ? (
               <tr className="show-table__tr">
                 <td className="show-table__td" colSpan={Math.max(1, columns.length)}>
-                  Sin coincidencias para «{query.trim()}».
+                  {t('showTableNoMatches', { query: query.trim() })}
                 </td>
               </tr>
             ) : (
@@ -291,7 +298,10 @@ export const ShowTableBlock: React.FC<ShowTableBlockProps> = ({ block }) => {
         <footer className="show-table__footer">
           <span>
             {remaining > 0
-              ? `Mostrando ${visibleRows.length} de ${sortedRows.length} filas`
+              ? t('showTableShowingOf', {
+                  visible: visibleRows.length,
+                  total: sortedRows.length,
+                })
               : block.caption}
           </span>
           {remaining > 0 ? (
@@ -301,7 +311,7 @@ export const ShowTableBlock: React.FC<ShowTableBlockProps> = ({ block }) => {
               onClick={() => setVisibleLimit((prev) => prev + PAGE_SIZE)}
               data-testid="show-table-show-more"
             >
-              Mostrar más (+{Math.min(PAGE_SIZE, remaining)})
+              {t('showTableShowMore', { count: Math.min(PAGE_SIZE, remaining) })}
             </button>
           ) : null}
         </footer>

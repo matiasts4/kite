@@ -1,5 +1,7 @@
 import React, { useMemo } from 'react';
 import { Presentation } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import { modsPrimaryMessages } from '../../../lib/i18n/messages/modsPrimary';
 import { requestOpenShowPane } from '../../../lib/ipc/showCanvas';
 import { dispatchModIntent } from '../../../lib/mods/modIntentDispatcher';
 import type { ModRegion } from '../../../lib/mods/modTypes';
@@ -11,6 +13,7 @@ import {
   summarizeBlockTypes,
   type ShowViewSpec,
 } from '../../../lib/show/types';
+import { getLocalizedBlockTypeLabel } from './ShowBlockRenderer';
 import './show-panel.css';
 
 export interface ShowSidebarWidgetProps {
@@ -28,6 +31,7 @@ export const ShowSidebarWidget: React.FC<ShowSidebarWidgetProps> = ({
   onOpenInDock,
   prefetchedViews,
 }) => {
+  const { locale, t } = useMessages(modsPrimaryMessages);
   const isCodeMode = effectiveMode === 'code';
   const shouldFetch = !isCodeMode && prefetchedViews === undefined;
   const { views: fetchedViews } = useThreadShowViews(shouldFetch ? threadId : null);
@@ -87,8 +91,12 @@ export const ShowSidebarWidget: React.FC<ShowSidebarWidgetProps> = ({
   if (region === 'status-bar') {
     const statusTitle =
       pendingCount > 0
-        ? `Show: ${pendingCount} ${pendingCount === 1 ? 'pregunta pendiente' : 'preguntas pendientes'}`
-        : `Show: ${views.length} ${views.length === 1 ? 'lienzo activo' : 'lienzos activos'}`;
+        ? t(pendingCount === 1 ? 'showStatusPendingOne' : 'showStatusPendingMany', {
+            count: pendingCount,
+          })
+        : t(views.length === 1 ? 'showStatusCanvasOne' : 'showStatusCanvasMany', {
+            count: views.length,
+          });
 
     return (
       <button
@@ -113,7 +121,7 @@ export const ShowSidebarWidget: React.FC<ShowSidebarWidgetProps> = ({
     <section
       className="show-sidebar-widget"
       data-testid="show-sidebar-widget"
-      aria-label="Vistas Show del hilo"
+      aria-label={t('showThreadViewsAria')}
     >
       <button
         type="button"
@@ -127,7 +135,9 @@ export const ShowSidebarWidget: React.FC<ShowSidebarWidgetProps> = ({
         </span>
         {pendingCount > 0 ? (
           <span className="show-micro-chip show-micro-chip--warn">
-            {pendingCount} pendiente{pendingCount === 1 ? '' : 's'}
+            {t(pendingCount === 1 ? 'showPendingCountOne' : 'showPendingCountMany', {
+              count: pendingCount,
+            })}
           </span>
         ) : null}
       </button>
@@ -136,7 +146,10 @@ export const ShowSidebarWidget: React.FC<ShowSidebarWidgetProps> = ({
         const summary = summarizeBlockTypes(view.blocks);
         const pending = hasPendingQuestion(view);
         const summaryText = summary
-          .map((item) => (item.count > 1 ? `${item.count} ${item.label}` : item.label))
+          .map((item) => {
+            const label = getLocalizedBlockTypeLabel(item.type, locale);
+            return item.count > 1 ? `${item.count} ${label}` : label;
+          })
           .join(' · ');
 
         return (
@@ -152,7 +165,7 @@ export const ShowSidebarWidget: React.FC<ShowSidebarWidgetProps> = ({
                 {view.title}
               </span>
               {pending ? (
-                <span className="show-pending-dot" aria-label="Pregunta pendiente" />
+                <span className="show-pending-dot" aria-label={t('showPendingQuestionAria')} />
               ) : null}
             </span>
             <span className="show-muted-note">{summaryText || view.pane}</span>
@@ -172,7 +185,7 @@ export const ShowSidebarWidget: React.FC<ShowSidebarWidgetProps> = ({
             <span className="show-sidebar-widget__row-title" title={ask.title}>
               {ask.title}
             </span>
-            <span className="show-pending-dot" aria-label="Pregunta pendiente en otro hilo" />
+            <span className="show-pending-dot" aria-label={t('showPendingQuestionOtherThreadAria')} />
           </span>
           <span className="show-muted-note">{ask.threadTitle || ask.threadId}</span>
         </button>

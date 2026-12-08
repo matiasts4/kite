@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, ExternalLink, Globe, Radio } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import { modsSecondaryAndArgosUiMessages } from '../../../lib/i18n/messages/modsSecondaryAndArgosUi';
 import { dispatchModIntent } from '../../../lib/mods/modIntentDispatcher';
 import type { ModRendererProps } from '../../../lib/mods/modRendererRegistry';
 import type { ModPortItem } from '../../../lib/mods/modTypes';
@@ -7,11 +9,11 @@ import { useModHostSlice } from '../../../lib/mods/useModHostSlice';
 import { PanelHeader, PanelShell } from '../../ui/PanelPrimitives';
 import './high-utility-mods.css';
 
-const SOURCE_LABELS: Record<NonNullable<ModPortItem['source']>, string> = {
-  terminal: 'Terminal',
-  sidecar: 'Sidecar',
-  probe: 'Detectado',
-};
+const SOURCE_LABEL_KEYS = {
+  terminal: 'localPortsSourceTerminal',
+  sidecar: 'localPortsSourceSidecar',
+  probe: 'localPortsSourceProbe',
+} as const satisfies Record<NonNullable<ModPortItem['source']>, string>;
 
 function formatHostPort(port: ModPortItem): string {
   const host = port.host?.trim() || 'localhost';
@@ -25,6 +27,7 @@ export const LocalPortsWatcherMod: React.FC<ModRendererProps> = ({
   onAction,
   onOpenInDock,
 }) => {
+  const { t } = useMessages(modsSecondaryAndArgosUiMessages);
   const ports = useModHostSlice('ports');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const timerRef = useRef<number | null>(null);
@@ -101,7 +104,7 @@ export const LocalPortsWatcherMod: React.FC<ModRendererProps> = ({
         className="hum-status-chip hum-tone--ok"
         data-testid="local-ports-watcher-statusbar"
         onClick={() => handleOpenInBrowser(primary)}
-        title={`Abrir ${primary.url} en Kite Browser`}
+        title={t('localPortsOpenUrlTitle', { url: primary.url })}
       >
         <span className="hum-dot" aria-hidden="true" />
         <span className="hum-mono">
@@ -118,17 +121,17 @@ export const LocalPortsWatcherMod: React.FC<ModRendererProps> = ({
       <section
         className="hum-sidebar-card hum-tone--ok"
         data-testid="local-ports-watcher-sidebar"
-        aria-label="Monitor de Puertos Locales"
+        aria-label={t('localPortsTitle')}
       >
         <div className="hum-sidebar-head">
           <button
             type="button"
             className="hum-sidebar-title-btn"
             onClick={openDockView}
-            title="Abrir Monitor de Puertos Locales en Dock"
+            title={t('localPortsOpenInDockTitle')}
           >
             <Radio size={13} aria-hidden="true" />
-            <span className="hum-sidebar-title-text">Puertos Locales</span>
+            <span className="hum-sidebar-title-text">{t('localPortsSidebarTitle')}</span>
           </button>
           <span className="hum-badge hum-tone--ok">{visiblePorts.length}</span>
         </div>
@@ -150,8 +153,8 @@ export const LocalPortsWatcherMod: React.FC<ModRendererProps> = ({
                     type="button"
                     className="hum-icon-btn"
                     data-testid={`local-port-open-${port.port}`}
-                    aria-label={`Abrir ${key} en Kite Browser`}
-                    title="Abrir en Kite Browser"
+                    aria-label={t('localPortsOpenKeyAria', { key })}
+                    title={t('localPortsOpenBrowserTitle')}
                     onClick={() => handleOpenInBrowser(port)}
                   >
                     <ExternalLink size={12} aria-hidden="true" />
@@ -160,8 +163,12 @@ export const LocalPortsWatcherMod: React.FC<ModRendererProps> = ({
                     type="button"
                     className="hum-icon-btn"
                     data-testid={`local-port-copy-${port.port}`}
-                    aria-label={isCopied ? `URL ${key} copiada` : `Copiar URL ${key}`}
-                    title={isCopied ? 'Copiado' : 'Copiar URL'}
+                    aria-label={
+                      isCopied
+                        ? t('localPortsCopiedKeyAria', { key })
+                        : t('localPortsCopyKeyAria', { key })
+                    }
+                    title={isCopied ? t('copied') : t('localPortsCopyUrlLabel')}
                     onClick={() => void handleCopyUrl(port)}
                   >
                     {isCopied ? (
@@ -189,11 +196,13 @@ export const LocalPortsWatcherMod: React.FC<ModRendererProps> = ({
       <PanelHeader
         compact
         icon={<Globe size={14} aria-hidden="true" />}
-        title="Monitor de Puertos Locales"
+        title={t('localPortsTitle')}
         subtitle={
           visiblePorts.length === 0
-            ? 'Sin servidores locales escuchando'
-            : `${visiblePorts.length} ${visiblePorts.length === 1 ? 'servidor activo' : 'servidores activos'}`
+            ? t('localPortsSubtitleEmpty')
+            : visiblePorts.length === 1
+              ? t('localPortsSubtitleOne')
+              : t('localPortsSubtitleMany', { count: visiblePorts.length })
         }
       />
 
@@ -201,7 +210,7 @@ export const LocalPortsWatcherMod: React.FC<ModRendererProps> = ({
         {visiblePorts.length === 0 ? (
           <div className="hum-empty" data-testid="local-ports-empty">
             <Radio size={18} aria-hidden="true" />
-            <span>No hay puertos locales activos en este workspace.</span>
+            <span>{t('localPortsEmpty')}</span>
           </div>
         ) : (
           <ul className="hum-list" data-testid="local-ports-list">
@@ -224,7 +233,7 @@ export const LocalPortsWatcherMod: React.FC<ModRendererProps> = ({
                     </div>
                     {port.source && (
                       <span className="hum-badge hum-tone--ok">
-                        {SOURCE_LABELS[port.source]}
+                        {t(SOURCE_LABEL_KEYS[port.source])}
                       </span>
                     )}
                   </div>
@@ -237,7 +246,7 @@ export const LocalPortsWatcherMod: React.FC<ModRendererProps> = ({
                       onClick={() => handleOpenInBrowser(port)}
                     >
                       <ExternalLink size={12} aria-hidden="true" />
-                      <span>Abrir en Kite Browser</span>
+                      <span>{t('localPortsOpenBrowserBtn')}</span>
                     </button>
                     <button
                       type="button"
@@ -250,7 +259,7 @@ export const LocalPortsWatcherMod: React.FC<ModRendererProps> = ({
                       ) : (
                         <Copy size={12} aria-hidden="true" />
                       )}
-                      <span>{isCopied ? 'Copiado' : 'Copiar URL'}</span>
+                      <span>{isCopied ? t('copied') : t('localPortsCopyUrlLabel')}</span>
                     </button>
                   </div>
                 </li>

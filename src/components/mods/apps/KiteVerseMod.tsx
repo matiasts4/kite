@@ -11,6 +11,8 @@ import {
   ShieldAlert,
   Sparkles,
 } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import { modsPrimaryMessages } from '../../../lib/i18n/messages/modsPrimary';
 import { dispatchModIntent } from '../../../lib/mods/modIntentDispatcher';
 import type { ModRegion, ModWidgetAction } from '../../../lib/mods/modTypes';
 import { useModHostSlice } from '../../../lib/mods/useModHostSlice';
@@ -129,6 +131,7 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
   onOpenInDock,
   workspaceId,
 }) => {
+  const { t } = useMessages(modsPrimaryMessages);
   const liveAgents = useModHostSlice('agents');
   const liveAsks = useModHostSlice('asks');
   const liveThreads = useModHostSlice('threads');
@@ -136,8 +139,8 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
   const [selectedPodId, setSelectedPodId] = useState<string | null>(null);
 
   const hasLiveRecords = liveAgents.length > 0 || liveAsks.length > 0;
-  const workspaceLabel = data.workspaceName || 'Workspace';
-  const threadLabel = data.threadsActiveTitle || 'Sin hilo activo';
+  const workspaceLabel = data.workspaceName || t('workspaceFallback');
+  const threadLabel = data.threadsActiveTitle || t('kvNoActiveThread');
 
   const { runningCount, needsYouCount, waitingCount, threadsCount, isStandby, zones } = useMemo(() => {
     if (hasLiveRecords) {
@@ -153,7 +156,7 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
         id: `agent-${agent.id}`,
         label: agent.name,
         tone: 'running',
-        detail: [agent.model, agent.tool].filter(Boolean).join(' · ') || `Ejecutando en ${workspaceLabel}`,
+        detail: [agent.model, agent.tool].filter(Boolean).join(' · ') || t('kvRunningInWorkspace', { workspace: workspaceLabel }),
         agentId: agent.id,
         threadId: agent.threadId ?? null,
       }));
@@ -164,7 +167,7 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
           id: `ask-${ask.id}`,
           label: ask.title,
           tone: 'attention',
-          detail: ask.threadTitle || ask.summary || 'Esperando aprobación del operador',
+          detail: ask.threadTitle || ask.summary || t('kvAwaitingApproval'),
           agentId: ask.agentId ?? undefined,
           threadId: ask.threadId,
         })),
@@ -174,7 +177,7 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
             id: `agent-${agent.id}`,
             label: agent.name,
             tone: 'attention',
-            detail: agent.tool || agent.model || 'Requiere atención',
+            detail: agent.tool || agent.model || t('kvNeedsAttention'),
             agentId: agent.id,
             threadId: agent.threadId ?? null,
           })),
@@ -184,7 +187,7 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
         id: `agent-${agent.id}`,
         label: agent.name,
         tone: 'idle',
-        detail: agent.model || 'Listo para recibir tareas',
+        detail: agent.model || t('kvReadyForTasks'),
         agentId: agent.id,
         threadId: agent.threadId ?? null,
       }));
@@ -197,51 +200,51 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
               id: `coord-${agent.id}`,
               label: agent.name,
               tone: 'command',
-              detail: `${tCount} hilos · ${agent.model || threadLabel}`,
+              detail: t('kvThreadsDetail', { count: tCount, target: agent.model || threadLabel }),
               agentId: agent.id,
               threadId: agent.threadId ?? null,
             }))
           : tCount > 0
-            ? [{ id: 'command-core', label: 'Coordinador', tone: 'command', detail: `${tCount} hilos · ${threadLabel}` }]
+            ? [{ id: 'command-core', label: t('kvCoordinator'), tone: 'command', detail: t('kvThreadsDetail', { count: tCount, target: threadLabel }) }]
             : [];
 
       const commandCount = coordinators.length > 0 ? coordinators.length : commandPods.length;
       const builtZones: StudioZoneModel[] = [
         {
           id: 'command',
-          title: 'Centro de mando',
+          title: t('kvZoneCommand'),
           count: commandCount,
           overflow: Math.max(0, coordinators.length - MAX_VISIBLE_PODS),
           tone: 'command',
           pods: commandPods,
-          metricSummary: `Centro de mando · ${tCount} hilos coordinados`,
+          metricSummary: t('kvMetricCommand', { count: tCount }),
         },
         {
           id: 'lab',
-          title: 'Laboratorio',
+          title: t('kvZoneLab'),
           count: labAll.length,
           overflow: Math.max(0, labAll.length - MAX_VISIBLE_PODS),
           tone: 'running',
           pods: labAll.slice(0, MAX_VISIBLE_PODS),
-          metricSummary: `Laboratorio · ${labAll.length} ${labAll.length === 1 ? 'agente ejecutando' : 'agentes ejecutando'}`,
+          metricSummary: t(labAll.length === 1 ? 'kvMetricLabOne' : 'kvMetricLabMany', { count: labAll.length }),
         },
         {
           id: 'review',
-          title: 'Revisión',
+          title: t('kvZoneReview'),
           count: reviewAll.length,
           overflow: Math.max(0, reviewAll.length - MAX_VISIBLE_PODS),
           tone: 'attention',
           pods: reviewAll.slice(0, MAX_VISIBLE_PODS),
-          metricSummary: `Revisión · ${reviewAll.length} ${reviewAll.length === 1 ? 'alerta pendiente' : 'alertas pendientes'}`,
+          metricSummary: t(reviewAll.length === 1 ? 'kvMetricReviewAlertOne' : 'kvMetricReviewAlertMany', { count: reviewAll.length }),
         },
         {
           id: 'lounge',
-          title: 'Descanso',
+          title: t('kvZoneLounge'),
           count: loungeAll.length,
           overflow: Math.max(0, loungeAll.length - MAX_VISIBLE_PODS),
           tone: 'idle',
           pods: loungeAll.slice(0, MAX_VISIBLE_PODS),
-          metricSummary: `Descanso · ${loungeAll.length} ${loungeAll.length === 1 ? 'agente en espera' : 'agentes en espera'}`,
+          metricSummary: t(loungeAll.length === 1 ? 'kvMetricLoungeOne' : 'kvMetricLoungeMany', { count: loungeAll.length }),
         },
       ];
 
@@ -258,50 +261,50 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
     const rCount = Math.max(0, data.agentsRunningCount);
     const nCount = Math.max(0, data.agentsNeedsYouCount);
     const wCount = Math.max(0, data.agentsTotalCount - rCount - nCount);
-    const labPods = buildFallbackPods('lab', rCount, 'running', 'Agente activo', `Ejecutando en ${workspaceLabel}`);
-    const reviewPods = buildFallbackPods('review', nCount, 'attention', 'En revisión', 'Esperando aprobación o entrada del operador');
-    const loungePods = buildFallbackPods('lounge', wCount, 'idle', 'En espera', 'Listo para recibir tareas en el estudio');
+    const labPods = buildFallbackPods('lab', rCount, 'running', t('kvFallbackActiveAgent'), t('kvRunningInWorkspace', { workspace: workspaceLabel }));
+    const reviewPods = buildFallbackPods('review', nCount, 'attention', t('kvFallbackInReview'), t('kvFallbackReviewDetail'));
+    const loungePods = buildFallbackPods('lounge', wCount, 'idle', t('kvFallbackIdle'), t('kvFallbackLoungeDetail'));
     const commandPods: StudioPod[] =
       data.threadsTotalCount > 0
-        ? [{ id: 'command-core', label: 'Coordinador', tone: 'command', detail: `${data.threadsTotalCount} hilos · ${threadLabel}` }]
+        ? [{ id: 'command-core', label: t('kvCoordinator'), tone: 'command', detail: t('kvThreadsDetail', { count: data.threadsTotalCount, target: threadLabel }) }]
         : [];
 
     const builtZones: StudioZoneModel[] = [
       {
         id: 'command',
-        title: 'Centro de mando',
+        title: t('kvZoneCommand'),
         count: commandPods.length,
         overflow: 0,
         tone: 'command',
         pods: commandPods,
-        metricSummary: `Centro de mando · ${data.threadsTotalCount} hilos coordinados`,
+        metricSummary: t('kvMetricCommand', { count: data.threadsTotalCount }),
       },
       {
         id: 'lab',
-        title: 'Laboratorio',
+        title: t('kvZoneLab'),
         count: rCount,
         overflow: labPods.overflow,
         tone: 'running',
         pods: labPods.pods,
-        metricSummary: `Laboratorio · ${rCount} ${rCount === 1 ? 'agente ejecutando' : 'agentes ejecutando'}`,
+        metricSummary: t(rCount === 1 ? 'kvMetricLabOne' : 'kvMetricLabMany', { count: rCount }),
       },
       {
         id: 'review',
-        title: 'Revisión',
+        title: t('kvZoneReview'),
         count: nCount,
         overflow: reviewPods.overflow,
         tone: 'attention',
         pods: reviewPods.pods,
-        metricSummary: `Revisión · ${nCount} ${nCount === 1 ? 'agente requiere atención' : 'agentes requieren atención'}`,
+        metricSummary: t(nCount === 1 ? 'kvMetricReviewAgentOne' : 'kvMetricReviewAgentMany', { count: nCount }),
       },
       {
         id: 'lounge',
-        title: 'Descanso',
+        title: t('kvZoneLounge'),
         count: wCount,
         overflow: loungePods.overflow,
         tone: 'idle',
         pods: loungePods.pods,
-        metricSummary: `Descanso · ${wCount} ${wCount === 1 ? 'agente en espera' : 'agentes en espera'}`,
+        metricSummary: t(wCount === 1 ? 'kvMetricLoungeOne' : 'kvMetricLoungeMany', { count: wCount }),
       },
     ];
 
@@ -322,6 +325,7 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
     liveAgents,
     liveAsks,
     liveThreads.length,
+    t,
     threadLabel,
     workspaceLabel,
   ]);
@@ -337,12 +341,12 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
         data-testid="mod-kite-verse-statusbar"
         data-attention={needsYouCount > 0 ? 'true' : 'false'}
         onClick={() => onOpenInDock?.()}
-        title={`Abrir KiteVerse (${runningCount} activos, ${needsYouCount} requieren atención)`}
+        title={t('kvStatusBarTitle', { running: runningCount, attention: needsYouCount })}
       >
         <Sparkles size={12} className="kv-statusbar-pill__icon" aria-hidden="true" />
-        <span className="kv-statusbar-pill__text">KiteVerse · {runningCount} activos</span>
+        <span className="kv-statusbar-pill__text">{t('kvStatusBarText', { count: runningCount })}</span>
         {needsYouCount > 0 && (
-          <span className="kv-statusbar-pill__alert" aria-label={`${needsYouCount} requieren atención`}>
+          <span className="kv-statusbar-pill__alert" aria-label={t('kvNeedsAttentionCount', { count: needsYouCount })}>
             {needsYouCount}
           </span>
         )}
@@ -357,7 +361,7 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
         className="kv-sidebar-card"
         data-testid="mod-kite-verse-sidebar"
         onClick={() => onOpenInDock?.()}
-        title="Abrir observatorio KiteVerse en el panel"
+        title={t('kvOpenInPanelTitle')}
       >
         <div className="kv-sidebar-card__top">
           <span className="kv-sidebar-card__title">
@@ -365,7 +369,7 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
             <span>KiteVerse</span>
           </span>
           <span className={`kv-sidebar-card__badge ${isStandby ? 'kv-sidebar-card__badge--idle' : ''}`}>
-            {isStandby ? 'En espera' : `${runningCount} activos`}
+            {isStandby ? t('kvStandbyBadge') : t('kvActiveCount', { count: runningCount })}
           </span>
         </div>
         <div className="kv-sidebar-card__pods" aria-hidden="true">
@@ -385,38 +389,38 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
         className="kv-mod__header"
         icon={<span className="kv-mod__brand-icon" aria-hidden="true"><Sparkles size={14} /></span>}
         title="KiteVerse"
-        subtitle={`Observatorio Showcase · ${workspaceLabel}`}
+        subtitle={t('kvHeaderSubtitle', { workspace: workspaceLabel })}
         actions={
-          <span className="kv-workspace-pill" title={`${data.workspaceChangedCount} archivos modificados`}>
+          <span className="kv-workspace-pill" title={t('kvChangedFilesTitle', { count: data.workspaceChangedCount })}>
             <GitBranch size={11} aria-hidden="true" />
-            <span>{data.workspaceChangedCount} cambios</span>
+            <span>{t('kvChangedCount', { count: data.workspaceChangedCount })}</span>
           </span>
         }
       />
 
       <div className="kv-mod__body">
-        <section className="kv-kpi-grid" aria-label="Telemetría de agentes">
+        <section className="kv-kpi-grid" aria-label={t('kvTelemetryAria')}>
           <div className="kv-kpi-card">
-            <span className="kv-kpi-card__label">Activos</span>
+            <span className="kv-kpi-card__label">{t('kvKpiActive')}</span>
             <span className={`kv-kpi-card__value ${runningCount > 0 ? 'kv-kpi-card__value--ok' : ''}`} data-testid="kv-kpi-running">
               {runningCount}
             </span>
           </div>
           <div className="kv-kpi-card">
-            <span className="kv-kpi-card__label">Requieren atención</span>
+            <span className="kv-kpi-card__label">{t('kvKpiAttention')}</span>
             <span className={`kv-kpi-card__value ${needsYouCount > 0 ? 'kv-kpi-card__value--warn' : ''}`} data-testid="kv-kpi-attention">
               {needsYouCount}
             </span>
           </div>
           <div className="kv-kpi-card">
-            <span className="kv-kpi-card__label">Hilos</span>
+            <span className="kv-kpi-card__label">{t('kvKpiThreads')}</span>
             <span className="kv-kpi-card__value kv-kpi-card__value--accent" data-testid="kv-kpi-threads">
               {threadsCount}
             </span>
           </div>
         </section>
 
-        <section className="kv-observatory" aria-label="Observatorio arquitectónico del estudio">
+        <section className="kv-observatory" aria-label={t('kvObservatoryAria')}>
           <StudioBlueprintBackdrop />
           <div className="kv-zones-grid">
             {zones.map((zone) => {
@@ -438,7 +442,7 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
 
                   <div className="kv-zone__floor">
                     {zone.pods.length === 0 ? (
-                      <span className="kv-zone__empty">Sin pods</span>
+                      <span className="kv-zone__empty">{t('kvNoPods')}</span>
                     ) : (
                       <div className="kv-zone__pods">
                         {zone.pods.map((pod) => (
@@ -448,7 +452,7 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
                             className={`kv-pod ${selectedPodId === pod.id ? 'kv-pod--selected' : ''}`}
                             data-testid={`kv-pod-${pod.id}`}
                             title={`${pod.label}: ${pod.detail}`}
-                            aria-label={`${pod.label} en ${zone.title}`}
+                            aria-label={t('kvPodInZoneAria', { label: pod.label, zone: zone.title })}
                             onClick={() => {
                               setSelectedZoneId(zone.id);
                               setSelectedPodId(pod.id);
@@ -459,7 +463,7 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
                           </button>
                         ))}
                         {zone.overflow > 0 && (
-                          <span className="kv-pod-overflow" title={`${zone.overflow} agentes adicionales`}>+{zone.overflow}</span>
+                          <span className="kv-pod-overflow" title={t('kvMoreAgentsTitle', { count: zone.overflow })}>+{zone.overflow}</span>
                         )}
                       </div>
                     )}
@@ -474,12 +478,12 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
               <div className="kv-standby-banner__info">
                 <Bot size={15} className="kv-standby-banner__icon" aria-hidden="true" />
                 <div className="kv-standby-banner__copy">
-                  <strong className="kv-standby-banner__title">Estudio en espera</strong>
-                  <span className="kv-standby-banner__desc">Sin agentes activos en {workspaceLabel}</span>
+                  <strong className="kv-standby-banner__title">{t('kvStandbyTitle')}</strong>
+                  <span className="kv-standby-banner__desc">{t('kvStandbyDesc', { workspace: workspaceLabel })}</span>
                 </div>
               </div>
               <button type="button" className="kv-action-btn kv-action-btn--accent" onClick={() => onAction('panel.open:agents')} data-testid="kv-standby-open-agents">
-                <span>Abrir Agentes</span>
+                <span>{t('kvOpenAgents')}</span>
               </button>
             </div>
           )}
@@ -496,7 +500,7 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
             {needsYouCount > 0 && (
               <span className="kv-attention-chip">
                 <AlertCircle size={11} aria-hidden="true" />
-                <span>{needsYouCount} atención</span>
+                <span>{t('kvAttentionChip', { count: needsYouCount })}</span>
               </span>
             )}
           </div>
@@ -508,7 +512,7 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
             </span>
             <span className="kv-inspector__meta-item">
               <GitBranch size={11} aria-hidden="true" />
-              <span>{workspaceLabel} · {data.workspaceChangedCount} cambios</span>
+              <span>{workspaceLabel} · {t('kvChangedCount', { count: data.workspaceChangedCount })}</span>
             </span>
           </div>
 
@@ -523,16 +527,16 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
                 data-testid="kv-focus-pod-btn"
               >
                 <Bot size={12} aria-hidden="true" />
-                <span>{activePod.agentId ? 'Enfocar agente' : 'Ir al hilo'}</span>
+                <span>{activePod.agentId ? t('kvFocusAgent') : t('kvGoToThread')}</span>
               </button>
             )}
             <button type="button" className="kv-action-btn kv-action-btn--accent" onClick={() => onAction('panel.open:agents')} data-testid="kv-open-agents-btn">
               <Bot size={12} aria-hidden="true" />
-              <span>Abrir Agentes</span>
+              <span>{t('kvOpenAgents')}</span>
             </button>
             <button type="button" className="kv-action-btn" onClick={() => onAction('panel.open:diffs')} data-testid="kv-open-diffs-btn">
               <GitCompareArrows size={12} aria-hidden="true" />
-              <span>Ver Diffs</span>
+              <span>{t('kvViewDiffs')}</span>
             </button>
           </div>
         </PanelCard>

@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import { DEFAULT_KITE_TEMPLATE } from '../../../lib/templates/templateSchema';
 import { resetLayoutPreferencesForTests, resetTemplateRuntimeForTests } from '../../../lib/templates/templateRuntime';
 import { resetModRegistryForTests } from '../../../lib/mods/modRegistry';
@@ -57,7 +58,18 @@ vi.mock('../../../lib/ipc/galleryPreviews', async () => {
   const actual = await vi.importActual<typeof import('../../../lib/ipc/galleryPreviews')>(
     '../../../lib/ipc/galleryPreviews'
   );
-  return { ...actual, ...galleryPreviewMocks };
+  const actualRecord = actual as Record<string, unknown>;
+  return {
+    ...actual,
+    resolvePrimaryModPreviewVariant:
+      actualRecord.resolvePrimaryModPreviewVariant ??
+      (({ defaultRegion }: { defaultRegion?: string }) => defaultRegion ?? 'right-dock'),
+    resolveExpectedPreviewSha256:
+      actualRecord.resolveExpectedPreviewSha256 ??
+      (({ variant, primaryVariant, previewImageSha256 }: { variant?: string; primaryVariant?: string; previewImageSha256?: string | null }) =>
+        variant === primaryVariant ? (previewImageSha256 ?? null) : null),
+    ...galleryPreviewMocks,
+  };
 });
 
 const SAMPLE_MOD_CATALOG_ENTRY: ModCatalogEntryDto = {
@@ -207,6 +219,7 @@ describe('GalleryQuickPreviewModal', () => {
   beforeEach(() => {
     localStorage.clear();
     sessionStorage.clear();
+    resetAppLocaleForTests('es');
     resetTemplateRuntimeForTests();
     resetLayoutPreferencesForTests();
     resetModRegistryForTests();
@@ -219,6 +232,11 @@ describe('GalleryQuickPreviewModal', () => {
     modIpcMocks.listInstalledMods.mockResolvedValue([]);
     modIpcMocks.listInstalledModsWithWarnings.mockResolvedValue({ mods: [], warnings: [] });
     modIpcMocks.hydrateInstalledModsIntoRegistry.mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetAppLocaleForTests();
   });
 
   it('renders Show native components (Stats, Chart, Blueprint, SidebarWidget) and switches regions', async () => {
@@ -449,12 +467,14 @@ describe('GalleryQuickPreviewModal', () => {
     expect(within(stage).getByTestId('layout-preview-view-image')).toHaveAttribute('aria-pressed', 'true');
     expect(within(stage).getByTestId('layout-preview-diff')).toHaveTextContent(/Command Center/i);
     expect(stage).toHaveTextContent('+quotas');
-    expect(galleryPreviewMocks.readGalleryPreviewImage).toHaveBeenCalledWith({
-      kind: 'layout',
-      id: 'mission-control',
-      variant: 'default',
-      previewUrl: 'previews/layouts/mission-control/default.webp',
-    });
+    expect(galleryPreviewMocks.readGalleryPreviewImage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'layout',
+        id: 'mission-control',
+        variant: 'default',
+        previewUrl: 'previews/layouts/mission-control/default.webp',
+      })
+    );
 
     // Toggle zoom on via button and off via image click
     const zoomBtn = within(stage).getByTestId('layout-preview-zoom-toggle');
@@ -475,12 +495,14 @@ describe('GalleryQuickPreviewModal', () => {
         'data:image/webp;base64,LAYOUT_CODE'
       );
     });
-    expect(galleryPreviewMocks.readGalleryPreviewImage).toHaveBeenCalledWith({
-      kind: 'layout',
-      id: 'mission-control',
-      variant: 'code',
-      previewUrl: 'previews/layouts/mission-control/code.webp',
-    });
+    expect(galleryPreviewMocks.readGalleryPreviewImage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'layout',
+        id: 'mission-control',
+        variant: 'code',
+        previewUrl: 'previews/layouts/mission-control/code.webp',
+      })
+    );
 
     // Switch to Esquema y cambios and back to Captura real
     await user.click(within(stage).getByTestId('layout-preview-view-schematic'));
@@ -592,12 +614,14 @@ describe('GalleryQuickPreviewModal', () => {
     expect(screen.getByTestId('gallery-detail-inspector-mod')).toHaveTextContent(
       SHOW_MOD_ITEM.description
     );
-    expect(galleryPreviewMocks.readGalleryPreviewImage).toHaveBeenCalledWith({
-      kind: 'mod',
-      id: 'show',
-      variant: 'right-dock',
-      previewUrl: 'previews/mods/show/default.webp',
-    });
+    expect(galleryPreviewMocks.readGalleryPreviewImage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'mod',
+        id: 'show',
+        variant: 'right-dock',
+        previewUrl: 'previews/mods/show/default.webp',
+      })
+    );
 
     // Zoom toggle
     const zoomBtn = within(stage).getByTestId('mod-preview-zoom-toggle');
@@ -614,12 +638,14 @@ describe('GalleryQuickPreviewModal', () => {
       );
     });
     expect(within(stage).getByTestId('mod-real-preview-frame')).toHaveAttribute('data-zoomed', 'false');
-    expect(galleryPreviewMocks.readGalleryPreviewImage).toHaveBeenCalledWith({
-      kind: 'mod',
-      id: 'show',
-      variant: 'sidebar',
-      previewUrl: 'previews/mods/show/sidebar.webp',
-    });
+    expect(galleryPreviewMocks.readGalleryPreviewImage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'mod',
+        id: 'show',
+        variant: 'sidebar',
+        previewUrl: 'previews/mods/show/sidebar.webp',
+      })
+    );
 
     // Switch to Vista interactiva and back to Captura real
     await user.click(within(stage).getByTestId('mod-preview-view-interactive'));
@@ -706,5 +732,133 @@ describe('GalleryQuickPreviewModal', () => {
     });
     expect(stage).toHaveTextContent('Code Cockpit · Modo Thread');
     expect(within(stage).queryByTestId('layout-preview-fallback-caption')).toBeNull();
+  });
+
+  it('renders Compositor region tab and switches between Primer plano (spotlight) and En contexto captures', async () => {
+    const user = userEvent.setup();
+    const promptDeckItem: ModQuickPreviewItem = {
+      kind: 'mod',
+      id: 'prompt-deck',
+      name: 'Prompt Deck',
+      version: '2.0.0',
+      description: 'Macros de prompts reutilizables.',
+      category: 'workflow',
+      runtimeKind: 'declarative',
+      iconName: 'sparkles',
+      allowedRegions: ['right-dock', 'sidebar'],
+      allowedSlots: ['right-dock', 'sidebar.mod-dock', 'composer.toolbar'],
+      defaultRegion: 'right-dock',
+      dataSlices: ['git'],
+      sizeLabel: '3 KB',
+      isOfficial: false,
+      isInstalled: true,
+      isEnabled: true,
+      hasUpdate: false,
+      previewImages: {
+        'right-dock': 'previews/mods/prompt-deck--right-dock.webp',
+        composer: 'previews/mods/prompt-deck--composer.webp',
+        context: 'previews/mods/prompt-deck--context.webp',
+      },
+    };
+
+    galleryPreviewMocks.readGalleryPreviewImage.mockImplementation(async (params: { variant?: string }) => {
+      if (params.variant === 'right-dock') {
+        return {
+          dataUrl: 'data:image/webp;base64,SPOTLIGHT_DOCK',
+          mimeType: 'image/webp',
+          bytes: 2048,
+          source: 'local-dist',
+          variant: 'right-dock',
+        };
+      }
+      if (params.variant === 'context') {
+        return {
+          dataUrl: 'data:image/webp;base64,FULL_CONTEXT',
+          mimeType: 'image/webp',
+          bytes: 4096,
+          source: 'local-dist',
+          variant: 'context',
+        };
+      }
+      return null;
+    });
+
+    render(
+      <GalleryQuickPreviewModal
+        activeIndex={0}
+        activeTemplate={DEFAULT_KITE_TEMPLATE}
+        busyPackId={null}
+        isOpen={true}
+        items={[promptDeckItem]}
+        onClose={vi.fn()}
+        onSelectIndex={vi.fn()}
+        onToggleMod={vi.fn()}
+      />
+    );
+
+    const stage = screen.getByTestId('gallery-mod-preview-stage');
+    const img = await within(stage).findByTestId('mod-real-preview-img');
+    expect(img).toHaveAttribute('src', 'data:image/webp;base64,SPOTLIGHT_DOCK');
+    expect(img).toHaveAttribute('data-preview-frame-mode', 'spotlight');
+
+    const spotlightBtn = within(stage).getByTestId('mod-preview-frame-spotlight');
+    const contextBtn = within(stage).getByTestId('mod-preview-frame-context');
+    expect(spotlightBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(contextBtn).toHaveAttribute('aria-pressed', 'false');
+
+    await user.click(contextBtn);
+    await waitFor(() => {
+      expect(within(stage).getByTestId('mod-real-preview-img')).toHaveAttribute(
+        'src',
+        'data:image/webp;base64,FULL_CONTEXT'
+      );
+    });
+    expect(within(stage).getByTestId('mod-preview-frame-context')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    expect(within(stage).getByTestId('mod-real-preview-img')).toHaveAttribute(
+      'data-preview-frame-mode',
+      'context'
+    );
+
+    // Switch to Compositor region tab (no real composer image mocked -> falls back to interactive composer view)
+    const composerTab = within(stage).getByTestId('gallery-mod-region-composer');
+    expect(composerTab).toHaveTextContent('Compositor');
+    await user.click(composerTab);
+    await waitFor(() => {
+      expect(stage).toHaveTextContent('Compositor · Prompt Deck');
+    });
+  });
+
+  it('switches GalleryQuickPreviewModal, stage, and inspector copy live between en and es', () => {
+    resetAppLocaleForTests();
+    render(
+      <GalleryQuickPreviewModal
+        activeIndex={0}
+        activeTemplate={DEFAULT_KITE_TEMPLATE}
+        busyPackId={null}
+        isOpen={true}
+        items={[SAMPLE_LAYOUT_ITEM]}
+        onClose={vi.fn()}
+        onInstallLayout={vi.fn()}
+        onSelectIndex={vi.fn()}
+      />
+    );
+
+    const modal = screen.getByTestId('gallery-quick-preview-modal');
+    expect(modal).toHaveTextContent('Structural layout · 18 KB');
+    expect(within(modal).getByTestId('layout-preview-mode-thread')).toHaveTextContent('Thread Mode');
+    expect(within(modal).getByTestId('gallery-detail-inspector-layout')).toHaveTextContent('Security & scope');
+    expect(within(modal).getByTestId('gallery-preview-action-download')).toHaveTextContent('Download');
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(modal).toHaveTextContent('Layout estructural · 18 KB');
+    expect(within(modal).getByTestId('layout-preview-mode-thread')).toHaveTextContent('Modo Thread');
+    expect(within(modal).getByTestId('gallery-detail-inspector-layout')).toHaveTextContent('Seguridad y alcance');
+    expect(within(modal).getByTestId('gallery-preview-action-download')).toHaveTextContent('Descargar');
   });
 });

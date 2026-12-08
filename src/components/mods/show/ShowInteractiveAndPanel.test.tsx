@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import * as showCanvasIpc from '../../../lib/ipc/showCanvas';
 import {
   publishModHostSlice,
@@ -54,6 +55,7 @@ function makeView(
 
 describe('Show Diff, Media, Interactive & Panel UI (T4 / S4-S5)', () => {
   beforeEach(() => {
+    resetAppLocaleForTests();
     clearShowViewsCache();
     resetModHostStoreForTests();
     Object.defineProperty(navigator, 'clipboard', {
@@ -64,6 +66,7 @@ describe('Show Diff, Media, Interactive & Panel UI (T4 / S4-S5)', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    resetAppLocaleForTests();
   });
 
   describe('ShowDiffBlock', () => {
@@ -83,25 +86,25 @@ describe('Show Diff, Media, Interactive & Panel UI (T4 / S4-S5)', () => {
       expect(screen.getAllByText('+2').length).toBeGreaterThan(0);
       expect(screen.getAllByText('-1').length).toBeGreaterThan(0);
 
-      fireEvent.click(screen.getByRole('button', { name: 'Dividido' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Split' }));
       expect(screen.getAllByTestId('show-diff-split-row').length).toBeGreaterThan(0);
 
-      fireEvent.click(screen.getByRole('button', { name: 'Unificado' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Unified' }));
       fireEvent.click(screen.getByText('if (!token) return false;'));
 
-      const textarea = screen.getByPlaceholderText('Escribe un comentario sobre esta línea...');
+      const textarea = screen.getByPlaceholderText('Write a comment on this line...');
       fireEvent.change(textarea, { target: { value: 'Validar expiración aquí' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Enviar comentario' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Send comment' }));
 
       await waitFor(() => {
         expect(onLine).toHaveBeenCalledWith('src/auth.ts', 11, 'Validar expiración aquí');
       });
 
       fireEvent.click(screen.getByText('return token.length > 0;'));
-      fireEvent.change(screen.getByPlaceholderText('Escribe un comentario sobre esta línea...'), {
+      fireEvent.change(screen.getByPlaceholderText('Write a comment on this line...'), {
         target: { value: 'Agregar test unitario' },
       });
-      fireEvent.click(screen.getByRole('button', { name: 'Agregar a revisión' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Add to review' }));
 
       expect(screen.getByTestId('show-diff-drafts')).toBeTruthy();
       fireEvent.click(screen.getByTestId('show-diff-submit-review'));
@@ -142,19 +145,19 @@ describe('Show Diff, Media, Interactive & Panel UI (T4 / S4-S5)', () => {
         expect(screen.getByAltText('Captura')).toBeTruthy();
       });
 
-      const slider = screen.getByRole('slider', { name: 'Comparador Antes y Después' });
+      const slider = screen.getByRole('slider', { name: 'Before and After comparison slider' });
       fireEvent.change(slider, { target: { value: '72' } });
       expect((slider as HTMLInputElement).value).toBe('72');
 
       fireEvent.keyDown(slider, { key: 'ArrowRight', shiftKey: true });
       expect((slider as HTMLInputElement).value).toBe('82');
 
-      const copyBtn = screen.getByRole('button', { name: 'Copiar bloque de código' });
+      const copyBtn = screen.getByRole('button', { name: 'Copy code block' });
       await act(async () => {
         fireEvent.click(copyBtn);
       });
       expect(navigator.clipboard.writeText).toHaveBeenCalledWith('const ok = true;');
-      expect(screen.getByText('Copiado')).toBeTruthy();
+      expect(screen.getByText('Copied')).toBeTruthy();
     });
   });
 
@@ -184,12 +187,12 @@ describe('Show Diff, Media, Interactive & Panel UI (T4 / S4-S5)', () => {
         optionLabel: 'Migración gradual',
       });
 
-      fireEvent.click(screen.getByRole('button', { name: 'Otra respuesta...' }));
-      fireEvent.change(screen.getByLabelText('Otra respuesta'), {
+      fireEvent.click(screen.getByRole('button', { name: 'Other answer...' }));
+      fireEvent.change(screen.getByLabelText('Other answer'), {
         target: { value: 'Feature flag por usuario' },
       });
       await act(async () => {
-        fireEvent.click(screen.getByRole('button', { name: 'Enviar' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Send' }));
       });
       expect(onAnswer).toHaveBeenLastCalledWith({
         optionLabel: 'Feature flag por usuario',
@@ -208,7 +211,7 @@ describe('Show Diff, Media, Interactive & Panel UI (T4 / S4-S5)', () => {
         />
       );
       expect(screen.getByTestId('show-choice-receipt').textContent).toContain(
-        'Respondido: Migración gradual'
+        'Answered: Migración gradual'
       );
     });
 
@@ -299,7 +302,7 @@ describe('Show Diff, Media, Interactive & Panel UI (T4 / S4-S5)', () => {
         expect(screen.getByTestId('show-sidebar-row-decision-1')).toBeTruthy();
       });
 
-      expect(screen.getByText('1 pendiente')).toBeTruthy();
+      expect(screen.getByText('1 pending')).toBeTruthy();
       fireEvent.click(screen.getByTestId('show-sidebar-row-decision-1'));
 
       expect(onOpenDock).toHaveBeenCalledWith('decision-1');
@@ -435,7 +438,7 @@ describe('Show Diff, Media, Interactive & Panel UI (T4 / S4-S5)', () => {
       );
 
       expect(screen.getByText('Latencia API')).toBeTruthy();
-      expect(screen.getByText('Requiere respuesta')).toBeTruthy();
+      expect(screen.getByText('Needs response')).toBeTruthy();
       fireEvent.click(screen.getByTestId('show-inline-open-btn'));
 
       expect(onOpen).toHaveBeenCalledTimes(1);
@@ -460,9 +463,9 @@ describe('Show Diff, Media, Interactive & Panel UI (T4 / S4-S5)', () => {
 
         fireEvent.click(screen.getByTestId('show-empty-prompt-diagram'));
         expect(composerEvents).toHaveLength(1);
-        expect(composerEvents[0].text).toContain('diagrama de arquitectura');
+        expect(composerEvents[0].text).toContain('architecture diagram');
         expect(screen.getByTestId('show-panel-toast').textContent).toContain(
-          'Prompt insertado en el chat'
+          'Prompt inserted into chat'
         );
       } finally {
         window.removeEventListener('kite:insert-composer-text', onComposer);
@@ -531,7 +534,7 @@ describe('Show Diff, Media, Interactive & Panel UI (T4 / S4-S5)', () => {
       });
       expect(screen.getByTestId('show-panel-toast')).toBeTruthy();
 
-      fireEvent.click(screen.getByRole('button', { name: 'Insertar en chat' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Insert into chat' }));
       expect(insertSpy).toHaveBeenCalledTimes(1);
       window.removeEventListener('kite:insert-prompt', insertSpy);
 
@@ -576,7 +579,7 @@ describe('Show Diff, Media, Interactive & Panel UI (T4 / S4-S5)', () => {
       // Focus single block in Focus Stage overlay, then close with Esc
       fireEvent.click(screen.getByTestId('show-block-focus-1'));
       const stage = screen.getByTestId('show-stage-overlay');
-      expect(stage.textContent).toContain('Bloque 2 de 2');
+      expect(stage.textContent).toContain('Block 2 of 2');
       expect(stage.textContent).toContain('Detalle técnico del sistema.');
       fireEvent.keyDown(window, { key: 'Escape' });
       expect(screen.queryByTestId('show-stage-overlay')).toBeNull();
@@ -649,7 +652,7 @@ describe('Show Diff, Media, Interactive & Panel UI (T4 / S4-S5)', () => {
         fireEvent.click(screen.getByTestId('show-version-pill-1'));
       });
       expect(getVersionSpy).toHaveBeenCalledWith('thread-1', 'metrics-pane', 1);
-      expect(screen.getByTestId('show-historical-banner').textContent).toContain('Solo lectura');
+      expect(screen.getByTestId('show-historical-banner').textContent).toContain('Read-only');
       expect(screen.getByText('¿Aplicar límite v1?')).toBeTruthy();
       const v1Btn = screen.getByRole('button', { name: /Aplicar v1/i }) as HTMLButtonElement;
       expect(v1Btn.disabled).toBe(true);
@@ -690,6 +693,36 @@ describe('Show Diff, Media, Interactive & Panel UI (T4 / S4-S5)', () => {
         expect(screen.queryByTestId('show-historical-banner')).toBeNull();
       });
       expect(screen.getByText('Versión v3 en vivo')).toBeTruthy();
+    });
+
+    it('switches ShowPanel empty state and ShowDiffBlock labels live between en and es', async () => {
+      vi.spyOn(showCanvasIpc, 'listShowViews').mockResolvedValue([]);
+      render(
+        <>
+          <ShowPanel threadId="thread-bilingual" />
+          <ShowDiffBlock block={{ type: 'diff', patch: SAMPLE_PATCH }} />
+        </>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId('show-panel-empty')).toBeTruthy();
+      });
+
+      expect(screen.getByText('No canvases in this thread yet')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Unified' })).toBeTruthy();
+
+      act(() => {
+        setAppLocale('es');
+      });
+
+      expect(screen.getByText('Sin lienzos en este hilo todavía')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Unificado' })).toBeTruthy();
+
+      act(() => {
+        setAppLocale('en');
+      });
+
+      expect(screen.getByText('No canvases in this thread yet')).toBeTruthy();
     });
   });
 });

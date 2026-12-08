@@ -9,6 +9,11 @@ import {
 } from '../../../lib/marketplaceNav';
 import type { ModCategory } from '../../../lib/mods/modTypes';
 import { SelectMenu, type SelectMenuRow } from '../../ui/SelectMenu';
+import { useMessages } from '../../../lib/i18n';
+import {
+  browserMarketplacePanelsMessages,
+  type BrowserMarketplacePanelsMessageKey,
+} from '../../../lib/i18n/messages/browserMarketplacePanels';
 import { GalleryQuickPreviewModal } from '../settings/GalleryQuickPreviewModal';
 import {
   DefaultTemplateCard,
@@ -25,35 +30,48 @@ import './marketplace-view.css';
 type LayoutTagFilter = 'all' | 'board' | 'code' | 'review' | 'focus' | 'swarm';
 type SortOrder = 'featured' | 'name' | 'size';
 
-const LAYOUT_FILTERS: ReadonlyArray<{ id: LayoutTagFilter; label: string }> = [
-  { id: 'all', label: 'Todos' },
-  { id: 'board', label: 'Tablero' },
-  { id: 'code', label: 'Código' },
-  { id: 'review', label: 'Revisión' },
-  { id: 'focus', label: 'Enfoque' },
-  { id: 'swarm', label: 'Multi-agente' },
+const LAYOUT_FILTERS: ReadonlyArray<{
+  id: LayoutTagFilter;
+  labelKey: BrowserMarketplacePanelsMessageKey;
+}> = [
+  { id: 'all', labelKey: 'mktFilterLayoutAll' },
+  { id: 'board', labelKey: 'mktFilterLayoutBoard' },
+  { id: 'code', labelKey: 'mktFilterLayoutCode' },
+  { id: 'review', labelKey: 'mktFilterLayoutReview' },
+  { id: 'focus', labelKey: 'mktFilterLayoutFocus' },
+  { id: 'swarm', labelKey: 'mktFilterLayoutSwarm' },
 ];
 
-const MOD_CATEGORY_FILTERS: ReadonlyArray<{ id: ModCategoryFilter; label: string }> = [
-  { id: 'all', label: 'Todas' },
-  { id: 'workflow', label: 'Flujo' },
-  { id: 'telemetry', label: 'Telemetría' },
-  { id: 'navigation', label: 'Navegación' },
-  { id: 'extension', label: 'Extensión' },
+const MOD_CATEGORY_FILTERS: ReadonlyArray<{
+  id: ModCategoryFilter;
+  labelKey: BrowserMarketplacePanelsMessageKey;
+}> = [
+  { id: 'all', labelKey: 'mktFilterModCatAll' },
+  { id: 'workflow', labelKey: 'mktFilterModCatWorkflow' },
+  { id: 'telemetry', labelKey: 'mktFilterModCatTelemetry' },
+  { id: 'navigation', labelKey: 'mktFilterModCatNavigation' },
+  { id: 'extension', labelKey: 'mktFilterModCatExtension' },
 ];
 
-const SORT_ROWS: SelectMenuRow[] = [
-  { id: 'featured', title: 'Destacados', detail: 'Orden recomendado por Kite' },
-  { id: 'name', title: 'Nombre A–Z', detail: 'Orden alfabético' },
-  { id: 'size', title: 'Más livianos', detail: 'Menor tamaño en disco primero' },
+const SORT_ROW_KEYS: ReadonlyArray<{
+  id: SortOrder;
+  titleKey: BrowserMarketplacePanelsMessageKey;
+  detailKey: BrowserMarketplacePanelsMessageKey;
+}> = [
+  { id: 'featured', titleKey: 'mktSortFeaturedTitle', detailKey: 'mktSortFeaturedDetail' },
+  { id: 'name', titleKey: 'mktSortNameTitle', detailKey: 'mktSortNameDetail' },
+  { id: 'size', titleKey: 'mktSortSizeTitle', detailKey: 'mktSortSizeDetail' },
 ];
 
-const MOD_REGION_FILTERS: ReadonlyArray<{ id: ModRegionFilter; label: string }> = [
-  { id: 'all', label: 'Todas las regiones' },
-  { id: 'dock', label: 'Dock derecho' },
-  { id: 'sidebar', label: 'Barra lateral' },
-  { id: 'status-bar', label: 'Barra de estado' },
-  { id: 'composer', label: 'Compositor' },
+const MOD_REGION_FILTERS: ReadonlyArray<{
+  id: ModRegionFilter;
+  labelKey: BrowserMarketplacePanelsMessageKey;
+}> = [
+  { id: 'all', labelKey: 'mktFilterModRegionAll' },
+  { id: 'dock', labelKey: 'mktFilterModRegionDock' },
+  { id: 'sidebar', labelKey: 'mktFilterModRegionSidebar' },
+  { id: 'status-bar', labelKey: 'mktFilterModRegionStatusBar' },
+  { id: 'composer', labelKey: 'mktFilterModRegionComposer' },
 ];
 
 function matchesLayoutTagFilter(tags: readonly string[], id: string, filter: LayoutTagFilter): boolean {
@@ -72,6 +90,7 @@ export interface MarketplaceViewProps {
 }
 
 export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => {
+  const { t } = useMessages(browserMarketplacePanelsMessages);
   const state = useGalleryMarketplaceState({
     initialPillar: 'layouts',
     initialSubTab: 'gallery',
@@ -202,11 +221,13 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
         runtimeKind: entry.manifest.runtimeKind,
         iconName: entry.manifest.iconName,
         allowedRegions: entry.manifest.allowedRegions,
+        allowedSlots: entry.manifest.allowedSlots,
         defaultRegion: entry.manifest.defaultRegion,
         isEnabled: state.isModEnabled(entry.manifest.id),
         sizeBytes: 0,
         previewImageUrl: entry.manifest.previewImageUrl,
         previewImages: entry.manifest.previewImages,
+        previewImageSha256: entry.manifest.previewImageSha256,
       }));
 
     const catalogItems = (state.modCatalog?.entries ?? [])
@@ -235,6 +256,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
         runtimeKind: entry.runtimeKind,
         iconName: entry.iconName,
         allowedRegions: entry.allowedRegions,
+        allowedSlots: entry.allowedSlots,
         defaultRegion: entry.defaultRegion,
         isInstalled: entry.installed,
         isEnabled: state.isModEnabled(entry.id),
@@ -242,6 +264,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
         sizeBytes: entry.downloadSizeBytes || 0,
         previewImageUrl: entry.previewImageUrl,
         previewImages: entry.previewImages,
+        previewImageSha256: entry.previewImageSha256,
       }));
 
     const merged = [...builtins, ...catalogItems];
@@ -268,6 +291,16 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
     return idx >= 0 ? idx : 0;
   }, [state.quickPreview, state.quickPreviewItems]);
 
+  const sortRows: SelectMenuRow[] = useMemo(
+    () =>
+      SORT_ROW_KEYS.map((row) => ({
+        id: row.id,
+        title: t(row.titleKey),
+        detail: t(row.detailKey),
+      })),
+    [t],
+  );
+
   const isLoading =
     state.pillar === 'layouts'
       ? state.layoutCatalogLoading || state.installedLayoutsLoading
@@ -275,7 +308,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
 
   return (
     <section
-      aria-label="Galería de Layouts y Mods"
+      aria-label={t('mktGalleryAria')}
       className="mkt-view"
       data-testid="marketplace-view"
     >
@@ -291,25 +324,27 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                   onClick={onClose}
                 >
                   <ArrowLeft aria-hidden="true" size={14} />
-                  <span>Volver al espacio</span>
+                  <span>{t('mktBackToWorkspace')}</span>
                 </button>
                 <span className="mkt-footprint-pill" data-testid="marketplace-footprint-pill">
-                  {footprintBytes > 0 ? `${formatBytes(footprintBytes)} en disco` : '0 B extra'}
+                  {footprintBytes > 0
+                    ? t('mktFootprintOnDisk', { size: formatBytes(footprintBytes) })
+                    : t('mktFootprintZero')}
                 </span>
               </div>
-              <h1 className="mkt-hero__title">Galería</h1>
+              <h1 className="mkt-hero__title">{t('mktHeroTitle')}</h1>
               <p className="mkt-hero__tagline">
                 {state.pillar === 'layouts'
-                  ? 'Espacios completos para tu ventana.'
-                  : 'Piezas interactivas para tu espacio.'}
+                  ? t('mktHeroTaglineLayouts')
+                  : t('mktHeroTaglineMods')}
               </p>
             </div>
 
             <div className="mkt-hero__right">
               <p className="mkt-hero__copy">
                 {state.pillar === 'layouts'
-                  ? 'Cada layout reorganiza paneles, escenario y flujo de trabajo. Inspecciona la captura real o pruébalo en vivo sin perder tu configuración.'
-                  : 'Cada mod suma herramientas reales en tu dock, barra lateral, barra de estado o compositor bajo el sandbox seguro de Kite.'}
+                  ? t('mktHeroCopyLayouts')
+                  : t('mktHeroCopyMods')}
               </p>
               <div className="mkt-hero__actions">
                 <button
@@ -320,14 +355,14 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                   onClick={state.handleRefreshAll}
                 >
                   <RefreshCw aria-hidden="true" className={isLoading ? 'mkt-spin' : undefined} size={13} />
-                  <span>Actualizar</span>
+                  <span>{t('commonRefresh')}</span>
                 </button>
               </div>
             </div>
           </header>
 
           {/* Tier 1: Pillar Tabs */}
-          <div className="mkt-tier1" role="tablist" aria-label="Tipo de extensión">
+          <div className="mkt-tier1" role="tablist" aria-label={t('mktExtensionTypeAria')}>
             <button
               aria-selected={state.pillar === 'layouts'}
               className={`mkt-pillar-tab${state.pillar === 'layouts' ? ' mkt-pillar-tab--active' : ''}`}
@@ -339,7 +374,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
               role="tab"
               type="button"
             >
-              <span>Layouts</span>
+              <span>{t('mktTabLayouts')}</span>
               <span className="mkt-tab-count">{layoutCount}</span>
             </button>
             <button
@@ -353,14 +388,14 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
               role="tab"
               type="button"
             >
-              <span>Mods</span>
+              <span>{t('mktTabMods')}</span>
               <span className="mkt-tab-count">{modCount}</span>
             </button>
           </div>
 
           {/* Tier 2: Source Sub-tabs + Search + Sort */}
           <div className="mkt-tier2">
-            <div className="mkt-source-tabs" role="tablist" aria-label="Vista de catálogo">
+            <div className="mkt-source-tabs" role="tablist" aria-label={t('mktCatalogViewAria')}>
               <button
                 aria-selected={state.subTab === 'gallery'}
                 className={`mkt-source-tab${state.subTab === 'gallery' ? ' mkt-source-tab--active' : ''}`}
@@ -369,7 +404,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                 role="tab"
                 type="button"
               >
-                <span>Explorar</span>
+                <span>{t('mktSubTabExplore')}</span>
                 <span className="mkt-tab-count">
                   {state.pillar === 'layouts' ? layoutCount : modCount}
                 </span>
@@ -382,7 +417,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                 role="tab"
                 type="button"
               >
-                <span>Instalados</span>
+                <span>{t('mktSubTabInstalled')}</span>
                 <span className="mkt-tab-count">
                   {state.pillar === 'layouts' ? installedLayoutCount : installedModCount}
                 </span>
@@ -395,17 +430,25 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                   <Search aria-hidden="true" className="mkt-search__icon" size={13} />
                   <input
                     ref={searchInputRef}
-                    aria-label={state.pillar === 'layouts' ? 'Buscar layouts' : 'Buscar mods'}
+                    aria-label={
+                      state.pillar === 'layouts'
+                        ? t('mktSearchLayoutsAria')
+                        : t('mktSearchModsAria')
+                    }
                     className="mkt-search__input"
                     data-testid="marketplace-search-input"
                     onChange={(e) => setQuery(e.target.value)}
-                    placeholder={state.pillar === 'layouts' ? 'Buscar layouts...' : 'Buscar mods...'}
+                    placeholder={
+                      state.pillar === 'layouts'
+                        ? t('mktSearchLayoutsPlaceholder')
+                        : t('mktSearchModsPlaceholder')
+                    }
                     type="search"
                     value={query}
                   />
                   {query ? (
                     <button
-                      aria-label="Limpiar búsqueda"
+                      aria-label={t('commonClearSearch')}
                       className="mkt-search__clear"
                       onClick={() => setQuery('')}
                       type="button"
@@ -420,17 +463,17 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                 <div data-testid="marketplace-sort-select">
                   <SelectMenu
                     className="mkt-sort-select"
-                    label="Ordenar galería"
+                    label={t('mktSortGalleryLabel')}
                     minWidth={210}
                     onSelect={(next) => setSortOrder(next as SortOrder)}
-                    panelTitle="Ordenar galería"
-                    rows={SORT_ROWS}
+                    panelTitle={t('mktSortGalleryLabel')}
+                    rows={sortRows}
                     triggerLabel={
                       sortOrder === 'name'
-                        ? 'Nombre A–Z'
+                        ? t('mktSortNameTitle')
                         : sortOrder === 'size'
-                          ? 'Más livianos'
-                          : 'Destacados'
+                          ? t('mktSortSizeTitle')
+                          : t('mktSortFeaturedTitle')
                     }
                     value={sortOrder}
                     variant="field"
@@ -442,7 +485,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
 
           {/* Slim Filter Chips (Gallery mode) */}
           {state.subTab === 'gallery' && state.pillar === 'layouts' && (
-            <div className="mkt-filter-bar" role="group" aria-label="Filtrar layouts por flujo">
+            <div className="mkt-filter-bar" role="group" aria-label={t('mktFilterLayoutsAria')}>
               {LAYOUT_FILTERS.map((chip) => (
                 <button
                   key={chip.id}
@@ -452,7 +495,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                   onClick={() => setLayoutFilter(chip.id)}
                   type="button"
                 >
-                  {chip.label}
+                  {t(chip.labelKey)}
                 </button>
               ))}
             </div>
@@ -460,7 +503,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
 
           {state.subTab === 'gallery' && state.pillar === 'mods' && (
             <div className="mkt-filter-bar mkt-filter-bar--split">
-              <div className="mkt-filter-group" role="group" aria-label="Categoría de mod">
+              <div className="mkt-filter-group" role="group" aria-label={t('mktFilterModCatAria')}>
                 {MOD_CATEGORY_FILTERS.map((chip) => (
                   <button
                     key={chip.id}
@@ -470,11 +513,11 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                     onClick={() => setModCategoryFilter(chip.id)}
                     type="button"
                   >
-                    {chip.label}
+                    {t(chip.labelKey)}
                   </button>
                 ))}
               </div>
-              <div className="mkt-filter-group" role="group" aria-label="Región de mod">
+              <div className="mkt-filter-group" role="group" aria-label={t('mktFilterModRegionAria')}>
                 {MOD_REGION_FILTERS.map((chip) => (
                   <button
                     key={chip.id}
@@ -484,7 +527,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                     onClick={() => setModRegionFilter(chip.id)}
                     type="button"
                   >
-                    {chip.label}
+                    {t(chip.labelKey)}
                   </button>
                 ))}
               </div>
@@ -495,7 +538,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
             <div className="mkt-banner mkt-banner--error" role="alert">
               <span>{state.actionError}</span>
               <button
-                aria-label="Cerrar error"
+                aria-label={t('mktDismissErrorAria')}
                 className="mkt-banner__close"
                 onClick={() => state.setActionError(null)}
                 type="button"
@@ -509,7 +552,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
             <div className="mkt-banner" role="status">
               <span>{state.fallbackNotice}</span>
               <button
-                aria-label="Cerrar aviso"
+                aria-label={t('mktDismissNoticeAria')}
                 className="mkt-banner__close"
                 onClick={state.clearFallbackNotice}
                 type="button"
@@ -525,18 +568,23 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
               {galleryLayoutCards.includeDefault && (
                 <MarketplaceLayoutTile
                   author="Kite Code"
-                  badge={state.isLayoutActiveForScope(DEFAULT_KITE_TEMPLATE.id) ? 'Activo' : 'Integrado'}
+                  badge={
+                    state.isLayoutActiveForScope(DEFAULT_KITE_TEMPLATE.id)
+                      ? t('mktBadgeActive')
+                      : t('mktBadgeBuiltIn')
+                  }
                   badgeTone={state.isLayoutActiveForScope(DEFAULT_KITE_TEMPLATE.id) ? 'active' : 'official'}
                   id={DEFAULT_KITE_TEMPLATE.id}
                   layout={DEFAULT_KITE_TEMPLATE.layout}
-                  metaPill="Base"
+                  metaPill={t('mktMetaBase')}
                   name={DEFAULT_KITE_TEMPLATE.name}
                   onOpenDetail={() =>
                     state.openQuickPreview('layouts-catalog', galleryLayoutPreviewIds, DEFAULT_KITE_TEMPLATE.id)
                   }
+                  previewImageSha256={DEFAULT_KITE_TEMPLATE.preview.previewImageSha256}
                   previewImageUrl={DEFAULT_KITE_TEMPLATE.preview.previewImageUrl}
                   previewImages={DEFAULT_KITE_TEMPLATE.preview.previewImages}
-                  subtitle="Diseño base limpio"
+                  subtitle={t('mktDefaultLayoutSubtitle')}
                   swatches={DEFAULT_KITE_TEMPLATE.preview.swatches}
                   wireframe={{}}
                 />
@@ -545,11 +593,11 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
               {galleryLayoutCards.entries.map((entry) => {
                 const isActive = state.isLayoutActiveForScope(entry.id);
                 const badge = isActive
-                  ? 'Activo'
+                  ? t('mktBadgeActive')
                   : entry.updateAvailable
-                    ? 'Actualización'
+                    ? t('mktBadgeUpdate')
                     : entry.installed
-                      ? 'Instalado'
+                      ? t('mktBadgeInstalled')
                       : null;
                 const badgeTone = isActive
                   ? 'active'
@@ -557,7 +605,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                     ? 'update'
                     : 'installed';
                 const subtitle =
-                  entry.tags.slice(0, 2).join(' · ') || 'Layout estructural';
+                  entry.tags.slice(0, 2).join(' · ') || t('mktCatalogLayoutFallbackSubtitle');
                 return (
                   <MarketplaceLayoutTile
                     key={entry.id}
@@ -571,6 +619,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                     onOpenDetail={() =>
                       state.openQuickPreview('layouts-catalog', galleryLayoutPreviewIds, entry.id)
                     }
+                    previewImageSha256={entry.previewImageSha256}
                     previewImageUrl={entry.previewImageUrl}
                     previewImages={entry.previewImages}
                     subtitle={subtitle}
@@ -583,7 +632,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
               {!galleryLayoutCards.includeDefault && galleryLayoutCards.entries.length === 0 && (
                 <div className="mkt-empty">
                   <Sparkles aria-hidden="true" size={18} />
-                  <p>No encontramos layouts con ese filtro.</p>
+                  <p>{t('mktEmptyLayouts')}</p>
                   <button
                     className="secondary-button"
                     onClick={() => {
@@ -592,7 +641,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                     }}
                     type="button"
                   >
-                    Restablecer filtros
+                    {t('commonResetFilters')}
                   </button>
                 </div>
               )}
@@ -610,7 +659,13 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                   role="status"
                 >
                   <span>
-                    {`Detectamos ${legacyPacks.length} pack${legacyPacks.length === 1 ? '' : 's'} legacy v1 (${legacyPacks.map((p) => p.name).join(', ')}) reemplazados por los layouts estructurales v2.`}
+                    {t(
+                      legacyPacks.length === 1 ? 'mktLegacyBannerOne' : 'mktLegacyBannerMany',
+                      {
+                        count: legacyPacks.length,
+                        names: legacyPacks.map((p) => p.name).join(', '),
+                      },
+                    )}
                   </span>
                   <button
                     className="secondary-button"
@@ -619,7 +674,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                     onClick={() => void state.handleCleanupLegacyLayouts(legacyPacks.map((p) => p.id))}
                     type="button"
                   >
-                    Limpiar packs legacy
+                    {t('mktLegacyCleanupBtn')}
                   </button>
                 </div>
               )}
@@ -633,7 +688,11 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
               />
               <div className="mkt-installed-grid" data-testid="marketplace-installed-layouts-grid">
                 <DefaultTemplateCard
-                  applyLabel={state.selectedScope === 'global' ? 'Restablecer a Default' : 'Aplicar Default'}
+                  applyLabel={
+                    state.selectedScope === 'global'
+                      ? t('mktResetToDefault')
+                      : t('mktApplyDefault')
+                  }
                   busy={state.busyPackId !== null}
                   isActive={state.isLayoutActiveForScope(DEFAULT_KITE_TEMPLATE.id)}
                   onApply={() => void state.handleApplyLayout(DEFAULT_KITE_TEMPLATE.id)}
@@ -678,14 +737,14 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                 const badge =
                   item.kind === 'builtin'
                     ? item.isEnabled
-                      ? 'Activo'
-                      : 'Oficial'
+                      ? t('mktBadgeActive')
+                      : t('mktBadgeOfficial')
                     : item.hasUpdate
-                      ? 'Actualización'
+                      ? t('mktBadgeUpdate')
                       : item.isEnabled
-                        ? 'Activo'
+                        ? t('mktBadgeActive')
                         : item.isInstalled
-                          ? 'Instalado'
+                          ? t('mktBadgeInstalled')
                           : null;
                 const badgeTone =
                   item.isEnabled
@@ -699,6 +758,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                   <MarketplaceModTile
                     key={item.id}
                     allowedRegions={item.allowedRegions}
+                    allowedSlots={item.allowedSlots}
                     author={item.author}
                     badge={badge}
                     badgeTone={badgeTone}
@@ -716,6 +776,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                         item.id
                       )
                     }
+                    previewImageSha256={item.previewImageSha256}
                     previewImageUrl={item.previewImageUrl}
                     previewImages={item.previewImages}
                     runtimeKind={item.runtimeKind}
@@ -726,7 +787,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
               {filteredGalleryMods.length === 0 && (
                 <div className="mkt-empty">
                   <Sparkles aria-hidden="true" size={18} />
-                  <p>No encontramos mods con ese filtro.</p>
+                  <p>{t('mktEmptyMods')}</p>
                   <button
                     className="secondary-button"
                     onClick={() => {
@@ -736,7 +797,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
                     }}
                     type="button"
                   >
-                    Restablecer filtros
+                    {t('commonResetFilters')}
                   </button>
                 </div>
               )}

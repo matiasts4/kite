@@ -13,6 +13,8 @@ import {
   type WorkspaceScriptCategory,
   type WorkspaceScriptEntry,
 } from '../../../lib/ipc/workspaceMods';
+import { useMessages } from '../../../lib/i18n';
+import { modsSecondaryAndArgosUiMessages } from '../../../lib/i18n/messages/modsSecondaryAndArgosUi';
 import { readModState, writeModState } from '../../../lib/ipc/modCatalog';
 import { dispatchModIntent } from '../../../lib/mods/modIntentDispatcher';
 import type { ModRendererProps } from '../../../lib/mods/modRendererRegistry';
@@ -23,13 +25,13 @@ import './interactive-mods-v3.css';
 
 type ScriptFilter = 'all' | WorkspaceScriptCategory;
 
-const FILTER_LABELS: ReadonlyArray<{ id: ScriptFilter; label: string }> = [
-  { id: 'all', label: 'Todos' },
-  { id: 'dev', label: 'Dev' },
-  { id: 'test', label: 'Test' },
-  { id: 'build', label: 'Build' },
-  { id: 'lint', label: 'Lint' },
-];
+const FILTER_LABEL_KEYS = [
+  { id: 'all', labelKey: 'scriptsRunnerFilterAll' },
+  { id: 'dev', labelKey: 'scriptsRunnerFilterDev' },
+  { id: 'test', labelKey: 'scriptsRunnerFilterTest' },
+  { id: 'build', labelKey: 'scriptsRunnerFilterBuild' },
+  { id: 'lint', labelKey: 'scriptsRunnerFilterLint' },
+] as const satisfies ReadonlyArray<{ id: ScriptFilter; labelKey: string }>;
 
 const FALLBACK_SCRIPTS: readonly WorkspaceScriptEntry[] = [
   { id: 'npm:dev', name: 'dev', command: 'npm run dev', runner: 'npm', sourceFile: 'package.json', category: 'dev' },
@@ -63,6 +65,7 @@ export const ScriptsRunnerMod: React.FC<ModRendererProps> = ({
   onAction,
   onOpenInDock,
 }) => {
+  const { t } = useMessages(modsSecondaryAndArgosUiMessages);
   const git = useModHostSlice('git');
   const workspacePath = useMemo(() => resolveActiveWorkspacePath(git.worktrees), [git.worktrees]);
   const showCargo = config?.showCargoTargets !== false;
@@ -162,7 +165,7 @@ export const ScriptsRunnerMod: React.FC<ModRendererProps> = ({
     dispatchModIntent(
       {
         type: 'prompt.insert',
-        text: `Ejecuta \`${entry.command}\` en el workspace y si falla, diagnostica la causa raíz y proponé el fix.`,
+        text: t('scriptsRunnerAskPrompt', { command: entry.command }),
       },
       intentOpts
     );
@@ -177,7 +180,7 @@ export const ScriptsRunnerMod: React.FC<ModRendererProps> = ({
             key={entry.id}
             className="imv3-composer-chip"
             onClick={() => handleAskAgentRun(entry)}
-            title={`Pedir al agente ejecutar ${entry.command}`}
+            title={t('scriptsRunnerAskTitle', { command: entry.command })}
             type="button"
           >
             <Play aria-hidden="true" size={10} />
@@ -194,11 +197,11 @@ export const ScriptsRunnerMod: React.FC<ModRendererProps> = ({
         <div className="imv3-sidebar-head">
           <span className="imv3-sidebar-title">
             <Flame aria-hidden="true" size={12} />
-            <span>Scripts ({effectiveScripts.length})</span>
+            <span>{t('scriptsRunnerSidebarTitle', { count: effectiveScripts.length })}</span>
           </span>
           {onOpenInDock && (
             <button className="imv3-link-btn" onClick={onOpenInDock} type="button">
-              Abrir
+              {t('open')}
             </button>
           )}
         </div>
@@ -208,7 +211,7 @@ export const ScriptsRunnerMod: React.FC<ModRendererProps> = ({
               <span className="imv3-runner-tag">{entry.runner}</span>
               <span className="imv3-row-label">{entry.name}</span>
               <button
-                aria-label={`Ejecutar ${entry.name}`}
+                aria-label={t('scriptsRunnerRunAria', { name: entry.name })}
                 className="imv3-mini-icon-btn"
                 onClick={() => handleRunInTerminal(entry)}
                 title={entry.command}
@@ -228,7 +231,7 @@ export const ScriptsRunnerMod: React.FC<ModRendererProps> = ({
       <PanelHeader
         actions={
           <button
-            aria-label="Actualizar scripts"
+            aria-label={t('scriptsRunnerRefreshAria')}
             className="hum-btn"
             disabled={loading}
             onClick={() => void loadScripts()}
@@ -238,24 +241,27 @@ export const ScriptsRunnerMod: React.FC<ModRendererProps> = ({
           </button>
         }
         icon={<Terminal size={15} />}
-        subtitle={`${effectiveScripts.length} scripts detectados en ${git.workspaceName || 'workspace'}`}
-        title="Ejecutor de Scripts"
+        subtitle={t('scriptsRunnerSubtitle', {
+          count: effectiveScripts.length,
+          workspace: git.workspaceName || t('scriptsRunnerWorkspaceFallback'),
+        })}
+        title={t('scriptsRunnerTitle')}
       />
 
       <div className="imv3-toolbar">
         <label className="imv3-search">
           <Search aria-hidden="true" size={12} />
           <input
-            aria-label="Buscar script"
+            aria-label={t('scriptsRunnerSearchAria')}
             className="imv3-search__input"
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filtrar scripts..."
+            placeholder={t('scriptsRunnerSearchPlaceholder')}
             type="search"
             value={query}
           />
         </label>
-        <div className="hum-filter-row" role="group" aria-label="Filtrar categoría">
-          {FILTER_LABELS.map((item) => (
+        <div className="hum-filter-row" role="group" aria-label={t('scriptsRunnerFilterAria')}>
+          {FILTER_LABEL_KEYS.map((item) => (
             <button
               key={item.id}
               aria-pressed={filter === item.id}
@@ -263,7 +269,7 @@ export const ScriptsRunnerMod: React.FC<ModRendererProps> = ({
               onClick={() => setFilter(item.id)}
               type="button"
             >
-              {item.label}
+              {t(item.labelKey)}
             </button>
           ))}
         </div>
@@ -289,7 +295,11 @@ export const ScriptsRunnerMod: React.FC<ModRendererProps> = ({
                     </div>
                   </div>
                   <button
-                    aria-label={isFav ? `Quitar favorito ${entry.name}` : `Fijar ${entry.name}`}
+                    aria-label={
+                      isFav
+                        ? t('scriptsRunnerUnpinAria', { name: entry.name })
+                        : t('scriptsRunnerPinAria', { name: entry.name })
+                    }
                     aria-pressed={isFav}
                     className={`imv3-star-btn${isFav ? ' imv3-star-btn--active' : ''}`}
                     onClick={() => toggleFavorite(entry.id)}
@@ -305,7 +315,7 @@ export const ScriptsRunnerMod: React.FC<ModRendererProps> = ({
                     type="button"
                   >
                     <Play aria-hidden="true" size={11} />
-                    <span>Terminal</span>
+                    <span>{t('scriptsRunnerTerminalBtn')}</span>
                   </button>
                   <button
                     className="hum-btn hum-btn--accent"
@@ -313,7 +323,7 @@ export const ScriptsRunnerMod: React.FC<ModRendererProps> = ({
                     type="button"
                   >
                     <MessageSquarePlus aria-hidden="true" size={11} />
-                    <span>Pedir al agente</span>
+                    <span>{t('scriptsRunnerAskAgentBtn')}</span>
                   </button>
                 </div>
               </li>

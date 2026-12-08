@@ -127,9 +127,9 @@
     "appearanceMode": "dark",
     "darkThemeId": "aurora-studio",
     "accent": "#f59e0b",
-    "translucent": true,
-    "opacity": 84,
-    "blur": 16,
-    "contrast": 58
+    "surfaceTranslucent": true,
+    "surfaceOpacity": 84,
+    "surfaceBlur": 16,
+    "surfaceContrast": 58
   }
 }

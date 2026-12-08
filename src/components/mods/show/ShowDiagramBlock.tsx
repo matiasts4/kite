@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import { modsPrimaryMessages } from '../../../lib/i18n/messages/modsPrimary';
 import {
   buildFlowGraph,
   detectMermaidKind,
@@ -216,45 +218,48 @@ export const DiagramToolbarControls: React.FC<{
   groupLabel,
   outLabel,
   inLabel,
-}) => (
-  <div className="show-row show-row--wrap">
-    <div className="show-zoom-group" role="group" aria-label={groupLabel}>
-      <button type="button" className="show-zoom-btn" onClick={onReset} disabled={zoom === 1}>
-        Ajustar
-      </button>
+}) => {
+  const { t } = useMessages(modsPrimaryMessages);
+  return (
+    <div className="show-row show-row--wrap">
+      <div className="show-zoom-group" role="group" aria-label={groupLabel}>
+        <button type="button" className="show-zoom-btn" onClick={onReset} disabled={zoom === 1}>
+          {t('showDiagramFit')}
+        </button>
+        <button
+          type="button"
+          className="show-zoom-btn"
+          onClick={onZoomOut}
+          disabled={zoom <= DIAGRAM_MIN_ZOOM}
+          aria-label={outLabel}
+        >
+          −
+        </button>
+        <span className="show-zoom-pct">{Math.round(zoom * 100)}%</span>
+        <button
+          type="button"
+          className="show-zoom-btn"
+          onClick={onZoomIn}
+          disabled={zoom >= DIAGRAM_MAX_ZOOM}
+          aria-label={inLabel}
+        >
+          +
+        </button>
+      </div>
+
       <button
         type="button"
-        className="show-zoom-btn"
-        onClick={onZoomOut}
-        disabled={zoom <= DIAGRAM_MIN_ZOOM}
-        aria-label={outLabel}
+        className={`show-table__btn show-diagram__copy-btn${copiedSvg ? ' show-table__btn--ok' : ''}`}
+        onClick={onCopySvg}
+        data-testid={copyTestId}
+        title={t('showDiagramCopySvgTitle')}
       >
-        −
-      </button>
-      <span className="show-zoom-pct">{Math.round(zoom * 100)}%</span>
-      <button
-        type="button"
-        className="show-zoom-btn"
-        onClick={onZoomIn}
-        disabled={zoom >= DIAGRAM_MAX_ZOOM}
-        aria-label={inLabel}
-      >
-        +
+        {copiedSvg ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+        <span>{copiedSvg ? t('copied') : t('showDiagramCopySvg')}</span>
       </button>
     </div>
-
-    <button
-      type="button"
-      className={`show-table__btn show-diagram__copy-btn${copiedSvg ? ' show-table__btn--ok' : ''}`}
-      onClick={onCopySvg}
-      data-testid={copyTestId}
-      title="Copiar SVG (Ctrl + rueda para zoom, arrastra para mover)"
-    >
-      {copiedSvg ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
-      <span>{copiedSvg ? 'Copiado' : 'Copiar SVG'}</span>
-    </button>
-  </div>
-);
+  );
+};
 
 const FlowDiagramSvg: React.FC<{
   layout: LaidOutGraph;
@@ -262,6 +267,7 @@ const FlowDiagramSvg: React.FC<{
   uid: string;
   svgRef: React.RefObject<SVGSVGElement>;
 }> = ({ layout, zoom, uid, svgRef }) => {
+  const { t } = useMessages(modsPrimaryMessages);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const arrowId = `${uid}-arrow`;
   const svgW = Math.max(240, Math.round(layout.width * zoom));
@@ -278,7 +284,7 @@ const FlowDiagramSvg: React.FC<{
       height={svgH}
       viewBox={`${layout.minX} ${layout.minY} ${Math.max(1, layout.width)} ${Math.max(1, layout.height)}`}
       role="img"
-      aria-label={layout.title || 'Flow diagram'}
+      aria-label={layout.title || t('showDiagramFlowAria')}
       data-testid="show-diagram-flow-svg"
     >
       <defs>
@@ -368,6 +374,7 @@ const SequenceDiagramSvg: React.FC<{
   uid: string;
   svgRef: React.RefObject<SVGSVGElement>;
 }> = ({ layout, zoom, uid, svgRef }) => {
+  const { t } = useMessages(modsPrimaryMessages);
   const arrowId = `${uid}-seq-arrow`;
   const svgW = Math.max(280, Math.round(layout.width * zoom));
   const svgH = Math.max(140, Math.round(layout.height * zoom));
@@ -380,7 +387,7 @@ const SequenceDiagramSvg: React.FC<{
       height={svgH}
       viewBox={`0 0 ${Math.max(1, layout.width)} ${Math.max(1, layout.height)}`}
       role="img"
-      aria-label={layout.title || 'Sequence diagram'}
+      aria-label={layout.title || t('showDiagramSequenceAria')}
       data-testid="show-diagram-sequence-svg"
     >
       <defs>
@@ -490,6 +497,7 @@ const SequenceDiagramSvg: React.FC<{
 };
 
 export const ShowDiagramBlock: React.FC<ShowDiagramBlockProps> = ({ block }) => {
+  const { t } = useMessages(modsPrimaryMessages);
   const uid = useId().replace(/:/g, '');
   const {
     zoom,
@@ -525,7 +533,11 @@ export const ShowDiagramBlock: React.FC<ShowDiagramBlockProps> = ({ block }) => 
   }, [block]);
 
   const badgeLabel =
-    block.type === 'flow' ? 'Flujo' : block.type === 'sequence' ? 'Secuencia' : 'Mermaid';
+    block.type === 'flow'
+      ? t('showBlockTypeFlow')
+      : block.type === 'sequence'
+        ? t('showBlockTypeSequence')
+        : t('showBlockTypeMermaid');
 
   return (
     <section className="show-block show-diagram" data-testid="show-diagram-block">
@@ -544,16 +556,16 @@ export const ShowDiagramBlock: React.FC<ShowDiagramBlockProps> = ({ block }) => 
             onCopySvg={() => void handleCopySvg()}
             copiedSvg={copiedSvg}
             copyTestId="show-diagram-copy-svg"
-            groupLabel="Zoom de diagrama"
-            outLabel="Alejar diagrama"
-            inLabel="Acercar diagrama"
+            groupLabel={t('showDiagramZoomGroup')}
+            outLabel={t('showDiagramZoomOut')}
+            inLabel={t('showDiagramZoomIn')}
           />
         ) : null}
       </header>
 
       {resolved.kind === 'unsupported' ? (
         <div className="show-diagram__fallback" data-testid="show-diagram-fallback">
-          <span>Este tipo de diagrama Mermaid aún no cuenta con renderizador vectorial nativo.</span>
+          <span>{t('showDiagramUnsupported')}</span>
           <pre className="show-diagram__fallback-code">{resolved.code}</pre>
         </div>
       ) : (

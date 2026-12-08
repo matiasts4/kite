@@ -1,4 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useMessages, type MessageParams } from '../../../lib/i18n';
+import {
+  settingsCustomizationMessages,
+  type SettingsCustomizationMessageKey,
+} from '../../../lib/i18n/messages/settingsCustomization';
 import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
 import { useAppTemplate } from '../../app/useAppTemplate';
 import {
@@ -82,7 +87,12 @@ function patchCatalogInstallState<
   );
 }
 
+type ActionErrorState =
+  | { key: SettingsCustomizationMessageKey; params?: MessageParams }
+  | { raw: string };
+
 export const TemplateMarketplaceSection: React.FC = () => {
+  const { t } = useMessages(settingsCustomizationMessages);
   const {
     activeTemplate,
     activeTemplateId,
@@ -140,7 +150,7 @@ export const TemplateMarketplaceSection: React.FC = () => {
   const modsHydratedRef = useRef<boolean>(false);
 
   const [busyPackId, setBusyPackId] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<ActionErrorState | null>(null);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [quickPreview, setQuickPreview] = useState<QuickPreviewState | null>(null);
 
@@ -155,7 +165,7 @@ export const TemplateMarketplaceSection: React.FC = () => {
         console.warn('[TemplateMarketplaceSection] Failed loading installed layouts:', err);
         if (!cancelled) {
           setActionError(
-            err instanceof Error ? err.message : 'No se pudieron listar los layouts instalados.'
+            err instanceof Error ? { raw: err.message } : { key: 'errListInstalledLayouts' }
           );
         }
       } finally {
@@ -224,7 +234,7 @@ export const TemplateMarketplaceSection: React.FC = () => {
     } catch (err) {
       console.warn('[TemplateMarketplaceSection] Failed loading installed mods:', err);
       setActionError(
-        err instanceof Error ? err.message : 'No se pudieron cargar los mods instalados.'
+        err instanceof Error ? { raw: err.message } : { key: 'errLoadInstalledMods' }
       );
     } finally {
       setInstalledModsLoading(false);
@@ -240,7 +250,7 @@ export const TemplateMarketplaceSection: React.FC = () => {
     } catch (err) {
       console.warn('[TemplateMarketplaceSection] Failed fetching layout catalog:', err);
       setActionError(
-        err instanceof Error ? err.message : 'No se pudo consultar el catálogo de layouts.'
+        err instanceof Error ? { raw: err.message } : { key: 'errFetchLayoutCatalog' }
       );
     } finally {
       setLayoutCatalogLoading(false);
@@ -255,7 +265,7 @@ export const TemplateMarketplaceSection: React.FC = () => {
     } catch (err) {
       console.warn('[TemplateMarketplaceSection] Failed fetching mod catalog:', err);
       setActionError(
-        err instanceof Error ? err.message : 'No se pudo consultar el catálogo de mods.'
+        err instanceof Error ? { raw: err.message } : { key: 'errFetchModCatalog' }
       );
     } finally {
       setModCatalogLoading(false);
@@ -430,7 +440,7 @@ export const TemplateMarketplaceSection: React.FC = () => {
       if (shouldApplyImmediatelyForScope()) {
         const outcome = await applyTemplate(id);
         if (!outcome.ok && outcome.errors?.length) {
-          setActionError(outcome.errors.join(' '));
+          setActionError({ raw: outcome.errors.join(' ') });
           return;
         }
       }
@@ -438,7 +448,7 @@ export const TemplateMarketplaceSection: React.FC = () => {
       await applyCompanionsIfOptedIn(resolvedManifest, optIns);
     } catch (err) {
       console.warn(`[TemplateMarketplaceSection] Failed applying layout '${id}':`, err);
-      setActionError(err instanceof Error ? err.message : 'No se pudo aplicar el layout.');
+      setActionError(err instanceof Error ? { raw: err.message } : { key: 'errApplyLayout' });
     } finally {
       setBusyPackId(null);
     }
@@ -484,17 +494,19 @@ export const TemplateMarketplaceSection: React.FC = () => {
     try {
       const manifest = await loadInstalledTemplateForRuntime(id);
       if (!manifest) {
-        setActionError(`No se pudo cargar el manifiesto válido para "${name}".`);
+        setActionError({ key: 'errInvalidLayoutManifest', params: { name } });
         return;
       }
       const res = launchPreviewWithHud(manifest);
       if (!res.ok) {
-        setActionError(res.errors?.join(' ') ?? 'El layout no superó la validación de diseño.');
+        setActionError(
+          res.errors?.length ? { raw: res.errors.join(' ') } : { key: 'errLayoutValidation' }
+        );
       }
     } catch (err) {
       console.warn(`[TemplateMarketplaceSection] Failed previewing layout '${id}':`, err);
       setActionError(
-        err instanceof Error ? err.message : 'No se pudo iniciar la vista previa del layout.'
+        err instanceof Error ? { raw: err.message } : { key: 'errStartPreview' }
       );
     } finally {
       setBusyPackId(null);
@@ -513,17 +525,25 @@ export const TemplateMarketplaceSection: React.FC = () => {
       if (previewAfter) {
         const manifest = await loadInstalledTemplateForRuntime(dto.id);
         if (!manifest) {
-          setActionError(`Paquete "${dto.name}" instalado, pero no se pudo cargar para vista previa.`);
+          setActionError({ key: 'errLoadPreviewAfterInstall', params: { name: dto.name } });
           return;
         }
         const previewRes = launchPreviewWithHud(manifest);
         if (!previewRes.ok) {
-          setActionError(previewRes.errors?.join(' ') ?? 'El paquete instalado no superó la validación.');
+          setActionError(
+            previewRes.errors?.length
+              ? { raw: previewRes.errors.join(' ') }
+              : { key: 'errInstalledPackValidation' }
+          );
         }
       }
     } catch (err) {
       console.warn(`[TemplateMarketplaceSection] Failed installing layout '${entry.id}':`, err);
-      setActionError(err instanceof Error ? err.message : `No se pudo descargar "${entry.name}".`);
+      setActionError(
+        err instanceof Error
+          ? { raw: err.message }
+          : { key: 'errDownloadPack', params: { name: entry.name } }
+      );
     } finally {
       setBusyPackId(null);
     }
@@ -554,7 +574,7 @@ export const TemplateMarketplaceSection: React.FC = () => {
       else if (isPreviewing && previewTemplateManifest?.id === id) handleRevertPreview();
     } catch (err) {
       console.warn(`[TemplateMarketplaceSection] Failed uninstalling layout '${id}':`, err);
-      setActionError(err instanceof Error ? err.message : 'No se pudo eliminar el layout.');
+      setActionError(err instanceof Error ? { raw: err.message } : { key: 'errUninstallLayout' });
     } finally {
       setBusyPackId(null);
     }
@@ -574,7 +594,7 @@ export const TemplateMarketplaceSection: React.FC = () => {
       const dto = await installModPack(entry.id);
       const manifest = await loadInstalledModForRuntime(dto.id);
       if (!manifest) {
-        setActionError(`Mod "${dto.name}" instalado, pero su manifiesto no superó la validación.`);
+        setActionError({ key: 'errModManifestValidation', params: { name: dto.name } });
         return;
       }
       const regRes = registerInstalledMod(manifest, {
@@ -582,7 +602,7 @@ export const TemplateMarketplaceSection: React.FC = () => {
         sha256: dto.sha256,
       });
       if (!regRes.ok) {
-        setActionError(regRes.errors.join(' '));
+        setActionError({ raw: regRes.errors.join(' ') });
         return;
       }
       setInstalledModsDto((prev) => [...prev.filter((item) => item.id !== dto.id), dto]);
@@ -592,7 +612,11 @@ export const TemplateMarketplaceSection: React.FC = () => {
       if (enableAfter) enableRegionMod(dto.id, manifest.defaultRegion);
     } catch (err) {
       console.warn(`[TemplateMarketplaceSection] Failed installing mod '${entry.id}':`, err);
-      setActionError(err instanceof Error ? err.message : `No se pudo instalar "${entry.name}".`);
+      setActionError(
+        err instanceof Error
+          ? { raw: err.message }
+          : { key: 'errInstallMod', params: { name: entry.name } }
+      );
     } finally {
       setBusyPackId(null);
     }
@@ -611,7 +635,7 @@ export const TemplateMarketplaceSection: React.FC = () => {
       );
     } catch (err) {
       console.warn(`[TemplateMarketplaceSection] Failed uninstalling mod '${id}':`, err);
-      setActionError(err instanceof Error ? err.message : 'No se pudo eliminar el mod.');
+      setActionError(err instanceof Error ? { raw: err.message } : { key: 'errUninstallMod' });
     } finally {
       setBusyPackId(null);
     }
@@ -672,12 +696,9 @@ export const TemplateMarketplaceSection: React.FC = () => {
       <div className="tpl-marketplace__header-row">
         <div className="tpl-marketplace__header-copy">
           <h2 className="settings-group__title" id="visual-templates-heading">
-            Galería de Layouts y Mods
+            {t('galleryTitle')}
           </h2>
-          <p className="tpl-marketplace__subtitle">
-            Cambia la disposición estructural del espacio de trabajo y acopla mods declarativos,
-            interactivos o aislados (sidecar/MCP) por región.
-          </p>
+          <p className="tpl-marketplace__subtitle">{t('gallerySubtitle')}</p>
         </div>
 
         <div className="tpl-marketplace__toolbar-right">
@@ -688,10 +709,10 @@ export const TemplateMarketplaceSection: React.FC = () => {
             type="button"
           >
             <SparklesIcon aria-hidden="true" size={13} />
-            <span>Abrir Galería completa</span>
+            <span>{t('openFullGallery')}</span>
           </button>
 
-          <fieldset aria-label="Categoría de galería" className="ui-segmented">
+          <fieldset aria-label={t('galleryCategoryAria')} className="ui-segmented">
             <button
               aria-pressed={pillar === 'layouts'}
               className="ui-segmented__item"
@@ -700,7 +721,7 @@ export const TemplateMarketplaceSection: React.FC = () => {
               type="button"
             >
               {pillar === 'layouts' && <SegmentedIndicator group="settings-gallery-pillar" />}
-              <span>Layouts</span>
+              <span>{t('pillarLayouts')}</span>
             </button>
             <button
               aria-pressed={pillar === 'mods'}
@@ -710,14 +731,14 @@ export const TemplateMarketplaceSection: React.FC = () => {
               type="button"
             >
               {pillar === 'mods' && <SegmentedIndicator group="settings-gallery-pillar" />}
-              <span>Mods</span>
+              <span>{t('pillarMods')}</span>
             </button>
           </fieldset>
         </div>
       </div>
 
       <div className="tpl-marketplace__controls-row">
-        <fieldset aria-label="Vista de galería" className="ui-segmented">
+        <fieldset aria-label={t('galleryViewAria')} className="ui-segmented">
           <button
             aria-pressed={subTab === 'installed'}
             className="ui-segmented__item"
@@ -725,7 +746,7 @@ export const TemplateMarketplaceSection: React.FC = () => {
             type="button"
           >
             {subTab === 'installed' && <SegmentedIndicator group="settings-gallery-subtab" />}
-            <span>Instalados</span>
+            <span>{t('subTabInstalled')}</span>
           </button>
           <button
             aria-pressed={subTab === 'gallery'}
@@ -734,7 +755,7 @@ export const TemplateMarketplaceSection: React.FC = () => {
             type="button"
           >
             {subTab === 'gallery' && <SegmentedIndicator group="settings-gallery-subtab" />}
-            <span>Galería</span>
+            <span>{t('subTabGallery')}</span>
           </button>
         </fieldset>
 
@@ -749,7 +770,7 @@ export const TemplateMarketplaceSection: React.FC = () => {
               }}
               type="button"
             >
-              <span>Restablecer a Default</span>
+              <span>{t('resetToDefault')}</span>
             </button>
           )}
           {subTab === 'gallery' && (
@@ -760,7 +781,7 @@ export const TemplateMarketplaceSection: React.FC = () => {
               type="button"
             >
               <RefreshCwIcon aria-hidden="true" size={13} />
-              <span>{activeRefreshLoading ? 'Actualizando...' : 'Actualizar catálogo'}</span>
+              <span>{activeRefreshLoading ? t('refreshingCatalog') : t('refreshCatalog')}</span>
             </button>
           )}
         </div>
@@ -780,38 +801,42 @@ export const TemplateMarketplaceSection: React.FC = () => {
       <div className="tpl-marketplace__info-strip" data-testid="template-memory-strip">
         <span className="tpl-marketplace__info-text">
           <SparklesIcon aria-hidden="true" size={12} />
-          <span>
-            {pillar === 'layouts'
-              ? 'Solo el layout activo se hidrata en memoria; los paquetes opcionales permanecen remotos hasta que los descargas.'
-              : 'Los mods declarativos, interactivos y aislados (sidecar/MCP) se proyectan solo en sus regiones o slots asignados (Dock, Barra lateral, Estado o Composer).'}
-          </span>
+          <span>{pillar === 'layouts' ? t('layoutsMemoryInfo') : t('modsMemoryInfo')}</span>
         </span>
         <span className="tpl-marketplace__footprint-pill">
           {pillar === 'layouts'
             ? installedLayouts.length === 0
-              ? '0 B extra en disco'
-              : `${installedLayouts.length} en disco · ${formatBytes(totalInstalledLayoutBytes)}`
+              ? t('zeroExtraDisk')
+              : t('layoutsOnDisk', {
+                  count: installedLayouts.length,
+                  size: formatBytes(totalInstalledLayoutBytes),
+                })
             : subTab === 'gallery'
-              ? `${modCatalog?.entries.length ?? 0} en galería · ${availableMods.length} instalados · ${enabledMods.length} activos`
-              : `${availableMods.length} instalados · ${enabledMods.length} activos · ${formatBytes(totalInstalledModBytes)}`}
+              ? t('modsCatalogFootprint', {
+                  catalog: modCatalog?.entries.length ?? 0,
+                  installed: availableMods.length,
+                  enabled: enabledMods.length,
+                })
+              : t('modsInstalledFootprint', {
+                  installed: availableMods.length,
+                  enabled: enabledMods.length,
+                  size: formatBytes(totalInstalledModBytes),
+                })}
         </span>
       </div>
 
       {isPreviewing && previewTemplateManifest && (
         <div
-          aria-label="Vista previa de layout activa"
+          aria-label={t('previewBannerAria')}
           className="tpl-marketplace__banner tpl-marketplace__banner--preview"
           data-testid="template-preview-banner"
           role="region"
         >
           <div className="tpl-marketplace__banner-copy">
             <span className="tpl-marketplace__banner-title">
-              Vista previa activa: {previewTemplateManifest.name}
+              {t('previewBannerTitle', { name: previewTemplateManifest.name })}
             </span>
-            <span>
-              Los cambios aún no se guardaron. Puedes confirmarlos o revertir sin perder tu
-              configuración.
-            </span>
+            <span>{t('previewBannerSubtitle')}</span>
           </div>
           <div className="tpl-marketplace__banner-actions">
             <button
@@ -820,7 +845,7 @@ export const TemplateMarketplaceSection: React.FC = () => {
               type="button"
             >
               <CheckIcon aria-hidden="true" size={12} />
-              <span>Confirmar y mantener</span>
+              <span>{t('confirmAndKeep')}</span>
             </button>
             <button
               className="secondary-button tpl-marketplace__banner-btn"
@@ -829,8 +854,8 @@ export const TemplateMarketplaceSection: React.FC = () => {
             >
               <span>
                 {activeTemplateId === DEFAULT_KITE_TEMPLATE.id
-                  ? 'Revertir al predeterminado'
-                  : 'Revertir al anterior'}
+                  ? t('revertToDefault')
+                  : t('revertToPrevious')}
               </span>
             </button>
             {activeTemplateId !== DEFAULT_KITE_TEMPLATE.id && (
@@ -843,7 +868,7 @@ export const TemplateMarketplaceSection: React.FC = () => {
                 }}
                 type="button"
               >
-                <span>Restablecer a Default</span>
+                <span>{t('resetToDefault')}</span>
               </button>
             )}
           </div>
@@ -860,13 +885,13 @@ export const TemplateMarketplaceSection: React.FC = () => {
             <span>{fallbackNotice}</span>
           </div>
           <button
-            aria-label="Descartar aviso de galería"
+            aria-label={t('dismissNoticeAria')}
             className="ghost-button tpl-marketplace__banner-btn"
             onClick={clearFallbackNotice}
             type="button"
           >
             <XIcon aria-hidden="true" size={12} />
-            <span>Cerrar</span>
+            <span>{t('closeAction')}</span>
           </button>
         </div>
       )}
@@ -879,10 +904,12 @@ export const TemplateMarketplaceSection: React.FC = () => {
         >
           <div className="tpl-marketplace__banner-copy">
             <AlertCircleIcon aria-hidden="true" size={14} />
-            <span className="tpl-marketplace__banner-title">{actionError}</span>
+            <span className="tpl-marketplace__banner-title">
+              {'key' in actionError ? t(actionError.key, actionError.params) : actionError.raw}
+            </span>
           </div>
           <button
-            aria-label="Cerrar error de galería"
+            aria-label={t('closeErrorAria')}
             className="ghost-button tpl-marketplace__banner-btn"
             onClick={() => setActionError(null)}
             type="button"

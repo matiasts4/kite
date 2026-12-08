@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import { ShowBlueprintBlock } from './ShowBlueprintBlock';
 import { ShowChartBlock } from './ShowChartBlock';
 import { ShowDiagramBlock } from './ShowDiagramBlock';
@@ -7,8 +8,13 @@ import { ShowStatsBlock } from './ShowStatsBlock';
 import { ShowTableBlock } from './ShowTableBlock';
 
 describe('Show Data & Diagram Blocks (T3 / S4)', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests();
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
+    resetAppLocaleForTests();
   });
 
   describe('ShowStatsBlock', () => {
@@ -99,8 +105,8 @@ describe('Show Data & Diagram Blocks (T3 / S4)', () => {
       expect(tooltip.textContent).toContain('1.2s');
 
       // Zoom in and reset
-      const zoomIn = screen.getByRole('button', { name: 'Acercar gráfico' });
-      const reset = screen.getByRole('button', { name: 'Restablecer' });
+      const zoomIn = screen.getByRole('button', { name: 'Zoom in chart' });
+      const reset = screen.getByRole('button', { name: 'Reset' });
       expect((reset as HTMLButtonElement).disabled).toBe(true);
       fireEvent.click(zoomIn);
       expect((reset as HTMLButtonElement).disabled).toBe(false);
@@ -131,7 +137,7 @@ describe('Show Data & Diagram Blocks (T3 / S4)', () => {
       expect(writeText).toHaveBeenCalledTimes(1);
       expect(writeText.mock.calls[0][0]).toContain('hora,api,worker');
       expect(writeText.mock.calls[0][0]).toContain('10:00,400,220');
-      expect(screen.getByTestId('show-chart-copy-csv').textContent).toContain('Copiado');
+      expect(screen.getByTestId('show-chart-copy-csv').textContent).toContain('Copied');
     });
 
     it('renders horizontal bar charts with showValues and stacked percent bar charts', () => {
@@ -229,7 +235,7 @@ describe('Show Data & Diagram Blocks (T3 / S4)', () => {
         />
       );
 
-      expect(screen.getByTestId('show-table-count').textContent).toBe('120 filas');
+      expect(screen.getByTestId('show-table-count').textContent).toBe('120 rows');
       expect(screen.getAllByTestId('show-table-row')).toHaveLength(100);
 
       // Show more expands windowed slice
@@ -242,7 +248,7 @@ describe('Show Data & Diagram Blocks (T3 / S4)', () => {
       expect(firstRowAsc.textContent).toContain('svc-120');
 
       // Search filter
-      const searchInput = screen.getByLabelText('Filtrar tabla');
+      const searchInput = screen.getByLabelText('Filter table');
       fireEvent.change(searchInput, { target: { value: 'svc-120' } });
       expect(screen.getAllByTestId('show-table-row')).toHaveLength(1);
       expect(screen.getByTestId('show-table-count').textContent).toBe('1 / 120');
@@ -252,7 +258,7 @@ describe('Show Data & Diagram Blocks (T3 / S4)', () => {
         fireEvent.click(screen.getByTestId('show-table-copy-csv'));
       });
       expect(writeText).toHaveBeenCalledWith('Servicio,Latencia\nsvc-120,10');
-      expect(screen.getByTestId('show-table-copy-csv').textContent).toContain('Copiado');
+      expect(screen.getByTestId('show-table-copy-csv').textContent).toContain('Copied');
     });
   });
 
@@ -283,7 +289,7 @@ describe('Show Data & Diagram Blocks (T3 / S4)', () => {
       expect(screen.getByText('OK')).toBeTruthy();
 
       // Zoom control
-      fireEvent.click(screen.getByRole('button', { name: 'Acercar diagrama' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Zoom in diagram' }));
       expect(screen.getByText('115%')).toBeTruthy();
 
       // Ctrl + wheel smooth zoom
@@ -302,7 +308,7 @@ describe('Show Data & Diagram Blocks (T3 / S4)', () => {
       });
       expect(writeText).toHaveBeenCalledTimes(1);
       expect(writeText.mock.calls[0][0]).toContain('<svg');
-      expect(screen.getByTestId('show-diagram-copy-svg').textContent).toContain('Copiado');
+      expect(screen.getByTestId('show-diagram-copy-svg').textContent).toContain('Copied');
 
       // Sequence diagram
       rerender(
@@ -363,12 +369,12 @@ describe('Show Data & Diagram Blocks (T3 / S4)', () => {
         />
       );
 
-      expect(screen.getByTestId('show-blueprint-meta').textContent).toContain('1 de 3 listos');
-      expect(screen.getByTestId('show-blueprint-meta').textContent).toContain('ahora: UI Bloques');
+      expect(screen.getByTestId('show-blueprint-meta').textContent).toContain('1 of 3 done');
+      expect(screen.getByTestId('show-blueprint-meta').textContent).toContain('now: UI Bloques');
       expect(screen.getByTestId('show-blueprint-pct').textContent).toBe('33%');
-      expect(screen.getByText('Completado')).toBeTruthy();
-      expect(screen.getByText('En progreso')).toBeTruthy();
-      expect(screen.getByText('Pendiente')).toBeTruthy();
+      expect(screen.getByText('Completed')).toBeTruthy();
+      expect(screen.getByText('In progress')).toBeTruthy();
+      expect(screen.getByText('Pending')).toBeTruthy();
 
       // Drag-to-pan on canvas (>4px delta) should pan scroll position and suppress accidental node click
       const bpCanvas = screen.getByTestId('show-blueprint-block').querySelector('.show-diagram__canvas') as HTMLDivElement;
@@ -388,11 +394,11 @@ describe('Show Data & Diagram Blocks (T3 / S4)', () => {
       // Click node B to open inline Change Request Composer
       fireEvent.click(screen.getByTestId('show-blueprint-node-B'));
       const composer = screen.getByTestId('show-blueprint-composer');
-      expect(composer.textContent).toContain('¿Qué debería cambiar en «UI Bloques»?');
+      expect(composer.textContent).toContain('What should change in "UI Bloques"?');
 
-      const input = screen.getByPlaceholderText(/Describe el ajuste/i);
+      const input = screen.getByPlaceholderText(/Describe the adjustment/i);
       fireEvent.change(input, { target: { value: 'Agregar soporte para tooltips táctiles' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Enviar' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }));
 
       await waitFor(() => {
         expect(onSubmitNodeRequest).toHaveBeenCalledWith(
@@ -414,6 +420,42 @@ describe('Show Data & Diagram Blocks (T3 / S4)', () => {
       });
       expect(writeText).toHaveBeenCalledTimes(1);
       expect(writeText.mock.calls[0][0]).toContain('<svg');
+    });
+
+    it('switches ShowData and ShowBlueprint block UI labels live between en and es', () => {
+      render(
+        <>
+          <ShowTableBlock
+            block={{
+              type: 'table',
+              columns: ['Name'],
+              rows: [['api']],
+            }}
+          />
+          <ShowBlueprintBlock
+            block={{
+              type: 'blueprint',
+              code: 'flowchart TD\nA[Start]:::done --> B[Next]:::todo',
+            }}
+          />
+        </>
+      );
+
+      expect(screen.getByTestId('show-table-count').textContent).toBe('1 row');
+      expect(screen.getByText('Completed')).toBeTruthy();
+
+      act(() => {
+        setAppLocale('es');
+      });
+
+      expect(screen.getByTestId('show-table-count').textContent).toBe('1 fila');
+      expect(screen.getByText('Completado')).toBeTruthy();
+
+      act(() => {
+        setAppLocale('en');
+      });
+
+      expect(screen.getByTestId('show-table-count').textContent).toBe('1 row');
     });
   });
 });

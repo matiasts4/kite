@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MarketplaceView } from './MarketplaceView';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import { clearGalleryPreviewImageCacheForTests } from '../settings/useGalleryPreviewImage';
 import { resetLayoutPreferencesForTests, resetTemplateRuntimeForTests } from '../../../lib/templates/templateRuntime';
 import { resetModRegistryForTests } from '../../../lib/mods/modRegistry';
@@ -60,7 +61,44 @@ vi.mock('../../../lib/ipc/galleryPreviews', async () => {
   const actual = await vi.importActual<typeof import('../../../lib/ipc/galleryPreviews')>(
     '../../../lib/ipc/galleryPreviews'
   );
-  return { ...actual, ...galleryPreviewMocks };
+  const actualRecord = actual as Record<string, unknown>;
+  return {
+    ...actual,
+    resolvePrimaryModPreviewVariant:
+      actualRecord.resolvePrimaryModPreviewVariant ??
+      (({
+        defaultRegion,
+        allowedSlots,
+        previewImages,
+      }: {
+        defaultRegion?: string;
+        allowedSlots?: readonly string[];
+        previewImages?: Record<string, string> | null;
+      }) => {
+        if (
+          allowedSlots?.includes('composer.toolbar') &&
+          previewImages?.composer &&
+          defaultRegion !== 'right-dock'
+        ) {
+          return 'composer';
+        }
+        if (defaultRegion && previewImages?.[defaultRegion]) return defaultRegion;
+        if (previewImages?.default) return 'default';
+        return defaultRegion ?? 'right-dock';
+      }),
+    resolveExpectedPreviewSha256:
+      actualRecord.resolveExpectedPreviewSha256 ??
+      (({
+        variant,
+        primaryVariant,
+        previewImageSha256,
+      }: {
+        variant?: string;
+        primaryVariant?: string;
+        previewImageSha256?: string | null;
+      }) => (variant === primaryVariant || variant === 'default' ? (previewImageSha256 ?? null) : null)),
+    ...galleryPreviewMocks,
+  };
 });
 
 const SAMPLE_LAYOUTS: TemplateCatalogEntryDto[] = [
@@ -281,6 +319,7 @@ describe('MarketplaceView', () => {
 
   beforeEach(() => {
     localStorage.clear();
+    resetAppLocaleForTests('es');
     clearGalleryPreviewImageCacheForTests();
     resetLayoutPreferencesForTests();
     resetTemplateRuntimeForTests();
@@ -347,6 +386,7 @@ describe('MarketplaceView', () => {
   });
 
   afterEach(() => {
+    resetAppLocaleForTests();
     (globalThis as unknown as { IntersectionObserver?: unknown }).IntersectionObserver = originalIO;
     vi.clearAllMocks();
   });
@@ -491,5 +531,111 @@ describe('MarketplaceView', () => {
     const installedGrid = screen.getByTestId('marketplace-installed-layouts-grid');
     expect(within(installedGrid).getByTestId('template-installed-card-default')).toBeInTheDocument();
     expect(within(installedGrid).getByText('IDE Workbench')).toBeInTheDocument();
+  });
+
+  it('falls back to wireframe/mini preview when MarketplaceLayoutTile or MarketplaceModTile image fires onError', async () => {
+    const user = userEvent.setup();
+    galleryPreviewMocks.readGalleryPreviewImage.mockImplementation(
+      async ({ kind, id }: { kind: string; id: string }) => ({
+        dataUrl: `data:image/webp;base64,BROKEN_${kind}_${id}`,
+        mimeType: 'image/webp',
+        bytes: 128,
+        source: 'local-dist',
+        variant: 'default',
+      })
+    );
+
+    render(<MarketplaceView onClose={vi.fn()} />);
+
+    const layoutTile = await screen.findByTestId('marketplace-layout-tile-agent-kanban');
+    const layoutImg = await within(layoutTile).findByRole('img', {
+      name: /Vista previa implementada de Agent Board/i,
+    });
+    fireEvent.error(layoutImg);
+    await waitFor(() => {
+      expect(within(layoutTile).queryByRole('img')).toBeNull();
+    });
+
+    await user.click(screen.getByTestId('marketplace-pillar-mods'));
+    const modTile = await screen.findByTestId('marketplace-mod-tile-scripts-runner');
+    const modImg = await within(modTile).findByRole('img', {
+      name: /Vista previa implementada de Ejecutor de Scripts/i,
+    });
+    expect(modImg).toHaveClass('mkt-tile__img--spotlight');
+    expect(modImg).toHaveAttribute('data-preview-variant');
+
+    fireEvent.error(modImg);
+    await waitFor(() => {
+      expect(within(modTile).queryByRole('img')).toBeNull();
+    });
+    expect(within(modTile).getByTestId('mod-preview-mini-scripts-runner')).toBeInTheDocument();
+  });
+
+  it('uses primary region variant dynamically on MarketplaceModTile and opens Default modal from Explorar', async () => {
+    const user = userEvent.setup();
+    modIpcMocks.listModCatalog.mockResolvedValueOnce({
+      sourceUrl: 'https://templates.kitecode.dev/v2/mods-catalog.json',
+      fetchedAtUnixMs: 1700000000,
+      offline: false,
+      entries: [
+        {
+          ...SAMPLE_MODS[0],
+          id: 'prompt-deck',
+          name: 'Prompt Deck',
+          defaultRegion: 'composer' as unknown as ModCatalogEntryDto['defaultRegion'],
+          allowedSlots: ['composer.toolbar', 'sidebar.mod-dock'],
+          previewImages: {
+            composer: 'previews/mods/prompt-deck--composer.webp',
+          },
+        },
+      ],
+    });
+    galleryPreviewMocks.readGalleryPreviewImage.mockResolvedValue({
+      dataUrl: 'data:image/webp;base64,SPOTLIGHT_OK',
+      mimeType: 'image/webp',
+      bytes: 1024,
+      source: 'local-dist',
+      variant: 'composer',
+    });
+
+    render(<MarketplaceView onClose={vi.fn()} />);
+
+    // Clicking Default in Explorar opens the modal
+    const defaultTile = await screen.findByTestId('marketplace-layout-tile-default');
+    await user.click(within(defaultTile).getByRole('button'));
+    const modal = await screen.findByTestId('gallery-quick-preview-modal');
+    expect(modal).toHaveAttribute('data-preview-kind', 'layout');
+    await user.click(within(modal).getByTestId('gallery-preview-close'));
+
+    // Switch to Mods and verify prompt-deck resolves composer variant
+    await user.click(screen.getByTestId('marketplace-pillar-mods'));
+    const modTile = await screen.findByTestId('marketplace-mod-tile-prompt-deck');
+    const modImg = await within(modTile).findByRole('img', {
+      name: /Vista previa implementada de Prompt Deck/i,
+    });
+    expect(modImg).toHaveAttribute('data-preview-variant', 'composer');
+    expect(modImg).toHaveClass('mkt-tile__img--spotlight');
+  });
+
+  it('switches live between en and es locales in MarketplaceView', async () => {
+    act(() => {
+      resetAppLocaleForTests('en');
+    });
+
+    render(<MarketplaceView onClose={vi.fn()} />);
+
+    expect(screen.getByRole('heading', { name: 'Gallery' })).toBeInTheDocument();
+    expect(screen.getByText('Complete layouts for your window.')).toBeInTheDocument();
+    expect(screen.getByTestId('marketplace-subtab-gallery')).toHaveTextContent('Explore');
+    expect(screen.getByTestId('marketplace-subtab-installed')).toHaveTextContent('Installed');
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('heading', { name: 'Galería' })).toBeInTheDocument();
+    expect(screen.getByText('Espacios completos para tu ventana.')).toBeInTheDocument();
+    expect(screen.getByTestId('marketplace-subtab-gallery')).toHaveTextContent('Explorar');
+    expect(screen.getByTestId('marketplace-subtab-installed')).toHaveTextContent('Instalados');
   });
 });

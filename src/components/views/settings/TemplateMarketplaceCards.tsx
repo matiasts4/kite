@@ -1,5 +1,10 @@
 import React, { useMemo } from 'react';
 import { Eye } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import {
+  settingsCustomizationMessages,
+  type SettingsCustomizationMessageKey,
+} from '../../../lib/i18n/messages/settingsCustomization';
 import type { GalleryPreviewImagesMap } from '../../../lib/ipc/galleryPreviews';
 import type {
   InstalledTemplateDto,
@@ -62,18 +67,19 @@ export const LayoutScopeBar: React.FC<{
   workspaceContext,
   resolveLayoutName,
 }) => {
+  const { t } = useMessages(settingsCustomizationMessages);
   const wsId = workspaceContext.currentWorkspaceId;
   const scopeButtons: Array<{ id: SelectedLayoutScope; label: string; disabled?: boolean; title?: string }> = [
-    { id: 'global', label: 'Global' },
-    { id: 'mode:code', label: 'Modo Code' },
-    { id: 'mode:chat', label: 'Modo Thread' },
+    { id: 'global', label: t('scopeGlobal') },
+    { id: 'mode:code', label: t('scopeModeCode') },
+    { id: 'mode:chat', label: t('scopeModeThread') },
     {
       id: 'workspace',
-      label: 'Workspace actual',
+      label: t('scopeCurrentWorkspace'),
       disabled: !wsId,
       title: wsId
-        ? `Workspace actual: ${workspaceContext.namesById[wsId] ?? wsId}`
-        : 'Abre un workspace para fijar un layout dedicado',
+        ? t('scopeWorkspaceTitle', { name: workspaceContext.namesById[wsId] ?? wsId })
+        : t('scopeWorkspaceDisabledTitle'),
     },
   ];
 
@@ -88,8 +94,8 @@ export const LayoutScopeBar: React.FC<{
     overridePills.push({
       key: 'mode-code',
       testId: 'layout-scope-pill-mode-code',
-      text: `Modo Code: ${resolveLayoutName(scopeBindings.byMode.code)}`,
-      clearLabel: 'Quitar alcance Modo Code',
+      text: t('scopePillModeCode', { name: resolveLayoutName(scopeBindings.byMode.code) }),
+      clearLabel: t('clearScopeModeCodeAria'),
       onClear: () => clearScopedLayoutBinding('mode', 'code'),
     });
   }
@@ -97,8 +103,8 @@ export const LayoutScopeBar: React.FC<{
     overridePills.push({
       key: 'mode-chat',
       testId: 'layout-scope-pill-mode-chat',
-      text: `Modo Thread: ${resolveLayoutName(scopeBindings.byMode.chat)}`,
-      clearLabel: 'Quitar alcance Modo Thread',
+      text: t('scopePillModeThread', { name: resolveLayoutName(scopeBindings.byMode.chat) }),
+      clearLabel: t('clearScopeModeThreadAria'),
       onClear: () => clearScopedLayoutBinding('mode', 'chat'),
     });
   }
@@ -107,8 +113,8 @@ export const LayoutScopeBar: React.FC<{
     overridePills.push({
       key: `ws-${entryWsId}`,
       testId: `layout-scope-pill-workspace-${entryWsId}`,
-      text: `Workspace (${wsLabel}): ${resolveLayoutName(boundId)}`,
-      clearLabel: `Quitar alcance Workspace ${wsLabel}`,
+      text: t('scopePillWorkspace', { ws: wsLabel, name: resolveLayoutName(boundId) }),
+      clearLabel: t('clearScopeWorkspaceAria', { ws: wsLabel }),
       onClear: () => clearScopedLayoutBinding('workspace', entryWsId),
     });
   }
@@ -116,8 +122,8 @@ export const LayoutScopeBar: React.FC<{
   return (
     <div className="tpl-scope-bar" data-testid="layout-scope-bar">
       <div className="tpl-scope-bar__top">
-        <span className="tpl-scope-bar__label">Aplicar alcance</span>
-        <div aria-label="Alcance de layout" className="tpl-scope-bar__buttons" role="group">
+        <span className="tpl-scope-bar__label">{t('scopeApplyLabel')}</span>
+        <div aria-label={t('scopeBarAria')} className="tpl-scope-bar__buttons" role="group">
           {scopeButtons.map((btn) => (
             <button
               key={btn.id}
@@ -136,7 +142,9 @@ export const LayoutScopeBar: React.FC<{
 
       <div className="tpl-scope-pills" data-testid="layout-scope-pills">
         <span className="tpl-scope-pill" data-testid="layout-scope-pill-global">
-          <span>Global: {resolveLayoutName(scopeBindings.globalId || activeTemplateId)}</span>
+          <span>
+            {t('scopePillGlobal', { name: resolveLayoutName(scopeBindings.globalId || activeTemplateId) })}
+          </span>
         </span>
         {overridePills.map((pill) => (
           <span key={pill.key} className="tpl-scope-pill tpl-scope-pill--override" data-testid={pill.testId}>
@@ -151,23 +159,23 @@ export const LayoutScopeBar: React.FC<{
   );
 };
 
-const TAG_CHIP_LABELS: Record<string, string> = {
-  threads: 'Hilos',
-  review: 'Revisión',
-  focus: 'Enfoque',
-  kanban: 'Tablero',
-  board: 'Tablero',
-  plans: 'Planes',
-  planning: 'Planes',
-  command: 'Comando',
-  telemetry: 'Telemetría',
-  minimal: 'Minimalista',
-  diffs: 'Diffs',
-  compact: 'Compacto',
-  inbox: 'Bandeja',
-  studio: 'Estudio',
-  triage: 'Triaje',
-  swarm: 'Enjambre',
+const TAG_CHIP_KEYS: Record<string, SettingsCustomizationMessageKey> = {
+  threads: 'tagThreads',
+  review: 'tagReview',
+  focus: 'tagFocus',
+  kanban: 'tagKanban',
+  board: 'tagKanban',
+  plans: 'tagPlans',
+  planning: 'tagPlans',
+  command: 'tagCommand',
+  telemetry: 'tagTelemetry',
+  minimal: 'tagMinimal',
+  diffs: 'tagDiffs',
+  compact: 'tagCompact',
+  inbox: 'tagInbox',
+  studio: 'tagStudio',
+  triage: 'tagTriage',
+  swarm: 'tagSwarm',
 };
 
 const StructuralFeatureChips: React.FC<{
@@ -175,11 +183,14 @@ const StructuralFeatureChips: React.FC<{
   layout?: TemplateLayoutConfig | EffectiveLayoutStructure | null;
   tags?: string[];
 }> = ({ wireframe, layout, tags = [] }) => {
-  const merged = [...getWireframeFeatureChips(wireframe, layout)];
+  const { locale, t } = useMessages(settingsCustomizationMessages);
+  const merged = [...getWireframeFeatureChips(wireframe, layout, locale)];
   for (const tag of tags) {
     if (merged.length >= 4) break;
     const key = tag.trim().toLowerCase();
-    const formatted = TAG_CHIP_LABELS[key] ?? tag.trim().replace(/^./, (c) => c.toUpperCase());
+    const formatted = TAG_CHIP_KEYS[key]
+      ? t(TAG_CHIP_KEYS[key])
+      : tag.trim().replace(/^./, (c) => c.toUpperCase());
     if (!merged.some((item) => item.toLowerCase() === formatted.toLowerCase())) merged.push(formatted);
   }
   return (
@@ -260,11 +271,12 @@ export const LayoutCompanionOptIns: React.FC<{
   optIns: LayoutApplyOptIns;
   onChange: (next: LayoutApplyOptIns) => void;
 }> = ({ layoutId, recommendedModsCount, hasThemeDefaults, optIns, onChange }) => {
+  const { t } = useMessages(settingsCustomizationMessages);
   if (recommendedModsCount === 0 && !hasThemeDefaults) return null;
   const modsLabel =
     recommendedModsCount === 1
-      ? 'Activar 1 mod recomendado'
-      : `Activar ${recommendedModsCount} mods recomendados`;
+      ? t('optInModSingle')
+      : t('optInModPlural', { count: recommendedModsCount });
   return (
     <div className="tpl-card__optins" data-testid={`layout-optins-${layoutId}`}>
       {recommendedModsCount > 0 && (
@@ -288,7 +300,7 @@ export const LayoutCompanionOptIns: React.FC<{
             onChange={(e) => onChange({ ...optIns, applyThemeDefaults: e.target.checked })}
             type="checkbox"
           />
-          <span>Aplicar tema sugerido</span>
+          <span>{t('optInThemeDefaults')}</span>
         </label>
       )}
     </div>
@@ -390,54 +402,57 @@ export const DefaultTemplateCard: React.FC<{
   onApply,
   onImageError,
   onQuickPreview,
-}) => (
-  <TemplateCardShell
-    actions={
-      <>
-        <button className="secondary-button tpl-card__btn" data-action="apply" disabled={isActive || busy} onClick={onApply} type="button">
-          <span>{isActive ? 'En uso' : applyLabel ?? 'Restablecer a Default'}</span>
-        </button>
-        {onQuickPreview && (
-          <button
-            className="ghost-button tpl-card__btn"
-            data-action="quick-preview"
-            data-testid={`layout-quick-preview-btn-${DEFAULT_KITE_TEMPLATE.id}`}
-            disabled={busy}
-            onClick={onQuickPreview}
-            type="button"
-          >
-            <Eye aria-hidden="true" size={12} />
-            <span>Vista rápida</span>
+}) => {
+  const { t } = useMessages(settingsCustomizationMessages);
+  return (
+    <TemplateCardShell
+      actions={
+        <>
+          <button className="secondary-button tpl-card__btn" data-action="apply" disabled={isActive || busy} onClick={onApply} type="button">
+            <span>{isActive ? t('inUseLabel') : applyLabel ?? t('resetToDefault')}</span>
           </button>
-        )}
-      </>
-    }
-    allowRemoteImage={false}
-    badge={
-      isActive ? (
-        <span className="tpl-card__badge tpl-card__badge--active">
-          <CheckIcon aria-hidden="true" size={10} />
-          <span>Activo</span>
-        </span>
-      ) : null
-    }
-    description="Disposición base de Kite Code con paneles divididos, barra lateral estándar y dock derecho."
-    id={DEFAULT_KITE_TEMPLATE.id}
-    imageFailed={imageFailed}
-    isActive={isActive}
-    layout={DEFAULT_KITE_TEMPLATE.layout}
-    name="Default (Integrado)"
-    onImageError={onImageError}
-    onQuickPreview={onQuickPreview}
-    previewImages={previewImages ?? DEFAULT_KITE_TEMPLATE.preview.previewImages ?? null}
-    previewImageUrl={previewImageUrl ?? DEFAULT_KITE_TEMPLATE.preview.previewImageUrl ?? null}
-    sizeLabel="0 B extra"
-    swatches={DEFAULT_KITE_TEMPLATE.preview.swatches}
-    testId="template-installed-card-default"
-    version={DEFAULT_KITE_TEMPLATE.version}
-    wireframe={DEFAULT_WIREFRAME}
-  />
-);
+          {onQuickPreview && (
+            <button
+              className="ghost-button tpl-card__btn"
+              data-action="quick-preview"
+              data-testid={`layout-quick-preview-btn-${DEFAULT_KITE_TEMPLATE.id}`}
+              disabled={busy}
+              onClick={onQuickPreview}
+              type="button"
+            >
+              <Eye aria-hidden="true" size={12} />
+              <span>{t('quickPreviewBtn')}</span>
+            </button>
+          )}
+        </>
+      }
+      allowRemoteImage={false}
+      badge={
+        isActive ? (
+          <span className="tpl-card__badge tpl-card__badge--active">
+            <CheckIcon aria-hidden="true" size={10} />
+            <span>{t('activeBadge')}</span>
+          </span>
+        ) : null
+      }
+      description={t('defaultLayoutDescription')}
+      id={DEFAULT_KITE_TEMPLATE.id}
+      imageFailed={imageFailed}
+      isActive={isActive}
+      layout={DEFAULT_KITE_TEMPLATE.layout}
+      name={t('defaultLayoutName')}
+      onImageError={onImageError}
+      onQuickPreview={onQuickPreview}
+      previewImages={previewImages ?? DEFAULT_KITE_TEMPLATE.preview.previewImages ?? null}
+      previewImageUrl={previewImageUrl ?? DEFAULT_KITE_TEMPLATE.preview.previewImageUrl ?? null}
+      sizeLabel={t('zeroExtraBytes')}
+      swatches={DEFAULT_KITE_TEMPLATE.preview.swatches}
+      testId="template-installed-card-default"
+      version={DEFAULT_KITE_TEMPLATE.version}
+      wireframe={DEFAULT_WIREFRAME}
+    />
+  );
+};
 
 export const InstalledTemplateCard: React.FC<{
   pack: InstalledTemplateDto;
@@ -459,6 +474,7 @@ export const InstalledTemplateCard: React.FC<{
   pack, catalogEntry, manifest, isActive, isBusy, hasUpdate, imageFailed, optIns,
   onChangeOptIns, onImageError, onApply, onPreview, onQuickPreview, onUpdate, onUninstall,
 }) => {
+  const { t } = useMessages(settingsCustomizationMessages);
   const optionValues = useLayoutOptions(pack.id);
   const legacyInfo = getLegacyV1LayoutInfo(pack.id);
   const effectiveLayout = useMemo(() => {
@@ -471,8 +487,13 @@ export const InstalledTemplateCard: React.FC<{
     catalogEntry?.previewImages ?? pack.previewImages ?? manifest?.preview.previewImages ?? null;
   const resolvedPreviewImageUrl =
     catalogEntry?.previewImageUrl ?? pack.previewImageUrl ?? manifest?.preview.previewImageUrl ?? null;
+  const legacyReasonMap: Record<string, SettingsCustomizationMessageKey> = {
+    'atelier-editorial': 'legacyV1ReasonAtelier',
+    'obsidian-grid': 'legacyV1ReasonObsidian',
+    'prism-liquid': 'legacyV1ReasonPrism',
+  };
   const resolvedDescription = legacyInfo
-    ? legacyInfo.reason
+    ? (legacyReasonMap[pack.id] ? t(legacyReasonMap[pack.id]) : legacyInfo.reason)
     : catalogEntry?.description ?? pack.description;
 
   return (
@@ -480,10 +501,10 @@ export const InstalledTemplateCard: React.FC<{
       actions={
         <>
           <button className="primary-button tpl-card__btn" data-action="apply" disabled={isActive || isBusy} onClick={() => onApply(pack.id, optIns)} type="button">
-            <span>{isActive ? 'Activo' : 'Aplicar'}</span>
+            <span>{isActive ? t('activeBadge') : t('applyBtn')}</span>
           </button>
           <button className="secondary-button tpl-card__btn" data-action="preview" disabled={isBusy} onClick={() => onPreview(pack.id, pack.name)} type="button">
-            <span>Vista previa</span>
+            <span>{t('previewBtn')}</span>
           </button>
           {onQuickPreview && (
             <button
@@ -495,18 +516,18 @@ export const InstalledTemplateCard: React.FC<{
               type="button"
             >
               <Eye aria-hidden="true" size={12} />
-              <span>Vista rápida</span>
+              <span>{t('quickPreviewBtn')}</span>
             </button>
           )}
           {hasUpdate && (
             <button className="secondary-button tpl-card__btn" data-action="update" disabled={isBusy} onClick={() => onUpdate(pack)} type="button">
               <ArrowDownToLineIcon aria-hidden="true" size={12} />
-              <span>Actualizar</span>
+              <span>{t('updateBtn')}</span>
             </button>
           )}
-          <button aria-label={`Eliminar ${pack.name}`} className="ghost-button tpl-card__btn tpl-card__btn--danger" data-action="remove" disabled={isBusy} onClick={() => onUninstall(pack.id)} type="button">
+          <button aria-label={t('removeItemAria', { name: pack.name })} className="ghost-button tpl-card__btn tpl-card__btn--danger" data-action="remove" disabled={isBusy} onClick={() => onUninstall(pack.id)} type="button">
             <TrashIcon aria-hidden="true" size={12} />
-            <span>Eliminar</span>
+            <span>{t('removeBtn')}</span>
           </button>
         </>
       }
@@ -515,15 +536,15 @@ export const InstalledTemplateCard: React.FC<{
         isActive ? (
           <span className="tpl-card__badge tpl-card__badge--active">
             <CheckIcon aria-hidden="true" size={10} />
-            <span>Activo</span>
+            <span>{t('activeBadge')}</span>
           </span>
         ) : legacyInfo ? (
           <span className="tpl-card__badge tpl-card__badge--legacy" data-testid={`legacy-v1-badge-${pack.id}`}>
-            <span>Legacy v1</span>
+            <span>{t('legacyV1Badge')}</span>
           </span>
         ) : hasUpdate ? (
           <span className="tpl-card__badge tpl-card__badge--update">
-            <span>Actualización</span>
+            <span>{t('updateBadge')}</span>
           </span>
         ) : null
       }
@@ -546,7 +567,8 @@ export const InstalledTemplateCard: React.FC<{
     >
       {legacyInfo && (
         <div className="tpl-card__legacy-hint" data-testid={`legacy-v1-hint-${pack.id}`}>
-          Reemplazado por <strong>{legacyInfo.replacementName}</strong> en la Galería v2.
+          {t('legacyV1ReplacedPrefix')} <strong>{legacyInfo.replacementName}</strong>{' '}
+          {t('legacyV1ReplacedSuffix')}
         </div>
       )}
       {manifest?.options && manifest.options.length > 0 && (
@@ -581,6 +603,7 @@ export const MarketplaceTemplateCard: React.FC<{
   entry, manifest, isActive, isBusy, offline, imageFailed, optIns,
   onChangeOptIns, onImageError, onInstall, onApply, onPreview, onQuickPreview,
 }) => {
+  const { t } = useMessages(settingsCustomizationMessages);
   const optionValues = useLayoutOptions(entry.id);
   const effectiveLayout = useMemo(() => {
     void optionValues;
@@ -596,10 +619,10 @@ export const MarketplaceTemplateCard: React.FC<{
           <>
             <button className="primary-button tpl-card__btn" data-action="download" disabled={isBusy} onClick={() => onInstall(entry, false)} type="button">
               <ArrowDownToLineIcon aria-hidden="true" size={12} />
-              <span>{isBusy ? 'Descargando...' : entry.updateAvailable ? 'Actualizar' : 'Descargar'}</span>
+              <span>{isBusy ? t('downloadingBtn') : entry.updateAvailable ? t('updateBtn') : t('downloadBtn')}</span>
             </button>
             <button className="secondary-button tpl-card__btn" data-action="download-preview" disabled={isBusy} onClick={() => onInstall(entry, true)} type="button">
-              <span>Descargar y previsualizar</span>
+              <span>{t('downloadPreviewBtn')}</span>
             </button>
             {onQuickPreview && (
               <button
@@ -611,17 +634,17 @@ export const MarketplaceTemplateCard: React.FC<{
                 type="button"
               >
                 <Eye aria-hidden="true" size={12} />
-                <span>Vista rápida</span>
+                <span>{t('quickPreviewBtn')}</span>
               </button>
             )}
           </>
         ) : (
           <>
             <button className="primary-button tpl-card__btn" data-action="apply" disabled={isActive || isBusy} onClick={() => onApply(entry.id, optIns)} type="button">
-              <span>{isActive ? 'Activo' : 'Aplicar'}</span>
+              <span>{isActive ? t('activeBadge') : t('applyBtn')}</span>
             </button>
             <button className="secondary-button tpl-card__btn" data-action="preview" disabled={isBusy} onClick={() => onPreview(entry.id, entry.name)} type="button">
-              <span>Vista previa</span>
+              <span>{t('previewBtn')}</span>
             </button>
             {onQuickPreview && (
               <button
@@ -633,7 +656,7 @@ export const MarketplaceTemplateCard: React.FC<{
                 type="button"
               >
                 <Eye aria-hidden="true" size={12} />
-                <span>Vista rápida</span>
+                <span>{t('quickPreviewBtn')}</span>
               </button>
             )}
           </>
@@ -643,12 +666,12 @@ export const MarketplaceTemplateCard: React.FC<{
       badge={
         entry.updateAvailable ? (
           <span className="tpl-card__badge tpl-card__badge--update">
-            <span>Actualizar</span>
+            <span>{t('updateBtn')}</span>
           </span>
         ) : entry.installed ? (
           <span className="tpl-card__badge tpl-card__badge--active">
             <CheckIcon aria-hidden="true" size={10} />
-            <span>Instalado</span>
+            <span>{t('installedBadge')}</span>
           </span>
         ) : null
       }

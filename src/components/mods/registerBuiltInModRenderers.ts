@@ -121,6 +121,23 @@ export function registerBuiltInModRenderers(): void {
     return { default: OddTrackerAdapter };
   });
 
+  registerModRenderer('project-roadmap', async () => {
+    const { ProjectRoadmapRegionWidget } = await import('./ProjectRoadmapRegionWidget');
+    const ProjectRoadmapAdapter: ModRendererComponent = ({
+      region,
+      workspaceId,
+      onAction,
+      onOpenFile,
+    }) =>
+      React.createElement(ProjectRoadmapRegionWidget, {
+        region,
+        workspaceId,
+        onOpenPanel: () => onAction('panel.open:project-roadmap'),
+        onOpenFile,
+      });
+    return { default: ProjectRoadmapAdapter };
+  });
+
   registerModRenderer('show', async () => {
     const { ShowSidebarWidget } = await import('./show/ShowSidebarWidget');
     const ShowWidgetCompat = ShowSidebarWidget as React.ComponentType<

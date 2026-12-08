@@ -15,6 +15,8 @@ import {
   Square,
   X,
 } from 'lucide-react';
+import { getAppLocale, translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { modsPrimaryMessages } from '../../../lib/i18n/messages/modsPrimary';
 import { readModState, writeModState } from '../../../lib/ipc/modCatalog';
 import { dispatchModIntent } from '../../../lib/mods/modIntentDispatcher';
 import type { ModRegion, ModWidgetAction } from '../../../lib/mods/modTypes';
@@ -64,12 +66,22 @@ function storageKeyForScope(scopeKey: string): string {
   return scopeKey === 'global' ? SCRATCHPAD_STORAGE_KEY : `${SCRATCHPAD_STORAGE_KEY}:${scopeKey}`;
 }
 
-function createDefaultNote(index = 1): ScratchpadNote {
-  return { id: `note-${Date.now()}-${index}`, title: `Nota ${index}`, content: '', updatedAt: Date.now() };
+function createDefaultNote(index = 1, locale: AppLocale = getAppLocale()): ScratchpadNote {
+  return {
+    id: `note-${Date.now()}-${index}`,
+    title: translate(modsPrimaryMessages, 'scratchpadNoteTitle', { index }, locale),
+    content: '',
+    updatedAt: Date.now(),
+  };
 }
 
-function createDefaultScratchpadState(): ScratchpadStorageState {
-  const fallback: ScratchpadNote = { id: 'note-1', title: 'Nota 1', content: '', updatedAt: Date.now() };
+function createDefaultScratchpadState(locale: AppLocale = getAppLocale()): ScratchpadStorageState {
+  const fallback: ScratchpadNote = {
+    id: 'note-1',
+    title: translate(modsPrimaryMessages, 'scratchpadNoteTitle', { index: 1 }, locale),
+    content: '',
+    updatedAt: Date.now(),
+  };
   return { activeNoteId: fallback.id, notes: [fallback], bookmarks: [] };
 }
 
@@ -95,7 +107,10 @@ function sanitizeBookmarks(raw: unknown): PinboardBookmark[] {
   return clean;
 }
 
-function sanitizeScratchpadObject(parsed: Partial<ScratchpadStorageState>): ScratchpadStorageState {
+function sanitizeScratchpadObject(
+  parsed: Partial<ScratchpadStorageState>,
+  locale: AppLocale = getAppLocale()
+): ScratchpadStorageState {
   const notes = Array.isArray(parsed.notes)
     ? parsed.notes
         .filter(
@@ -108,14 +123,14 @@ function sanitizeScratchpadObject(parsed: Partial<ScratchpadStorageState>): Scra
         .slice(0, MAX_SCRATCHPAD_NOTES)
         .map((n, idx) => ({
           id: n.id || `note-${idx + 1}`,
-          title: n.title.trim() || `Nota ${idx + 1}`,
+          title: n.title.trim() || translate(modsPrimaryMessages, 'scratchpadNoteTitle', { index: idx + 1 }, locale),
           content: n.content,
           updatedAt: typeof n.updatedAt === 'number' ? n.updatedAt : Date.now(),
         }))
     : [];
   const bookmarks = sanitizeBookmarks(parsed.bookmarks);
   if (notes.length === 0) {
-    return { ...createDefaultScratchpadState(), bookmarks };
+    return { ...createDefaultScratchpadState(locale), bookmarks };
   }
   const activeNoteId = notes.some((n) => n.id === parsed.activeNoteId)
     ? (parsed.activeNoteId as string)
@@ -302,9 +317,16 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
 
 function renderMarkdownBlocks(
   content: string,
-  onToggleCheckbox: (lineIdx: number) => void
+  onToggleCheckbox: (lineIdx: number) => void,
+  locale: AppLocale
 ): React.ReactNode {
-  if (!content.trim()) return <p className="sp-md__empty">Sin contenido para previsualizar.</p>;
+  if (!content.trim()) {
+    return (
+      <p className="sp-md__empty">
+        {translate(modsPrimaryMessages, 'scratchpadPreviewEmpty', undefined, locale)}
+      </p>
+    );
+  }
   const lines = content.split(/\r?\n/);
   const nodes: React.ReactNode[] = [];
   let listItems: React.ReactNode[] = [];
@@ -328,7 +350,9 @@ function renderMarkdownBlocks(
   const flushFence = (keyIdx: number) => {
     nodes.push(
       <div key={`code-${keyIdx}`} className="sp-md__codeblock">
-        <div className="sp-md__codebar">{fenceLang || 'código'}</div>
+        <div className="sp-md__codebar">
+          {fenceLang || translate(modsPrimaryMessages, 'scratchpadCodeLabel', undefined, locale)}
+        </div>
         <pre className="sp-md__pre">
           <code>{fenceLines.join('\n')}</code>
         </pre>
@@ -403,6 +427,7 @@ function renderMarkdownBlocks(
 }
 
 export const ScratchpadMod: React.FC<InteractiveModProps> = ({ region, onOpenInDock, workspaceId }) => {
+  const { locale, t } = useMessages(modsPrimaryMessages);
   const trimmedWsId = workspaceId?.trim() || null;
   const [scope, setScope] = useState<PinboardScope>(() => (trimmedWsId ? 'workspace' : 'global'));
   const effectiveScope: PinboardScope = trimmedWsId ? scope : 'global';
@@ -485,12 +510,14 @@ export const ScratchpadMod: React.FC<InteractiveModProps> = ({ region, onOpenInD
       if (prev.notes.length >= MAX_SCRATCHPAD_NOTES) return prev;
       let suffix = prev.notes.length + 1;
       const existingTitles = new Set(prev.notes.map((n) => n.title));
-      while (existingTitles.has(`Nota ${suffix}`)) suffix += 1;
-      const nextNote = createDefaultNote(suffix);
+      while (existingTitles.has(translate(modsPrimaryMessages, 'scratchpadNoteTitle', { index: suffix }, locale))) {
+        suffix += 1;
+      }
+      const nextNote = createDefaultNote(suffix, locale);
       return { ...prev, activeNoteId: nextNote.id, notes: [...prev.notes, nextNote] };
     });
     setViewMode('write');
-  }, [scopeKey, workspaceScopeId]);
+  }, [locale, scopeKey, workspaceScopeId]);
 
   const handleDeleteNote = useCallback(
     (id: string) => {
@@ -617,7 +644,7 @@ export const ScratchpadMod: React.FC<InteractiveModProps> = ({ region, onOpenInD
     const sections: string[] = [`# ${activeNote.title}`];
     if (store.bookmarks.length > 0) {
       sections.push(
-        `## Marcadores\n${store.bookmarks.map((bm) => `- \`${formatBookmarkRef(bm)}\``).join('\n')}`
+        `## ${t('scratchpadBookmarksHeading')}\n${store.bookmarks.map((bm) => `- \`${formatBookmarkRef(bm)}\``).join('\n')}`
       );
     }
     if (activeNote.content.trim()) {
@@ -647,7 +674,7 @@ export const ScratchpadMod: React.FC<InteractiveModProps> = ({ region, onOpenInD
       setExported(false);
       exportTimerRef.current = null;
     }, COPY_FEEDBACK_MS);
-  }, [activeNote, store.bookmarks]);
+  }, [activeNote, store.bookmarks, t]);
 
   const handleSendToThread = useCallback(() => {
     if (!activeNote?.content.trim() || typeof window === 'undefined') return;
@@ -692,20 +719,20 @@ export const ScratchpadMod: React.FC<InteractiveModProps> = ({ region, onOpenInD
   );
 
   if (region === 'sidebar') {
-    const snippet = activeNote?.content.trim() || 'Nota vacía — clic para abrir el tablero';
+    const snippet = activeNote?.content.trim() || t('scratchpadEmptySnippet');
     return (
       <div
         className="sp-sidebar-card"
         data-testid="mod-scratchpad-sidebar"
         role="group"
-        aria-label="Tablero del workspace"
+        aria-label={t('scratchpadWorkspaceAria')}
         onClick={() => onOpenInDock?.()}
-        title="Abrir Tablero del Workspace en el panel"
+        title={t('scratchpadOpenInPanelTitle')}
       >
         <div className="sp-sidebar-card__header">
           <span className="sp-sidebar-card__brand">
             <NotebookPen size={12} aria-hidden="true" />
-            <span className="sp-sidebar-card__title">{activeNote?.title ?? 'Tablero'}</span>
+            <span className="sp-sidebar-card__title">{activeNote?.title ?? t('scratchpadShortTitle')}</span>
           </span>
           <span className="sp-sidebar-card__count">{store.notes.length}/{MAX_SCRATCHPAD_NOTES}</span>
         </div>
@@ -720,16 +747,16 @@ export const ScratchpadMod: React.FC<InteractiveModProps> = ({ region, onOpenInD
             className="sp-sidebar-quick__input"
             value={quickCaptureDraft}
             onChange={(e) => setQuickCaptureDraft(e.target.value)}
-            placeholder="Captura rápida (Enter)..."
-            aria-label="Captura rápida en el tablero"
+            placeholder={t('scratchpadQuickCapturePlaceholder')}
+            aria-label={t('scratchpadQuickCaptureAria')}
             data-testid="scratchpad-sidebar-quick-input"
             spellCheck={false}
           />
           <button
             type="submit"
             className="sp-sidebar-quick__btn"
-            aria-label="Agregar nota rápida"
-            title="Agregar nota rápida"
+            aria-label={t('scratchpadAddQuickNote')}
+            title={t('scratchpadAddQuickNote')}
           >
             <Plus size={11} aria-hidden="true" />
           </button>
@@ -744,12 +771,16 @@ export const ScratchpadMod: React.FC<InteractiveModProps> = ({ region, onOpenInD
         compact
         className="sp-mod__header"
         icon={<span className="sp-mod__brand-icon" aria-hidden="true"><Icon name="scratchpad" size="sm" /></span>}
-        title="Tablero del Workspace"
-        subtitle={`${store.notes.length}/${MAX_SCRATCHPAD_NOTES} notas · ${store.bookmarks.length} marcadores`}
+        title={t('scratchpadTitle')}
+        subtitle={t('scratchpadSubtitle', {
+          notes: store.notes.length,
+          maxNotes: MAX_SCRATCHPAD_NOTES,
+          bookmarks: store.bookmarks.length,
+        })}
         actions={
           <div className="sp-header-actions">
             {trimmedWsId && (
-              <div className="sp-scope-tabs" role="tablist" aria-label="Ámbito del tablero">
+              <div className="sp-scope-tabs" role="tablist" aria-label={t('scratchpadScopeAria')}>
                 <button
                   type="button"
                   role="tab"
@@ -757,7 +788,7 @@ export const ScratchpadMod: React.FC<InteractiveModProps> = ({ region, onOpenInD
                   className="sp-mode-tab"
                   onClick={() => setScope('workspace')}
                 >
-                  Workspace
+                  {t('scratchpadScopeWorkspace')}
                 </button>
                 <button
                   type="button"
@@ -766,19 +797,19 @@ export const ScratchpadMod: React.FC<InteractiveModProps> = ({ region, onOpenInD
                   className="sp-mode-tab"
                   onClick={() => setScope('global')}
                 >
-                  Global
+                  {t('scratchpadScopeGlobal')}
                 </button>
               </div>
             )}
             <span className="sp-saved-pill" data-testid="scratchpad-saved-pill">
               <Check size={11} aria-hidden="true" />
-              <span>Guardado</span>
+              <span>{t('saved')}</span>
             </span>
           </div>
         }
       />
 
-      <section className="sp-bookmarks" aria-label="Marcadores de archivos">
+      <section className="sp-bookmarks" aria-label={t('scratchpadBookmarksAria')}>
         <div className="sp-bookmarks__form">
           <Bookmark size={12} className="sp-bookmarks__icon" aria-hidden="true" />
           <input
@@ -792,8 +823,8 @@ export const ScratchpadMod: React.FC<InteractiveModProps> = ({ region, onOpenInD
                 handleAddBookmark();
               }
             }}
-            placeholder="Fijar archivo:línea (ej. src/App.tsx:42)..."
-            aria-label="Fijar marcador archivo:línea"
+            placeholder={t('scratchpadPinPlaceholder')}
+            aria-label={t('scratchpadPinAria')}
             data-testid="pinboard-bookmark-input"
             spellCheck={false}
           />
@@ -805,7 +836,7 @@ export const ScratchpadMod: React.FC<InteractiveModProps> = ({ region, onOpenInD
             data-testid="pinboard-add-bookmark-btn"
           >
             <Plus size={11} aria-hidden="true" />
-            <span>Fijar</span>
+            <span>{t('scratchpadPinBtn')}</span>
           </button>
         </div>
 
@@ -820,7 +851,7 @@ export const ScratchpadMod: React.FC<InteractiveModProps> = ({ region, onOpenInD
                     className="sp-bookmark-chip__open"
                     data-testid={`pinboard-open-${bm.id}`}
                     onClick={() => handleOpenBookmark(bm)}
-                    title={`Abrir ${refText}`}
+                    title={t('openNamedItem', { name: refText })}
                   >
                     <FileCode2 size={11} aria-hidden="true" />
                     <span className="sp-bookmark-chip__path">{refText}</span>
@@ -830,8 +861,8 @@ export const ScratchpadMod: React.FC<InteractiveModProps> = ({ region, onOpenInD
                     className="sp-note-tab__action"
                     data-testid={`pinboard-attach-${bm.id}`}
                     onClick={() => handleAttachBookmark(bm)}
-                    aria-label={`Adjuntar @${refText} al hilo`}
-                    title={`Adjuntar @${refText} al hilo`}
+                    aria-label={t('scratchpadAttachToThread', { ref: refText })}
+                    title={t('scratchpadAttachToThread', { ref: refText })}
                   >
                     <AtSign size={10} aria-hidden="true" />
                   </button>
@@ -839,8 +870,8 @@ export const ScratchpadMod: React.FC<InteractiveModProps> = ({ region, onOpenInD
                     type="button"
                     className="sp-note-tab__action"
                     onClick={() => handleRemoveBookmark(bm.id)}
-                    aria-label={`Quitar marcador ${refText}`}
-                    title="Quitar marcador"
+                    aria-label={t('scratchpadRemoveBookmarkAria', { ref: refText })}
+                    title={t('scratchpadRemoveBookmarkTitle')}
                   >
                     <X size={10} aria-hidden="true" />
                   </button>
@@ -851,7 +882,7 @@ export const ScratchpadMod: React.FC<InteractiveModProps> = ({ region, onOpenInD
         )}
       </section>
 
-      <div className="sp-tabs-bar" role="tablist" aria-label="Notas rápidas">
+      <div className="sp-tabs-bar" role="tablist" aria-label={t('scratchpadNotesTablistAria')}>
         <div className="sp-tabs-scroll">
           {store.notes.map((note) => {
             const isActive = note.id === activeNote?.id;
@@ -865,7 +896,7 @@ export const ScratchpadMod: React.FC<InteractiveModProps> = ({ region, onOpenInD
                     className="sp-note-tab__input"
                     value={renameDraft}
                     maxLength={28}
-                    aria-label="Renombrar nota"
+                    aria-label={t('scratchpadRenameInputAria')}
                     onChange={(e) => setRenameDraft(e.target.value)}
                     onBlur={commitRename}
                     onKeyDown={(e) => {
@@ -881,18 +912,18 @@ export const ScratchpadMod: React.FC<InteractiveModProps> = ({ region, onOpenInD
                     className="sp-note-tab__btn"
                     onClick={() => handleSelectNote(note.id)}
                     onDoubleClick={() => startRenaming(note)}
-                    title="Clic para abrir · Doble clic para renombrar"
+                    title={t('scratchpadTabTooltip')}
                   >
                     <span className="sp-note-tab__label">{note.title}</span>
                   </button>
                 )}
                 {isActive && !isRenaming && (
-                  <button type="button" className="sp-note-tab__action" onClick={() => startRenaming(note)} aria-label={`Renombrar ${note.title}`} title="Renombrar">
+                  <button type="button" className="sp-note-tab__action" onClick={() => startRenaming(note)} aria-label={t('scratchpadRenameNoteAria', { title: note.title })} title={t('scratchpadRenameTitle')}>
                     <Pencil size={10} aria-hidden="true" />
                   </button>
                 )}
                 {store.notes.length > 1 && !isRenaming && (
-                  <button type="button" className="sp-note-tab__action" onClick={() => handleDeleteNote(note.id)} aria-label={`Eliminar ${note.title}`} title="Eliminar nota">
+                  <button type="button" className="sp-note-tab__action" onClick={() => handleDeleteNote(note.id)} aria-label={t('scratchpadDeleteNoteAria', { title: note.title })} title={t('scratchpadDeleteTitle')}>
                     <X size={10} aria-hidden="true" />
                   </button>
                 )}
@@ -907,39 +938,43 @@ export const ScratchpadMod: React.FC<InteractiveModProps> = ({ region, onOpenInD
           onClick={handleCreateNote}
           disabled={store.notes.length >= MAX_SCRATCHPAD_NOTES}
           data-testid="scratchpad-new-note-btn"
-          title={store.notes.length >= MAX_SCRATCHPAD_NOTES ? 'Máximo 5 notas alcanzado' : 'Crear nueva nota'}
+          title={
+            store.notes.length >= MAX_SCRATCHPAD_NOTES
+              ? t('scratchpadMaxNotesTitle', { max: MAX_SCRATCHPAD_NOTES })
+              : t('scratchpadCreateNoteTitle')
+          }
         >
           <Plus size={12} aria-hidden="true" />
-          <span>Nueva</span>
+          <span>{t('scratchpadNewNoteBtn')}</span>
         </button>
       </div>
 
       <PanelToolbar align="between" size="sm" wrap className="sp-mod__toolbar">
-        <div className="sp-mode-tabs" role="tablist" aria-label="Modo del editor">
+        <div className="sp-mode-tabs" role="tablist" aria-label={t('scratchpadEditorModeAria')}>
           <button type="button" role="tab" aria-selected={viewMode === 'write'} className="sp-mode-tab" onClick={() => setViewMode('write')}>
-            Escribir
+            {t('scratchpadWriteTab')}
           </button>
           <button type="button" role="tab" aria-selected={viewMode === 'preview'} className="sp-mode-tab" onClick={() => setViewMode('preview')}>
-            Vista previa
+            {t('scratchpadPreviewTab')}
           </button>
         </div>
 
         <div className="sp-actions-group">
           <button type="button" className={`sp-action-btn${copied ? ' sp-action-btn--ok' : ''}`} onClick={() => void handleCopy()} disabled={!activeNote?.content} data-testid="scratchpad-copy-btn">
             {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
-            <span>{copied ? 'Copiado' : 'Copiar'}</span>
+            <span>{copied ? t('copied') : t('copy')}</span>
           </button>
-          <button type="button" className={`sp-action-btn${exported ? ' sp-action-btn--ok' : ''}`} onClick={handleExportMarkdown} disabled={!activeNote?.content && store.bookmarks.length === 0} data-testid="scratchpad-export-md-btn" title="Exportar nota actual como archivo Markdown">
+          <button type="button" className={`sp-action-btn${exported ? ' sp-action-btn--ok' : ''}`} onClick={handleExportMarkdown} disabled={!activeNote?.content && store.bookmarks.length === 0} data-testid="scratchpad-export-md-btn" title={t('scratchpadExportMdTitle')}>
             {exported ? <Check size={12} aria-hidden="true" /> : <Download size={12} aria-hidden="true" />}
-            <span>{exported ? 'Guardado' : 'Guardar como .md'}</span>
+            <span>{exported ? t('saved') : t('scratchpadSaveAsMd')}</span>
           </button>
-          <button type="button" className="sp-action-btn sp-action-btn--accent" onClick={handleSendToThread} disabled={!activeNote?.content.trim()} data-testid="scratchpad-send-btn" title="Insertar en el compositor del hilo">
+          <button type="button" className="sp-action-btn sp-action-btn--accent" onClick={handleSendToThread} disabled={!activeNote?.content.trim()} data-testid="scratchpad-send-btn" title={t('scratchpadSendToThreadTitle')}>
             <Send size={12} aria-hidden="true" />
-            <span>Al hilo</span>
+            <span>{t('scratchpadSendToThreadBtn')}</span>
           </button>
-          <button type="button" className="sp-action-btn" onClick={() => updateActiveContent('')} disabled={!activeNote?.content} data-testid="scratchpad-clear-btn" title="Limpiar nota actual">
+          <button type="button" className="sp-action-btn" onClick={() => updateActiveContent('')} disabled={!activeNote?.content} data-testid="scratchpad-clear-btn" title={t('scratchpadClearTitle')}>
             <Eraser size={12} aria-hidden="true" />
-            <span>Limpiar</span>
+            <span>{t('scratchpadClearBtn')}</span>
           </button>
         </div>
       </PanelToolbar>
@@ -950,23 +985,28 @@ export const ScratchpadMod: React.FC<InteractiveModProps> = ({ region, onOpenInD
             className="sp-editor"
             value={activeNote?.content ?? ''}
             onChange={(e) => updateActiveContent(e.target.value)}
-            placeholder="Escribe apuntes rápidos, checklists (- [ ] tarea), bloques ```código``` o fragmentos con `código`…"
-            aria-label={`Contenido de ${activeNote?.title ?? 'nota'}`}
+            placeholder={t('scratchpadTextareaPlaceholder')}
+            aria-label={t('scratchpadTextareaAria', { title: activeNote?.title ?? t('scratchpadFallbackNoteName') })}
             spellCheck={false}
             data-testid="scratchpad-textarea"
           />
         ) : (
           <div className="sp-preview" data-testid="scratchpad-preview">
-            {renderMarkdownBlocks(activeNote?.content ?? '', handleTogglePreviewCheckbox)}
+            {renderMarkdownBlocks(activeNote?.content ?? '', handleTogglePreviewCheckbox, locale)}
           </div>
         )}
       </div>
 
       <footer className="sp-footer" data-testid="scratchpad-counters">
         <span>
-          {stats.words} {stats.words === 1 ? 'palabra' : 'palabras'} · {stats.lines}{' '}
-          {stats.lines === 1 ? 'línea' : 'líneas'} · {stats.chars}{' '}
-          {stats.chars === 1 ? 'carácter' : 'caracteres'}
+          {t('scratchpadCounters', {
+            words: stats.words,
+            wordsLabel: t(stats.words === 1 ? 'scratchpadWordOne' : 'scratchpadWordMany'),
+            lines: stats.lines,
+            linesLabel: t(stats.lines === 1 ? 'scratchpadLineOne' : 'scratchpadLineMany'),
+            chars: stats.chars,
+            charsLabel: t(stats.chars === 1 ? 'scratchpadCharOne' : 'scratchpadCharMany'),
+          })}
         </span>
       </footer>
     </PanelShell>

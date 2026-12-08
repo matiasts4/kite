@@ -6,6 +6,8 @@ import {
   Send,
   Trash2,
 } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import { modsPrimaryMessages } from '../../../lib/i18n/messages/modsPrimary';
 import {
   buildSplitRows,
   parseUnifiedDiff,
@@ -37,11 +39,13 @@ interface ActiveCommentTarget {
   line: number;
 }
 
-const STATUS_LABELS: Record<DiffFileStatus, string> = {
-  added: 'Nuevo',
-  deleted: 'Eliminado',
-  modified: 'Modificado',
-  renamed: 'Renombrado',
+type ModsPrimaryKey = keyof typeof modsPrimaryMessages.en;
+
+const STATUS_LABEL_KEYS: Record<DiffFileStatus, ModsPrimaryKey> = {
+  added: 'showDiffStatusAdded',
+  deleted: 'showDiffStatusDeleted',
+  modified: 'showDiffStatusModified',
+  renamed: 'showDiffStatusRenamed',
 };
 
 function resolveLineNumber(line: ParsedDiffLine): number | null {
@@ -66,6 +70,7 @@ export const ShowDiffBlock: React.FC<ShowDiffBlockProps> = ({
   onSubmitReviewBatch,
   submitting = false,
 }) => {
+  const { t } = useMessages(modsPrimaryMessages);
   const extended = block as ShowDiffBlockType & {
     resolved_patch?: string;
     resolvedPatch?: string;
@@ -151,13 +156,13 @@ export const ShowDiffBlock: React.FC<ShowDiffBlockProps> = ({
     <div className="show-diff__comment-box" data-testid="show-diff-comment-box">
       <div className="show-row--between">
         <span className="show-diff__draft-loc">
-          Comentario en {target.path}:{target.line}
+          {t('showDiffCommentLocation', { path: target.path, line: target.line })}
         </span>
       </div>
       <textarea
         className="show-textarea"
-        aria-label={`Comentario para ${target.path} línea ${target.line}`}
-        placeholder="Escribe un comentario sobre esta línea..."
+        aria-label={t('showDiffCommentAria', { path: target.path, line: target.line })}
+        placeholder={t('showDiffCommentPlaceholder')}
         value={commentText}
         onChange={(e) => setCommentText(e.target.value)}
         disabled={submitting}
@@ -170,7 +175,7 @@ export const ShowDiffBlock: React.FC<ShowDiffBlockProps> = ({
           onClick={() => void handleSendImmediate()}
         >
           <Send size={12} aria-hidden="true" />
-          <span>Enviar comentario</span>
+          <span>{t('showDiffSendComment')}</span>
         </button>
         <button
           type="button"
@@ -179,7 +184,7 @@ export const ShowDiffBlock: React.FC<ShowDiffBlockProps> = ({
           onClick={handleQueueDraft}
         >
           <MessageSquarePlus size={12} aria-hidden="true" />
-          <span>Agregar a revisión</span>
+          <span>{t('showDiffAddToReview')}</span>
         </button>
         <button
           type="button"
@@ -189,7 +194,7 @@ export const ShowDiffBlock: React.FC<ShowDiffBlockProps> = ({
             setCommentText('');
           }}
         >
-          Cancelar
+          {t('cancel')}
         </button>
       </div>
     </div>
@@ -207,7 +212,7 @@ export const ShowDiffBlock: React.FC<ShowDiffBlockProps> = ({
             <button
               type="button"
               className="show-btn show-btn--icon"
-              aria-label="Eliminar borrador"
+              aria-label={t('showDiffDeleteDraftAria')}
               onClick={() => handleRemoveDraft(draft.id)}
             >
               <Trash2 size={12} aria-hidden="true" />
@@ -223,21 +228,23 @@ export const ShowDiffBlock: React.FC<ShowDiffBlockProps> = ({
       <div className="show-diff__toolbar">
         <div className="show-diff__stats">
           <span className="show-block__badge">
-            {files.length} {files.length === 1 ? 'archivo' : 'archivos'}
+            {t(files.length === 1 ? 'showDiffFileCountOne' : 'showDiffFileCountMany', {
+              count: files.length,
+            })}
           </span>
           <span className="show-diff__stat-add">+{totals.additions}</span>
           <span className="show-diff__stat-del">-{totals.deletions}</span>
         </div>
 
         <div className="show-row show-row--wrap">
-          <div className="show-segmented" role="group" aria-label="Modo de vista diff">
+          <div className="show-segmented" role="group" aria-label={t('showDiffViewModeAria')}>
             <button
               type="button"
               className="show-segmented__item"
               aria-pressed={mode === 'unified'}
               onClick={() => setMode('unified')}
             >
-              Unificado
+              {t('showDiffUnified')}
             </button>
             <button
               type="button"
@@ -245,13 +252,13 @@ export const ShowDiffBlock: React.FC<ShowDiffBlockProps> = ({
               aria-pressed={mode === 'split'}
               onClick={() => setMode('split')}
             >
-              Dividido
+              {t('showDiffSplit')}
             </button>
           </div>
 
           {files.length > 0 ? (
             <button type="button" className="show-btn" onClick={toggleAllFiles}>
-              {allCollapsed ? 'Expandir todo' : 'Contraer todo'}
+              {allCollapsed ? t('showDiffExpandAll') : t('showDiffCollapseAll')}
             </button>
           ) : null}
 
@@ -264,7 +271,7 @@ export const ShowDiffBlock: React.FC<ShowDiffBlockProps> = ({
               data-testid="show-diff-submit-review"
             >
               <Send size={12} aria-hidden="true" />
-              <span>Enviar revisión ({drafts.length})</span>
+              <span>{t('showDiffSubmitReview', { count: drafts.length })}</span>
             </button>
           ) : null}
         </div>
@@ -283,7 +290,7 @@ export const ShowDiffBlock: React.FC<ShowDiffBlockProps> = ({
               <button
                 type="button"
                 className="show-btn show-btn--icon"
-                aria-label={`Quitar comentario en ${draft.path}:${draft.line}`}
+                aria-label={t('showDiffRemoveCommentAria', { path: draft.path, line: draft.line })}
                 onClick={() => handleRemoveDraft(draft.id)}
               >
                 <Trash2 size={12} aria-hidden="true" />
@@ -294,7 +301,7 @@ export const ShowDiffBlock: React.FC<ShowDiffBlockProps> = ({
       ) : null}
 
       {files.length === 0 ? (
-        <p className="show-muted-note">No hay cambios de diff para mostrar.</p>
+        <p className="show-muted-note">{t('showDiffEmpty')}</p>
       ) : (
         files.map((file) => {
           const isCollapsed = Boolean(collapsedByPath[file.displayPath]);
@@ -313,7 +320,7 @@ export const ShowDiffBlock: React.FC<ShowDiffBlockProps> = ({
                     <ChevronDown size={14} aria-hidden="true" />
                   )}
                   <span className={`show-diff__status show-diff__status--${file.status}`}>
-                    {STATUS_LABELS[file.status]}
+                    {t(STATUS_LABEL_KEYS[file.status])}
                   </span>
                   <span className="show-diff__file-path" title={file.displayPath}>
                     {file.displayPath}
@@ -327,7 +334,7 @@ export const ShowDiffBlock: React.FC<ShowDiffBlockProps> = ({
 
               {!isCollapsed ? (
                 file.binary ? (
-                  <div className="show-diff__hunk-hdr">Archivo binario modificado</div>
+                  <div className="show-diff__hunk-hdr">{t('showDiffBinaryFile')}</div>
                 ) : (
                   <div className="show-diff__hunks">
                     {file.hunks.map((hunk, hunkIdx) => (

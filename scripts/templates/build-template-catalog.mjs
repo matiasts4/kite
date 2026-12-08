@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assertDistinctLayoutCatalog, assertPreviewCoverage } from './layout-quality-checks.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -29,7 +30,7 @@ const VALID_MOD_DATA_SLICES = new Set([
   'quotas', 'oddSpecs', 'tasks', 'skills', 'git', 'agents', 'asks', 'threads', 'ports', 'session',
 ]);
 const VALID_MOD_CONFIG_KINDS = new Set(['boolean', 'enum', 'number', 'string']);
-const ALLOWED_PREVIEW_VARIANTS = ['default', 'thread', 'code', 'right-dock', 'sidebar', 'status-bar'];
+const ALLOWED_PREVIEW_VARIANTS = ['default', 'thread', 'code', 'right-dock', 'sidebar', 'status-bar', 'composer', 'context'];
 const PREVIEW_EXTS = ['.webp', '.png'];
 const BUILTIN_LAYOUT_IDS = ['default'];
 const BUILTIN_MOD_IDS = ['show', 'odd-tracker', 'quotas', 'skills'];
@@ -55,6 +56,7 @@ function parseArgs(argv) {
   let previewsDir = path.join(REPO_ROOT, 'template-packs', 'previews');
   let outDir = path.join(REPO_ROOT, 'template-packs', 'dist');
   let baseUrl = '';
+  let strictPreviews = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -66,13 +68,15 @@ function parseArgs(argv) {
       previewsDir = path.resolve(REPO_ROOT, argv[++i]);
     } else if (arg === '--no-previews') {
       previewsDir = null;
+    } else if (arg === '--strict-previews') {
+      strictPreviews = true;
     } else if (arg === '--out-dir' && argv[i + 1]) {
       outDir = path.resolve(REPO_ROOT, argv[++i]);
     } else if (arg === '--base-url' && argv[i + 1]) {
       baseUrl = argv[++i].trim().replace(/\/+$/, '');
     }
   }
-  return { sourceDir, modsDir, previewsDir, outDir, baseUrl };
+  return { sourceDir, modsDir, previewsDir, outDir, baseUrl, strictPreviews };
 }
 
 function sha256Hex(buffer) {
@@ -231,6 +235,15 @@ function assertSafeManifest(manifest, dirName) {
   if (!manifest.preview || typeof manifest.preview.wireframe !== 'object') {
     throw new Error(`Pack '${dirName}' missing preview.wireframe object.`);
   }
+  if (manifest.themeDefaults && typeof manifest.themeDefaults === 'object') {
+    for (const legacyKey of ['translucent', 'opacity', 'blur', 'contrast']) {
+      if (legacyKey in manifest.themeDefaults) {
+        throw new Error(
+          `Pack '${dirName}' themeDefaults uses deprecated key '${legacyKey}'; use 'surfaceTranslucent', 'surfaceOpacity', 'surfaceBlur', and 'surfaceContrast'.`
+        );
+      }
+    }
+  }
   assertSafeOptions(manifest.options, dirName);
 }
 
@@ -351,12 +364,14 @@ export function buildTemplateCatalog(options = {}) {
     .sort();
 
   const templates = [];
+  const loadedManifests = [];
   for (const dirName of packEntries) {
     const manifestPath = path.join(sourceDir, dirName, 'template.json');
     if (!fs.existsSync(manifestPath)) continue;
 
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     assertSafeManifest(manifest, dirName);
+    loadedManifests.push(manifest);
 
     const previewMeta = discoverAndCopyPreviews(previewsDir, outPreviewsDir, 'layouts', manifest.id, baseUrl);
     if (previewMeta) packagedPreviews.layouts[manifest.id] = previewMeta;
@@ -397,6 +412,8 @@ export function buildTemplateCatalog(options = {}) {
       swatches: Array.isArray(manifest.preview.swatches) ? manifest.preview.swatches : [],
     });
   }
+
+  assertDistinctLayoutCatalog(loadedManifests);
 
   const catalogPath = path.join(outDir, 'catalog.json');
   fs.writeFileSync(catalogPath, `${JSON.stringify({ schemaVersion: 1, templates }, null, 2)}\n`, 'utf8');
@@ -488,6 +505,17 @@ export function buildTemplateCatalog(options = {}) {
 
   const modsCatalogPath = path.join(outDir, 'mods-catalog.json');
   fs.writeFileSync(modsCatalogPath, `${JSON.stringify({ schemaVersion: 1, mods }, null, 2)}\n`, 'utf8');
+
+  if (previewsDir && options.requirePreviewCoverage !== false && fs.existsSync(previewsDir)) {
+    assertPreviewCoverage({
+      templates,
+      mods,
+      packagedPreviews,
+      builtinLayoutIds: BUILTIN_LAYOUT_IDS,
+      builtinModIds: BUILTIN_MOD_IDS,
+      strictPreviews: Boolean(options.strictPreviews),
+    });
+  }
 
   return { catalogPath, modsCatalogPath, outDir, templates, mods, previews: packagedPreviews };
 }

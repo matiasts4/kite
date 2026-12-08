@@ -17,6 +17,8 @@ import {
   Trophy,
   X,
 } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import { modsPrimaryMessages } from '../../../lib/i18n/messages/modsPrimary';
 import type { ModRegion, ModWidgetAction } from '../../../lib/mods/modTypes';
 import { useModHostSlice } from '../../../lib/mods/useModHostSlice';
 import type { ModRuntimeDataContext } from '../DeclarativeModRenderer';
@@ -61,30 +63,32 @@ export interface InteractiveModProps {
 const RING_RADIUS = 72;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
-const PHASE_LABELS: Record<PomodoroPhase, string> = {
-  work: 'Focus',
-  shortBreak: 'Pausa corta',
-  longBreak: 'Pausa larga',
+type ModsPrimaryKey = keyof typeof modsPrimaryMessages.en;
+
+const PHASE_LABEL_KEYS: Record<PomodoroPhase, ModsPrimaryKey> = {
+  work: 'focusTimerPhaseWork',
+  shortBreak: 'focusTimerPhaseShortBreak',
+  longBreak: 'focusTimerPhaseLongBreak',
 };
 
-const PHASE_SHORT_LABELS: Record<PomodoroPhase, string> = {
-  work: 'Focus',
-  shortBreak: 'Pausa',
-  longBreak: 'Pausa larga',
+const PHASE_SHORT_LABEL_KEYS: Record<PomodoroPhase, ModsPrimaryKey> = {
+  work: 'focusTimerPhaseWork',
+  shortBreak: 'focusTimerPhaseShortBreakCompact',
+  longBreak: 'focusTimerPhaseLongBreak',
 };
 
-const SPRINT_PHASE_LABELS: Record<SprintPhase, string> = {
-  idle: 'Sprint listo',
-  running: 'Sprint activo',
-  danger: 'Zona crítica',
-  completed: 'Completado',
-  expired: 'Tiempo agotado',
+const SPRINT_PHASE_LABEL_KEYS: Record<SprintPhase, ModsPrimaryKey> = {
+  idle: 'focusTimerSprintIdle',
+  running: 'focusTimerSprintRunning',
+  danger: 'focusTimerSprintDanger',
+  completed: 'focusTimerSprintCompleted',
+  expired: 'focusTimerSprintExpired',
 };
 
-const MODE_TABS: ReadonlyArray<{ id: FocusTimerMode; label: string }> = [
-  { id: 'pomodoro', label: 'Pomodoro' },
-  { id: 'sprint', label: 'Sprint' },
-  { id: 'stopwatch', label: 'Cronómetro' },
+const MODE_TABS: ReadonlyArray<{ id: FocusTimerMode; labelKey: ModsPrimaryKey }> = [
+  { id: 'pomodoro', labelKey: 'focusTimerModePomodoro' },
+  { id: 'sprint', labelKey: 'focusTimerModeSprint' },
+  { id: 'stopwatch', labelKey: 'focusTimerModeStopwatch' },
 ];
 
 function getToneClass(mode: FocusTimerMode, phase: PomodoroPhase, sprintPhase: SprintPhase): string {
@@ -106,6 +110,7 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
   workspaceId,
   initialMode,
 }) => {
+  const { t } = useMessages(modsPrimaryMessages);
   const state = useFocusTimerStore();
   const sessionSlice = useModHostSlice('session');
   const oddSpecs = useModHostSlice('oddSpecs');
@@ -142,15 +147,15 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
       : stopwatchElapsedSeconds;
   const formattedClock = formatTimerClock(activeSeconds);
   const shortLabel = isPomodoro
-    ? PHASE_SHORT_LABELS[state.phase]
+    ? t(PHASE_SHORT_LABEL_KEYS[state.phase])
     : isSprint
-      ? 'Sprint'
-      : 'Crono';
+      ? t('focusTimerModeSprint')
+      : t('focusTimerModeStopwatchShort');
   const fullPhaseLabel = isPomodoro
-    ? PHASE_LABELS[state.phase]
+    ? t(PHASE_LABEL_KEYS[state.phase])
     : isSprint
-      ? SPRINT_PHASE_LABELS[state.sprintPhase]
-      : 'Cronómetro';
+      ? t(SPRINT_PHASE_LABEL_KEYS[state.sprintPhase])
+      : t('focusTimerModeStopwatch');
   const toneClass = getToneClass(state.mode, state.phase, state.sprintPhase);
 
   if (region === 'status-bar') {
@@ -161,14 +166,18 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
         className={`ft-statusbar-chip ${toneClass}${state.isRunning ? ' ft-statusbar-chip--running' : ''}`}
         data-testid="mod-focus-timer-statusbar"
         onClick={() => onOpenInDock?.()}
-        title={tagSummary ? `Focus Timer (${tagSummary})` : 'Abrir Focus Timer en el panel'}
+        title={
+          tagSummary
+            ? t('focusTimerOpenInPanelWithContext', { context: tagSummary })
+            : t('focusTimerOpenInPanel')
+        }
       >
         <span className="ft-live-dot" aria-hidden="true" />
         <span className="ft-statusbar-chip__label">{shortLabel}</span>
         <span className="ft-statusbar-chip__sep" aria-hidden="true">·</span>
         <span className="ft-statusbar-chip__time">{formattedClock}</span>
         {isSprint && state.sprintStreak > 0 && (
-          <span className="ft-statusbar-chip__label">Racha {state.sprintStreak}</span>
+          <span className="ft-statusbar-chip__label">{t('focusTimerStreakShort', { count: state.sprintStreak })}</span>
         )}
       </button>
     );
@@ -185,7 +194,7 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
           type="button"
           className="ft-sidebar-card__header"
           onClick={() => onOpenInDock?.()}
-          title="Abrir Focus Timer en el panel"
+          title={t('focusTimerOpenInPanel')}
         >
           <span className="ft-sidebar-card__brand">
             {isSprint ? <Flame size={12} aria-hidden="true" /> : <Timer size={12} aria-hidden="true" />}
@@ -198,7 +207,7 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
           <div className="ft-sidebar-card__meta">
             <span className="ft-sidebar-card__clock">{formattedClock}</span>
             {isPomodoro && (
-              <span className="ft-cycle-dots" aria-label={`Ciclo ${state.cycleIndex + 1} de 4`}>
+              <span className="ft-cycle-dots" aria-label={t('focusTimerCycleAria', { current: state.cycleIndex + 1, total: 4 })}>
                 {[0, 1, 2, 3].map((idx) => (
                   <span
                     key={idx}
@@ -214,15 +223,15 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
               </span>
             )}
             {isSprint && (
-              <span className="ft-cycle-strip__count">Racha: {state.sprintStreak}</span>
+              <span className="ft-cycle-strip__count">{t('focusTimerStreakLabel', { count: state.sprintStreak })}</span>
             )}
           </div>
           <button
             type="button"
             className="ft-icon-btn"
             onClick={toggleFocusTimerRunning}
-            aria-label={state.isRunning ? 'Pausar temporizador' : 'Iniciar temporizador'}
-            title={state.isRunning ? 'Pausar' : 'Iniciar'}
+            aria-label={state.isRunning ? t('focusTimerPauseAria') : t('focusTimerStartAria')}
+            title={state.isRunning ? t('focusTimerPause') : t('focusTimerStart')}
           >
             {state.isRunning ? <Pause size={12} aria-hidden="true" /> : <Play size={12} aria-hidden="true" />}
           </button>
@@ -246,20 +255,32 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
   const statusText = state.isRunning
     ? isSprint
       ? state.sprintPhase === 'danger'
-        ? 'Últimos segundos'
-        : 'Sprint en curso'
+        ? t('focusTimerStatusDanger')
+        : t('focusTimerStatusSprintRunning')
       : isPomodoro
-        ? 'En curso'
-        : 'Midiendo'
+        ? t('focusTimerStatusRunning')
+        : t('focusTimerStatusTiming')
     : isSprint && state.sprintPhase === 'completed'
-      ? 'Sprint completado'
+      ? t('focusTimerStatusSprintCompleted')
       : isSprint && state.sprintPhase === 'expired'
-        ? 'Tiempo agotado'
+        ? t('focusTimerStatusExpired')
         : (isPomodoro && remainingSeconds === totalPhaseSeconds) ||
             (isSprint && sprintRemainingSeconds === state.sprintTotalSeconds) ||
             (!isPomodoro && !isSprint && stopwatchElapsedSeconds === 0)
-          ? 'Listo'
-          : 'En pausa';
+          ? t('focusTimerStatusReady')
+          : t('focusTimerStatusPaused');
+
+  const notificationText = state.lastNotification
+    ? state.lastNotification.kind === 'sprint-expired'
+      ? t('focusTimerNotifSprintExpired')
+      : state.lastNotification.kind === 'sprint-completed'
+        ? t('focusTimerNotifSprintCompleted', { streak: state.sprintStreak })
+        : state.phase === 'longBreak'
+          ? t('focusTimerNotifLongBreak')
+          : state.phase === 'shortBreak'
+            ? t('focusTimerNotifShortBreak')
+            : t('focusTimerNotifWorkReady')
+    : '';
 
   const handleModeTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
     if (event.key === 'ArrowRight') {
@@ -290,27 +311,37 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
         title="Focus Timer"
         subtitle={
           isPomodoro
-            ? `${state.completedPomodoros} ${state.completedPomodoros === 1 ? 'sesión' : 'sesiones'} · Ciclo ${state.cycleIndex + 1}/4`
+            ? t(
+                state.completedPomodoros === 1
+                  ? 'focusTimerPomodoroSubtitleOne'
+                  : 'focusTimerPomodoroSubtitleMany',
+                { count: state.completedPomodoros, current: state.cycleIndex + 1 }
+              )
             : isSprint
-              ? `Sprint de ${state.sprintPresetMinutes} min · Racha diaria`
-              : `${state.laps.length} ${state.laps.length === 1 ? 'vuelta' : 'vueltas'} registradas`
+              ? t('focusTimerSprintSubtitle', { minutes: state.sprintPresetMinutes })
+              : t(
+                  state.laps.length === 1
+                    ? 'focusTimerStopwatchSubtitleOne'
+                    : 'focusTimerStopwatchSubtitleMany',
+                  { count: state.laps.length }
+                )
         }
         actions={
           isSprint ? (
             <span
               className="ft-streak-pill"
               data-testid="focus-timer-sprint-streak"
-              title="Sprints completados hoy"
+              title={t('focusTimerSprintsCompletedToday')}
             >
               <Trophy size={11} aria-hidden="true" />
-              <span>Racha: {state.sprintStreak}</span>
+              <span>{t('focusTimerStreakLabel', { count: state.sprintStreak })}</span>
             </span>
           ) : undefined
         }
       />
 
       <PanelToolbar align="between" size="sm" wrap={false} className="ft-mod__toolbar">
-        <div className="ft-mod__tabs" role="tablist" aria-label="Modo del temporizador">
+        <div className="ft-mod__tabs" role="tablist" aria-label={t('focusTimerModeTablistAria')}>
           {MODE_TABS.map((tab, idx) => {
             const selected = state.mode === tab.id;
             return (
@@ -324,7 +355,7 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
                 onClick={() => setFocusTimerMode(tab.id)}
                 onKeyDown={(e) => handleModeTabKeyDown(e, idx)}
               >
-                {tab.label}
+                {t(tab.labelKey)}
               </button>
             );
           })}
@@ -356,20 +387,20 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
             data-testid="focus-timer-notification"
           >
             <Bell size={13} aria-hidden="true" />
-            <span className="ft-notice__text">{state.lastNotification.message}</span>
+            <span className="ft-notice__text">{notificationText}</span>
             <button
               type="button"
               className="ft-notice__close"
               onClick={dismissFocusNotification}
-              aria-label="Descartar aviso"
-              title="Descartar aviso"
+              aria-label={t('focusTimerDismissNotice')}
+              title={t('focusTimerDismissNotice')}
             >
               <X size={12} aria-hidden="true" />
             </button>
           </div>
         )}
 
-        <section className="ft-hero" aria-label="Reloj principal">
+        <section className="ft-hero" aria-label={t('focusTimerMainClockAria')}>
           <div className="ft-ring-wrap">
             <svg
               className="ft-ring"
@@ -397,8 +428,8 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
           </div>
 
           {isPomodoro && (
-            <div className="ft-cycle-strip" aria-label={`Ciclo ${state.cycleIndex + 1} de 4`}>
-              <span className="ft-cycle-strip__label">Serie</span>
+            <div className="ft-cycle-strip" aria-label={t('focusTimerCycleAria', { current: state.cycleIndex + 1, total: 4 })}>
+              <span className="ft-cycle-strip__label">{t('focusTimerSeries')}</span>
               <div className="ft-cycle-dots">
                 {[0, 1, 2, 3].map((idx) => (
                   <span
@@ -413,7 +444,7 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
                   />
                 ))}
               </div>
-              <span className="ft-cycle-strip__count">{state.completedPomodoros} comp.</span>
+              <span className="ft-cycle-strip__count">{t('focusTimerCompletedShort', { count: state.completedPomodoros })}</span>
             </div>
           )}
 
@@ -425,7 +456,7 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
               data-testid="focus-timer-toggle-btn"
             >
               {state.isRunning ? <Pause size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
-              <span>{state.isRunning ? 'Pausar' : 'Iniciar'}</span>
+              <span>{state.isRunning ? t('focusTimerPause') : t('focusTimerStart')}</span>
             </button>
             {isSprint && state.isRunning && (
               <button
@@ -435,7 +466,7 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
                 data-testid="focus-timer-complete-sprint-btn"
               >
                 <CheckCircle2 size={13} aria-hidden="true" />
-                <span>Completar</span>
+                <span>{t('focusTimerComplete')}</span>
               </button>
             )}
             {isSprint && (
@@ -445,10 +476,10 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
                 onClick={addSprintMinute}
                 disabled={state.sprintPhase === 'completed' || state.sprintPhase === 'expired'}
                 data-testid="focus-timer-add-min-btn"
-                aria-label="Sumar 1 minuto"
+                aria-label={t('focusTimerAddMinuteAria')}
               >
                 <Plus size={13} aria-hidden="true" />
-                <span>+1 min</span>
+                <span>{t('focusTimerAddMinuteShort')}</span>
               </button>
             )}
             <button
@@ -458,7 +489,7 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
               data-testid="focus-timer-reset-btn"
             >
               <RotateCcw size={13} aria-hidden="true" />
-              <span>Reiniciar</span>
+              <span>{t('reset')}</span>
             </button>
             {isPomodoro && (
               <button
@@ -466,10 +497,10 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
                 className="ft-btn"
                 onClick={nextPomodoroPhase}
                 data-testid="focus-timer-next-phase-btn"
-                title="Avanzar a la siguiente fase"
+                title={t('focusTimerNextPhaseTitle')}
               >
                 <SkipForward size={13} aria-hidden="true" />
-                <span>Siguiente fase</span>
+                <span>{t('focusTimerNextPhase')}</span>
               </button>
             )}
             {!isPomodoro && !isSprint && (
@@ -481,16 +512,16 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
                 disabled={!state.isRunning && stopwatchElapsedSeconds === 0}
               >
                 <Flag size={13} aria-hidden="true" />
-                <span>Vuelta</span>
+                <span>{t('focusTimerLap')}</span>
               </button>
             )}
           </div>
         </section>
 
         {isPomodoro ? (
-          <section className="ft-config-card" aria-label="Configuración de Pomodoro">
+          <section className="ft-config-card" aria-label={t('focusTimerPomodoroConfigAria')}>
             <div className="ft-config-card__header">
-              <span className="ft-section-title">Preajustes</span>
+              <span className="ft-section-title">{t('focusTimerPresets')}</span>
               <div className="ft-presets-row">
                 {FOCUS_TIMER_PRESETS.map((preset) => {
                   const active =
@@ -513,13 +544,13 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
 
             <div className="ft-steppers-grid">
               <div className="ft-stepper">
-                <span className="ft-stepper__label">Focus</span>
+                <span className="ft-stepper__label">{t('focusTimerPhaseWork')}</span>
                 <div className="ft-stepper__controls">
                   <button
                     type="button"
                     className="ft-icon-btn"
                     onClick={() => adjustPomodoroDuration('work', -5)}
-                    aria-label="Reducir minutos de Focus"
+                    aria-label={t('focusTimerDecreaseFocusAria')}
                     disabled={state.workMinutes <= 5}
                   >
                     <Minus size={12} aria-hidden="true" />
@@ -529,7 +560,7 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
                     type="button"
                     className="ft-icon-btn"
                     onClick={() => adjustPomodoroDuration('work', 5)}
-                    aria-label="Aumentar minutos de Focus"
+                    aria-label={t('focusTimerIncreaseFocusAria')}
                     disabled={state.workMinutes >= 90}
                   >
                     <Plus size={12} aria-hidden="true" />
@@ -538,13 +569,13 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
               </div>
 
               <div className="ft-stepper">
-                <span className="ft-stepper__label">Pausa</span>
+                <span className="ft-stepper__label">{t('focusTimerBreakLabel')}</span>
                 <div className="ft-stepper__controls">
                   <button
                     type="button"
                     className="ft-icon-btn"
                     onClick={() => adjustPomodoroDuration('shortBreak', -1)}
-                    aria-label="Reducir minutos de pausa"
+                    aria-label={t('focusTimerDecreaseBreakAria')}
                     disabled={state.shortBreakMinutes <= 1}
                   >
                     <Minus size={12} aria-hidden="true" />
@@ -554,7 +585,7 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
                     type="button"
                     className="ft-icon-btn"
                     onClick={() => adjustPomodoroDuration('shortBreak', 1)}
-                    aria-label="Aumentar minutos de pausa"
+                    aria-label={t('focusTimerIncreaseBreakAria')}
                     disabled={state.shortBreakMinutes >= 30}
                   >
                     <Plus size={12} aria-hidden="true" />
@@ -564,9 +595,9 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
             </div>
           </section>
         ) : isSprint ? (
-          <section className="ft-config-card" aria-label="Configuración de Sprint">
+          <section className="ft-config-card" aria-label={t('focusTimerSprintConfigAria')}>
             <div className="ft-config-card__header">
-              <span className="ft-section-title">Duración de sprint</span>
+              <span className="ft-section-title">{t('focusTimerSprintDuration')}</span>
               <div className="ft-presets-row">
                 {SPRINT_PRESET_MINUTES.map((mins) => {
                   const active = state.sprintPresetMinutes === mins;
@@ -593,8 +624,8 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
                 className="ft-sprint-objective__input"
                 value={state.sprintObjective}
                 onChange={(e) => setSprintObjective(e.target.value)}
-                placeholder="Objetivo del sprint..."
-                aria-label="Objetivo del sprint"
+                placeholder={t('focusTimerSprintObjectivePlaceholder')}
+                aria-label={t('focusTimerSprintObjectiveAria')}
                 spellCheck={false}
               />
               {state.sprintObjective && (
@@ -602,7 +633,7 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
                   type="button"
                   className="ft-notice__close"
                   onClick={() => setSprintObjective('')}
-                  aria-label="Limpiar objetivo"
+                  aria-label={t('focusTimerClearObjectiveAria')}
                 >
                   <X size={12} aria-hidden="true" />
                 </button>
@@ -610,13 +641,13 @@ export const FocusTimerMod: React.FC<InteractiveModProps> = ({
             </div>
           </section>
         ) : (
-          <section className="ft-laps-card" aria-label="Vueltas del cronómetro">
+          <section className="ft-laps-card" aria-label={t('focusTimerLapsAria')}>
             <div className="ft-laps-card__header">
-              <span className="ft-section-title">Vueltas</span>
+              <span className="ft-section-title">{t('focusTimerLaps')}</span>
               <span className="ft-laps-count">{state.laps.length}</span>
             </div>
             {state.laps.length === 0 ? (
-              <p className="ft-laps-empty">Pulsa Vuelta mientras el cronómetro avanza para registrar parciales.</p>
+              <p className="ft-laps-empty">{t('focusTimerLapsEmpty')}</p>
             ) : (
               <div className="ft-laps-list" role="list" data-testid="focus-timer-laps-list">
                 {state.laps.map((lap) => (

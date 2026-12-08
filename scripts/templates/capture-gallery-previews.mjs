@@ -92,10 +92,10 @@ async function readRawPackThemeDefaults(layoutId) {
     if (!td || typeof td !== 'object') return null;
     return {
       ...td,
-      ...(typeof td.translucent === 'boolean' && td.surfaceTranslucent === undefined ? { surfaceTranslucent: td.translucent } : {}),
-      ...(typeof td.opacity === 'number' && td.surfaceOpacity === undefined ? { surfaceOpacity: td.opacity } : {}),
-      ...(typeof td.blur === 'number' && td.surfaceBlur === undefined ? { surfaceBlur: td.blur } : {}),
-      ...(typeof td.contrast === 'number' && td.surfaceContrast === undefined ? { surfaceContrast: td.contrast } : {}),
+      surfaceTranslucent: td.surfaceTranslucent ?? td.translucent,
+      surfaceOpacity: td.surfaceOpacity ?? td.opacity,
+      surfaceBlur: td.surfaceBlur ?? td.blur,
+      surfaceContrast: td.surfaceContrast ?? td.contrast,
     };
   } catch {
     return null;
@@ -516,10 +516,17 @@ async function captureBuiltinMods(page, modsDir, only, results) {
       await seedShowCanvasViews(page);
       await page.locator('[data-testid="show-stats-block"]').first().waitFor({ state: 'visible', timeout: 8_000 });
     });
-    await setRightDockWidth(page, 620);
+    await setRightDockWidth(page, 640);
     await page.waitForTimeout(260);
     results.push(
       await captureWebp(page, path.join(modsDir, 'show.webp'), {
+        clipMode: 'right-dock',
+        clipSelector: '[data-testid="app-browser-sidebar"]',
+      })
+    );
+    results.push(
+      await captureWebp(page, path.join(modsDir, 'show--context.webp'), {
+        clipMode: 'context',
         focusSelectors: ['[data-testid="app-browser-sidebar"]'],
       })
     );
@@ -533,7 +540,21 @@ async function captureBuiltinMods(page, modsDir, only, results) {
     await page.waitForTimeout(240);
     results.push(
       await captureWebp(page, path.join(modsDir, 'show--sidebar.webp'), {
-        focusSelectors: ['[data-testid="sidebar-mod-strip"]'],
+        clipMode: 'sidebar',
+        clipSelector: '[data-testid="show-sidebar-widget"]',
+        focusSelectors: ['[data-testid="show-sidebar-widget"]', '[data-testid="sidebar-mod-strip"]'],
+      })
+    );
+
+    await page.setViewportSize({ width: 960, height: 600 });
+    await resetModsAndEnable(page, [{ id: 'show', slot: 'status-bar' }]);
+    await page.locator('[data-testid="workspace-status-bar"]').waitFor({ state: 'visible', timeout: 6_000 });
+    await page.waitForTimeout(240);
+    results.push(
+      await captureWebp(page, path.join(modsDir, 'show--status-bar.webp'), {
+        clipMode: 'status-bar',
+        clipSelector: STATUS_BAR_PILL_FOCUS_SEL,
+        focusSelectors: [STATUS_BAR_PILL_FOCUS_SEL],
       })
     );
     await page.setViewportSize({ width: 1366, height: 840 });
@@ -541,9 +562,9 @@ async function captureBuiltinMods(page, modsDir, only, results) {
   }
 
   const otherBuiltins = [
-    { id: 'odd-tracker', kind: 'odd-tracker', titleRe: /^ODD Tracker$/, panelSel: '[data-testid="odd-tracker-summary"]', sideSel: '[data-testid="odd-tracker-sidebar-widget"]' },
-    { id: 'quotas', kind: 'quotas', titleRe: /^Cuotas y Costo$/, panelSel: '[data-testid="quotas-mode-bars"]', sideSel: '[data-testid="sidebar-mod-strip"]' },
-    { id: 'skills', kind: 'skills', titleRe: /^Skills$/, panelSel: '[data-testid="skills-launcher-panel"]', sideSel: '[data-testid="sidebar-mod-strip"]' },
+    { id: 'odd-tracker', kind: 'odd-tracker', titleRe: /^ODD Tracker$/, panelSel: '[data-testid="odd-tracker-summary"]', sideSel: '[data-testid="odd-tracker-sidebar-widget"]', hasStatusBar: true, hasComposer: false },
+    { id: 'quotas', kind: 'quotas', titleRe: /^Cuotas y Costo$/, panelSel: '[data-testid="quotas-mode-bars"]', sideSel: '[data-testid="sidebar-mod-strip"]', hasStatusBar: true, hasComposer: false },
+    { id: 'skills', kind: 'skills', titleRe: /^Skills$/, panelSel: '[data-testid="skills-launcher-panel"]', sideSel: '[data-testid="sidebar-mod-strip"]', hasStatusBar: false, hasComposer: true },
   ];
 
   for (const mod of otherBuiltins) {
@@ -554,10 +575,17 @@ async function captureBuiltinMods(page, modsDir, only, results) {
     await resetModsAndEnable(page, [{ id: mod.id, slot: 'right-dock' }]);
     await openBuiltinDockTab(page, mod.kind, mod.titleRe);
     await page.locator(mod.panelSel).first().waitFor({ state: 'visible', timeout: 8_000 }).catch(() => {});
-    await setRightDockWidth(page, 560);
+    await setRightDockWidth(page, 640);
     await page.waitForTimeout(260);
     results.push(
       await captureWebp(page, path.join(modsDir, `${mod.id}.webp`), {
+        clipMode: 'right-dock',
+        clipSelector: '[data-testid="app-browser-sidebar"]',
+      })
+    );
+    results.push(
+      await captureWebp(page, path.join(modsDir, `${mod.id}--context.webp`), {
+        clipMode: 'context',
         focusSelectors: ['[data-testid="app-browser-sidebar"]'],
       })
     );
@@ -571,9 +599,40 @@ async function captureBuiltinMods(page, modsDir, only, results) {
     await page.waitForTimeout(240);
     results.push(
       await captureWebp(page, path.join(modsDir, `${mod.id}--sidebar.webp`), {
-        focusSelectors: ['[data-testid="sidebar-mod-strip"]'],
+        clipMode: 'sidebar',
+        clipSelector: mod.sideSel,
+        focusSelectors: [mod.sideSel],
       })
     );
+
+    if (mod.hasStatusBar) {
+      await page.setViewportSize({ width: 960, height: 600 });
+      await resetModsAndEnable(page, [{ id: mod.id, slot: 'status-bar' }]);
+      await page.locator('[data-testid="workspace-status-bar"]').waitFor({ state: 'visible', timeout: 6_000 });
+      await page.waitForTimeout(240);
+      results.push(
+        await captureWebp(page, path.join(modsDir, `${mod.id}--status-bar.webp`), {
+          clipMode: 'status-bar',
+          clipSelector: STATUS_BAR_PILL_FOCUS_SEL,
+          focusSelectors: [STATUS_BAR_PILL_FOCUS_SEL],
+        })
+      );
+    }
+
+    if (mod.hasComposer) {
+      await page.setViewportSize({ width: 960, height: 600 });
+      await resetModsAndEnable(page, [{ id: mod.id, slot: 'composer.toolbar' }]);
+      await page.locator('[data-testid="composer-mod-toolbar"]').first().waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
+      await page.waitForTimeout(240);
+      results.push(
+        await captureWebp(page, path.join(modsDir, `${mod.id}--composer.webp`), {
+          clipMode: 'composer',
+          clipSelector: '[data-testid="composer-mod-toolbar"]',
+          focusSelectors: ['[data-testid="composer-mod-toolbar"]'],
+        })
+      );
+    }
+
     await page.setViewportSize({ width: 1366, height: 840 });
     await resetCapturePanelWidths(page);
   }
@@ -586,12 +645,12 @@ async function captureCatalogMods(page, modsDir, only, results, workspaceDir) {
     { id: 'swarm-mini-tree', sidebarSlot: 'sidebar.mod-dock', statusBarSlot: 'status-bar', dockTestId: 'swarm-mini-tree-dock', sideSel: '[data-testid="sidebar-mod-strip"]' },
     { id: 'local-ports-watcher', sidebarSlot: 'sidebar.mod-dock', statusBarSlot: null, dockTestId: 'local-ports-watcher-dock', sideSel: '[data-testid="sidebar-mod-strip"]' },
     { id: 'focus-timer', sidebarSlot: 'sidebar.mod-dock', statusBarSlot: 'status-bar', dockTestId: 'mod-focus-timer', sideSel: '[data-testid="sidebar-mod-strip"]', statusChipSel: '[data-testid="mod-focus-timer-statusbar"]' },
-    { id: 'scratchpad', sidebarSlot: 'sidebar.mod-dock', statusBarSlot: null, dockTestId: 'mod-scratchpad', sideSel: '[data-testid="sidebar-mod-strip"]' },
-    { id: 'agent-pulse', sidebarSlot: null, statusBarSlot: 'status-bar', dockTestId: 'declarative-mod-agent-pulse', sideSel: null },
+    { id: 'scratchpad', sidebarSlot: 'sidebar.mod-dock', statusBarSlot: null, composerSlot: 'composer.toolbar', dockTestId: 'mod-scratchpad', sideSel: '[data-testid="sidebar-mod-strip"]', composerSel: '[data-testid="composer-mod-toolbar"]' },
+    { id: 'agent-pulse', sidebarSlot: 'sidebar.top-bar', statusBarSlot: 'status-bar', dockTestId: 'declarative-mod-agent-pulse', sideSel: '[data-testid="sidebar-top-bar"], [data-testid="sidebar-mod-strip"]', primaryRegion: 'status-bar' },
     { id: 'kite-verse', sidebarSlot: 'sidebar.mod-dock', statusBarSlot: 'status-bar', dockTestId: 'mod-kite-verse', sideSel: '[data-testid="sidebar-mod-strip"]', statusChipSel: '[data-testid="mod-kite-verse-statusbar"]' },
-    { id: 'scripts-runner', sidebarSlot: 'sidebar.mod-dock', statusBarSlot: 'composer.toolbar', dockTestId: 'scripts-runner-dock', sideSel: '[data-testid="sidebar-mod-strip"]', composerSel: '[data-testid="composer-mod-toolbar"]' },
+    { id: 'scripts-runner', sidebarSlot: 'sidebar.mod-dock', composerSlot: 'composer.toolbar', statusBarSlot: null, dockTestId: 'scripts-runner-dock', sideSel: '[data-testid="sidebar-mod-strip"]', composerSel: '[data-testid="composer-mod-toolbar"]' },
     { id: 'git-timeline', sidebarSlot: 'sidebar.mod-dock', statusBarSlot: null, dockTestId: 'git-timeline-dock', sideSel: '[data-testid="sidebar-mod-strip"]' },
-    { id: 'prompt-deck', sidebarSlot: 'sidebar.mod-dock', statusBarSlot: 'composer.toolbar', dockTestId: 'prompt-deck-dock', sideSel: '[data-testid="sidebar-mod-strip"]', composerSel: '[data-testid="composer-mod-toolbar"]' },
+    { id: 'prompt-deck', sidebarSlot: 'sidebar.mod-dock', composerSlot: 'composer.toolbar', statusBarSlot: null, dockTestId: 'prompt-deck-dock', sideSel: '[data-testid="sidebar-mod-strip"]', composerSel: '[data-testid="composer-mod-toolbar"]', primaryRegion: 'composer' },
     { id: 'agent-trail', sidebarSlot: 'sidebar.mod-dock', statusBarSlot: 'status-bar', dockTestId: 'agent-trail-dock', sideSel: '[data-testid="sidebar-mod-strip"]', statusChipSel: '[data-testid="agent-trail-statusbar"]' },
     { id: 'session-radar', sidebarSlot: 'sidebar.footer-slot', statusBarSlot: 'status-bar', dockTestId: 'session-radar-dock', sideSel: '[data-testid="sidebar-footer-slot"]', statusChipSel: '[data-testid="session-radar-statusbar"]', sidebarWidth: 312 },
   ];
@@ -621,13 +680,25 @@ async function captureCatalogMods(page, modsDir, only, results, workspaceDir) {
     if (spec.id === 'git-timeline') {
       await page.locator('[data-testid="git-timeline-dock"] .imv3-timeline li').first().waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
     }
-    await setRightDockWidth(page, 560);
+    await setRightDockWidth(page, 640);
     await page.waitForTimeout(280);
+    const dockFileName = spec.primaryRegion && spec.primaryRegion !== 'right-dock'
+      ? `${spec.id}--right-dock.webp`
+      : `${spec.id}.webp`;
     results.push(
-      await captureWebp(page, path.join(modsDir, `${spec.id}.webp`), {
-        focusSelectors: ['[data-testid="app-browser-sidebar"]'],
+      await captureWebp(page, path.join(modsDir, dockFileName), {
+        clipMode: 'right-dock',
+        clipSelector: '[data-testid="app-browser-sidebar"]',
       })
     );
+    if (!spec.primaryRegion || spec.primaryRegion === 'right-dock') {
+      results.push(
+        await captureWebp(page, path.join(modsDir, `${spec.id}--context.webp`), {
+          clipMode: 'context',
+          focusSelectors: ['[data-testid="app-browser-sidebar"]'],
+        })
+      );
+    }
     await resetCapturePanelWidths(page);
 
     if (spec.sidebarSlot) {
@@ -645,6 +716,8 @@ async function captureCatalogMods(page, modsDir, only, results, workspaceDir) {
       await page.waitForTimeout(260);
       results.push(
         await captureWebp(page, path.join(modsDir, `${spec.id}--sidebar.webp`), {
+          clipMode: 'sidebar',
+          clipSelector: spec.sideSel,
           focusSelectors: [spec.sideSel],
         })
       );
@@ -652,20 +725,39 @@ async function captureCatalogMods(page, modsDir, only, results, workspaceDir) {
       await resetCapturePanelWidths(page);
     }
 
-    if (spec.statusBarSlot === 'composer.toolbar') {
+    if (spec.composerSlot === 'composer.toolbar') {
       await closeRightDockIfOpen(page).catch(() => {});
       await page.setViewportSize({ width: 960, height: 600 });
       await resetModsAndEnable(page, [{ id: spec.id, slot: 'composer.toolbar' }]);
       await page.locator(spec.composerSel).first().waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
       await page.waitForTimeout(260);
       results.push(
-        await captureWebp(page, path.join(modsDir, `${spec.id}--status-bar.webp`), {
+        await captureWebp(page, path.join(modsDir, `${spec.id}--composer.webp`), {
+          clipMode: 'composer',
+          clipSelector: spec.composerSel,
           focusSelectors: [spec.composerSel],
         })
       );
+      if (spec.primaryRegion === 'composer') {
+        results.push(
+          await captureWebp(page, path.join(modsDir, `${spec.id}.webp`), {
+            clipMode: 'composer',
+            clipSelector: spec.composerSel,
+            focusSelectors: [spec.composerSel],
+          })
+        );
+        results.push(
+          await captureWebp(page, path.join(modsDir, `${spec.id}--context.webp`), {
+            clipMode: 'context',
+            focusSelectors: [spec.composerSel],
+          })
+        );
+      }
       await page.setViewportSize({ width: 1366, height: 840 });
       await page.waitForTimeout(200);
-    } else if (spec.statusBarSlot === 'status-bar') {
+    }
+
+    if (spec.statusBarSlot === 'status-bar') {
       await closeRightDockIfOpen(page).catch(() => {});
       await page.setViewportSize({ width: 960, height: 600 });
       await resetModsAndEnable(page, [{ id: spec.id, slot: 'status-bar' }]);
@@ -685,9 +777,26 @@ async function captureCatalogMods(page, modsDir, only, results, workspaceDir) {
       }
       results.push(
         await captureWebp(page, path.join(modsDir, `${spec.id}--status-bar.webp`), {
+          clipMode: 'status-bar',
+          clipSelector: focusSels.join(', '),
           focusSelectors: focusSels,
         })
       );
+      if (spec.primaryRegion === 'status-bar') {
+        results.push(
+          await captureWebp(page, path.join(modsDir, `${spec.id}.webp`), {
+            clipMode: 'status-bar',
+            clipSelector: focusSels.join(', '),
+            focusSelectors: focusSels,
+          })
+        );
+        results.push(
+          await captureWebp(page, path.join(modsDir, `${spec.id}--context.webp`), {
+            clipMode: 'context',
+            focusSelectors: focusSels,
+          })
+        );
+      }
       await page.keyboard.press('Escape').catch(() => {});
       await page.setViewportSize({ width: 1366, height: 840 });
       await page.waitForTimeout(200);
@@ -706,20 +815,43 @@ async function captureCatalogMods(page, modsDir, only, results, workspaceDir) {
     await page.waitForTimeout(260);
     results.push(
       await captureWebp(page, path.join(modsDir, 'quality-gate-pulse.webp'), {
+        clipMode: 'sidebar',
+        clipSelector: '[data-testid="sidebar-mod-strip"]',
         focusSelectors: ['[data-testid="sidebar-mod-strip"]'],
       })
     );
     results.push(
       await captureWebp(page, path.join(modsDir, 'quality-gate-pulse--sidebar.webp'), {
+        clipMode: 'sidebar',
+        clipSelector: '[data-testid="sidebar-mod-strip"]',
         focusSelectors: ['[data-testid="sidebar-mod-strip"]'],
       })
     );
+    results.push(
+      await captureWebp(page, path.join(modsDir, 'quality-gate-pulse--context.webp'), {
+        clipMode: 'context',
+        focusSelectors: ['[data-testid="sidebar-mod-strip"]', '[data-testid="composer-mod-toolbar"]'],
+      })
+    );
+
     await page.setViewportSize({ width: 960, height: 600 });
+    await page.locator('[data-testid="composer-mod-toolbar"]').first().waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
+    await page.waitForTimeout(240);
+    results.push(
+      await captureWebp(page, path.join(modsDir, 'quality-gate-pulse--composer.webp'), {
+        clipMode: 'composer',
+        clipSelector: '[data-testid="composer-mod-toolbar"]',
+        focusSelectors: ['[data-testid="composer-mod-toolbar"]'],
+      })
+    );
+
     await resetModsAndEnable(page, [{ id: 'quality-gate-pulse', slot: 'status-bar' }]);
     await page.locator('[data-testid="workspace-status-bar"]').waitFor({ state: 'visible', timeout: 6_000 });
     await page.waitForTimeout(240);
     results.push(
       await captureWebp(page, path.join(modsDir, 'quality-gate-pulse--status-bar.webp'), {
+        clipMode: 'status-bar',
+        clipSelector: STATUS_BAR_PILL_FOCUS_SEL,
         focusSelectors: [STATUS_BAR_PILL_FOCUS_SEL],
       })
     );
@@ -750,11 +882,21 @@ async function captureCatalogMods(page, modsDir, only, results, workspaceDir) {
     }
     results.push(
       await captureWebp(page, path.join(modsDir, 'context-cost-meter.webp'), {
+        clipMode: 'status-bar',
+        clipSelector: focusSels.join(', '),
         focusSelectors: focusSels,
       })
     );
     results.push(
       await captureWebp(page, path.join(modsDir, 'context-cost-meter--status-bar.webp'), {
+        clipMode: 'status-bar',
+        clipSelector: focusSels.join(', '),
+        focusSelectors: focusSels,
+      })
+    );
+    results.push(
+      await captureWebp(page, path.join(modsDir, 'context-cost-meter--context.webp'), {
+        clipMode: 'context',
         focusSelectors: focusSels,
       })
     );
@@ -769,6 +911,8 @@ async function captureCatalogMods(page, modsDir, only, results, workspaceDir) {
     await page.waitForTimeout(280);
     results.push(
       await captureWebp(page, path.join(modsDir, 'context-cost-meter--sidebar.webp'), {
+        clipMode: 'sidebar',
+        clipSelector: '[data-testid="sidebar-footer-slot"]',
         focusSelectors: ['[data-testid="sidebar-footer-slot"]'],
       })
     );

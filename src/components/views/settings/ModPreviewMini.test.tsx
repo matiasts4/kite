@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import { ModPreviewMini, resolvePreviewRegions } from './ModPreviewMini';
 import { clearGalleryPreviewImageCacheForTests } from './useGalleryPreviewImage';
 import type { ModCategory, ModExtensionSlot, ModRegion, ModRuntimeKind } from '../../../lib/mods/modTypes';
@@ -13,8 +14,16 @@ vi.mock('../../../lib/ipc/galleryPreviews', async () => {
   const actual = await vi.importActual<typeof import('../../../lib/ipc/galleryPreviews')>(
     '../../../lib/ipc/galleryPreviews'
   );
+  const actualRecord = actual as Record<string, unknown>;
   return {
     ...actual,
+    resolvePrimaryModPreviewVariant:
+      actualRecord.resolvePrimaryModPreviewVariant ??
+      (({ defaultRegion }: { defaultRegion?: string }) => defaultRegion ?? 'right-dock'),
+    resolveExpectedPreviewSha256:
+      actualRecord.resolveExpectedPreviewSha256 ??
+      (({ variant, primaryVariant, previewImageSha256 }: { variant?: string; primaryVariant?: string; previewImageSha256?: string | null }) =>
+        variant === primaryVariant ? (previewImageSha256 ?? null) : null),
     readGalleryPreviewImage: previewIpcMocks.readGalleryPreviewImage,
   };
 });
@@ -38,6 +47,7 @@ const CURATED_MOD_CASES: CuratedCase[] = [
   { id: 'focus-timer', name: 'Temporizador de Enfoque', category: 'workflow', allowedRegions: ['right-dock', 'sidebar', 'status-bar'], expectedText: /25:00|Foco|Sprint/i },
   { id: 'scratchpad', name: 'Pinboard del Workspace', category: 'workflow', allowedRegions: ['right-dock', 'sidebar'], expectedText: /App\.tsx|Pin|Nota/i },
   { id: 'odd-tracker', name: 'ODD Tracker', category: 'workflow', allowedRegions: ['right-dock', 'sidebar', 'status-bar'], expectedText: /ODD|7\/10|T1/i },
+  { id: 'project-roadmap', name: 'Project Roadmap', category: 'workflow', allowedRegions: ['right-dock', 'sidebar', 'status-bar'], expectedText: /Roadmap|WIP|Context/i },
   { id: 'show', name: 'Show Canvas', category: 'workflow', allowedRegions: ['right-dock', 'sidebar', 'status-bar'], expectedText: /Show|KPI|pregunta/i },
   { id: 'quotas', name: 'Cuotas y Costo', category: 'telemetry', allowedRegions: ['right-dock', 'status-bar'], expectedText: /78%|Cuota/i },
   { id: 'skills', name: 'Skills y Acciones', category: 'workflow', allowedRegions: ['right-dock', 'sidebar'], expectedText: /Diff|Gate|Skill/i },
@@ -46,9 +56,15 @@ const CURATED_MOD_CASES: CuratedCase[] = [
 
 describe('ModPreviewMini', () => {
   beforeEach(() => {
+    resetAppLocaleForTests('es');
     clearGalleryPreviewImageCacheForTests();
     previewIpcMocks.readGalleryPreviewImage.mockReset();
     previewIpcMocks.readGalleryPreviewImage.mockResolvedValue(null);
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetAppLocaleForTests();
   });
 
   it('shows only supported region preview tabs and switches live across Dock, Barra lateral, and Estado', async () => {
@@ -260,5 +276,102 @@ describe('ModPreviewMini', () => {
       expect(screen.queryByTestId('mod-preview-img-quotas')).toBeNull();
     });
     expect(screen.getByTestId('mod-preview-mini-quotas')).toHaveTextContent(/78%|Cuota/i);
+  });
+
+  it('maps composer.toolbar to composer ("Compositor") separately from status-bar and renders schematic fallback', async () => {
+    const user = userEvent.setup();
+    expect(
+      resolvePreviewRegions(
+        ['sidebar', 'status-bar'],
+        ['sidebar.mod-dock', 'status-bar', 'composer.toolbar']
+      )
+    ).toEqual(['sidebar', 'composer', 'status-bar']);
+    expect(
+      resolvePreviewRegions(
+        ['right-dock', 'sidebar', 'status-bar'],
+        ['right-dock', 'bottom-drawer', 'sidebar.mod-dock', 'composer.toolbar']
+      )
+    ).toEqual(['right-dock', 'sidebar', 'composer']);
+
+    expect(
+      resolvePreviewRegions(['right-dock'], ['right-dock', 'composer.toolbar'])
+    ).toEqual(['right-dock', 'composer']);
+
+    render(
+      <ModPreviewMini
+        allowedRegions={['right-dock', 'sidebar']}
+        allowedSlots={['right-dock', 'sidebar.mod-dock', 'composer.toolbar']}
+        category="workflow"
+        defaultRegion="right-dock"
+        modId="prompt-deck"
+        name="Prompt Deck"
+        runtimeKind="declarative"
+      />
+    );
+
+    const preview = screen.getByTestId('mod-preview-mini-prompt-deck');
+    const composerTab = within(preview).getByRole('tab', { name: 'Compositor' });
+    expect(composerTab).toBeInTheDocument();
+
+    await user.click(composerTab);
+    expect(preview).toHaveAttribute('data-preview-region', 'composer');
+    expect(preview.querySelector('[data-preview-frame="composer"]')).not.toBeNull();
+    expect(preview).toHaveTextContent(/4 macros/i);
+  });
+
+  it('renders curated miniature previews for all 5 v3 interactive mods', () => {
+    const v3Cases: Array<{ id: string; name: string; expected: RegExp }> = [
+      { id: 'scripts-runner', name: 'Ejecutor de Scripts', expected: /verify:gate|4 scripts/i },
+      { id: 'git-timeline', name: 'Línea de Tiempo Git', expected: /16 commits|feat\/agents/i },
+      { id: 'prompt-deck', name: 'Prompt Deck', expected: /4 macros|Auditar diff/i },
+      { id: 'agent-trail', name: 'Rastro de Agentes', expected: /3 activos|coordinator/i },
+      { id: 'session-radar', name: 'Radar de Sesión', expected: /Ctx 42%|Cuota Claude/i },
+    ];
+
+    for (const item of v3Cases) {
+      const { unmount } = render(
+        <ModPreviewMini
+          allowedRegions={['right-dock', 'sidebar']}
+          category="workflow"
+          defaultRegion="right-dock"
+          modId={item.id}
+          name={item.name}
+          runtimeKind="declarative"
+        />
+      );
+      expect(screen.getByTestId(`mod-preview-mini-${item.id}`)).toHaveTextContent(item.expected);
+      unmount();
+    }
+  });
+
+  it('switches region tabs and curated preview text live between en and es', () => {
+    resetAppLocaleForTests();
+    render(
+      <ModPreviewMini
+        allowedRegions={['right-dock', 'sidebar', 'status-bar']}
+        allowedSlots={['right-dock', 'sidebar.top-bar', 'composer.toolbar', 'status-bar']}
+        category="workflow"
+        defaultRegion="right-dock"
+        modId="approvals-triage"
+        name="Approvals Queue"
+        onQuickPreview={vi.fn()}
+        runtimeKind="declarative"
+      />
+    );
+
+    const preview = screen.getByTestId('mod-preview-mini-approvals-triage');
+    expect(within(preview).getByRole('tab', { name: 'Sidebar' })).toBeInTheDocument();
+    expect(within(preview).getByRole('tab', { name: 'Status' })).toBeInTheDocument();
+    expect(preview).toHaveTextContent('Expand');
+    expect(preview).toHaveTextContent('2 pending');
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(within(preview).getByRole('tab', { name: 'Barra lateral' })).toBeInTheDocument();
+    expect(within(preview).getByRole('tab', { name: 'Estado' })).toBeInTheDocument();
+    expect(preview).toHaveTextContent('Ampliar');
+    expect(preview).toHaveTextContent('2 pendientes');
   });
 });

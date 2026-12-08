@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import { batchPublishModHostSlices, resetModHostStoreForTests } from '../../../lib/mods/modHostContext';
 import { MOD_INTENT_EVENT, dispatchModIntent, type ModIntentEventDetail } from '../../../lib/mods/modIntentDispatcher';
 import { hasModRenderer } from '../../../lib/mods/modRendererRegistry';
@@ -58,6 +59,8 @@ describe('High-Utility v2 Mod Packs & Interactive Widgets (S7 / T12-T13)', () =>
   let intentListener: (event: Event) => void;
 
   beforeEach(() => {
+    localStorage.clear();
+    resetAppLocaleForTests();
     resetModHostStoreForTests();
     registerBuiltInModRenderers();
     capturedIntents = [];
@@ -70,6 +73,7 @@ describe('High-Utility v2 Mod Packs & Interactive Widgets (S7 / T12-T13)', () =>
 
   afterEach(() => {
     window.removeEventListener(MOD_INTENT_EVENT, intentListener);
+    resetAppLocaleForTests();
     vi.restoreAllMocks();
   });
 
@@ -226,7 +230,7 @@ describe('High-Utility v2 Mod Packs & Interactive Widgets (S7 / T12-T13)', () =>
     );
 
     expect(screen.getByTestId('swarm-mini-tree-sidebar')).toBeTruthy();
-    expect(screen.getByTestId('swarm-attention-coord-1').textContent).toContain('1 alerta');
+    expect(screen.getByTestId('swarm-attention-coord-1').textContent).toContain('1 alert');
     expect(screen.getByTestId('swarm-node-worker-1').textContent).toContain('gemini-pro');
     expect(screen.getByTestId('swarm-node-worker-1').textContent).toContain('42s');
     expect(
@@ -295,7 +299,67 @@ describe('High-Utility v2 Mod Packs & Interactive Widgets (S7 / T12-T13)', () =>
     expect(capturedIntents[0]?.intent).toEqual({ type: 'url.openBrowser', url: 'http://localhost:5173' });
     fireEvent.click(screen.getByTestId('local-port-copy-5173'));
     expect(writeText).toHaveBeenCalledWith('http://localhost:5173');
-    expect(await screen.findByText('Copiado')).toBeTruthy();
+    expect(await screen.findByText('Copied')).toBeTruthy();
+  });
+
+  it('switches ApprovalsTriageMod, SwarmMiniTreeMod, and LocalPortsWatcherMod copy live between en and es', async () => {
+    const [approvalsManifest, swarmManifest, portsManifest] = await Promise.all([
+      loadValidatedManifest('approvals-triage'),
+      loadValidatedManifest('swarm-mini-tree'),
+      loadValidatedManifest('local-ports-watcher'),
+    ]);
+
+    act(() => {
+      batchPublishModHostSlices({
+        asks: [
+          {
+            id: 'appr-live',
+            kind: 'approval',
+            title: 'Deploy check',
+            threadId: 'th-live',
+            createdAtMs: Date.now() - 3_000,
+          },
+        ],
+        agents: [
+          { id: 'coord-live', name: 'Lead', status: 'running', tool: 'orchestrate' },
+          { id: 'child-live', name: 'Worker', status: 'needs-you', parentId: 'coord-live' },
+        ],
+        ports: [
+          { port: 3000, host: 'localhost', url: 'http://localhost:3000', label: 'Web', source: 'probe' },
+        ],
+      });
+    });
+
+    render(
+      <div>
+        <ApprovalsTriageMod manifest={approvalsManifest} region="right-dock" slot="right-dock" data={BASE_DATA} onAction={vi.fn()} />
+        <SwarmMiniTreeMod manifest={swarmManifest} region="right-dock" slot="right-dock" data={BASE_DATA} onAction={vi.fn()} />
+        <LocalPortsWatcherMod manifest={portsManifest} region="right-dock" slot="right-dock" data={BASE_DATA} onAction={vi.fn()} />
+      </div>
+    );
+
+    expect(screen.getByText('Approvals Triage')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
+    expect(screen.getByText('Swarm Mini Tree')).toBeInTheDocument();
+    expect(screen.getByText('1 alert')).toBeInTheDocument();
+    expect(screen.getByText('Local Ports')).toBeInTheDocument();
+    expect(screen.getByText('Detected')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Cola de Aprobaciones')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Aprobar' })).toBeInTheDocument();
+    expect(screen.getByText('Árbol de Subagentes')).toBeInTheDocument();
+    expect(screen.getByText('1 alerta')).toBeInTheDocument();
+    expect(screen.getByText('Monitor de Puertos Locales')).toBeInTheDocument();
+    expect(screen.getByText('Detectado')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+    expect(screen.getByText('Approvals Triage')).toBeInTheDocument();
   });
 
   it('renders declarative v2 mods (git-worktree-pulse, quality-gate-pulse, context-cost-meter) with live slices and intents', async () => {

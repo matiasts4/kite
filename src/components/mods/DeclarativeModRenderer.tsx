@@ -5,6 +5,13 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import {
+  getAppLocale,
+  translate,
+  useMessages,
+  type AppLocale,
+} from '../../lib/i18n';
+import { modsPrimaryMessages } from '../../lib/i18n/messages/modsPrimary';
+import {
   deriveLegacyModRuntimeData,
   evaluateModShowWhen,
   resolveModToneRules,
@@ -84,21 +91,24 @@ function clampPct(value: number | null): number {
  */
 export function resolveModDataValue(
   key: ModDataKey | undefined,
-  data: ModRuntimeDataContext
+  data: ModRuntimeDataContext,
+  locale: AppLocale = getAppLocale()
 ): string {
   if (!key) return '';
   const map: Record<ModDataKey, string> = {
-    'workspace.name': data.workspaceName || 'Workspace',
+    'workspace.name': data.workspaceName || translate(modsPrimaryMessages, 'workspaceFallback', undefined, locale),
     'workspace.changedCount': String(data.workspaceChangedCount),
     'agents.totalCount': String(data.agentsTotalCount),
     'agents.runningCount': String(data.agentsRunningCount),
     'agents.needsYouCount': String(data.agentsNeedsYouCount),
     'threads.totalCount': String(data.threadsTotalCount),
-    'threads.activeTitle': data.threadsActiveTitle || 'Untitled',
+    'threads.activeTitle': data.threadsActiveTitle || translate(modsPrimaryMessages, 'untitled', undefined, locale),
     'quotas.summaryPct':
-      data.quotasSummaryPct === null ? 'N/A' : `${clampPct(data.quotasSummaryPct)}%`,
+      data.quotasSummaryPct === null
+        ? translate(modsPrimaryMessages, 'notAvailableShort', undefined, locale)
+        : `${clampPct(data.quotasSummaryPct)}%`,
     'quotas.statusTone': data.quotasStatusTone,
-    'quotas.activeLabel': data.quotasActiveLabel || 'Unavailable',
+    'quotas.activeLabel': data.quotasActiveLabel || translate(modsPrimaryMessages, 'unavailable', undefined, locale),
     'tasks.pendingCount': String(data.tasksPendingCount),
     'tasks.inProgressCount': String(data.tasksInProgressCount),
     'tasks.completedCount': String(data.tasksCompletedCount),
@@ -106,6 +116,82 @@ export function resolveModDataValue(
     'skills.totalCount': String(data.skillsTotalCount),
   };
   return map[key];
+}
+
+function translateStatusLabel(status: string, locale: AppLocale): string {
+  switch (status) {
+    case 'running':
+      return translate(modsPrimaryMessages, 'statusRunning', undefined, locale);
+    case 'needs-you':
+      return translate(modsPrimaryMessages, 'statusNeedsYou', undefined, locale);
+    case 'idle':
+      return translate(modsPrimaryMessages, 'statusIdle', undefined, locale);
+    case 'completed':
+      return translate(modsPrimaryMessages, 'statusCompleted', undefined, locale);
+    case 'error':
+      return translate(modsPrimaryMessages, 'statusError', undefined, locale);
+    case 'pending':
+      return translate(modsPrimaryMessages, 'statusPending', undefined, locale);
+    case 'in-progress':
+      return translate(modsPrimaryMessages, 'statusInProgress', undefined, locale);
+    case 'blocked':
+      return translate(modsPrimaryMessages, 'statusBlocked', undefined, locale);
+    case 'modified':
+      return translate(modsPrimaryMessages, 'statusModified', undefined, locale);
+    case 'added':
+      return translate(modsPrimaryMessages, 'statusAdded', undefined, locale);
+    case 'deleted':
+      return translate(modsPrimaryMessages, 'statusDeleted', undefined, locale);
+    case 'conflicted':
+      return translate(modsPrimaryMessages, 'statusConflicted', undefined, locale);
+    case 'renamed':
+      return translate(modsPrimaryMessages, 'statusRenamed', undefined, locale);
+    case 'approval':
+      return translate(modsPrimaryMessages, 'askKindApproval', undefined, locale);
+    case 'show-question':
+      return translate(modsPrimaryMessages, 'askKindShowQuestion', undefined, locale);
+    case 'input':
+      return translate(modsPrimaryMessages, 'askKindInput', undefined, locale);
+    default:
+      return status;
+  }
+}
+
+function translateToneLabel(tone: ModWidgetTone, locale: AppLocale): string {
+  switch (tone) {
+    case 'ok':
+      return translate(modsPrimaryMessages, 'toneOk', undefined, locale);
+    case 'warn':
+      return translate(modsPrimaryMessages, 'toneWarn', undefined, locale);
+    case 'danger':
+      return translate(modsPrimaryMessages, 'toneDanger', undefined, locale);
+    case 'accent':
+      return translate(modsPrimaryMessages, 'toneAccent', undefined, locale);
+    case 'neutral':
+    default:
+      return translate(modsPrimaryMessages, 'toneNeutral', undefined, locale);
+  }
+}
+
+function translateCategoryLabel(category: string, locale: AppLocale): string {
+  switch (category) {
+    case 'telemetry':
+      return translate(modsPrimaryMessages, 'categoryTelemetry', undefined, locale);
+    case 'workflow':
+      return translate(modsPrimaryMessages, 'categoryWorkflow', undefined, locale);
+    case 'productivity':
+      return translate(modsPrimaryMessages, 'categoryProductivity', undefined, locale);
+    case 'automation':
+      return translate(modsPrimaryMessages, 'categoryAutomation', undefined, locale);
+    case 'developer':
+      return translate(modsPrimaryMessages, 'categoryDeveloper', undefined, locale);
+    case 'navigation':
+      return translate(modsPrimaryMessages, 'categoryNavigation', undefined, locale);
+    case 'security':
+      return translate(modsPrimaryMessages, 'categorySecurity', undefined, locale);
+    default:
+      return category;
+  }
 }
 
 function isDefaultSnapshot(snapshot: ModHostSnapshot): boolean {
@@ -171,7 +257,8 @@ function buildEffectiveSnapshot(
 export function extractModSliceItems(
   itemsSource: ModDataSliceKey | 'git.topFiles' | undefined,
   snapshot: ModHostSnapshot,
-  maxItems?: number
+  maxItems?: number,
+  locale: AppLocale = getAppLocale()
 ): NormalizedModListItem[] {
   if (!itemsSource) return [];
   const cap = Math.max(1, Math.min(maxItems ?? 6, MAX_MOD_ITEM_LIST_ITEMS));
@@ -192,7 +279,7 @@ export function extractModSliceItems(
         key: skill.id,
         title: skill.name,
         subtitle: skill.description || skill.trigger,
-        meta: skill.pinned ? 'Pinned' : undefined,
+        meta: skill.pinned ? translate(modsPrimaryMessages, 'pinned', undefined, locale) : undefined,
         tone: skill.pinned ? 'accent' : 'neutral',
         raw: { ...skill },
       }));
@@ -201,7 +288,7 @@ export function extractModSliceItems(
         key: agent.id,
         title: agent.name,
         subtitle: [agent.model, agent.tool].filter(Boolean).join(' · ') || undefined,
-        meta: agent.status,
+        meta: translateStatusLabel(agent.status, locale),
         tone:
           agent.status === 'running'
             ? 'ok'
@@ -217,7 +304,7 @@ export function extractModSliceItems(
         key: ask.id,
         title: ask.title,
         subtitle: ask.threadTitle || ask.summary,
-        meta: ask.kind,
+        meta: translateStatusLabel(ask.kind, locale),
         tone: ask.kind === 'error' ? 'danger' : 'warn',
         raw: { ...ask },
       }));
@@ -226,8 +313,12 @@ export function extractModSliceItems(
         key: thread.id,
         title: thread.title,
         subtitle:
-          thread.contextPct != null ? `${clampPct(thread.contextPct)}% ctx` : thread.status,
-        meta: thread.needsYou ? 'Needs you' : thread.unreadCount ? `${thread.unreadCount}` : undefined,
+          thread.contextPct != null ? `${clampPct(thread.contextPct)}% ctx` : translateStatusLabel(thread.status, locale),
+        meta: thread.needsYou
+          ? translate(modsPrimaryMessages, 'needsYou', undefined, locale)
+          : thread.unreadCount
+            ? `${thread.unreadCount}`
+            : undefined,
         tone: thread.needsYou
           ? 'warn'
           : thread.status === 'running'
@@ -255,11 +346,12 @@ export function extractModSliceItems(
         ]
           .filter(Boolean)
           .join(' ');
+        const localizedStatus = translateStatusLabel(file.status, locale);
         return {
           key: file.path,
           title: file.path,
-          subtitle: file.status,
-          meta: diffStats || file.status,
+          subtitle: localizedStatus,
+          meta: diffStats || localizedStatus,
           tone:
             file.status === 'conflicted' || file.status === 'deleted'
               ? 'danger'
@@ -274,7 +366,7 @@ export function extractModSliceItems(
         key: task.id,
         title: task.title,
         subtitle: task.oddPath || task.priority || undefined,
-        meta: task.status,
+        meta: translateStatusLabel(task.status, locale),
         tone:
           task.status === 'completed'
             ? 'ok'
@@ -290,7 +382,10 @@ export function extractModSliceItems(
         key: provider.provider,
         title: provider.label,
         subtitle: provider.resetLabel || provider.provider,
-        meta: provider.remainingPct != null ? `${clampPct(provider.remainingPct)}%` : 'N/A',
+        meta:
+          provider.remainingPct != null
+            ? `${clampPct(provider.remainingPct)}%`
+            : translate(modsPrimaryMessages, 'notAvailableShort', undefined, locale),
         tone: provider.tone,
         raw: { ...provider },
       }));
@@ -302,56 +397,61 @@ export function extractModSliceItems(
 function resolveKvPairs(
   widget: ModWidgetConfig,
   data: ModRuntimeDataContext,
-  snapshot: ModHostSnapshot
+  snapshot: ModHostSnapshot,
+  locale: AppLocale
 ): Array<{ label: string; value: string; tone?: ModTone }> {
   const source = widget.itemsSource as string | undefined;
   if (source === 'git' || source === 'git.topFiles') {
     return [
-      { label: 'Branch', value: snapshot.git.branch || '—' },
-      { label: 'Changed', value: String(snapshot.git.changedCount), tone: snapshot.git.changedCount > 0 ? 'warn' : 'ok' },
-      { label: 'Sync', value: `↑${snapshot.git.ahead} ↓${snapshot.git.behind}` },
-      { label: 'Worktrees', value: String(snapshot.git.worktrees.length) },
+      { label: translate(modsPrimaryMessages, 'kvBranch', undefined, locale), value: snapshot.git.branch || '—' },
+      { label: translate(modsPrimaryMessages, 'kvChanged', undefined, locale), value: String(snapshot.git.changedCount), tone: snapshot.git.changedCount > 0 ? 'warn' : 'ok' },
+      { label: translate(modsPrimaryMessages, 'kvSync', undefined, locale), value: `↑${snapshot.git.ahead} ↓${snapshot.git.behind}` },
+      { label: translate(modsPrimaryMessages, 'kvWorktrees', undefined, locale), value: String(snapshot.git.worktrees.length) },
     ];
   }
   if (source === 'tasks') {
     return [
-      { label: 'Pending', value: String(snapshot.tasks.pendingCount), tone: snapshot.tasks.pendingCount > 0 ? 'warn' : 'neutral' },
-      { label: 'Active', value: String(snapshot.tasks.inProgressCount), tone: 'accent' },
-      { label: 'Done', value: String(snapshot.tasks.completedCount), tone: 'ok' },
-      { label: 'Total', value: String(snapshot.tasks.totalCount) },
+      { label: translate(modsPrimaryMessages, 'kvPending', undefined, locale), value: String(snapshot.tasks.pendingCount), tone: snapshot.tasks.pendingCount > 0 ? 'warn' : 'neutral' },
+      { label: translate(modsPrimaryMessages, 'kvActive', undefined, locale), value: String(snapshot.tasks.inProgressCount), tone: 'accent' },
+      { label: translate(modsPrimaryMessages, 'kvDone', undefined, locale), value: String(snapshot.tasks.completedCount), tone: 'ok' },
+      { label: translate(modsPrimaryMessages, 'kvTotal', undefined, locale), value: String(snapshot.tasks.totalCount) },
     ];
   }
   if (source === 'quotas') {
     const pct = snapshot.quotas.lowestRemainingPct ?? snapshot.quotas.summaryPct;
     return [
-      { label: 'Remaining', value: pct != null ? `${clampPct(pct)}%` : 'N/A', tone: snapshot.quotas.statusTone },
-      { label: 'Active', value: snapshot.quotas.activeLabel || '—' },
-      ...(snapshot.quotas.resetLabel ? [{ label: 'Reset', value: snapshot.quotas.resetLabel }] : []),
+      {
+        label: translate(modsPrimaryMessages, 'kvRemaining', undefined, locale),
+        value: pct != null ? `${clampPct(pct)}%` : translate(modsPrimaryMessages, 'notAvailableShort', undefined, locale),
+        tone: snapshot.quotas.statusTone,
+      },
+      { label: translate(modsPrimaryMessages, 'kvActive', undefined, locale), value: snapshot.quotas.activeLabel || '—' },
+      ...(snapshot.quotas.resetLabel ? [{ label: translate(modsPrimaryMessages, 'kvReset', undefined, locale), value: snapshot.quotas.resetLabel }] : []),
     ];
   }
   if (source === 'session') {
     return [
-      { label: 'Workspace', value: snapshot.session.workspaceName || 'Workspace' },
-      { label: 'Mode', value: snapshot.session.effectiveMode },
-      { label: 'Elapsed', value: snapshot.session.elapsedLabel || '0m' },
+      { label: translate(modsPrimaryMessages, 'kvWorkspace', undefined, locale), value: snapshot.session.workspaceName || translate(modsPrimaryMessages, 'workspaceFallback', undefined, locale) },
+      { label: translate(modsPrimaryMessages, 'kvMode', undefined, locale), value: snapshot.session.effectiveMode },
+      { label: translate(modsPrimaryMessages, 'kvElapsed', undefined, locale), value: snapshot.session.elapsedLabel || '0m' },
     ];
   }
   if (source) {
-    return extractModSliceItems(widget.itemsSource, snapshot, 4).map((item) => ({
+    return extractModSliceItems(widget.itemsSource, snapshot, 4, locale).map((item) => ({
       label: item.title,
       value: item.meta || item.subtitle || '—',
       tone: item.tone,
     }));
   }
 
-  const primary = resolveModDataValue(widget.dataKey, data);
-  const secondary = resolveModDataValue(widget.secondaryDataKey, data);
+  const primary = resolveModDataValue(widget.dataKey, data, locale);
+  const secondary = resolveModDataValue(widget.secondaryDataKey, data, locale);
   const pairs: Array<{ label: string; value: string }> = [
     { label: widget.label, value: primary || '—' },
   ];
   if (secondary) {
     pairs.push({
-      label: widget.actionLabel ?? widget.secondaryDataKey?.split('.').pop() ?? 'Detail',
+      label: widget.actionLabel ?? widget.secondaryDataKey?.split('.').pop() ?? translate(modsPrimaryMessages, 'kvDetail', undefined, locale),
       value: secondary,
     });
   }
@@ -382,7 +482,7 @@ function resolveSparklineSeries(
       (f) => Math.max(1, (f.insertions ?? 0) + (f.deletions ?? 0))
     );
   }
-  const parsed = Number.parseFloat(resolveModDataValue(widget.dataKey, data));
+  const parsed = Number.parseFloat(resolveModDataValue(widget.dataKey, data, getAppLocale()));
   return Number.isFinite(parsed) ? [parsed, parsed] : [];
 }
 
@@ -421,7 +521,7 @@ function resolveWidgetTone(
 
 function resolveProgressPct(widget: ModWidgetConfig, data: ModRuntimeDataContext): number {
   if (widget.dataKey === 'quotas.summaryPct') return clampPct(data.quotasSummaryPct);
-  const parsed = Number.parseFloat(resolveModDataValue(widget.dataKey, data));
+  const parsed = Number.parseFloat(resolveModDataValue(widget.dataKey, data, getAppLocale()));
   return Number.isFinite(parsed) ? clampPct(parsed) : 0;
 }
 
@@ -473,6 +573,7 @@ function StatusBarModChip({
   config,
   onDispatch,
   shedTier,
+  locale,
 }: {
   widget: ModWidgetConfig;
   data: ModRuntimeDataContext;
@@ -480,11 +581,12 @@ function StatusBarModChip({
   config?: Record<string, unknown>;
   onDispatch: (intent: ModIntent) => void;
   shedTier: 'high' | 'medium' | 'low';
+  locale: AppLocale;
 }) {
   const value =
     widget.kind === 'item-list' && widget.itemsSource
-      ? String(extractModSliceItems(widget.itemsSource, snapshot, widget.maxItems).length)
-      : resolveModDataValue(widget.dataKey, data);
+      ? String(extractModSliceItems(widget.itemsSource, snapshot, widget.maxItems, locale).length)
+      : resolveModDataValue(widget.dataKey, data, locale);
   const tone = resolveWidgetTone(widget, data, snapshot, config);
   const intent = widget.intent ?? widget.action;
   const toneClass =
@@ -516,14 +618,14 @@ function StatusBarModChip({
   );
 }
 
-function formatSandboxSummary(manifest: KiteModManifest): string {
+function formatSandboxSummary(manifest: KiteModManifest, locale: AppLocale): string {
   const ref = manifest.sandboxRef;
   if (manifest.runtimeKind === 'sandboxed-mcp') {
     const server = ref?.mcpServerName ?? 'mcp';
     const tool = ref?.mcpToolName ? `/${ref.mcpToolName}` : '';
-    return `MCP sandbox: ${server}${tool}`;
+    return translate(modsPrimaryMessages, 'sandboxMcpSummary', { target: `${server}${tool}` }, locale);
   }
-  return `Sidecar sandbox: ${ref?.sidecarId ?? manifest.id}`;
+  return translate(modsPrimaryMessages, 'sandboxSidecarSummary', { target: ref?.sidecarId ?? manifest.id }, locale);
 }
 
 function CardWidgetItem({
@@ -532,15 +634,17 @@ function CardWidgetItem({
   snapshot,
   config,
   onDispatch,
+  locale,
 }: {
   widget: ModWidgetConfig;
   data: ModRuntimeDataContext;
   snapshot: ModHostSnapshot;
   config?: Record<string, unknown>;
   onDispatch: (intent: ModIntent) => void;
+  locale: AppLocale;
 }) {
-  const primary = resolveModDataValue(widget.dataKey, data);
-  const secondary = resolveModDataValue(widget.secondaryDataKey, data);
+  const primary = resolveModDataValue(widget.dataKey, data, locale);
+  const secondary = resolveModDataValue(widget.secondaryDataKey, data, locale);
   const tone = resolveWidgetTone(widget, data, snapshot, config);
   const intent = widget.intent ?? widget.action;
 
@@ -567,7 +671,7 @@ function CardWidgetItem({
           </WidgetSlot>
         );
       }
-      const items = extractModSliceItems(widget.itemsSource, snapshot, widget.maxItems);
+      const items = extractModSliceItems(widget.itemsSource, snapshot, widget.maxItems, locale);
       return (
         <div className="kite-mod-list" data-testid={`mod-widget-${widget.id}`}>
           <div className="kite-mod-list__header">
@@ -575,7 +679,9 @@ function CardWidgetItem({
             <span className="kite-mod-widget__sub">{items.length}</span>
           </div>
           {items.length === 0 ? (
-            <div className="kite-mod-list__empty">Sin elementos activos</div>
+            <div className="kite-mod-list__empty">
+              {translate(modsPrimaryMessages, 'noActiveItems', undefined, locale)}
+            </div>
           ) : (
             <ul className="kite-mod-list__items">
               {items.map((item, idx) => {
@@ -631,7 +737,7 @@ function CardWidgetItem({
           {renderWidgetLabelGroup(widget.label, secondary)}
           <span className={`kite-mod-pill kite-mod-tone--${tone}`}>
             <span className="kite-mod-pill__dot" aria-hidden="true" />
-            <span>{primary || tone}</span>
+            <span>{primary || translateToneLabel(tone, locale)}</span>
           </span>
         </WidgetSlot>
       );
@@ -699,14 +805,14 @@ function CardWidgetItem({
               className="kite-mod-action-btn"
               onClick={() => onDispatch(intent)}
             >
-              {widget.actionLabel ?? 'Open'}
+              {widget.actionLabel ?? translate(modsPrimaryMessages, 'open', undefined, locale)}
             </button>
           )}
         </div>
       );
 
     case 'kv-grid': {
-      const pairs = resolveKvPairs(widget, data, snapshot);
+      const pairs = resolveKvPairs(widget, data, snapshot, locale);
       return (
         <WidgetSlot
           id={widget.id}
@@ -776,6 +882,7 @@ export const DeclarativeModRenderer: React.FC<DeclarativeModRendererProps> = ({
   config,
   onAction,
 }) => {
+  const { locale, t } = useMessages(modsPrimaryMessages);
   const liveSnapshot = useModHostSnapshot();
   const explicitData = data ?? runtimeData;
   const effectiveSnapshot = buildEffectiveSnapshot(liveSnapshot, explicitData);
@@ -836,7 +943,7 @@ export const DeclarativeModRenderer: React.FC<DeclarativeModRendererProps> = ({
               className="kite-mod-card__badge kite-mod-card__badge--sandboxed"
               data-testid={`mod-sandboxed-badge-${manifest.id}`}
             >
-              <ShieldCheck size={11} aria-hidden="true" /> Sandboxed
+              <ShieldCheck size={11} aria-hidden="true" /> {t('sandboxedBadge')}
             </span>
             {primaryIntent ? (
               <button
@@ -864,6 +971,7 @@ export const DeclarativeModRenderer: React.FC<DeclarativeModRendererProps> = ({
               config={config}
               onDispatch={handleDispatch}
               shedTier={idx === 0 ? 'high' : idx === 1 ? 'medium' : 'low'}
+              locale={locale}
             />
           ))
         )}
@@ -895,15 +1003,15 @@ export const DeclarativeModRenderer: React.FC<DeclarativeModRendererProps> = ({
             data-testid={`mod-sandboxed-badge-${manifest.id}`}
           >
             <ShieldCheck size={11} aria-hidden="true" />
-            Sandboxed
+            {t('sandboxedBadge')}
           </span>
         ) : (
-          <span className="kite-mod-card__badge">{manifest.category}</span>
+          <span className="kite-mod-card__badge">{translateCategoryLabel(manifest.category, locale)}</span>
         )}
       </header>
       {isSandboxed ? (
         <div className="kite-mod-sandbox" data-testid={`mod-sandbox-card-${manifest.id}`}>
-          <span className="kite-mod-sandbox__meta">{formatSandboxSummary(manifest)}</span>
+          <span className="kite-mod-sandbox__meta">{formatSandboxSummary(manifest, locale)}</span>
           <span className="kite-mod-widget__sub">{manifest.description}</span>
           {firstIntent && (
             <div>
@@ -927,6 +1035,7 @@ export const DeclarativeModRenderer: React.FC<DeclarativeModRendererProps> = ({
               snapshot={effectiveSnapshot}
               config={config}
               onDispatch={handleDispatch}
+              locale={locale}
             />
           ))}
         </div>

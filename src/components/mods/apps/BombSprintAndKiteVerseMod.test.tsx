@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import {
   batchPublishModHostSlices,
   resetModHostStoreForTests,
@@ -43,11 +44,13 @@ const STANDBY_DATA: ModRuntimeDataContext = {
 describe('BombSprintMod & KiteVerseMod (S3)', () => {
   beforeEach(() => {
     localStorage.clear();
+    resetAppLocaleForTests();
     resetModHostStoreForTests();
     resetBombSprintStoreForTests();
   });
 
   afterEach(() => {
+    resetAppLocaleForTests();
     resetModHostStoreForTests();
     vi.useRealTimers();
   });
@@ -114,7 +117,7 @@ describe('BombSprintMod & KiteVerseMod (S3)', () => {
       expect(screen.getByTestId('kv-inspector').textContent).toContain('Shell Layout Polish');
 
       fireEvent.click(screen.getByTestId('kv-pod-review-1'));
-      expect(screen.getByTestId('kv-inspector').textContent).toContain('Revisión · En revisión #1');
+      expect(screen.getByTestId('kv-inspector').textContent).toContain('Review · In review #1');
 
       fireEvent.click(screen.getByTestId('kv-open-agents-btn'));
       expect(onAction).toHaveBeenCalledWith('panel.open:agents');
@@ -128,7 +131,7 @@ describe('BombSprintMod & KiteVerseMod (S3)', () => {
       render(<KiteVerseMod region="right-dock" data={STANDBY_DATA} onAction={onAction} />);
 
       expect(screen.getByTestId('kv-standby-banner')).toBeTruthy();
-      expect(screen.getByTestId('kv-standby-banner').textContent).toContain('Estudio en espera');
+      expect(screen.getByTestId('kv-standby-banner').textContent).toContain('Studio on standby');
 
       fireEvent.click(screen.getByTestId('kv-standby-open-agents'));
       expect(onAction).toHaveBeenCalledWith('panel.open:agents');
@@ -155,10 +158,10 @@ describe('BombSprintMod & KiteVerseMod (S3)', () => {
 
       const sidebarCard = screen.getByTestId('mod-kite-verse-sidebar');
       expect(sidebarCard.textContent).toContain('KiteVerse');
-      expect(sidebarCard.textContent).toContain('2 activos');
+      expect(sidebarCard.textContent).toContain('2 active');
 
       const statusChip = screen.getByTestId('mod-kite-verse-statusbar');
-      expect(statusChip.textContent).toContain('KiteVerse · 2 activos');
+      expect(statusChip.textContent).toContain('KiteVerse · 2 active');
 
       fireEvent.click(sidebarCard);
       fireEvent.click(statusChip);
@@ -254,11 +257,31 @@ describe('BombSprintMod & KiteVerseMod (S3)', () => {
       expect(commandZone.querySelectorAll('.kv-pod')).toHaveLength(3);
       expect(screen.getByTestId('kv-kpi-threads').textContent).toBe('0');
 
-      // Clicking Centro de mando header shows thread count cleanly in metricSummary
+      // Clicking Command Center header shows thread count cleanly in metricSummary
       const headerBtn = commandZone.querySelector('.kv-zone__header');
       expect(headerBtn).not.toBeNull();
       fireEvent.click(headerBtn!);
-      expect(screen.getByTestId('kv-inspector').textContent).toContain('0 hilos coordinados');
+      expect(screen.getByTestId('kv-inspector').textContent).toContain('0 coordinated threads');
+    });
+
+    it('switches KiteVerseMod UI labels live between en and es', () => {
+      render(<KiteVerseMod region="right-dock" data={STANDBY_DATA} onAction={vi.fn()} />);
+
+      expect(screen.getByTestId('kv-standby-banner').textContent).toContain('Studio on standby');
+      expect(screen.getByTestId('kv-open-agents-btn').textContent).toContain('Open Agents');
+
+      act(() => {
+        setAppLocale('es');
+      });
+
+      expect(screen.getByTestId('kv-standby-banner').textContent).toContain('Estudio en espera');
+      expect(screen.getByTestId('kv-open-agents-btn').textContent).toContain('Abrir Agentes');
+
+      act(() => {
+        setAppLocale('en');
+      });
+
+      expect(screen.getByTestId('kv-standby-banner').textContent).toContain('Studio on standby');
     });
   });
 });

@@ -1,4 +1,5 @@
 import React, { useId } from 'react';
+import { useLocale, type AppLocale } from '../../../lib/i18n';
 import type { ShowStatItem, ShowStatsBlock as ShowStatsBlockType } from '../../../lib/show/types';
 import './show-blocks-data.css';
 
@@ -70,11 +71,15 @@ function resolveSparkClass(good?: boolean): string {
   return 'show-stats__spark';
 }
 
-const StatTile: React.FC<{ item: ShowStatItem; gradId: string }> = ({ item, gradId }) => {
+const StatTile: React.FC<{ item: ShowStatItem; gradId: string; locale: AppLocale }> = ({
+  item,
+  gradId,
+  locale,
+}) => {
   const spark = Array.isArray(item.spark) ? buildSparkGeometry(item.spark) : null;
   const displayValue =
     typeof item.value === 'number' && Number.isFinite(item.value)
-      ? item.value.toLocaleString()
+      ? item.value.toLocaleString(locale)
       : String(item.value);
 
   return (
@@ -121,6 +126,7 @@ const StatTile: React.FC<{ item: ShowStatItem; gradId: string }> = ({ item, grad
 };
 
 export const ShowStatsBlock: React.FC<ShowStatsBlockProps> = ({ block }) => {
+  const [locale] = useLocale();
   const uid = useId().replace(/:/g, '');
   const items = Array.isArray(block.items) ? block.items : [];
 
@@ -136,7 +142,7 @@ export const ShowStatsBlock: React.FC<ShowStatsBlockProps> = ({ block }) => {
 
       <div className="show-stats__grid">
         {items.map((item, idx) => (
-          <StatTile key={`${item.label}-${idx}`} item={item} gradId={`${uid}-sp-${idx}`} />
+          <StatTile key={`${item.label}-${idx}`} item={item} gradId={`${uid}-sp-${idx}`} locale={locale} />
         ))}
       </div>
     </section>

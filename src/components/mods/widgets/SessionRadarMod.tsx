@@ -1,5 +1,7 @@
 import React, { useMemo } from 'react';
 import { Clock, Gauge, Minimize2, RefreshCw } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import { modsSecondaryAndArgosUiMessages } from '../../../lib/i18n/messages/modsSecondaryAndArgosUi';
 import { dispatchModIntent } from '../../../lib/mods/modIntentDispatcher';
 import type { ModRendererProps } from '../../../lib/mods/modRendererRegistry';
 import { useModHostSlice } from '../../../lib/mods/useModHostSlice';
@@ -17,6 +19,7 @@ export const SessionRadarMod: React.FC<ModRendererProps> = ({
   onAction,
   onOpenInDock,
 }) => {
+  const { t } = useMessages(modsSecondaryAndArgosUiMessages);
   const quotas = useModHostSlice('quotas');
   const threads = useModHostSlice('threads');
   const session = useModHostSlice('session');
@@ -84,7 +87,11 @@ export const SessionRadarMod: React.FC<ModRendererProps> = ({
       >
         <Gauge aria-hidden="true" size={11} />
         <span>
-          Ctx {contextPct}% · Cuota {Math.round(quotaPct)}% · {session.elapsedLabel}
+          {t('sessionRadarStatusbar', {
+            ctx: contextPct,
+            quota: Math.round(quotaPct),
+            elapsed: session.elapsedLabel,
+          })}
         </span>
       </button>
     );
@@ -95,7 +102,7 @@ export const SessionRadarMod: React.FC<ModRendererProps> = ({
       <PanelHeader
         actions={
           <button
-            aria-label="Actualizar cuotas"
+            aria-label={t('sessionRadarRefreshAria')}
             className="hum-btn"
             onClick={handleRefreshQuotas}
             type="button"
@@ -104,13 +111,19 @@ export const SessionRadarMod: React.FC<ModRendererProps> = ({
           </button>
         }
         icon={<Gauge size={15} />}
-        subtitle={`${session.workspaceName || 'Sesión'} · ${session.elapsedLabel}`}
-        title="Radar de Sesión y Cuotas"
+        subtitle={t('sessionRadarSubtitle', {
+          workspace: session.workspaceName || t('sessionRadarSessionFallback'),
+          elapsed: session.elapsedLabel,
+        })}
+        title={t('sessionRadarTitle')}
       />
 
       <div className="hum-body">
         <div className="imv3-radar-hero">
-          <div className={`imv3-ring hum-tone--${ctxTone}`} aria-label={`Contexto al ${contextPct}%`}>
+          <div
+            className={`imv3-ring hum-tone--${ctxTone}`}
+            aria-label={t('sessionRadarRingAria', { pct: contextPct })}
+          >
             <svg className="imv3-ring__svg" height="74" viewBox="0 0 74 74" width="74">
               <circle className="imv3-ring__track" cx="37" cy="37" r={RING_RADIUS} />
               <circle
@@ -126,9 +139,9 @@ export const SessionRadarMod: React.FC<ModRendererProps> = ({
           </div>
 
           <div className="imv3-radar-copy">
-            <span className="imv3-radar-label">Presión de contexto</span>
+            <span className="imv3-radar-label">{t('sessionRadarContextPressure')}</span>
             <span className="imv3-radar-thread">
-              {activeThread?.title || session.activeThreadTitle || 'Sesión activa'}
+              {activeThread?.title || session.activeThreadTitle || t('sessionRadarActiveSessionFallback')}
             </span>
             <div className="imv3-radar-actions">
               <button
@@ -148,10 +161,10 @@ export const SessionRadarMod: React.FC<ModRendererProps> = ({
         </div>
 
         <div className="imv3-subbox">
-          <span className="imv3-subbox__label">Margen por proveedor</span>
+          <span className="imv3-subbox__label">{t('sessionRadarProviderHeadroom')}</span>
           {quotas.providers.length === 0 ? (
             <div className="imv3-empty-line">
-              {quotas.activeLabel || 'Sin telemetría de proveedores conectada.'}
+              {quotas.activeLabel || t('sessionRadarNoTelemetry')}
             </div>
           ) : (
             <div className="imv3-provider-list">

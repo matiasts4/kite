@@ -1,9 +1,10 @@
 import React, { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowDownToLine, Check, ChevronLeft, ChevronRight, Eye, LayoutTemplate, X } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import { settingsCustomizationMessages } from '../../../lib/i18n/messages/settingsCustomization';
 import type { ModCatalogEntryDto } from '../../../lib/ipc/modCatalog';
 import type { TemplateCatalogEntryDto } from '../../../lib/ipc/templateCatalog';
-import type { ModCategory } from '../../../lib/mods/modTypes';
 import type { KiteTemplateManifest } from '../../../lib/templates/templateSchema';
 import {
   GalleryLayoutPreviewStage,
@@ -19,7 +20,7 @@ import type {
   SelectedLayoutScope,
   WorkspaceContextInfo,
 } from './TemplateMarketplaceCards';
-import { ModGlyph } from './ModGalleryCards';
+import { ModGlyph, getModCategoryLabel } from './ModGalleryCards';
 import './gallery-quick-preview.css';
 import './gallery-real-preview.css';
 
@@ -48,13 +49,6 @@ export interface GalleryQuickPreviewModalProps {
   getLayoutOptIns?: (layoutId: string) => LayoutApplyOptIns;
   onChangeLayoutOptIns?: (layoutId: string, next: LayoutApplyOptIns) => void;
 }
-
-const MOD_CATEGORY_LABELS: Record<ModCategory, string> = {
-  telemetry: 'Telemetría',
-  workflow: 'Flujo',
-  navigation: 'Navegación',
-  extension: 'Extensión',
-};
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -85,6 +79,7 @@ export const GalleryQuickPreviewModal: React.FC<GalleryQuickPreviewModalProps> =
   getLayoutOptIns,
   onChangeLayoutOptIns,
 }) => {
+  const { locale, t } = useMessages(settingsCustomizationMessages);
   const safeIndex = items.length > 0 ? Math.max(0, Math.min(activeIndex, items.length - 1)) : 0;
   const currentItem = isOpen && items.length > 0 ? items[safeIndex] : null;
   const hasPrev = safeIndex > 0;
@@ -121,39 +116,45 @@ export const GalleryQuickPreviewModal: React.FC<GalleryQuickPreviewModalProps> =
 
   const isBusy = busyPackId === currentItem.id;
   const titleId = `gqp-title-${currentItem.id}`;
+  const displayName =
+    currentItem.kind === 'layout' && currentItem.isDefault
+      ? t('defaultLayoutName')
+      : currentItem.name;
+  const displaySize =
+    currentItem.sizeLabel === '0 B extra' ? t('zeroExtraBytes') : currentItem.sizeLabel;
 
   const statusBadge =
     currentItem.kind === 'mod'
       ? currentItem.isOfficial
-        ? 'Oficial'
+        ? t('officialBadge')
         : currentItem.isEnabled
-          ? 'Activo'
+          ? t('activeBadge')
           : currentItem.isInstalled
-            ? 'Instalado'
-            : 'Galería'
+            ? t('installedBadge')
+            : t('galleryBadge')
       : currentItem.isActive
-        ? 'Activo'
+        ? t('activeBadge')
         : currentItem.isInstalled
-          ? 'Instalado'
-          : 'Galería';
+          ? t('installedBadge')
+          : t('galleryBadge');
 
   const subtitle =
     currentItem.kind === 'mod'
-      ? `${MOD_CATEGORY_LABELS[currentItem.category]} · ${currentItem.sizeLabel}`
-      : `Layout estructural · ${currentItem.sizeLabel}`;
+      ? `${getModCategoryLabel(currentItem.category, locale)} · ${displaySize}`
+      : t('structuralLayoutSubtitle', { size: displaySize });
 
   const footerNote =
     currentItem.kind === 'mod'
       ? currentItem.isInstalled && !currentItem.hasUpdate
         ? currentItem.isEnabled
-          ? 'Mod activo en tu espacio de trabajo.'
-          : 'Mod instalado. Puedes activarlo cuando quieras.'
-        : 'Vista previa segura: sin descargas ni cambios en tu espacio.'
+          ? t('footerModEnabled')
+          : t('footerModInstalled')
+        : t('footerModPreview')
       : currentItem.isInstalled && !currentItem.hasUpdate
         ? currentItem.isActive
-          ? 'Este es tu layout activo actualmente.'
-          : 'Layout instalado. Puedes aplicarlo o probarlo en vivo.'
-        : 'Vista previa estructural sin descargar ni alterar tu layout.';
+          ? t('footerLayoutActive')
+          : t('footerLayoutInstalled')
+        : t('footerLayoutPreview');
 
   const content = (
     <div
@@ -188,7 +189,7 @@ export const GalleryQuickPreviewModal: React.FC<GalleryQuickPreviewModalProps> =
               </span>
               <div className="gqp-header__title-row">
                 <h2 className="gqp-header__title" id={titleId}>
-                  {currentItem.name}
+                  {displayName}
                 </h2>
                 <span className="gqp-header__version">v{currentItem.version}</span>
                 <span className="gqp-header__badge">{statusBadge}</span>
@@ -200,7 +201,7 @@ export const GalleryQuickPreviewModal: React.FC<GalleryQuickPreviewModalProps> =
           <div className="gqp-header__controls">
             <div className="gqp-stepper">
               <button
-                aria-label="Elemento anterior"
+                aria-label={t('prevItemAria')}
                 className="gqp-stepper__btn"
                 data-testid="gallery-preview-prev"
                 disabled={!hasPrev}
@@ -213,7 +214,7 @@ export const GalleryQuickPreviewModal: React.FC<GalleryQuickPreviewModalProps> =
                 {`${safeIndex + 1} / ${items.length}`}
               </span>
               <button
-                aria-label="Siguiente elemento"
+                aria-label={t('nextItemAria')}
                 className="gqp-stepper__btn"
                 data-testid="gallery-preview-next"
                 disabled={!hasNext}
@@ -225,7 +226,7 @@ export const GalleryQuickPreviewModal: React.FC<GalleryQuickPreviewModalProps> =
             </div>
 
             <button
-              aria-label="Cerrar vista rápida"
+              aria-label={t('closeQuickPreviewAria')}
               className="gqp-close-btn"
               data-testid="gallery-preview-close"
               onClick={onClose}
@@ -282,10 +283,10 @@ export const GalleryQuickPreviewModal: React.FC<GalleryQuickPreviewModalProps> =
                       <ArrowDownToLine aria-hidden="true" size={13} />
                       <span>
                         {isBusy
-                          ? 'Instalando...'
+                          ? t('installingBtn')
                           : currentItem.hasUpdate
-                            ? 'Actualizar'
-                            : 'Instalar'}
+                            ? t('updateBtn')
+                            : t('installBtn')}
                       </span>
                     </button>
                     <button
@@ -295,7 +296,7 @@ export const GalleryQuickPreviewModal: React.FC<GalleryQuickPreviewModalProps> =
                       onClick={() => onInstallMod(currentItem.catalogEntry!, true)}
                       type="button"
                     >
-                      <span>Instalar y activar</span>
+                      <span>{t('installEnableBtn')}</span>
                     </button>
                   </>
                 ) : null
@@ -309,7 +310,7 @@ export const GalleryQuickPreviewModal: React.FC<GalleryQuickPreviewModalProps> =
                   type="button"
                 >
                   {currentItem.isEnabled && <Check aria-hidden="true" size={13} />}
-                  <span>{currentItem.isEnabled ? 'Desactivar' : 'Activar'}</span>
+                  <span>{currentItem.isEnabled ? t('disableBtn') : t('enableBtn')}</span>
                 </button>
               ) : null
             ) : !currentItem.isInstalled || currentItem.hasUpdate ? (
@@ -326,7 +327,7 @@ export const GalleryQuickPreviewModal: React.FC<GalleryQuickPreviewModalProps> =
                     type="button"
                   >
                     <Eye aria-hidden="true" size={13} />
-                    <span>Descargar y previsualizar</span>
+                    <span>{t('downloadPreviewBtn')}</span>
                   </button>
                   <button
                     className="primary-button gqp-action-btn"
@@ -338,10 +339,10 @@ export const GalleryQuickPreviewModal: React.FC<GalleryQuickPreviewModalProps> =
                     <ArrowDownToLine aria-hidden="true" size={13} />
                     <span>
                       {isBusy
-                        ? 'Descargando...'
+                        ? t('downloadingBtn')
                         : currentItem.hasUpdate
-                          ? 'Actualizar'
-                          : 'Descargar'}
+                          ? t('updateBtn')
+                          : t('downloadBtn')}
                     </span>
                   </button>
                 </>
@@ -360,7 +361,7 @@ export const GalleryQuickPreviewModal: React.FC<GalleryQuickPreviewModalProps> =
                     type="button"
                   >
                     <Eye aria-hidden="true" size={13} />
-                    <span>Probar en vivo</span>
+                    <span>{t('livePreviewBtn')}</span>
                   </button>
                 )}
                 {onApplyLayout && (
@@ -377,7 +378,7 @@ export const GalleryQuickPreviewModal: React.FC<GalleryQuickPreviewModalProps> =
                     type="button"
                   >
                     {currentItem.isActive && <Check aria-hidden="true" size={13} />}
-                    <span>{currentItem.isActive ? 'Activo' : 'Aplicar'}</span>
+                    <span>{currentItem.isActive ? t('activeBadge') : t('applyBtn')}</span>
                   </button>
                 )}
               </>

@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import {
   batchPublishModHostSlices,
   resetModHostStoreForTests,
@@ -72,9 +73,14 @@ const PORTS_POPOVER_MOD: KiteModManifest = {
 describe('WorkspaceStatusBar v2 progressive shedding and click popovers (S5)', () => {
   beforeEach(() => {
     localStorage.clear();
+    resetAppLocaleForTests();
     resetModRegistryForTests();
     resetRegionModsState();
     resetModHostStoreForTests();
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('defines @container statusbar progressive shedding rules without hex colors in mods.css', async () => {
@@ -278,5 +284,36 @@ describe('WorkspaceStatusBar v2 progressive shedding and click popovers (S5)', (
       batchPublishModHostSlices({ asks: [] });
     });
     expect(screen.queryByTestId('workspace-status-bar')).toBeNull();
+  });
+
+  it('switches WorkspaceStatusBar baseline labels live between en and es', () => {
+    render(
+      <WorkspaceStatusBar
+        data={BASE_DATA}
+        onAction={vi.fn()}
+        activeLayoutName="Default"
+        activeLayoutId="default"
+        statusBarVisibleByLayout={true}
+      />
+    );
+
+    const baseline = screen.getByTestId('status-bar-baseline-telemetry');
+    expect(baseline.textContent).toContain('2 changed');
+    expect(baseline.textContent).toContain('1 running');
+    expect(screen.getByTitle('Open Layouts & Mods customization')).toBeTruthy();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(baseline.textContent).toContain('2 cambios');
+    expect(baseline.textContent).toContain('1 activos');
+    expect(screen.getByTitle('Abrir personalización de diseños y mods')).toBeTruthy();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(baseline.textContent).toContain('2 changed');
   });
 });

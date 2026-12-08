@@ -141,6 +141,8 @@ describe('normalizeBackendTemplateManifest', () => {
             default: 'previews/layouts/studio-flush.webp',
             thread: 'previews/layouts/studio-flush.webp',
             code: 'https://templates.kitecode.dev/v1/previews/layouts/studio-flush--code.webp',
+            composer: 'previews/layouts/studio-flush--composer.webp',
+            context: 'previews/layouts/studio-flush--context.webp',
           },
           previewImageSha256: validSha.toUpperCase(),
         },
@@ -152,6 +154,8 @@ describe('normalizeBackendTemplateManifest', () => {
       default: 'previews/layouts/studio-flush.webp',
       thread: 'previews/layouts/studio-flush.webp',
       code: 'https://templates.kitecode.dev/v1/previews/layouts/studio-flush--code.webp',
+      composer: 'previews/layouts/studio-flush--composer.webp',
+      context: 'previews/layouts/studio-flush--context.webp',
     });
     expect(withPreviews?.preview.previewImageSha256).toBe(validSha);
 
@@ -389,8 +393,9 @@ describe('normalizeBackendTemplateManifest', () => {
         manifest!.themeDefaults?.accent
       );
       expect(document.documentElement.style.getPropertyValue('--layout-sidebar-width')).toBeTruthy();
+      expect(typeof manifest!.themeDefaults?.surfaceTranslucent).toBe('boolean');
       expect(document.documentElement.getAttribute('data-tpl-surface-glass')).toBe(
-        String(manifest!.themeDefaults?.surfaceTranslucent)
+        String(manifest!.themeDefaults!.surfaceTranslucent)
       );
 
       // Verify toggling the first choice option updates effective layout structure cleanly.

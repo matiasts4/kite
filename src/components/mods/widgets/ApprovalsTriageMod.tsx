@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { AlertTriangle, ArrowUpRight, Check, CheckCircle2, MessageSquare, ShieldAlert, X } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import { modsSecondaryAndArgosUiMessages } from '../../../lib/i18n/messages/modsSecondaryAndArgosUi';
 import { dispatchModIntent } from '../../../lib/mods/modIntentDispatcher';
 import type { ModRendererProps } from '../../../lib/mods/modRendererRegistry';
 import type { ModAskItem, ModTone } from '../../../lib/mods/modTypes';
@@ -8,13 +10,17 @@ import { PanelHeader, PanelShell } from '../../ui/PanelPrimitives';
 import './high-utility-mods.css';
 
 type AskFilter = 'all' | ModAskItem['kind'];
-const KIND_LABELS: Record<ModAskItem['kind'], string> = { approval: 'Aprobación', 'show-question': 'Pregunta Show', error: 'Error' };
-const FILTER_OPTIONS: ReadonlyArray<{ id: AskFilter; label: string }> = [
-  { id: 'all', label: 'Todas' },
-  { id: 'approval', label: 'Aprobaciones' },
-  { id: 'show-question', label: 'Show' },
-  { id: 'error', label: 'Errores' },
-];
+const KIND_LABEL_KEYS = {
+  approval: 'approvalsKindApproval',
+  'show-question': 'approvalsKindShowQuestion',
+  error: 'approvalsKindError',
+} as const satisfies Record<ModAskItem['kind'], string>;
+const FILTER_OPTIONS = [
+  { id: 'all', labelKey: 'approvalsFilterAll' },
+  { id: 'approval', labelKey: 'approvalsFilterApprovals' },
+  { id: 'show-question', labelKey: 'approvalsFilterShow' },
+  { id: 'error', labelKey: 'approvalsFilterErrors' },
+] as const satisfies ReadonlyArray<{ id: AskFilter; labelKey: string }>;
 const askTone = (ask: ModAskItem): ModTone => (ask.kind === 'error' || ask.urgent ? 'danger' : ask.kind === 'approval' ? 'warn' : 'accent');
 const askPriority = (ask: ModAskItem): number => (ask.kind === 'error' || ask.urgent ? 0 : ask.kind === 'approval' ? 1 : 2);
 function formatAgeLabel(createdAtMs: number): string {
@@ -31,6 +37,7 @@ export const ApprovalsTriageMod: React.FC<ModRendererProps> = ({
   onAction,
   onOpenInDock,
 }) => {
+  const { t } = useMessages(modsSecondaryAndArgosUiMessages);
   const asks = useModHostSlice('asks');
   const agents = useModHostSlice('agents');
   const threads = useModHostSlice('threads');
@@ -75,12 +82,16 @@ export const ApprovalsTriageMod: React.FC<ModRendererProps> = ({
         className={`hum-topbar-strip hum-tone--${aggregateTone}`}
         data-testid="approvals-triage-topbar"
         onClick={openDockView}
-        title={`Revisar ${visibleAsks.length} solicitudes pendientes`}
+        title={
+          visibleAsks.length === 1
+            ? t('approvalsTopbarTitleOne')
+            : t('approvalsTopbarTitleMany', { count: visibleAsks.length })
+        }
       >
         <span className="hum-topbar-strip__lead">
           <span className="hum-dot" aria-hidden="true" />
           <ShieldAlert size={12} aria-hidden="true" />
-          <span className="hum-topbar-strip__label">Aprobaciones pendientes</span>
+          <span className="hum-topbar-strip__label">{t('approvalsTopbarLabel')}</span>
         </span>
         <span className="hum-badge">{visibleAsks.length}</span>
       </button>
@@ -95,13 +106,13 @@ export const ApprovalsTriageMod: React.FC<ModRendererProps> = ({
         className={`hum-status-chip hum-tone--${aggregateTone}`}
         data-testid="approvals-triage-statusbar"
         onClick={openDockView}
-        title="Abrir Cola de Aprobaciones"
+        title={t('approvalsStatusbarTitle')}
       >
         <span className="hum-dot" aria-hidden="true" />
         <span>
           {visibleAsks.length === 1
-            ? '1 aprobación'
-            : `${visibleAsks.length} aprobaciones`}
+            ? t('approvalsStatusbarOne')
+            : t('approvalsStatusbarMany', { count: visibleAsks.length })}
         </span>
       </button>
     );
@@ -114,17 +125,17 @@ export const ApprovalsTriageMod: React.FC<ModRendererProps> = ({
       <section
         className={`hum-sidebar-card hum-tone--${aggregateTone}`}
         data-testid="approvals-triage-sidebar"
-        aria-label="Cola de Aprobaciones"
+        aria-label={t('approvalsTitle')}
       >
         <div className="hum-sidebar-head">
           <button
             type="button"
             className="hum-sidebar-title-btn"
             onClick={openDockView}
-            title="Abrir Cola de Aprobaciones en Dock"
+            title={t('approvalsSidebarOpenTitle')}
           >
             <ShieldAlert size={13} aria-hidden="true" />
-            <span className="hum-sidebar-title-text">Cola de Aprobaciones</span>
+            <span className="hum-sidebar-title-text">{t('approvalsTitle')}</span>
           </button>
           <span className={`hum-badge hum-tone--${aggregateTone}`}>{visibleAsks.length}</span>
         </div>
@@ -140,7 +151,7 @@ export const ApprovalsTriageMod: React.FC<ModRendererProps> = ({
                     <span className="hum-item__title">{ask.title}</span>
                     <span className="hum-item__meta">{threadLabel}</span>
                   </div>
-                  <span className={`hum-badge hum-tone--${tone}`}>{KIND_LABELS[ask.kind]}</span>
+                  <span className={`hum-badge hum-tone--${tone}`}>{t(KIND_LABEL_KEYS[ask.kind])}</span>
                 </div>
                 <div className="hum-item__actions">
                   {ask.kind === 'approval' && (
@@ -152,7 +163,7 @@ export const ApprovalsTriageMod: React.FC<ModRendererProps> = ({
                         onClick={() => handleResolveApproval(ask, 'approve')}
                       >
                         <Check size={11} aria-hidden="true" />
-                        <span>Aprobar</span>
+                        <span>{t('approvalsApproveBtn')}</span>
                       </button>
                       <button
                         type="button"
@@ -161,7 +172,7 @@ export const ApprovalsTriageMod: React.FC<ModRendererProps> = ({
                         onClick={() => handleResolveApproval(ask, 'deny')}
                       >
                         <X size={11} aria-hidden="true" />
-                        <span>Rechazar</span>
+                        <span>{t('approvalsDenyBtn')}</span>
                       </button>
                     </>
                   )}
@@ -172,7 +183,7 @@ export const ApprovalsTriageMod: React.FC<ModRendererProps> = ({
                     onClick={() => handleFocusThread(ask.threadId)}
                   >
                     <ArrowUpRight size={11} aria-hidden="true" />
-                    <span>Ir al thread</span>
+                    <span>{t('approvalsGoToThreadBtn')}</span>
                   </button>
                 </div>
               </li>
@@ -193,15 +204,17 @@ export const ApprovalsTriageMod: React.FC<ModRendererProps> = ({
       <PanelHeader
         compact
         icon={<ShieldAlert size={14} aria-hidden="true" />}
-        title="Cola de Aprobaciones"
+        title={t('approvalsTitle')}
         subtitle={
           visibleAsks.length === 0
-            ? 'Sin elementos pendientes'
-            : `${visibleAsks.length} ${visibleAsks.length === 1 ? 'solicitud abierta' : 'solicitudes abiertas'}`
+            ? t('approvalsSubtitleEmpty')
+            : visibleAsks.length === 1
+              ? t('approvalsSubtitleOne')
+              : t('approvalsSubtitleMany', { count: visibleAsks.length })
         }
       />
 
-      <div className="hum-filter-row" role="tablist" aria-label="Filtrar solicitudes">
+      <div className="hum-filter-row" role="tablist" aria-label={t('approvalsFilterAria')}>
         {FILTER_OPTIONS.map((opt) => {
           const active = filter === opt.id;
           return (
@@ -213,7 +226,7 @@ export const ApprovalsTriageMod: React.FC<ModRendererProps> = ({
               className={`hum-filter-chip${active ? ' hum-filter-chip--active' : ''}`}
               onClick={() => setFilter(opt.id)}
             >
-              {opt.label}
+              {t(opt.labelKey)}
             </button>
           );
         })}
@@ -223,7 +236,7 @@ export const ApprovalsTriageMod: React.FC<ModRendererProps> = ({
         {filteredAsks.length === 0 ? (
           <div className="hum-empty" data-testid="approvals-triage-empty">
             <CheckCircle2 size={18} aria-hidden="true" />
-            <span>Sin aprobaciones pendientes</span>
+            <span>{t('approvalsEmpty')}</span>
           </div>
         ) : (
           <ul className="hum-list" data-testid="approvals-triage-list">
@@ -249,7 +262,7 @@ export const ApprovalsTriageMod: React.FC<ModRendererProps> = ({
                     <span className={`hum-badge hum-tone--${tone}`}>
                       {ask.kind === 'error' && <AlertTriangle size={10} aria-hidden="true" />}
                       {ask.kind === 'show-question' && <MessageSquare size={10} aria-hidden="true" />}
-                      <span>{KIND_LABELS[ask.kind]}</span>
+                      <span>{t(KIND_LABEL_KEYS[ask.kind])}</span>
                     </span>
                   </div>
 
@@ -265,7 +278,7 @@ export const ApprovalsTriageMod: React.FC<ModRendererProps> = ({
                           onClick={() => handleResolveApproval(ask, 'approve')}
                         >
                           <Check size={12} aria-hidden="true" />
-                          <span>Aprobar</span>
+                          <span>{t('approvalsApproveBtn')}</span>
                         </button>
                         <button
                           type="button"
@@ -274,7 +287,7 @@ export const ApprovalsTriageMod: React.FC<ModRendererProps> = ({
                           onClick={() => handleResolveApproval(ask, 'deny')}
                         >
                           <X size={12} aria-hidden="true" />
-                          <span>Rechazar</span>
+                          <span>{t('approvalsDenyBtn')}</span>
                         </button>
                       </>
                     )}
@@ -286,7 +299,7 @@ export const ApprovalsTriageMod: React.FC<ModRendererProps> = ({
                         onClick={handleOpenShow}
                       >
                         <MessageSquare size={12} aria-hidden="true" />
-                        <span>Abrir Show</span>
+                        <span>{t('approvalsOpenShowBtn')}</span>
                       </button>
                     )}
                     <button
@@ -296,7 +309,7 @@ export const ApprovalsTriageMod: React.FC<ModRendererProps> = ({
                       onClick={() => handleFocusThread(ask.threadId)}
                     >
                       <ArrowUpRight size={12} aria-hidden="true" />
-                      <span>Ir al thread</span>
+                      <span>{t('approvalsGoToThreadBtn')}</span>
                     </button>
                   </div>
                 </li>

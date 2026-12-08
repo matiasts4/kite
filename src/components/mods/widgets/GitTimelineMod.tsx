@@ -13,6 +13,8 @@ import {
   listGitTimelineSnapshot,
   type GitTimelineSnapshotDto,
 } from '../../../lib/ipc/workspaceMods';
+import { useMessages } from '../../../lib/i18n';
+import { modsSecondaryAndArgosUiMessages } from '../../../lib/i18n/messages/modsSecondaryAndArgosUi';
 import { dispatchModIntent } from '../../../lib/mods/modIntentDispatcher';
 import type { ModRendererProps } from '../../../lib/mods/modRendererRegistry';
 import { useModHostSlice } from '../../../lib/mods/useModHostSlice';
@@ -44,6 +46,7 @@ export const GitTimelineMod: React.FC<ModRendererProps> = ({
   onAction,
   onOpenInDock,
 }) => {
+  const { t } = useMessages(modsSecondaryAndArgosUiMessages);
   const git = useModHostSlice('git');
   const workspacePath = useMemo(() => resolveWorkspacePath(git.worktrees), [git.worktrees]);
   const commitLimit = typeof config?.commitLimit === 'number' ? config.commitLimit : 16;
@@ -90,7 +93,7 @@ export const GitTimelineMod: React.FC<ModRendererProps> = ({
     dispatchModIntent(
       {
         type: 'prompt.insert',
-        text: `Analiza el commit \`${shortHash}\` ("${subject}") y dime qué módulos impacta y si hay algún riesgo.`,
+        text: t('gitTimelineAnalyzePrompt', { hash: shortHash, subject }),
       },
       intentOpts
     );
@@ -116,14 +119,14 @@ export const GitTimelineMod: React.FC<ModRendererProps> = ({
           </span>
           {onOpenInDock && (
             <button className="imv3-link-btn" onClick={onOpenInDock} type="button">
-              Historial
+              {t('gitTimelineHistoryLink')}
             </button>
           )}
         </div>
         <div className="hum-summary-row">
           <span className="hum-summary-pill hum-tone--accent">↑{ahead} ↓{behind}</span>
           <span className={`hum-summary-pill ${dirtyCount > 0 ? 'hum-tone--warn' : 'hum-tone--ok'}`}>
-            {dirtyCount > 0 ? `${dirtyCount} cambios` : 'Limpio'}
+            {dirtyCount > 0 ? t('gitTimelineChangesCount', { count: dirtyCount }) : t('gitTimelineClean')}
           </span>
         </div>
         {commits.slice(0, 2).map((commit) => (
@@ -144,10 +147,10 @@ export const GitTimelineMod: React.FC<ModRendererProps> = ({
           <div className="imv3-head-actions">
             <button className="hum-btn" onClick={handleOpenDiffs} type="button">
               <FileDiff aria-hidden="true" size={12} />
-              <span>Diffs</span>
+              <span>{t('gitTimelineDiffsBtn')}</span>
             </button>
             <button
-              aria-label="Actualizar historial Git"
+              aria-label={t('gitTimelineRefreshAria')}
               className="hum-btn"
               disabled={loading}
               onClick={() => void loadSnapshot()}
@@ -158,8 +161,11 @@ export const GitTimelineMod: React.FC<ModRendererProps> = ({
           </div>
         }
         icon={<FolderGit2 size={15} />}
-        subtitle={`${branch} · ${worktrees.length || git.worktrees.length || 1} worktree(s)`}
-        title="Historial y Ramas Git"
+        subtitle={t('gitTimelineSubtitle', {
+          branch,
+          count: worktrees.length || git.worktrees.length || 1,
+        })}
+        title={t('gitTimelineTitle')}
       />
 
       <div className="hum-summary-row">
@@ -171,18 +177,22 @@ export const GitTimelineMod: React.FC<ModRendererProps> = ({
           <ArrowUp aria-hidden="true" size={10} /> {ahead} · <ArrowDown aria-hidden="true" size={10} /> {behind}
         </span>
         <span className={`hum-summary-pill ${dirtyCount > 0 ? 'hum-tone--warn' : 'hum-tone--ok'}`}>
-          {dirtyCount > 0 ? `${dirtyCount} archivos modificados` : 'Árbol limpio'}
+          {dirtyCount > 0
+            ? t('gitTimelineModifiedFilesCount', { count: dirtyCount })
+            : t('gitTimelineCleanTree')}
         </span>
       </div>
 
       <div className="hum-body">
         {showWorktrees && worktrees.length > 1 && (
           <div className="imv3-subbox">
-            <span className="imv3-subbox__label">Worktrees activos ({worktrees.length})</span>
+            <span className="imv3-subbox__label">
+              {t('gitTimelineActiveWorktrees', { count: worktrees.length })}
+            </span>
             <div className="imv3-chip-wrap">
               {worktrees.map((wt) => (
                 <span key={wt.path} className="hum-badge hum-tone--accent">
-                  {wt.branch || 'detached'}
+                  {wt.branch || t('gitTimelineDetached')}
                 </span>
               ))}
             </div>
@@ -195,8 +205,8 @@ export const GitTimelineMod: React.FC<ModRendererProps> = ({
               <GitCommitHorizontal aria-hidden="true" size={14} />
               <span>
                 {git.modifiedFiles.length > 0
-                  ? `${git.modifiedFiles.length} cambios activos en ${branch}. Abre un repo Git local para ver el grafo de commits.`
-                  : 'Sin commits recientes en el workspace seleccionado.'}
+                  ? t('gitTimelineEmptyWithChanges', { count: git.modifiedFiles.length, branch })
+                  : t('gitTimelineEmptyNoCommits')}
               </span>
             </li>
           ) : (
@@ -226,13 +236,13 @@ export const GitTimelineMod: React.FC<ModRendererProps> = ({
                         </span>
                       ))}
                       <button
-                        aria-label={`Analizar commit ${commit.shortHash}`}
+                        aria-label={t('gitTimelineAnalyzeAria', { hash: commit.shortHash })}
                         className="imv3-inline-action"
                         onClick={() => handleAskCommit(commit.shortHash, commit.subject)}
                         type="button"
                       >
                         <MessageSquarePlus aria-hidden="true" size={11} />
-                        <span>Analizar</span>
+                        <span>{t('gitTimelineAnalyzeBtn')}</span>
                       </button>
                     </div>
                   </div>

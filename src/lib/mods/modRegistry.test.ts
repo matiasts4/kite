@@ -49,11 +49,12 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
     resetRegionModsState();
   });
 
-  it('registers official built-in mods (quotas, skills, odd-tracker, show) conforming strictly to validateModManifest', () => {
+  it('registers official built-in mods (quotas, skills, odd-tracker, project-roadmap, show) conforming strictly to validateModManifest', () => {
     expect(OFFICIAL_BUILTIN_MODS.map((m) => m.manifest.id)).toEqual([
       'quotas',
       'skills',
       'odd-tracker',
+      'project-roadmap',
       'show',
     ]);
     for (const entry of listBuiltInMods()) {
@@ -93,6 +94,12 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
       defaultValue: false,
     });
 
+    const roadmap = getRegisteredModById('project-roadmap');
+    expect(roadmap?.manifest.schemaVersion).toBe(2);
+    expect(roadmap?.manifest.allowedRegions).toEqual(['right-dock', 'sidebar', 'status-bar']);
+    expect(roadmap?.manifest.defaultRegion).toBe('right-dock');
+    expect(roadmap?.builtInPanelId).toBe('project-roadmap');
+
     const show = getRegisteredModById('show');
     expect(show?.manifest.schemaVersion).toBe(2);
     expect(show?.manifest.allowedRegions).toContain('status-bar');
@@ -112,6 +119,7 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
     expect(isModEnabled('quotas')).toBe(false);
     expect(isModEnabled('skills')).toBe(false);
     expect(isModEnabled('odd-tracker')).toBe(false);
+    expect(isModEnabled('project-roadmap')).toBe(false);
   });
 
   it('registers installed mods, blocks overwriting built-ins, and filters by region', () => {
@@ -151,12 +159,14 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
       'quotas',
       'skills',
       'odd-tracker',
+      'project-roadmap',
       'show',
       'agent-pulse',
     ]);
     expect(getModsForRegion('status-bar').map((m) => m.manifest.id)).toEqual([
       'quotas',
       'odd-tracker',
+      'project-roadmap',
       'show',
       'agent-pulse',
     ]);
@@ -164,6 +174,7 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
       'quotas',
       'skills',
       'odd-tracker',
+      'project-roadmap',
       'show',
     ]);
 
@@ -204,12 +215,14 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
     expect(statusHook.result.current.availableMods.map((m) => m.manifest.id)).toEqual([
       'quotas',
       'odd-tracker',
+      'project-roadmap',
       'show',
     ]);
     expect(allHook.result.current.availableMods.map((m) => m.manifest.id)).toEqual([
       'quotas',
       'skills',
       'odd-tracker',
+      'project-roadmap',
       'show',
     ]);
 
@@ -303,6 +316,7 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
     // Toggling a region on a disabled mod does NOT force-enable it
     toggleModRegion('odd-tracker', 'status-bar');
     expect(isModEnabled('odd-tracker')).toBe(false);
+    expect(isModEnabled('project-roadmap')).toBe(false);
     expect(getModAssignedRegions('odd-tracker')).toEqual(['right-dock', 'status-bar']);
 
     // Multi-region projection when enabled

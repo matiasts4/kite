@@ -16,6 +16,8 @@ export interface SubagentFindingRecord {
   status: SubagentFindingStatus;
   taskSummary: string;
   findingsSummary?: string;
+  actionableDigest?: string;
+  ccrHash?: string;
   updatedAt: number;
 }
 
@@ -31,7 +33,20 @@ export interface SessionWorkingContext {
 }
 
 const STORAGE_PREFIX = 'kite.voiceWorkingContext.v1.';
+export const GLOBAL_WORKING_CONTEXT_SCOPE = 'global';
+export const MAX_ACTIONABLE_DIGEST_CHARS = 450;
 export const WORKING_CONTEXT_RECENT_WINDOW = 8;
+
+export function resolveWorkingContextScopeKey(
+  boundThreadId?: string | null,
+  workspaceId?: string | null
+): string {
+  const threadKey = (boundThreadId || '').trim();
+  if (threadKey) return threadKey;
+  const wsKey = (workspaceId || '').trim();
+  if (wsKey) return `companion:${wsKey}`;
+  return GLOBAL_WORKING_CONTEXT_SCOPE;
+}
 const MAX_DECISIONS = 6;
 const MAX_FINDINGS = 6;
 const MAX_OPEN_QUESTIONS = 4;
@@ -306,6 +321,15 @@ export function upsertSubagentFinding(
   const now = entry.updatedAt ?? Date.now();
   const existing = current.findings.find((f) => f.subagentId === entry.subagentId);
 
+  const cleanDigest =
+    entry.actionableDigest !== undefined
+      ? cleanLine(entry.actionableDigest, MAX_ACTIONABLE_DIGEST_CHARS)
+      : '';
+  const cleanCcrHash =
+    typeof entry.ccrHash === 'string'
+      ? entry.ccrHash.trim().replace(/^<<ccr:/i, '').replace(/>>$/, '')
+      : '';
+
   const merged: SubagentFindingRecord = {
     subagentId: entry.subagentId,
     role: entry.role || existing?.role || 'Explorer',
@@ -316,6 +340,16 @@ export function upsertSubagentFinding(
     findingsSummary: entry.findingsSummary
       ? cleanLine(entry.findingsSummary, 360)
       : existing?.findingsSummary,
+    ...(cleanDigest
+      ? { actionableDigest: cleanDigest }
+      : existing?.actionableDigest
+        ? { actionableDigest: existing.actionableDigest }
+        : {}),
+    ...(cleanCcrHash
+      ? { ccrHash: cleanCcrHash }
+      : existing?.ccrHash
+        ? { ccrHash: existing.ccrHash }
+        : {}),
     updatedAt: now,
   };
 
@@ -332,11 +366,10 @@ export function upsertSubagentFinding(
   return next;
 }
 
-export function findSubagentFindingInWorkingContext(
-  threadId: string | null | undefined,
+function matchFindingInContext(
+  wc: SessionWorkingContext,
   query?: string
 ): SubagentFindingRecord | null {
-  const wc = getSessionWorkingContext(threadId);
   if (wc.findings.length === 0) return null;
   if (!query || !query.trim()) {
     return wc.findings[wc.findings.length - 1];
@@ -351,6 +384,30 @@ export function findSubagentFindingInWorkingContext(
         f.role.toLowerCase().includes(norm)
     ) ?? null
   );
+}
+
+export function findSubagentFindingInWorkingContext(
+  threadId: string | null | undefined,
+  query?: string,
+  workspaceId?: string | null
+): SubagentFindingRecord | null {
+  const candidates: string[] = [];
+  const primary = (threadId || '').trim();
+  if (primary) candidates.push(primary);
+  const ws = (workspaceId || '').trim();
+  if (ws) {
+    const companionKey = `companion:${ws}`;
+    if (!candidates.includes(companionKey)) candidates.push(companionKey);
+  }
+  if (!candidates.includes(GLOBAL_WORKING_CONTEXT_SCOPE)) {
+    candidates.push(GLOBAL_WORKING_CONTEXT_SCOPE);
+  }
+
+  for (const scopeKey of candidates) {
+    const match = matchFindingInContext(getSessionWorkingContext(scopeKey), query);
+    if (match) return match;
+  }
+  return null;
 }
 
 /**
@@ -378,8 +435,18 @@ export function formatWorkingContextForPrompt(ctx?: SessionWorkingContext | null
     lines.push('- Hallazgos de subagentes en esta charla:');
     for (const f of ctx.findings.slice(-4)) {
       const modeTag = f.mode ? `, ${f.mode}` : '';
-      const detail = f.findingsSummary || f.taskSummary;
-      lines.push(`  * [${f.role} (${f.status}${modeTag})]: ${cleanLine(detail, 220)}`);
+      const digest = f.actionableDigest
+        ? cleanLine(f.actionableDigest, 240)
+        : '';
+      const voice = f.findingsSummary
+        ? cleanLine(f.findingsSummary, 160)
+        : '';
+      const detail =
+        digest && voice && !digest.toLowerCase().includes(voice.slice(0, 28).toLowerCase())
+          ? `${voice} | ${digest}`
+          : digest || voice || cleanLine(f.taskSummary, 220);
+      const ccrTag = f.ccrHash ? ` <<ccr:${f.ccrHash}>>` : '';
+      lines.push(`  * [${f.role} (${f.status}${modeTag})]: ${detail}${ccrTag}`);
     }
   }
   if (ctx.openQuestions.length > 0) {

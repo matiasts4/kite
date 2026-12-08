@@ -10,6 +10,64 @@ export async function loadChatThread(threadId: string): Promise<ExtendedChatThre
   return invokeCommand<ExtendedChatThread>('load_chat_thread', { supportedSchemaVersion: 1, threadId });
 }
 
+export interface CompactThreadInspectionTurn {
+  role: string;
+  text: string;
+  timestamp?: number | string;
+}
+
+export interface CompactThreadInspectionFailedTool {
+  name: string;
+  summary: string;
+  error: string;
+}
+
+export interface CompactThreadInspectionActiveTool {
+  name: string;
+  status: string;
+  summary: string;
+}
+
+export interface CompactThreadInspectionSubagentRun {
+  id: string;
+  role: string;
+  status: string;
+  summary: string;
+  changedFilesCount?: number;
+}
+
+export interface CompactThreadInspection {
+  ok: boolean;
+  threadId?: string;
+  title?: string;
+  status?: string;
+  provider?: string;
+  model?: string | null;
+  workspaceId?: string | null;
+  pendingApproval?: Record<string, unknown> | null;
+  pendingUserInput?: Record<string, unknown> | null;
+  needsYou?: boolean;
+  totalItems?: number;
+  recentTurns?: CompactThreadInspectionTurn[];
+  failedTools?: CompactThreadInspectionFailedTool[];
+  activeTools?: CompactThreadInspectionActiveTool[];
+  subagentRuns?: CompactThreadInspectionSubagentRun[];
+  fullDigest?: string;
+  error?: string;
+}
+
+export async function inspectChatThreadCompact(params: {
+  threadId: string;
+  maxTurns?: number;
+  includeTools?: boolean;
+  includeSubagents?: boolean;
+}): Promise<CompactThreadInspection> {
+  return invokeCommand<CompactThreadInspection>('inspect_chat_thread_compact', {
+    supportedSchemaVersion: 1,
+    ...params,
+  });
+}
+
 export async function markChatThreadRead(
   threadId: string,
 ): Promise<{ ok: boolean; threadId?: string; changed?: boolean }> {

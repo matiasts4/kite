@@ -920,4 +920,81 @@ describe('RealtimeVoiceBridge — Multi-Provider S2S, Talker↔Thinker Bridge & 
       receipts: [spawnReceipt],
     });
   });
+
+  it('S4: exposes inspect_thread in REALTIME_TOOL_NAMES and propagates mode & tier on call_thinker_agent', async () => {
+    vi.mocked(ipc.invokeFlatCommand).mockResolvedValueOnce({
+      ok: true,
+      connected: true,
+      provider: 'gemini_live',
+      inputSampleRate: 16000,
+    });
+
+    const bridge = new RealtimeVoiceBridge();
+    await bridge.connect({ provider: 'gemini_live', apiKey: 'AIza-test' });
+
+    const connectCall = vi.mocked(ipc.invokeFlatCommand).mock.calls[0];
+    const tools = (connectCall?.[1] as any)?.tools as Array<{
+      name: string;
+      parameters?: { properties?: Record<string, any> };
+    }>;
+    expect(tools.find((t) => t.name === 'inspect_thread')).toBeDefined();
+    const thinkerTool = tools.find((t) => t.name === 'call_thinker_agent');
+    expect(thinkerTool?.parameters?.properties?.mode?.enum).toEqual(['explore', 'execute', 'odd']);
+    expect(thinkerTool?.parameters?.properties?.tier?.enum).toEqual(['worker', 'orchestrator']);
+
+    const execSpy = vi.spyOn(executor, 'executePlan').mockResolvedValue({
+      overallSuccess: true,
+      reply: 'Despachado.',
+      receipts: [],
+    });
+
+    await bridge.handleToolCallEvent(
+      {
+        callId: 'thinker-odd-1',
+        name: 'call_thinker_agent',
+        arguments: { task: 'Planificar ODD', mode: 'odd', tier: 'orchestrator' },
+      },
+      { workspaceId: 'ws-1' }
+    );
+    expect(execSpy).toHaveBeenLastCalledWith(
+      {
+        strategy: 'llm',
+        actions: [
+          {
+            type: 'launch_thread',
+            body: 'Planificar ODD',
+            tier: 'orchestrator',
+            oddMode: true,
+          },
+        ],
+      },
+      { workspaceId: 'ws-1' },
+      expect.any(String)
+    );
+
+    await bridge.handleToolCallEvent(
+      {
+        callId: 'thinker-exp-1',
+        name: 'call_thinker_agent',
+        arguments: { task: 'Explorar archivos', mode: 'explore', tier: 'worker' },
+      },
+      { workspaceId: 'ws-1' }
+    );
+    expect(execSpy).toHaveBeenLastCalledWith(
+      {
+        strategy: 'llm',
+        actions: [
+          {
+            type: 'spawn_subagent',
+            via: 'thread',
+            task: 'Explorar archivos',
+            mode: 'explore',
+            tier: 'worker',
+          },
+        ],
+      },
+      { workspaceId: 'ws-1' },
+      expect.any(String)
+    );
+  });
 });

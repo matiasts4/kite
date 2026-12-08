@@ -152,23 +152,24 @@ export async function executeLaunchThreadAction(
 
   // If there is a body to send, send it via dispatch_send (with optional ODD-first framing + project handoff)
   const resolvedHandoffKey =
-    action.body && context?.workspaceId
-      ? action.handoffKey?.trim() ||
-        (action.body.trim().length > 180 ? `brief:thread-${createDispatchRequestId('ctx')}` : undefined)
+    context?.workspaceId
+      ? action.handoffKey?.trim() || `handoff:thread:${targetThreadId}`
       : action.handoffKey?.trim() || undefined;
 
-  if (action.body) {
-    if (resolvedHandoffKey && context?.workspaceId) {
-      try {
-        await ctxClient.sharePut(resolvedHandoffKey, action.body, {
-          scope: 'project',
-          scopeId: context.workspaceId,
-          agent: 'Argos',
-        });
-      } catch (err) {
-        console.warn('[launchThread] Failed to persist project handoff context:', err);
-      }
+  if (resolvedHandoffKey && context?.workspaceId) {
+    const handoffPayload = action.body?.trim() || cleanTitle || `Thread ${targetThreadId}`;
+    try {
+      await ctxClient.sharePut(resolvedHandoffKey, handoffPayload, {
+        scope: 'project',
+        scopeId: context.workspaceId,
+        agent: 'Argos',
+      });
+    } catch (err) {
+      console.warn('[launchThread] Failed to persist project handoff context:', err);
     }
+  }
+
+  if (action.body) {
     const preparedBody = formatDelegatedTask(action.body, {
       oddMode: action.oddMode,
       targetKind: 'thread',

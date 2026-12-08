@@ -1,6 +1,8 @@
 import React, { useId, useRef, useState, useEffect, useLayoutEffect } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import './composer/composer.css';
+import { useMessages } from '../../../lib/i18n/react';
+import { chatComposerToolsMessages } from '../../../lib/i18n/messages/chatComposerTools';
 import { useReduceMotion } from '../../../motion/standard/context';
 import { prefersReducedMotion } from '../../../motion/contract';
 import { eases, tweens } from '../../../motion/standard/tokens';
@@ -37,7 +39,12 @@ import {
   deleteComposerChipKey,
 } from './mentionChip';
 import type { DriverDeclaration } from '../../../lib/session/types';
-import { ChatApprovalCard, type ApprovalDecision } from './ChatApprovalCard';
+import {
+  ChatApprovalCard,
+  ChatApprovalSlimBar,
+  type ApprovalDecision,
+} from './ChatApprovalCard';
+import type { ApprovalPlacement } from './approvalPlacement';
 import { invokeCommand, listConnections } from '../../../lib/ipc';
 import { NATIVE_SWARM_SIDECAR_ID } from '../../../lib/ipc/nativeSwarm';
 import { openSidecarInRightDock } from '../../../lib/sidecarNav';
@@ -130,6 +137,10 @@ export interface ChatComposerProps {
   ensureDynamicAgents?: (provider: ChatProvider) => void;
   activeDropdown?: { threadId: string; type: 'provider' | 'model' | 'mode' } | null;
   pendingApproval?: ApprovalRequest | null;
+  approvalDisplay?: 'docked' | 'slim' | 'none';
+  approvalPlacement?: ApprovalPlacement;
+  onChangeApprovalPlacement?: (next: ApprovalPlacement) => void;
+  onJumpToApproval?: () => void;
   onChangePrompt: (val: string) => void;
   onSend: () => void;
   /** Called when the next real message should start a fresh provider session. */
@@ -213,6 +224,10 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   ensureDynamicModels,
   ensureDynamicAgents,
   pendingApproval,
+  approvalDisplay = 'docked',
+  approvalPlacement,
+  onChangeApprovalPlacement,
+  onJumpToApproval,
   onChangePrompt,
   onSend,
   onFreshContext,
@@ -249,6 +264,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   onOpenChangedFile,
   onHeightChange,
 }) => {
+  const { locale, t } = useMessages(chatComposerToolsMessages);
   const reduceMotion = useReduceMotion() || prefersReducedMotion();
   const defaultFollowUp = useDefaultFollowUp();
   const hasStarted = conversationStarted ?? (running || threadItems.length > 0);
@@ -285,8 +301,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const [stashFileNotice, setStashFileNotice] = useState<ReturnType<typeof stashFileRestorable>>(null);
   const [sideQuestion, setSideQuestion] = useState<string | null>(null);
   const [newSessionArmed, setNewSessionArmed] = useState(false);
-  const [compactNotice, setCompactNotice] = useState<string | null>(null);
-  const [commandNotice, setCommandNotice] = useState<string | null>(null);
+  const [compactNoticeUnsupported, setCompactNoticeUnsupported] = useState(false);
+  const [commandNoticeModel, setCommandNoticeModel] = useState<string | null>(null);
   const [voicePlaybackSpeed, setVoicePlaybackSpeed] = useState<number>(() =>
     clampVoicePlaybackSpeed(loadOperatorConfig().ttsRate || 1)
   );
@@ -326,16 +342,16 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
   useEffect(() => {
     setNewSessionArmed(false);
-    setCompactNotice(null);
-    setCommandNotice(null);
+    setCompactNoticeUnsupported(false);
+    setCommandNoticeModel(null);
     prevTextareaHeightRef.current = null;
   }, [threadId]);
 
   useEffect(() => {
-    if (!commandNotice) return;
-    const timer = window.setTimeout(() => setCommandNotice(null), 3000);
+    if (!commandNoticeModel) return;
+    const timer = window.setTimeout(() => setCommandNoticeModel(null), 3000);
     return () => window.clearTimeout(timer);
-  }, [commandNotice]);
+  }, [commandNoticeModel]);
 
   const footerRef = useRef<HTMLDivElement>(null);
 
@@ -610,7 +626,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     const handleInsertPromptEvent = (event: Event) => {
       const detail = (
         event as CustomEvent<
-          { text?: string; sourceModId?: string; threadId?: string } | undefined
+          { text?: string; sourceModId?: string; threadId?: string; handled?: boolean } | undefined
         >
       ).detail;
       const text = typeof detail?.text === 'string' ? detail.text.trim() : '';
@@ -622,6 +638,9 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       if (target && document.activeElement === target && !detail?.sourceModId) return;
       const prefix = prompt.length > 0 && !prompt.endsWith('\n') && !prompt.endsWith(' ') ? '\n' : '';
       insertAtCursorRef.current(`${prefix}${text}`, false);
+      if (detail) {
+        detail.handled = true;
+      }
     };
     window.addEventListener('kite:insert-prompt', handleInsertPromptEvent);
     return () => {
@@ -684,20 +703,20 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const canSend = !draftOverLimit && Boolean(prompt.trim() || attachments.length > 0);
 
   const composerPlaceholder = isVoiceModeActive
-    ? 'Escribir en la sesión de voz…'
+    ? t('placeholderVoiceMode')
     : running
     ? agentName || onQueue || onSteer
-      ? 'Write a follow-up while your agent works…'
-      : "Working — send when it's done, or stop it."
+      ? t('placeholderRunningFollowUp')
+      : t('placeholderRunningWait')
     : agentName
-    ? `Message ${agentName}…`
+    ? t('placeholderAgentMessage', { agentName })
     : threadPlan
-    ? 'Describe the work. You approve the plan before anything changes.'
+    ? t('placeholderPlanMode')
     : threadMode === 'fullAccess'
-    ? 'Describe the work. Edits and commands run without asking.'
+    ? t('placeholderFullAccess')
     : threadMode === 'readOnly'
-    ? 'Ask about the code. Nothing gets changed.'
-    : 'Ask anything, or describe the change…';
+    ? t('placeholderReadOnly')
+    : t('placeholderDefault');
 
   const onComposerCopy = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const field = event.currentTarget;
@@ -798,7 +817,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       return;
     }
     if (command.kind === 'refuse-compact' && !providerAdvertisesCompact) {
-      setCompactNotice(command.notice);
+      setCompactNoticeUnsupported(true);
       onChangePrompt('');
       return;
     }
@@ -821,7 +840,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           candidates.find((c) => c.id.toLowerCase().includes(needle) || c.label.toLowerCase().includes(needle));
         if (matched) {
           onUpdateConfig({ model: matched.id });
-          setCommandNotice(`Model switched to ${matched.label || matched.id}`);
+          setCommandNoticeModel(matched.label || matched.id);
           onChangePrompt('');
           return;
         }
@@ -840,7 +859,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     if (isNativeSwarmCommand(prompt, threadProvider)) {
       openSidecarInRightDock({
         sidecarId: NATIVE_SWARM_SIDECAR_ID,
-        title: 'Swarm',
+        title: t('swarmTitle'),
         workspaceId: threadWorkspaceId ?? null,
       });
     } else if (isCrossProviderSwarmCommand(prompt, threadProvider) && threadId) {
@@ -933,6 +952,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         provider: threadProvider,
         skills,
         providerCommands: availableCommands,
+        locale,
       })
     : [];
   const commandOpen = Boolean(
@@ -1187,28 +1207,45 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       className="kite-composer-shell"
       style={{ boxSizing: 'border-box' }}
     >
-      {/* Approval Card integrated above Composer */}
-      {pendingApproval && onApprovalDecision && (
-        <div className="w-full max-w-[var(--chat-content-max-width,46rem)] mx-auto mb-2">
-          <ChatApprovalCard approval={pendingApproval} onDecision={onApprovalDecision} />
+      {/* Approval Dock or Slim Scroll-Away Bar nested flush atop Composer */}
+      {pendingApproval && onApprovalDecision && approvalDisplay === 'docked' && (
+        <div className="kite-composer-top-strip-wrap">
+          <ChatApprovalCard
+            approval={pendingApproval}
+            variant="docked"
+            flushTop={changedFiles.length === 0}
+            placement={approvalPlacement}
+            onChangePlacement={onChangeApprovalPlacement}
+            onDecision={onApprovalDecision}
+          />
+        </div>
+      )}
+      {pendingApproval && onApprovalDecision && approvalDisplay === 'slim' && (
+        <div className="kite-composer-top-strip-wrap">
+          <ChatApprovalSlimBar
+            approval={pendingApproval}
+            flushTop={changedFiles.length === 0}
+            onDecision={onApprovalDecision}
+            onJumpToCard={onJumpToApproval}
+          />
         </div>
       )}
 
-      {compactNotice ? (
+      {compactNoticeUnsupported ? (
         <p className="chat-note-row" role="status">
-          {compactNotice}
+          {t('compactUnsupportedNotice')}
         </p>
       ) : null}
-      {commandNotice ? (
+      {commandNoticeModel ? (
         <p className="chat-note-row" role="status">
-          {commandNotice}
+          {t('modelSwitchedTo', { model: commandNoticeModel })}
         </p>
       ) : null}
       {newSessionArmed ? (
         <div className="chat-note-row" role="status">
-          <span>New session</span>
+          <span>{t('newSessionArmed')}</span>
           <button type="button" onClick={() => setNewSessionArmed(false)}>
-            Dismiss
+            {t('dismiss')}
           </button>
         </div>
       ) : null}
@@ -1302,7 +1339,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           />
         ) : null}
         {mentionOpen ? (
-          <div id={mentionListboxId} className="composer-command-menu rounded-card" role="listbox" aria-label="Mentions">
+          <div id={mentionListboxId} className="composer-command-menu rounded-card" role="listbox" aria-label={t('mentionsAria')}>
             {mentionRows.map((row, idx) => {
               const isSelected = idx === clampedMentionIdx;
               return (
@@ -1329,15 +1366,15 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         ) : null}
         {stashFileNotice === 'attach-again' ? (
           <button type="button" onClick={() => onPickAttachments()}>
-            Attach again
+            {t('attachAgain')}
           </button>
         ) : null}
         {stashFileNotice === 'wrong-environment' ? (
-          <p role="status">Uploaded files stay in the environment that saved them.</p>
+          <p role="status">{t('uploadedFilesStayInEnv')}</p>
         ) : null}
         {sideQuestion ? (
           <p className="chat-note-row" role="status">
-            Side: {sideQuestion}
+            {t('sideLabel', { question: sideQuestion })}
           </p>
         ) : null}
 
@@ -1399,10 +1436,10 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         {dropKind && (
           <span className="absolute top-2 right-2 px-2.5 py-0.5 rounded-full bg-primary text-white text-2xs font-semibold pointer-events-none z-20">
             {dropKind === 'mention'
-              ? 'Drop to mention'
+              ? t('dropToMention')
               : dropKind === 'prompt'
-              ? 'Drop to insert prompt'
-              : 'Drop to attach'}
+              ? t('dropToInsertPrompt')
+              : t('dropToAttach')}
           </span>
         )}
 
@@ -1490,16 +1527,16 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                           }}
                           className="kite-voice-error-tip__btn rounded-xs"
                         >
-                          Permiso de micrófono
+                          {t('micPermission')}
                         </button>
                       ) : null}
                       <button
                         type="button"
                         onClick={() => voice.setVoiceError(null)}
-                        aria-label="Cerrar aviso de micrófono"
+                        aria-label={t('closeMicNoticeAria')}
                         className="kite-voice-error-tip__close rounded-xs"
                       >
-                        Cerrar
+                        {t('close')}
                       </button>
                     </div>
                   </div>
@@ -1516,8 +1553,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                   }}
                   data-voice-starting={voice.phase === 'starting' || undefined}
                   data-voice-error={Boolean(voice.voiceError) || undefined}
-                  title="Iniciar sesión de voz"
-                  aria-label="Iniciar sesión de voz"
+                  title={t('startVoiceSession')}
+                  aria-label={t('startVoiceSession')}
                   className="chat-voice-mode-control size-8 rounded-control"
                 >
                 <svg
@@ -1604,7 +1641,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               currentBranch={threadBranch || 'main'}
               branches={branches}
               currentWorkspaceId={threadWorkspaceId}
-              currentWorkspace={threadWorkspaceName || 'Local'}
+              currentWorkspace={threadWorkspaceName || t('localWorkspaceShort')}
               workspaces={workspaces}
               onSelectBranch={onSwitchBranch}
               onCreateBranch={onCreateBranch}

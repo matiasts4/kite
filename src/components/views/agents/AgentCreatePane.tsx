@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { invokeCommand } from '../../../lib/ipc';
+import { translate, useMessages } from '../../../lib/i18n';
+import { agentShellHubMessages } from '../../../lib/i18n/messages/agentShellHub';
 import {
   installAgentTemplateWithParts,
   listAgentTemplateCatalog,
   type AgentTemplateCatalogItem,
 } from '../../../lib/ipc/agentTemplates';
-import type { AgentProfile } from '../../../types';
+import type { AgentProfile, ProactivePosture } from '../../../types';
 import type { AvatarChoice } from '../../AgentAvatar';
 import { AgentAvatarCustomizer } from './AgentAvatarCustomizer';
 import { SelectMenu } from '../../ui/SelectMenu';
@@ -40,6 +42,34 @@ import './agent-templates.css';
 
 const DRAFT_SCHEMA_VERSION = 1;
 
+type AgentShellHubKey = keyof typeof agentShellHubMessages.en;
+
+const PROACTIVE_POSTURE_OPTIONS: ReadonlyArray<{
+  id: ProactivePosture;
+  labelKey: AgentShellHubKey;
+  hintKey: AgentShellHubKey;
+  descKey: AgentShellHubKey;
+}> = [
+  {
+    id: 'on_demand',
+    labelKey: 'postureOnDemandLabel',
+    hintKey: 'postureOnDemandHint',
+    descKey: 'postureOnDemandDesc',
+  },
+  {
+    id: 'proactive',
+    labelKey: 'postureProactiveLabel',
+    hintKey: 'postureProactiveHint',
+    descKey: 'postureProactiveDesc',
+  },
+  {
+    id: 'autonomous',
+    labelKey: 'postureAutonomousLabel',
+    hintKey: 'postureAutonomousHint',
+    descKey: 'postureAutonomousDesc',
+  },
+];
+
 function resolveTemplateDraftName(
   agents: AgentProfile[],
   payload: CustomizeTemplatePayload,
@@ -64,6 +94,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
   onCreated,
   onCancel,
 }) => {
+  const { t } = useMessages(agentShellHubMessages);
   const [name, setName] = useState(() =>
     initialTemplateDraft ? resolveTemplateDraftName(agents, initialTemplateDraft) : '',
   );
@@ -72,6 +103,9 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
   const [defaultModel, setDefaultModel] = useState<string | null>(null);
   const [defaultMode, setDefaultMode] = useState<string | null>(
     () => initialTemplateDraft?.template.defaultMode ?? null,
+  );
+  const [proactivePosture, setProactivePosture] = useState<ProactivePosture>(
+    () => initialTemplateDraft?.template.proactivePosture ?? 'on_demand',
   );
   const [effort, setEffort] = useState<string | null>(null);
   const [liveModels, setLiveModels] = useState<ModelOption[]>([]);
@@ -95,6 +129,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
       : '00000000-0000-4000-8000-000000000000'
   ).current;
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const postureRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const stageRef = useRef<DraftStage | null>(null);
   stageRef.current = stage;
   const agentsRef = useRef(agents);
@@ -116,6 +151,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
       setPurpose(initialTemplateDraft.template.brief);
       setEngine(initialTemplateDraft.engine);
       setDefaultMode(initialTemplateDraft.template.defaultMode ?? null);
+      setProactivePosture(initialTemplateDraft.template.proactivePosture ?? 'on_demand');
       setError(null);
       setCreateMode('custom');
     } else {
@@ -199,11 +235,15 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
   }, [engine]);
 
   const modelRows = [
-    { id: AUTOMATIC_MODEL_ID, title: 'Automatic', detail: 'The connected program chooses.' },
+    {
+      id: AUTOMATIC_MODEL_ID,
+      title: t('createModelAutoTitle'),
+      detail: t('createModelAutoDetail'),
+    },
     ...liveModels.map((model) => ({
       id: model.id,
       title: model.name,
-      detail: model.description || 'Listed by the connected program',
+      detail: model.description || t('createModelListedDetail'),
     })),
   ];
 
@@ -213,7 +253,11 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
   const resolvedModelEffort = resolveEffortChoicesForModel(selectedLiveModel);
   const effortDisabledByModel = Boolean(selectedLiveModel && !resolvedModelEffort);
   const effortMenuRows = [
-    { id: 'default', title: 'Automatic', detail: 'Let the provider choose.' },
+    {
+      id: 'default',
+      title: t('createModelAutoTitle'),
+      detail: t('createEffortAutoDetail'),
+    },
     ...(resolvedModelEffort
       ? resolvedModelEffort.choices.map((choice) => ({
           id: choice.id,
@@ -223,9 +267,21 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
       : effortDisabledByModel
         ? []
         : [
-            { id: 'low', title: 'Low', detail: 'Quick responses with focused reasoning.' },
-            { id: 'medium', title: 'Medium', detail: 'Balanced reasoning for everyday tasks.' },
-            { id: 'high', title: 'High', detail: 'Deep reasoning and thorough analysis.' },
+            {
+              id: 'low',
+              title: t('createEffortLowTitle'),
+              detail: t('createEffortLowDetail'),
+            },
+            {
+              id: 'medium',
+              title: t('createEffortMediumTitle'),
+              detail: t('createEffortMediumDetail'),
+            },
+            {
+              id: 'high',
+              title: t('createEffortHighTitle'),
+              detail: t('createEffortHighDetail'),
+            },
           ]),
   ];
 
@@ -246,6 +302,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
         engine: submission.engine,
         enabledSkillIds: submission.enabledSkillIds,
         enabledRoutineIds: submission.enabledRoutineIds,
+        activateRoutinesOnInstall: submission.activateRoutinesOnInstall,
         confirmedByBuilder: true,
       });
       if (res?.agent) {
@@ -253,7 +310,11 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
       }
     } catch (err: unknown) {
       console.warn('[AgentCreatePane] Gallery template install failed:', err);
-      setError(err instanceof Error ? err.message : 'Could not install agent template.');
+      setError(
+        err instanceof Error
+          ? err.message
+          : translate(agentShellHubMessages, 'hubTemplateInstallError')
+      );
     } finally {
       setGalleryInstalling(false);
     }
@@ -264,6 +325,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
     setPurpose(payload.template.brief);
     setEngine(payload.engine);
     setDefaultMode(payload.template.defaultMode ?? null);
+    setProactivePosture(payload.template.proactivePosture ?? 'on_demand');
     setError(null);
     setCreateMode('custom');
   };
@@ -282,11 +344,14 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
         defaultModel,
         defaultMode,
         effort,
+        proactivePosture,
         confirmedByBuilder: true,
       });
       onCreated(created);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'This agent could not be created.');
+      setError(
+        err instanceof Error ? err.message : translate(agentShellHubMessages, 'createAgentError')
+      );
     } finally {
       setCreating(false);
     }
@@ -295,7 +360,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
   const handleStartDraft = async (seedText: string) => {
     const trimmedSeed = seedText.trim();
     if (!trimmedSeed) {
-      setError('Describe the teammate you want to create.');
+      setError(translate(agentShellHubMessages, 'createDraftSeedRequired'));
       return;
     }
     setError(null);
@@ -324,7 +389,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
         message:
           err instanceof Error
             ? err.message
-            : 'Create with AI could not finish this draft. Try again.',
+            : translate(agentShellHubMessages, 'createDraftFailed'),
       });
     }
   };
@@ -346,7 +411,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
         message:
           err instanceof Error
             ? err.message
-            : 'The draft could not be cancelled safely. Restart Kite before retrying.',
+            : translate(agentShellHubMessages, 'createDraftCancelFailed'),
       });
     }
   };
@@ -370,7 +435,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
         message:
           err instanceof Error
             ? err.message
-            : 'The hosted draft still needs cleanup. Retry before leaving this editor.',
+            : translate(agentShellHubMessages, 'createDraftCleanupLeave'),
         retrying: false,
       });
     }
@@ -391,6 +456,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
         defaultModel,
         defaultMode,
         effort,
+        proactivePosture,
         confirmedByBuilder: true,
       });
       stageRef.current = null;
@@ -400,7 +466,10 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
       setStage({
         ...stage,
         accepting: false,
-        error: err instanceof Error ? err.message : 'This Agent could not be saved. Try again.',
+        error:
+          err instanceof Error
+            ? err.message
+            : translate(agentShellHubMessages, 'createDraftSaveFailed'),
       });
     }
   };
@@ -421,7 +490,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
         message:
           err instanceof Error
             ? err.message
-            : 'The hosted draft still needs cleanup. Check your connection and try again.',
+            : translate(agentShellHubMessages, 'createDraftCleanupRetry'),
         retrying: false,
       });
     }
@@ -447,23 +516,23 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
           {stage ? <SparklesIcon size={14} /> : <UserRoundPlusIcon size={14} />}
         </span>
         <span className="pane-titlebar__copy">
-          <strong id="agent-editor-title">{stage ? 'Create with AI' : 'New Agent'}</strong>
+          <strong id="agent-editor-title">
+            {stage ? t('createWithAiTitle') : t('newAgent')}
+          </strong>
           <small>
-            {stage
-              ? 'Describe the job. Kite writes the name and brief; you can refine both before saving.'
-              : 'Pick a specialist template, generate one with AI, or configure your teammate below.'}
+            {stage ? t('createWithAiSubtitle') : t('createNewAgentSubtitle')}
           </small>
         </span>
         <button
           type="button"
-          aria-label="Cancel agent creation"
+          aria-label={t('createCancelAria')}
           className="chrome-button"
           disabled={creating || stage?.kind === 'cleanupRequired'}
           onClick={handleDismissEditor}
           title={
             stage?.kind === 'cleanupRequired'
-              ? 'Cleanup must finish before closing'
-              : 'Cancel (Esc)'
+              ? t('createCleanupTitle')
+              : t('createCancelEscTitle')
           }
         >
           <CloseIcon size={14} />
@@ -473,7 +542,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
       {stage === null ? (
         <>
           <div className="agent-editor__mode-bar">
-            <div className="agent-editor__mode-tabs" role="tablist" aria-label="Agent creation mode">
+            <div className="agent-editor__mode-tabs" role="tablist" aria-label={t('createModeAria')}>
               <button
                 type="button"
                 role="tab"
@@ -485,7 +554,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
                   setCreateMode('gallery');
                 }}
               >
-                Templates Gallery
+                {t('createModeGallery')}
               </button>
               <button
                 type="button"
@@ -498,7 +567,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
                   setCreateMode('custom');
                 }}
               >
-                Custom / AI Draft
+                {t('createModeCustom')}
               </button>
             </div>
           </div>
@@ -546,20 +615,20 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
                   setError(null);
                   setStage({ kind: 'idle', seed: purpose });
                 }}
-                title="Say what the job is — Kite writes the name and the brief"
+                title={t('createAiRowTitle')}
               >
                 <span aria-hidden="true" className="ai-create-row__icon">
                   <SparklesIcon size={12} strokeWidth={2.25} />
                 </span>
                 <span className="ai-create-row__copy">
-                  <strong>Create with AI</strong>
-                  <small>Describe the role in Spanish or English — we’ll generate the name and charter.</small>
+                  <strong>{t('createWithAiTitle')}</strong>
+                  <small>{t('createAiRowSubtitle')}</small>
                 </span>
                 <AudioLinesIcon size={13} className="ai-create-row__wave" />
               </button>
 
               <div className="form-field">
-                <label htmlFor="agent-name">Name</label>
+                <label htmlFor="agent-name">{t('createNameLabel')}</label>
                 <input
                   ref={nameInputRef}
                   id="agent-name"
@@ -570,7 +639,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
                     setName(e.currentTarget.value);
                     setError(null);
                   }}
-                  placeholder="e.g. Orion, Frontend Specialist, Security Auditor"
+                  placeholder={t('createNamePlaceholder')}
                 />
               </div>
 
@@ -583,7 +652,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
               />
 
               <fieldset className="form-field">
-                <legend>Powered by</legend>
+                <legend>{t('createPoweredByLegend')}</legend>
                 <div className="engine-grid">
                   {TEAMMATE_ENGINE_IDS.map((engineId) => {
                     const isSelected = engine === engineId;
@@ -608,20 +677,18 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
                     );
                   })}
                 </div>
-                <p className="form-field__hint">
-                  Antigravity, Claude Code, Codex, Grok, OpenCode, Cursor, and Gemini all support direct Agent Chat with memory and skills.
-                </p>
+                <p className="form-field__hint">{t('createEngineSupportHint')}</p>
               </fieldset>
 
               <div className="form-field">
-                <label htmlFor="agent-model">Model</label>
+                <label htmlFor="agent-model">{t('createModelLabel')}</label>
                 <SelectMenu
                   variant="field"
-                  label="Model"
+                  label={t('createModelLabel')}
                   value={defaultModel || AUTOMATIC_MODEL_ID}
                   triggerLabel={
                     modelRows.find((row) => row.id === (defaultModel || AUTOMATIC_MODEL_ID))?.title ||
-                    'Automatic'
+                    t('createModelAutoTitle')
                   }
                   disabled={creating}
                   rows={modelRows}
@@ -641,40 +708,40 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
               </div>
 
               <div className="form-field">
-                <label htmlFor="agent-mode">Default mode</label>
+                <label htmlFor="agent-mode">{t('createDefaultModeLabel')}</label>
                 <SelectMenu
                   variant="field"
-                  label="Default mode"
+                  label={t('createDefaultModeLabel')}
                   value={defaultMode || 'default'}
                   triggerLabel={
                     defaultMode === 'readOnly'
-                      ? 'Read only'
+                      ? t('createModeReadOnlyTitle')
                       : defaultMode === 'acceptEdits'
-                        ? 'Ask / Accept edits'
+                        ? t('createModeAcceptEditsTitle')
                         : defaultMode === 'fullAccess'
-                          ? 'Full access'
-                          : 'Automatic'
+                          ? t('createModeFullAccessTitle')
+                          : t('createModelAutoTitle')
                   }
                   disabled={creating}
                   rows={[
-                    { id: 'default', title: 'Automatic', detail: 'Use workspace default permission mode.' },
-                    { id: 'readOnly', title: 'Read only', detail: 'Inspect and answer without editing files.' },
-                    { id: 'acceptEdits', title: 'Ask / Accept edits', detail: 'Apply edits with standard approvals.' },
-                    { id: 'fullAccess', title: 'Full access', detail: 'Run tools and commands autonomously.' },
+                    { id: 'default', title: t('createModelAutoTitle'), detail: t('createModeAutoDetail') },
+                    { id: 'readOnly', title: t('createModeReadOnlyTitle'), detail: t('createModeReadOnlyDetail') },
+                    { id: 'acceptEdits', title: t('createModeAcceptEditsTitle'), detail: t('createModeAcceptEditsDetail') },
+                    { id: 'fullAccess', title: t('createModeFullAccessTitle'), detail: t('createModeFullAccessDetail') },
                   ]}
                   onSelect={(id) => setDefaultMode(id === 'default' ? null : id)}
                 />
               </div>
 
               <div className="form-field">
-                <label htmlFor="agent-effort">Reasoning effort</label>
+                <label htmlFor="agent-effort">{t('createReasoningEffortLabel')}</label>
                 <SelectMenu
                   variant="field"
-                  label="Reasoning effort"
+                  label={t('createReasoningEffortLabel')}
                   value={effort || 'default'}
                   triggerLabel={
                     effortMenuRows.find((row) => row.id === (effort || 'default'))?.title ||
-                    'Automatic'
+                    t('createModelAutoTitle')
                   }
                   disabled={creating || effortDisabledByModel}
                   rows={effortMenuRows}
@@ -682,8 +749,70 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
                 />
               </div>
 
+              <fieldset className="form-field">
+                <legend>{t('createProactivePostureLegend')}</legend>
+                <div
+                  role="radiogroup"
+                  aria-label={t('createProactivePostureLegend')}
+                  className="agent-settings__choice-row agent-settings__choice-row--three"
+                  data-testid="create-proactive-posture"
+                >
+                  {PROACTIVE_POSTURE_OPTIONS.map((opt, idx) => {
+                    const isSelected = proactivePosture === opt.id;
+                    const optDescription = t(opt.descKey);
+                    return (
+                      <button
+                        key={opt.id}
+                        ref={(el) => {
+                          postureRadioRefs.current[idx] = el;
+                        }}
+                        type="button"
+                        role="radio"
+                        aria-checked={isSelected}
+                        tabIndex={isSelected ? 0 : -1}
+                        disabled={creating}
+                        data-testid={`create-proactive-posture-${opt.id}`}
+                        title={optDescription}
+                        onClick={() => setProactivePosture(opt.id)}
+                        onKeyDown={(e) => {
+                          if (
+                            e.key !== 'ArrowLeft' &&
+                            e.key !== 'ArrowRight' &&
+                            e.key !== 'ArrowUp' &&
+                            e.key !== 'ArrowDown'
+                          ) {
+                            return;
+                          }
+                          e.preventDefault();
+                          const delta =
+                            e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1;
+                          const nextIndex =
+                            (idx + delta + PROACTIVE_POSTURE_OPTIONS.length) %
+                            PROACTIVE_POSTURE_OPTIONS.length;
+                          const nextOption = PROACTIVE_POSTURE_OPTIONS[nextIndex];
+                          if (!nextOption) return;
+                          postureRadioRefs.current[nextIndex]?.focus();
+                          setProactivePosture(nextOption.id);
+                        }}
+                      >
+                        <strong>{t(opt.labelKey)}</strong>
+                        <small>{t(opt.hintKey)}</small>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="form-field__hint">
+                  {(() => {
+                    const activeOpt = PROACTIVE_POSTURE_OPTIONS.find(
+                      (opt) => opt.id === proactivePosture
+                    );
+                    return activeOpt ? t(activeOpt.descKey) : null;
+                  })()}
+                </p>
+              </fieldset>
+
               <div className="form-field">
-                <label htmlFor="agent-purpose">Brief</label>
+                <label htmlFor="agent-purpose">{t('createBriefLabel')}</label>
                 <textarea
                   id="agent-purpose"
                   className="ui-field ui-field--area"
@@ -691,11 +820,9 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
                   rows={6}
                   value={purpose}
                   onChange={(e) => setPurpose(e.currentTarget.value)}
-                  placeholder="Describe this agent's mission, coding standards, and responsibilities…"
+                  placeholder={t('createBriefPlaceholder')}
                 />
-                <p className="form-field__hint">
-                  Optional, and worth writing. It leads the briefing on every turn — the job, the standards, the voice. Everything past this the agent learns on its own.
-                </p>
+                <p className="form-field__hint">{t('createBriefHint')}</p>
               </div>
 
               {error ? (
@@ -709,8 +836,8 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
           <footer className="agent-editor__footer">
             <p data-tone={duplicateName ? 'warning' : undefined} role="status">
               {duplicateName
-                ? 'An agent with this name already exists.'
-                : 'Chat-enabled engines (Antigravity, Claude Code, Grok, OpenCode, Codex, Cursor, Gemini) include persistent memory and skills.'}
+                ? t('createDuplicateNameWarning')
+                : t('createChatEnginesHint')}
             </p>
             <button
               type="button"
@@ -718,7 +845,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
               disabled={creating}
               onClick={onCancel}
             >
-              Cancel
+              {t('cancel')}
             </button>
             <button
               type="button"
@@ -728,20 +855,20 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
                 setError(null);
                 setStage({ kind: 'idle', seed: purpose });
               }}
-              title="Say what the job is — Kite writes the name and the brief"
+              title={t('createAiRowTitle')}
             >
               <span aria-hidden="true" className="action-button__icon">
                 <SparklesIcon strokeWidth={2.25} />
               </span>
-              Create with AI
+              {t('createWithAiTitle')}
             </button>
             <button
               type="submit"
               className="primary-button action-button--row agent-editor__create"
               disabled={!canSubmit}
-              title="Create Agent (Ctrl+Enter)"
+              title={t('createSubmitTitle')}
             >
-              {creating ? 'Creating…' : 'Create Agent'}
+              {creating ? t('createSubmitCreating') : t('createSubmitButton')}
             </button>
           </footer>
         </form>

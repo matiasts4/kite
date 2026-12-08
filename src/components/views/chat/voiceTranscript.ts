@@ -5,6 +5,9 @@
 import type { ChatItem, SubagentRun } from '../../../types';
 import type { ActionReceipt } from '../../../lib/operator/contract';
 import type { VoiceTurnRecord } from '../../../lib/operator/voice/voiceSessionStore';
+import { isEphemeralDraftId } from './ephemeralDraft';
+import { isInternalDispatchItem } from './chatItemHelpers';
+import { isTauriEnvironment, syncVoiceTurnToThread } from '../../../lib/ipc';
 
 export interface LiveVoiceStage {
   turnId: string;
@@ -594,7 +597,16 @@ export function mergeTimeline(providerItems: ChatItem[], voiceItems: ChatItem[])
   if (providerItems.length === 0) return voiceItems;
 
   const liveSubagentIds = new Set<string>();
+  const syncedVoiceTurnKeys = new Set<string>();
   for (const item of providerItems) {
+    if (item.id) syncedVoiceTurnKeys.add(item.id);
+    const vtId =
+      typeof (item as unknown as Record<string, unknown>).voiceTurnId === 'string'
+        ? ((item as unknown as Record<string, unknown>).voiceTurnId as string).trim()
+        : '';
+    if (vtId && (item.kind === 'user' || item.kind === 'assistant')) {
+      syncedVoiceTurnKeys.add(`${vtId}:${item.kind}`);
+    }
     if (item.toolKind === 'subagent' || item.subagentMeta) {
       const childId = item.subagentMeta?.childThreadId?.trim();
       const subId = item.subagentMeta?.subagentId?.trim();
@@ -605,6 +617,9 @@ export function mergeTimeline(providerItems: ChatItem[], voiceItems: ChatItem[])
 
   const subagentAnchorMs = new Map<string, number>();
   const dedupedVoiceItems = voiceItems.filter((item) => {
+    if (item.id && syncedVoiceTurnKeys.has(item.id)) {
+      return false;
+    }
     const voiceChildId =
       item.subagentMeta?.childThreadId?.trim() ||
       item.subagentMeta?.subagentId?.trim() ||
@@ -756,4 +771,109 @@ export function projectUnmatchedVoiceSubagentRuns(
 
   if (synthesized.length === 0) return timelineItems;
   return mergeTimeline(synthesized, timelineItems);
+}
+
+export const MAX_SEEDED_VOICE_TEXT_MESSAGES = 12;
+
+export function isPersistentVoiceThreadId(threadId: string | null | undefined): threadId is string {
+  const clean = typeof threadId === 'string' ? threadId.trim() : '';
+  if (!clean) return false;
+  if (clean === 'draft' || isEphemeralDraftId(clean)) return false;
+  if (clean.startsWith('voice-') || clean.startsWith('companion-') || clean.startsWith('new')) {
+    return false;
+  }
+  return true;
+}
+
+export function isCompletedSyncableVoiceTurn(turn: VoiceTurnRecord): boolean {
+  if (!turn || !turn.turnId) return false;
+  const userPrompt = typeof turn.userPrompt === 'string' ? turn.userPrompt.trim() : '';
+  const reply = typeof turn.reply === 'string' ? turn.reply.trim() : '';
+  if (!userPrompt && !reply) return false;
+  if (userPrompt.startsWith('[captura de voz descartada')) return false;
+  const hasReply = reply.length > 0;
+  const hasCompletedWithPrompt =
+    typeof turn.completedAt === 'number' &&
+    Number.isFinite(turn.completedAt) &&
+    turn.completedAt > 0 &&
+    userPrompt.length > 0;
+  return hasReply || hasCompletedWithPrompt;
+}
+
+export function extractSeededThreadMessages(
+  items: ChatItem[]
+): Array<{ role: 'user' | 'assistant'; content: string }> {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const messages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+  for (const item of items) {
+    if (!item || item.streaming) continue;
+    if (item.kind === 'user') {
+      if (isInternalDispatchItem(item)) continue;
+      const text = typeof item.text === 'string' ? item.text.trim() : '';
+      if (!text) continue;
+      messages.push({ role: 'user', content: text });
+    } else if (item.kind === 'assistant') {
+      const text = typeof item.text === 'string' ? item.text.trim() : '';
+      if (!text) continue;
+      messages.push({ role: 'assistant', content: text });
+    }
+  }
+  return messages.slice(-MAX_SEEDED_VOICE_TEXT_MESSAGES);
+}
+
+export function syncCompletedVoiceTurnsToThread(
+  targetThreadId: string,
+  turns: VoiceTurnRecord[],
+  existingItems: ChatItem[],
+  syncedSigsByKey: Map<string, string>
+): void {
+  if (!isPersistentVoiceThreadId(targetThreadId) || turns.length === 0 || !isTauriEnvironment()) {
+    return;
+  }
+
+  const persistedByVoiceKey = new Map<string, string>();
+  for (const item of existingItems) {
+    const vtId = (item as unknown as { voiceTurnId?: string }).voiceTurnId?.trim();
+    if (vtId && (item.kind === 'user' || item.kind === 'assistant')) {
+      persistedByVoiceKey.set(`${vtId}:${item.kind}`, (item.text || '').trim());
+    }
+  }
+
+  for (const turn of turns) {
+    if (!isCompletedSyncableVoiceTurn(turn)) continue;
+    const syncKey = `${targetThreadId}:${turn.turnId}`;
+    const userPrompt = (turn.userPrompt || '').trim();
+    const assistantReply = (turn.reply || '').trim();
+    const sig = `${userPrompt.length}:${userPrompt}|${assistantReply.length}:${assistantReply}|${turn.completedAt ?? ''}`;
+    if (syncedSigsByKey.get(syncKey) === sig) continue;
+
+    const persistedUserText = persistedByVoiceKey.get(`${turn.turnId}:user`);
+    const persistedReplyText = persistedByVoiceKey.get(`${turn.turnId}:assistant`);
+    const userMatches =
+      !userPrompt || (persistedUserText !== undefined && persistedUserText.length > 0);
+    const assistantMatches =
+      !assistantReply ||
+      (persistedReplyText !== undefined && persistedReplyText === assistantReply);
+    if (userMatches && assistantMatches) {
+      syncedSigsByKey.set(syncKey, sig);
+      continue;
+    }
+
+    void syncVoiceTurnToThread({
+      threadId: targetThreadId,
+      voiceTurnId: turn.turnId,
+      userPrompt: userPrompt || undefined,
+      assistantReply: assistantReply || undefined,
+      source: turn.source === 'texto' ? 'text' : 'voice',
+      strategy: turn.strategy,
+      createdAtUnixMs: turn.createdAt,
+      completedAtUnixMs: turn.completedAt,
+    })
+      .then(() => {
+        syncedSigsByKey.set(syncKey, sig);
+      })
+      .catch((err) => {
+        console.warn('[voiceTranscript] syncVoiceTurnToThread failed:', err);
+      });
+  }
 }

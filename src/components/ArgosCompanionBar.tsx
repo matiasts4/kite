@@ -1,4 +1,7 @@
 import React, { useEffect, useState } from 'react';
+import { translate, useMessages } from '../lib/i18n';
+import { modsSecondaryAndArgosUiMessages } from '../lib/i18n/messages/modsSecondaryAndArgosUi';
+import { runOperatorTurn } from '../lib/operator';
 import { ttsNarrator } from '../lib/operator/ttsNarrator';
 import {
   attachContextSnapshotToVoiceTurn,
@@ -24,6 +27,7 @@ export interface ArgosCompanionBarProps {
   enableGlobalHotkey?: boolean;
   hotkey?: CompanionHotkeyConfig | string;
   threadId?: string | null;
+  workspaceId?: string | null;
   windowId?: string;
   onSendText?: (text: string, snapshot?: VisualContextSnapshot | null) => void | Promise<void>;
   onTransferToThread?: (threadId: string | null) => void;
@@ -40,16 +44,20 @@ export const ArgosCompanionBar: React.FC<ArgosCompanionBarProps> = ({
   enableGlobalHotkey = true,
   hotkey,
   threadId,
+  workspaceId,
   windowId,
   onSendText,
   onTransferToThread,
   onEndSession,
   className = '',
 }) => {
+  const { t } = useMessages(modsSecondaryAndArgosUiMessages);
   const voice = useVoiceSession();
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
   const [inputText, setInputText] = useState('');
   const [attachedSnapshot, setAttachedSnapshot] = useState<VisualContextSnapshot | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitFeedback, setSubmitFeedback] = useState<{ text: string; isError: boolean } | null>(null);
 
   const isControlled = open !== undefined;
   const isOpen = isControlled ? open : uncontrolledOpen;
@@ -96,10 +104,10 @@ export const ArgosCompanionBar: React.FC<ArgosCompanionBarProps> = ({
   const effectiveWindowId = windowId ?? getCurrentCompanionWindowId();
 
   const statusText = voice.micMuted
-    ? 'Micrófono en pausa'
+    ? t('argosBarStatusMicPaused')
     : voice.draftProposal?.status === 'awaiting_confirmation'
-      ? 'Esperando tu confirmación…'
-      : 'Argos · En vivo';
+      ? t('argosBarStatusAwaitingConfirm')
+      : t('argosBarStatusLive');
 
   const handleAttachContext = async () => {
     const snapshot = captureVisualContextSnapshot({
@@ -141,31 +149,113 @@ export const ArgosCompanionBar: React.FC<ArgosCompanionBarProps> = ({
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     const clean = inputText.trim();
-    if (!clean) return;
+    if (!clean || submitting) return;
 
     const currentSnapshot = attachedSnapshot;
     setInputText('');
+    setSubmitFeedback(null);
+    setSubmitting(true);
 
-    if (onSendText) {
-      await onSendText(clean, currentSnapshot);
-      setAttachedSnapshot(null);
-      return;
-    }
+    try {
+      if (onSendText) {
+        await onSendText(clean, currentSnapshot);
+        setAttachedSnapshot(null);
+        return;
+      }
 
-    if (currentSnapshot && effectiveThreadId && voiceSessionStore.hasTextTurnExecutor()) {
-      await attachContextSnapshotToVoiceTurn(currentSnapshot, {
-        threadId: effectiveThreadId,
-        promptText: clean,
-        submit: true,
+      const hasExecutor = voiceSessionStore.hasTextTurnExecutor();
+      if (currentSnapshot) {
+        const attached = await attachContextSnapshotToVoiceTurn(currentSnapshot, {
+          threadId: effectiveThreadId,
+          promptText: clean,
+          submit: Boolean(effectiveThreadId && hasExecutor),
+        });
+        setAttachedSnapshot(null);
+        if (attached.submitted) {
+          return;
+        }
+        const composedPrompt = `${attached.formattedContext}\n\n${clean}`;
+        if (hasExecutor) {
+          await voiceSessionStore.submitTextTurn(
+            composedPrompt,
+            effectiveThreadId ?? '',
+            workspaceId ?? undefined
+          );
+          return;
+        }
+        const res = await runOperatorTurn(composedPrompt, {
+          source: 'texto',
+          workspaceId: workspaceId ?? undefined,
+          mode: effectiveThreadId ? 'thread' : 'code',
+          ttsEnabled: false,
+        });
+        if (effectiveThreadId) {
+          const now = Date.now();
+          voiceSessionStore.addThreadVoiceTurn(effectiveThreadId, {
+            turnId: res.turnId,
+            userPrompt: clean,
+            source: 'texto',
+            strategy: res.strategy,
+            providerId: res.providerId,
+            durationMs: res.durationMs,
+            overallSuccess: res.overallSuccess,
+            receipts: res.receipts,
+            reply: res.reply,
+            createdAt: now,
+            completedAt: now + 1,
+          });
+        }
+        if (res.reply?.trim()) {
+          setSubmitFeedback({ text: res.reply.trim(), isError: !res.overallSuccess });
+        }
+        return;
+      }
+
+      if (hasExecutor) {
+        await voiceSessionStore.submitTextTurn(
+          clean,
+          effectiveThreadId ?? '',
+          workspaceId ?? undefined
+        );
+        return;
+      }
+
+      const res = await runOperatorTurn(clean, {
+        source: 'texto',
+        workspaceId: workspaceId ?? undefined,
+        mode: effectiveThreadId ? 'thread' : 'code',
+        ttsEnabled: false,
       });
+      if (effectiveThreadId) {
+        const now = Date.now();
+        voiceSessionStore.addThreadVoiceTurn(effectiveThreadId, {
+          turnId: res.turnId,
+          userPrompt: clean,
+          source: 'texto',
+          strategy: res.strategy,
+          providerId: res.providerId,
+          durationMs: res.durationMs,
+          overallSuccess: res.overallSuccess,
+          receipts: res.receipts,
+          reply: res.reply,
+          createdAt: now,
+          completedAt: now + 1,
+        });
+      }
+      if (res.reply?.trim()) {
+        setSubmitFeedback({ text: res.reply.trim(), isError: !res.overallSuccess });
+      }
+    } catch (err) {
       setAttachedSnapshot(null);
-      return;
+      setSubmitFeedback({
+        text: err instanceof Error && err.message.trim()
+          ? err.message
+          : translate(modsSecondaryAndArgosUiMessages, 'argosBarSendError'),
+        isError: true,
+      });
+    } finally {
+      setSubmitting(false);
     }
-
-    if (effectiveThreadId && voiceSessionStore.hasTextTurnExecutor()) {
-      await voiceSessionStore.submitTextTurn(clean, effectiveThreadId);
-    }
-    setAttachedSnapshot(null);
   };
 
   const liveLevel = Math.max(0.2, Math.min(1, voice.liveAudioLevel || (voice.isListening ? 0.55 : 0.28)));
@@ -174,7 +264,7 @@ export const ArgosCompanionBar: React.FC<ArgosCompanionBarProps> = ({
     <aside
       data-testid="argos-companion-bar"
       role="dialog"
-      aria-label="Argos Companion Voice Bar"
+      aria-label={t('argosBarDialogAria')}
       className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-50 w-full max-w-2xl rounded-dialog border border-border bg-surface/95 backdrop-blur-xl shadow-2xl p-3 flex flex-col gap-2.5 text-neutral-100 ${className}`.trim()}
     >
       {/* Top row: Status + Live Waveform Pill & Visual Context Attachment Chip */}
@@ -215,7 +305,7 @@ export const ArgosCompanionBar: React.FC<ArgosCompanionBarProps> = ({
             onClick={() => void handleAttachContext()}
             className="h-7 rounded-control px-2.5 text-xs font-medium inline-flex items-center gap-1.5 bg-white/5 hover:bg-white/10 border border-white/10 text-neutral-200 transition-colors cursor-pointer"
           >
-            <span>Adjuntar vista actual</span>
+            <span>{t('argosBarAttachViewBtn')}</span>
           </button>
 
           {attachedSnapshot ? (
@@ -228,7 +318,7 @@ export const ArgosCompanionBar: React.FC<ArgosCompanionBarProps> = ({
               <button
                 type="button"
                 onClick={handleClearContext}
-                aria-label="Quitar vista adjunta"
+                aria-label={t('argosBarRemoveViewAria')}
                 className="rounded-xs hover:text-white cursor-pointer"
               >
                 ×
@@ -246,17 +336,17 @@ export const ArgosCompanionBar: React.FC<ArgosCompanionBarProps> = ({
             data-testid="argos-companion-input"
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
-            placeholder="Habla o escribe a Argos…"
-            aria-label="Habla o escribe a Argos"
+            placeholder={t('argosBarInputPlaceholder')}
+            aria-label={t('argosBarInputAria')}
             className="h-8 flex-1 min-w-0 rounded-control px-3 text-xs bg-background/80 border border-border text-neutral-100 placeholder:text-neutral-500 focus:outline-none focus:border-primary"
           />
           <button
             type="submit"
             data-testid="argos-companion-send-btn"
-            disabled={!inputText.trim()}
+            disabled={!inputText.trim() || submitting}
             className="h-8 rounded-control px-3 text-xs font-medium bg-primary text-neutral-950 hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer shrink-0"
           >
-            Enviar
+            {submitting ? t('sending') : t('send')}
           </button>
         </form>
 
@@ -266,8 +356,8 @@ export const ArgosCompanionBar: React.FC<ArgosCompanionBarProps> = ({
             data-testid="argos-companion-mic-btn"
             onClick={() => voice.toggleMicMuted()}
             aria-pressed={voice.micMuted}
-            aria-label={voice.micMuted ? 'Activar micrófono' : 'Silenciar micrófono'}
-            title={voice.micMuted ? 'Activar micrófono' : 'Silenciar micrófono'}
+            aria-label={voice.micMuted ? t('argosBarUnmuteMic') : t('argosBarMuteMic')}
+            title={voice.micMuted ? t('argosBarUnmuteMic') : t('argosBarMuteMic')}
             className={`h-8 w-8 rounded-control inline-flex items-center justify-center border transition-colors cursor-pointer ${
               voice.micMuted
                 ? 'bg-red-500/15 border-red-500/40 text-red-300'
@@ -297,8 +387,10 @@ export const ArgosCompanionBar: React.FC<ArgosCompanionBarProps> = ({
             data-testid="argos-companion-speaker-btn"
             onClick={handleToggleSpeaker}
             aria-pressed={voice.speakerMuted}
-            aria-label={voice.speakerMuted ? 'Activar voz en altavoz' : 'Silenciar voz en altavoz'}
-            title={voice.speakerMuted ? 'Activar voz en altavoz' : 'Silenciar voz en altavoz'}
+            aria-label={
+              voice.speakerMuted ? t('argosBarUnmuteSpeaker') : t('argosBarMuteSpeaker')
+            }
+            title={voice.speakerMuted ? t('argosBarUnmuteSpeaker') : t('argosBarMuteSpeaker')}
             className={`h-8 w-8 rounded-control inline-flex items-center justify-center border transition-colors cursor-pointer ${
               voice.speakerMuted
                 ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
@@ -326,20 +418,42 @@ export const ArgosCompanionBar: React.FC<ArgosCompanionBarProps> = ({
             onClick={handleTransferToThread}
             className="h-8 rounded-control px-2.5 text-xs font-medium bg-white/5 hover:bg-white/10 border border-white/10 text-neutral-100 transition-colors cursor-pointer whitespace-nowrap"
           >
-            Transferir al hilo
+            {t('argosBarTransferBtn')}
           </button>
 
           <button
             type="button"
             data-testid="argos-companion-end-btn"
             onClick={handleEndSession}
-            aria-label="Finalizar sesión de voz"
+            aria-label={t('argosBarEndAria')}
             className="h-8 rounded-pill px-3 text-xs font-medium bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-200 transition-colors cursor-pointer whitespace-nowrap"
           >
-            Finalizar
+            {t('argosBarEndBtn')}
           </button>
         </div>
       </div>
+
+      {submitFeedback ? (
+        <div
+          data-testid="argos-companion-feedback"
+          role="status"
+          className={`rounded-control px-2.5 py-1.5 text-xs border flex items-center justify-between gap-2 ${
+            submitFeedback.isError
+              ? 'bg-red-500/10 border-red-500/30 text-red-200'
+              : 'bg-white/5 border-white/10 text-neutral-200'
+          }`}
+        >
+          <span className="truncate">{submitFeedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setSubmitFeedback(null)}
+            aria-label={t('argosBarCloseFeedbackAria')}
+            className="rounded-xs hover:text-white cursor-pointer shrink-0"
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
     </aside>
   );
 };

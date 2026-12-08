@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n/core';
 import userEvent from '@testing-library/user-event';
 import { ChatComposer } from './ChatComposer';
 import { expandCitations, insertCitationAtCaret } from './citationChip';
@@ -1100,7 +1101,7 @@ describe('ChatComposer - Behavioral Tests', () => {
     );
 
     // Voice mode works while running
-    const voiceBtn = screen.getByLabelText('Iniciar sesión de voz');
+    const voiceBtn = screen.getByLabelText('Start voice session');
     expect(voiceBtn).not.toBeDisabled();
     await user.click(voiceBtn);
     expect(onStartVoiceMode).toHaveBeenCalledTimes(1);
@@ -1797,5 +1798,40 @@ describe('ChatComposer - Behavioral Tests', () => {
       expect(onSend).toHaveBeenCalledTimes(1);
     });
     expect(events).toEqual(['fresh-start', 'fresh-resolved', 'send-called']);
+  });
+
+  it('switches placeholder, voice label, and slash command badge live between en and es', () => {
+    resetAppLocaleForTests('en');
+    try {
+      render(
+        <ChatComposer
+          {...defaultProps}
+          onStartVoiceMode={vi.fn()}
+          onSend={vi.fn()}
+        />
+      );
+      expect(
+        screen.getByPlaceholderText('Describe the work. Edits and commands run without asking.')
+      ).toBeInTheDocument();
+      expect(screen.getByLabelText('Start voice session')).toBeInTheDocument();
+
+      act(() => {
+        setAppLocale('es');
+      });
+
+      expect(
+        screen.getByPlaceholderText('Describe la tarea. Las ediciones y comandos se ejecutan sin preguntar.')
+      ).toBeInTheDocument();
+      expect(screen.getByLabelText('Iniciar sesión de voz')).toBeInTheDocument();
+
+      act(() => {
+        setAppLocale('en');
+      });
+      expect(
+        screen.getByPlaceholderText('Describe the work. Edits and commands run without asking.')
+      ).toBeInTheDocument();
+    } finally {
+      resetAppLocaleForTests();
+    }
   });
 });

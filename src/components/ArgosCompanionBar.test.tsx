@@ -1,8 +1,13 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../lib/i18n/core';
 import { ArgosCompanionBar } from './ArgosCompanionBar';
+import { ArgosStripHost } from './ArgosStrip';
 import { voiceSessionStore } from '../lib/operator/voice/voiceSessionStore';
 import { ttsNarrator } from '../lib/operator/ttsNarrator';
+import * as operatorIndex from '../lib/operator';
+import * as ipc from '../lib/ipc';
+import { DEFAULT_OPERATOR_CONFIG, saveOperatorConfig } from '../lib/operator/operatorConfig';
 import {
   acquireVoiceHostClaim,
   COMPANION_GLOBAL_HOTKEY_EVENT,
@@ -11,10 +16,17 @@ import {
 } from '../lib/operator/voice/companionTransfer';
 import { ctxClient } from '../lib/operator/context/ctxClient';
 
+vi.mock('./ZedOrb', () => ({
+  ZedOrb: () => <div data-testid="zed-orb" />,
+}));
+
 vi.mock('../lib/operator/ttsNarrator', () => ({
   ttsNarrator: {
     stop: vi.fn(),
     speak: vi.fn(),
+    isMuted: vi.fn().mockReturnValue(false),
+    toggleMute: vi.fn().mockReturnValue(true),
+    onStateChange: vi.fn().mockReturnValue(() => {}),
   },
 }));
 
@@ -28,7 +40,18 @@ describe('ArgosCompanionBar — Component Unit Tests', () => {
     ctxClient.resetForTests();
     resetCompanionTransferForTests();
     localStorage.clear();
+    resetAppLocaleForTests('es');
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    voiceSessionStore.stopSession();
+    voiceSessionStore.clearThreadVoiceTurns('thr-companion-fallback');
+    voiceSessionStore.clearThreadVoiceTurns('thr-companion-host');
+    voiceSessionStore.registerTextTurnExecutor(null);
+    vi.restoreAllMocks();
+    localStorage.clear();
+    resetAppLocaleForTests();
   });
 
   it('renders floating companion bar with semantic radii/heights when open and hides when closed', () => {
@@ -42,6 +65,13 @@ describe('ArgosCompanionBar — Component Unit Tests', () => {
     expect(bar).toBeInTheDocument();
     expect(bar).toHaveClass('rounded-dialog');
     expect(screen.getByTestId('argos-companion-status')).toHaveTextContent('Argos · En vivo');
+    act(() => {
+      setAppLocale('en');
+    });
+    expect(screen.getByTestId('argos-companion-status')).toHaveTextContent('Argos · Live');
+    act(() => {
+      setAppLocale('es');
+    });
     expect(screen.getByTestId('argos-companion-waveform').children).toHaveLength(5);
     expect(screen.getByTestId('argos-companion-attach-context-btn')).toHaveClass(
       'h-7',
@@ -214,5 +244,136 @@ describe('ArgosCompanionBar — Component Unit Tests', () => {
     expect(onOpenChange).toHaveBeenCalledWith(true);
     expect(await screen.findByTestId('argos-companion-context-badge')).toBeInTheDocument();
     expect(getActiveVoiceHostClaim()?.windowId).toBe('win-main');
+  });
+
+  it('S3/T8: provides safe fallback via runOperatorTurn when no textTurnExecutor is registered and recovers cleanly on errors', async () => {
+    const runSpy = vi
+      .spyOn(operatorIndex, 'runOperatorTurn')
+      .mockResolvedValueOnce({
+        turnId: 'comp-fb-1',
+        plan: { strategy: 'llm', actions: [] },
+        receipts: [],
+        reply: 'Fallback completado en workspace.',
+        overallSuccess: true,
+        durationMs: 95,
+        strategy: 'llm',
+      } as any)
+      .mockRejectedValueOnce(new Error('Fallo temporal de red'));
+
+    render(
+      <ArgosCompanionBar
+        open={true}
+        threadId="thr-companion-fallback"
+        workspaceId="ws-kite"
+      />
+    );
+
+    const input = screen.getByTestId('argos-companion-input');
+    fireEvent.change(input, { target: { value: 'Revisa el estado' } });
+    fireEvent.submit(input.closest('form')!);
+
+    await waitFor(() => {
+      expect(runSpy).toHaveBeenCalledWith(
+        'Revisa el estado',
+        expect.objectContaining({
+          source: 'texto',
+          workspaceId: 'ws-kite',
+          mode: 'thread',
+          ttsEnabled: false,
+        })
+      );
+      expect(screen.getByTestId('argos-companion-feedback')).toHaveTextContent(
+        'Fallback completado en workspace.'
+      );
+    });
+
+    const turns = voiceSessionStore.getThreadVoiceTurns('thr-companion-fallback');
+    expect(turns).toHaveLength(1);
+    expect(turns[0]).toMatchObject({
+      turnId: 'comp-fb-1',
+      userPrompt: 'Revisa el estado',
+      reply: 'Fallback completado en workspace.',
+      source: 'texto',
+    });
+
+    // Second submission errors cleanly without throwing or locking submit state
+    fireEvent.change(input, { target: { value: 'Otro intento' } });
+    fireEvent.submit(input.closest('form')!);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('argos-companion-feedback')).toHaveTextContent(
+        'Fallo temporal de red'
+      );
+    });
+    expect(screen.getByTestId('argos-companion-send-btn')).toHaveTextContent('Enviar');
+  });
+
+  it('S3/T8: mounts ArgosStripHost in background when companionBarOpen is true and routes Companion text through Realtime when live', async () => {
+    saveOperatorConfig({
+      ...DEFAULT_OPERATOR_CONFIG,
+      voiceTransportMode: 'realtime',
+      realtimeProvider: 'openai',
+      openaiRealtimeApiKey: 'sk-comp-test',
+    });
+    const tauriSpy = vi.spyOn(ipc, 'isTauriEnvironment').mockReturnValue(true);
+    const flatSpy = vi.spyOn(ipc, 'invokeFlatCommand').mockImplementation(async (cmd: string) => {
+      if (cmd === 'voice_realtime_connect') {
+        return { ok: true, connected: true, provider: 'openai', inputSampleRate: 24000 };
+      }
+      return { ok: true };
+    });
+    const runSpy = vi.spyOn(operatorIndex, 'runOperatorTurn');
+
+    try {
+      voiceSessionStore.startSession('thr-companion-host', 'orb');
+      const companionBarOpen = true;
+      render(
+        <>
+          <ArgosStripHost
+            workspaceId="ws-kite"
+            companionOpen={companionBarOpen}
+            call={{ isActive: false, status: 'connected', toolCalls: [] }}
+          />
+          <ArgosCompanionBar
+            open={companionBarOpen}
+            threadId="thr-companion-host"
+            workspaceId="ws-kite"
+          />
+        </>
+      );
+
+      // ArgosStripHost mounted ArgosStrip in background and registered textTurnExecutor
+      const zedCard = screen.getByTestId('zed-card');
+      expect(zedCard).toBeInTheDocument();
+      expect(zedCard).toHaveStyle({ display: 'none' });
+      expect(voiceSessionStore.hasTextTurnExecutor()).toBe(true);
+
+      await waitFor(() => {
+        expect(flatSpy).toHaveBeenCalledWith(
+          'voice_realtime_connect',
+          expect.objectContaining({ provider: 'openai' })
+        );
+      });
+
+      const input = screen.getByTestId('argos-companion-input');
+      fireEvent.change(input, { target: { value: 'Comprueba la build actual' } });
+      await act(async () => {
+        fireEvent.submit(input.closest('form')!);
+        await Promise.resolve();
+      });
+
+      await waitFor(() => {
+        expect(flatSpy).toHaveBeenCalledWith('voice_realtime_send_text', {
+          text: 'Comprueba la build actual',
+          role: 'user',
+          respond: true,
+        });
+      });
+      expect(runSpy).not.toHaveBeenCalled();
+    } finally {
+      tauriSpy.mockRestore();
+      flatSpy.mockRestore();
+      runSpy.mockRestore();
+    }
   });
 });

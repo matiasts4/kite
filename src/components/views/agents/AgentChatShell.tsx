@@ -13,15 +13,22 @@ import {
   CalendarIcon,
 } from '../chat/ChatIcons';
 import { AgentAutoPilot } from './AgentAutoPilot';
+import { AgentProactiveBriefing } from './AgentProactiveBriefing';
 import { ChatItemRow, ChatWorkGroup, groupTranscriptRows, liveActivityRowIndex } from '../chat/ChatItemRow';
-import { SubagentGroupRow } from '../chat/SubagentActivityCard';
+import { dedupeSubagentRuns, SubagentGroupRow } from '../chat/SubagentActivityCard';
 import { TurnActivityStatus } from '../chat/TurnActivityStatus';
 import { QueuedRunsControl, type QueuedRunRow } from '../chat/QueuedRunsControl';
 import { ChatComposer } from '../chat/ChatComposer';
 import { ConsultativeDraftCard } from '../chat/ConsultativeDraftCard';
 import { AgentReflectionCard } from '../chat/AgentReflectionCard';
 import { AgentOfferCard, parseAgentOfferBlocks } from './AgentOfferCard';
-import type { ApprovalDecision } from '../chat/ChatApprovalCard';
+import { ChatApprovalCard, type ApprovalDecision } from '../chat/ChatApprovalCard';
+import { useApprovalPlacement, type ApprovalPlacement } from '../chat/approvalPlacement';
+import {
+  AGENT_LIVE_APPROVAL_DECISION_EVENT,
+  publishAgentLiveApproval,
+  type AgentLiveApprovalDecisionDetail,
+} from './agentLiveApprovalBridge';
 import { buildComposerChangedFilesProps } from '../chat/pane/threadTurnHelpers';
 import { SessionLifecycleBar } from '../chat/SessionLifecycleBar';
 import { declarationFromCatalog } from '../chat/driverDeclaration';
@@ -35,6 +42,8 @@ import { ArchivedChatsModal } from '../modals/ArchivedChatsModal';
 import { QuotaHandoffBanner } from '../../chat/QuotaHandoffBanner';
 import { useThreadFailureBanner } from '../chat/ThreadErrorBanner';
 import { AgentAvatar } from '../../AgentAvatar';
+import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { agentShellHubMessages } from '../../../lib/i18n/messages/agentShellHub';
 import {
   invokeCommand,
   listWorkspaceBranches,
@@ -45,7 +54,27 @@ import {
 import { useVoiceSession, voiceSessionStore, type VoiceTurnRecord } from '../../../lib/operator/voice/voiceSessionStore';
 import { isDefaultDraftTitle, isEphemeralDraftId } from '../chat/ephemeralDraft';
 import { compactSendText } from '../chat/threadInteraction';
-import { liveVoiceStageItem, mergeTimeline, voiceTurnsToChatItems } from '../chat/voiceTranscript';
+import {
+  buildVoiceSessionBoundaryItem,
+  extractSeededThreadMessages,
+  flushPendingVoiceTranscriptTail,
+  liveVoiceStageItem,
+  mergeTimeline,
+  projectUnmatchedVoiceSubagentRuns,
+  syncCompletedVoiceTurnsToThread,
+  voiceTurnsToChatItems,
+} from '../chat/voiceTranscript';
+import { VoiceTeleprompterDock } from '../chat/composer/VoiceTeleprompterDock';
+import { VoiceTranscriptCard } from '../chat/VoiceTranscriptCard';
+import {
+  ensureVoiceCallReceiptsHook,
+  listVoiceCallReceipts,
+  type VoiceCallReceipt,
+} from '../../../lib/operator/voice/voiceCallReceipts';
+import { ensureVoiceSessionPrewarmHook } from '../../../lib/operator/voice/sessionPrewarm';
+import { getActiveVoiceAudioTime } from '../../../lib/operator/voice/pcm24kPlayer';
+import { clampVoicePlaybackSpeed } from '../../../lib/operator/voice/callResilience';
+import { loadOperatorConfig, saveOperatorConfig } from '../../../lib/operator/operatorConfig';
 import { subscribeTrace } from '../../../lib/operator/trace/trace';
 import { runOperatorTurn } from '../../../lib/operator';
 import {
@@ -97,20 +126,11 @@ export interface AgentChatTab {
   id: string;
   title: string;
   status?: string;
+  unread?: boolean;
   running?: boolean;
   routineId?: string | null;
   placeCount?: number;
   updatedAtUnixMs?: number;
-}
-
-interface TeammateMessage {
-  id: string;
-  senderName: string;
-  body: string;
-  delivered: boolean;
-  threadId?: string | null;
-  targetAgentId?: string | null;
-  direction?: string;
 }
 
 export interface AgentChatSurfaceProps {
@@ -134,6 +154,7 @@ export interface AgentChatSurfaceProps {
   tabs: AgentChatTab[];
   selectedId: string | null;
   isDraft: boolean;
+  inspectorVisible?: boolean;
   running: boolean;
   prompt: string;
   attachments: ChatAttachment[];
@@ -182,16 +203,16 @@ export interface AgentChatSurfaceProps {
   onApprovalDecision?(decision: ApprovalDecision, reqId: string): void;
 }
 
-function formatRelativeTime(timestamp?: number): string {
-  if (!timestamp) return 'now';
+function formatRelativeTime(timestamp?: number, locale?: AppLocale): string {
+  if (!timestamp) return translate(agentShellHubMessages, 'timeNow', undefined, locale);
   const diffSec = Math.floor((Date.now() - timestamp) / 1000);
-  if (diffSec < 60) return 'now';
+  if (diffSec < 60) return translate(agentShellHubMessages, 'timeNow', undefined, locale);
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
+  if (diffMin < 60) return translate(agentShellHubMessages, 'timeMinutesAgo', { count: diffMin }, locale);
   const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `${diffHour}h ago`;
+  if (diffHour < 24) return translate(agentShellHubMessages, 'timeHoursAgo', { count: diffHour }, locale);
   const diffDays = Math.floor(diffHour / 24);
-  return `${diffDays}d ago`;
+  return translate(agentShellHubMessages, 'timeDaysAgo', { count: diffDays }, locale);
 }
 
 interface AgentTranscriptMotionProps {
@@ -273,6 +294,10 @@ interface AgentChatTranscriptContentProps {
   liveAt: number;
   running: boolean;
   pendingApproval: ExtendedChatThread['pendingApproval'];
+  inlineApproval?: ExtendedChatThread['pendingApproval'];
+  approvalPlacement?: ApprovalPlacement;
+  onChangeApprovalPlacement?: (next: ApprovalPlacement) => void;
+  onApprovalDecision?: (decision: ApprovalDecision, reqId: string) => void;
   swarmState: ExtendedChatThread['swarmState'];
   stoppedByBuilder: boolean;
   durationSeconds?: number | null;
@@ -286,6 +311,7 @@ interface AgentChatTranscriptContentProps {
   dismissedOfferKeys: Set<string>;
   onDismissOffer: (offerKey: string) => void;
   onOfferCustomize: () => void;
+  voiceTranscriptCard?: React.ReactNode;
 }
 
 const AgentChatTranscriptContent = React.memo(function AgentChatTranscriptContent({
@@ -298,6 +324,10 @@ const AgentChatTranscriptContent = React.memo(function AgentChatTranscriptConten
   liveAt,
   running,
   pendingApproval,
+  inlineApproval,
+  approvalPlacement,
+  onChangeApprovalPlacement,
+  onApprovalDecision,
   swarmState,
   stoppedByBuilder,
   durationSeconds,
@@ -311,7 +341,9 @@ const AgentChatTranscriptContent = React.memo(function AgentChatTranscriptConten
   dismissedOfferKeys,
   onDismissOffer,
   onOfferCustomize,
+  voiceTranscriptCard,
 }: AgentChatTranscriptContentProps) {
+  const { t } = useMessages(agentShellHubMessages);
   return (
     <div className="chat-transcript__column">
       {transcriptRows.length < totalRows && (
@@ -335,7 +367,7 @@ const AgentChatTranscriptContent = React.memo(function AgentChatTranscriptConten
               fontSize: 'var(--text-row)',
             }}
           >
-            Show earlier messages ({transcriptRows.length} of {totalRows} shown)
+            {t('showEarlierMessages', { shown: transcriptRows.length, total: totalRows })}
           </button>
         </div>
       )}
@@ -407,6 +439,8 @@ const AgentChatTranscriptContent = React.memo(function AgentChatTranscriptConten
         );
       })}
 
+      {voiceTranscriptCard}
+
       {liveAt < 0 || !running ? (
         <TurnActivityStatus
           running={running}
@@ -416,6 +450,19 @@ const AgentChatTranscriptContent = React.memo(function AgentChatTranscriptConten
           interrupted={stoppedByBuilder && !running}
           durationSeconds={durationSeconds}
         />
+      ) : null}
+
+      {/* Inline Approval Card in Agent Transcript (Option B — zero thread obstruction) */}
+      {inlineApproval && onApprovalDecision ? (
+        <div className="chat-inline-approval-slot" data-testid="agent-inline-approval-slot">
+          <ChatApprovalCard
+            approval={inlineApproval}
+            variant="inline"
+            placement={approvalPlacement}
+            onChangePlacement={onChangeApprovalPlacement}
+            onDecision={onApprovalDecision}
+          />
+        </div>
       ) : null}
 
       {/* Quota Handoff Banner */}
@@ -457,6 +504,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
   tabs,
   selectedId,
   isDraft,
+  inspectorVisible: inspectorVisibleProp,
   running,
   prompt,
   attachments,
@@ -492,6 +540,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
   onUpdateConfig,
   onApprovalDecision,
 }) => {
+  const { locale, t } = useMessages(agentShellHubMessages);
   const effectiveWsId = activeThread?.workspaceId || workspaceId;
   const { failureBanner } = useThreadFailureBanner(activeThread, onSend);
   const currentWorkspace = workspaces?.find((w) => w.id === effectiveWsId);
@@ -499,7 +548,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
     currentWorkspace?.displayName ||
     currentWorkspace?.name ||
     workspaceName ||
-    (effectiveWsId ? 'Workspace' : null);
+    (effectiveWsId ? t('workspaceFallback') : null);
 
   const [gitBranch, setGitBranch] = useState<string | null>(null);
   const [branches, setBranches] = useState<string[]>([]);
@@ -750,59 +799,6 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
     y: number;
   } | null>(null);
 
-  // Teammate inbox state
-  const [inboxData, setInboxData] = useState<{
-    profileId: string;
-    messages: TeammateMessage[];
-    nextCursor: string | null;
-  } | null>(null);
-  const [inboxLoading, setInboxLoading] = useState(false);
-  const [inboxError, setInboxError] = useState(false);
-  const [deliveryPaused, setDeliveryPaused] = useState(false);
-  const inboxRunRef = useRef(0);
-
-  const fetchInbox = useCallback(async (beforeSequence: string | null = null, silent = false) => {
-    if (!agentId) return;
-    const runId = ++inboxRunRef.current;
-    if (!silent) {
-      setInboxLoading(true);
-    }
-    setInboxError(false);
-    try {
-      const [res, pref] = await Promise.all([
-        invokeCommand<{ schemaVersion: number; profileId: string; messages: TeammateMessage[]; nextCursor: string | null }>('agent_message_inbox', {
-          request: { schemaVersion: 1, profileId: agentId, beforeSequence },
-        }),
-        invokeCommand<{ schemaVersion: number; enabled: boolean; readOnly: boolean; revision: string }>('agent_messaging_preference'),
-      ]);
-      if (runId === inboxRunRef.current) {
-        setInboxData(res && Array.isArray(res.messages) ? res : null);
-        setDeliveryPaused(pref?.enabled === false);
-      }
-    } catch {
-      if (runId === inboxRunRef.current && !silent) {
-        setInboxError(true);
-      }
-    } finally {
-      if (runId === inboxRunRef.current) {
-        setInboxLoading(false);
-      }
-    }
-  }, [agentId]);
-
-  useEffect(() => {
-    void fetchInbox(null, true);
-  }, [fetchInbox]);
-
-  useEffect(() => {
-    const handleMessagingChanged = () => void fetchInbox(null, true);
-    window.addEventListener('kite:agent-messaging-changed', handleMessagingChanged);
-    return () => {
-      inboxRunRef.current += 1;
-      window.removeEventListener('kite:agent-messaging-changed', handleMessagingChanged);
-    };
-  }, [fetchInbox]);
-
   useEffect(() => {
     if (contextMenu) {
       const handleOutside = () => setContextMenu(null);
@@ -828,11 +824,120 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
   const [voiceTurns, setVoiceTurns] = useState<VoiceTurnRecord[]>(() =>
     voice.getThreadVoiceTurns(effectiveThreadId)
   );
+  const [voiceSessionEndedAt, setVoiceSessionEndedAt] = useState<number | undefined>(undefined);
+  const [latestThreadReceipt, setLatestThreadReceipt] = useState<VoiceCallReceipt | null>(null);
   const [liveVoiceTurn, setLiveVoiceTurn] = useState<{
     turnId: string;
     stage: string;
     detail?: string;
   } | null>(null);
+  const syncedVoiceTurnIdsRef = useRef<Map<string, string>>(new Map());
+  const activeItemsRef = useRef(activeItems);
+  activeItemsRef.current = activeItems;
+
+  const seededTextMessages = React.useMemo(
+    () => extractSeededThreadMessages(activeItems),
+    [activeItems]
+  );
+  const seededTextSignature = React.useMemo(
+    () => seededTextMessages.map((m) => `${m.role}:${m.content}`).join('\u0000'),
+    [seededTextMessages]
+  );
+
+  useEffect(() => {
+    if (!activeThread?.id || activeThread.id === 'draft') return;
+    voiceSessionStore.seedThreadTextHistory(activeThread.id, seededTextMessages);
+  }, [activeThread?.id, seededTextSignature, seededTextMessages]);
+
+  const syncCompletedVoiceTurns = useCallback(
+    (
+      targetThreadId: string,
+      turns: VoiceTurnRecord[],
+      existingItems: ExtendedChatThread['items']
+    ) => {
+      syncCompletedVoiceTurnsToThread(
+        targetThreadId,
+        turns,
+        existingItems,
+        syncedVoiceTurnIdsRef.current
+      );
+    },
+    []
+  );
+
+  useEffect(() => {
+    syncCompletedVoiceTurns(effectiveThreadId, voiceTurns, activeItems);
+  }, [effectiveThreadId, voiceTurns, activeItems, syncCompletedVoiceTurns]);
+
+  useEffect(() => {
+    setVoiceSessionEndedAt(undefined);
+  }, [effectiveThreadId]);
+
+  useEffect(() => {
+    return voiceSessionStore.onSessionEnded(({ threadId: endedThreadId, turns, interimTranscript }) => {
+      if (endedThreadId !== effectiveThreadId) return;
+      setVoiceSessionEndedAt(Date.now());
+      const flushed = flushPendingVoiceTranscriptTail(
+        interimTranscript ?? voiceSessionStore.getSnapshot().interimTranscript ?? '',
+        effectiveThreadId,
+        turns
+      );
+      if (flushed) {
+        voiceSessionStore.addThreadVoiceTurn(effectiveThreadId, flushed);
+      }
+      const allTurns = flushed ? [...turns, flushed] : turns;
+      syncCompletedVoiceTurns(effectiveThreadId, allTurns, activeItemsRef.current);
+    });
+  }, [effectiveThreadId, syncCompletedVoiceTurns]);
+
+  const [voicePlaybackSpeed, setVoicePlaybackSpeed] = useState<number>(() =>
+    clampVoicePlaybackSpeed(loadOperatorConfig().ttsRate || 1)
+  );
+
+  useEffect(() => {
+    ensureVoiceCallReceiptsHook();
+    ensureVoiceSessionPrewarmHook();
+  }, []);
+
+  useEffect(() => {
+    const syncRate = () => {
+      setVoicePlaybackSpeed(clampVoicePlaybackSpeed(loadOperatorConfig().ttsRate || 1));
+    };
+    window.addEventListener('kite:operator-config-updated', syncRate);
+    return () => window.removeEventListener('kite:operator-config-updated', syncRate);
+  }, []);
+
+  const handleVoiceSpeedChange = useCallback((speed: number) => {
+    const next = clampVoicePlaybackSpeed(speed);
+    setVoicePlaybackSpeed(next);
+    saveOperatorConfig({ ttsRate: next });
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const refreshReceipt = async () => {
+      try {
+        const list = await listVoiceCallReceipts(15);
+        if (!active) return;
+        const match = list.find((item) => item.boundThreadId === effectiveThreadId) ?? null;
+        setLatestThreadReceipt(match);
+      } catch (err) {
+        console.warn('[AgentChatShell] Failed to load thread voice receipt:', err);
+      }
+    };
+    void refreshReceipt();
+    const handleUpdated = (ev: Event) => {
+      const custom = ev as CustomEvent<VoiceCallReceipt>;
+      if (custom.detail?.boundThreadId === effectiveThreadId) {
+        setLatestThreadReceipt(custom.detail);
+      }
+    };
+    window.addEventListener('kite:voice-receipt-updated', handleUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener('kite:voice-receipt-updated', handleUpdated);
+    };
+  }, [effectiveThreadId, voiceSessionEndedAt]);
 
   useEffect(() => {
     const vs = voiceSessionStore.getSnapshot();
@@ -872,7 +977,11 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
             if (persistedId && persistedId !== draftId) {
               voiceSessionStore.rebindThread(draftId, persistedId);
               if (shouldApplyDefaultVoiceTitle) {
-                void renameChatThread(persistedId, 'Sesión de voz', 'provisional')
+                void renameChatThread(
+                  persistedId,
+                  translate(agentShellHubMessages, 'voiceSessionTitle'),
+                  'provisional'
+                )
                   .then(() => window.dispatchEvent(new CustomEvent('kite:threads-changed')))
                   .catch((err) => console.warn('[AgentChatShell] Voice rename failed:', err));
               }
@@ -882,26 +991,50 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
         setLiveVoiceTurn({
           turnId: event.turnId,
           stage: 'planning',
-          detail: 'Pensando y planificando acciones…',
+          detail: translate(agentShellHubMessages, 'voicePlanningActions'),
         });
       } else if (event.ev === 'plan.created') {
         const detail = (event as any).chatReachKind === 'read'
-          ? 'Leyendo conversación anterior…'
+          ? translate(agentShellHubMessages, 'voiceReadingPrevious')
           : (event as any).chatReachKind === 'index'
-          ? 'Consultando índice de conversaciones…'
-          : 'Planificando con ' + ((event as any).provider || 'asistente') + '…';
+          ? translate(agentShellHubMessages, 'voiceCheckingIndex')
+          : translate(agentShellHubMessages, 'voicePlanningWith', {
+              provider:
+                (event as any).provider ||
+                translate(agentShellHubMessages, 'voiceAssistantFallback'),
+            });
         setLiveVoiceTurn((prev) => (prev ? { ...prev, stage: 'planning', detail } : null));
       } else if (event.ev === 'action.start') {
         setLiveVoiceTurn((prev) =>
-          prev ? { ...prev, stage: 'executing', detail: `Ejecutando ${(event as any).type}…` } : null
+          prev
+            ? {
+                ...prev,
+                stage: 'executing',
+                detail: translate(agentShellHubMessages, 'voiceExecutingAction', {
+                  action: (event as any).type,
+                }),
+              }
+            : null
         );
       } else if (event.ev === 'action.verify') {
         setLiveVoiceTurn((prev) =>
-          prev ? { ...prev, stage: 'verifying', detail: 'Verificando recibo…' } : null
+          prev
+            ? {
+                ...prev,
+                stage: 'verifying',
+                detail: translate(agentShellHubMessages, 'voiceVerifyingReceipt'),
+              }
+            : null
         );
       } else if (event.ev === 'tts.speak') {
         setLiveVoiceTurn((prev) =>
-          prev ? { ...prev, stage: 'speaking', detail: 'Sintetizando respuesta de voz…' } : null
+          prev
+            ? {
+                ...prev,
+                stage: 'speaking',
+                detail: translate(agentShellHubMessages, 'voiceSynthesizing'),
+              }
+            : null
         );
       } else if (event.ev === 'turn.end') {
         setLiveVoiceTurn(null);
@@ -925,7 +1058,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
         setLiveVoiceTurn({
           turnId: `turn-${Date.now()}`,
           stage: 'planning',
-          detail: 'Pensando…',
+          detail: translate(agentShellHubMessages, 'voiceThinking'),
         });
         if (voiceSessionStore.hasTextTurnExecutor()) {
           await voiceSessionStore.submitTextTurn(clean, targetThreadId, effectiveWsId ?? undefined);
@@ -972,11 +1105,132 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
     [effectiveThreadId, effectiveWsId, voice.speakerMuted, onEnsurePersistedThread]
   );
 
+  const isVoiceActiveOnAgent =
+    (voice.phase === 'active' || voice.phase === 'starting') &&
+    (voice.boundThreadId === effectiveThreadId ||
+      (voice.activeSurface === 'thread' && !voice.boundThreadId));
+
+  const voiceHeroState: 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'muted' = voice.micMuted
+    ? 'muted'
+    : voice.isSpeaking || voice.activeTurnStage === 'speaking'
+    ? 'speaking'
+    : voice.activeTurnStage === 'planning' ||
+      voice.activeTurnStage === 'executing' ||
+      voice.activeTurnStage === 'verifying'
+    ? 'thinking'
+    : voice.isTranscribing
+    ? 'transcribing'
+    : 'listening';
+
+  const voiceEyebrowLabel =
+    voiceHeroState === 'muted'
+      ? t('voiceEyebrowMuted')
+      : voiceHeroState === 'speaking'
+      ? t('voiceEyebrowSpeaking')
+      : voiceHeroState === 'thinking'
+      ? t('voiceEyebrowThinking', { name: agentName.toUpperCase() })
+      : voiceHeroState === 'transcribing'
+      ? t('voiceEyebrowTranscribing')
+      : t('voiceEyebrowListening', { name: agentName.toUpperCase() });
+
   const timelineItems = React.useMemo(() => {
-    const merged = mergeTimeline(activeItems, voiceTurnsToChatItems(voiceTurns));
-    return liveVoiceTurn ? [...merged, liveVoiceStageItem(liveVoiceTurn)] : merged;
-  }, [activeItems, voiceTurns, liveVoiceTurn]);
-  const effectiveIsDraft = isDraft && voiceTurns.length === 0 && !liveVoiceTurn;
+    const projected = voiceTurnsToChatItems(voiceTurns, {
+      includeSessionSummary: !isVoiceActiveOnAgent && voiceTurns.length > 0 && !latestThreadReceipt,
+      sessionEndedAt: voiceSessionEndedAt,
+    });
+    if (voiceTurns.length > 0) {
+      const firstAt = voiceTurns.reduce(
+        (min, t) => (t.createdAt > 0 ? Math.min(min, t.createdAt) : min),
+        Number.POSITIVE_INFINITY
+      );
+      const startTs = Number.isFinite(firstAt) ? Math.max(1, firstAt - 1) : 1;
+      projected.unshift(buildVoiceSessionBoundaryItem(effectiveThreadId, 'started', startTs));
+      if (!isVoiceActiveOnAgent) {
+        const lastTurn = voiceTurns[voiceTurns.length - 1];
+        const endTs = voiceSessionEndedAt ?? lastTurn?.completedAt ?? lastTurn?.createdAt ?? Date.now();
+        const durationMs = Number.isFinite(firstAt) && endTs > firstAt ? endTs - firstAt : undefined;
+        const summaryIdx = projected.findIndex((item) => item.id === 'voice-session-summary');
+        const endItem = buildVoiceSessionBoundaryItem(effectiveThreadId, 'ended', endTs + 1, durationMs);
+        if (summaryIdx >= 0) {
+          projected.splice(summaryIdx, 0, endItem);
+        } else {
+          projected.push(endItem);
+        }
+      }
+    }
+    const merged = mergeTimeline(activeItems, projected);
+    const withVoiceRuns =
+      isVoiceActiveOnAgent || voiceTurns.length > 0
+        ? projectUnmatchedVoiceSubagentRuns(
+            merged,
+            dedupeSubagentRuns(activeThread?.subagentRuns),
+            activeItems
+          )
+        : merged;
+    return liveVoiceTurn ? [...withVoiceRuns, liveVoiceStageItem(liveVoiceTurn)] : withVoiceRuns;
+  }, [
+    activeItems,
+    activeThread?.subagentRuns,
+    isVoiceActiveOnAgent,
+    voiceTurns,
+    liveVoiceTurn,
+    voiceSessionEndedAt,
+    effectiveThreadId,
+    latestThreadReceipt,
+  ]);
+  const effectiveIsDraft = isDraft && timelineItems.length === 0 && voiceTurns.length === 0 && !liveVoiceTurn;
+  const [detectedInspectorVisible, setDetectedInspectorVisible] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const widthOk = window.innerWidth >= 1120;
+    let savedOpen = window.innerWidth >= 1180;
+    try {
+      const saved = window.localStorage.getItem('kite:agent-inspector-open');
+      if (saved === 'true') savedOpen = true;
+      if (saved === 'false') savedOpen = false;
+    } catch {
+      // ignore storage errors
+    }
+    return widthOk && savedOpen;
+  });
+
+  useEffect(() => {
+    if (inspectorVisibleProp !== undefined || typeof window === 'undefined') return;
+    const recompute = (overrideOpen?: boolean) => {
+      const widthOk = window.innerWidth >= 1120;
+      let savedOpen = window.innerWidth >= 1180;
+      if (typeof overrideOpen === 'boolean') {
+        savedOpen = overrideOpen;
+      } else {
+        try {
+          const saved = window.localStorage.getItem('kite:agent-inspector-open');
+          if (saved === 'true') savedOpen = true;
+          if (saved === 'false') savedOpen = false;
+        } catch {
+          // ignore
+        }
+      }
+      setDetectedInspectorVisible(widthOk && savedOpen);
+    };
+    const onResize = () => recompute();
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === 'kite:agent-inspector-open') recompute();
+    };
+    const onToggled = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ open?: boolean }>).detail;
+      recompute(detail?.open);
+    };
+    window.addEventListener('resize', onResize);
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('kite:agent-inspector-toggled', onToggled);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('kite:agent-inspector-toggled', onToggled);
+    };
+  }, [inspectorVisibleProp]);
+
+  const effectiveInspectorVisible =
+    inspectorVisibleProp !== undefined ? inspectorVisibleProp : detectedInspectorVisible;
   const materializedTranscriptKeysRef = useRef<Map<string, string>>(new Map());
   useEffect(() => {
     const onMaterialized = (e: Event) => {
@@ -993,7 +1247,16 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
   const startVoiceMode = useCallback(async () => {
     const isBlank = Boolean(activeThread?.id) && activeItems.length === 0 && voiceTurns.length === 0 && !running;
     if (isBlank && activeThread?.id) {
-      voiceSessionStore.startSession(activeThread.id, 'thread');
+      let targetId = activeThread.id;
+      if ((targetId === 'draft' || isEphemeralDraftId(targetId)) && onEnsurePersistedThread) {
+        try {
+          const persistedId = await onEnsurePersistedThread(targetId);
+          if (persistedId) targetId = persistedId;
+        } catch (err) {
+          console.warn('[AgentChatShell] Could not persist draft voice thread:', err);
+        }
+      }
+      voiceSessionStore.startSession(targetId, 'thread', { agentId, agentName });
       return;
     }
     let targetId: string | null = activeThread?.id || 'draft';
@@ -1003,13 +1266,21 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
     } catch (err) {
       console.warn('[AgentChatShell] Could not open a new voice thread:', err);
     }
-    voiceSessionStore.startSession(targetId, 'thread');
+    if (targetId && (targetId === 'draft' || isEphemeralDraftId(targetId)) && onEnsurePersistedThread) {
+      try {
+        const persistedId = await onEnsurePersistedThread(targetId);
+        if (persistedId) targetId = persistedId;
+      } catch (err) {
+        console.warn('[AgentChatShell] Could not persist new voice thread:', err);
+      }
+    }
+    voiceSessionStore.startSession(targetId, 'thread', { agentId, agentName });
     if (targetId && targetId !== 'draft' && targetId !== activeThread?.id && !isEphemeralDraftId(targetId)) {
-      void renameChatThread(targetId, 'Sesión de voz', 'provisional')
+      void renameChatThread(targetId, translate(agentShellHubMessages, 'voiceSessionTitle'), 'provisional')
         .then(() => window.dispatchEvent(new CustomEvent('kite:threads-changed')))
         .catch((err) => console.warn('[AgentChatShell] Voice rename failed:', err));
     }
-  }, [activeThread?.id, activeItems.length, voiceTurns.length, running, onNew]);
+  }, [activeThread?.id, activeItems.length, voiceTurns.length, running, onNew, onEnsurePersistedThread, agentId, agentName]);
   const enterFor = useTranscriptMotion(
     threadId,
     React.useMemo(() => timelineItems.map((item) => item.id), [timelineItems]),
@@ -1027,20 +1298,72 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
     [running, liveVoiceTurn, displayedTranscriptRows],
   );
   const composerChangedFilesProps = React.useMemo(
-    () => buildComposerChangedFilesProps(timelineItems, effectiveWsId, effectiveWorkspaceName),
-    [timelineItems, effectiveWsId, effectiveWorkspaceName],
+    () =>
+      buildComposerChangedFilesProps(
+        timelineItems,
+        effectiveWsId,
+        effectiveWorkspaceName,
+        activeThread?.subagentRuns,
+      ),
+    [timelineItems, effectiveWsId, effectiveWorkspaceName, activeThread?.subagentRuns],
   );
   const composerWorkspaces = React.useMemo(
-    () => workspaces?.map((w) => ({ id: w.id, name: w.displayName || w.name || 'Workspace' })),
-    [workspaces],
+    () =>
+      workspaces?.map((w) => ({
+        id: w.id,
+        name: w.displayName || w.name || t('workspaceFallback'),
+      })),
+    [t, workspaces],
   );
+  const [approvalPlacement, setApprovalPlacement] = useApprovalPlacement();
+  const effectivePendingApproval = session?.pendingApprovals[0] ?? activeThread?.pendingApproval ?? null;
+
+  useEffect(() => {
+    publishAgentLiveApproval({
+      agentId,
+      threadId: activeThread?.id ?? null,
+      approval: effectivePendingApproval,
+    });
+    return () => {
+      publishAgentLiveApproval({
+        agentId,
+        threadId: null,
+        approval: null,
+      });
+    };
+  }, [agentId, activeThread?.id, effectivePendingApproval]);
+
+  useEffect(() => {
+    if (!onApprovalDecision) return;
+    const onPanelDecision = (ev: Event) => {
+      const detail = (ev as CustomEvent<AgentLiveApprovalDecisionDetail>).detail;
+      if (!detail || detail.agentId !== agentId) return;
+      if (detail.threadId && activeThread?.id && detail.threadId !== activeThread.id) return;
+      onApprovalDecision(detail.decision, detail.requestId);
+    };
+    window.addEventListener(AGENT_LIVE_APPROVAL_DECISION_EVENT, onPanelDecision);
+    return () => {
+      window.removeEventListener(AGENT_LIVE_APPROVAL_DECISION_EVENT, onPanelDecision);
+    };
+  }, [agentId, activeThread?.id, onApprovalDecision]);
+
   const transcriptScrollKeys = React.useMemo(
     () =>
       buildTranscriptScrollKeys(
         timelineItems,
-        `${displayedTranscriptRows.length}:${running ? 1 : 0}:${Boolean(activeThread?.pendingApproval)}:${Boolean(activeThread?.quotaHandoffOffer)}:${Boolean(activeThread?.reflectionCandidate)}:${liveVoiceTurn?.stage ?? ''}:${liveVoiceTurn?.detail ?? ''}`,
+        `${displayedTranscriptRows.length}:${running ? 1 : 0}:${effectivePendingApproval?.id ?? ''}:${approvalPlacement}:${Boolean(activeThread?.quotaHandoffOffer)}:${Boolean(activeThread?.reflectionCandidate)}:${liveVoiceTurn?.stage ?? ''}:${liveVoiceTurn?.detail ?? ''}`,
       ),
-    [timelineItems, displayedTranscriptRows.length, running, activeThread?.pendingApproval, activeThread?.quotaHandoffOffer, activeThread?.reflectionCandidate, liveVoiceTurn?.stage, liveVoiceTurn?.detail],
+    [
+      timelineItems,
+      displayedTranscriptRows.length,
+      running,
+      effectivePendingApproval?.id,
+      approvalPlacement,
+      activeThread?.quotaHandoffOffer,
+      activeThread?.reflectionCandidate,
+      liveVoiceTurn?.stage,
+      liveVoiceTurn?.detail,
+    ],
   );
   const {
     handleScroll: handleTranscriptScroll,
@@ -1106,11 +1429,11 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
   return (
     <div className="_surface_85ff1_11 agent-chat-surface">
       {/* Agent Chat Rail */}
-      <aside aria-label={`${agentName} chat history`} className="_rail_33zx5_27">
+      <aside aria-label={t('chatHistoryAria', { name: agentName })} className="_rail_33zx5_27">
         {tabs.length === 0 ? (
-          <p className="_empty_33zx5_631">No chats yet — start one with {agentName}.</p>
+          <p className="_empty_33zx5_631">{t('noChatsYet', { name: agentName })}</p>
         ) : (
-          <nav aria-label={`${agentName} chats`} className="_list_33zx5_149">
+          <nav aria-label={t('agentChatsAria', { name: agentName })} className="_list_33zx5_149">
             <ul>
               {tabs.map((tab) => {
                 const selected = tab.id === selectedId;
@@ -1125,17 +1448,21 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                   ? '_dotFailed_33zx5_345'
                   : null;
 
+                const isUnreadTab = !selected && !statusDotClass && Boolean(tab.unread);
+
                 const statusText = tab.running
-                  ? 'Working'
+                  ? t('statusWorking')
                   : tab.status === 'waiting'
-                  ? 'Needs you'
+                  ? t('statusNeedsYou')
                   : tab.status === 'error' || tab.status === 'failed'
-                  ? 'Failed'
-                  : formatRelativeTime(tab.updatedAtUnixMs);
+                  ? t('statusFailed')
+                  : isUnreadTab
+                  ? t('statusNewReply')
+                  : formatRelativeTime(tab.updatedAtUnixMs, locale);
 
                 const locationLabel = tab.placeCount && tab.placeCount > 1
-                  ? `Home + ${tab.placeCount - 1} places`
-                  : 'Home';
+                  ? t('locationHomePlus', { count: tab.placeCount - 1 })
+                  : t('locationHome');
 
                 return (
                   <li
@@ -1176,7 +1503,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                         onSubmit={(e) => handleSaveRename(e, tab.id)}
                       >
                         <label className="_renameLabel_33zx5_553">
-                          <span className="_srOnly_33zx5_649">Chat title</span>
+                          <span className="_srOnly_33zx5_649">{t('chatTitleLabel')}</span>
                           <input
                             autoFocus
                             maxLength={1024}
@@ -1189,7 +1516,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                         </label>
                         <button
                           type="submit"
-                          aria-label="Save chat title"
+                          aria-label={t('saveChatTitleAria')}
                           className="_renameAction_33zx5_585"
                           disabled={!editingTitle.trim()}
                         >
@@ -1197,7 +1524,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                         </button>
                         <button
                           type="button"
-                          aria-label="Cancel chat rename"
+                          aria-label={t('cancelChatRenameAria')}
                           className="_renameAction_33zx5_585"
                           onClick={() => setEditingId(null)}
                         >
@@ -1223,16 +1550,24 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                           }}
                           title={`${tab.title} · ${locationLabel} · ${statusText}`}
                         >
-                          {statusDotClass && <i aria-hidden="true" className={statusDotClass} />}
-                          <span className="_title_33zx5_289">{tab.title || 'New chat'}</span>
+                          {statusDotClass ? (
+                            <i aria-hidden="true" className={statusDotClass} />
+                          ) : isUnreadTab ? (
+                            <i
+                              aria-hidden="true"
+                              className="agent-chat-tab__dot-unread"
+                              data-testid={`agent-tab-unread-dot-${tab.id}`}
+                            />
+                          ) : null}
+                          <span className="_title_33zx5_289">{tab.title || t('newChatTitle')}</span>
                           <span className="_meta_33zx5_411">
                             <span className="_location_33zx5_435">{locationLabel}</span>
                             {tab.routineId ? (
                               <span
                                 className="_scheduled_33zx5_437"
-                                aria-label="Scheduled"
+                                aria-label={t('scheduledLabel')}
                                 role="img"
-                                title="Scheduled"
+                                title={t('scheduledLabel')}
                                 style={{ display: 'inline-flex', alignItems: 'center', marginLeft: 4 }}
                               >
                                 <CalendarIcon size={11} strokeWidth={2} />
@@ -1244,8 +1579,8 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                         <button
                           type="button"
                           className="_closeButton_33zx5_467"
-                          aria-label={`Archive ${tab.title}`}
-                          title={`Archive ${tab.title}`}
+                          aria-label={t('archiveTabTitle', { title: tab.title })}
+                          title={t('archiveTabTitle', { title: tab.title })}
                           onClick={(e) => {
                             e.stopPropagation();
                             onArchive(tab.id);
@@ -1266,8 +1601,8 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
         <button
           type="button"
           className="_newButton_33zx5_83"
-          aria-label={`New chat with ${agentName}`}
-          title={`New chat with ${agentName}`}
+          aria-label={t('newChatWithAgent', { name: agentName })}
+          title={t('newChatWithAgent', { name: agentName })}
           onClick={onNew}
         >
           <PlusIcon size={13} strokeWidth={2.5} />
@@ -1276,8 +1611,8 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
         <button
           type="button"
           className="_newButton_33zx5_83"
-          aria-label={`Archived chats with ${agentName}`}
-          title="Archived chats"
+          aria-label={t('archivedChatsWithAgent', { name: agentName })}
+          title={t('archivedChatsTitle')}
           onClick={() => {
             if (onOpenArchived) onOpenArchived();
             else setArchivedModalOpen(true);
@@ -1291,8 +1626,8 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
             <button
               type="button"
               className="agent-chat-open-thread-btn"
-              title="Open this conversation in Thread mode"
-              aria-label="Open in Thread"
+              title={t('openInThreadTitle')}
+              aria-label={t('openInThreadAria')}
               onClick={() => {
                 window.dispatchEvent(
                   new CustomEvent('kite:select-thread', {
@@ -1301,7 +1636,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                 );
               }}
             >
-              Open in Thread
+              {t('openInThreadLabel')}
             </button>
           )}
           <AgentAutoPilot
@@ -1336,125 +1671,39 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
       </aside>
 
       {/* Main agent chat body */}
-      <section aria-label={`${agentName} chat`} className="_body_85ff1_45">
-        {/* 1. Collapsible Teammate inbox strip (shown only when non-empty or on load error) */}
-        {((inboxData?.messages?.length ?? 0) > 0 || inboxError) && (
-        <details className="agent-inbox-strip" onToggle={(e) => e.currentTarget.open && void fetchInbox()}>
-          <summary>Teammate inbox ({inboxData?.messages?.length ?? 0})</summary>
-          <section aria-label="Teammate inbox" className="agent-inbox">
-            {deliveryPaused && (
-              <p className="agent-inbox__note">Delivery paused. Accepted messages are kept here.</p>
-            )}
-            {inboxLoading && (
-              <p className="agent-inbox__note" role="status">Loading messages…</p>
-            )}
-            {inboxError && (
-              <p className="agent-inbox__note agent-inbox__note--error" role="alert">
-                Messages could not be loaded.{' '}
-                <button
-                  type="button"
-                  className="secondary-button agent-inbox__btn"
-                  onClick={() => void fetchInbox()}
-                  disabled={inboxLoading}
-                >
-                  Retry
-                </button>
-              </p>
-            )}
-            {!inboxLoading && !inboxError && (!inboxData || inboxData.messages.length === 0) && (
-              <p className="agent-inbox__note">No teammate messages yet.</p>
-            )}
-            {inboxData && inboxData.messages.length > 0 && (
-              <ol className="agent-inbox__messages">
-                {inboxData.messages.map((msg) => {
-                  const directionLabel =
-                    msg.direction === 'outgoing'
-                      ? 'Sent'
-                      : msg.direction === 'incoming'
-                        ? 'Received'
-                        : null;
-                  const messageContent = (
-                    <>
-                      <span className="agent-inbox__meta">
-                        <strong className="agent-inbox__sender">{msg.senderName}</strong>
-                        {directionLabel && (
-                          <span className="agent-inbox__direction">{' · '}{directionLabel}</span>
-                        )}
-                        <span className="agent-inbox__delivery">
-                          {' · '}{msg.delivered ? 'Delivered' : 'Waiting for delivery'}
-                        </span>
-                        {msg.threadId && (
-                          <span className="agent-inbox__thread-cue">Open thread →</span>
-                        )}
-                      </span>
-                      <p className="agent-inbox__body">{msg.body}</p>
-                    </>
-                  );
-
-                  return (
-                    <li key={msg.id} className="agent-inbox__message">
-                      {msg.threadId ? (
-                        <button
-                          type="button"
-                          className="agent-inbox__message-btn rounded-control"
-                          aria-label={`Open thread for message from ${msg.senderName}`}
-                          onClick={() => {
-                            const targetThreadId = msg.threadId;
-                            if (!targetThreadId) return;
-                            if (tabs.some((tab) => tab.id === targetThreadId)) {
-                              onSelect(targetThreadId);
-                              return;
-                            }
-                            window.dispatchEvent(
-                              new CustomEvent('kite:select-thread', {
-                                detail: { threadId: targetThreadId, mode: 'chat' },
-                              })
-                            );
-                          }}
-                        >
-                          {messageContent}
-                        </button>
-                      ) : (
-                        messageContent
-                      )}
-                    </li>
-                  );
-                })}
-              </ol>
-            )}
-            <div className="agent-inbox__actions">
-              <button
-                type="button"
-                className="secondary-button agent-inbox__btn"
-                onClick={() => void fetchInbox()}
-                disabled={inboxLoading}
-              >
-                Refresh inbox
-              </button>
-              {inboxData?.nextCursor && (
-                <button
-                  type="button"
-                  className="secondary-button agent-inbox__btn"
-                  onClick={() => void fetchInbox(inboxData.nextCursor)}
-                  disabled={inboxLoading}
-                >
-                  Older messages
-                </button>
-              )}
-            </div>
-          </section>
-        </details>
-        )}
-
-        {/* 2. Notice if created by routine */}
+      <section
+        aria-label={t('agentChatAria', { name: agentName })}
+        className={`_body_85ff1_45${isVoiceActiveOnAgent ? ' chat-thread-main--voice-active' : ''}`}
+        data-voice-stage={isVoiceActiveOnAgent ? 'true' : undefined}
+        data-voice-stage-state={isVoiceActiveOnAgent ? voiceHeroState : undefined}
+      >
+        {/* 1. Notice if created by routine */}
         {(activeThread as any)?.routineId ? (
           <div className="_readOnlyNote_85ff1_113">
-            This chat was created by a routine. Review it here; start a new chat to reply.
+            {t('routineChatNotice')}
           </div>
         ) : null}
 
-        {/* 3. Direct conversation layout */}
-        <div className={`chat-thread-layout _layout_85ff1_81 scroll-quiet${effectiveIsDraft ? ' chat-thread-layout--draft' : ''}`}>
+        {/* 2. Direct conversation layout */}
+        <div
+          className={`chat-thread-layout _layout_85ff1_81 scroll-quiet${
+            effectiveIsDraft ? ' chat-thread-layout--draft' : ''
+          }${effectiveIsDraft && isVoiceActiveOnAgent ? ' chat-thread-layout--voice-draft' : ''}`}
+        >
+          <AgentProactiveBriefing
+            agentId={agentId}
+            agentName={agentName}
+            isDraft={effectiveIsDraft}
+            inspectorVisible={effectiveInspectorVisible}
+            onStartPrompt={(promptText) => {
+              if (!promptText.trim()) return;
+              if (isDraft && !activeThread && onSendInitial) {
+                onSendInitial(promptText);
+              } else {
+                onSend(promptText);
+              }
+            }}
+          />
           <div className="chat-thread-layout__body">
             <AnimatePresence initial={false}>
               {effectiveIsDraft ? null : (
@@ -1473,7 +1722,11 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                     onShowEarlier={handleShowEarlier}
                     liveAt={activeLiveAt}
                     running={running}
-                    pendingApproval={activeThread?.pendingApproval}
+                    pendingApproval={effectivePendingApproval}
+                    inlineApproval={approvalPlacement === 'inline' ? effectivePendingApproval : null}
+                    approvalPlacement={approvalPlacement}
+                    onChangeApprovalPlacement={setApprovalPlacement}
+                    onApprovalDecision={onApprovalDecision}
                     swarmState={activeThread?.swarmState}
                     stoppedByBuilder={Boolean(activeThread?.stoppedByBuilder)}
                     durationSeconds={activeThread?.usage?.durationSeconds}
@@ -1487,6 +1740,11 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                     dismissedOfferKeys={dismissedOfferKeys}
                     onDismissOffer={handleDismissOffer}
                     onOfferCustomize={handleOfferCustomize}
+                    voiceTranscriptCard={
+                      !isVoiceActiveOnAgent && latestThreadReceipt ? (
+                        <VoiceTranscriptCard receipt={latestThreadReceipt} />
+                      ) : null
+                    }
                   />
                 </AgentTranscriptMotion>
               )}
@@ -1499,7 +1757,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                 onClick={scrollToBottom}
               >
                 <ArrowDown size={13} strokeWidth={2} aria-hidden="true" />
-                <span>Jump to latest</span>
+                <span>{t('jumpToLatest')}</span>
               </button>
             ) : null}
           </div>
@@ -1516,22 +1774,56 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                     : { opacity: 0, y: -10, scale: 0.98, transition: tweens.swap }
                 }
                 transition={reducedMotion ? tweens.instant : tweens.fade}
-                className="chat-draft-hero agent-chat-hero scroll-quiet"
+                className={`chat-draft-hero agent-chat-hero${
+                  isVoiceActiveOnAgent ? ' chat-draft-hero--voice' : ''
+                } scroll-quiet`}
               >
-                <AgentAvatar
-                  id={agentId}
-                  name={agentName}
-                  avatar={agentAvatar}
-                  variant="hero"
-                  size={96}
-                  interactive
-                  mood={prompt.trim().length > 0 ? 'curious' : 'idle'}
-                  state={running ? 'running' : 'idle'}
-                  triggerKey={effectiveThreadId ?? agentId}
-                  label={`${agentName} companion`}
-                />
-                <h1>What should we build?</h1>
-                <p>Pick a thread above or start typing below to hand real work to {agentName}.</p>
+                {isVoiceActiveOnAgent ? (
+                  <>
+                    <div
+                      className="chat-voice-stage"
+                      data-testid="thread-voice-hero"
+                      data-state={voiceHeroState}
+                    >
+                      <span
+                        className="chat-voice-stage__eyebrow"
+                        data-testid="thread-voice-eyebrow"
+                      >
+                        <span className="chat-voice-stage__dot" aria-hidden="true" />
+                        <span>{voiceEyebrowLabel}</span>
+                      </span>
+                    </div>
+                    <h1>
+                      {voiceHeroState === 'muted'
+                        ? t('voiceHeroMuted')
+                        : voiceHeroState === 'speaking'
+                        ? t('voiceHeroSpeaking')
+                        : voiceHeroState === 'thinking'
+                        ? t('voiceHeroThinking', { name: agentName })
+                        : voiceHeroState === 'transcribing'
+                        ? t('voiceHeroTranscribing')
+                        : t('voiceHeroListening', { name: agentName })}
+                    </h1>
+                    <p>{t('voiceHeroSubtitle', { name: agentName })}</p>
+                  </>
+                ) : (
+                  <>
+                    <AgentAvatar
+                      id={agentId}
+                      name={agentName}
+                      avatar={agentAvatar}
+                      variant="hero"
+                      size={96}
+                      interactive
+                      mood={prompt.trim().length > 0 ? 'curious' : 'idle'}
+                      state={running ? 'running' : 'idle'}
+                      triggerKey={effectiveThreadId ?? agentId}
+                      label={t('agentCompanionAria', { name: agentName })}
+                    />
+                    <h1>{t('draftHeroHeading')}</h1>
+                    <p>{t('draftHeroSubtitle', { name: agentName })}</p>
+                  </>
+                )}
               </motion.div>
             ) : null}
           </AnimatePresence>
@@ -1559,8 +1851,52 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
 
             <ConsultativeDraftCard
               threadId={effectiveThreadId}
-              onConfirm={() => handleSendVoiceTurn('confirmar')}
+              onConfirm={() => handleSendVoiceTurn(t('voiceConfirmPrompt'))}
             />
+
+            <VoiceTeleprompterDock
+              open={isVoiceActiveOnAgent}
+              showUserTurns={false}
+              lines={voice.liveTeleprompterLines ?? []}
+              isThinking={Boolean(liveVoiceTurn && liveVoiceTurn.stage !== 'speaking')}
+              isTranscribing={Boolean(voice.isTranscribing)}
+              isListening={Boolean(voice.isListening && !voice.micMuted)}
+              speakerMuted={voice.speakerMuted}
+              micMuted={voice.micMuted}
+              speakerLevel={0}
+              micLevel={0}
+              getMicLevel={() => voiceSessionStore.getAudioLevels().mic}
+              getSpeakerLevel={() => voiceSessionStore.getAudioLevels().speaker}
+              subscribeAudioLevels={(cb) => voiceSessionStore.subscribeAudioLevels(cb)}
+              startedAt={voice.startedAt}
+              linkPhase={voice.phase === 'starting' ? 'connecting' : undefined}
+              micPrompt={Boolean(voice.micFlatlined)}
+              statusHint={voice.voiceError?.message || voice.inactivityNotice || undefined}
+              playbackSpeed={voicePlaybackSpeed}
+              onChangePlaybackSpeed={handleVoiceSpeedChange}
+              onToggleMicMuted={() => voice.toggleMicMuted()}
+              onToggleSpeakerMuted={() => voice.toggleSpeakerMuted()}
+              onEndSession={() => voice.stopSession()}
+              showCallActions={false}
+              getAudioTime={getActiveVoiceAudioTime}
+            />
+
+            {!isVoiceActiveOnAgent && voice.inactivityNotice ? (
+              <div
+                data-testid="voice-inactivity-notice"
+                role="status"
+                className="kite-voice-inactivity-notice"
+              >
+                <span>{voice.inactivityNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => voice.setInactivityNotice(null)}
+                  className="kite-voice-inactivity-notice__dismiss"
+                >
+                  {t('dismissNoticeGotIt')}
+                </button>
+              </div>
+            ) : null}
 
             <ChatComposer
               threadId={effectiveThreadId}
@@ -1581,7 +1917,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
               threadBranch={gitBranch}
               branches={branches}
               threadWorkspaceId={effectiveWsId ?? null}
-              threadWorkspaceName={effectiveWorkspaceName || 'Local'}
+              threadWorkspaceName={effectiveWorkspaceName || t('localWorkspace')}
               workspaces={composerWorkspaces}
               agents={agents}
               availableCommands={activeThread?.availableCommands}
@@ -1643,7 +1979,17 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
               onStagePaths={onStagePaths}
               onRemoveAttachment={onRemoveAttachment}
               onUpdateConfig={onUpdateConfig}
-              pendingApproval={session?.pendingApprovals[0] ?? activeThread?.pendingApproval}
+              pendingApproval={effectivePendingApproval}
+              approvalDisplay={
+                approvalPlacement === 'inline' && !effectiveIsDraft
+                  ? autoScrollPaused
+                    ? 'slim'
+                    : 'none'
+                  : 'docked'
+              }
+              approvalPlacement={approvalPlacement}
+              onChangeApprovalPlacement={setApprovalPlacement}
+              onJumpToApproval={scrollToBottom}
               onApprovalDecision={onApprovalDecision}
             />
           </motion.div>
@@ -1671,7 +2017,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                 setContextMenu(null);
               }}
             >
-              Rename…
+              {t('contextMenuRename')}
             </div>
             <div
               className="chat-context-menu-item chat-context-menu-item--danger"
@@ -1680,7 +2026,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                 setContextMenu(null);
               }}
             >
-              Archive
+              {t('contextMenuArchive')}
             </div>
           </div>,
           document.querySelector('.app-frame--scaled') ?? document.body
@@ -1712,39 +2058,42 @@ export const AgentChatRail: React.FC<{
   selectedId: string | null;
   onNew: () => void;
   onSelect: (id: string) => void;
-}> = ({ agentName, tabs, selectedId, onNew, onSelect }) => (
-  <aside aria-label={`${agentName} chat history`} className="_rail_33zx5_27">
-    {tabs.length === 0 ? (
-      <p className="_empty_33zx5_631">No chats yet — start one with {agentName}.</p>
-    ) : (
-      <nav aria-label={`${agentName} chats`} className="_list_33zx5_149">
-        <ul>
-          {tabs.map((tab) => {
-            const selected = tab.id === selectedId;
-            return (
-              <li key={tab.id} className={selected ? '_row_33zx5_181 _selected_33zx5_211' : '_row_33zx5_181'}>
-                <button
-                  type="button"
-                  className="_selectButton_33zx5_229"
-                  aria-current={selected ? 'page' : undefined}
-                  onClick={() => onSelect(tab.id)}
-                >
-                  <span className="_title_33zx5_289">{tab.title || 'New chat'}</span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      </nav>
-    )}
-    <button
-      type="button"
-      className="_newButton_33zx5_83"
-      aria-label={`New chat with ${agentName}`}
-      title="New chat"
-      onClick={onNew}
-    >
-      <PlusIcon size={13} strokeWidth={2.5} />
-    </button>
-  </aside>
-);
+}> = ({ agentName, tabs, selectedId, onNew, onSelect }) => {
+  const { t } = useMessages(agentShellHubMessages);
+  return (
+    <aside aria-label={t('chatHistoryAria', { name: agentName })} className="_rail_33zx5_27">
+      {tabs.length === 0 ? (
+        <p className="_empty_33zx5_631">{t('noChatsYet', { name: agentName })}</p>
+      ) : (
+        <nav aria-label={t('agentChatsAria', { name: agentName })} className="_list_33zx5_149">
+          <ul>
+            {tabs.map((tab) => {
+              const selected = tab.id === selectedId;
+              return (
+                <li key={tab.id} className={selected ? '_row_33zx5_181 _selected_33zx5_211' : '_row_33zx5_181'}>
+                  <button
+                    type="button"
+                    className="_selectButton_33zx5_229"
+                    aria-current={selected ? 'page' : undefined}
+                    onClick={() => onSelect(tab.id)}
+                  >
+                    <span className="_title_33zx5_289">{tab.title || t('newChatTitleShort')}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
+      )}
+      <button
+        type="button"
+        className="_newButton_33zx5_83"
+        aria-label={t('newChatWithAgent', { name: agentName })}
+        title={t('newChatTitleShort')}
+        onClick={onNew}
+      >
+        <PlusIcon size={13} strokeWidth={2.5} />
+      </button>
+    </aside>
+  );
+};

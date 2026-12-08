@@ -1,12 +1,18 @@
-export type RoutineTriggerType = 'schedule' | 'cron' | 'webhook' | 'event' | 'manual';
+export type RoutineTriggerType = 'schedule' | 'cron' | 'webhook' | 'event' | 'manual' | 'on_session_open';
 export type RoutinePermissionMode = 'readOnly' | 'auto' | 'fullAccess';
-export type RoutineMode = 'standard' | 'look_around' | 'watch_pr';
+export type RoutinePrecheckExpect = 'zero' | 'nonzero';
+export type RoutineMode = 'standard' | 'look_around' | 'watch_pr' | 'safe_background';
+export type SafeBackgroundPreset = 'commit_safety' | 'reference_cleanup' | 'daily_commits' | 'custom';
+export type RoutineIsolationMode = 'none' | 'worktree';
+export type RoutineCommitPolicy = 'none' | 'local_only_guarded';
+export type RoutineSensitiveApprovalPolicy = 'inherit_strict' | 'always_ask';
 export type RoutineEventKind =
   | 'on_git_commit'
   | 'on_branch_change'
   | 'on_task_state_change'
   | 'on_teammate_message'
-  | 'on_routine_complete';
+  | 'on_routine_complete'
+  | 'on_session_open';
 
 export type RoutineOutputAction =
   | 'notify_desktop'
@@ -18,14 +24,15 @@ export type RoutineCadence =
   | { kind: 'interval'; seconds: number }
   | { kind: 'clock'; hour: number; minute: number; weekdays: number[] | null }
   | { kind: 'cron'; expr: string }
-  | { kind: 'event'; eventKind: RoutineEventKind; debounceSecs?: number; sourceRoutineId?: string | null };
+  | { kind: 'event'; eventKind: RoutineEventKind; debounceSecs?: number; sourceRoutineId?: string | null }
+  | { kind: 'on_session_open' };
 
 export interface RoutineRunRecord {
   runId: string;
   routineId: string;
   agentId: string;
   triggerKind: string;
-  status: 'running' | 'succeeded' | 'failed' | 'skipped' | 'cancelled' | 'quiet' | string;
+  status: 'running' | 'succeeded' | 'failed' | 'skipped' | 'cancelled' | 'quiet' | 'waiting_approval' | string;
   startedAtUnixMs: number;
   finishedAtUnixMs: number | null;
   threadId: string | null;
@@ -33,6 +40,10 @@ export interface RoutineRunRecord {
   changedFilesCount: number;
   retryAttempt: number;
   error: string | null;
+  worktreeBranch?: string | null;
+  worktreePath?: string | null;
+  commitSha?: string | null;
+  approvalItemId?: string | null;
 }
 
 export interface RoutineItem {
@@ -55,9 +66,17 @@ export interface RoutineItem {
   outputActions?: RoutineOutputAction[];
   notifyTeammateId?: string | null;
   precheckCommand?: string | null;
+  precheckExpect?: RoutinePrecheckExpect;
   oneShot?: boolean;
   deadlineUnixMs?: number | null;
   routineMode?: RoutineMode | null;
+  backgroundPreset?: SafeBackgroundPreset | null;
+  isolationMode?: RoutineIsolationMode | null;
+  linkedSkillRefs?: string[];
+  commitPolicy?: RoutineCommitPolicy | null;
+  sensitiveApprovalPolicy?: RoutineSensitiveApprovalPolicy | null;
+  lastRunStatus?: string | null;
+  pendingApprovalItemId?: string | null;
 }
 
 export interface RoutineAgentRevision {
@@ -96,7 +115,13 @@ export interface RoutineDraft {
   outputActions?: RoutineOutputAction[];
   notifyTeammateId?: string | null;
   precheckCommand?: string | null;
+  precheckExpect?: RoutinePrecheckExpect;
   oneShot?: boolean;
   deadlineUnixMs?: number | null;
   routineMode?: RoutineMode | null;
+  backgroundPreset?: SafeBackgroundPreset | null;
+  isolationMode?: RoutineIsolationMode | null;
+  linkedSkillRefs?: string[];
+  commitPolicy?: RoutineCommitPolicy | null;
+  sensitiveApprovalPolicy?: RoutineSensitiveApprovalPolicy | null;
 }

@@ -1,6 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { invokeCommand } from '../../../../lib/ipc';
 import { MicIcon, StopIcon } from '../ChatIcons';
+import { translate } from '../../../../lib/i18n/core';
+import { useMessages } from '../../../../lib/i18n/react';
+import { chatComposerToolsMessages } from '../../../../lib/i18n/messages/chatComposerTools';
 
 export interface ComposerDictationButtonProps {
   running: boolean;
@@ -18,6 +21,7 @@ export const ComposerDictationButton: React.FC<ComposerDictationButtonProps> = (
   onChangePrompt,
   voice,
 }) => {
+  const { t } = useMessages(chatComposerToolsMessages);
   const [dictationAvailability, setDictationAvailability] = useState<{
     canStart: boolean;
     canRequestPermission: boolean;
@@ -51,7 +55,7 @@ export const ComposerDictationButton: React.FC<ComposerDictationButtonProps> = (
           setDictationAvailability({
             canStart: false,
             canRequestPermission: false,
-            guidance: 'Dictation is unavailable on this computer.',
+            guidance: translate(chatComposerToolsMessages, 'dictationUnavailable'),
           });
         }
       });
@@ -83,7 +87,7 @@ export const ComposerDictationButton: React.FC<ComposerDictationButtonProps> = (
       try {
         await invokeCommand('stop_dictation', { id, supportedSchemaVersion: 1 });
       } catch (err: any) {
-        setDictationError(err?.message || 'Error stopping dictation.');
+        setDictationError(err?.message || t('errorStoppingDictation'));
         setDictationState('idle');
         dictationReqIdRef.current = null;
         voice.resumeFromDictation();
@@ -153,7 +157,7 @@ export const ComposerDictationButton: React.FC<ComposerDictationButtonProps> = (
       dictationReqIdRef.current = null;
       setDictationState('idle');
       voice.resumeFromDictation();
-      setDictationError(err?.message || 'Dictation could not start.');
+      setDictationError(err?.message || t('dictationCouldNotStart'));
     }
   };
 
@@ -168,12 +172,12 @@ export const ComposerDictationButton: React.FC<ComposerDictationButtonProps> = (
       onClick={toggleDictation}
       title={
         dictationState === 'recording'
-          ? 'Finish dictation'
+          ? t('finishDictation')
           : dictationState === 'transcribing'
-          ? 'Transcribing…'
-          : dictationError || 'Dictate message'
+          ? t('transcribingEllipsis')
+          : dictationError || t('dictateMessage')
       }
-      aria-label={dictationState === 'recording' ? 'Finish dictation' : 'Dictate message'}
+      aria-label={dictationState === 'recording' ? t('finishDictation') : t('dictateMessage')}
       className={`chat-dictate-control size-8 rounded-control ${
         dictationState === 'recording' ? 'chat-dictate-control--recording' : ''
       }`}

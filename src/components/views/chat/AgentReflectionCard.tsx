@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { loadAgentMind, writeAgentMemory } from '../../../lib/ipc/agents';
 import { reviewAgentLearning } from '../../../lib/ipc/agentLearning';
 import type { ReflectionCandidate } from './types';
+import { useMessages } from '../../../lib/i18n';
+import { chatViewCoreMessages } from '../../../lib/i18n/messages/chatViewCore';
 
 export interface AgentReflectionCardProps {
   candidate: ReflectionCandidate;
@@ -12,6 +14,7 @@ export const AgentReflectionCard: React.FC<AgentReflectionCardProps> = ({
   candidate,
   onDismiss,
 }) => {
+  const { t } = useMessages(chatViewCoreMessages);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -56,7 +59,7 @@ export const AgentReflectionCard: React.FC<AgentReflectionCardProps> = ({
       onDismiss();
     } catch (err: unknown) {
       console.warn('[AgentReflectionCard] Failed to save learning:', err);
-      setError(err instanceof Error ? err.message : 'Could not save to memory.');
+      setError(err instanceof Error ? err.message : t('reflectionSaveError'));
     } finally {
       setSaving(false);
     }
@@ -89,7 +92,7 @@ export const AgentReflectionCard: React.FC<AgentReflectionCardProps> = ({
       onDismiss();
     } catch (err: unknown) {
       console.warn('[AgentReflectionCard] Failed to dismiss learning:', err);
-      setError(err instanceof Error ? err.message : 'Could not dismiss learning.');
+      setError(err instanceof Error ? err.message : t('reflectionDismissError'));
     } finally {
       setSaving(false);
     }
@@ -99,19 +102,19 @@ export const AgentReflectionCard: React.FC<AgentReflectionCardProps> = ({
     <div
       className="mt-3 flex flex-col gap-2 rounded-card border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-3 text-sm shadow-sm"
       role="region"
-      aria-label="Memory reflection suggestion"
+      aria-label={t('reflectionRegionAria')}
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="font-medium text-[var(--text-primary)]">
-            Save learning to agent memory?
+            {t('reflectionSaveQuestion')}
           </div>
           <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
             {candidate.summary || candidate.note}
           </p>
           {(candidate.category || candidate.sourceKind) && (
             <p className="mt-1 text-xs text-[var(--text-secondary)]">
-              {[candidate.category, candidate.sourceKind === 'prompt' ? 'From Prompt' : candidate.sourceKind]
+              {[candidate.category, candidate.sourceKind === 'prompt' ? t('reflectionFromPrompt') : candidate.sourceKind]
                 .filter(Boolean)
                 .join(' · ')}
             </p>
@@ -124,7 +127,7 @@ export const AgentReflectionCard: React.FC<AgentReflectionCardProps> = ({
             disabled={saving}
             onClick={() => void handleDismiss()}
           >
-            Dismiss
+            {t('dismiss')}
           </button>
           <button
             type="button"
@@ -132,7 +135,7 @@ export const AgentReflectionCard: React.FC<AgentReflectionCardProps> = ({
             disabled={saving}
             onClick={() => void handleSave()}
           >
-            {saving ? 'Saving…' : 'Save to memory'}
+            {saving ? t('saving') : t('saveToMemory')}
           </button>
         </div>
       </div>

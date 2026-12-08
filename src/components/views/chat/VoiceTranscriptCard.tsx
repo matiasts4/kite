@@ -1,5 +1,8 @@
 import React from 'react';
 import type { VoiceCallReceipt } from '../../../lib/operator/voice/voiceCallReceipts';
+import type { AppLocale } from '../../../lib/i18n/core';
+import { useMessages } from '../../../lib/i18n/react';
+import { chatComposerToolsMessages } from '../../../lib/i18n/messages/chatComposerTools';
 import { MicIcon } from './ChatIcons';
 import './VoiceTranscriptCard.css';
 
@@ -23,10 +26,10 @@ export function consumePendingVoiceTranscriptRequest(): PendingVoiceTranscriptRe
   return req;
 }
 
-function formatStartedTime(startedAt: number): string {
+function formatStartedTime(startedAt: number, locale: AppLocale): string {
   if (!Number.isFinite(startedAt) || startedAt <= 0) return '';
   try {
-    return new Intl.DateTimeFormat('es', {
+    return new Intl.DateTimeFormat(locale === 'es' ? 'es' : 'en-US', {
       hour: '2-digit',
       minute: '2-digit',
     }).format(new Date(startedAt));
@@ -48,7 +51,8 @@ export const VoiceTranscriptCard: React.FC<VoiceTranscriptCardProps> = ({
   onOpen,
   className = '',
 }) => {
-  const startedLabel = formatStartedTime(receipt.startedAt);
+  const { locale, t } = useMessages(chatComposerToolsMessages);
+  const startedLabel = formatStartedTime(receipt.startedAt, locale);
   const durationLabel = formatCallDuration(receipt.durationMs);
   const hasStructuredSummary = Boolean(
     receipt.summaryLead || (receipt.summaryPoints && receipt.summaryPoints.length > 0)
@@ -77,7 +81,11 @@ export const VoiceTranscriptCard: React.FC<VoiceTranscriptCardProps> = ({
       data-testid="voice-transcript-card"
       className={`kite-voice-transcript-card${className ? ` ${className}` : ''}`}
       onClick={handleOpen}
-      aria-label={`Abrir transcripción de voz${startedLabel ? ` de las ${startedLabel}` : ''}`}
+      aria-label={
+        startedLabel
+          ? t('openVoiceTranscriptAtAria', { time: startedLabel })
+          : t('openVoiceTranscriptAria')
+      }
     >
       <div className="kite-voice-transcript-card__header">
         <div className="kite-voice-transcript-card__identity">
@@ -85,14 +93,14 @@ export const VoiceTranscriptCard: React.FC<VoiceTranscriptCardProps> = ({
             <MicIcon size={14} />
           </span>
           <div className="kite-voice-transcript-card__title-group">
-            <span className="kite-voice-transcript-card__title">Transcripción de voz</span>
+            <span className="kite-voice-transcript-card__title">{t('voiceTranscriptTitle')}</span>
             {startedLabel && (
               <span className="kite-voice-transcript-card__timestamp">{startedLabel}</span>
             )}
             <span className="kite-voice-transcript-card__duration">{durationLabel}</span>
           </div>
         </div>
-        <span className="kite-voice-transcript-card__open-chip">Abrir</span>
+        <span className="kite-voice-transcript-card__open-chip">{t('open')}</span>
       </div>
 
       <div className="kite-voice-transcript-card__body">
@@ -101,7 +109,7 @@ export const VoiceTranscriptCard: React.FC<VoiceTranscriptCardProps> = ({
             data-testid="voice-transcript-summary-pending"
             className="kite-voice-transcript-card__shimmer"
           >
-            Resumiendo llamada…
+            {t('summarizingCallEllipsis')}
           </span>
         ) : hasStructuredSummary ? (
           <>
@@ -127,8 +135,8 @@ export const VoiceTranscriptCard: React.FC<VoiceTranscriptCardProps> = ({
         ) : (
           <p className="kite-voice-transcript-card__fallback">
             {receipt.turnCount === 1
-              ? '1 turno de conversación registrado'
-              : `${receipt.turnCount} turnos de conversación registrados`}
+              ? t('recordedVoiceTurnOne')
+              : t('recordedVoiceTurnsMany', { count: receipt.turnCount })}
           </p>
         )}
       </div>

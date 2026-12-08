@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { useMessages } from '../../../lib/i18n';
+import { agentMemoryAutopilotMessages } from '../../../lib/i18n/messages/agentMemoryAutopilot';
 import type { DryRunEvalReport } from './types';
 
 export interface AgentEvalDrawerProps {
@@ -15,6 +17,7 @@ export const AgentEvalDrawer: React.FC<AgentEvalDrawerProps> = ({
   agentName,
   onClose,
 }) => {
+  const { t } = useMessages(agentMemoryAutopilotMessages);
   const [promptsText, setPromptsText] = useState(
     'Read diff status for src-tauri\nList open tasks and check architecture docs'
   );
@@ -40,7 +43,7 @@ export const AgentEvalDrawer: React.FC<AgentEvalDrawerProps> = ({
       });
       setReport(res);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : typeof err === 'string' ? err : 'Eval failed');
+      setError(err instanceof Error ? err.message : typeof err === 'string' ? err : t('evalFailed'));
     } finally {
       setBusy(false);
     }
@@ -56,17 +59,17 @@ export const AgentEvalDrawer: React.FC<AgentEvalDrawerProps> = ({
       <div
         className="notif-modal-dialog ui-card agent-modal-dialog"
         role="dialog"
-        aria-label={`Dry-Run Eval for ${agentName}`}
+        aria-label={t('evalDialogAria', { agentName })}
       >
         <div className="agent-playbooks__run-header">
           <div>
-            <strong>Dry-Run Eval Testbench — {agentName}</strong>
+            <strong>{t('evalTitle', { agentName })}</strong>
             <p className="agent-knowledge__meta">
-              Compiles charter, active skills, and Knowledge Pack manifest in strict read-only mode (mutating tools blocked).
+              {t('evalDescription')}
             </p>
           </div>
           <button type="button" className="chrome-button" onClick={onClose}>
-            Close
+            {t('close')}
           </button>
         </div>
 
@@ -78,9 +81,9 @@ export const AgentEvalDrawer: React.FC<AgentEvalDrawerProps> = ({
 
         <form onSubmit={(e) => void handleRunEval(e)} className="agent-modal-section">
           <label className="agent-knowledge__field">
-            <span className="ui-eyebrow">Test prompts (one per line)</span>
+            <span className="ui-eyebrow">{t('evalPromptsLabel')}</span>
             <textarea
-              aria-label="Dry-Run test prompts"
+              aria-label={t('evalPromptsAria')}
               rows={3}
               className="ui-field agent-modal-textarea"
               value={promptsText}
@@ -89,7 +92,7 @@ export const AgentEvalDrawer: React.FC<AgentEvalDrawerProps> = ({
           </label>
           <div>
             <button type="submit" className="primary-button" disabled={busy}>
-              {busy ? 'Evaluating...' : 'Run Read-Only Eval'}
+              {busy ? t('evalEvaluating') : t('evalRunButton')}
             </button>
           </div>
         </form>
@@ -98,22 +101,27 @@ export const AgentEvalDrawer: React.FC<AgentEvalDrawerProps> = ({
           <div className="agent-modal-section">
             <div className="agent-readiness__header">
               <div className="agent-knowledge__meta">
-                Prompt size: {report.estimatedPromptTokens} tokens ({report.compiledPromptChars} chars) ·{' '}
-                Passed: {report.passedCases}/{report.totalCases} · Blocked mutations: {report.blockedMutations}
+                {t('evalReportSummary', {
+                  tokens: report.estimatedPromptTokens,
+                  chars: report.compiledPromptChars,
+                  passed: report.passedCases,
+                  total: report.totalCases,
+                  blocked: report.blockedMutations,
+                })}
               </div>
               {typeof report.readinessScore === 'number' ? (
                 <span
                   className="agent-readiness__score-pill"
                   data-strong={report.readinessScore >= 85 ? 'true' : 'false'}
                 >
-                  Readiness Score: {report.readinessScore}/100
+                  {t('evalReadinessScore', { score: report.readinessScore })}
                 </span>
               ) : null}
             </div>
 
             {Array.isArray(report.readinessPillars) && report.readinessPillars.length > 0 ? (
               <div className="ui-card agent-readiness__card">
-                <span className="ui-eyebrow">8-Pillar Readiness Checklist</span>
+                <span className="ui-eyebrow">{t('evalChecklistTitle')}</span>
                 <div className="agent-readiness__pillars">
                   {report.readinessPillars.map((pillar) => (
                     <div
@@ -124,7 +132,7 @@ export const AgentEvalDrawer: React.FC<AgentEvalDrawerProps> = ({
                       <div className="agent-readiness__pillar-top">
                         <strong>{pillar.label}</strong>
                         <span className="agent-readiness__pillar-status">
-                          {pillar.passed ? '✓ Passed' : 'Needs work'} ({pillar.score}/{pillar.maxScore})
+                          {pillar.passed ? t('evalPillarPassed') : t('evalPillarNeedsWork')} ({pillar.score}/{pillar.maxScore})
                         </span>
                       </div>
                       <span className="agent-knowledge__meta">{pillar.hint}</span>
@@ -138,13 +146,19 @@ export const AgentEvalDrawer: React.FC<AgentEvalDrawerProps> = ({
               <div key={i} className="agent-playbooks__node">
                 <div className="agent-playbooks__node-top">
                   <strong>{r.prompt}</strong>
-                  <span className="agent-memory__badge">{r.passed ? 'passed' : 'blocked'}</span>
+                  <span className="agent-memory__badge">
+                    {r.passed ? t('evalResultPassed') : t('evalResultBlocked')}
+                  </span>
                 </div>
                 <span className="agent-knowledge__meta">
-                  Predicted tools: {r.predictedTools.map((t) => `${t.tool} (${t.policy})`).join(', ') || 'none'}
+                  {t('evalPredictedTools', {
+                    tools: r.predictedTools.map((pt) => `${pt.tool} (${pt.policy})`).join(', ') || t('none'),
+                  })}
                 </span>
                 <span className="agent-knowledge__meta">
-                  Matched skills: {r.matchedSkills.join(', ') || 'none'}
+                  {t('evalMatchedSkills', {
+                    skills: r.matchedSkills.join(', ') || t('none'),
+                  })}
                 </span>
                 {r.policyViolations.length > 0 ? (
                   <span className="agent-feedback agent-feedback--error">

@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { AgentsView } from '../AgentsView';
 import { FALLBACK_AGENT_TEMPLATES } from './agentTemplatesCatalog';
 import * as ipc from '../../../lib/ipc';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 vi.mock('../../../lib/ipc', () => ({
   invokeCommand: vi.fn(),
@@ -143,6 +144,7 @@ describe('AgentsView (S4 workspace & places wiring)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.localStorage.clear();
+    resetAppLocaleForTests();
     Object.defineProperty(window, 'innerWidth', {
       configurable: true,
       writable: true,
@@ -161,6 +163,7 @@ describe('AgentsView (S4 workspace & places wiring)', () => {
 
   afterEach(() => {
     window.localStorage.clear();
+    resetAppLocaleForTests();
     Object.defineProperty(window, 'innerWidth', {
       configurable: true,
       writable: true,
@@ -704,5 +707,82 @@ describe('AgentsView (S4 workspace & places wiring)', () => {
       />,
     );
     expect(screen.getByRole('tabpanel', { name: 'My Agents' })).toBeInTheDocument();
+  });
+
+  it('shows the Inspector attention dot when pendingSuggestionsCount > 0 even if needsYouCount is 0 (S3)', async () => {
+    vi.mocked(ipc.invokeCommand).mockImplementation(async (cmd) => {
+      if (cmd === 'load_agent_mind') return mockMind;
+      if (cmd === 'list_agent_work_items') {
+        return {
+          agentId: 'agent-1',
+          items: [],
+          summary: {
+            needsYouCount: 0,
+            snoozedCount: 0,
+            activeItemCount: 0,
+            workingCount: 0,
+            waitingCount: 0,
+            plannedCount: 0,
+            doneCount: 0,
+          },
+        };
+      }
+      if (cmd === 'list_agent_suggestions') {
+        return {
+          agentId: 'agent-1',
+          suggestions: [],
+          dismissedTitles: [],
+          pendingCount: 2,
+        };
+      }
+      return null;
+    });
+
+    render(
+      <AgentsView
+        agents={[mockAgent]}
+        selectedAgentId="agent-1"
+        onSelectAgent={vi.fn()}
+      />
+    );
+
+    const dot = await screen.findByLabelText('2 pending proposals');
+    expect(dot).toHaveClass('agent-header-btn__dot');
+  });
+
+  it('switches AgentsView header, module tabs, and empty state live between en and es', async () => {
+    const user = userEvent.setup();
+    render(
+      <AgentsView
+        agents={[mockAgent]}
+        selectedAgentId="agent-1"
+        onSelectAgent={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: 'Edit agent' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open agent rooms' })).toHaveTextContent('Rooms');
+
+    await user.click(screen.getByRole('button', { name: 'Edit agent' }));
+    expect(screen.getByRole('button', { name: 'Agent Settings' })).toHaveTextContent('Settings');
+    expect(screen.getByRole('button', { name: 'Agent Skills' })).toHaveTextContent('Skills');
+    expect(screen.getByRole('button', { name: 'Agent Memory' })).toHaveTextContent('Memory');
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('button', { name: 'Volver al chat' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Configuración del agente' })).toHaveTextContent('Configuración');
+    expect(screen.getByRole('button', { name: 'Habilidades del agente' })).toHaveTextContent('Habilidades');
+    expect(screen.getByRole('button', { name: 'Memoria del agente' })).toHaveTextContent('Memoria');
+    expect(screen.getByRole('button', { name: 'Elementos del agente' })).toHaveTextContent('Elementos');
+    expect(screen.getByRole('button', { name: 'Sugerencias del agente' })).toHaveTextContent('Sugerencias');
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByRole('button', { name: 'Agent Settings' })).toHaveTextContent('Settings');
   });
 });

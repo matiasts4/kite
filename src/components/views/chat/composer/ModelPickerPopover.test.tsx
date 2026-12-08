@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
+import { act, render, screen, fireEvent, within } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../../../../lib/i18n/core';
 import { ModelPickerPopover } from './ModelPickerPopover';
 import { getAnchoredPopoverCoords } from './anchoredPosition';
 import { subscriptionQuotaManager } from '../../../../lib/quota/quotaManager';
@@ -407,5 +408,58 @@ describe('ModelPickerPopover — Connected Providers Rail & Add Shortcut', () =>
     expect(coords.bottom).toBe(840 - 740 + 8);
     expect(coords.maxHeight).toBe(740 - 8 - 48);
     expect(coords.top).toBeUndefined();
+  });
+
+  it('switches model picker labels and effort options live between en and es', () => {
+    resetAppLocaleForTests('en');
+    const readyOnly: ChatProviderDescriptor[] = [
+      { id: 'antigravity', label: 'Antigravity', transportKind: 'acp', status: 'ready' },
+    ];
+    const decl = declarationFromCatalog({
+      provider: 'antigravity',
+      selectedModel: 'gemini-4-neon',
+      dynamicModels: [
+        {
+          id: 'gemini-4-neon',
+          name: 'Gemini 4 Neon',
+          supportsEffort: true,
+          effortLevels: ['low', 'medium', 'high', 'xhigh'],
+          defaultEffort: 'medium',
+        },
+      ],
+      liveProviders: readyOnly,
+    });
+    render(
+      <ModelPickerPopover
+        provider="antigravity"
+        model="gemini-4-neon"
+        effort="medium"
+        declaration={decl}
+        liveProviders={readyOnly}
+        onSelectModel={vi.fn()}
+        onSelectProvider={vi.fn()}
+        onChangeEffort={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Model' }));
+    expect(screen.getByRole('option', { name: /Automatic/i })).toBeInTheDocument();
+    expect(screen.getByTestId('model-picker-effort-section')).toHaveTextContent(
+      'Balanced reasoning for everyday tasks',
+    );
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('combobox', { name: 'Modelo' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Automático/i })).toBeInTheDocument();
+    expect(screen.getByTestId('model-picker-effort-section')).toHaveTextContent(
+      'Razonamiento equilibrado para tareas cotidianas',
+    );
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 });

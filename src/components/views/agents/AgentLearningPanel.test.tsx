@@ -1,8 +1,9 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { AgentLearningPanel } from './AgentLearningPanel';
+import { AgentLearningPanel, formatLearningSourceLabel } from './AgentLearningPanel';
 import { AgentMemoryTab } from './AgentMemoryTab';
 import { AgentReflectionCard } from '../chat/AgentReflectionCard';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import type {
   AgentLearningRecord,
   AgentLearningSummary,
@@ -101,7 +102,12 @@ const sampleSummary: AgentLearningSummary = {
 
 describe('AgentLearningPanel (S2)', () => {
   beforeEach(() => {
+    resetAppLocaleForTests();
     mockInvokeCommand.mockReset();
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('renders provenance badges, filters, syncs ODDs, jumps to thread, and executes review actions', async () => {
@@ -390,5 +396,38 @@ describe('AgentLearningPanel (S2)', () => {
       });
     });
     expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it('switches live between en and es locales and localizes formatLearningSourceLabel', async () => {
+    mockInvokeCommand.mockResolvedValue({
+      schemaVersion: 1,
+      agentId: 'agent-1',
+      entries: sampleEntries,
+      summary: sampleSummary,
+    });
+
+    render(<AgentLearningPanel agentId="agent-1" agentName="Architect" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('What Architect learned')).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: /Sync ODDs/i })).toBeInTheDocument();
+    expect(formatLearningSourceLabel(sampleEntries[1])).toBe('From Prompt');
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Lo que aprendió Architect')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Sincronizar ODD/i })).toBeInTheDocument();
+    expect(screen.getByText('Desde ODD · proactive-agents-v2.md')).toBeInTheDocument();
+    expect(screen.getByText('Desde prompt')).toBeInTheDocument();
+    expect(formatLearningSourceLabel(sampleEntries[1])).toBe('Desde prompt');
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('What Architect learned')).toBeInTheDocument();
   });
 });

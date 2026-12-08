@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AgentTemplatesGallery } from './AgentTemplatesGallery';
 import { FALLBACK_AGENT_TEMPLATES } from './agentTemplatesCatalog';
@@ -8,6 +8,7 @@ import { AgentCreatePane } from './AgentCreatePane';
 import * as rootIpc from '../../../lib/ipc';
 import * as coreIpc from '../../../lib/ipc/core';
 import * as templatesIpc from '../../../lib/ipc/agentTemplates';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 vi.mock('../../../lib/ipc/core', () => ({
   invokeCommand: vi.fn(),
@@ -21,7 +22,12 @@ vi.mock('../../../lib/ipc', () => ({
 describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetAppLocaleForTests();
     vi.mocked(rootIpc.invokeCommand).mockResolvedValue({ models: [] });
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('filters templates by category chip and keyword search, and navigates via keyboard', async () => {
@@ -37,8 +43,9 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
       />
     );
 
-    // All 20 templates visible initially (including Project Guardian and Evolution Architect)
-    expect(screen.getAllByRole('option')).toHaveLength(20);
+    // All 25 templates visible initially (including 5 Proactive templates, Project Guardian, and Evolution Architect)
+    expect(screen.getAllByRole('option')).toHaveLength(25);
+    expect(screen.getByRole('option', { name: /Workspace Chief of Staff/i })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: /Project Guardian/i })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: /Evolution Architect/i })).toBeInTheDocument();
 
@@ -108,18 +115,227 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
     );
   });
 
-  it('keeps fallback templates repo-agnostic and includes Project Guardian bundled skills', () => {
+  it('renders Proactive category first with 5 templates and wires Activate selected routines on install checkbox', async () => {
+    const user = userEvent.setup();
+    const onInstall = vi.fn();
+
+    render(
+      <AgentTemplatesGallery
+        templates={FALLBACK_AGENT_TEMPLATES}
+        onInstallTemplate={onInstall}
+        onCustomizeInEditor={vi.fn()}
+        onSelectBlankAgent={vi.fn()}
+      />
+    );
+
+    const categoryGroup = screen.getByRole('group', { name: /Template categories/i });
+    const categoryButtons = Array.from(categoryGroup.querySelectorAll('button')).map((btn) =>
+      btn.textContent?.trim(),
+    );
+    expect(categoryButtons).toEqual([
+      'All',
+      'Proactive',
+      'Coding',
+      'Releases',
+      'Support',
+      'Planning',
+      'Ops',
+      'Personal',
+    ]);
+
+    await user.click(screen.getByRole('button', { name: 'Proactive' }));
+    expect(screen.getAllByRole('option')).toHaveLength(5);
+    expect(screen.getByRole('option', { name: /Workspace Chief of Staff/i })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Product & Spec Scout/i })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Hygiene & Commit Steward/i })).toBeInTheDocument();
+    expect(
+      screen.getByRole('option', { name: /Autonomous Delivery Watchdog/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Product Owner/i })).toBeInTheDocument();
+
+    // Posture badges render on Proactive & Autonomous cards and detail pane
+    expect(screen.getByTestId('template-card-posture-workspace-chief-of-staff')).toHaveTextContent('Proactive');
+    expect(screen.getByTestId('template-card-posture-autonomous-delivery-watchdog')).toHaveTextContent('Autonomous');
+    expect(screen.getByTestId('template-detail-posture')).toHaveTextContent('Proactive');
+    expect(screen.getAllByText('Look Around').length).toBeGreaterThanOrEqual(1);
+
+    const activateCheckbox = screen.getByRole('checkbox', {
+      name: /Activate selected routines on install/i,
+    });
+    expect(activateCheckbox).toBeChecked();
+
+    await user.click(activateCheckbox);
+    expect(activateCheckbox).not.toBeChecked();
+
+    await user.click(screen.getByRole('button', { name: /Create from Template/i }));
+    expect(onInstall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        template: expect.objectContaining({ id: 'workspace-chief-of-staff' }),
+        activateRoutinesOnInstall: false,
+      }),
+    );
+
+    await user.click(activateCheckbox);
+    expect(activateCheckbox).toBeChecked();
+
+    await user.click(screen.getByRole('button', { name: /Create from Template/i }));
+    expect(onInstall).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        template: expect.objectContaining({ id: 'workspace-chief-of-staff' }),
+        activateRoutinesOnInstall: true,
+      }),
+    );
+
+    // Selecting Autonomous Delivery Watchdog shows Autonomous badge, Watch PR + Safe Background + worktree tags
+    await user.click(screen.getByRole('option', { name: /Autonomous Delivery Watchdog/i }));
+    expect(screen.getByTestId('template-detail-posture')).toHaveTextContent('Autonomous');
+    expect(screen.getByText('Watch PR')).toBeInTheDocument();
+    expect(screen.getByText('Safe Background')).toBeInTheDocument();
+    expect(screen.getByText('worktree')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: /Activate selected routines on install/i })).toBeChecked();
+
+    // Switching to a standard template resets Activate selected routines on install to false
+    await user.click(screen.getByRole('button', { name: 'All' }));
+    await user.click(screen.getByRole('option', { name: /Ship Guard/i }));
+    const standardActivate = screen.getByRole('checkbox', {
+      name: /Activate selected routines on install/i,
+    });
+    expect(standardActivate).not.toBeChecked();
+    await user.click(screen.getByRole('button', { name: /Create from Template/i }));
+    expect(onInstall).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        template: expect.objectContaining({ id: 'ship-guard' }),
+        activateRoutinesOnInstall: false,
+      }),
+    );
+
+    // Unchecking all starter routines disables the activate checkbox and forces activateRoutinesOnInstall: false
+    await user.click(screen.getByRole('option', { name: /Workspace Chief of Staff/i }));
+    expect(
+      screen.getByRole('checkbox', { name: /Activate selected routines on install/i }),
+    ).toBeChecked();
+    await user.click(
+      screen.getByRole('checkbox', { name: /Include starter routine Workspace Pulse & Blocker Scout/i }),
+    );
+    expect(
+      screen.getByRole('checkbox', { name: /Activate selected routines on install/i }),
+    ).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: /Create from Template/i }));
+    expect(onInstall).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        template: expect.objectContaining({ id: 'workspace-chief-of-staff' }),
+        enabledRoutineIds: [],
+        activateRoutinesOnInstall: false,
+      }),
+    );
+  });
+
+  it('keeps fallback templates repo-agnostic, validates 5 rich Proactive templates, and forwards activateRoutinesOnInstall in AgentCreatePane', async () => {
+    const user = userEvent.setup();
     const guardian = FALLBACK_AGENT_TEMPLATES.find((t) => t.id === 'project-guardian');
     expect(guardian).toBeDefined();
     expect(guardian?.category).toBe('coding');
     expect(guardian?.bundledSkills.map((s) => s.id)).toContain('project-guardian-audit');
 
+    const proactiveTemplates = FALLBACK_AGENT_TEMPLATES.filter((t) => t.category === 'proactive');
+    expect(proactiveTemplates.map((t) => t.id)).toEqual([
+      'workspace-chief-of-staff',
+      'odd-product-scout',
+      'hygiene-commit-steward',
+      'autonomous-delivery-watchdog',
+      'product-owner',
+    ]);
+    const productOwner = proactiveTemplates.find((t) => t.id === 'product-owner');
+    expect(productOwner?.bundledSkills.map((s) => s.id)).toEqual([
+      'product-roadmap-steward',
+      'odd-spec-writer',
+      'proactive-workspace-pulse',
+    ]);
+    expect(productOwner?.suggestedRoutines.map((r) => r.cadence)).toEqual([
+      { kind: 'on_session_open' },
+      { kind: 'interval', seconds: 21600 },
+    ]);
+    expect(productOwner?.toolPolicies).toEqual(
+      expect.objectContaining({
+        campaign: 'allow',
+        tasks: 'allow',
+        memory: 'allow',
+        filesystem_write: 'ask',
+        shell: 'deny',
+      }),
+    );
+    for (const tpl of proactiveTemplates) {
+      expect(['proactive', 'autonomous']).toContain(tpl.proactivePosture);
+      expect(tpl.soulTemplate).toContain('## ');
+      expect(tpl.bundledSkills.length).toBeGreaterThanOrEqual(2);
+      expect(tpl.suggestedRoutines.length).toBeGreaterThanOrEqual(1);
+    }
+
+    const forbiddenRepoPaths = /\.kite\/sanitizer|verify:ipc|verify:design|src-tauri\/|odd\/tasks\/\*\.md|workspace:kite-/;
     for (const tpl of FALLBACK_AGENT_TEMPLATES) {
-      expect(tpl.brief).not.toMatch(/\.kite\/sanitizer|verify:ipc|verify:design/);
+      const textFields = [
+        tpl.name,
+        tpl.roleBadge,
+        tpl.summary,
+        tpl.watches,
+        tpl.does,
+        tpl.reports,
+        tpl.brief,
+        tpl.soulTemplate,
+        ...tpl.bundledSkills.flatMap((s) => [s.name, s.description]),
+        ...tpl.suggestedRoutines.flatMap((r) => [r.name, r.prompt, r.precheckCommand ?? '']),
+      ];
+      for (const field of textFields) {
+        expect(field).not.toMatch(forbiddenRepoPaths);
+      }
+      for (const glob of tpl.knowledgePackGlobs ?? []) {
+        expect(glob).not.toContain('odd/tasks/*.md');
+      }
       for (const ref of tpl.linkedSkillRefs ?? []) {
         expect(ref).not.toMatch(/^workspace:kite-/);
       }
     }
+
+    vi.spyOn(templatesIpc, 'listAgentTemplateCatalog').mockResolvedValue({
+      schemaVersion: 1,
+      categories: [],
+      skills: [],
+      templates: FALLBACK_AGENT_TEMPLATES,
+    });
+    const installSpy = vi
+      .spyOn(templatesIpc, 'installAgentTemplateWithParts')
+      .mockResolvedValue({
+        installed: true,
+        created: true,
+        templateId: 'workspace-chief-of-staff',
+        agentId: 'ag-proactive-1',
+        installedSkillIds: ['proactive-workspace-pulse', 'daily-brief-digest'],
+        seededRoutineIds: ['chief-of-staff-look-around'],
+        soulWritten: true,
+        agent: {
+          id: 'ag-proactive-1',
+          name: 'Workspace Chief of Staff',
+          engine: 'antigravity',
+          avatar: null,
+          createdAtUnixMs: 1,
+          pinned: false,
+          order: 0,
+        },
+      });
+
+    render(<AgentCreatePane agents={[]} onCreated={vi.fn()} onCancel={vi.fn()} />);
+    await user.click(screen.getByRole('button', { name: 'Proactive' }));
+    await user.click(screen.getByRole('button', { name: /Create from Template/i }));
+
+    await waitFor(() => {
+      expect(installSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          templateId: 'workspace-chief-of-staff',
+          activateRoutinesOnInstall: true,
+          confirmedByBuilder: true,
+        }),
+      );
+    });
   });
 
   it('switches cleanly between Templates Gallery and Custom / AI Draft in AgentCreatePane', async () => {
@@ -273,5 +489,34 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
     await user.click(screen.getByRole('button', { name: /Dismiss/i }));
     expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId('agent-offer-card')).not.toBeInTheDocument();
+  });
+
+  it('switches template gallery categories, contract labels, and creation pane labels live between en and es', async () => {
+    render(
+      <AgentCreatePane agents={[]} onCreated={vi.fn()} onCancel={vi.fn()} />
+    );
+
+    expect(screen.getByRole('tab', { name: 'Templates Gallery' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Custom / AI Draft' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create from Template' })).toBeInTheDocument();
+    expect(screen.getByText('Watches')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('tab', { name: 'Galería de plantillas' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Personalizado / Borrador IA' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Crear desde plantilla' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Agente en blanco' })).toBeInTheDocument();
+    expect(screen.getByText('Supervisa')).toBeInTheDocument();
+    expect(screen.getByText('Hace')).toBeInTheDocument();
+    expect(screen.getByText('Informa')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByRole('button', { name: 'Create from Template' })).toBeInTheDocument();
   });
 });

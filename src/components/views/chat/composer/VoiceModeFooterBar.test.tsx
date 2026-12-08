@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../../../../lib/i18n/core';
 import { VoiceModeFooterBar } from './VoiceModeFooterBar';
 import { voiceSessionStore } from '../../../../lib/operator/voice/voiceSessionStore';
 import { ttsNarrator } from '../../../../lib/operator/ttsNarrator';
@@ -13,10 +14,15 @@ vi.mock('../../../../lib/operator/ttsNarrator', () => ({
 
 describe('VoiceModeFooterBar — Component Unit Tests', () => {
   beforeEach(() => {
+    resetAppLocaleForTests('es');
     voiceSessionStore.stopSession();
     voiceSessionStore.setMicMuted(false);
     voiceSessionStore.setSpeakerMuted(false);
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('hides Zed assistant and TTS pills inside Threads while showing live Spanish voice status (S2, S7)', () => {
@@ -327,5 +333,24 @@ describe('VoiceModeFooterBar — Component Unit Tests', () => {
     act(() => {
       voiceSessionStore.setVoiceError(null);
     });
+  });
+
+  it('switches status pill and action labels live between en and es', () => {
+    resetAppLocaleForTests('en');
+    voiceSessionStore.startSession('thread-test-i18n', 'thread');
+
+    render(<VoiceModeFooterBar threadId="thread-test-i18n" hasDraftText={true} />);
+
+    expect(screen.getByTestId('voice-live-status-pill')).toHaveTextContent('Listening live');
+    expect(screen.getByLabelText('End voice session')).toBeInTheDocument();
+    expect(screen.getByLabelText('Send to voice session')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByTestId('voice-live-status-pill')).toHaveTextContent('Escuchando en vivo');
+    expect(screen.getByLabelText('Finalizar sesión de voz')).toBeInTheDocument();
+    expect(screen.getByLabelText('Enviar a la sesión de voz')).toBeInTheDocument();
   });
 });

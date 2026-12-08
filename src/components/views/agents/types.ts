@@ -134,6 +134,7 @@ export interface FullAgentProfile extends AgentProfile {
   maxTurnsPerRun?: number | null;
   maxDurationSecs?: number | null;
   failoverEngines?: string[];
+  sensitivePathRules?: string[];
   knowledgePacks?: KnowledgePackConfig[];
   linkedSkillRefs?: string[];
 }

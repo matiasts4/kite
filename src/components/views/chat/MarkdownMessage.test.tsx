@@ -1,15 +1,20 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 import { MarkdownMessage, isFileHref, isFilePathCandidate } from './MarkdownMessage';
 import * as filePreviewNav from '../../../lib/filePreviewNav';
 import * as sidecarNav from '../../../lib/sidecarNav';
 import * as terminalLinkNav from '../../../lib/terminalLinkNav';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 describe('MarkdownMessage sidecar:// URI handling', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     sidecarNav.clearKnownSidecars();
     sidecarNav.consumePendingSidecarRequest();
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('excludes sidecar:// URIs from isFileHref while keeping real file links', () => {
@@ -156,5 +161,24 @@ describe('MarkdownMessage sidecar:// URI handling', () => {
     fireEvent.click(screen.getByRole('link', { name: 'Local App' }));
     expect(openBrowserSpy).not.toHaveBeenCalled();
     terminalLinkNav.setOpenLinksInBuiltInBrowser(true);
+  });
+
+  it('switches code block copy button and file path tooltips live between English and Spanish', () => {
+    const { container } = render(
+      <MarkdownMessage
+        workspaceId="ws-i18n"
+        text={'Check src/App.tsx\n\n```ts\nconst x = 1;\n```'}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument();
+    expect(container.querySelector('.md-path')).toHaveAttribute('title', 'Ctrl + Click to open in Files');
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('button', { name: 'Copiar' })).toBeInTheDocument();
+    expect(container.querySelector('.md-path')).toHaveAttribute('title', 'Ctrl + clic para abrir en Archivos');
   });
 });

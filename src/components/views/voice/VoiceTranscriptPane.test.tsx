@@ -5,14 +5,17 @@ import {
   type VoiceCallReceipt,
 } from '../../../lib/operator/voice/voiceCallReceipts';
 import { VoiceTranscriptPane } from './VoiceTranscriptPane';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 describe('VoiceTranscriptPane (S7)', () => {
   beforeEach(() => {
     localStorage.clear();
+    resetAppLocaleForTests('es');
     vi.clearAllMocks();
   });
 
   afterEach(() => {
+    resetAppLocaleForTests();
     vi.restoreAllMocks();
   });
 
@@ -80,7 +83,7 @@ describe('VoiceTranscriptPane (S7)', () => {
     render(<VoiceTranscriptPane callId="call_pane_1" />);
 
     expect(await screen.findByText('Transcripción de voz')).toBeInTheDocument();
-    expect(screen.getByText('Realtime · Gemini Live')).toBeInTheDocument();
+    expect(screen.getByText('Tiempo real · Gemini Live')).toBeInTheDocument();
     expect(screen.getByText('45 s')).toBeInTheDocument();
     expect(screen.getByText('Revisión de cambios y delegación al Thinker.')).toBeInTheDocument();
 
@@ -144,7 +147,7 @@ describe('VoiceTranscriptPane (S7)', () => {
 
     render(<VoiceTranscriptPane threadId="thr-live" />);
 
-    expect(await screen.findByText('Cascaded')).toBeInTheDocument();
+    expect(await screen.findByText('En cascada')).toBeInTheDocument();
     expect(screen.getByText('Resumiendo llamada…')).toBeInTheDocument();
     expect(screen.getByText('Hola Argos')).toBeInTheDocument();
 
@@ -267,7 +270,7 @@ describe('VoiceTranscriptPane (S7)', () => {
 
     render(<VoiceTranscriptPane />);
 
-    expect(await screen.findByText('Realtime · OpenAI')).toBeInTheDocument();
+    expect(await screen.findByText('Tiempo real · OpenAI')).toBeInTheDocument();
     expect(screen.getByText('Última llamada global')).toBeInTheDocument();
   });
 
@@ -287,7 +290,54 @@ describe('VoiceTranscriptPane (S7)', () => {
 
     render(<VoiceTranscriptPane callId="call_elevenlabs_rt_1" />);
 
-    expect(await screen.findByText('Realtime · ElevenLabs')).toBeInTheDocument();
+    expect(await screen.findByText('Tiempo real · ElevenLabs')).toBeInTheDocument();
     expect(screen.getByText('Sesión con ElevenLabs Realtime.')).toBeInTheDocument();
+  });
+
+  it('switches live between en and es locales', async () => {
+    act(() => {
+      resetAppLocaleForTests('en');
+    });
+
+    await saveVoiceCallReceipt({
+      callId: 'call_bilingual_1',
+      startedAt: 1_700_000_300_000,
+      endedAt: 1_700_000_315_000,
+      durationMs: 15_000,
+      turnCount: 1,
+      toolsExecuted: [],
+      boundThreadId: 'thr-bi-1',
+      transport: 'realtime',
+      realtimeProvider: 'gemini_live',
+      summaryPending: true,
+      turnsSnapshot: [
+        {
+          turnId: 'tb-1',
+          userPrompt: 'Hello',
+          reply: 'Hi there',
+          createdAt: 1_700_000_301_000,
+          durationMs: 1800,
+          delegatedThreadId: 'thr-sub-bi',
+        },
+      ],
+    });
+
+    render(<VoiceTranscriptPane callId="call_bilingual_1" />);
+
+    expect(await screen.findByText('Voice transcript')).toBeInTheDocument();
+    expect(screen.getByText('Realtime · Gemini Live')).toBeInTheDocument();
+    expect(screen.getByText('Summarizing call…')).toBeInTheDocument();
+    expect(screen.getByText('Worked 1.8 s')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Copy transcript' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Transcripción de voz')).toBeInTheDocument();
+    expect(screen.getByText('Tiempo real · Gemini Live')).toBeInTheDocument();
+    expect(screen.getByText('Resumiendo llamada…')).toBeInTheDocument();
+    expect(screen.getByText('Trabajó 1.8 s')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Copiar transcripción' })).toBeInTheDocument();
   });
 });

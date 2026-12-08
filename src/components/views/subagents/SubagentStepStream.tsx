@@ -9,6 +9,8 @@ import {
   FileText,
 } from 'lucide-react';
 import { openDiffsInRightDock } from '../../../lib/diffPreviewNav';
+import { useMessages } from '../../../lib/i18n';
+import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import {
   buildTranscriptScrollKeys,
   useTranscriptLiveEdge,
@@ -85,6 +87,7 @@ export const SubagentStepStream: React.FC<SubagentStepStreamProps> = ({
   actionError,
   onJumpToParent,
 }) => {
+  const { t } = useMessages(subagentsCampaignsMessages);
   const [copiedOutput, setCopiedOutput] = React.useState(false);
   const copyTimerRef = React.useRef<number | null>(null);
 
@@ -213,10 +216,9 @@ export const SubagentStepStream: React.FC<SubagentStepStreamProps> = ({
           data-testid="subagent-failure-card"
           role="status"
         >
-          <strong>Subagent execution failed</strong>
+          <strong>{t('subagentExecutionFailed')}</strong>
           <span>
-            {humanizeActivityText(activeRun.latestActivity) ||
-              'The subagent exited with an error. Check provider credentials, model availability, or CLI arguments.'}
+            {humanizeActivityText(activeRun.latestActivity) || t('subagentFailedFallback')}
           </span>
         </div>
       )}
@@ -244,7 +246,7 @@ export const SubagentStepStream: React.FC<SubagentStepStreamProps> = ({
                 >
                   <span className="subagent-brief-card__label">
                     <FileText size={12} aria-hidden="true" />
-                    <span>Task Brief</span>
+                    <span>{t('taskBriefLabel')}</span>
                   </span>
                   <span className="subagent-brief-card__chevron">
                     <ChevronDown
@@ -270,24 +272,26 @@ export const SubagentStepStream: React.FC<SubagentStepStreamProps> = ({
               <div className="subagent-inspector__empty">
                 {normalizedStatus === 'failed' ? (
                   <>
-                    <strong>No steps captured before failure</strong>
+                    <strong>{t('noStepsBeforeFailure')}</strong>
                     <span>
-                      {humanizeActivityText(activeRun.latestActivity) || 'The subagent failed before producing transcript items.'}
+                      {humanizeActivityText(activeRun.latestActivity) || t('failedBeforeTranscript')}
                     </span>
                   </>
                 ) : !isRunActive(activeRun.status) ? (
                   <>
                     <strong>
-                      {normalizedStatus === 'killed' ? 'Subagent stopped' : 'Subagent settled'}
+                      {normalizedStatus === 'killed'
+                        ? t('subagentStoppedTitle')
+                        : t('subagentSettledTitle')}
                     </strong>
                     <span>
-                      {humanizeActivityText(activeRun.latestActivity) || 'No individual step items were recorded for this run.'}
+                      {humanizeActivityText(activeRun.latestActivity) || t('noStepItemsRecorded')}
                     </span>
                   </>
                 ) : (
                   <>
-                    <strong>Waiting for subagent steps…</strong>
-                    <span>{humanizeActivityText(activeRun.latestActivity) || 'Starting subagent execution.'}</span>
+                    <strong>{t('waitingForStepsTitle')}</strong>
+                    <span>{humanizeActivityText(activeRun.latestActivity) || t('startingSubagentBody')}</span>
                   </>
                 )}
               </div>
@@ -379,7 +383,7 @@ export const SubagentStepStream: React.FC<SubagentStepStreamProps> = ({
             onClick={scrollToBottom}
           >
             <ArrowDown size={12} aria-hidden="true" />
-            <span>Jump to latest</span>
+            <span>{t('jumpToLatest')}</span>
           </button>
         )}
       </div>
@@ -397,17 +401,23 @@ export const SubagentStepStream: React.FC<SubagentStepStreamProps> = ({
       >
         <div className="subagent-inspector__readonly-info">
           <span className="subagent-inspector__readonly-label">
-            Read-only subagent thread
+            {t('readOnlySubagentThread')}
           </span>
           <span className="subagent-inspector__readonly-telemetry">
             <span className="subagent-inspector__telemetry-item">
-              {stepCount} {stepCount === 1 ? 'step' : 'steps'}
+              {stepCount} {stepCount === 1 ? t('stepSingular') : t('stepPlural')}
             </span>
             {changedFiles.length > 0 && (
               <span
                 className="subagent-inspector__telemetry-item subagent-inspector__telemetry-diff"
                 data-testid="subagent-footer-diff"
-                title={`${changedFiles.length} changed ${changedFiles.length === 1 ? 'file' : 'files'}`}
+                title={t('changedFilesTitle', {
+                  count: changedFiles.length,
+                  unit:
+                    changedFiles.length === 1
+                      ? t('changedFileSingular')
+                      : t('changedFilePlural'),
+                })}
               >
                 <span className="subagent-diff-add">+{totalAdded}</span>
                 <span className="subagent-diff-del">-{totalRemoved}</span>
@@ -417,9 +427,12 @@ export const SubagentStepStream: React.FC<SubagentStepStreamProps> = ({
               <span
                 className="subagent-inspector__telemetry-item"
                 data-testid="subagent-footer-tokens"
-                title={`${inputTokens.toLocaleString()} input · ${outputTokens.toLocaleString()} output tokens`}
+                title={t('tokensTooltip', {
+                  input: inputTokens.toLocaleString(),
+                  output: outputTokens.toLocaleString(),
+                })}
               >
-                {formatCompactTokens(totalTokens)} tok
+                {t('tokensShort', { tokens: formatCompactTokens(totalTokens) })}
               </span>
             )}
           </span>
@@ -428,13 +441,13 @@ export const SubagentStepStream: React.FC<SubagentStepStreamProps> = ({
           <button
             type="button"
             className="subagent-inspector__readonly-action"
-            aria-label={copiedOutput ? 'Copied output' : 'Copy output'}
+            aria-label={copiedOutput ? t('copiedOutputAria') : t('copyOutputAria')}
             disabled={!latestAssistantText}
             onClick={handleCopyOutput}
-            title={latestAssistantText ? 'Copy latest assistant output' : 'No assistant output yet'}
+            title={latestAssistantText ? t('copyOutputTitle') : t('noOutputYetTitle')}
           >
             {copiedOutput ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
-            <span>{copiedOutput ? 'Copied' : 'Copy output'}</span>
+            <span>{copiedOutput ? t('copiedLabel') : t('copyOutputLabel')}</span>
           </button>
           {changedFiles.length > 0 && (
             <button
@@ -448,7 +461,7 @@ export const SubagentStepStream: React.FC<SubagentStepStreamProps> = ({
               }
             >
               <FileDiff size={11} aria-hidden="true" />
-              <span>Open diffs</span>
+              <span>{t('openDiffsLabel')}</span>
             </button>
           )}
           {onJumpToParent && (
@@ -458,7 +471,7 @@ export const SubagentStepStream: React.FC<SubagentStepStreamProps> = ({
               onClick={onJumpToParent}
             >
               <CornerUpLeft size={11} aria-hidden="true" />
-              <span>Focus main thread</span>
+              <span>{t('focusMainThreadLabel')}</span>
             </button>
           )}
         </div>

@@ -6,6 +6,25 @@ import { ChatMode } from '../types';
 import { DriverChoice } from '../../../../lib/session/types';
 import { CheckIcon } from '../ChatIcons';
 import { ComposerControl, ComposerControlChevron } from './ComposerControl';
+import { useMessages } from '../../../../lib/i18n/react';
+import {
+  chatComposerToolsMessages,
+  type ChatComposerToolsKey,
+} from '../../../../lib/i18n/messages/chatComposerTools';
+
+const PERMISSION_STANDARD_LABEL_KEYS: Record<string, { defaultEn: string; key: ChatComposerToolsKey }> = {
+  fullAccess: { defaultEn: 'Full access', key: 'permFullAccessLabel' },
+  acceptEdits: { defaultEn: 'Accept edits', key: 'permAcceptEditsLabel' },
+  ask: { defaultEn: 'Ask before edits', key: 'permAskBeforeEditsLabel' },
+  readOnly: { defaultEn: 'Read only', key: 'permReadOnlyLabel' },
+};
+
+const PERMISSION_STANDARD_DETAIL_KEYS: Record<string, { defaultEn: string; key: ChatComposerToolsKey }> = {
+  fullAccess: { defaultEn: 'Edits and commands run without asking.', key: 'permFullAccessDetail' },
+  acceptEdits: { defaultEn: 'File edits auto-apply; commands ask first.', key: 'permAcceptEditsDetail' },
+  ask: { defaultEn: 'Asks before editing files or running commands.', key: 'permAskBeforeEditsDetail' },
+  readOnly: { defaultEn: 'Read and inspect only; nothing gets modified.', key: 'permReadOnlyDetail' },
+};
 import {
   anchoredPopoverPositionStyle,
   getAnchoredPopoverCoords,
@@ -52,14 +71,29 @@ export const PermissionPickerPopover: React.FC<PermissionPickerPopoverProps> = (
   disabled = false,
   onSelectPermission,
 }) => {
+  const { t } = useMessages(chatComposerToolsMessages);
   const [isOpen, setIsOpen] = useState(false);
   const [coords, setCoords] = useState<PopoverCoords | null>(null);
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
 
+  const localizePermLabel = (choice: DriverChoice | undefined, fallbackId: string): string => {
+    const id = choice?.id ?? fallbackId;
+    const raw = choice?.label || fallbackId;
+    const std = PERMISSION_STANDARD_LABEL_KEYS[id];
+    if (std && raw === std.defaultEn) return t(std.key);
+    return raw;
+  };
+  const localizePermDetail = (choice: DriverChoice): string | undefined => {
+    if (!choice.detail) return choice.detail;
+    const std = PERMISSION_STANDARD_DETAIL_KEYS[choice.id];
+    if (std && choice.detail === std.defaultEn) return t(std.key);
+    return choice.detail;
+  };
+
   const activePermission = permissions.find((p) => p.id === threadMode);
-  const permissionLabel = activePermission?.label || threadMode;
+  const permissionLabel = localizePermLabel(activePermission, threadMode);
   const modeTone = getPermissionModeTone(threadMode);
 
   const updatePosition = useCallback(() => {
@@ -108,9 +142,9 @@ export const PermissionPickerPopover: React.FC<PermissionPickerPopoverProps> = (
       <ComposerControl
         ref={triggerRef}
         role="combobox"
-        aria-label="Permission"
+        aria-label={t('permissionAria')}
         aria-expanded={isOpen}
-        title={permissionReason || `Permission mode: ${permissionLabel}`}
+        title={permissionReason || t('permissionModeTitle', { mode: permissionLabel })}
         disabled={disabled || !permissionDeclared}
         data-state={isOpen ? 'open' : 'closed'}
         data-testid="composer-permission-trigger"
@@ -135,7 +169,7 @@ export const PermissionPickerPopover: React.FC<PermissionPickerPopoverProps> = (
           <div
             ref={panelRef}
             role="dialog"
-            aria-label="Permission mode"
+            aria-label={t('permissionModeAria')}
             className="kite-floating-card kite-context-menu"
             style={composerMenuStyle(anchoredPopoverPositionStyle(coords, PANEL_WIDTH))}
           >
@@ -149,11 +183,13 @@ export const PermissionPickerPopover: React.FC<PermissionPickerPopoverProps> = (
                 letterSpacing: '0.04em',
               }}
             >
-              Permission Mode
+              {t('permissionModeHeading')}
             </div>
             <div className="kite-context-menu-list">
               {permissions.map((p) => {
                 const isSelected = p.id === threadMode;
+                const rowLabel = localizePermLabel(p, p.id);
+                const rowDetail = localizePermDetail(p);
                 return (
                   <button
                     key={p.id}
@@ -170,11 +206,11 @@ export const PermissionPickerPopover: React.FC<PermissionPickerPopoverProps> = (
                     {renderPermissionIcon(p.id)}
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0, flex: 1, textAlign: 'left' }}>
                       <span style={{ fontSize: '0.75rem', fontWeight: 500, color: 'var(--text-primary)' }}>
-                        {p.label}
+                        {rowLabel}
                       </span>
-                      {p.detail && (
+                      {rowDetail && (
                         <span style={{ fontSize: '0.6875rem', color: 'var(--text-secondary)' }}>
-                          {p.detail}
+                          {rowDetail}
                         </span>
                       )}
                     </div>

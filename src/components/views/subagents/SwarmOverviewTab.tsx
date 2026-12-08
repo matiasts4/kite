@@ -13,6 +13,8 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { PACK_CHARACTERS } from '../../../lib/packCharacters';
+import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import type {
   SubagentRun,
   SwarmBoardPost,
@@ -56,12 +58,28 @@ const THEME_TOKENS = [
   '--font-sans', '--font-mono',
 ];
 
-function threadToneLabel(tone: SwarmTerritoryCell['aggregateTone']): string {
-  if (tone === 'bad') return 'blocked';
-  if (tone === 'warn') return 'waiting';
-  if (tone === 'busy') return 'running';
-  if (tone === 'ok') return 'done';
-  return 'standing by';
+function threadToneLabel(tone: SwarmTerritoryCell['aggregateTone'], locale: AppLocale): string {
+  if (tone === 'bad') return translate(subagentsCampaignsMessages, 'toneBlocked', undefined, locale);
+  if (tone === 'warn') return translate(subagentsCampaignsMessages, 'toneWaiting', undefined, locale);
+  if (tone === 'busy') return translate(subagentsCampaignsMessages, 'toneRunning', undefined, locale);
+  if (tone === 'ok') return translate(subagentsCampaignsMessages, 'toneDone', undefined, locale);
+  return translate(subagentsCampaignsMessages, 'toneStandingBy', undefined, locale);
+}
+
+function workstreamStateLabel(state: SwarmLivingWorkstream['state'], locale: AppLocale): string {
+  if (state === 'running') return translate(subagentsCampaignsMessages, 'toneRunning', undefined, locale);
+  if (state === 'blocked') return translate(subagentsCampaignsMessages, 'toneBlocked', undefined, locale);
+  if (state === 'done') return translate(subagentsCampaignsMessages, 'toneDone', undefined, locale);
+  return translate(subagentsCampaignsMessages, 'statusQueued', undefined, locale).toLowerCase();
+}
+
+function localizeCellTitle(cell: SwarmTerritoryCell, locale: AppLocale): string {
+  if (cell.id === '_working') return translate(subagentsCampaignsMessages, 'statusWorking', undefined, locale);
+  if (cell.id === '_waiting') return translate(subagentsCampaignsMessages, 'statusWaiting', undefined, locale);
+  if (cell.id === '_resting') return translate(subagentsCampaignsMessages, 'statusStandingBy', undefined, locale);
+  if (cell.id === '_done') return translate(subagentsCampaignsMessages, 'statusDone', undefined, locale);
+  if (cell.id === '_other') return translate(subagentsCampaignsMessages, 'territoryOtherTitle', undefined, locale);
+  return cell.title;
 }
 
 function findNarratorMember(members: SwarmMember[]): SwarmMember | null {
@@ -72,21 +90,58 @@ function findNarratorMember(members: SwarmMember[]): SwarmMember | null {
   return pool[pool.length - 1] ?? null;
 }
 
-function resolveNarratorStatus(narrator: SwarmMember | null, headSeq: number, viewJson?: SwarmOverviewView | null) {
+function resolveNarratorStatus(
+  narrator: SwarmMember | null,
+  headSeq: number,
+  locale: AppLocale,
+  viewJson?: SwarmOverviewView | null,
+) {
   const asOfSeq = Math.max(viewJson?.as_of_seq ?? 0, narrator?.lastReadSeq ?? 0);
   const state = (narrator?.state ?? '').toLowerCase();
   const isWorking = state === 'working';
   const isStale = !isWorking && headSeq > 0 && headSeq - asOfSeq >= STALE_SEQ_THRESHOLD;
-  if (!narrator) return { label: 'auto', toneClass: 'swarm-overview__badge--watching', isStale, asOfSeq };
-  if (isWorking) return { label: 'updating', toneClass: 'swarm-overview__badge--updating', isStale: false, asOfSeq };
+  if (!narrator) {
+    return {
+      label: translate(subagentsCampaignsMessages, 'narratorAuto', undefined, locale),
+      toneClass: 'swarm-overview__badge--watching',
+      isStale,
+      asOfSeq,
+    };
+  }
+  if (isWorking) {
+    return {
+      label: translate(subagentsCampaignsMessages, 'narratorUpdating', undefined, locale),
+      toneClass: 'swarm-overview__badge--updating',
+      isStale: false,
+      asOfSeq,
+    };
+  }
   if (narrator.failureKind) {
-    const kind = narrator.failureKind.toLowerCase() === 'quota' ? 'quota' : 'error';
-    return { label: `paused: ${kind}`, toneClass: 'swarm-overview__badge--paused', isStale, asOfSeq };
+    const kind =
+      narrator.failureKind.toLowerCase() === 'quota'
+        ? translate(subagentsCampaignsMessages, 'narratorQuotaKind', undefined, locale)
+        : translate(subagentsCampaignsMessages, 'narratorErrorKind', undefined, locale);
+    return {
+      label: translate(subagentsCampaignsMessages, 'narratorPaused', { kind }, locale),
+      toneClass: 'swarm-overview__badge--paused',
+      isStale,
+      asOfSeq,
+    };
   }
   if (state === 'stopped' || state === 'killed') {
-    return { label: 'stopped', toneClass: 'swarm-overview__badge--stopped', isStale, asOfSeq };
+    return {
+      label: translate(subagentsCampaignsMessages, 'narratorStopped', undefined, locale),
+      toneClass: 'swarm-overview__badge--stopped',
+      isStale,
+      asOfSeq,
+    };
   }
-  return { label: 'watching', toneClass: 'swarm-overview__badge--watching', isStale, asOfSeq };
+  return {
+    label: translate(subagentsCampaignsMessages, 'narratorWatching', undefined, locale),
+    toneClass: 'swarm-overview__badge--watching',
+    isStale,
+    asOfSeq,
+  };
 }
 
 function isSafeExternalUrl(raw: string): boolean {
@@ -160,6 +215,7 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
   onOpenFilePath,
   onSendFeedback,
 }) => {
+  const { locale, t } = useMessages(subagentsCampaignsMessages);
   const [plainView, setPlainView] = useState(false);
   const [feedbackDraft, setFeedbackDraft] = useState('');
   const [iframeHeight, setIframeHeight] = useState<number | null>(null);
@@ -182,8 +238,8 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
   const headSeq = useMemo(() => posts.reduce((max, p) => (p.seq > max ? p.seq : max), 0), [posts]);
   const narrator = useMemo(() => findNarratorMember(members), [members]);
   const status = useMemo(
-    () => resolveNarratorStatus(narrator, headSeq, swarmState.viewJson),
-    [narrator, headSeq, swarmState.viewJson],
+    () => resolveNarratorStatus(narrator, headSeq, locale, swarmState.viewJson),
+    [narrator, headSeq, locale, swarmState.viewJson],
   );
 
   const hasViewHtml = Boolean(swarmState.viewHtml && swarmState.viewHtml.trim());
@@ -289,7 +345,7 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
         return (
           <button key={`${keyPrefix}-o-${idx}`} type="button" className="swarm-overview__mini-btn" onClick={() => openMemberByName(clean)}>
             <ArrowUpRight size={11} strokeWidth={1.75} aria-hidden="true" />
-            <span>{action.label || `Open @${clean}`}</span>
+            <span>{action.label || t('openMemberLabel', { name: clean })}</span>
           </button>
         );
       }
@@ -318,7 +374,7 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
         return (
           <a key={`${keyPrefix}-u-${idx}`} className="swarm-overview__mini-btn" href={target} target="_blank" rel="noopener noreferrer">
             <ArrowUpRight size={11} strokeWidth={1.75} aria-hidden="true" />
-            <span>{action.label || 'Open link'}</span>
+            <span>{action.label || t('openLinkLabel')}</span>
           </a>
         );
       }
@@ -358,10 +414,10 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
   const systemAttention = Array.isArray(swarmState.systemAttention) ? swarmState.systemAttention : [];
   const updatedTime = formatPostTime(swarmState.viewUpdatedAtUnixMs);
   const freshnessText = updatedTime
-    ? `read #${status.asOfSeq} · updated ${updatedTime}`
+    ? t('freshnessWithTime', { seq: status.asOfSeq, time: updatedTime })
     : view?.updated_at
-      ? `read #${status.asOfSeq} · updated ${view.updated_at}`
-      : `read #${status.asOfSeq}`;
+      ? t('freshnessWithTime', { seq: status.asOfSeq, time: view.updated_at })
+      : t('freshnessSeqOnly', { seq: status.asOfSeq });
 
   const formationMembers = useMemo(
     () => [...model.activeWorkers, ...model.standbyWorkers],
@@ -403,7 +459,22 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
     ];
   }, [formationMembers]);
 
-  const goalTitle = model.goal?.title || model.headline || model.title || 'Swarm Overview';
+  const goalTitle = model.goal?.title || model.headline || model.title || t('swarmOverviewFallbackTitle');
+  const localizedPhaseLabel =
+    model.phaseLabel === 'Done'
+      ? t('statusDone')
+      : model.phaseLabel === 'In progress'
+        ? t('phaseInProgress')
+        : model.phaseLabel === 'Standing by'
+          ? t('statusStandingBy')
+          : model.phaseLabel;
+  const localizedCoordStatus = model.coordinator.liveActivity
+    ? model.coordinator.liveActivity === 'Coordinating active pack workers'
+      ? t('coordLiveFallback')
+      : model.coordinator.liveActivity
+    : model.coordinator.nowLine === 'Coordinating La Manada'
+      ? t('coordNowFallback')
+      : model.coordinator.nowLine;
   const goalSummary =
     model.goal?.line ||
     (model.goal?.title && model.headline && model.headline !== model.goal.title ? model.headline : '') ||
@@ -457,7 +528,9 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
     <div key={ws.id ?? `ws-${idx}`} className="swarm-overview__row">
       <div className="swarm-overview__row-top">
         <span className="swarm-overview__row-title">{ws.title}</span>
-        <span className={`swarm-overview__state-pill swarm-overview__state-pill--${ws.state === 'running' ? 'active' : ws.state}`}>{ws.state}</span>
+        <span className={`swarm-overview__state-pill swarm-overview__state-pill--${ws.state === 'running' ? 'active' : ws.state}`}>
+          {workstreamStateLabel(ws.state, locale)}
+        </span>
       </div>
       {ws.note && <div className={`swarm-overview__row-note${ws.state === 'running' ? ' pack-shimmer-text' : ''}`}>{ws.note}</div>}
       <div className="swarm-overview__refs">
@@ -490,7 +563,7 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
             className="swarm-overview__mini-btn"
             onClick={() => setSelectedMemberKey(null)}
           >
-            All pack
+            {t('allPackBtn')}
           </button>
         )}
       </div>
@@ -506,17 +579,17 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
         <div className="swarm-pack-formation__alpha-copy">
           <div className="swarm-pack-formation__alpha-title">
             <span className="swarm-pack-formation__alpha-name">Alpha</span>
-            <span className="swarm-overview__muted-tag">{model.phaseLabel}</span>
+            <span className="swarm-overview__muted-tag">{localizedPhaseLabel}</span>
           </div>
           <span
             className={`swarm-pack-formation__alpha-status${model.coordinator.status === 'working' ? ' pack-shimmer-text' : ''}`}
           >
-            {model.coordinator.liveActivity || model.coordinator.nowLine}
+            {localizedCoordStatus}
           </span>
         </div>
       </div>
       {formationMembers.length > 0 && (
-        <div className="swarm-pack-formation__grid" role="group" aria-label="Filter overview by pack member">
+        <div className="swarm-pack-formation__grid" role="group" aria-label={t('filterPackAria')}>
           <button
             type="button"
             aria-pressed={selectedMemberKey === null}
@@ -526,7 +599,7 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
             <span className="swarm-pack-tile__frame swarm-pack-tile__frame--all">
               <span className="swarm-pack-tile__all-count">{formationMembers.length}</span>
             </span>
-            <span className="swarm-pack-tile__name">All</span>
+            <span className="swarm-pack-tile__name">{t('allLabel')}</span>
           </button>
           {formationMembers.map((living) => {
             const isSelected = selectedMemberKey === living.key;
@@ -567,8 +640,8 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
                 <button
                   type="button"
                   className="swarm-pack-tile__open"
-                  aria-label={`Open @${living.rawName} stream`}
-                  title={`Open @${living.rawName}`}
+                  aria-label={t('openMemberStreamAria', { name: living.rawName })}
+                  title={t('openMemberLabel', { name: living.rawName })}
                   onClick={() => openMemberByName(living.rawName, living.childThreadId)}
                 >
                   <ArrowUpRight size={10} strokeWidth={1.8} aria-hidden="true" />
@@ -593,7 +666,7 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
             </span>
             {status.isStale && (
               <span className="swarm-overview__stale-badge" data-testid="swarm-overview-stale">
-                stale
+                {t('staleBadge')}
               </span>
             )}
             <span className="swarm-overview__freshness">{freshnessText}</span>
@@ -606,7 +679,7 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
               className={`swarm-overview__toggle-btn${plainView ? ' swarm-overview__toggle-btn--active' : ''}`}
               onClick={() => setPlainView((prev) => !prev)}
             >
-              {plainView ? 'Custom view' : 'Plain view'}
+              {plainView ? t('customViewBtn') : t('plainViewBtn')}
             </button>
           )}
         </div>
@@ -632,13 +705,13 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
                 <div className="swarm-overview__system-actions">
                   {canOpen && (
                     <button type="button" className="swarm-overview__mini-btn" data-testid={`swarm-system-open-${item.member}`} onClick={() => openMemberByName(item.member, item.childThreadId)}>
-                      Open
+                      {t('openLabel')}
                     </button>
                   )}
                   {canSwitch && matched && onSwitchWorkerModel && (
                     <button type="button" className="swarm-overview__mini-btn" onClick={() => onSwitchWorkerModel(matched)}>
                       <RefreshCw size={10} strokeWidth={1.8} aria-hidden="true" />
-                      <span>Switch model</span>
+                      <span>{t('switchModelBtn')}</span>
                     </button>
                   )}
                 </div>
@@ -661,7 +734,7 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
             <iframe
               ref={iframeRef}
               data-testid="swarm-overview-iframe"
-              title="Swarm overview"
+              title={t('swarmOverviewIframeTitle')}
               sandbox="allow-scripts"
               className="swarm-overview__iframe"
               style={iframeHeight ? { height: `${iframeHeight}px` } : undefined}
@@ -725,13 +798,21 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
                 </div>
               </div>
               <div className="swarm-onboarding__copy">
-                <h3 className="swarm-overview__headline">Your pack is assembling</h3>
+                <h3 className="swarm-overview__headline">{t('onboardingHeadline')}</h3>
                 <ol className="swarm-onboarding__steps">
-                  <li><strong>One goal</strong> — Alpha splits the objective across the pack.</li>
-                  <li><strong>Specialized pack</strong> — Each worker runs independently on its slice.</li>
-                  <li><strong>One reactive board</strong> — Updates, mentions, and alerts land live.</li>
+                  <li>
+                    <strong>{t('onboardingStep1Lead')}</strong> — {t('onboardingStep1Body')}
+                  </li>
+                  <li>
+                    <strong>{t('onboardingStep2Lead')}</strong> — {t('onboardingStep2Body')}
+                  </li>
+                  <li>
+                    <strong>{t('onboardingStep3Lead')}</strong> — {t('onboardingStep3Body')}
+                  </li>
                 </ol>
-                <span className="swarm-onboarding__waiting pack-shimmer-text">Waiting for the first update…</span>
+                <span className="swarm-onboarding__waiting pack-shimmer-text">
+                  {t('onboardingWaiting')}
+                </span>
               </div>
             </section>
             {renderPackFormation()}
@@ -743,7 +824,9 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
                 <div className="swarm-stall-banner__main">
                   <PackCharacterAvatar name={model.stallBanner.author} systemRole="monitor" state="alert" size="sm" showStateDot />
                   <div className="swarm-stall-banner__copy">
-                    <span className="swarm-overview__system-title">@{model.stallBanner.author} flagged a stall</span>
+                    <span className="swarm-overview__system-title">
+                      {t('flaggedStallBy', { author: model.stallBanner.author })}
+                    </span>
                     <span className="swarm-overview__row-note">{model.stallBanner.text}</span>
                   </div>
                 </div>
@@ -753,22 +836,29 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
               </div>
             )}
 
-            {renderAttentionSection('Needs you', nonSystemNeedsYou, 'you')}
-            {renderAttentionSection('Waiting on @coordinator', filteredWaitingOn, 'coord')}
-            {renderAttentionSection('Needs Attention', nonSystemIssues, 'issue')}
+            {renderAttentionSection(t('sectionNeedsYou'), nonSystemNeedsYou, 'you')}
+            {renderAttentionSection(t('sectionWaitingOnCoord'), filteredWaitingOn, 'coord')}
+            {renderAttentionSection(t('sectionNeedsAttention'), nonSystemIssues, 'issue')}
 
             <section className="swarm-overview__card swarm-overview__goal-card" data-testid="swarm-overview-goal">
               <div className="swarm-overview__goal-head">
-                <span className="swarm-overview__section-title">Goal</span>
+                <span className="swarm-overview__section-title">{t('sectionGoal')}</span>
                 {model.isFinished && (
-                  <span className="swarm-overview__state-pill swarm-overview__state-pill--done">Complete</span>
+                  <span className="swarm-overview__state-pill swarm-overview__state-pill--done">
+                    {t('sectionComplete')}
+                  </span>
                 )}
               </div>
               <h3 className="swarm-overview__goal-title">{goalTitle}</h3>
               {goalSummary && <p className="swarm-overview__goal-summary">{goalSummary}</p>}
               {viewFeedbackAck?.text && (
                 <div className="swarm-overview__row-note">
-                  Feedback ack{typeof viewFeedbackAck.through_seq === 'number' ? ` (#${viewFeedbackAck.through_seq})` : ''}: {viewFeedbackAck.text}
+                  {typeof viewFeedbackAck.through_seq === 'number'
+                    ? t('feedbackAckWithSeq', {
+                        seq: viewFeedbackAck.through_seq,
+                        text: viewFeedbackAck.text,
+                      })
+                    : t('feedbackAckNoSeq', { text: viewFeedbackAck.text })}
                 </div>
               )}
             </section>
@@ -784,18 +874,27 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
                   <span className="swarm-overview__progress-lead">
                     <CheckCircle2 size={14} strokeWidth={1.9} className="swarm-overview__progress-icon" aria-hidden="true" />
                     <span className="swarm-overview__progress-label">
-                      {model.progress.done} of {model.progress.total} tasks done
+                      {t('tasksDoneSummary', {
+                        done: model.progress.done,
+                        total: model.progress.total,
+                      })}
                     </span>
                   </span>
                   <span className="swarm-overview__progress-right">
                     {model.progress.running > 0 && (
-                      <span className="swarm-overview__muted-chip">{model.progress.running} running</span>
+                      <span className="swarm-overview__muted-chip">
+                        {t('countRunning', { count: model.progress.running })}
+                      </span>
                     )}
                     {model.progress.blocked > 0 && (
-                      <span className="swarm-overview__muted-chip swarm-overview__muted-chip--warn">{model.progress.blocked} blocked</span>
+                      <span className="swarm-overview__muted-chip swarm-overview__muted-chip--warn">
+                        {t('countBlocked', { count: model.progress.blocked })}
+                      </span>
                     )}
                     {model.progress.queued > 0 && (
-                      <span className="swarm-overview__muted-chip">{model.progress.queued} queued</span>
+                      <span className="swarm-overview__muted-chip">
+                        {t('countQueued', { count: model.progress.queued })}
+                      </span>
                     )}
                     {isProgressExpanded ? (
                       <ChevronDown size={13} strokeWidth={1.8} aria-hidden="true" />
@@ -814,10 +913,11 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
 
             {filteredThreads.length > 0 && (
               <section className="swarm-overview__card swarm-overview__threads-card" data-testid="swarm-overview-threads">
-                <span className="swarm-overview__section-title">Threads</span>
+                <span className="swarm-overview__section-title">{t('sectionThreads')}</span>
                 <div className="swarm-overview__threads-list">
                   {filteredThreads.map((cell) => {
                     const isOpen = expandedThreads.has(cell.id);
+                    const displayTitle = localizeCellTitle(cell, locale);
                     const cellWorkstreams = filteredWorkstreams.filter((w) =>
                       w.owners.some((o) => cell.members.includes(o)),
                     );
@@ -834,15 +934,17 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
                               className={`swarm-overview__thread-dot swarm-overview__thread-dot--${cell.aggregateTone || 'idle'}`}
                               aria-hidden="true"
                             />
-                            <span className="swarm-overview__thread-title">{cell.title}</span>
+                            <span className="swarm-overview__thread-title">{displayTitle}</span>
                           </span>
                           <span className="swarm-overview__thread-right">
-                            <span className="swarm-overview__thread-status">{threadToneLabel(cell.aggregateTone)}</span>
+                            <span className="swarm-overview__thread-status">
+                              {threadToneLabel(cell.aggregateTone, locale)}
+                            </span>
                             <progress
                               className="swarm-overview__thread-progress"
                               value={cell.done}
                               max={Math.max(1, cell.total)}
-                              aria-label={`${cell.title} progress`}
+                              aria-label={t('threadProgressAria', { title: displayTitle })}
                             />
                             <span className="swarm-overview__thread-ratio">
                               {cell.done}/{cell.total}
@@ -868,8 +970,8 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
 
             {renderPackFormation()}
 
-            {view && renderMilestoneSection('Milestones', view.milestones, false)}
-            {view && renderMilestoneSection('Risks', view.risks, true)}
+            {view && renderMilestoneSection(t('sectionMilestones'), view.milestones, false)}
+            {view && renderMilestoneSection(t('sectionRisks'), view.risks, true)}
           </>
         )}
       </div>
@@ -885,10 +987,22 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
             setFeedbackDraft('');
           }}
         >
-          <input type="text" className="swarm-overview__feedback-input" aria-label="Send feedback to coordinator" placeholder="Send feedback to @coordinator…" value={feedbackDraft} onChange={(e) => setFeedbackDraft(e.target.value)} />
-          <button type="submit" className="swarm-overview__feedback-btn" aria-label="Send feedback to coordinator" disabled={!feedbackDraft.trim()}>
+          <input
+            type="text"
+            className="swarm-overview__feedback-input"
+            aria-label={t('sendFeedbackAria')}
+            placeholder={t('sendFeedbackPlaceholder')}
+            value={feedbackDraft}
+            onChange={(e) => setFeedbackDraft(e.target.value)}
+          />
+          <button
+            type="submit"
+            className="swarm-overview__feedback-btn"
+            aria-label={t('sendFeedbackAria')}
+            disabled={!feedbackDraft.trim()}
+          >
             <MessageSquarePlus size={12} strokeWidth={1.75} aria-hidden="true" />
-            <span>Send</span>
+            <span>{t('sendLabel')}</span>
           </button>
         </form>
       )}

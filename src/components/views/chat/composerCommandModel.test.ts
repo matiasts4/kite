@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetAppLocaleForTests } from '../../../lib/i18n/core';
 import {
   buildCommandMenuItems,
   commandQueryAt,
@@ -6,6 +7,15 @@ import {
 } from './composerCommandModel';
 
 describe('composerCommandModel', () => {
+  beforeEach(() => {
+    vi.stubGlobal('navigator', { language: 'en-US' });
+    resetAppLocaleForTests();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetAppLocaleForTests();
+  });
   describe('commandQueryAt', () => {
     it('triggers / at start of input with optional leading spaces or tabs', () => {
       expect(commandQueryAt('/', 1)).toEqual({
@@ -243,5 +253,35 @@ describe('composerCommandModel', () => {
         nextCaret: 6,
       });
     });
+  });
+
+  it('localizes descriptions, hints, and badges across en and es while preserving /command labels', () => {
+    const enItems = buildCommandMenuItems({
+      trigger: '/',
+      query: '',
+      position: 'start',
+      provider: 'antigravity',
+      skills: ['review'],
+      antigravitySwarmEngine: 'native',
+      locale: 'en',
+    });
+    const esItems = buildCommandMenuItems({
+      trigger: '/',
+      query: '',
+      position: 'start',
+      provider: 'antigravity',
+      skills: ['review'],
+      antigravitySwarmEngine: 'native',
+      locale: 'es',
+    });
+
+    expect(enItems.find((item) => item.label === '/swarm')?.description).toBe(
+      'Launch native Antigravity Swarm',
+    );
+    expect(esItems.find((item) => item.label === '/swarm')?.description).toBe(
+      'Lanzar Swarm nativo de Antigravity',
+    );
+    expect(enItems.find((item) => item.label === '$review')?.badge).toBe('Skill');
+    expect(esItems.find((item) => item.label === '$review')?.badge).toBe('Habilidad');
   });
 });

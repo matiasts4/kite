@@ -1,5 +1,6 @@
-﻿import { describe, expect, it } from 'vitest';
+﻿import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatItem, SubagentRun } from '../../../types';
+import { resetAppLocaleForTests } from '../../../lib/i18n/core';
 import {
   dedupeSubagentRuns,
   extractStartedChildThreadId,
@@ -24,6 +25,16 @@ const report = JSON.stringify({
     },
     { location: 'src/b.rs:2', severity: 'info', claim: 'Fine' },
   ],
+});
+
+beforeEach(() => {
+  vi.stubGlobal('navigator', { language: 'en-US' });
+  resetAppLocaleForTests();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  resetAppLocaleForTests();
 });
 
 describe('humanizeActivityText', () => {
@@ -342,5 +353,18 @@ describe('dedupeSubagentRuns and matchSubagentRun parallel collision recovery', 
     const rows = groupTranscriptRows([hookBlocked, zeroStepSuperseded, realSucceeded]);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toEqual({ kind: 'item', item: realSucceeded });
+  });
+
+  it('localizes activity summaries and structured report headings in en and es', () => {
+    expect(humanizeActivityText(report, 'en')).toBe('Reported 2 findings');
+    expect(humanizeActivityText(report, 'es')).toBe('Informó 2 hallazgos');
+    expect(humanizeActivityText('{"findings":[{"location":"x', 'en')).toBe(
+      'Returned a structured report',
+    );
+    expect(humanizeActivityText('{"findings":[{"location":"x', 'es')).toBe(
+      'Devolvió un informe estructurado',
+    );
+    expect(structuredReportToMarkdown(report, 'en')).toContain('**Findings (2)**');
+    expect(structuredReportToMarkdown(report, 'es')).toContain('**Hallazgos (2)**');
   });
 });

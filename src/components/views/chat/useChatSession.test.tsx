@@ -2522,19 +2522,28 @@ describe('useChatSession split view', () => {
 
     const threadsChangedSpy = vi.fn();
     window.addEventListener('kite:threads-changed', threadsChangedSpy);
+    const markReadIds: string[] = [];
+    const onMarkRead = (e: Event) => {
+      const tid = (e as CustomEvent<{ threadId?: string }>).detail?.threadId;
+      if (tid) markReadIds.push(tid);
+    };
+    window.addEventListener('kite:mark-thread-read', onMarkRead);
 
     // No-op reconcileThread with equivalent snapshot must NOT fire kite:threads-changed
     await act(async () => {
       await result.current.reconcileThread('t-noop-a');
     });
     expect(threadsChangedSpy).not.toHaveBeenCalled();
+    expect(markReadIds).toEqual([]);
 
-    // User-initiated switch via handleLoadThread DOES emit kite:session-thread-touched
+    // User-initiated switch via handleLoadThread DOES emit kite:session-thread-touched and kite:mark-thread-read
     await act(async () => {
       await result.current.handleLoadThread('t-noop-b');
     });
     expect(touchedIds).toEqual(['t-noop-b']);
+    expect(markReadIds).toEqual(['t-noop-b']);
 
+    window.removeEventListener('kite:mark-thread-read', onMarkRead);
     window.removeEventListener('kite:threads-changed', threadsChangedSpy);
     window.removeEventListener('kite:session-thread-touched', onTouched);
   });

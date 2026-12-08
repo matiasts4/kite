@@ -92,6 +92,13 @@ export function emitSessionThreadTouched(threadId: string | null | undefined): v
   );
 }
 
+export function emitMarkThreadRead(threadId: string | null | undefined): void {
+  if (!threadId || isEphemeralDraftId(threadId) || typeof window === 'undefined') return;
+  window.dispatchEvent(
+    new CustomEvent('kite:mark-thread-read', { detail: { threadId } })
+  );
+}
+
 /**
  * Bounded LRU dehydration for `threadsMap`.
  * Keeps protected threads (open in grid/focused/drafts), running/waiting threads,
@@ -741,6 +748,16 @@ export function useChatSession({
   ) => {
     if (options?.userInitiated) {
       emitSessionThreadTouched(threadId);
+      emitMarkThreadRead(threadId);
+      setKnownThreadsList((prev) =>
+        prev.some((entry) => entry.id === threadId && entry.unread)
+          ? prev.map((entry) =>
+              entry.id === threadId
+                ? { ...entry, unread: false, isSettled: true }
+                : entry,
+            )
+          : prev,
+      );
     }
     const requestSeq = ++switchRequestSeqRef.current;
     setShowHistoryPopover(false);
@@ -760,7 +777,11 @@ export function useChatSession({
     const cached = threadMatchesAgentScope(rawCached, agentId) ? rawCached : null;
     const hasImmediateSnapshot = Boolean(cached && cached.id);
     if (cached && cached.id) {
-      applySwitchedThread(threadId, cached, {
+      const resolvedCached =
+        options?.userInitiated && cached.unread
+          ? { ...cached, unread: false, isSettled: true }
+          : cached;
+      applySwitchedThread(threadId, resolvedCached, {
         updateLayout: true,
         persistLayout: !agentId,
       });
@@ -772,7 +793,11 @@ export function useChatSession({
         return;
       }
       if (fresh && fresh.id && threadMatchesAgentScope(fresh, agentId)) {
-        applySwitchedThread(threadId, fresh, {
+        const resolvedFresh =
+          options?.userInitiated && fresh.unread
+            ? { ...fresh, unread: false, isSettled: true }
+            : fresh;
+        applySwitchedThread(threadId, resolvedFresh, {
           updateLayout: !hasImmediateSnapshot,
           persistLayout: !agentId && !hasImmediateSnapshot,
         });
@@ -1792,13 +1817,17 @@ export function useChatSession({
   initialThreadIdRef.current = initialThreadId;
 
   const syncFocusedThreadToApp = useCallback(
-    (nextThreadId: string | null) => {
+    (nextThreadId: string | null, options?: { passive?: boolean }) => {
       if (agentId || embedded || !nextThreadId) return;
       focusedThreadIdRef.current = nextThreadId;
       if (nextThreadId === initialThreadIdRef.current) return;
       window.dispatchEvent(
         new CustomEvent('kite:select-thread', {
-          detail: { threadId: nextThreadId, mode: 'chat' },
+          detail: {
+            threadId: nextThreadId,
+            mode: 'chat',
+            ...(options?.passive ? { passive: true } : {}),
+          },
         })
       );
     },
@@ -1891,7 +1920,23 @@ export function useChatSession({
             const thread = await loadThreadWithFallback(preferred.id, agentId);
             if (!isMountedRef.current || switchRequestSeqRef.current !== requestSeq) return;
             if (thread?.id) {
-              const boundThread = threadWithResolvedBinding(thread);
+              const wasUnread = Boolean(thread.unread || preferred.unread);
+              const resolvedThread = wasUnread
+                ? { ...thread, unread: false, isSettled: true }
+                : thread;
+              const boundThread = threadWithResolvedBinding(resolvedThread);
+              if (wasUnread) {
+                emitMarkThreadRead(thread.id);
+                setKnownThreadsList((prev) =>
+                  prev.some((entry) => entry.id === thread.id && entry.unread)
+                    ? prev.map((entry) =>
+                        entry.id === thread.id
+                          ? { ...entry, unread: false, isSettled: true }
+                          : entry,
+                      )
+                    : prev,
+                );
+              }
               setThreadsMap((prev) => {
                 touchHydratedLru(thread.id);
                 const { [thread.id]: _reordered, ...rest } = prev;
@@ -2300,7 +2345,7 @@ export function useChatSession({
         ? findLeafById(splitTreeRef.current, focusedLeafIdRef.current)
         : null;
       if (nextLeaf?.threadId) {
-        syncFocusedThreadToApp(nextLeaf.threadId);
+        syncFocusedThreadToApp(nextLeaf.threadId, { passive: true });
       }
     },
     [handleCloseLeaf, syncFocusedThreadToApp]
@@ -2313,7 +2358,7 @@ export function useChatSession({
         ? findLeafById(splitTreeRef.current, focusedLeafIdRef.current)
         : null;
       if (nextLeaf?.threadId) {
-        syncFocusedThreadToApp(nextLeaf.threadId);
+        syncFocusedThreadToApp(nextLeaf.threadId, { passive: true });
       }
     },
     [handleClosePane, syncFocusedThreadToApp]

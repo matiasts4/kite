@@ -139,6 +139,7 @@ export interface RealtimeConnectOptions {
   prefixPaddingMs?: number;
   silenceDurationMs?: number;
   deviceId?: string | null;
+  captureLocalMic?: boolean;
 }
 
 export interface RealtimeConnectResult {
@@ -158,7 +159,7 @@ export interface RealtimeToolCallPayload {
 export interface RealtimeBridgeHandlers {
   onTransportFallback?: (mode: 'cascaded', reason: string) => void;
   onAudioDelta?: (base64Pcm: string, sampleRate?: number) => void;
-  onTranscript?: (ev: { text?: string; delta?: string; type?: string }) => void;
+  onTranscript?: (ev: { text?: string; delta?: string; type?: string; turnComplete?: boolean }) => void;
   onClearAudio?: () => void;
   onUserSpeech?: (ev: { text: string; interim: boolean; delta?: boolean }) => void;
   onToolExecuted?: (ev: {
@@ -203,6 +204,8 @@ export class RealtimeVoiceBridge {
   private connected = false;
   private unlisteners: Array<() => void> = [];
   private subscribeGeneration = 0;
+  private activeToolCalls = new Set<string>();
+  private awaitingPostToolReply = false;
 
   constructor(handlers: RealtimeBridgeHandlers = {}) {
     this.handlers = handlers;
@@ -210,6 +213,10 @@ export class RealtimeVoiceBridge {
 
   public isConnected(): boolean {
     return this.connected;
+  }
+
+  public hasPendingToolTurn(): boolean {
+    return this.activeToolCalls.size > 0 || this.awaitingPostToolReply;
   }
 
   public async connect(options: RealtimeConnectOptions = {}): Promise<RealtimeConnectResult> {
@@ -241,6 +248,9 @@ export class RealtimeVoiceBridge {
         provider: options.provider,
         apiKey: options.apiKey,
         model: options.model,
+        ...(options.captureLocalMic !== undefined
+          ? { captureLocalMic: Boolean(options.captureLocalMic) }
+          : {}),
       });
 
       if (!res?.ok || res?.fallbackToCascaded) {
@@ -278,6 +288,20 @@ export class RealtimeVoiceBridge {
     } catch (err) {
       console.warn('[RealtimeVoiceBridge] voice_realtime_set_muted failed:', err);
       return false;
+    }
+  }
+
+  public async updateInstructions(instructions: string): Promise<void> {
+    const trimmed = (instructions || '').trim();
+    if (!trimmed || !this.connected || !isTauriEnvironment()) {
+      return;
+    }
+    try {
+      await invokeFlatCommand('voice_realtime_update_instructions', {
+        instructions: trimmed,
+      });
+    } catch (err) {
+      console.warn('[RealtimeVoiceBridge] voice_realtime_update_instructions failed:', err);
     }
   }
 
@@ -329,11 +353,16 @@ export class RealtimeVoiceBridge {
           const name = String(payload.name || '').trim();
           const args = payload.arguments ?? payload.args ?? {};
           if (callId && name) {
+            this.activeToolCalls.add(callId);
+            this.awaitingPostToolReply = true;
             void Promise.resolve(contextProvider())
               .catch(() => ({} as TurnContext))
               .then((resolvedCtx) =>
                 this.handleToolCallEvent({ callId, name, arguments: args }, resolvedCtx)
-              );
+              )
+              .finally(() => {
+                this.activeToolCalls.delete(callId);
+              });
           }
         }))
       ) {
@@ -343,6 +372,9 @@ export class RealtimeVoiceBridge {
       if (
         !(await register(eventMod.listen, 'voice:realtime-audio-delta', (ev) => {
           if (ev?.payload?.delta) {
+            if (this.activeToolCalls.size === 0 && this.awaitingPostToolReply) {
+              this.awaitingPostToolReply = false;
+            }
             this.handlers.onAudioDelta?.(ev.payload.delta, ev.payload.sampleRate);
           }
         }))
@@ -361,6 +393,10 @@ export class RealtimeVoiceBridge {
       if (
         !(await register(eventMod.listen, 'voice:realtime-user-speech', (ev) => {
           if (ev?.payload) {
+            if (!ev.payload.interim) {
+              this.activeToolCalls.clear();
+              this.awaitingPostToolReply = false;
+            }
             this.handlers.onUserSpeech?.({
               text: typeof ev.payload.text === 'string' ? ev.payload.text : '',
               interim: Boolean(ev.payload.interim),
@@ -375,7 +411,25 @@ export class RealtimeVoiceBridge {
       if (
         !(await register(eventMod.listen, 'voice:realtime-transcript', (ev) => {
           if (ev?.payload) {
-            this.handlers.onTranscript?.(ev.payload);
+            const p = ev.payload;
+            const hasChunk =
+              typeof p.delta === 'string'
+                ? p.delta.length > 0
+                : typeof p.text === 'string'
+                  ? p.text.length > 0
+                  : typeof p.transcript === 'string'
+                    ? p.transcript.length > 0
+                    : false;
+            if (
+              hasChunk &&
+              typeof p.type === 'string' &&
+              !p.type.includes('input_audio_transcription') &&
+              this.activeToolCalls.size === 0 &&
+              this.awaitingPostToolReply
+            ) {
+              this.awaitingPostToolReply = false;
+            }
+            this.handlers.onTranscript?.(p);
           }
         }))
       ) {
@@ -660,6 +714,8 @@ export class RealtimeVoiceBridge {
 
   public async disconnect(): Promise<void> {
     this.connected = false;
+    this.activeToolCalls.clear();
+    this.awaitingPostToolReply = false;
     this.clearListeners();
     if (isTauriEnvironment()) {
       try {

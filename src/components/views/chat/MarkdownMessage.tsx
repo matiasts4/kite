@@ -10,6 +10,8 @@ import {
 } from '../../../lib/terminalLinkNav';
 import { MermaidDiagram } from '../../ui/MermaidDiagram';
 import { toast } from '../../../lib/toast';
+import { getAppLocale, translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { chatViewCoreMessages } from '../../../lib/i18n/messages/chatViewCore';
 
 const MarkdownWorkspaceContext = React.createContext<string | null>(null);
 const MarkdownInTableContext = React.createContext<boolean>(false);
@@ -128,6 +130,7 @@ function renderPlainTextWithPaths(
   baseKey: string | number,
   workspaceId?: string | null,
   inTable = false,
+  locale: AppLocale = getAppLocale(),
 ): React.ReactNode {
   const parts = text.split(PATH_REGEX);
   if (parts.length <= 1) return text;
@@ -140,7 +143,11 @@ function renderPlainTextWithPaths(
         <span
           key={`${baseKey}-p-${pIdx}`}
           className="md-path"
-          title={folderHint ? 'Ctrl + Click to open folder in Files' : 'Ctrl + Click to open in Files'}
+          title={
+            folderHint
+              ? translate(chatViewCoreMessages, 'ctrlClickOpenFolder', undefined, locale)
+              : translate(chatViewCoreMessages, 'ctrlClickOpenFile', undefined, locale)
+          }
           onClick={(e) => {
             if ((e.ctrlKey || e.metaKey) && e.button === 0) {
               e.preventDefault();
@@ -167,27 +174,35 @@ function renderPlainTextWithPaths(
   });
 }
 
-function withPaths(children: React.ReactNode, workspaceId?: string | null): React.ReactNode {
+function withPaths(
+  children: React.ReactNode,
+  workspaceId?: string | null,
+  locale: AppLocale = getAppLocale(),
+): React.ReactNode {
   return React.Children.map(children, (child, i) =>
-    typeof child === 'string' ? renderPlainTextWithPaths(child, i, workspaceId) : child
+    typeof child === 'string' ? renderPlainTextWithPaths(child, i, workspaceId, false, locale) : child
   );
 }
 
 const TABLE_BR_REGEX = /(<br\s*\/?>)/gi;
 
 /** Converts literal `<br>` tags inside GFM table cells into `<br />` elements while preserving code spans and file-path links. */
-function withTableCellFormatting(children: React.ReactNode, workspaceId?: string | null): React.ReactNode {
+function withTableCellFormatting(
+  children: React.ReactNode,
+  workspaceId?: string | null,
+  locale: AppLocale = getAppLocale(),
+): React.ReactNode {
   return React.Children.map(children, (child, i) => {
     if (typeof child === 'string') {
       if (!/<br\s*\/?>/i.test(child)) {
-        return renderPlainTextWithPaths(child, i, workspaceId, true);
+        return renderPlainTextWithPaths(child, i, workspaceId, true, locale);
       }
       return child.split(TABLE_BR_REGEX).map((part, pIdx) => {
         if (!part) return null;
         if (/^<br\s*\/?>$/i.test(part)) {
           return <br key={`${i}-br-${pIdx}`} />;
         }
-        return renderPlainTextWithPaths(part, `${i}-t-${pIdx}`, workspaceId, true);
+        return renderPlainTextWithPaths(part, `${i}-t-${pIdx}`, workspaceId, true, locale);
       });
     }
     if (
@@ -201,7 +216,7 @@ function withTableCellFormatting(children: React.ReactNode, workspaceId?: string
       return React.cloneElement(
         child,
         undefined,
-        withTableCellFormatting(child.props.children, workspaceId),
+        withTableCellFormatting(child.props.children, workspaceId, locale),
       );
     }
     return child;
@@ -209,22 +224,24 @@ function withTableCellFormatting(children: React.ReactNode, workspaceId?: string
 }
 
 const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => {
+  const { t } = useMessages(chatViewCoreMessages);
   const [copied, setCopied] = useState(false);
+  const resolvedLang = lang || t('codeBlockFallbackLang');
   return (
     <div className="md-codeblock">
       <div className="md-codeblock__bar">
-        <span className="md-codeblock__lang">{lang || 'code'}</span>
+        <span className="md-codeblock__lang">{resolvedLang}</span>
         <button
           type="button"
           className="md-codeblock__copy"
           onClick={() => {
-            void toast.copy(code, `Copied ${lang || 'code'} block`);
+            void toast.copy(code, t('copiedCodeBlockToast', { lang: resolvedLang }));
             setCopied(true);
             setTimeout(() => setCopied(false), 2000);
           }}
         >
           {copied ? <CheckIcon size={12} style={{ color: 'var(--status-running)' }} /> : <CopyIcon size={12} />}
-          <span>{copied ? 'Copied' : 'Copy'}</span>
+          <span>{copied ? t('copied') : t('copy')}</span>
         </button>
       </div>
       <pre>
@@ -268,23 +285,27 @@ function extractNodeText(node: React.ReactNode): string | undefined {
 // Keep ReactMarkdown component identities stable across renders so updating text or
 // toggling citation state never unmounts/remounts paragraph DOM nodes during selection.
 const MarkdownP: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
+  const { locale } = useMessages(chatViewCoreMessages);
   const workspaceId = useContext(MarkdownWorkspaceContext);
-  return <p>{withPaths(children, workspaceId)}</p>;
+  return <p>{withPaths(children, workspaceId, locale)}</p>;
 };
 
 const MarkdownLi: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
+  const { locale } = useMessages(chatViewCoreMessages);
   const workspaceId = useContext(MarkdownWorkspaceContext);
-  return <li>{withPaths(children, workspaceId)}</li>;
+  return <li>{withPaths(children, workspaceId, locale)}</li>;
 };
 
 const MarkdownTd: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
+  const { locale } = useMessages(chatViewCoreMessages);
   const workspaceId = useContext(MarkdownWorkspaceContext);
-  return <td>{withTableCellFormatting(children, workspaceId)}</td>;
+  return <td>{withTableCellFormatting(children, workspaceId, locale)}</td>;
 };
 
 const MarkdownTh: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
+  const { locale } = useMessages(chatViewCoreMessages);
   const workspaceId = useContext(MarkdownWorkspaceContext);
-  return <th>{withTableCellFormatting(children, workspaceId)}</th>;
+  return <th>{withTableCellFormatting(children, workspaceId, locale)}</th>;
 };
 
 const MarkdownBlockquote: React.FC<{ children?: React.ReactNode }> = ({ children }) => (
@@ -305,6 +326,7 @@ const MarkdownA: React.FC<{ href?: string; children?: React.ReactNode }> = ({
   href = '',
   children,
 }) => {
+  const { t } = useMessages(chatViewCoreMessages);
   const workspaceId = useContext(MarkdownWorkspaceContext);
   const inTable = useContext(MarkdownInTableContext);
   const trimmedHref = href.trim();
@@ -319,7 +341,11 @@ const MarkdownA: React.FC<{ href?: string; children?: React.ReactNode }> = ({
         type="button"
         className="md-sidecar-pill"
         data-sidecar-uri={trimmedHref}
-        title={parsed ? `Open ${parsed.sidecarId} (${parsed.viewPath})` : 'Open extension panel'}
+        title={
+          parsed
+            ? t('openSidecarTitle', { id: parsed.sidecarId, path: parsed.viewPath })
+            : t('openExtensionPanel')
+        }
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -350,8 +376,8 @@ const MarkdownA: React.FC<{ href?: string; children?: React.ReactNode }> = ({
       title={
         isFile
           ? folderHint
-            ? 'Click to open folder in Files'
-            : 'Click to open in Files'
+            ? t('clickOpenFolder')
+            : t('clickOpenFile')
           : undefined
       }
       target={isFile ? undefined : '_blank'}
@@ -387,6 +413,7 @@ const MarkdownCode: React.FC<{ className?: string; children?: React.ReactNode }>
   className,
   children,
 }) => {
+  const { t } = useMessages(chatViewCoreMessages);
   const workspaceId = useContext(MarkdownWorkspaceContext);
   const inTable = useContext(MarkdownInTableContext);
   const raw = Array.isArray(children)
@@ -409,8 +436,8 @@ const MarkdownCode: React.FC<{ className?: string; children?: React.ReactNode }>
       title={
         isPath
           ? folderHint
-            ? 'Ctrl + Click to open folder in Files'
-            : 'Ctrl + Click to open in Files'
+            ? t('ctrlClickOpenFolder')
+            : t('ctrlClickOpenFile')
           : undefined
       }
       onClick={

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { AgentAutoPilot } from './AgentAutoPilot';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 type EventHandler = (event: { payload: any }) => void;
 
@@ -38,6 +39,7 @@ function emitTauriEvent(eventName: string, payload: any) {
 
 describe('AgentAutoPilot multi-turn continuation', () => {
   beforeEach(() => {
+    resetAppLocaleForTests();
     vi.useFakeTimers();
     listeners.clear();
     invokeMock.mockReset();
@@ -45,6 +47,7 @@ describe('AgentAutoPilot multi-turn continuation', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    resetAppLocaleForTests();
   });
 
   it('captures terminal output into transcript and drives prompt -> settled -> complete loop', async () => {
@@ -370,12 +373,14 @@ describe('AgentAutoPilot multi-turn continuation', () => {
 
 describe('AgentAutoPilot portaled popover & viewport clamping (S1)', () => {
   beforeEach(() => {
+    resetAppLocaleForTests();
     listeners.clear();
     invokeMock.mockReset();
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
+    resetAppLocaleForTests();
   });
 
   it('portals the popover into .app-frame--scaled outside .agent-auto with ui-popover class and keeps all 5 modes + guardrails accessible', () => {
@@ -537,5 +542,36 @@ describe('AgentAutoPilot portaled popover & viewport clamping (S1)', () => {
       window.dispatchEvent(new Event('scroll'));
     });
     expect(popover.style.top).toBe('124px'); // 116 + 8
+  });
+
+  it('switches live between en and es locales across AutoPilot menu and guardrails', () => {
+    render(
+      <AgentAutoPilot
+        surface="thread"
+        profile={{ id: 'agent-1', name: 'Orion', engine: 'claude' }}
+        threadId="thread-i18n"
+      />
+    );
+
+    const trigger = screen.getByRole('button', { name: /auto/i });
+    expect(trigger).toHaveAttribute('title', 'Let Auto drive this agent');
+    fireEvent.click(trigger);
+
+    expect(screen.getByRole('menuitem', { name: 'Auto mode: Complete' })).toBeInTheDocument();
+    expect(screen.getByText('Guardrails & Verification Gates')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(trigger).toHaveAttribute('title', 'Deja que Auto guíe a este agente');
+    expect(screen.getByRole('menuitem', { name: 'Modo de Auto: Completar' })).toBeInTheDocument();
+    expect(screen.getByText('Límites y puertas de verificación')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByRole('menuitem', { name: 'Auto mode: Complete' })).toBeInTheDocument();
   });
 });

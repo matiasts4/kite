@@ -13,7 +13,13 @@ import {
 import type { DriverDeclaration } from '../../../../lib/session/types';
 import type { ConnectionCandidate } from '../connectionBinding';
 import { isControlDeclared, isProviderDeclared, undeclaredReason } from '../../../../lib/session/declaration';
-import { catalogEmptyMessage, type CatalogEmptyKind } from '../catalogEmptyState';
+import { type CatalogEmptyKind } from '../catalogEmptyState';
+import { useMessages } from '../../../../lib/i18n/react';
+import {
+  chatComposerToolsMessages,
+  type ChatComposerToolsKey,
+} from '../../../../lib/i18n/messages/chatComposerTools';
+import type { MessageParams } from '../../../../lib/i18n/core';
 
 export interface ComposerConfigControlsProps {
   threadProvider: ChatProvider;
@@ -42,6 +48,21 @@ export interface ComposerConfigControlsProps {
   onSelectConnection?: (connectionId: string) => void;
 }
 
+function localizeCatalogEmpty(
+  kind: CatalogEmptyKind,
+  t: (key: ChatComposerToolsKey, params?: MessageParams) => string,
+  provider: string,
+): string {
+  if (kind === 'missing-binary') return t('catalogMissingBinaryMsg');
+  if (kind === 'too-old') {
+    const label = provider.trim() || t('catalogTooOldDefaultProvider');
+    return t('catalogTooOldGeneric', { provider: label });
+  }
+  if (kind === 'signed-out') return t('catalogSignedOutMsg');
+  if (kind === 'loading') return t('catalogLoadingMsg');
+  return t('catalogEmptyMsg');
+}
+
 export const ComposerConfigControls: React.FC<ComposerConfigControlsProps> = ({
   threadProvider,
   threadModel,
@@ -57,6 +78,7 @@ export const ComposerConfigControls: React.FC<ComposerConfigControlsProps> = ({
   onUpdateConfig,
   onSelectConnection,
 }) => {
+  const { t } = useMessages(chatComposerToolsMessages);
   const providerDeclared = isProviderDeclared(declaration, threadProvider);
   const providerReason = providerDeclared ? null : undeclaredReason(declaration, 'provider');
 
@@ -66,7 +88,7 @@ export const ComposerConfigControls: React.FC<ComposerConfigControlsProps> = ({
     liveModels.length > 0
       ? null
       : catalogState
-        ? catalogEmptyMessage(catalogState, threadProvider)
+        ? localizeCatalogEmpty(catalogState, t, threadProvider)
         : undeclaredReason(declaration, 'model');
 
   const effortDeclared = isControlDeclared(declaration.effort);

@@ -3,10 +3,49 @@ import type {
   AgentTemplateCatalogItem,
   TemplateCategoryId,
 } from '../../../lib/ipc/agentTemplates';
+import type { ProactivePosture } from '../../../types';
+import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { agentShellHubMessages } from '../../../lib/i18n/messages/agentShellHub';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { BrandLogo, TEAMMATE_ENGINE_IDS, getEngineDisplayName } from './engineMetadata';
 import { AgentTemplatePartsPicker } from './AgentTemplatePartsPicker';
 import { CATEGORY_LABELS, TEMPLATE_CATEGORIES } from './agentTemplatesCatalog';
+
+const CATEGORY_MESSAGE_KEYS: Record<
+  'all' | TemplateCategoryId,
+  keyof typeof agentShellHubMessages.en
+> = {
+  all: 'categoryAll',
+  proactive: 'categoryProactive',
+  coding: 'categoryCoding',
+  releases: 'categoryReleases',
+  support: 'categorySupport',
+  planning: 'categoryPlanning',
+  ops: 'categoryOps',
+  personal: 'categoryPersonal',
+};
+
+function formatPostureBadgeLabel(
+  posture: ProactivePosture | null | undefined,
+  locale: AppLocale,
+): string | null {
+  if (posture === 'autonomous') {
+    return translate(agentShellHubMessages, 'postureAutonomousLabel', undefined, locale);
+  }
+  if (posture === 'proactive') {
+    return translate(agentShellHubMessages, 'postureProactiveLabel', undefined, locale);
+  }
+  return null;
+}
+
+function defaultActivateRoutinesForTemplate(tpl?: AgentTemplateCatalogItem | null): boolean {
+  if (!tpl || tpl.suggestedRoutines.length === 0) return false;
+  const isProactive =
+    tpl.proactivePosture === 'proactive' ||
+    tpl.proactivePosture === 'autonomous' ||
+    tpl.category === 'proactive';
+  return isProactive && tpl.suggestedRoutines.some((r) => r.defaultEnabled);
+}
 
 export interface InstallTemplateSubmission {
   template: AgentTemplateCatalogItem;
@@ -14,6 +53,7 @@ export interface InstallTemplateSubmission {
   engine: string;
   enabledSkillIds: string[];
   enabledRoutineIds: string[];
+  activateRoutinesOnInstall?: boolean;
 }
 
 export interface CustomizeTemplatePayload {
@@ -39,6 +79,7 @@ export const AgentTemplatesGallery: React.FC<AgentTemplatesGalleryProps> = ({
   onCustomizeInEditor,
   onSelectBlankAgent,
 }) => {
+  const { locale, t } = useMessages(agentShellHubMessages);
   const [query, setQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState<'all' | TemplateCategoryId>('all');
   const [selectedId, setSelectedId] = useState<string>(() => templates[0]?.id ?? '');
@@ -46,6 +87,9 @@ export const AgentTemplatesGallery: React.FC<AgentTemplatesGalleryProps> = ({
   const [engineOverride, setEngineOverride] = useState<string>(() => templates[0]?.engine ?? 'antigravity');
   const [enabledSkillIds, setEnabledSkillIds] = useState<string[]>([]);
   const [enabledRoutineIds, setEnabledRoutineIds] = useState<string[]>([]);
+  const [activateRoutinesOnInstall, setActivateRoutinesOnInstall] = useState<boolean>(() =>
+    defaultActivateRoutinesForTemplate(templates[0])
+  );
   const cardRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   const filteredTemplates = useMemo(() => {
@@ -89,6 +133,7 @@ export const AgentTemplatesGallery: React.FC<AgentTemplatesGalleryProps> = ({
     setEnabledRoutineIds(
       selectedTemplate.suggestedRoutines.filter((r) => r.defaultEnabled).map((r) => r.id)
     );
+    setActivateRoutinesOnInstall(defaultActivateRoutinesForTemplate(selectedTemplate));
   }, [selectedTemplate?.id]);
 
   const handleToggleSkill = (skillId: string) => {
@@ -111,6 +156,7 @@ export const AgentTemplatesGallery: React.FC<AgentTemplatesGalleryProps> = ({
       engine: engineOverride || tpl.engine,
       enabledSkillIds,
       enabledRoutineIds,
+      activateRoutinesOnInstall: enabledRoutineIds.length > 0 ? activateRoutinesOnInstall : false,
     });
   };
 
@@ -161,9 +207,9 @@ export const AgentTemplatesGallery: React.FC<AgentTemplatesGalleryProps> = ({
         <div className="agent-templates-gallery__search-row">
           <input
             type="search"
-            aria-label="Search agent templates"
+            aria-label={t('gallerySearchAria')}
             className="agent-templates-gallery__search"
-            placeholder="Search specialists by role, skill, or workflow…"
+            placeholder={t('gallerySearchPlaceholder')}
             value={query}
             onChange={(e) => setQuery(e.currentTarget.value)}
           />
@@ -173,13 +219,14 @@ export const AgentTemplatesGallery: React.FC<AgentTemplatesGalleryProps> = ({
             disabled={installing}
             onClick={onSelectBlankAgent}
           >
-            Blank Agent
+            {t('galleryBlankAgent')}
           </button>
         </div>
 
-        <div className="agent-templates-gallery__chips" role="group" aria-label="Template categories">
+        <div className="agent-templates-gallery__chips" role="group" aria-label={t('galleryCategoriesAria')}>
           {TEMPLATE_CATEGORIES.map((cat) => {
             const active = activeCategory === cat.id;
+            const catKey = CATEGORY_MESSAGE_KEYS[cat.id];
             return (
               <button
                 key={cat.id}
@@ -188,7 +235,7 @@ export const AgentTemplatesGallery: React.FC<AgentTemplatesGalleryProps> = ({
                 className={`agent-templates-gallery__chip${active ? ' agent-templates-gallery__chip--active' : ''}`}
                 onClick={() => setActiveCategory(cat.id)}
               >
-                {cat.label}
+                {catKey ? t(catKey) : cat.label}
               </button>
             );
           })}
@@ -200,7 +247,7 @@ export const AgentTemplatesGallery: React.FC<AgentTemplatesGalleryProps> = ({
           {filteredTemplates.length === 0 ? (
             <div className="agent-template-detail__section">
               <p className="agent-template-detail__summary">
-                No specialist templates match "{query.trim()}".
+                {t('galleryNoMatch', { query: query.trim() })}
               </p>
               <button
                 type="button"
@@ -210,17 +257,20 @@ export const AgentTemplatesGallery: React.FC<AgentTemplatesGalleryProps> = ({
                   setActiveCategory('all');
                 }}
               >
-                Reset filters
+                {t('galleryResetFilters')}
               </button>
             </div>
           ) : (
             <div
               className="agent-templates-gallery__grid"
               role="listbox"
-              aria-label="Agent template catalog"
+              aria-label={t('galleryCatalogAria')}
             >
               {filteredTemplates.map((tpl, idx) => {
                 const isSelected = selectedTemplate?.id === tpl.id;
+                const cardPostureLabel = formatPostureBadgeLabel(tpl.proactivePosture, locale);
+                const catKey = CATEGORY_MESSAGE_KEYS[tpl.category];
+                const categoryLabel = catKey ? t(catKey) : (CATEGORY_LABELS[tpl.category] ?? tpl.category);
                 return (
                   <button
                     key={tpl.id}
@@ -238,19 +288,28 @@ export const AgentTemplatesGallery: React.FC<AgentTemplatesGalleryProps> = ({
                       <BrandLogo engine={tpl.engine} size={14} />
                       <span className="agent-template-card__title">{tpl.name}</span>
                       <span className="agent-template-card__category">
-                        {CATEGORY_LABELS[tpl.category] ?? tpl.category}
+                        {categoryLabel}
                       </span>
                     </div>
                     <span className="agent-template-card__role">{tpl.roleBadge}</span>
                     <span className="agent-template-card__summary">{tpl.summary}</span>
                     <div className="agent-template-card__counts">
+                      {cardPostureLabel ? (
+                        <span
+                          className="agent-template-card__count-pill"
+                          data-testid={`template-card-posture-${tpl.id}`}
+                        >
+                          {cardPostureLabel}
+                        </span>
+                      ) : null}
                       <span className="agent-template-card__count-pill">
-                        {tpl.bundledSkills.length} skills
+                        {t('gallerySkillsCount', { count: tpl.bundledSkills.length })}
                       </span>
                       {tpl.suggestedRoutines.length > 0 ? (
                         <span className="agent-template-card__count-pill">
-                          {tpl.suggestedRoutines.length} routine
-                          {tpl.suggestedRoutines.length > 1 ? 's' : ''}
+                          {tpl.suggestedRoutines.length === 1
+                            ? t('galleryRoutineOne')
+                            : t('galleryRoutineMany', { count: tpl.suggestedRoutines.length })}
                         </span>
                       ) : null}
                     </div>
@@ -261,7 +320,7 @@ export const AgentTemplatesGallery: React.FC<AgentTemplatesGalleryProps> = ({
           )}
         </div>
 
-        <aside className="agent-template-detail" aria-label="Selected template details">
+        <aside className="agent-template-detail" aria-label={t('galleryDetailAria')}>
           {selectedTemplate ? (
             <>
               <div className="agent-template-detail__header">
@@ -269,28 +328,52 @@ export const AgentTemplatesGallery: React.FC<AgentTemplatesGalleryProps> = ({
                   <BrandLogo engine={engineOverride || selectedTemplate.engine} size={16} />
                   <h3 className="agent-template-detail__title">{selectedTemplate.name}</h3>
                   <span className="agent-template-detail__badge">{selectedTemplate.roleBadge}</span>
-                  <span className="agent-template-detail__badge">
-                    {CATEGORY_LABELS[selectedTemplate.category] ?? selectedTemplate.category}
-                  </span>
+                  {(() => {
+                    const catKey = CATEGORY_MESSAGE_KEYS[selectedTemplate.category];
+                    const detailCategoryLabel = catKey
+                      ? t(catKey)
+                      : (CATEGORY_LABELS[selectedTemplate.category] ?? selectedTemplate.category);
+                    const detailPostureLabel = formatPostureBadgeLabel(
+                      selectedTemplate.proactivePosture,
+                      locale,
+                    );
+                    return (
+                      <>
+                        {detailCategoryLabel !== detailPostureLabel ? (
+                          <span className="agent-template-detail__badge">
+                            {detailCategoryLabel}
+                          </span>
+                        ) : null}
+                        {detailPostureLabel ? (
+                          <span
+                            className="agent-template-detail__badge"
+                            data-testid="template-detail-posture"
+                          >
+                            {detailPostureLabel}
+                          </span>
+                        ) : null}
+                      </>
+                    );
+                  })()}
                 </div>
                 <p className="agent-template-detail__summary">{selectedTemplate.summary}</p>
               </div>
 
               <div className="agent-template-detail__contract">
                 <div className="agent-template-detail__contract-row">
-                  <span className="agent-template-detail__contract-label">Watches</span>
+                  <span className="agent-template-detail__contract-label">{t('galleryContractWatches')}</span>
                   <span className="agent-template-detail__contract-value">
                     {selectedTemplate.watches}
                   </span>
                 </div>
                 <div className="agent-template-detail__contract-row">
-                  <span className="agent-template-detail__contract-label">Does</span>
+                  <span className="agent-template-detail__contract-label">{t('galleryContractDoes')}</span>
                   <span className="agent-template-detail__contract-value">
                     {selectedTemplate.does}
                   </span>
                 </div>
                 <div className="agent-template-detail__contract-row">
-                  <span className="agent-template-detail__contract-label">Reports</span>
+                  <span className="agent-template-detail__contract-label">{t('galleryContractReports')}</span>
                   <span className="agent-template-detail__contract-value">
                     {selectedTemplate.reports}
                   </span>
@@ -298,7 +381,7 @@ export const AgentTemplatesGallery: React.FC<AgentTemplatesGalleryProps> = ({
               </div>
 
               <div className="agent-template-detail__section">
-                <h4 className="agent-template-detail__section-title">Examples</h4>
+                <h4 className="agent-template-detail__section-title">{t('galleryExamplesTitle')}</h4>
                 <ul className="agent-template-detail__examples">
                   {selectedTemplate.examplePrompts.map((ex, i) => (
                     <li key={i}>{ex}</li>
@@ -308,35 +391,37 @@ export const AgentTemplatesGallery: React.FC<AgentTemplatesGalleryProps> = ({
 
               {selectedTemplate.needsSetup ? (
                 <div className="agent-template-detail__setup" role="note">
-                  <strong>Needs setup:</strong> {selectedTemplate.needsSetup}
+                  <strong>{t('galleryNeedsSetup')}</strong> {selectedTemplate.needsSetup}
                 </div>
               ) : null}
 
               <div className="agent-template-detail__section">
-                <h4 className="agent-template-detail__section-title">Comes with</h4>
+                <h4 className="agent-template-detail__section-title">{t('galleryComesWith')}</h4>
                 <AgentTemplatePartsPicker
                   template={selectedTemplate}
                   enabledSkillIds={enabledSkillIds}
                   enabledRoutineIds={enabledRoutineIds}
+                  activateRoutinesOnInstall={activateRoutinesOnInstall}
                   disabled={installing}
                   onToggleSkill={handleToggleSkill}
                   onToggleRoutine={handleToggleRoutine}
+                  onToggleActivateRoutines={setActivateRoutinesOnInstall}
                 />
               </div>
 
               <div className="agent-template-detail__customize">
                 <input
                   type="text"
-                  aria-label="Custom agent name (optional)"
+                  aria-label={t('galleryCustomNameAria')}
                   className="agent-template-detail__input"
-                  placeholder={`Custom name (${selectedTemplate.name})`}
+                  placeholder={t('galleryCustomNamePlaceholder', { name: selectedTemplate.name })}
                   value={customName}
                   disabled={installing}
                   onChange={(e) => setCustomName(e.currentTarget.value)}
                 />
                 <SelectMenu
                   variant="field"
-                  label="Engine"
+                  label={t('galleryEngineLabel')}
                   value={engineOverride}
                   triggerLabel={getEngineDisplayName(engineOverride)}
                   triggerEngine={engineOverride}
@@ -365,7 +450,7 @@ export const AgentTemplatesGallery: React.FC<AgentTemplatesGalleryProps> = ({
                     })
                   }
                 >
-                  Customize in Editor
+                  {t('galleryCustomizeInEditor')}
                 </button>
                 <button
                   type="button"
@@ -373,14 +458,12 @@ export const AgentTemplatesGallery: React.FC<AgentTemplatesGalleryProps> = ({
                   disabled={installing}
                   onClick={() => submitSelectedTemplate(selectedTemplate)}
                 >
-                  {installing ? 'Creating…' : 'Create from Template'}
+                  {installing ? t('createSubmitCreating') : t('galleryCreateFromTemplate')}
                 </button>
               </footer>
             </>
           ) : (
-            <p className="agent-template-detail__summary">
-              Select a template from the left or start with a Blank Agent.
-            </p>
+            <p className="agent-template-detail__summary">{t('galleryEmptySelection')}</p>
           )}
         </aside>
       </div>

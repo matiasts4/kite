@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, FileJson } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import type { SwarmState } from '../../../types';
 import './swarm-members-graph-raw.css';
 
@@ -16,6 +18,7 @@ const ARTIFACT_LABELS: Array<{ key: SwarmRawArtifactKey; label: string }> = [
 ];
 
 export const SwarmRawTab: React.FC<SwarmRawTabProps> = ({ swarmState }) => {
+  const { t } = useMessages(subagentsCampaignsMessages);
   const [selectedArtifact, setSelectedArtifact] = useState<SwarmRawArtifactKey>('members');
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
@@ -49,14 +52,14 @@ export const SwarmRawTab: React.FC<SwarmRawTabProps> = ({ swarmState }) => {
     const byteCount = new TextEncoder().encode(rawText).length;
     const sizeLabel =
       byteCount >= 1024 ? `${(byteCount / 1024).toFixed(1)} KB` : `${byteCount} B`;
-    return `${lineCount} ${lineCount === 1 ? 'line' : 'lines'} · ${sizeLabel}`;
-  }, [rawText]);
+    return `${lineCount} ${lineCount === 1 ? t('lineSingular') : t('linePlural')} · ${sizeLabel}`;
+  }, [rawText, t]);
 
   const handleCopy = async () => {
     setCopyError(null);
     try {
       if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
-        throw new Error('Clipboard API unavailable');
+        throw new Error(t('clipboardUnavailable'));
       }
       await navigator.clipboard.writeText(rawText);
       setCopied(true);
@@ -68,7 +71,7 @@ export const SwarmRawTab: React.FC<SwarmRawTabProps> = ({ swarmState }) => {
       }, 1800);
     } catch (err) {
       console.warn('[SwarmRawTab] Failed to copy raw swarm artifact:', err);
-      setCopyError(err instanceof Error ? err.message : 'Failed to copy raw artifact');
+      setCopyError(err instanceof Error ? err.message : t('errCopyRawArtifact'));
     }
   };
 
@@ -78,7 +81,7 @@ export const SwarmRawTab: React.FC<SwarmRawTabProps> = ({ swarmState }) => {
         <div
           className="swarm-raw__file-tabs"
           role="tablist"
-          aria-label="Swarm raw files"
+          aria-label={t('swarmRawFilesAria')}
         >
           {ARTIFACT_LABELS.map((item) => {
             const active = selectedArtifact === item.key;
@@ -109,18 +112,20 @@ export const SwarmRawTab: React.FC<SwarmRawTabProps> = ({ swarmState }) => {
             type="button"
             className="swarm-raw__copy-btn"
             data-testid="swarm-raw-copy"
-            aria-label={`Copy ${ARTIFACT_LABELS.find((a) => a.key === selectedArtifact)?.label ?? 'artifact'}`}
+            aria-label={t('copyArtifactAria', {
+              label: ARTIFACT_LABELS.find((a) => a.key === selectedArtifact)?.label ?? 'artifact',
+            })}
             onClick={() => void handleCopy()}
           >
             {copied ? (
               <>
                 <Check size={12} strokeWidth={2} aria-hidden="true" />
-                <span>Copied</span>
+                <span>{t('copiedLabel')}</span>
               </>
             ) : (
               <>
                 <Copy size={12} strokeWidth={1.75} aria-hidden="true" />
-                <span>Copy</span>
+                <span>{t('copyLabel')}</span>
               </>
             )}
           </button>
@@ -135,8 +140,8 @@ export const SwarmRawTab: React.FC<SwarmRawTabProps> = ({ swarmState }) => {
 
       {selectedArtifact === 'board' && rawText.length === 0 ? (
         <div className="subagent-inspector__empty" data-testid="swarm-raw-content">
-          <strong>board.jsonl is empty</strong>
-          <span>Board posts will appear here as newline-delimited JSON records.</span>
+          <strong>{t('boardJsonlEmptyTitle')}</strong>
+          <span>{t('boardJsonlEmptyBody')}</span>
         </div>
       ) : (
         <pre className="swarm-raw__pre" data-testid="swarm-raw-content">

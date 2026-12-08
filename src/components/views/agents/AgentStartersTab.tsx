@@ -1,4 +1,6 @@
 import React, { useMemo } from 'react';
+import { useMessages } from '../../../lib/i18n';
+import { agentConfigSkillsMessages } from '../../../lib/i18n/messages/agentConfigSkills';
 import { AgentMindSnapshot, StarterSummary } from './types';
 
 export interface OfficialStarterItem extends StarterSummary {
@@ -209,6 +211,7 @@ export const AgentStartersTab: React.FC<AgentStartersTabProps> = ({
   installingStarterId,
   onInstallStarter,
 }) => {
+  const { t } = useMessages(agentConfigSkillsMessages);
   // Use starters directly from backend command without synthetic fallback
   const catalog = useMemo<OfficialStarterItem[]>(() => {
     if (!starters || starters.length === 0) {
@@ -239,7 +242,7 @@ export const AgentStartersTab: React.FC<AgentStartersTabProps> = ({
       <div className="agent-mind-column">
         <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '12px' }}>
           <p className="agent-mind-lede">
-            Starter patterns provide reference blueprints for {agentName} to pattern-match against during execution. Installing a starter creates an editable local skill file for this agent.
+            {t('startersLede', { agentName })}
           </p>
           {catalog.length > 0 && installedCount > 0 && (
             <span
@@ -250,7 +253,7 @@ export const AgentStartersTab: React.FC<AgentStartersTabProps> = ({
                 fontWeight: 500,
               }}
             >
-              {installedCount} of {catalog.length} installed
+              {t('startersInstalledCount', { installed: installedCount, total: catalog.length })}
             </span>
           )}
         </div>
@@ -258,10 +261,10 @@ export const AgentStartersTab: React.FC<AgentStartersTabProps> = ({
         {catalog.length === 0 ? (
           <div className="agent-starters__empty" style={{ padding: '48px 24px', textAlign: 'center' }}>
             <h2 style={{ fontSize: 'var(--text-body, 14px)', fontWeight: 600, color: 'var(--text-primary)', margin: 0 }}>
-              No starters available
+              {t('startersEmptyTitle')}
             </h2>
             <p style={{ color: 'var(--text-secondary, #8b949e)', fontSize: '13px', marginTop: '6px' }}>
-              Starter templates configured in the workspace will appear here.
+              {t('startersEmptyDesc')}
             </p>
           </div>
         ) : (
@@ -322,10 +325,10 @@ export const AgentStartersTab: React.FC<AgentStartersTabProps> = ({
                     {isInstalled ? (
                       <>
                         <IconCheck size={10} />
-                        <span>Installed</span>
+                        <span>{t('startersBadgeInstalled')}</span>
                       </>
                     ) : (
-                      <span>Available</span>
+                      <span>{t('startersBadgeAvailable')}</span>
                     )}
                   </span>
                 </div>
@@ -343,7 +346,7 @@ export const AgentStartersTab: React.FC<AgentStartersTabProps> = ({
                     }}
                   >
                     <strong style={{ fontWeight: 600, color: 'var(--text-secondary, #8b949e)' }}>
-                      Fires when:{' '}
+                      {t('startersFiresWhenPrefix')}
                     </strong>
                     {starter.description}
                   </p>
@@ -356,13 +359,13 @@ export const AgentStartersTab: React.FC<AgentStartersTabProps> = ({
                   onClick={() => void onInstallStarter(starter.id)}
                   title={
                     isInstalled
-                      ? `Skill "${starter.title}" is already installed for ${agentName}`
-                      : `Give ${agentName} its own copy of "${starter.title}"`
+                      ? t('startersAlreadyInstalledTitle', { title: starter.title, agentName })
+                      : t('startersInstallTitle', { title: starter.title, agentName })
                   }
                   aria-label={
                     isInstalled
-                      ? `${starter.title} is already installed`
-                      : `Install ${starter.title} as a skill for ${agentName}`
+                      ? t('startersAlreadyInstalledAria', { title: starter.title })
+                      : t('startersInstallAria', { title: starter.title, agentName })
                   }
                   style={{
                     marginTop: 'auto',
@@ -375,17 +378,17 @@ export const AgentStartersTab: React.FC<AgentStartersTabProps> = ({
                   {isInstalling ? (
                     <>
                       <IconSpinner size={12} />
-                      <span>Installing skill…</span>
+                      <span>{t('startersInstallingBtn')}</span>
                     </>
                   ) : isInstalled ? (
                     <>
                       <IconCheck size={12} />
-                      <span>Installed as skill</span>
+                      <span>{t('startersInstalledBtn')}</span>
                     </>
                   ) : (
                     <>
                       <IconPlus size={12} />
-                      <span>Install starter</span>
+                      <span>{t('startersInstallBtn')}</span>
                     </>
                   )}
                 </button>

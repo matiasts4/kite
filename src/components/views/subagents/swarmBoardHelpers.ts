@@ -4,6 +4,8 @@ import type {
   SwarmChannel,
   SwarmMember,
 } from '../../../types';
+import { getAppLocale, translate, type AppLocale } from '../../../lib/i18n';
+import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import { formatShortModelLabel } from '../../../lib/subagentNav';
 import { humanizeActivityText } from '../chat/subagentRunHelpers';
 import type { SelectMenuRow } from '../../ui/SelectMenu';
@@ -41,20 +43,30 @@ export const TOKEN_SPLIT_RE = /(@#?[A-Za-z0-9_.-]+|#\d+\b)/g;
 
 export const KEEP_PROVIDER_VALUE = '__keep__';
 
-export const SWARM_PROVIDER_OPTIONS: SelectMenuRow[] = [
-  { id: KEEP_PROVIDER_VALUE, title: 'keep provider' },
-  { id: 'antigravity', title: 'antigravity' },
-  { id: 'claude', title: 'claude' },
-  { id: 'codex', title: 'codex' },
-  { id: 'cursor', title: 'cursor' },
-  { id: 'gemini', title: 'gemini' },
-  { id: 'grok', title: 'grok' },
-  { id: 'opencode', title: 'opencode' },
-];
+export function getSwarmProviderOptions(
+  locale: AppLocale = getAppLocale(),
+): SelectMenuRow[] {
+  return [
+    {
+      id: KEEP_PROVIDER_VALUE,
+      title: translate(subagentsCampaignsMessages, 'keepProviderOption', undefined, locale),
+    },
+    { id: 'antigravity', title: 'antigravity' },
+    { id: 'claude', title: 'claude' },
+    { id: 'codex', title: 'codex' },
+    { id: 'cursor', title: 'cursor' },
+    { id: 'gemini', title: 'gemini' },
+    { id: 'grok', title: 'grok' },
+    { id: 'opencode', title: 'opencode' },
+  ];
+}
+
+export const SWARM_PROVIDER_OPTIONS: SelectMenuRow[] = getSwarmProviderOptions('en');
 
 export function formatInspectorModelName(
   model?: string | null,
   provider?: string | null,
+  locale: AppLocale = getAppLocale(),
 ): string {
   const m = (model ?? '').trim();
   const lower = m.toLowerCase();
@@ -71,7 +83,11 @@ export function formatInspectorModelName(
       .join(' ');
     return `Gemini ${geminiMatch[1]} ${tier}`;
   }
-  return formatShortModelLabel(model, provider) || provider || 'Default';
+  return (
+    formatShortModelLabel(model, provider) ||
+    provider ||
+    translate(subagentsCampaignsMessages, 'defaultModelLabel', undefined, locale)
+  );
 }
 
 export function formatPostTime(unixMs?: number | null): string {
@@ -90,27 +106,31 @@ export function formatPostTime(unixMs?: number | null): string {
 export function memberStateDescription(
   member: SwarmMember,
   matchedRun?: SubagentRun,
+  locale: AppLocale = getAppLocale(),
 ): { dotClass: string; label: string } {
   const state = (member.state ?? 'waiting').toLowerCase();
   if (state === 'working') {
     const activity =
       member.currentActivity?.trim() ||
       humanizeActivityText(matchedRun?.latestActivity) ||
-      'Working';
+      translate(subagentsCampaignsMessages, 'statusWorking', undefined, locale);
     return { dotClass: 'swarm-state-dot--working', label: activity };
   }
   if (state === 'stopped') {
     return {
       dotClass: 'swarm-state-dot--stopped',
-      label: 'Stopped (wakes on @mention)',
+      label: translate(subagentsCampaignsMessages, 'memberStoppedLabel', undefined, locale),
     };
   }
   if (state === 'killed') {
-    return { dotClass: 'swarm-state-dot--killed', label: 'Killed' };
+    return {
+      dotClass: 'swarm-state-dot--killed',
+      label: translate(subagentsCampaignsMessages, 'statusKilled', undefined, locale),
+    };
   }
   return {
     dotClass: 'swarm-state-dot--waiting',
-    label: 'Sleeping on board (0 tokens)',
+    label: translate(subagentsCampaignsMessages, 'memberSleepingLabel', undefined, locale),
   };
 }
 

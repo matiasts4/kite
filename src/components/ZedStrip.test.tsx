@@ -1,6 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { resetAppLocaleForTests } from '../lib/i18n/core';
 import { ZedStripHost, ArgosStripHost, POST_TTS_ECHO_GUARD_MS, type ZedCallState } from './ZedStrip';
 import { ZedTab } from './views/settings/ZedTab';
 import { voiceSessionStore } from '../lib/operator/voice/voiceSessionStore';
@@ -34,7 +35,12 @@ describe('ZedStripHost & ZedTab (Clean Native Kite UI)', () => {
   beforeEach(() => {
     voiceSessionStore.stopSession();
     localStorage.clear();
+    resetAppLocaleForTests('es');
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('renders the spherical ZedOrb and the 3 dock buttons [Mic, Speaker, Close]', async () => {
@@ -283,13 +289,13 @@ describe('ZedStripHost & ZedTab (Clean Native Kite UI)', () => {
   it('updates the floating assistant figure immediately when changed in operator config', () => {
     render(<ZedStripHost call={activeCall} />);
 
-    expect(screen.getByTestId('zed-orb')).toHaveAttribute('data-figure', 'plasma-orb');
+    expect(screen.getByTestId('zed-orb')).toHaveAttribute('data-figure', 'argos-emblem');
 
     act(() => {
-      saveOperatorConfig({ persona: { figure: 'ferrofluid' } });
+      saveOperatorConfig({ persona: { figure: 'visor-monolith' } });
     });
 
-    expect(screen.getByTestId('zed-orb')).toHaveAttribute('data-figure', 'ferrofluid');
+    expect(screen.getByTestId('zed-orb')).toHaveAttribute('data-figure', 'visor-monolith');
   });
 
   it('shows a visible status pill when Zed has a reply and dismisses it on click', async () => {
@@ -610,6 +616,7 @@ describe('ZedStripHost & ZedTab (Clean Native Kite UI)', () => {
       text: 'Se verificó que el watcher ya recibe los hallazgos del explorador.',
     } as any);
 
+    vi.useFakeTimers();
     voiceTurnArbitrator.resetForTests();
     act(() => {
       voiceSessionStore.startSession('thread-return-1', 'thread');
@@ -659,8 +666,13 @@ describe('ZedStripHost & ZedTab (Clean Native Kite UI)', () => {
           speakOpts.onEnd?.();
         }
       });
+      expect(voiceTurnArbitrator.getState()).toBe('post_tts_guard');
+      act(() => {
+        vi.advanceTimersByTime(220);
+      });
       expect(voiceTurnArbitrator.getState()).toBe('listening');
     } finally {
+      vi.useRealTimers();
       invokeSpy.mockRestore();
       watcher.resetSubagentReturnWatcherForTests();
       voiceSessionStore.clearThreadVoiceTurns('thread-return-1');

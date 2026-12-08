@@ -1,10 +1,18 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import { AgentSkillsTab } from './AgentSkillsTab';
 import type { AgentMindSnapshot, StarterSummary } from './types';
 
 describe('AgentSkillsTab - Single Starter Control & Empty State Parity', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests();
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
   const mockStarters: StarterSummary[] = [
     { id: 'starter-1', title: 'Code Reviewer', summary: 'Reviews pull requests' },
     { id: 'starter-2', title: 'Test Generator', summary: 'Generates unit tests' },
@@ -467,5 +475,56 @@ describe('AgentSkillsTab - Single Starter Control & Empty State Parity', () => {
     });
     expect(onMindUpdated).toHaveBeenCalledWith(capturedMind);
     invokeSpy.mockRestore();
+  });
+
+  it('switches Skills tab headings, buttons, and empty state live between en and es', () => {
+    const emptyMind: AgentMindSnapshot = {
+      schemaVersion: 1,
+      agentId: 'agent-1',
+      memory: '',
+      user: '',
+      skills: [],
+      memoryUpdatedAtUnixMs: null,
+      userUpdatedAtUnixMs: null,
+      memoryRevision: null,
+      userRevision: null,
+      readIssues: [],
+    };
+
+    render(
+      <AgentSkillsTab
+        agentName="Claude"
+        mind={emptyMind}
+        selectedSkillId={null}
+        skillDocument={null}
+        skillLoading={false}
+        skillSaving={false}
+        onSelectSkill={vi.fn()}
+        onSaveSkill={vi.fn()}
+        onDeleteSkill={vi.fn()}
+        onClearSelectedSkill={vi.fn()}
+        starters={mockStarters}
+        onInstallStarter={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('tab', { name: /Skills/i })).toBeInTheDocument();
+    expect(screen.getByText(/Claude hasn’t written a skill yet/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /\+ New Skill/i })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('tab', { name: /Habilidades/i })).toBeInTheDocument();
+    expect(screen.getByText(/Claude aún no ha escrito ninguna habilidad/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /\+ Nueva habilidad/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Capturar desde chat/i })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByRole('tab', { name: /Skills/i })).toBeInTheDocument();
   });
 });

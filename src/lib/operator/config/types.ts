@@ -23,19 +23,23 @@ export type ArgosAfterCallMode =
   | 'nothing';
 
 export type ArgosFigureId =
-  | 'plasma-orb'
-  | 'ferrofluid'
-  | 'frosted-sphere'
-  | 'eclipse-halo'
-  | 'silk-wave'
-  | 'crystal-prism'
-  | 'orbital-gyro'
-  | 'chromatic-pearl';
+  | 'argos-emblem'
+  | 'optical-aperture'
+  | 'dot-matrix'
+  | 'radial-scope'
+  | 'particle-swarm'
+  | 'acoustic-ribbons'
+  | 'ink-flux'
+  | 'visor-monolith';
+
+export type ArgosFigureCategory = 'identity' | 'instrument' | 'generative' | 'companion';
 
 export interface ArgosFigureDescriptor {
   id: ArgosFigureId;
   label: string;
   blurb: string;
+  category: ArgosFigureCategory;
+  renderer: 'emblem' | 'webgl';
   shaderMode: number;
   resourceTier: 'optimized' | 'balanced';
   resourceLabel: string;

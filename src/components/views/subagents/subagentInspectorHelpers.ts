@@ -1,4 +1,6 @@
 import type { ChatItem, SubagentRun } from '../../../types';
+import { getAppLocale, translate, type AppLocale } from '../../../lib/i18n';
+import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import type { OpenRightDockSubagentDetail } from '../../../lib/subagentNav';
 import { isInternalDispatchItem } from '../chat/chatItemHelpers';
 import {
@@ -70,7 +72,10 @@ export function cleanRunPreviewText(run: SubagentRun): string {
  * Produces a distinguishable display title for a subagent run so generic
  * `"Subagent"` fallbacks include a concise task/error excerpt when available.
  */
-export function formatSubagentDisplayTitle(run: SubagentRun): string {
+export function formatSubagentDisplayTitle(
+  run: SubagentRun,
+  locale: AppLocale = getAppLocale(),
+): string {
   const rawRole = (run.role ?? '').trim();
   if (rawRole && rawRole.toLowerCase() !== 'subagent') {
     return rawRole;
@@ -89,7 +94,7 @@ export function formatSubagentDisplayTitle(run: SubagentRun): string {
     const clipped = excerptSource.length > 36 ? `${excerptSource.slice(0, 35).trimEnd()}…` : excerptSource;
     return clipped;
   }
-  return 'Subagent';
+  return translate(subagentsCampaignsMessages, 'subagentFallbackTitle', undefined, locale);
 }
 
 /** True when a failed run has no recorded steps or backing transcript/thread. */
@@ -109,11 +114,20 @@ export function runStatusDotClass(status?: string | null): string {
   return '';
 }
 
-export function settledPrefixLabel(status?: string | null): string {
+export function settledPrefixLabel(
+  status?: string | null,
+  locale: AppLocale = getAppLocale(),
+): string {
   const s = (status ?? 'completed').toLowerCase();
-  if (s === 'failed' || s === 'error') return 'Failed';
-  if (s === 'killed' || s === 'cancelled') return 'Killed';
-  if (s === 'completed' || s === 'done' || s === 'ok') return 'Completed';
+  if (s === 'failed' || s === 'error') {
+    return translate(subagentsCampaignsMessages, 'statusFailed', undefined, locale);
+  }
+  if (s === 'killed' || s === 'cancelled') {
+    return translate(subagentsCampaignsMessages, 'statusKilled', undefined, locale);
+  }
+  if (s === 'completed' || s === 'done' || s === 'ok') {
+    return translate(subagentsCampaignsMessages, 'statusCompleted', undefined, locale);
+  }
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 

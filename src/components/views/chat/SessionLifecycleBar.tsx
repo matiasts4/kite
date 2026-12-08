@@ -1,6 +1,11 @@
 import React from 'react';
 import { formatTokens } from './types';
 import type { SessionLifecycle, SessionProjection } from '../../../lib/session/types';
+import { useMessages } from '../../../lib/i18n/react';
+import {
+  chatComposerToolsMessages,
+  type ChatComposerToolsKey,
+} from '../../../lib/i18n/messages/chatComposerTools';
 
 export const SESSION_LIFECYCLE_LABELS: Record<SessionLifecycle, string> = {
   creating: 'Creating session',
@@ -15,6 +20,21 @@ export const SESSION_LIFECYCLE_LABELS: Record<SessionLifecycle, string> = {
   reaped: 'Session sleeping',
   resurrecting: 'Resurrecting session',
   closed: 'Session closed',
+};
+
+const SESSION_LIFECYCLE_KEYS: Record<SessionLifecycle, ChatComposerToolsKey> = {
+  creating: 'lifecycleCreating',
+  attaching: 'lifecycleAttaching',
+  running: 'lifecycleRunning',
+  waiting: 'lifecycleWaiting',
+  idle: 'lifecycleIdle',
+  completed: 'lifecycleCompleted',
+  interrupted: 'lifecycleInterrupted',
+  failed: 'lifecycleFailed',
+  resumable: 'lifecycleResumable',
+  reaped: 'lifecycleReaped',
+  resurrecting: 'lifecycleResurrecting',
+  closed: 'lifecycleClosed',
 };
 
 type LifecycleTone = 'neutral' | 'active' | 'attention' | 'done' | 'error';
@@ -51,10 +71,13 @@ function bindingSummary(projection: SessionProjection): string | null {
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
-function approvalSummary(projection: SessionProjection): string | null {
+function approvalSummary(
+  projection: SessionProjection,
+  t: (key: ChatComposerToolsKey, params?: { count?: number }) => string
+): string | null {
   const count = projection.pendingApprovals.length;
   if (count === 0) return null;
-  return count === 1 ? '1 approval waiting' : `${count} approvals waiting`;
+  return count === 1 ? t('approvalWaitingOne') : t('approvalsWaitingCount', { count });
 }
 
 function usageSummary(projection: SessionProjection): string | null {
@@ -73,11 +96,12 @@ export interface SessionLifecycleBarProps {
  * projection already carries.
  */
 export const SessionLifecycleBar: React.FC<SessionLifecycleBarProps> = ({ projection }) => {
+  const { t } = useMessages(chatComposerToolsMessages);
   if (!projection) return null;
 
   const tone = LIFECYCLE_TONES[projection.lifecycle];
   const binding = bindingSummary(projection);
-  const approvals = approvalSummary(projection);
+  const approvals = approvalSummary(projection, t);
   const usage = usageSummary(projection);
   const trailing = approvals ?? usage;
 
@@ -119,7 +143,7 @@ export const SessionLifecycleBar: React.FC<SessionLifecycleBarProps> = ({ projec
           whiteSpace: 'nowrap',
         }}
       >
-        {SESSION_LIFECYCLE_LABELS[projection.lifecycle]}
+        {t(SESSION_LIFECYCLE_KEYS[projection.lifecycle])}
       </span>
       {binding && (
         <span
@@ -136,7 +160,7 @@ export const SessionLifecycleBar: React.FC<SessionLifecycleBarProps> = ({ projec
       )}
       {trailing && (
         <span
-          title={approvals ? 'Approvals waiting for your decision' : 'Tokens used by this session'}
+          title={approvals ? t('approvalsWaitingTooltip') : t('tokensUsedTooltip')}
           style={{
             marginLeft: 'auto',
             flex: 'none',

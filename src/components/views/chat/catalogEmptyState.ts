@@ -1,3 +1,6 @@
+import { getAppLocale, translate, type AppLocale } from '../../../lib/i18n';
+import { chatViewCoreMessages } from '../../../lib/i18n/messages/chatViewCore';
+
 export type CatalogEmptyKind = 'missing-binary' | 'too-old' | 'signed-out' | 'loading' | 'empty';
 
 export interface CatalogEmptyVersionContext {
@@ -8,27 +11,35 @@ export interface CatalogEmptyVersionContext {
 export function catalogEmptyMessage(
   kind: CatalogEmptyKind,
   provider: string,
-  version?: CatalogEmptyVersionContext | null
+  version?: CatalogEmptyVersionContext | null,
+  locale: AppLocale = getAppLocale()
 ): string {
-  if (kind === 'missing-binary') return 'Open provider settings.';
+  if (kind === 'missing-binary') {
+    return translate(chatViewCoreMessages, 'catalogMissingBinary', undefined, locale);
+  }
   if (kind === 'too-old') {
-    const label = provider.trim() || 'This provider CLI';
+    const label =
+      provider.trim() || translate(chatViewCoreMessages, 'catalogProviderCliFallback', undefined, locale);
     const min = version?.minVersion?.trim() || '';
     const detected = version?.detectedVersion?.trim() || '';
     if (detected && min) {
-      return `Upgrade ${label} (${detected} detected; requires ${min}+).`;
+      return translate(chatViewCoreMessages, 'catalogTooOldDetectedAndMin', { label, detected, min }, locale);
     }
     if (min) {
-      return `Upgrade ${label} to version ${min} or newer.`;
+      return translate(chatViewCoreMessages, 'catalogTooOldMin', { label, min }, locale);
     }
     if (detected) {
-      return `Upgrade ${label} (${detected} is below the minimum supported version).`;
+      return translate(chatViewCoreMessages, 'catalogTooOldDetected', { label, detected }, locale);
     }
-    return `Upgrade ${label} to a newer CLI version.`;
+    return translate(chatViewCoreMessages, 'catalogTooOldGeneric', { label }, locale);
   }
-  if (kind === 'signed-out') return 'Sign in.';
-  if (kind === 'loading') return 'The catalog is still loading.';
-  return 'The program has not listed its models yet.';
+  if (kind === 'signed-out') {
+    return translate(chatViewCoreMessages, 'catalogSignedOut', undefined, locale);
+  }
+  if (kind === 'loading') {
+    return translate(chatViewCoreMessages, 'catalogLoading', undefined, locale);
+  }
+  return translate(chatViewCoreMessages, 'catalogEmpty', undefined, locale);
 }
 
 export function classifyProviderStatus(status?: string | null): CatalogEmptyKind | 'ready' {
@@ -39,10 +50,11 @@ export function classifyProviderStatus(status?: string | null): CatalogEmptyKind
 }
 
 export function providerStatusBadgeLabel(
-  status?: 'ready' | 'missing-binary' | 'too-old' | 'signed-out' | null
+  status?: 'ready' | 'missing-binary' | 'too-old' | 'signed-out' | null,
+  locale: AppLocale = getAppLocale()
 ): string | null {
-  if (status === 'missing-binary') return 'Not installed';
-  if (status === 'too-old') return 'Update CLI';
-  if (status === 'signed-out') return 'Sign in';
+  if (status === 'missing-binary') return translate(chatViewCoreMessages, 'badgeNotInstalled', undefined, locale);
+  if (status === 'too-old') return translate(chatViewCoreMessages, 'badgeUpdateCli', undefined, locale);
+  if (status === 'signed-out') return translate(chatViewCoreMessages, 'badgeSignIn', undefined, locale);
   return null;
 }

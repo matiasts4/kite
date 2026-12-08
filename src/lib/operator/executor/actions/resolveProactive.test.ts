@@ -61,6 +61,9 @@ vi.mock('../../../ipc', async () => {
     acceptCampaignSlice: vi.fn(async () => ({
       slice: {} as any,
     })),
+    listLiveChatRuns: vi.fn(async () => []),
+    loadChatThread: vi.fn(async () => null as any),
+    respondChatApproval: vi.fn(async () => ({} as any)),
   };
 });
 
@@ -493,5 +496,209 @@ describe('resolve_proactive_item (S2)', () => {
       optionId: 'allow_once',
       answer: 'Approve once',
     });
+  });
+
+  it('bridges answer_needs_you to live runs/threads pendingApproval and calls respondChatApproval ONLY with confirmed: true', async () => {
+    vi.mocked(ipc.listLiveChatRuns).mockResolvedValue([
+      {
+        runId: 'run-live-1',
+        threadId: 'thread-live-1',
+        profileId: 'ag-nova',
+        workspaceId: 'ws-1',
+        provider: 'claude',
+        title: 'Refinar scheduler',
+        needsYou: true,
+        startedAtUnixMs: 1000,
+        line: 'Waiting approval',
+      },
+    ]);
+    vi.mocked(ipc.listAgentProfiles).mockResolvedValue([
+      { id: 'ag-nova', name: 'Nova', engine: 'claude' } as any,
+    ]);
+    vi.mocked(ipc.loadChatThread).mockResolvedValue({
+      id: 'thread-live-1',
+      title: 'Refinar scheduler',
+      provider: 'claude',
+      agent: 'Nova',
+      pendingApproval: {
+        id: 'req-shell-1',
+        toolName: 'bash',
+        title: 'Run vitest suite',
+        detail: 'npx vitest run',
+        risk: 'low',
+        impact: 'read-only check',
+        sensitiveGate: null,
+      },
+    } as any);
+
+    // Step 1: Without confirmed: true, must request confirmation and NOT call respondChatApproval
+    const unconfirmed = await executeResolveProactiveAction({
+      type: 'resolve_proactive_item',
+      operation: 'answer_needs_you',
+      targetQuery: 'vitest',
+      answer: 'apruebo',
+    });
+
+    expect(unconfirmed.ok).toBe(true);
+    expect((unconfirmed.data as any).needsConfirmation).toBe(true);
+    expect((unconfirmed.data as any).source).toBe('live_chat_approval');
+    expect((unconfirmed.data as any).threadId).toBe('thread-live-1');
+    expect((unconfirmed.data as any).requestId).toBe('req-shell-1');
+    expect((unconfirmed.data as any).decision).toBe('allowOnce');
+    expect(ipc.respondChatApproval).not.toHaveBeenCalled();
+
+    // Even a denial on a live chat pendingApproval requires confirmed: true
+    const unconfirmedDeny = await executeResolveProactiveAction({
+      type: 'resolve_proactive_item',
+      operation: 'answer_needs_you',
+      targetQuery: 'vitest',
+      optionId: 'deny',
+      confirmed: false,
+    });
+    expect(unconfirmedDeny.ok).toBe(true);
+    expect((unconfirmedDeny.data as any).needsConfirmation).toBe(true);
+    expect((unconfirmedDeny.data as any).decision).toBe('deny');
+    expect(ipc.respondChatApproval).not.toHaveBeenCalled();
+
+    // Step 2: With confirmed: true, invokes respondChatApproval
+    const confirmedAllow = await executeResolveProactiveAction({
+      type: 'resolve_proactive_item',
+      operation: 'answer_needs_you',
+      targetQuery: 'vitest',
+      answer: 'apruebo',
+      confirmed: true,
+    });
+
+    expect(confirmedAllow.ok).toBe(true);
+    expect((confirmedAllow.data as any).source).toBe('live_chat_approval');
+    expect(ipc.respondChatApproval).toHaveBeenCalledWith(
+      'thread-live-1',
+      'allowOnce',
+      'req-shell-1'
+    );
+
+    vi.mocked(ipc.respondChatApproval).mockClear();
+    const confirmedDeny = await executeResolveProactiveAction({
+      type: 'resolve_proactive_item',
+      operation: 'answer_needs_you',
+      targetQuery: 'vitest',
+      optionId: 'deny',
+      confirmed: true,
+    });
+    expect(confirmedDeny.ok).toBe(true);
+    expect(ipc.respondChatApproval).toHaveBeenCalledWith('thread-live-1', 'deny', 'req-shell-1');
+  });
+
+  it('inspects boundThreadId pendingApproval and blocks worktree_merge_approval / commit_approval on live chat threads', async () => {
+    vi.mocked(ipc.listLiveChatRuns).mockResolvedValue([]);
+
+    // 1. Live thread carrying worktree_merge_approval via boundThreadId
+    vi.mocked(ipc.loadChatThread).mockResolvedValue({
+      id: 'thread-bound-merge',
+      title: 'Swarm merge thread',
+      provider: 'claude',
+      pendingApproval: {
+        id: 'req-merge-1',
+        toolName: 'worktree_merge_approval',
+        title: 'Merge swarm worktree',
+        detail: 'git merge swarm-branch',
+        risk: 'high',
+        impact: 'modifies repository',
+        sensitiveGate: {
+          matchedModules: ['Swarm'],
+          matchedPaths: ['src-tauri/src/chat/swarm/state.rs'],
+        },
+      },
+    } as any);
+
+    const mergeBlocked = await executeResolveProactiveAction(
+      {
+        type: 'resolve_proactive_item',
+        operation: 'answer_needs_you',
+        targetQuery: 'merge swarm',
+        confirmed: true,
+      },
+      0,
+      { boundThreadId: 'thread-bound-merge' }
+    );
+
+    expect(mergeBlocked.ok).toBe(false);
+    expect(mergeBlocked.errorCode).toBe('voice_approval_blocked');
+    expect((mergeBlocked.data as any).blockedByVoiceGuard).toBe(true);
+    expect((mergeBlocked.data as any).gateKind).toBe('worktree_merge_approval');
+    expect(ipc.respondChatApproval).not.toHaveBeenCalled();
+
+    // 2. Live thread carrying commit_approval
+    vi.mocked(ipc.loadChatThread).mockResolvedValue({
+      id: 'thread-bound-commit',
+      title: 'Commit changes',
+      provider: 'claude',
+      pendingApproval: {
+        id: 'req-commit-1',
+        toolName: 'commit_approval',
+        title: 'Commit local changes',
+        detail: 'git commit -m "chore"',
+        risk: 'medium',
+        impact: 'local commit',
+        sensitiveGate: {
+          matchedModules: ['Chat'],
+          matchedPaths: ['src-tauri/src/chat/mod.rs'],
+        },
+      },
+    } as any);
+
+    const commitBlocked = await executeResolveProactiveAction(
+      {
+        type: 'resolve_proactive_item',
+        operation: 'answer_needs_you',
+        targetQuery: 'commit local',
+        confirmed: true,
+      },
+      0,
+      { boundThreadId: 'thread-bound-commit' }
+    );
+
+    expect(commitBlocked.ok).toBe(false);
+    expect(commitBlocked.errorCode).toBe('voice_approval_blocked');
+    expect((commitBlocked.data as any).blockedByVoiceGuard).toBe(true);
+    expect((commitBlocked.data as any).gateKind).toBe('commit_approval');
+    expect(ipc.respondChatApproval).not.toHaveBeenCalled();
+
+    // 3. Stale/already-resolved approval on re-fetch returns NOT_FOUND cleanly
+    vi.mocked(ipc.loadChatThread)
+      .mockResolvedValueOnce({
+        id: 'thread-bound-stale',
+        title: 'Run tests',
+        provider: 'claude',
+        pendingApproval: {
+          id: 'req-stale-1',
+          toolName: 'bash',
+          title: 'Run check',
+          detail: null,
+          risk: 'low',
+          impact: 'test',
+        },
+      } as any)
+      .mockResolvedValueOnce({
+        id: 'thread-bound-stale',
+        title: 'Run tests',
+        provider: 'claude',
+        pendingApproval: null,
+      } as any);
+
+    const staleReceipt = await executeResolveProactiveAction(
+      {
+        type: 'resolve_proactive_item',
+        operation: 'answer_needs_you',
+        targetQuery: 'run check',
+        confirmed: true,
+      },
+      0,
+      { boundThreadId: 'thread-bound-stale' }
+    );
+
+    expect(staleReceipt.ok).toBe(false);
+    expect(staleReceipt.errorCode).toBe('NOT_FOUND');
+    expect(ipc.respondChatApproval).not.toHaveBeenCalled();
   });
 });

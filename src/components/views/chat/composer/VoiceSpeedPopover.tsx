@@ -4,6 +4,8 @@ import {
   VOICE_PLAYBACK_SPEED_PRESETS,
   clampVoicePlaybackSpeed,
 } from '../../../../lib/operator/voice/callResilience';
+import { useMessages } from '../../../../lib/i18n/react';
+import { chatComposerToolsMessages } from '../../../../lib/i18n/messages/chatComposerTools';
 import { getAnchoredPopoverCoords, type PopoverCoords } from './anchoredPosition';
 import { composerMenuStyle } from './composerMenu';
 
@@ -42,6 +44,7 @@ export const VoiceSpeedPopover: React.FC<VoiceSpeedPopoverProps> = ({
   disabled = false,
   className = '',
 }) => {
+  const { t } = useMessages(chatComposerToolsMessages);
   const [isOpen, setIsOpen] = useState(false);
   const [optimisticIndex, setOptimisticIndex] = useState<number | null>(null);
   const [coords, setCoords] = useState<PopoverCoords | null>(null);
@@ -126,8 +129,8 @@ export const VoiceSpeedPopover: React.FC<VoiceSpeedPopoverProps> = ({
         data-state={isOpen ? 'open' : 'closed'}
         aria-haspopup="dialog"
         aria-expanded={isOpen}
-        aria-label={`Velocidad de reproducción ${formattedSpeed}`}
-        title={`Velocidad de reproducción (${formattedSpeed})`}
+        aria-label={t('playbackSpeedAria', { speed: formattedSpeed })}
+        title={t('playbackSpeedParenTitle', { speed: formattedSpeed })}
         disabled={disabled}
         onClick={() => {
           if (!disabled) setIsOpen((prev) => !prev);
@@ -158,7 +161,7 @@ export const VoiceSpeedPopover: React.FC<VoiceSpeedPopoverProps> = ({
             ref={panelRef}
             role="dialog"
             data-testid="voice-speed-popover"
-            aria-label="Velocidad de reproducción"
+            aria-label={t('playbackSpeedLabelAria')}
             className="kite-floating-card kite-voice-speed-popover"
             style={composerMenuStyle({
               left: `${coords.left}px`,
@@ -166,7 +169,7 @@ export const VoiceSpeedPopover: React.FC<VoiceSpeedPopoverProps> = ({
             })}
           >
             <div className="kite-voice-speed-popover__header">
-              <span className="kite-voice-speed-popover__title">Velocidad</span>
+              <span className="kite-voice-speed-popover__title">{t('speedHeading')}</span>
               <span
                 data-testid="voice-speed-readout"
                 className="kite-voice-speed-popover__value"
@@ -205,7 +208,7 @@ export const VoiceSpeedPopover: React.FC<VoiceSpeedPopoverProps> = ({
                 step={1}
                 value={activeIndex}
                 data-testid="voice-speed-slider"
-                aria-label="Velocidad de reproducción"
+                aria-label={t('playbackSpeedLabelAria')}
                 aria-valuetext={formattedSpeed}
                 onChange={(e) => commitIndex(Number(e.target.value))}
                 onKeyDown={(e) => {

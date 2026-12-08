@@ -1,7 +1,38 @@
-import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, useId } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, useId, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { BrainIcon, ChevronsUpDownIcon } from './ChatIcons';
-import { EffortChoice, DEFAULT_EFFORT_CHOICES } from './types';
+import { EffortChoice, DEFAULT_EFFORT_CHOICES, EFFORT_DETAILS, EFFORT_LABELS } from './types';
+import { useMessages } from '../../../lib/i18n/react';
+import {
+  chatComposerToolsMessages,
+  type ChatComposerToolsKey,
+} from '../../../lib/i18n/messages/chatComposerTools';
+
+const EFFORT_LABEL_KEYS: Record<string, ChatComposerToolsKey> = {
+  none: 'effortOff',
+  minimal: 'effortMinimal',
+  low: 'effortLow',
+  medium: 'effortMedium',
+  high: 'effortHigh',
+  xhigh: 'effortVeryHigh',
+  'extra-high': 'effortVeryHigh',
+  'very-high': 'effortVeryHigh',
+  max: 'effortMax',
+  ultra: 'effortUltra',
+};
+
+const EFFORT_DETAIL_KEYS: Record<string, ChatComposerToolsKey> = {
+  none: 'effortDetailOff',
+  minimal: 'effortDetailMinimal',
+  low: 'effortDetailLow',
+  medium: 'effortDetailMedium',
+  high: 'effortDetailHigh',
+  xhigh: 'effortDetailVeryHigh',
+  'extra-high': 'effortDetailVeryHigh',
+  'very-high': 'effortDetailVeryHigh',
+  max: 'effortDetailMax',
+  ultra: 'effortDetailUltra',
+};
 
 export interface EffortPickerProps {
   choices?: EffortChoice[];
@@ -57,15 +88,36 @@ function getAnchoredGeometry(element: HTMLElement) {
 }
 
 export const EffortPicker: React.FC<EffortPickerProps> = ({
-  choices = DEFAULT_EFFORT_CHOICES,
+  choices: choicesProp = DEFAULT_EFFORT_CHOICES,
   value,
   onSelect,
   disabled = false,
-  label = 'Reasoning effort',
+  label: labelProp,
   help,
-  detail = 'How long the model thinks before it answers.',
+  detail: detailProp,
   variant = 'toolbar',
 }) => {
+  const { t } = useMessages(chatComposerToolsMessages);
+  const label = labelProp ?? t('reasoningEffort');
+  const detail = detailProp ?? t('reasoningEffortDetail');
+  const choices = useMemo(
+    () =>
+      choicesProp.map((c) => {
+        const lowerId = c.id.toLowerCase();
+        const labelKey = EFFORT_LABEL_KEYS[lowerId];
+        const detailKey = EFFORT_DETAIL_KEYS[lowerId];
+        const localizedLabel =
+          labelKey && (!c.label || c.label === EFFORT_LABELS[lowerId])
+            ? t(labelKey)
+            : c.label;
+        const localizedDetail =
+          detailKey && (!c.detail || c.detail === EFFORT_DETAILS[lowerId])
+            ? t(detailKey)
+            : c.detail;
+        return { ...c, label: localizedLabel, detail: localizedDetail };
+      }),
+    [choicesProp, t]
+  );
   const [isOpen, setIsOpen] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [coords, setCoords] = useState<{
@@ -279,7 +331,7 @@ export const EffortPicker: React.FC<EffortPickerProps> = ({
         aria-haspopup="dialog"
         aria-expanded={isOpen}
         aria-controls={isOpen ? menuId : undefined}
-        title={help ?? `Adjust ${label.toLowerCase()}`}
+        title={help ?? t('adjustLabelTitle', { label: label.toLowerCase() })}
         disabled={disabled}
         onClick={() => (isOpen ? closeMenu(true) : openMenu())}
         onKeyDown={(e) => {
@@ -294,7 +346,7 @@ export const EffortPicker: React.FC<EffortPickerProps> = ({
           <BrainIcon size={12} strokeWidth={2.25} />
         </span>
         <span className="select-menu-trigger__label">
-          {currentChoice?.label ?? 'Automatic'}
+          {currentChoice?.label ?? t('automatic')}
         </span>
         <ChevronsUpDownIcon aria-hidden="true" className="effort-trigger__chevron" size={10} />
       </button>
@@ -352,7 +404,7 @@ export const EffortPicker: React.FC<EffortPickerProps> = ({
                 aria-valuemin={0}
                 aria-valuemax={Math.max(totalChoices - 1, 0)}
                 aria-valuenow={selectedIndex}
-                aria-valuetext={currentChoice?.label ?? 'Automatic'}
+                aria-valuetext={currentChoice?.label ?? t('automatic')}
                 className="effort-slider__rail"
                 onPointerDown={handleRailPointerDown}
                 onPointerMove={handleRailPointerMove}

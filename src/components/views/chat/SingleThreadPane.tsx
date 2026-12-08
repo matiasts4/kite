@@ -1,6 +1,12 @@
 import React, { useRef, useEffect, useState, useCallback } from 'react';
 import { ArrowDown } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { translate } from '../../../lib/i18n/core';
+import { useMessages } from '../../../lib/i18n/react';
+import {
+  chatComposerToolsMessages,
+  type ChatComposerToolsKey,
+} from '../../../lib/i18n/messages/chatComposerTools';
 import { useReduceMotion } from '../../../motion/standard/context';
 import { prefersReducedMotion } from '../../../motion/contract';
 import { shift, springs, tweens } from '../../../motion/standard/tokens';
@@ -12,10 +18,12 @@ import { useVoiceSession, voiceSessionStore, type VoiceTurnRecord } from '../../
 import { isDefaultDraftTitle, isEphemeralDraftId } from './ephemeralDraft';
 import {
   buildVoiceSessionBoundaryItem,
+  extractSeededThreadMessages,
   flushPendingVoiceTranscriptTail,
   liveVoiceStageItem,
   mergeTimeline,
   projectUnmatchedVoiceSubagentRuns,
+  syncCompletedVoiceTurnsToThread,
   voiceTurnsToChatItems,
 } from './voiceTranscript';
 import { VoiceTeleprompterDock } from './composer/VoiceTeleprompterDock';
@@ -76,6 +84,7 @@ import { useThreadFailureBanner } from './ThreadErrorBanner';
 import { HtmlRenderFrame } from './HtmlRenderFrame';
 import { ComposerPendingUserInputPanel } from './ComposerPendingUserInputPanel';
 import { ChatApprovalCard, type ApprovalDecision } from './ChatApprovalCard';
+import { useApprovalPlacement, type ApprovalPlacement } from './approvalPlacement';
 import { ThreadUsageCard } from './ThreadUsageCard';
 import { bringBackAllowed, childApprovals, childStopIds, directMessageNotice } from './childApprovals';
 import { compactSendText, fileRestoreAllowed } from './threadInteraction';
@@ -203,12 +212,23 @@ export interface SingleThreadPaneProps {
 }
 
 const VOICE_STAGE_QUICK_PROMPTS = [
-  { id: 'agents', text: '¿Qué agentes están activos?' },
-  { id: 'terminals', text: 'Abre dos terminales' },
-  { id: 'summary', text: 'Resume la terminal activa' },
+  { id: 'agents', key: 'voiceQuickPromptAgents' },
+  { id: 'terminals', key: 'voiceQuickPromptTerminals' },
+  { id: 'summary', key: 'voiceQuickPromptSummary' },
 ] as const;
 
 type VoiceQuickPromptId = (typeof VOICE_STAGE_QUICK_PROMPTS)[number]['id'];
+
+const VOICE_EYEBROW_KEYS: Record<
+  'listening' | 'transcribing' | 'thinking' | 'speaking' | 'muted',
+  ChatComposerToolsKey
+> = {
+  muted: 'voiceEyebrowMuted',
+  speaking: 'voiceEyebrowSpeaking',
+  thinking: 'voiceEyebrowThinking',
+  transcribing: 'voiceEyebrowTranscribing',
+  listening: 'voiceEyebrowLive',
+};
 
 function renderVoiceQuickPromptIcon(id: VoiceQuickPromptId) {
   const props = {
@@ -262,6 +282,12 @@ interface SingleThreadTranscriptProps {
   liveWorkIdx: number;
   running: boolean;
   pendingApproval: ExtendedChatThread['pendingApproval'];
+  inlineApproval?: ExtendedChatThread['pendingApproval'];
+  inlineChildApprovals?: Array<{ threadId: string; title: string; approval: NonNullable<ExtendedChatThread['pendingApproval']> }>;
+  approvalPlacement?: ApprovalPlacement;
+  onChangeApprovalPlacement?: (next: ApprovalPlacement) => void;
+  onApprovalDecision?: (decision: ApprovalDecision, reqId: string) => void;
+  onChildApprovalDecision?: (childThreadId: string, decision: ApprovalDecision, reqId: string) => void;
   quotaHandoffOffer: ExtendedChatThread['quotaHandoffOffer'];
   reflectionCandidate: ExtendedChatThread['reflectionCandidate'];
   dismissedReflectionNote: string | null;
@@ -293,6 +319,12 @@ const SingleThreadTranscript = React.memo(function SingleThreadTranscript({
   liveWorkIdx,
   running,
   pendingApproval,
+  inlineApproval,
+  inlineChildApprovals,
+  approvalPlacement,
+  onChangeApprovalPlacement,
+  onApprovalDecision,
+  onChildApprovalDecision,
   quotaHandoffOffer,
   reflectionCandidate,
   dismissedReflectionNote,
@@ -313,6 +345,7 @@ const SingleThreadTranscript = React.memo(function SingleThreadTranscript({
   onDismissReflection,
   voiceTranscriptCard,
 }: SingleThreadTranscriptProps) {
+  const { t } = useMessages(chatComposerToolsMessages);
   const dedupedSubagentRuns = React.useMemo(
     () => dedupeSubagentRuns(subagentRuns),
     [subagentRuns]
@@ -351,7 +384,7 @@ const SingleThreadTranscript = React.memo(function SingleThreadTranscript({
                   borderRadius: 'var(--control-radius, 8px)',
                 }}
               >
-                Show earlier messages ({displayedRows.length} of {totalRows} shown)
+                {t('showEarlierMessages', { shown: displayedRows.length, total: totalRows })}
               </button>
             </div>
           )}
@@ -414,6 +447,44 @@ const SingleThreadTranscript = React.memo(function SingleThreadTranscript({
             interrupted={stoppedByBuilder && !running}
             durationSeconds={durationSeconds}
           />
+
+          {/* Inline Approval Card(s) in Thread Scroll (Option B — zero thread obstruction) */}
+          {inlineApproval && onApprovalDecision ? (
+            <div className="chat-inline-approval-slot" data-testid="thread-inline-approval-slot">
+              <ChatApprovalCard
+                approval={inlineApproval}
+                variant="inline"
+                placement={approvalPlacement}
+                onChangePlacement={onChangeApprovalPlacement}
+                onDecision={onApprovalDecision}
+              />
+            </div>
+          ) : null}
+
+          {inlineChildApprovals && inlineChildApprovals.length > 0 && onApprovalDecision ? (
+            <div className="chat-inline-approval-slot" data-testid="thread-inline-child-approvals">
+              {inlineChildApprovals.map((child) => (
+                <div
+                  key={child.threadId}
+                  className="child-thread-approval"
+                  aria-label={child.title}
+                >
+                  <span className="child-thread-approval__label">{child.title}</span>
+                  <ChatApprovalCard
+                    approval={child.approval}
+                    variant="inline"
+                    placement={approvalPlacement}
+                    onChangePlacement={onChangeApprovalPlacement}
+                    onDecision={(decision, reqId) =>
+                      onChildApprovalDecision
+                        ? onChildApprovalDecision(child.threadId, decision, reqId)
+                        : onApprovalDecision(decision, reqId)
+                    }
+                  />
+                </div>
+              ))}
+            </div>
+          ) : null}
 
           {/* Quota Handoff Banner */}
           {quotaHandoffOffer && (
@@ -502,13 +573,14 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   isRefreshingModels,
   onRefreshModels,
 }) => {
+  const { t } = useMessages(chatComposerToolsMessages);
   const activeWsId = thread.workspaceId || (embedded ? workspaceId : null);
   const currentWorkspace = activeWsId ? workspaces?.find((w) => w.id === activeWsId) : undefined;
   const effectiveWorkspaceName = activeWsId
     ? currentWorkspace?.displayName ||
       currentWorkspace?.name ||
       (embedded ? workspaceName : null) ||
-      'Workspace'
+      t('workspaceFallback')
     : null;
 
   const effectiveModel = thread.model || getSavedSelectedModel(thread.provider);
@@ -596,7 +668,9 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   const handleRestoreFiles = useCallback(async (messageId: string) => {
     const result = await restoreThreadCheckpoint(thread.id);
     if (!result?.restored || result.error) {
-      throw new Error(result?.error || 'File restore did not run.');
+      throw new Error(
+        result?.error || translate(chatComposerToolsMessages, 'fileRestoreDidNotRun'),
+      );
     }
     await rewindFromMessage(messageId);
   }, [thread.id, rewindFromMessage]);
@@ -611,7 +685,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
 
   const providerMeta = (PROVIDER_CATALOG as Record<string, any>)[thread.provider] || PROVIDER_CATALOG.claude;
   const currentModelOption = dynamicModels.find((m) => m.id === thread.model);
-  const currentModelName = currentModelOption?.name || (thread.model ? thread.model : 'Automatic');
+  const currentModelName = currentModelOption?.name || (thread.model ? thread.model : t('automatic'));
 
   const totalTokens = (thread.usage?.inputTokens || 0) + (thread.usage?.outputTokens || 0);
   const directNotice = directMessageNotice(thread);
@@ -659,25 +733,64 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
     stage: string;
     detail?: string;
   } | null>(null);
+  const syncedVoiceTurnIdsRef = useRef<Map<string, string>>(new Map());
+  const transcriptItemsRef = useRef(transcriptItems);
+  transcriptItemsRef.current = transcriptItems;
+
+  const seededTextMessages = React.useMemo(
+    () => extractSeededThreadMessages(transcriptItems),
+    [transcriptItems]
+  );
+  const seededTextSignature = React.useMemo(
+    () => seededTextMessages.map((m) => `${m.role}:${m.content}`).join('\u0000'),
+    [seededTextMessages]
+  );
+
+  useEffect(() => {
+    if (!thread.id || thread.id === 'draft') return;
+    voiceSessionStore.seedThreadTextHistory(thread.id, seededTextMessages);
+  }, [thread.id, seededTextSignature, seededTextMessages]);
+
+  const syncCompletedVoiceTurns = useCallback(
+    (
+      targetThreadId: string,
+      turns: VoiceTurnRecord[],
+      existingItems: ExtendedChatThread['items']
+    ) => {
+      syncCompletedVoiceTurnsToThread(
+        targetThreadId,
+        turns,
+        existingItems,
+        syncedVoiceTurnIdsRef.current
+      );
+    },
+    []
+  );
+
+  useEffect(() => {
+    syncCompletedVoiceTurns(thread.id, voiceTurns, transcriptItems);
+  }, [thread.id, voiceTurns, transcriptItems, syncCompletedVoiceTurns]);
 
   useEffect(() => {
     setVoiceSessionEndedAt(undefined);
   }, [thread.id]);
 
   useEffect(() => {
-    return voiceSessionStore.onSessionEnded(({ threadId: endedThreadId, turns }) => {
+    return voiceSessionStore.onSessionEnded(({ threadId: endedThreadId, turns, interimTranscript }) => {
       if (endedThreadId !== thread.id) return;
       setVoiceSessionEndedAt(Date.now());
       const flushed = flushPendingVoiceTranscriptTail(
-        voiceSessionStore.getSnapshot().interimTranscript || '',
+        interimTranscript ?? voiceSessionStore.getSnapshot().interimTranscript ?? '',
         thread.id,
         turns
       );
       if (flushed) {
         voiceSessionStore.addThreadVoiceTurn(thread.id, flushed);
       }
+      const allTurns = flushed ? [...turns, flushed] : turns;
+      syncCompletedVoiceTurns(thread.id, allTurns, transcriptItemsRef.current);
     });
-  }, [thread.id]);
+  }, [thread.id, syncCompletedVoiceTurns]);
 
   useEffect(() => {
     const vs = voiceSessionStore.getSnapshot();
@@ -717,7 +830,11 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
             if (persistedId && persistedId !== draftId) {
               voiceSessionStore.rebindThread(draftId, persistedId);
               if (shouldApplyDefaultVoiceTitle) {
-                void renameChatThread(persistedId, 'Sesión de voz', 'provisional')
+                void renameChatThread(
+                  persistedId,
+                  translate(chatComposerToolsMessages, 'voiceSessionTitle'),
+                  'provisional',
+                )
                   .then(() => window.dispatchEvent(new CustomEvent('kite:threads-changed')))
                   .catch((err) => console.warn('[SingleThreadPane] Voice rename failed:', err));
               }
@@ -727,26 +844,48 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
         setLiveVoiceTurn({
           turnId: event.turnId,
           stage: 'planning',
-          detail: 'Pensando y planificando acciones…',
+          detail: translate(chatComposerToolsMessages, 'voiceThinkingPlanning'),
         });
       } else if (event.ev === 'plan.created') {
         const detail = (event as any).chatReachKind === 'read'
-          ? 'Leyendo conversación anterior…'
+          ? translate(chatComposerToolsMessages, 'voiceReadingPrevConversation')
           : (event as any).chatReachKind === 'index'
-          ? 'Consultando índice de conversaciones…'
-          : 'Planificando con ' + ((event as any).provider || 'asistente') + '…';
+          ? translate(chatComposerToolsMessages, 'voiceCheckingConversationIndex')
+          : translate(chatComposerToolsMessages, 'voicePlanningWithProvider', {
+              provider: (event as any).provider || translate(chatComposerToolsMessages, 'assistantFallback'),
+            });
         setLiveVoiceTurn((prev) => (prev ? { ...prev, stage: 'planning', detail } : null));
       } else if (event.ev === 'action.start') {
         setLiveVoiceTurn((prev) =>
-          prev ? { ...prev, stage: 'executing', detail: `Ejecutando ${(event as any).type}…` } : null
+          prev
+            ? {
+                ...prev,
+                stage: 'executing',
+                detail: translate(chatComposerToolsMessages, 'voiceExecutingAction', {
+                  type: (event as any).type,
+                }),
+              }
+            : null
         );
       } else if (event.ev === 'action.verify') {
         setLiveVoiceTurn((prev) =>
-          prev ? { ...prev, stage: 'verifying', detail: 'Verificando recibo…' } : null
+          prev
+            ? {
+                ...prev,
+                stage: 'verifying',
+                detail: translate(chatComposerToolsMessages, 'voiceVerifyingReceipt'),
+              }
+            : null
         );
       } else if (event.ev === 'tts.speak') {
         setLiveVoiceTurn((prev) =>
-          prev ? { ...prev, stage: 'speaking', detail: 'Sintetizando respuesta de voz…' } : null
+          prev
+            ? {
+                ...prev,
+                stage: 'speaking',
+                detail: translate(chatComposerToolsMessages, 'voiceSynthesizingReply'),
+              }
+            : null
         );
       } else if (event.ev === 'turn.end') {
         setLiveVoiceTurn(null);
@@ -784,7 +923,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
       setLiveVoiceTurn({
         turnId: `turn-${Date.now()}`,
         stage: 'planning',
-        detail: 'Pensando…',
+        detail: translate(chatComposerToolsMessages, 'thinkingEllipsis'),
       });
       if (voiceSessionStore.hasTextTurnExecutor()) {
         await voiceSessionStore.submitTextTurn(clean, targetThreadId, thread.workspaceId ?? undefined);
@@ -837,16 +976,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
     ? 'transcribing'
     : 'listening';
 
-  const voiceEyebrowLabel =
-    voiceHeroState === 'muted'
-      ? 'MICRÓFONO EN PAUSA'
-      : voiceHeroState === 'speaking'
-      ? 'RESPONDIENDO EN VOZ ALTA'
-      : voiceHeroState === 'thinking'
-      ? 'COORDINANDO EN KITE'
-      : voiceHeroState === 'transcribing'
-      ? 'TRANSCRIBIENDO VOZ'
-      : 'SESIÓN DE VOZ · EN VIVO';
+  const voiceEyebrowLabel = t(VOICE_EYEBROW_KEYS[voiceHeroState]);
 
   const [latestThreadReceipt, setLatestThreadReceipt] = useState<VoiceCallReceipt | null>(null);
 
@@ -938,6 +1068,18 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
     };
   }, [thread.id, voiceSessionEndedAt]);
 
+  const boundAgentMeta = React.useMemo(() => {
+    const profileId = (thread as ExtendedChatThread & { profileId?: string | null }).profileId;
+    if (!profileId) {
+      return { agentId: null, agentName: null };
+    }
+    const matched = agents.find((a) => a.id === profileId);
+    return {
+      agentId: profileId,
+      agentName: matched?.name || agentName || null,
+    };
+  }, [thread, agents, agentName]);
+
   // A voice session always opens its own conversation: reuse the current thread only when it is
   // still blank, otherwise start a fresh thread and bind the session to it.
   const startVoiceMode = useCallback(async () => {
@@ -952,7 +1094,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
           console.warn('[SingleThreadPane] Could not persist draft voice thread:', err);
         }
       }
-      voiceSessionStore.startSession(targetId, 'thread');
+      voiceSessionStore.startSession(targetId, 'thread', boundAgentMeta);
       return;
     }
     let targetId: string | null = thread.id;
@@ -970,13 +1112,17 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
         console.warn('[SingleThreadPane] Could not persist new voice thread:', err);
       }
     }
-    voiceSessionStore.startSession(targetId, 'thread');
+    voiceSessionStore.startSession(targetId, 'thread', boundAgentMeta);
     if (targetId && targetId !== thread.id && !isEphemeralDraftId(targetId)) {
-      void renameChatThread(targetId, 'Sesión de voz', 'provisional')
+      void renameChatThread(
+        targetId,
+        translate(chatComposerToolsMessages, 'voiceSessionTitle'),
+        'provisional',
+      )
         .then(() => window.dispatchEvent(new CustomEvent('kite:threads-changed')))
         .catch((err) => console.warn('[SingleThreadPane] Voice rename failed:', err));
     }
-  }, [thread.id, transcriptItems.length, voiceTurns.length, running, onNewThread, onEnsurePersistedThread]);
+  }, [thread.id, transcriptItems.length, voiceTurns.length, running, onNewThread, onEnsurePersistedThread, boundAgentMeta]);
 
   const isDraft = timelineItems.length === 0 && !running;
   const [toolVisibility, setToolVisibility] = useState<ToolVisibilityMode>(() => readToolVisibility());
@@ -1133,17 +1279,25 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
     () => (running ? liveActivityRowIndex(displayedRows) : -1),
     [running, displayedRows]
   );
+  const [approvalPlacement, setApprovalPlacement] = useApprovalPlacement();
+  const effectivePendingApproval = session?.pendingApprovals[0] ?? thread.pendingApproval ?? null;
+  const activeChildApprovals = React.useMemo(
+    () => childApprovals(thread.id, knownThreadsList),
+    [thread.id, knownThreadsList],
+  );
   const transcriptScrollKeys = React.useMemo(
     () =>
       buildTranscriptScrollKeys(
         timelineItems,
-        `${displayedRows.length}:${running ? 1 : 0}:${Boolean(thread.pendingApproval)}:${Boolean(thread.quotaHandoffOffer)}:${liveVoiceTurn?.stage ?? ''}:${liveVoiceTurn?.detail ?? ''}`,
+        `${displayedRows.length}:${running ? 1 : 0}:${effectivePendingApproval?.id ?? ''}:${activeChildApprovals.length}:${approvalPlacement}:${Boolean(thread.quotaHandoffOffer)}:${liveVoiceTurn?.stage ?? ''}:${liveVoiceTurn?.detail ?? ''}`,
       ),
     [
       timelineItems,
       displayedRows.length,
       running,
-      thread.pendingApproval,
+      effectivePendingApproval?.id,
+      activeChildApprovals.length,
+      approvalPlacement,
       thread.quotaHandoffOffer,
       liveVoiceTurn?.stage,
       liveVoiceTurn?.detail,
@@ -1247,8 +1401,8 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
     [timelineItems, activeWsId, effectiveWorkspaceName, thread.subagentRuns]
   );
   const workspaceOptions = React.useMemo(
-    () => workspaces?.map((w) => ({ id: w.id, name: w.displayName || w.name || 'Workspace' })),
-    [workspaces]
+    () => workspaces?.map((w) => ({ id: w.id, name: w.displayName || w.name || t('workspaceFallback') })),
+    [workspaces, t]
   );
   const isFileRestoreAllowed = fileRestoreAllowed(
     Boolean(thread.providerCanRewind),
@@ -1349,7 +1503,13 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                       totalRows={totalRows}
                       liveWorkIdx={liveWorkIdx}
                       running={running}
-                      pendingApproval={thread.pendingApproval}
+                      pendingApproval={effectivePendingApproval}
+                      inlineApproval={approvalPlacement === 'inline' ? effectivePendingApproval : null}
+                      inlineChildApprovals={approvalPlacement === 'inline' ? activeChildApprovals : undefined}
+                      approvalPlacement={approvalPlacement}
+                      onChangeApprovalPlacement={setApprovalPlacement}
+                      onApprovalDecision={onApprovalDecision}
+                      onChildApprovalDecision={onChildApprovalDecision}
                       quotaHandoffOffer={thread.quotaHandoffOffer}
                       reflectionCandidate={thread.reflectionCandidate}
                       dismissedReflectionNote={dismissedReflectionNote}
@@ -1385,7 +1545,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                   onClick={scrollToBottom}
                 >
                   <ArrowDown size={13} strokeWidth={2} aria-hidden="true" />
-                  <span>Jump to latest</span>
+                  <span>{t('jumpToLatest')}</span>
                 </button>
               ) : null}
             </div>
@@ -1431,84 +1591,87 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                 <h1>
                   {isVoiceActiveHere ? (
                     voiceHeroState === 'muted' ? (
-                      'Micrófono en pausa'
+                      t('voiceHeroMuted')
                     ) : voiceHeroState === 'speaking' ? (
-                      'Respondiendo en voz alta'
+                      t('voiceHeroSpeaking')
                     ) : voiceHeroState === 'thinking' ? (
-                      'Ejecutando en el espacio de trabajo'
+                      t('voiceHeroThinking')
                     ) : voiceHeroState === 'transcribing' ? (
-                      'Transcribiendo tu orden…'
+                      t('voiceHeroTranscribing')
                     ) : effectiveWorkspaceName ? (
                       <>
-                        Listo para coordinar en{' '}
+                        {t('voiceHeroReadyInWorkspacePrefix')}
                         <strong className="chat-draft-hero__folder">{effectiveWorkspaceName}</strong>
                       </>
                     ) : (
-                      'Listo para coordinar'
+                      t('voiceHeroReady')
                     )
                   ) : agentName ? (
-                    'What should we build?'
+                    t('draftHeroAgentPrompt')
                   ) : effectiveWorkspaceName ? (
                     <>
-                      What are we shipping in{' '}
+                      {t('draftHeroWorkspacePrefix')}
                       <strong className="chat-draft-hero__folder">{effectiveWorkspaceName}</strong>?
                     </>
                   ) : (
-                    "What's on your mind?"
+                    t('draftHeroDefault')
                   )}
                 </h1>
                 <p>
                   {isVoiceActiveHere
-                    ? 'Habla con naturalidad o escribe abajo. Cada orden, terminal y resultado queda trazado en este hilo.'
+                    ? t('voiceHeroSubtitle')
                     : agentName
                     ? null
                     : effectiveWorkspaceName
-                    ? 'Pick a model. Then say the work.'
-                    : 'Pick a model. Then ask.'}
+                    ? t('draftHeroSubtitleWorkspace')
+                    : t('draftHeroSubtitleDefault')}
                 </p>
                 {isVoiceActiveHere && (
                   <div
                     className="chat-voice-stage__prompts"
                     data-testid="thread-voice-quick-prompts"
-                    aria-label="Acciones rápidas de voz"
+                    aria-label={t('voiceQuickActionsAria')}
                   >
-                    {VOICE_STAGE_QUICK_PROMPTS.map((suggestion, index) => (
-                      <motion.button
-                        key={suggestion.id}
-                        type="button"
-                        initial={reduceMotion ? false : { opacity: 0, y: 10, scale: 0.96 }}
-                        animate={{ opacity: 1, y: 0, scale: 1 }}
-                        transition={
-                          reduceMotion
-                            ? tweens.instant
-                            : { ...tweens.fade, delay: 0.08 + index * 0.045 }
-                        }
-                        className="chat-voice-prompt-chip"
-                        data-prompt-kind={suggestion.id}
-                        disabled={voiceHeroState === 'thinking'}
-                        onClick={() => void handleSendVoiceTurn(suggestion.text)}
-                      >
-                        <span className="chat-voice-prompt-chip__icon" aria-hidden="true">
-                          {renderVoiceQuickPromptIcon(suggestion.id)}
-                        </span>
-                        <span className="chat-voice-prompt-chip__label">{suggestion.text}</span>
-                        <svg
-                          width={12}
-                          height={12}
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth={2}
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          aria-hidden="true"
-                          className="chat-voice-prompt-chip__arrow"
+                    {VOICE_STAGE_QUICK_PROMPTS.map((suggestion, index) => {
+                      const promptText = t(suggestion.key);
+                      return (
+                        <motion.button
+                          key={suggestion.id}
+                          type="button"
+                          initial={reduceMotion ? false : { opacity: 0, y: 10, scale: 0.96 }}
+                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          transition={
+                            reduceMotion
+                              ? tweens.instant
+                              : { ...tweens.fade, delay: 0.08 + index * 0.045 }
+                          }
+                          className="chat-voice-prompt-chip"
+                          data-prompt-kind={suggestion.id}
+                          disabled={voiceHeroState === 'thinking'}
+                          onClick={() => void handleSendVoiceTurn(promptText)}
                         >
-                          <path d="M5 12h14" />
-                          <path d="m12 5 7 7-7 7" />
-                        </svg>
-                      </motion.button>
-                    ))}
+                          <span className="chat-voice-prompt-chip__icon" aria-hidden="true">
+                            {renderVoiceQuickPromptIcon(suggestion.id)}
+                          </span>
+                          <span className="chat-voice-prompt-chip__label">{promptText}</span>
+                          <svg
+                            width={12}
+                            height={12}
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth={2}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                            className="chat-voice-prompt-chip__arrow"
+                          >
+                            <path d="M5 12h14" />
+                            <path d="m12 5 7 7-7 7" />
+                          </svg>
+                        </motion.button>
+                      );
+                    })}
                   </div>
                 )}
                 {!isVoiceActiveHere && !agentName && !effectiveWorkspaceName && (
@@ -1522,7 +1685,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                     }}
                   >
                     <FolderIcon size={13} />
-                    <span>Add a folder</span>
+                    <span>{t('addAFolder')}</span>
                   </button>
                 )}
                 </motion.div>
@@ -1569,10 +1732,14 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                     alignItems: 'center',
                     gap: '6px',
                   }}
-                  title="Show hidden artifact"
+                  title={t('showHiddenArtifact')}
                 >
                   <FileCodeIcon size={11} />
-                  <span>View artifact: {activePlan.status === 'ready' ? 'Proposed Plan' : activePlan.status}</span>
+                  <span>
+                    {t('viewArtifactPrefix', {
+                      status: activePlan.status === 'ready' ? t('proposedPlan') : activePlan.status,
+                    })}
+                  </span>
                 </button>
               </div>
             )}
@@ -1590,19 +1757,23 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                 }}
               />
             ) : null}
-            {childApprovals(thread.id, knownThreadsList).map((child) => (
-              <div key={child.threadId} className="child-thread-approval rounded-card" aria-label={child.title}>
-                <strong>{child.title}</strong>
-                <ChatApprovalCard
-                  approval={child.approval}
-                  onDecision={(decision, reqId) =>
-                    onChildApprovalDecision
-                      ? onChildApprovalDecision(child.threadId, decision, reqId)
-                      : onApprovalDecision(decision, reqId)
-                  }
-                />
-              </div>
-            ))}
+            {(approvalPlacement === 'docked' || isDraft) &&
+              activeChildApprovals.map((child) => (
+                <div key={child.threadId} className="child-thread-approval" aria-label={child.title}>
+                  <span className="child-thread-approval__label">{child.title}</span>
+                  <ChatApprovalCard
+                    approval={child.approval}
+                    variant="docked"
+                    placement={approvalPlacement}
+                    onChangePlacement={setApprovalPlacement}
+                    onDecision={(decision, reqId) =>
+                      onChildApprovalDecision
+                        ? onChildApprovalDecision(child.threadId, decision, reqId)
+                        : onApprovalDecision(decision, reqId)
+                    }
+                  />
+                </div>
+              ))}
             {directNotice ? <p role="status">{directNotice}</p> : null}
             {sideQuestion ? (
               <SideChatPane
@@ -1673,7 +1844,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                   onClick={() => voice.setInactivityNotice(null)}
                   className="kite-voice-inactivity-notice__dismiss"
                 >
-                  Entendido
+                  {t('gotIt')}
                 </button>
               </div>
             ) : null}
@@ -1706,7 +1877,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
               threadBranch={branchState.gitBranch}
               branches={branchState.branches}
               threadWorkspaceId={activeWsId ?? null}
-              threadWorkspaceName={effectiveWorkspaceName || 'Local'}
+              threadWorkspaceName={effectiveWorkspaceName || t('localWorkspaceShort')}
               workspaces={workspaceOptions}
               agents={agents}
               availableCommands={thread.availableCommands}
@@ -1753,7 +1924,17 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
               onRemoveAttachment={onRemoveAttachment}
               onUpdateConfig={onUpdateConfig}
               onSelectConnection={(connectionId) => onUpdateConfig({ connectionId })}
-              pendingApproval={session?.pendingApprovals[0] ?? thread.pendingApproval}
+              pendingApproval={effectivePendingApproval}
+              approvalDisplay={
+                approvalPlacement === 'inline' && !isDraft
+                  ? autoScrollPaused
+                    ? 'slim'
+                    : 'none'
+                  : 'docked'
+              }
+              approvalPlacement={approvalPlacement}
+              onChangeApprovalPlacement={setApprovalPlacement}
+              onJumpToApproval={scrollToBottom}
               onApprovalDecision={onApprovalDecision}
             />
             </motion.div>

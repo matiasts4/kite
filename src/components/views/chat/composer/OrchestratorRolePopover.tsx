@@ -18,6 +18,24 @@ import { CheckIcon } from '../ChatIcons';
 import { resolveEffortGlyph } from '../effortGlyph';
 import { reconcileEffortForModel, resolveEffortChoicesForModel } from '../driverDeclaration';
 import { ComposerControl, ComposerControlChevron } from './ComposerControl';
+import { useMessages } from '../../../../lib/i18n/react';
+import {
+  chatComposerToolsMessages,
+  type ChatComposerToolsKey,
+} from '../../../../lib/i18n/messages/chatComposerTools';
+
+const EFFORT_LABEL_KEYS: Record<string, ChatComposerToolsKey> = {
+  none: 'effortOff',
+  minimal: 'effortMinimal',
+  low: 'effortLow',
+  medium: 'effortMedium',
+  high: 'effortHigh',
+  xhigh: 'effortVeryHigh',
+  'extra-high': 'effortVeryHigh',
+  'very-high': 'effortVeryHigh',
+  max: 'effortMax',
+  ultra: 'effortUltra',
+};
 import {
   anchoredPopoverPositionStyle,
   getAnchoredPopoverCoords,
@@ -57,13 +75,15 @@ const PANEL_HEIGHT = 312;
 
 export const OrchestratorRolePopover: React.FC<OrchestratorRolePopoverProps> = ({
   roleKind,
-  roleLabel,
+  roleLabel: _roleLabel,
   value,
   defaultValue,
   choices,
   disabled = false,
   onChangeRole,
 }) => {
+  const { locale, t } = useMessages(chatComposerToolsMessages);
+  const roleLabel = roleKind === 'planner' ? t('plannerRole') : t('executorRole');
   const [isOpen, setIsOpen] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [optimisticIndex, setOptimisticIndex] = useState<number | null>(null);
@@ -117,8 +137,10 @@ export const OrchestratorRolePopover: React.FC<OrchestratorRolePopoverProps> = (
 
   const displayIndex = optimisticIndex !== null ? optimisticIndex : activeIndex;
   const activeStep = steps[displayIndex] || steps[0];
+  const activeStepLower = activeStep.id.toLowerCase();
+  const activeLabelKey = EFFORT_LABEL_KEYS[activeStepLower];
   const activeEffortLabel =
-    EFFORT_LABELS[activeStep.id.toLowerCase()] || activeStep.label;
+    activeLabelKey ? t(activeLabelKey) : EFFORT_LABELS[activeStepLower] || activeStep.label;
 
   const stepRatio = steps.length > 1 ? displayIndex / (steps.length - 1) : 0.5;
 
@@ -275,7 +297,8 @@ export const OrchestratorRolePopover: React.FC<OrchestratorRolePopoverProps> = (
 
   const glyph = resolveEffortGlyph(
     steps.map((step) => step.id),
-    effectiveEffortId
+    effectiveEffortId,
+    locale
   );
   const fullSummary = `${roleLabel}: ${activeModelChoice.label} (${activeEffortLabel})`;
 
@@ -328,16 +351,16 @@ export const OrchestratorRolePopover: React.FC<OrchestratorRolePopoverProps> = (
           <div
             ref={panelRef}
             role="dialog"
-            aria-label={`${roleLabel} configuration`}
+            aria-label={t('roleConfigurationAria', { role: roleLabel })}
             className="kite-floating-card kite-orchestrator-card"
             style={composerMenuStyle(anchoredPopoverPositionStyle(coords))}
           >
             <div className="kite-model-section-header">
-              <span>{roleLabel} model</span>
-              <span className="kite-orchestrator-role-count">{choices.length} available</span>
+              <span>{t('roleModelHeading', { role: roleLabel })}</span>
+              <span className="kite-orchestrator-role-count">{t('availableCount', { count: choices.length })}</span>
             </div>
 
-            <div className="kite-model-list" role="listbox" aria-label={`${roleLabel} models`}>
+            <div className="kite-model-list" role="listbox" aria-label={t('roleModelsAria', { role: roleLabel })}>
               {choices.map((choice) => {
                 const isSelected =
                   choice.id.toLowerCase() === activeModelChoice.id.toLowerCase();
@@ -394,8 +417,8 @@ export const OrchestratorRolePopover: React.FC<OrchestratorRolePopoverProps> = (
                 </div>
                 <button
                   type="button"
-                  title={`Reset ${roleLabel.toLowerCase()} to default`}
-                  aria-label={`Reset ${roleLabel.toLowerCase()} to default`}
+                  title={t('resetRoleDefault', { role: roleLabel.toLowerCase() })}
+                  aria-label={t('resetRoleDefault', { role: roleLabel.toLowerCase() })}
                   onClick={handleReset}
                   className="kite-effort-reset-btn"
                 >
@@ -407,7 +430,7 @@ export const OrchestratorRolePopover: React.FC<OrchestratorRolePopoverProps> = (
                 ref={trackRef}
                 role="slider"
                 tabIndex={0}
-                aria-label={`${roleLabel} reasoning effort`}
+                aria-label={t('roleReasoningEffortAria', { role: roleLabel })}
                 aria-valuemin={0}
                 aria-valuemax={steps.length - 1}
                 aria-valuenow={displayIndex}

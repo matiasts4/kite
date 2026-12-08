@@ -17,6 +17,8 @@ import {
 } from '../../../lib/subagentNav';
 import { NATIVE_SWARM_SIDECAR_ID } from '../../../lib/ipc/nativeSwarm';
 import { openSidecarInRightDock } from '../../../lib/sidecarNav';
+import { useMessages } from '../../../lib/i18n/react';
+import { chatComposerToolsMessages } from '../../../lib/i18n/messages/chatComposerTools';
 
 export interface SwarmActivityCardProps {
   item: ChatItem;
@@ -33,6 +35,7 @@ export const SwarmActivityCard: React.FC<SwarmActivityCardProps> = ({
   swarmState = null,
   enter = false,
 }) => {
+  const { t } = useMessages(chatComposerToolsMessages);
   const meta = item.swarmMeta;
   const isNative = swarmState?.engine === 'native' || meta?.engine === 'native';
   const swarmId = swarmState?.swarmId || meta?.swarmId || item.id;
@@ -140,13 +143,15 @@ export const SwarmActivityCard: React.FC<SwarmActivityCardProps> = ({
         <span className="chat-subagent-card__title">{title}</span>
         {isNative ? (
           <span className="chat-subagent-card__pill chat-subagent-card__pill--native">
-            <span className="chat-subagent-card__pill-text">Native</span>
+            <span className="chat-subagent-card__pill-text">{t('nativeBadge')}</span>
           </span>
         ) : null}
         {members.length > 0 ? (
           <span className="chat-subagent-card__pill chat-subagent-card__pill--count">
             <span className="chat-subagent-card__pill-text">
-              {workingCount > 0 ? `${workingCount}/${members.length} working` : `${members.length} workers`}
+              {workingCount > 0
+                ? t('swarmWorkingCount', { working: workingCount, total: members.length })
+                : t('swarmWorkersCount', { count: members.length })}
             </span>
           </span>
         ) : null}
@@ -161,7 +166,7 @@ export const SwarmActivityCard: React.FC<SwarmActivityCardProps> = ({
           {isInspectable ? (
             <>
               <span className="chat-subagent-card__inspect-label">
-                {isNative ? 'Open Swarm' : 'Inspect Board'}
+                {isNative ? t('openSwarm') : t('inspectBoard')}
               </span>
               <span className="chat-subagent-card__chevron" aria-hidden="true">
                 <ChevronRight size={12} strokeWidth={1.75} aria-hidden="true" />
@@ -222,7 +227,7 @@ export const SwarmActivityCard: React.FC<SwarmActivityCardProps> = ({
           className={cardClass}
           data-swarm-id={swarmId}
           onClick={handleOpen}
-          aria-label={`Inspect swarm ${title}`}
+          aria-label={t('inspectSwarmAria', { title })}
         >
           {content}
         </button>

@@ -1,4 +1,6 @@
 import type { ChatItem, SubagentRun } from '../../../types';
+import { getAppLocale, translate, type AppLocale } from '../../../lib/i18n/core';
+import { chatComposerToolsMessages } from '../../../lib/i18n/messages/chatComposerTools';
 
 export function extractFailureSummary(text?: string | null): string {
   const raw = (text ?? '').trim();
@@ -499,14 +501,18 @@ function findingsOf(payload: StructuredPayload): Array<Record<string, unknown>> 
  * One readable line for activity text that is really a structured payload (for example a
  * verifier's JSON report), so cards and failure banners never show raw JSON.
  */
-export function humanizeActivityText(raw?: string | null): string {
+export function humanizeActivityText(raw?: string | null, locale: AppLocale = getAppLocale()): string {
   const text = (raw ?? '').trim();
   if (!text || (text[0] !== '{' && text[0] !== '[')) return text;
   const payload = parseStructuredPayload(text);
-  if (!payload) return 'Returned a structured report';
+  if (!payload) {
+    return translate(chatComposerToolsMessages, 'returnedStructuredReport', undefined, locale);
+  }
   const findings = findingsOf(payload);
   if (findings) {
-    return findings.length === 1 ? 'Reported 1 finding' : `Reported ${findings.length} findings`;
+    return findings.length === 1
+      ? translate(chatComposerToolsMessages, 'reportedFindingOne', undefined, locale)
+      : translate(chatComposerToolsMessages, 'reportedFindingsMany', { count: findings.length }, locale);
   }
   if (!Array.isArray(payload)) {
     for (const key of ['error', 'message', 'reason']) {
@@ -514,7 +520,7 @@ export function humanizeActivityText(raw?: string | null): string {
       if (typeof value === 'string' && value.trim()) return value.trim();
     }
   }
-  return 'Returned a structured report';
+  return translate(chatComposerToolsMessages, 'returnedStructuredReport', undefined, locale);
 }
 
 function scalarLine(value: unknown): string {
@@ -527,7 +533,10 @@ function scalarLine(value: unknown): string {
  * become a numbered list, any other payload a pretty-printed JSON block. Returns null for
  * ordinary text.
  */
-export function structuredReportToMarkdown(raw?: string | null): string | null {
+export function structuredReportToMarkdown(
+  raw?: string | null,
+  locale: AppLocale = getAppLocale(),
+): string | null {
   const payload = parseStructuredPayload(raw);
   if (!payload) return null;
   const findings = findingsOf(payload);
@@ -539,7 +548,11 @@ export function structuredReportToMarkdown(raw?: string | null): string | null {
     if (key === 'findings' || value === null || value === undefined) continue;
     lines.push(`**${key}:** ${scalarLine(value)}`, '');
   }
-  lines.push(`**Findings (${findings.length})**`, '');
+  lines.push(
+    `**${translate(chatComposerToolsMessages, 'findingsHeading', { count: findings.length }, locale)}**`,
+    '',
+  );
+  const findingFallback = translate(chatComposerToolsMessages, 'findingFallback', undefined, locale);
   findings.forEach((finding, index) => {
     const severity = typeof finding.severity === 'string' ? finding.severity.toUpperCase() : '';
     const location = typeof finding.location === 'string' ? finding.location : '';
@@ -547,7 +560,7 @@ export function structuredReportToMarkdown(raw?: string | null): string | null {
     const head = [severity && `**${severity}**`, location && `\`${location}\``]
       .filter(Boolean)
       .join(' · ');
-    lines.push(`${index + 1}. ${head || 'Finding'}`);
+    lines.push(`${index + 1}. ${head || findingFallback}`);
     if (claim) lines.push(`   ${claim}`);
     const evidence = Array.isArray(finding.evidence) ? finding.evidence : [];
     for (const entry of evidence) lines.push(`   - ${scalarLine(entry)}`);

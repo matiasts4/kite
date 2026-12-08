@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { invokeCommand } from '../../../lib/ipc';
 import { setAgentSkillEnabled, writeAgentSkill } from '../../../lib/ipc/agents';
+import { useMessages, type AppLocale } from '../../../lib/i18n';
+import { agentConfigSkillsMessages } from '../../../lib/i18n/messages/agentConfigSkills';
 import type { Workspace } from '../../../types';
 import { SelectMenu } from '../../ui/SelectMenu';
 import {
@@ -8,7 +10,6 @@ import {
   DiscoverableSkill,
   LearnedSkillDocument,
   StarterSummary,
-  formatRelativeAge,
 } from './types';
 
 // Inline SVG icons
@@ -176,12 +177,36 @@ function stripFrontmatter(source: string): string {
 }
 
 // Formats timestamp for display
-function formatTimestamp(timestampMs: number): string {
-  if (timestampMs <= 0) return 'Just updated';
+function formatTimestamp(
+  timestampMs: number,
+  locale: AppLocale,
+  justUpdatedLabel: string,
+  updatedRecentlyLabel: string
+): string {
+  if (timestampMs <= 0) return justUpdatedLabel;
   const date = new Date(timestampMs);
   return Number.isFinite(date.getTime())
-    ? new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' }).format(date)
-    : 'Updated recently';
+    ? new Intl.DateTimeFormat(locale === 'es' ? 'es' : 'en', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      }).format(date)
+    : updatedRecentlyLabel;
+}
+
+function formatLocalizedRelativeAge(
+  timestampMs: number,
+  t: (key: keyof typeof agentConfigSkillsMessages.en, params?: Record<string, string | number>) => string
+): string {
+  if (!timestampMs || timestampMs <= 0) return t('skillsAgeRecently');
+  const diffSec = Math.max(0, Math.floor((Date.now() - timestampMs) / 1000));
+  if (diffSec < 60) return t('skillsAgeJustNow');
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return t('skillsAgeMinutes', { count: diffMin });
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return t('skillsAgeHours', { count: diffHour });
+  const diffDays = Math.floor(diffHour / 24);
+  return t('skillsAgeDays', { count: diffDays });
 }
 
 // Checks if a skill or the skills folder has safety or read issues
@@ -196,9 +221,9 @@ function hasSkillReadIssue(mind: AgentMindSnapshot | null, skillId: string): boo
 }
 
 // Render formatted markdown safely without external HTML injections using authentic chat-markdown styles
-function renderProcedureMarkdown(source: string): React.ReactNode {
+function renderProcedureMarkdown(source: string, emptyBodyText: string): React.ReactNode {
   if (!source || source.trim().length === 0) {
-    return <p className="chat-markdown__plain">No procedure body defined.</p>;
+    return <p className="chat-markdown__plain">{emptyBodyText}</p>;
   }
 
   const sections = source.split(/\n\n+/);
@@ -290,15 +315,18 @@ function slugifySkillId(name: string): string {
   return slug || 'custom-skill';
 }
 
-function formatLastUsedLabel(lastUsed: string | null): string | null {
+function formatLastUsedLabel(
+  lastUsed: string | null,
+  t: (key: keyof typeof agentConfigSkillsMessages.en, params?: Record<string, string | number>) => string
+): string | null {
   if (!lastUsed) return null;
   const numeric = Number(lastUsed);
   if (Number.isFinite(numeric) && numeric > 0) {
-    return formatRelativeAge(numeric);
+    return formatLocalizedRelativeAge(numeric, t);
   }
   const parsed = Date.parse(lastUsed);
   if (Number.isFinite(parsed) && parsed > 0) {
-    return formatRelativeAge(parsed);
+    return formatLocalizedRelativeAge(parsed, t);
   }
   return lastUsed;
 }
@@ -322,6 +350,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
   onMindUpdated,
   readOnly = false,
 }) => {
+  const { t, locale } = useMessages(agentConfigSkillsMessages);
   const effectiveAgentId = agentIdProp || mind?.agentId || '';
   const [isEditingSkill, setIsEditingSkill] = useState<boolean>(false);
   const [skillSourceDraft, setSkillSourceDraft] = useState<string>('');
@@ -490,13 +519,13 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
     if (isOperationLocked || !skillDocument) return;
 
     if (skillDocument.source.length > 0 && skillSourceDraft.trim().length === 0) {
-      setLocalError('An empty draft cannot replace a non-empty skill. Re-open it before saving.');
+      setLocalError(t('skillsErrEmptyReplace'));
       return;
     }
 
     const byteLength = new TextEncoder().encode(skillSourceDraft).length;
     if (byteLength > 1048576) {
-      setLocalError('This skill is too large for the bounded agent-data file.');
+      setLocalError(t('skillsErrTooLarge'));
       return;
     }
 
@@ -506,7 +535,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
       setIsEditingSkill(false);
     } catch (err: unknown) {
       console.error('[AgentSkillsTab] Failed to save skill:', err);
-      setLocalError(err instanceof Error ? err.message : 'Failed to save skill');
+      setLocalError(err instanceof Error ? err.message : t('skillsErrSave'));
     }
   };
 
@@ -521,7 +550,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
       onClearSelectedSkill();
     } catch (err: unknown) {
       console.error('[AgentSkillsTab] Failed to delete skill:', err);
-      setLocalError(err instanceof Error ? err.message : 'Failed to delete skill');
+      setLocalError(err instanceof Error ? err.message : t('skillsErrDelete'));
     }
   };
 
@@ -541,7 +570,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
       setIsStarterMenuOpen(false);
     } catch (err: unknown) {
       console.error('[AgentSkillsTab] Failed to install starter:', err);
-      setLocalError(err instanceof Error ? err.message : 'Failed to install starter skill');
+      setLocalError(err instanceof Error ? err.message : t('skillsErrInstallStarter'));
     } finally {
       setInstallingStarterId(null);
     }
@@ -554,7 +583,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
     const trimmedDesc = newSkillDescription.trim();
     const trimmedBody = newSkillBody.trim();
     if (!trimmedName || !trimmedBody) {
-      setLocalError('Provide a skill name and instructions body.');
+      setLocalError(t('skillsErrMissingNameBody'));
       return;
     }
     const baseSlug = slugifySkillId(trimmedName);
@@ -583,7 +612,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
       setNewSkillBody('');
     } catch (err: unknown) {
       console.error('[AgentSkillsTab] Failed to create skill:', err);
-      setLocalError(err instanceof Error ? err.message : 'Failed to create skill');
+      setLocalError(err instanceof Error ? err.message : t('skillsErrCreate'));
     } finally {
       setCreatingSkill(false);
     }
@@ -598,7 +627,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
       onMindUpdated?.(nextMind);
     } catch (err: unknown) {
       console.error('[AgentSkillsTab] Failed to toggle skill:', err);
-      setLocalError(err instanceof Error ? err.message : 'Failed to update skill status');
+      setLocalError(err instanceof Error ? err.message : t('skillsErrToggle'));
     } finally {
       setTogglingSkillId(null);
     }
@@ -625,7 +654,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
       }
     } catch (err: unknown) {
       console.error('[AgentSkillsTab] Failed to update linked skills:', err);
-      setLocalError(err instanceof Error ? err.message : 'Failed to update linked skills');
+      setLocalError(err instanceof Error ? err.message : t('skillsErrLink'));
     } finally {
       setLinkingRefKey(null);
     }
@@ -678,7 +707,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
       .map((line) => line.trim())
       .filter(Boolean);
     if (!trimmedName || lines.length === 0) {
-      setLocalError('Provide a skill name and at least one conversation step.');
+      setLocalError(t('skillsErrMissingCapture'));
       return;
     }
     const messages = lines.map((line) => {
@@ -712,7 +741,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
       setCaptureManualOnly(false);
     } catch (err: unknown) {
       console.error('[AgentSkillsTab] Failed to capture skill from chat:', err);
-      setLocalError(err instanceof Error ? err.message : 'Failed to capture skill from chat');
+      setLocalError(err instanceof Error ? err.message : t('skillsErrCapture'));
     } finally {
       setCapturingSkill(false);
     }
@@ -732,7 +761,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
       <span aria-hidden="true" className="action-button__icon">
         <PlusSvg size={11} />
       </span>
-      + New Skill
+      {t('skillsNewButton')}
     </button>
   );
 
@@ -743,7 +772,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
       disabled={readOnly || hasSkillsFolderIssue || !effectiveAgentId}
       onClick={handleOpenCaptureFromChat}
     >
-      Capture from Chat
+      {t('skillsCaptureFromChatButton')}
     </button>
   );
 
@@ -761,12 +790,12 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
         className="secondary-button action-button--row agent-skills__starter-trigger"
         disabled={readOnly || startersLoading || installingStarterId !== null || hasSkillsFolderIssue}
         onClick={() => setIsStarterMenuOpen((prev) => !prev)}
-        title={`Give ${agentName} its own copy of a starter skill`}
+        title={t('skillsStarterTitle', { agentName })}
       >
         <span aria-hidden="true" className="action-button__icon">
           {installingStarterId !== null ? <SpinnerSvg size={12} /> : <PlusSvg size={11} />}
         </span>
-        {startersLoading ? 'Loading starters…' : 'Add starter'}
+        {startersLoading ? t('skillsStarterLoading') : t('skillsStarterAdd')}
         <ChevronDownSvg size={10} />
       </button>
 
@@ -775,7 +804,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
           ref={starterMenuRef}
           className="ui-menu ui-menu--plain agent-skills__starter-menu"
           role="menu"
-          aria-label="Starter skills"
+          aria-label={t('skillsStarterMenuAria')}
         >
           {availableStarters.map((starter) => (
             <button
@@ -810,7 +839,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
             }}
           >
             <ChevronLeftSvg size={11} />
-            Skills
+            {t('skillsTabLabel')}
           </button>
 
           <span className="agent-skills__toolbar-spacer" />
@@ -826,7 +855,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
                 }}
                 disabled={skillSaving}
               >
-                Cancel
+                {t('cancel')}
               </button>
               <button
                 type="button"
@@ -838,13 +867,15 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
                   (skillDocument !== null && skillSourceDraft === skillDocument.source)
                 }
               >
-                {skillSaving ? 'Saving…' : 'Save'}
+                {skillSaving ? t('saving') : t('save')}
               </button>
             </>
           ) : isConfirmingDeleteSkill ? (
             <>
               <span className="agent-skills__delete-copy">
-                Delete &ldquo;{skillDocument?.name || activeSkillSummary.name}&rdquo;?
+                {t('skillsDeleteConfirmPrompt', {
+                  name: skillDocument?.name || activeSkillSummary.name,
+                })}
               </span>
               <button
                 type="button"
@@ -852,7 +883,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
                 onClick={() => setIsConfirmingDeleteSkill(false)}
                 disabled={skillSaving}
               >
-                Cancel
+                {t('cancel')}
               </button>
               <button
                 type="button"
@@ -860,14 +891,14 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
                 onClick={() => void handleDelete()}
                 disabled={skillSaving || isOperationLocked}
               >
-                {skillSaving ? 'Deleting…' : 'Delete'}
+                {skillSaving ? t('deleting') : t('delete')}
               </button>
             </>
           ) : (
             <>
               <button
                 type="button"
-                aria-label="Delete this skill"
+                aria-label={t('skillsDeleteAria')}
                 className="chrome-button"
                 disabled={isOperationLocked || skillLoading || !skillDocument}
                 onClick={() => setIsConfirmingDeleteSkill(true)}
@@ -880,7 +911,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
                 disabled={isOperationLocked || skillLoading || !skillDocument}
                 onClick={handleEditClick}
               >
-                Edit
+                {t('edit')}
               </button>
             </>
           )}
@@ -894,7 +925,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
 
         {selectedSkillHasIssue && (
           <div className="agent-skills__read-issue" role="alert">
-            This skill could not be read safely. Editing and deletion stay locked; no recovery write is exposed to the renderer.
+            {t('skillsReadIssueDetail')}
           </div>
         )}
 
@@ -902,8 +933,8 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
           <div className="agent-detail-state">
             <div className="ui-status-notice" data-tone="loading" role="status">
               <div className="ui-status-notice__copy">
-                <strong>Opening skill…</strong>
-                <p>Source loads only for the skill you chose.</p>
+                <strong>{t('skillsOpeningTitle')}</strong>
+                <p>{t('skillsOpeningSubtitle')}</p>
               </div>
             </div>
           </div>
@@ -914,8 +945,8 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
                 <CircleAlertSvg size={16} />
               </span>
               <div className="ui-status-notice__copy">
-                <strong>Skill couldn’t be opened</strong>
-                <p>The source response was incomplete.</p>
+                <strong>{t('skillsOpenFailedTitle')}</strong>
+                <p>{t('skillsOpenFailedSubtitle')}</p>
               </div>
               <div className="ui-status-notice__action">
                 <button
@@ -923,7 +954,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
                   className="primary-button action-button--row"
                   onClick={() => void onSelectSkill(selectedSkillId)}
                 >
-                  Try again
+                  {t('skillsTryAgain')}
                 </button>
               </div>
             </div>
@@ -931,7 +962,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
         ) : isEditingSkill ? (
           <div className="agent-skills__editor">
             <label className="sr-only" htmlFor="agent-skill-source">
-              Skill source
+              {t('skillsSourceAria')}
             </label>
             <textarea
               id="agent-skill-source"
@@ -946,17 +977,24 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
               <header>
                 <div>
                   <h1>{skillDocument.name}</h1>
-                  <time>{formatTimestamp(skillDocument.updatedAtUnixMs)}</time>
+                  <time>
+                    {formatTimestamp(
+                      skillDocument.updatedAtUnixMs,
+                      locale,
+                      t('skillsJustUpdated'),
+                      t('skillsUpdatedRecently')
+                    )}
+                  </time>
                 </div>
                 <p>
-                  <strong>Fires when</strong>
+                  <strong>{t('skillsFiresWhen')}</strong>
                   <span>
-                    {skillDocument.description || 'No description — the agent should add one; retrieval keys on it.'}
+                    {skillDocument.description || t('skillsNoDescriptionDetail')}
                   </span>
                 </p>
               </header>
               <div className="agent-skills__document-body">
-                {renderProcedureMarkdown(stripFrontmatter(skillDocument.source))}
+                {renderProcedureMarkdown(stripFrontmatter(skillDocument.source), t('skillsEmptyBody'))}
               </div>
             </article>
           </div>
@@ -971,7 +1009,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
     <div className="agent-face agent-skills">
       <div className="agent-mind-bar">
         <div className="ui-tabs">
-          <div aria-label="Skills" className="ui-tabs__list" role="tablist">
+          <div aria-label={t('skillsTabLabel')} className="ui-tabs__list" role="tablist">
             <button
               className="ui-tab ui-tab--selected"
               role="tab"
@@ -979,8 +1017,8 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
               tabIndex={0}
               aria-selected="true"
             >
-              <span className="ui-tab__label" data-label="Skills">
-                Skills
+              <span className="ui-tab__label" data-label={t('skillsTabLabel')}>
+                {t('skillsTabLabel')}
               </span>
               {skillsCount > 0 ? (
                 <span className="ui-tab__count" data-count="">
@@ -1007,13 +1045,13 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
 
       {hasSkillsFolderIssue && (
         <div className="agent-skills__read-issue" role="alert">
-          The skills folder could not be read safely. Existing data was left unchanged and writes stay disabled.
+          {t('skillsFolderReadIssue')}
         </div>
       )}
 
       {isSkillsTruncated && (
         <div className="agent-skills__read-issue" role="status">
-          The bounded list is incomplete. No hidden skill was removed or overwritten.
+          {t('skillsListTruncated')}
         </div>
       )}
 
@@ -1022,38 +1060,38 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
           <div className="agent-mind-column">
             <form className="ui-card agent-skills__new-form" onSubmit={(e) => void handleCreateNewSkill(e)}>
               <div className="agent-skills__new-field">
-                <label htmlFor="new-skill-name">Skill name</label>
+                <label htmlFor="new-skill-name">{t('skillsFieldName')}</label>
                 <input
                   id="new-skill-name"
                   type="text"
                   className="ui-field"
                   value={newSkillName}
                   onChange={(e) => setNewSkillName(e.currentTarget.value)}
-                  placeholder="e.g. Release checklist"
+                  placeholder={t('skillsFieldNamePlaceholder')}
                   disabled={creatingSkill}
                 />
               </div>
               <div className="agent-skills__new-field">
-                <label htmlFor="new-skill-description">When it fires</label>
+                <label htmlFor="new-skill-description">{t('skillsFieldWhenFires')}</label>
                 <input
                   id="new-skill-description"
                   type="text"
                   className="ui-field"
                   value={newSkillDescription}
                   onChange={(e) => setNewSkillDescription(e.currentTarget.value)}
-                  placeholder="Use when preparing a release or changelog"
+                  placeholder={t('skillsFieldWhenFiresPlaceholder')}
                   disabled={creatingSkill}
                 />
               </div>
               <div className="agent-skills__new-field">
-                <label htmlFor="new-skill-body">Instructions</label>
+                <label htmlFor="new-skill-body">{t('skillsFieldInstructions')}</label>
                 <textarea
                   id="new-skill-body"
                   className="ui-field ui-field--area"
                   rows={5}
                   value={newSkillBody}
                   onChange={(e) => setNewSkillBody(e.currentTarget.value)}
-                  placeholder="Write the step-by-step procedure..."
+                  placeholder={t('skillsFieldInstructionsPlaceholder')}
                   disabled={creatingSkill}
                 />
               </div>
@@ -1067,14 +1105,14 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
                     setLocalError(null);
                   }}
                 >
-                  Cancel
+                  {t('cancel')}
                 </button>
                 <button
                   type="submit"
                   className="primary-button action-button--row"
                   disabled={creatingSkill || !newSkillName.trim() || !newSkillBody.trim()}
                 >
-                  {creatingSkill ? 'Creating…' : 'Create skill'}
+                  {creatingSkill ? t('skillsCreating') : t('skillsCreateBtn')}
                 </button>
               </div>
             </form>
@@ -1085,49 +1123,49 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
           <div className="agent-mind-column">
             <form className="ui-card agent-skills__new-form" onSubmit={(e) => void handleCaptureFromChat(e)}>
               <div className="agent-skills__section-header">
-                <strong>Capture skill from chat</strong>
+                <strong>{t('skillsCaptureHeading')}</strong>
                 <button
                   type="button"
                   className="chrome-button"
                   disabled={loadingLatestChat || capturingSkill}
                   onClick={() => void prefillLatestChat()}
                 >
-                  {loadingLatestChat ? 'Loading chat…' : 'Load latest chat'}
+                  {loadingLatestChat ? t('skillsCaptureLoadingChat') : t('skillsCaptureLoadLatestChat')}
                 </button>
               </div>
               <div className="agent-skills__new-field">
-                <label htmlFor="capture-skill-name">Skill name</label>
+                <label htmlFor="capture-skill-name">{t('skillsFieldName')}</label>
                 <input
                   id="capture-skill-name"
                   type="text"
                   className="ui-field"
                   value={captureName}
                   onChange={(e) => setCaptureName(e.currentTarget.value)}
-                  placeholder="e.g. Pre-push Clean-Room Audit"
+                  placeholder={t('skillsCaptureNamePlaceholder')}
                   disabled={capturingSkill}
                 />
               </div>
               <div className="agent-skills__new-field">
-                <label htmlFor="capture-skill-description">When it fires</label>
+                <label htmlFor="capture-skill-description">{t('skillsFieldWhenFires')}</label>
                 <input
                   id="capture-skill-description"
                   type="text"
                   className="ui-field"
                   value={captureDescription}
                   onChange={(e) => setCaptureDescription(e.currentTarget.value)}
-                  placeholder="Run when preparing a clean-room commit or push"
+                  placeholder={t('skillsCaptureWhenPlaceholder')}
                   disabled={capturingSkill}
                 />
               </div>
               <div className="agent-skills__new-field">
-                <label htmlFor="capture-skill-messages">Conversation steps</label>
+                <label htmlFor="capture-skill-messages">{t('skillsCaptureStepsLabel')}</label>
                 <textarea
                   id="capture-skill-messages"
                   className="ui-field ui-field--area"
                   rows={5}
                   value={captureMessagesText}
                   onChange={(e) => setCaptureMessagesText(e.currentTarget.value)}
-                  placeholder="Paste conversation turns or steps (one per line, optionally prefixed with User: / Assistant: / Command:)"
+                  placeholder={t('skillsCaptureStepsPlaceholder')}
                   disabled={capturingSkill}
                 />
               </div>
@@ -1138,7 +1176,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
                   onChange={(e) => setCaptureManualOnly(e.currentTarget.checked)}
                   disabled={capturingSkill}
                 />
-                <span>Manual-only (disable automatic invocation)</span>
+                <span>{t('skillsCaptureManualOnly')}</span>
               </label>
               <div className="agent-skills__new-actions">
                 <button
@@ -1150,14 +1188,14 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
                     setLocalError(null);
                   }}
                 >
-                  Cancel
+                  {t('cancel')}
                 </button>
                 <button
                   type="submit"
                   className="primary-button action-button--row"
                   disabled={capturingSkill || !captureName.trim() || !captureMessagesText.trim()}
                 >
-                  {capturingSkill ? 'Capturing…' : 'Save captured skill'}
+                  {capturingSkill ? t('skillsCapturing') : t('skillsCaptureSaveBtn')}
                 </button>
               </div>
             </form>
@@ -1167,14 +1205,14 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
         {mind && mind.skills && mind.skills.length > 0 ? (
           <div className="agent-mind-column">
             <p className="agent-mind-lede">
-              Procedures {agentName} wrote for itself, and reads back when the work matches.
+              {t('skillsLede', { agentName })}
             </p>
 
             <div className="ui-card agent-skills__rows">
               {mind.skills.map((skill) => {
                 const hasIssue = hasSkillReadIssue(mind, skill.id);
                 const isEnabled = skill.enabled !== false;
-                const lastUsedLabel = formatLastUsedLabel(skill.lastUsed);
+                const lastUsedLabel = formatLastUsedLabel(skill.lastUsed, t);
                 const isIneligible = skill.eligible === false;
                 return (
                   <div
@@ -1193,8 +1231,15 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
                       aria-label={`${skill.name}. ${skill.description}`}
                       title={
                         hasIssue
-                          ? 'This skill opened read-only because its source could not be verified'
-                          : `Updated ${formatTimestamp(skill.updatedAtUnixMs)}`
+                          ? t('skillsReadOnlyTitle')
+                          : t('skillsUpdatedTitle', {
+                              date: formatTimestamp(
+                                skill.updatedAtUnixMs,
+                                locale,
+                                t('skillsJustUpdated'),
+                                t('skillsUpdatedRecently')
+                              ),
+                            })
                       }
                       onClick={() => void onSelectSkill(skill.id)}
                     >
@@ -1204,39 +1249,43 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
 
                       <span className="agent-skills__row-copy">
                         <strong>{skill.name}</strong>
-                        <span>{skill.description || 'No description — the agent should add one.'}</span>
+                        <span>{skill.description || t('skillsNoDescriptionRow')}</span>
                         {(skill.manualOnly || skill.contextMode === 'fork' || isIneligible) ? (
                           <span className="agent-skills__badges">
                             {skill.manualOnly ? (
-                              <span className="agent-skills__badge">manual-only</span>
+                              <span className="agent-skills__badge">{t('skillsBadgeManualOnly')}</span>
                             ) : null}
                             {skill.contextMode === 'fork' ? (
-                              <span className="agent-skills__badge">context: fork</span>
+                              <span className="agent-skills__badge">{t('skillsBadgeContextFork')}</span>
                             ) : null}
                             {isIneligible ? (
                               <span
                                 className="agent-skills__badge agent-skills__badge--warn"
-                                title={skill.missingRequirements?.join(', ') || 'Missing prerequisites'}
+                                title={skill.missingRequirements?.join(', ') || t('skillsMissingPrerequisites')}
                               >
-                                ineligible
+                                {t('skillsBadgeIneligible')}
                               </span>
                             ) : null}
                           </span>
                         ) : null}
                         {(skill.uses > 0 || lastUsedLabel) ? (
                           <small>
-                            {skill.uses > 0 ? (skill.uses === 1 ? 'Fired once' : `Fired ${skill.uses}×`) : ''}
+                            {skill.uses > 0
+                              ? skill.uses === 1
+                                ? t('skillsFiredOnce')
+                                : t('skillsFiredCount', { count: skill.uses })
+                              : ''}
                             {skill.uses > 0 && lastUsedLabel ? ' · ' : ''}
-                            {lastUsedLabel ? `Last used ${lastUsedLabel}` : ''}
+                            {lastUsedLabel ? t('skillsLastUsed', { age: lastUsedLabel }) : ''}
                           </small>
                         ) : null}
                       </span>
 
                       <span aria-hidden="true" className="agent-skills__stamp">
                         <span className="agent-skills__stamp-age">
-                          {formatRelativeAge(skill.updatedAtUnixMs)}
+                          {formatLocalizedRelativeAge(skill.updatedAtUnixMs, t)}
                         </span>
-                        <span className="agent-skills__stamp-open">Open</span>
+                        <span className="agent-skills__stamp-open">{t('skillsOpenLabel')}</span>
                       </span>
                     </button>
 
@@ -1244,7 +1293,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
                       type="button"
                       role="switch"
                       aria-checked={isEnabled}
-                      aria-label={`Enable ${skill.name}`}
+                      aria-label={t('skillsEnableSwitchAria', { name: skill.name })}
                       className={`agent-skills__switch${isEnabled ? ' is-checked' : ''}`}
                       disabled={readOnly || hasIssue || togglingSkillId === skill.id}
                       onClick={() => void handleToggleSkillEnabled(skill.id, isEnabled)}
@@ -1262,15 +1311,15 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
               <WandSparklesSvg size={24} />
             </span>
             <div className="empty-surface__copy">
-              <h1>{agentName} hasn’t written a skill yet</h1>
+              <h1>{t('skillsEmptyHeading', { agentName })}</h1>
               <p>
-                When it works out how to do something you’ll ask for again, it writes the procedure here and reads it back when the work matches. Add a starter to give it something to pattern-match against.
+                {t('skillsEmptyBodyText')}
               </p>
             </div>
             <div className="agent-skills__empty-actions">
               {renderNewSkillButton()}
               {renderCaptureFromChatButton()}
-              {hasAvailableStarters ? renderStarterControl('Add starter skill') : null}
+              {hasAvailableStarters ? renderStarterControl(t('skillsStarterEmptyAria')) : null}
             </div>
           </section>
         )}
@@ -1279,17 +1328,21 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
           <div className="agent-mind-column agent-skills__section">
             <div className="agent-skills__section-header">
               <div>
-                <h2 className="ui-eyebrow">Repo &amp; Global Skills</h2>
+                <h2 className="ui-eyebrow">{t('skillsRepoGlobalHeading')}</h2>
                 <p className="agent-knowledge__meta">
-                  Link workspace <code>.agents/skills/*</code> and global <code>SKILL.md</code> skills directly without copying files.
-                  {workspaceRootLabel ? ` · Root: ${workspaceRootLabel}` : ''}
+                  {t('skillsRepoGlobalDescPrefix')}
+                  <code>.agents/skills/*</code>
+                  {t('skillsRepoGlobalDescMid')}
+                  <code>SKILL.md</code>
+                  {t('skillsRepoGlobalDescSuffix')}
+                  {workspaceRootLabel ? t('skillsRepoGlobalRoot', { root: workspaceRootLabel }) : ''}
                 </p>
               </div>
               <div className="agent-modal-row">
                 {workspaces.length > 0 ? (
                   <SelectMenu
                     variant="toolbar"
-                    label="Skill discovery workspace"
+                    label={t('skillsDiscoveryWorkspaceLabel')}
                     value={discoveryWorkspaceId ?? workspaces[0].id}
                     triggerLabel={
                       workspaces.find((w) => w.id === discoveryWorkspaceId)?.displayName ||
@@ -1308,19 +1361,25 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
                   disabled={discoverLoading}
                   onClick={() => void loadDiscoverableSkills()}
                 >
-                  {discoverLoading ? 'Scanning…' : 'Refresh'}
+                  {discoverLoading ? t('skillsScanning') : t('refresh')}
                 </button>
               </div>
             </div>
 
             {discoverableSkills.length === 0 ? (
               <div className="ui-card agent-knowledge__empty">
-                No workspace or global SKILL.md entries discovered yet.
+                {t('skillsDiscoverEmpty')}
               </div>
             ) : (
               <div className="ui-card agent-skills__rows">
                 {discoverableSkills.map((dSkill) => {
                   const isLinked = activeLinkedRefs.includes(dSkill.refKey);
+                  const scopeLabel =
+                    dSkill.scope === 'workspace'
+                      ? t('skillsScopeWorkspace')
+                      : dSkill.scope === 'global'
+                        ? t('skillsScopeGlobal')
+                        : dSkill.scope;
                   return (
                     <div
                       key={dSkill.refKey}
@@ -1335,25 +1394,25 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
                           <span>{dSkill.description || dSkill.path}</span>
                           <span className="agent-skills__badges">
                             <span className="agent-skills__badge agent-skills__badge--scope">
-                              {dSkill.scope}
+                              {scopeLabel}
                             </span>
                             {dSkill.manualOnly ? (
-                              <span className="agent-skills__badge">manual-only</span>
+                              <span className="agent-skills__badge">{t('skillsBadgeManualOnly')}</span>
                             ) : null}
                             {dSkill.contextMode === 'fork' ? (
-                              <span className="agent-skills__badge">context: fork</span>
+                              <span className="agent-skills__badge">{t('skillsBadgeContextFork')}</span>
                             ) : null}
                             {!dSkill.eligible ? (
                               <span
                                 className="agent-skills__badge agent-skills__badge--warn"
-                                title={dSkill.missingRequirements?.join(', ') || 'Missing prerequisites'}
+                                title={dSkill.missingRequirements?.join(', ') || t('skillsMissingPrerequisites')}
                               >
-                                ineligible
+                                {t('skillsBadgeIneligible')}
                               </span>
                             ) : null}
                           </span>
                           {!dSkill.eligible && dSkill.missingRequirements?.length > 0 ? (
-                            <small>Missing: {dSkill.missingRequirements.join(', ')}</small>
+                            <small>{t('skillsMissingList', { items: dSkill.missingRequirements.join(', ') })}</small>
                           ) : null}
                         </span>
                       </div>
@@ -1362,7 +1421,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
                         type="button"
                         role="switch"
                         aria-checked={isLinked}
-                        aria-label={`Link ${dSkill.name}`}
+                        aria-label={t('skillsLinkSwitchAria', { name: dSkill.name })}
                         className={`agent-skills__switch${isLinked ? ' is-checked' : ''}`}
                         disabled={readOnly || linkingRefKey === dSkill.refKey}
                         onClick={() => void handleToggleLinkedSkill(dSkill.refKey)}

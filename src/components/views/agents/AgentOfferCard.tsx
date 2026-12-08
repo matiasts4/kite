@@ -1,8 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { invokeCommand } from '../../../lib/ipc/core';
 import { installAgentTemplateWithParts } from '../../../lib/ipc/agentTemplates';
 import type { AgentProfile } from '../../../types';
-import { BrandLogo, getEngineDisplayName } from './engineMetadata';
+import { SelectMenu } from '../../ui/SelectMenu';
+import { useMessages } from '../../../lib/i18n';
+import { agentControlPanelMessages } from '../../../lib/i18n/messages/agentControlPanel';
+import { BrandLogo, TEAMMATE_ENGINE_IDS, getEngineDisplayName } from './engineMetadata';
 import './agent-templates.css';
 
 export interface AgentOfferPayload {
@@ -127,6 +130,7 @@ export const AgentOfferCard: React.FC<AgentOfferCardProps> = ({
   onCustomize,
   onDismiss,
 }) => {
+  const { t } = useMessages(agentControlPanelMessages);
   const [customizing, setCustomizing] = useState(false);
   const [name, setName] = useState(offer.name);
   const [engine, setEngine] = useState(offer.engine || 'antigravity');
@@ -134,6 +138,16 @@ export const AgentOfferCard: React.FC<AgentOfferCardProps> = ({
   const [createdAgent, setCreatedAgent] = useState<AgentProfile | null>(null);
   const [dismissed, setDismissed] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const engineRows = useMemo(
+    () =>
+      TEAMMATE_ENGINE_IDS.map((id) => ({
+        id,
+        title: getEngineDisplayName(id),
+        engine: id,
+      })),
+    [],
+  );
 
   useEffect(() => {
     setName(offer.name);
@@ -181,7 +195,7 @@ export const AgentOfferCard: React.FC<AgentOfferCardProps> = ({
         onCreated?.(created);
       }
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Could not create suggested agent.';
+      const message = err instanceof Error ? err.message : t('offerCreateError');
       console.warn('[AgentOfferCard] Failed to create agent from offer:', err);
       setError(message);
     } finally {
@@ -197,7 +211,7 @@ export const AgentOfferCard: React.FC<AgentOfferCardProps> = ({
   return (
     <section
       className="agent-offer-card"
-      aria-label={`Suggested agent ${name || offer.name}`}
+      aria-label={t('offerAriaLabel', { name: name || offer.name })}
       data-testid="agent-offer-card"
     >
       <div className="agent-offer-card__header">
@@ -208,7 +222,9 @@ export const AgentOfferCard: React.FC<AgentOfferCardProps> = ({
         ) : null}
         <span className="agent-offer-card__badge">{getEngineDisplayName(engine)}</span>
         {offer.templateId ? (
-          <span className="agent-offer-card__badge">Template: {offer.templateId}</span>
+          <span className="agent-offer-card__badge">
+            {t('offerTemplateBadge', { templateId: offer.templateId })}
+          </span>
         ) : null}
       </div>
 
@@ -218,19 +234,19 @@ export const AgentOfferCard: React.FC<AgentOfferCardProps> = ({
         <div className="agent-template-detail__contract">
           {offer.watches ? (
             <div className="agent-template-detail__contract-row">
-              <span className="agent-template-detail__contract-label">Watches</span>
+              <span className="agent-template-detail__contract-label">{t('offerWatches')}</span>
               <span className="agent-template-detail__contract-value">{offer.watches}</span>
             </div>
           ) : null}
           {offer.does ? (
             <div className="agent-template-detail__contract-row">
-              <span className="agent-template-detail__contract-label">Does</span>
+              <span className="agent-template-detail__contract-label">{t('offerDoes')}</span>
               <span className="agent-template-detail__contract-value">{offer.does}</span>
             </div>
           ) : null}
           {offer.reports ? (
             <div className="agent-template-detail__contract-row">
-              <span className="agent-template-detail__contract-label">Reports</span>
+              <span className="agent-template-detail__contract-label">{t('offerReports')}</span>
               <span className="agent-template-detail__contract-value">{offer.reports}</span>
             </div>
           ) : null}
@@ -241,26 +257,28 @@ export const AgentOfferCard: React.FC<AgentOfferCardProps> = ({
         <div className="agent-offer-card__fields">
           <input
             type="text"
-            aria-label="Offer agent name"
+            aria-label={t('offerNameAriaLabel')}
             className="agent-template-detail__input"
             value={name}
             disabled={creating}
             onChange={(e) => setName(e.currentTarget.value)}
           />
-          <input
-            type="text"
-            aria-label="Offer agent engine"
-            className="agent-template-detail__input"
+          <SelectMenu
+            variant="field"
+            label={t('offerEngineAriaLabel')}
             value={engine}
+            triggerLabel={getEngineDisplayName(engine)}
+            triggerEngine={engine}
             disabled={creating}
-            onChange={(e) => setEngine(e.currentTarget.value)}
+            rows={engineRows}
+            onSelect={(id) => setEngine(id)}
           />
         </div>
       ) : null}
 
       {createdAgent ? (
         <p className="agent-offer-card__status" role="status">
-          Created agent {createdAgent.name}.
+          {t('offerCreatedStatus', { name: createdAgent.name })}
         </p>
       ) : null}
 
@@ -278,19 +296,21 @@ export const AgentOfferCard: React.FC<AgentOfferCardProps> = ({
             disabled={creating}
             onClick={handleDismiss}
           >
-            Dismiss
+            {t('offerDismiss')}
           </button>
           <button
             type="button"
             className="secondary-button action-button--row"
             disabled={creating}
             onClick={() => {
-              const nextCustomizing = !customizing;
-              setCustomizing(nextCustomizing);
-              onCustomize?.({ ...offer, name, engine });
+              if (onCustomize) {
+                onCustomize({ ...offer, name, engine });
+                return;
+              }
+              setCustomizing((prev) => !prev);
             }}
           >
-            Customize
+            {t('offerCustomize')}
           </button>
           <button
             type="button"
@@ -298,7 +318,7 @@ export const AgentOfferCard: React.FC<AgentOfferCardProps> = ({
             disabled={creating}
             onClick={() => void handleConfirmCreate()}
           >
-            {creating ? 'Creating…' : 'Create Agent'}
+            {creating ? t('offerCreating') : t('offerCreateAgent')}
           </button>
         </div>
       ) : null}

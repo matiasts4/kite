@@ -1,6 +1,8 @@
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import type { SubagentRun } from '../../../types';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
 import { BrandLogo } from '../../ui/BrandLogo';
@@ -29,6 +31,7 @@ export const SubagentRunSwitcher: React.FC<SubagentRunSwitcherProps> = ({
   activeRun,
   onSelectRun,
 }) => {
+  const { locale, t } = useMessages(subagentsCampaignsMessages);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [coords, setCoords] = useState<{ top: number; left: number; width: number }>({
@@ -47,19 +50,19 @@ export const SubagentRunSwitcher: React.FC<SubagentRunSwitcherProps> = ({
     return idx >= 0 ? idx : 0;
   }, [runs, activeRun.subagentId]);
 
-  const activeTitle = formatSubagentDisplayTitle(activeRun);
+  const activeTitle = formatSubagentDisplayTitle(activeRun, locale);
   const showSearch = runs.length >= 6;
 
   const filteredRuns = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return runs;
     return runs.filter((run) => {
-      const title = formatSubagentDisplayTitle(run).toLowerCase();
+      const title = formatSubagentDisplayTitle(run, locale).toLowerCase();
       const preview = cleanRunPreviewText(run).toLowerCase();
-      const model = formatInspectorModelName(run.model, run.provider).toLowerCase();
+      const model = formatInspectorModelName(run.model, run.provider, locale).toLowerCase();
       return title.includes(q) || preview.includes(q) || model.includes(q);
     });
-  }, [runs, query]);
+  }, [runs, query, locale]);
 
   const updatePosition = () => {
     const el = triggerRef.current;
@@ -112,7 +115,7 @@ export const SubagentRunSwitcher: React.FC<SubagentRunSwitcherProps> = ({
       ref={popoverRef}
       id={listboxId}
       role="listbox"
-      aria-label="Subagent runs"
+      aria-label={t('subagentRunsAria')}
       className="subagent-switcher__popover"
       data-testid="subagent-switcher-popover"
       style={{
@@ -129,27 +132,27 @@ export const SubagentRunSwitcher: React.FC<SubagentRunSwitcherProps> = ({
             className="subagent-switcher__search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter subagents…"
-            aria-label="Filter subagents"
+            placeholder={t('filterSubagentsPlaceholder')}
+            aria-label={t('filterSubagentsAria')}
           />
         </div>
       )}
       <div className="subagent-switcher__list">
         {filteredRuns.length === 0 ? (
-          <div className="subagent-switcher__empty">No matching subagents</div>
+          <div className="subagent-switcher__empty">{t('noMatchingSubagents')}</div>
         ) : (
           filteredRuns.map((run) => {
             const selected = run.subagentId === activeRun.subagentId;
-            const title = formatSubagentDisplayTitle(run);
+            const title = formatSubagentDisplayTitle(run, locale);
             const preview = cleanRunPreviewText(run);
-            const shortModel = formatInspectorModelName(run.model, run.provider);
+            const shortModel = formatInspectorModelName(run.model, run.provider, locale);
             const blocked = isRunBlocked(run.status);
             const active = !blocked && isRunActive(run.status);
             const statusText = blocked
-              ? 'Waiting'
+              ? t('statusWaiting')
               : active
-                ? 'Working'
-                : settledPrefixLabel(run.status);
+                ? t('statusWorking')
+                : settledPrefixLabel(run.status, locale);
 
             return (
               <button
@@ -210,7 +213,11 @@ export const SubagentRunSwitcher: React.FC<SubagentRunSwitcherProps> = ({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listboxId : undefined}
-        aria-label={`Switch subagent: ${activeTitle} (${activeIndex + 1} of ${runs.length})`}
+        aria-label={t('switchSubagentAria', {
+          title: activeTitle,
+          index: activeIndex + 1,
+          total: runs.length,
+        })}
         onClick={() => {
           setOpen((v) => !v);
           setQuery('');

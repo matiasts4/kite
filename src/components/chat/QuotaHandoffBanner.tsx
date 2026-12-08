@@ -3,6 +3,8 @@ import { motion } from 'motion/react';
 import type { QuotaHandoffOffer, ContinuationSuggestion } from '../../types';
 import { continueTurnWithHandoff } from '../../lib/ipc';
 import { springs } from '../../motion/standard/tokens';
+import { useMessages } from '../../lib/i18n';
+import { chatViewCoreMessages } from '../../lib/i18n/messages/chatViewCore';
 
 export interface QuotaHandoffBannerProps {
   offer: QuotaHandoffOffer;
@@ -15,6 +17,7 @@ export const QuotaHandoffBanner: React.FC<QuotaHandoffBannerProps> = ({
   threadId,
   onContinueSuccess,
 }) => {
+  const { t } = useMessages(chatViewCoreMessages);
   const [selectedSuggestion, setSelectedSuggestion] = useState<ContinuationSuggestion | null>(() => {
     return offer.suggestions.find((s) => s.isRecommended) || offer.suggestions[0] || null;
   });
@@ -40,7 +43,7 @@ export const QuotaHandoffBanner: React.FC<QuotaHandoffBannerProps> = ({
       }
     } catch (err: any) {
       console.error('[QuotaHandoffBanner] Failed to continue turn:', err);
-      setErrorMsg(typeof err === 'string' ? err : err?.message || 'Error al lanzar el agente de relevo');
+      setErrorMsg(typeof err === 'string' ? err : err?.message || t('handoffLaunchError'));
       setIsSubmitting(false);
     }
   };
@@ -90,7 +93,7 @@ export const QuotaHandoffBanner: React.FC<QuotaHandoffBannerProps> = ({
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             <span style={{ fontWeight: 600, color: '#fbbf24', fontSize: '14px' }}>
-              Cuota agotada en {offer.failedProvider}
+              {t('quotaExhaustedOn', { provider: offer.failedProvider })}
             </span>
             <span
               style={{
@@ -102,14 +105,14 @@ export const QuotaHandoffBanner: React.FC<QuotaHandoffBannerProps> = ({
                 border: '1px solid rgba(239, 68, 68, 0.3)',
               }}
             >
-              Interrupción por cuota
+              {t('quotaInterruptionBadge')}
             </span>
           </div>
           <p style={{ margin: '4px 0 0', color: 'var(--text-secondary, #d4d4d8)', fontSize: '12px', lineHeight: '1.4' }}>
             {offer.reason}
           </p>
           <p style={{ margin: '4px 0 0', color: 'var(--text-secondary, #a1a1aa)', fontSize: '12px' }}>
-            ¿Deseas transferir esta tarea de inmediato a otra cuenta o a otro agente con cuota disponible?
+            {t('handoffTransferPrompt')}
           </p>
         </div>
       </div>
@@ -117,11 +120,11 @@ export const QuotaHandoffBanner: React.FC<QuotaHandoffBannerProps> = ({
       {/* Suggestions List */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '14px' }}>
         <div style={{ fontSize: '11px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-secondary, #a1a1aa)' }}>
-          Opciones sugeridas con cuota activa:
+          {t('handoffSuggestedOptions')}
         </div>
         {offer.suggestions.length === 0 ? (
           <div style={{ padding: '10px', borderRadius: 'var(--control-radius, 8px)', backgroundColor: 'var(--glass-nested-bg, rgba(0,0,0,0.2))', color: 'var(--text-secondary, #a1a1aa)', fontSize: '12px' }}>
-            No se detectaron otras cuentas con cuota disponible en este momento.
+            {t('handoffNoOtherAccounts')}
           </div>
         ) : (
           offer.suggestions.map((sug) => {
@@ -164,7 +167,7 @@ export const QuotaHandoffBanner: React.FC<QuotaHandoffBannerProps> = ({
                           color: '#6ee7b7',
                         }}
                       >
-                        ★ Recomendado
+                        {t('handoffRecommendedBadge')}
                       </span>
                     )}
                     {sug.kind === 'account' && (
@@ -177,7 +180,7 @@ export const QuotaHandoffBanner: React.FC<QuotaHandoffBannerProps> = ({
                           color: '#93c5fd',
                         }}
                       >
-                        Misma herramienta
+                        {t('handoffSameToolBadge')}
                       </span>
                     )}
                   </div>
@@ -233,13 +236,13 @@ export const QuotaHandoffBanner: React.FC<QuotaHandoffBannerProps> = ({
             gap: '4px',
           }}
         >
-          <span>{isCustomizing ? '▾ Ocultar contexto de relevo' : '▸ Ver y editar contexto que se transferirá'}</span>
+          <span>{isCustomizing ? t('handoffHideContext') : t('handoffViewEditContext')}</span>
         </button>
 
         {isCustomizing && (
           <div style={{ marginTop: '8px' }}>
             <p style={{ margin: '0 0 6px', fontSize: '11px', color: 'var(--text-secondary, #a1a1aa)' }}>
-              Esta cápsula empaqueta el objetivo original, turnos recientes, el avance que alcanzó a hacer el agente anterior y el estado git real del workspace. Puedes editarlo antes de transferir:
+              {t('handoffContextHint')}
             </p>
             <textarea
               value={customPrompt}
@@ -293,9 +296,16 @@ export const QuotaHandoffBanner: React.FC<QuotaHandoffBannerProps> = ({
           }}
         >
           {isSubmitting ? (
-            <span>Transfiriendo tarea...</span>
+            <span>{t('handoffTransferring')}</span>
           ) : (
-            <span>Continuar tarea con {selectedSuggestion ? selectedSuggestion.title.replace('Cambiar a ', '').replace('Continuar con ', '') : 'agente'}</span>
+            <span>
+              {t('handoffContinueWith', {
+                target: selectedSuggestion
+                  ? selectedSuggestion.title
+                      .replace(/^(Cambiar a |Continuar con |Switch to |Continue with )/i, '')
+                  : t('handoffAgentFallback'),
+              })}
+            </span>
           )}
         </button>
       </div>

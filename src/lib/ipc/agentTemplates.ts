@@ -1,7 +1,8 @@
-import type { AgentProfile } from '../../types';
+import type { AgentProfile, ProactivePosture } from '../../types';
 import { invokeCommand } from './core';
 
 export type TemplateCategoryId =
+  | 'proactive'
   | 'coding'
   | 'releases'
   | 'support'
@@ -30,6 +31,13 @@ export interface SuggestedRoutineSummary {
   cadence: Record<string, unknown>;
   permissionMode: string;
   defaultEnabled: boolean;
+  routineMode?: 'standard' | 'look_around' | 'watch_pr' | 'safe_background' | string | null;
+  backgroundPreset?: 'commit_safety' | 'reference_cleanup' | 'daily_commits' | 'custom' | string | null;
+  precheckCommand?: string | null;
+  precheckExpect?: 'zero' | 'nonzero' | string | null;
+  isolationMode?: 'none' | 'worktree' | string | null;
+  commitPolicy?: 'none' | 'local_only_guarded' | string | null;
+  outputActions?: string[];
 }
 
 export interface AgentTemplateCatalogItem {
@@ -38,6 +46,7 @@ export interface AgentTemplateCatalogItem {
   engine: string;
   roleBadge: string;
   category: TemplateCategoryId;
+  proactivePosture?: ProactivePosture;
   summary: string;
   watches: string;
   does: string;
@@ -80,6 +89,7 @@ export interface InstallAgentTemplateRequest {
   extraPlaces?: string[];
   enabledSkillIds?: string[];
   enabledRoutineIds?: string[];
+  activateRoutinesOnInstall?: boolean;
   confirmedByBuilder?: boolean;
 }
 

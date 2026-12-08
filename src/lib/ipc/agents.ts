@@ -1,10 +1,36 @@
-import type { AgentProfile } from '../../types';
+import type { AgentProfile, ProactivePosture } from '../../types';
 import type {
   AgentMindSnapshot,
   LearnedSkillDocument,
   StarterSummary,
 } from '../../components/views/agents/types';
 import { invokeCommand } from './core';
+
+export interface CreateAgentInput {
+  supportedSchemaVersion?: number;
+  name: string;
+  engine: string;
+  purpose?: string;
+  brief?: string;
+  avatar?: unknown;
+  defaultModel?: string | null;
+  defaultMode?: string | null;
+  effort?: string | null;
+  proactivePosture?: ProactivePosture;
+  syncStarterRoutines?: boolean;
+  confirmedByBuilder?: boolean;
+  [key: string]: unknown;
+}
+
+export interface UpdateAgentInput {
+  agentId: string;
+  name?: string;
+  brief?: string;
+  engine?: string;
+  proactivePosture?: ProactivePosture;
+  syncStarterRoutines?: boolean;
+  [key: string]: unknown;
+}
 
 export async function listAgents(): Promise<AgentProfile[]> {
   return invokeCommand<AgentProfile[]>('list_agent_profiles');
@@ -22,17 +48,41 @@ export async function deleteAgentProfile(agentId: string): Promise<void> {
   return invokeCommand<void>('delete_agent_profile', { supportedSchemaVersion: 1, agentId });
 }
 
+export async function createAgentProfile(input: CreateAgentInput): Promise<AgentProfile> {
+  return invokeCommand<AgentProfile>('create_agent', {
+    supportedSchemaVersion: input.supportedSchemaVersion ?? 1,
+    confirmedByBuilder: input.confirmedByBuilder ?? true,
+    ...input,
+  });
+}
+
+export async function updateAgentProfile(input: UpdateAgentInput): Promise<AgentProfile>;
 export async function updateAgentProfile(
   agentId: string,
   name: string,
   brief: string,
-  engine?: string
+  engine?: string,
+  options?: { proactivePosture?: ProactivePosture; syncStarterRoutines?: boolean }
+): Promise<AgentProfile>;
+export async function updateAgentProfile(
+  agentIdOrInput: string | UpdateAgentInput,
+  name?: string,
+  brief?: string,
+  engine?: string,
+  options?: { proactivePosture?: ProactivePosture; syncStarterRoutines?: boolean }
 ): Promise<AgentProfile> {
+  if (typeof agentIdOrInput === 'object') {
+    return invokeCommand<AgentProfile>('update_agent_profile', agentIdOrInput);
+  }
   return invokeCommand<AgentProfile>('update_agent_profile', {
-    agentId,
+    agentId: agentIdOrInput,
     name,
     brief,
     engine,
+    ...(options?.proactivePosture !== undefined ? { proactivePosture: options.proactivePosture } : {}),
+    ...(options?.syncStarterRoutines !== undefined
+      ? { syncStarterRoutines: options.syncStarterRoutines }
+      : {}),
   });
 }
 

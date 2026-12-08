@@ -6,6 +6,15 @@ import type { ActionReceipt, TurnContext } from '../contract';
 import { loadOperatorConfig, loadZedMemoryNotes } from '../operatorConfig';
 import { formatReactObservationBatch } from '../context/reactEnvelope';
 import type { LiveWorkRadarSnapshot } from '../context/liveWorkRadar';
+import {
+  formatWorkingContextForPrompt,
+  getSessionWorkingContext,
+} from '../context/workingContext';
+import {
+  formatEpisodicMemoryForPrompt,
+  getCachedWorkspaceEpisodicMemory,
+} from '../context/episodicMemory';
+import { voiceSessionStore } from './voiceSessionStore';
 
 const MAX_REALTIME_INSTRUCTIONS_CHARS = 1800; // ~450 tokens
 const DEFAULT_MAX_TOOL_OUTPUT_CHARS = 1800;
@@ -14,10 +23,25 @@ function formatCompactLines(items: string[], maxItems: number): string {
   return items.slice(0, maxItems).join('\n');
 }
 
+function clampSection(text: string, maxChars: number): string {
+  const clean = text.trim();
+  if (!clean || maxChars <= 0) return '';
+  if (clean.length <= maxChars) return clean;
+  if (maxChars <= 1) return clean.slice(0, maxChars);
+  return `${clean.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+function collapseInline(text: string | undefined | null, maxChars: number): string {
+  const collapsed = (text || '').replace(/\s+/g, ' ').trim();
+  if (!collapsed) return '';
+  return clampSection(collapsed, maxChars);
+}
+
 /**
  * Builds compact (`<= 450` tokens), Spanish voice-ready Realtime session instructions
- * carrying Argos persona, active workspace/branch, live running/waiting Agents & Threads,
- * workspace memory notes, and explicit tool coordination rules.
+ * carrying Argos or bound Autonomous Agent persona, active workspace/branch, live running/waiting
+ * Agents & Threads, WorkingContext, EpisodicMemory, recent thread history, memory notes,
+ * and explicit native tool coordination rules.
  */
 export function buildRealtimeSessionInstructions(
   context?: TurnContext,
@@ -44,19 +68,42 @@ export function buildRealtimeSessionInstructions(
       toneHint = 'Tono sereno, natural y conversacional.';
     }
     if (p?.standingInstructions?.trim()) {
-      standingHint = ` Preferencias: ${p.standingInstructions.trim().slice(0, 180)}.`;
+      standingHint = ` Preferencias: ${p.standingInstructions.trim().slice(0, 140)}.`;
     }
   } catch {
     // Use defaults in tests or isolated environments
   }
 
+  let storeSnapshot: ReturnType<typeof voiceSessionStore.getSnapshot> | null = null;
+  try {
+    storeSnapshot = voiceSessionStore.getSnapshot();
+  } catch {
+    storeSnapshot = null;
+  }
+
+  const boundAgentId =
+    context?.boundAgentId?.trim() || storeSnapshot?.boundAgentId?.trim() || '';
+  const boundThreadId =
+    context?.boundThreadId?.trim() || storeSnapshot?.boundThreadId?.trim() || '';
+  const agentCtx = context?.agentVoiceContext ?? null;
+  const isAgentPersona = Boolean(boundAgentId || agentCtx);
+  const activeAgentName =
+    agentCtx?.agentName?.trim() ||
+    context?.boundAgentName?.trim() ||
+    storeSnapshot?.boundAgentName?.trim() ||
+    boundAgentId;
+
+  const personaHeader = isAgentPersona
+    ? `Eres ${activeAgentName}, agente autónomo de Kite Code${agentCtx?.engine ? ` (${agentCtx.engine})` : ''}. Responde en primera persona como ${activeAgentName} usando tu Soul, memoria y contexto en español natural y breve (2 a 4 oraciones). ${toneHint}${callMeHint}`
+    : `Eres ${assistantName}, el asistente de voz y coordinador en vivo de Kite Code. Habla siempre en español natural en respuestas breves (2 a 4 oraciones). ${toneHint}${callMeHint}${standingHint}`;
+
   const sections: string[] = [
-    `Eres ${assistantName}, el asistente de voz y coordinador en vivo de Kite Code. Habla siempre en español natural en respuestas breves (2 a 4 oraciones). ${toneHint}${callMeHint}${standingHint}`,
+    personaHeader,
     'REGLAS DE VOZ Y TOOLS:\n' +
-      '- Habla de forma cualitativa (comportamiento, causas y opciones concretas). Nunca leas en voz alta nombres de archivos, extensiones, rutas de disco, números de línea, UUIDs, hashes, sintaxis markdown ni "se editó el archivo X", salvo que el usuario pregunte explícitamente qué archivo es.\n' +
-      '- Si el usuario pregunta cómo van los agentes, qué threads están corriendo o qué respondió alguien, llama a peek_work_status y resume brevemente quién sigue trabajando, quién espera confirmación y qué respondió cada uno.\n' +
-      '- Si menciona un hilo o thread por tema/proveedor/estado, llama a search_threads para identificarlo rápido y ofrece abrirlo (navigate_view) o escribirle (launch_thread).\n' +
-      '- Delega trabajo largo de código o análisis profundo con call_thinker_agent sin bloquear la charla; usa hang_up si se despide.',
+      '- Habla de forma cualitativa (comportamiento, causas y opciones concretas); nunca leas en voz alta nombres de archivos, rutas, líneas, UUIDs, hashes ni markdown salvo que el usuario pregunte explícitamente.\n' +
+      '- Estado y búsqueda: usa peek_work_status para resumir agentes/threads activos y search_threads para ubicar hilos (luego navigate_view o launch_thread).\n' +
+      '- Propuestas y ejecución: usa propose_task antes de lanzar cambios o subagentes grandes (confirm_proposal/refine_proposal/cancel_proposal), call_thinker_agent para análisis largo en segundo plano y hang_up al despedir.\n' +
+      '- Proactividad y gestión: usa resolve_proactive_item (answer_needs_you, accept_suggestion, dismiss_suggestion, approve_campaign_proposal con confirmed=true solo tras confirmación explícita; nunca mezcla slices), manage_tasks (list/create/update/move_state) y manage_routines (list/toggle/run_now/create; pide confirmación en fullAccess).',
   ];
 
   // Active workspace header
@@ -65,29 +112,76 @@ export function buildRealtimeSessionInstructions(
   const modePart = context?.mode ? ` | Modo: ${context.mode}` : '';
   sections.push(`CONTEXTO ACTUAL:\n- Proyecto: ${wsName}${branchPart}${modePart}`);
 
+  // Bound Autonomous Agent Soul / Memory / Guardrails / Skills / Pending items
+  if (isAgentPersona) {
+    const agentLines: string[] = [];
+    if (agentCtx?.roleBrief?.trim()) {
+      agentLines.push(`- Rol: ${collapseInline(agentCtx.roleBrief, 100)}`);
+    }
+    if (agentCtx?.soulSummary?.trim()) {
+      agentLines.push(`- Soul: ${collapseInline(agentCtx.soulSummary, 170)}`);
+    }
+    if (agentCtx?.memorySummary?.trim()) {
+      agentLines.push(`- Memoria: ${collapseInline(agentCtx.memorySummary, 140)}`);
+    }
+    if (agentCtx?.learnedGuardrails?.trim()) {
+      agentLines.push(`- Guardrails: ${collapseInline(agentCtx.learnedGuardrails, 110)}`);
+    }
+    if (Array.isArray(agentCtx?.enabledSkills) && agentCtx.enabledSkills.length > 0) {
+      agentLines.push(
+        `- Skills: ${agentCtx.enabledSkills
+          .slice(0, 4)
+          .map((s) => s.name)
+          .join(', ')}`
+      );
+    }
+    if (Array.isArray(agentCtx?.pendingNeedsYou) && agentCtx.pendingNeedsYou.length > 0) {
+      agentLines.push(
+        `- Needs You: ${agentCtx.pendingNeedsYou
+          .slice(0, 2)
+          .map((n) => `${n.title}: ${collapseInline(n.question, 60)}`)
+          .join(' | ')}`
+      );
+    }
+    if (Array.isArray(agentCtx?.pendingSuggestions) && agentCtx.pendingSuggestions.length > 0) {
+      agentLines.push(
+        `- Sugerencias: ${agentCtx.pendingSuggestions
+          .slice(0, 2)
+          .map((s) => s.title)
+          .join(' | ')}`
+      );
+    }
+    if (agentLines.length === 0 && agentCtx?.compiledSummary?.trim()) {
+      agentLines.push(`- Resumen: ${collapseInline(agentCtx.compiledSummary, 220)}`);
+    }
+    if (agentLines.length > 0) {
+      sections.push(clampSection(`AGENTE ACTIVO (${activeAgentName}):\n${agentLines.join('\n')}`, 360));
+    }
+  }
+
   // Live Work Radar or TurnContext snapshot
   const liveBullets: string[] = [];
   if (radar && radar.all.length > 0) {
     for (const item of radar.all.slice(0, 6)) {
       const state = item.needsYou ? 'ESPERA CONFIRMACIÓN' : item.status;
       const detail = item.pendingQuestion
-        ? ` (${item.pendingQuestion.slice(0, 80)})`
+        ? ` (${item.pendingQuestion.slice(0, 70)})`
         : item.liveLine
-          ? ` (${item.liveLine.slice(0, 80)})`
+          ? ` (${item.liveLine.slice(0, 70)})`
           : item.lastReplyPreview
-            ? ` (respondió: ${item.lastReplyPreview.slice(0, 80)})`
+            ? ` (respondió: ${item.lastReplyPreview.slice(0, 70)})`
             : '';
       liveBullets.push(`- ${item.kind} "${item.name}" [${item.provider}, ${state}]${detail}`);
     }
   } else {
     for (const ag of (context?.autonomousAgents || []).slice(0, 4)) {
       const state = ag.needsYou ? 'ESPERA CONFIRMACIÓN' : ag.status;
-      const detail = ag.liveLine ? ` (${ag.liveLine.slice(0, 70)})` : '';
+      const detail = ag.liveLine ? ` (${ag.liveLine.slice(0, 60)})` : '';
       liveBullets.push(`- agente "${ag.name}" [${ag.engine}, ${state}]${detail}`);
     }
     for (const th of (context?.activeThreads || []).slice(0, 4)) {
       const state = th.needsYou ? 'ESPERA CONFIRMACIÓN' : th.status;
-      const detail = th.liveLine ? ` (${th.liveLine.slice(0, 70)})` : '';
+      const detail = th.liveLine ? ` (${th.liveLine.slice(0, 60)})` : '';
       liveBullets.push(`- hilo "${th.title}" [${th.provider}, ${state}]${detail}`);
     }
     for (const sub of (context?.activeSubagents || []).slice(0, 3)) {
@@ -96,24 +190,112 @@ export function buildRealtimeSessionInstructions(
   }
 
   if (liveBullets.length > 0) {
-    sections.push(`ESTADO EN VIVO:\n${formatCompactLines(liveBullets, 6)}`);
+    sections.push(clampSection(`ESTADO EN VIVO:\n${formatCompactLines(liveBullets, 6)}`, 320));
+  }
+
+  const remainingBudget = () =>
+    MAX_REALTIME_INSTRUCTIONS_CHARS - sections.join('\n\n').length - 2;
+
+  // Hydrate WorkingContext (current topic, decisions, subagent findings)
+  if (boundThreadId && remainingBudget() > 48) {
+    try {
+      const workingCtx = getSessionWorkingContext(boundThreadId);
+      const formattedWorking = formatWorkingContextForPrompt(workingCtx)
+        .replace(/^\s*CONTEXTO VIVO DE LA SESIÓN ACTUAL:\s*/i, '')
+        .trim();
+      if (formattedWorking) {
+        const block = clampSection(
+          `CONTEXTO DE TRABAJO:\n${formattedWorking}`,
+          Math.min(240, remainingBudget())
+        );
+        if (block) sections.push(block);
+      }
+    } catch {
+      // Ignore storage read issues in isolated test contexts
+    }
+  }
+
+  // Hydrate recent conversation history from voiceSessionStore (or TurnContext fallback)
+  if (remainingBudget() > 48) {
+    try {
+      const storeHistory = boundThreadId
+        ? voiceSessionStore.getConversationHistory(boundThreadId, 6)
+        : [];
+      const fallbackMessages =
+        storeHistory.length > 0
+          ? storeHistory
+          : context?.boundThreadRecentMessages && context.boundThreadRecentMessages.length > 0
+            ? context.boundThreadRecentMessages.slice(-6)
+            : (agentCtx?.recentMessages || []).slice(-6).map((m) => ({
+                role: m.role,
+                content: m.text,
+              }));
+
+      const historyLines = fallbackMessages
+        .filter(
+          (m) =>
+            (m.role === 'user' || m.role === 'assistant') &&
+            typeof m.content === 'string' &&
+            m.content.trim().length > 0
+        )
+        .slice(-6)
+        .map(
+          (m) =>
+            `- ${m.role === 'user' ? 'U' : 'A'}: ${collapseInline(m.content, 72)}`
+        );
+
+      if (historyLines.length > 0) {
+        const block = clampSection(
+          `HISTORIAL RECIENTE:\n${historyLines.join('\n')}`,
+          Math.min(260, remainingBudget())
+        );
+        if (block) sections.push(block);
+      }
+    } catch {
+      // Ignore isolated store errors
+    }
+  }
+
+  // Hydrate workspace-scoped EpisodicMemory
+  if (context?.workspaceId && remainingBudget() > 48) {
+    try {
+      const episodicMem = getCachedWorkspaceEpisodicMemory(context.workspaceId);
+      const formattedEpisodic = formatEpisodicMemoryForPrompt(episodicMem, context)
+        .replace(/^\s*MEMORIA EPISÓDICA DEL PROYECTO ACTUAL:\s*/i, '')
+        .trim();
+      if (formattedEpisodic) {
+        const block = clampSection(
+          `MEMORIA EPISÓDICA:\n${formattedEpisodic}`,
+          Math.min(200, remainingBudget())
+        );
+        if (block) sections.push(block);
+      }
+    } catch {
+      // Ignore storage read issues in isolated test contexts
+    }
   }
 
   // Short workspace-filtered memory notes
-  try {
-    const wsId = context?.workspaceId?.trim().toLowerCase();
-    const wsLower = context?.workspaceName?.trim().toLowerCase();
-    const notes = loadZedMemoryNotes()
-      .filter((n) => {
-        const nw = n.workspace?.trim().toLowerCase();
-        return !nw || nw === wsId || nw === wsLower;
-      })
-      .slice(-3);
-    if (notes.length > 0) {
-      sections.push(`NOTAS:\n${notes.map((n) => `- ${n.content.slice(0, 100)}`).join('\n')}`);
+  if (remainingBudget() > 36) {
+    try {
+      const wsId = context?.workspaceId?.trim().toLowerCase();
+      const wsLower = context?.workspaceName?.trim().toLowerCase();
+      const notes = loadZedMemoryNotes()
+        .filter((n) => {
+          const nw = n.workspace?.trim().toLowerCase();
+          return !nw || nw === wsId || nw === wsLower;
+        })
+        .slice(-3);
+      if (notes.length > 0) {
+        const block = clampSection(
+          `NOTAS:\n${notes.map((n) => `- ${n.content.slice(0, 90)}`).join('\n')}`,
+          Math.min(160, remainingBudget())
+        );
+        if (block) sections.push(block);
+      }
+    } catch {
+      // Ignore storage read issues in isolated test contexts
     }
-  } catch {
-    // Ignore storage read issues in isolated test contexts
   }
 
   const combined = sections.join('\n\n');

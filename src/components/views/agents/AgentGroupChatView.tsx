@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentProfile } from '../../../types';
 import { AgentAvatar } from '../../AgentAvatar';
 import { SelectMenu, type SelectMenuRow } from '../../ui/SelectMenu';
+import { translate, useMessages } from '../../../lib/i18n';
+import { agentShellHubMessages } from '../../../lib/i18n/messages/agentShellHub';
 import {
   deleteAgentGroup,
   loadAgentGroupMessages,
@@ -120,6 +122,7 @@ export const AgentGroupChatView: React.FC<AgentGroupChatViewProps> = ({
   onRoomDeleted,
   onEditRoom,
 }) => {
+  const { t } = useMessages(agentShellHubMessages);
   const [messages, setMessages] = useState<AgentGroupMessage[]>([]);
   const [draft, setDraft] = useState('');
   const [replyAudience, setReplyAudience] = useState<string>(AUDIENCE_ALL);
@@ -154,7 +157,11 @@ export const AgentGroupChatView: React.FC<AgentGroupChatViewProps> = ({
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : 'Failed to load room messages.');
+          setError(
+            err instanceof Error
+              ? err.message
+              : translate(agentShellHubMessages, 'groupLoadMessagesError')
+          );
         }
       })
       .finally(() => {
@@ -234,21 +241,23 @@ export const AgentGroupChatView: React.FC<AgentGroupChatViewProps> = ({
 
   const activeAudienceLabel = useMemo(() => {
     if (draftMentions.length > 0) {
-      return `Audience: ${draftMentions.map((m) => `@${m.name}`).join(', ')}`;
+      return t('groupAudienceMentions', {
+        mentions: draftMentions.map((m) => `@${m.name}`).join(', '),
+      });
     }
     if (replyAudience !== AUDIENCE_ALL) {
       const target = agentById.get(replyAudience);
-      if (target) return `Audience: @${target.name}`;
+      if (target) return t('groupAudienceSingle', { name: target.name });
     }
-    return `Audience: All ${memberAgents.length} members`;
-  }, [draftMentions, replyAudience, agentById, memberAgents.length]);
+    return t('groupAudienceAll', { count: memberAgents.length });
+  }, [draftMentions, replyAudience, agentById, memberAgents.length, t]);
 
   const audienceRows: SelectMenuRow[] = useMemo(
     () => [
       {
         id: AUDIENCE_ALL,
-        title: `All room members (${memberAgents.length})`,
-        detail: 'Broadcasts unless @mentions narrow the turn',
+        title: t('groupAudienceAllOptionTitle', { count: memberAgents.length }),
+        detail: t('groupAudienceAllOptionDetail'),
       },
       ...memberAgents.map((member) => ({
         id: member.id,
@@ -257,7 +266,7 @@ export const AgentGroupChatView: React.FC<AgentGroupChatViewProps> = ({
         engine: member.engine,
       })),
     ],
-    [memberAgents]
+    [memberAgents, t]
   );
 
   const handleInsertMention = (member: AgentProfile) => {
@@ -289,7 +298,11 @@ export const AgentGroupChatView: React.FC<AgentGroupChatViewProps> = ({
       }
       setDraft('');
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to send group message.');
+      setError(
+        err instanceof Error
+          ? err.message
+          : translate(agentShellHubMessages, 'groupSendMessageError')
+      );
     } finally {
       setPosting(false);
     }
@@ -303,14 +316,18 @@ export const AgentGroupChatView: React.FC<AgentGroupChatViewProps> = ({
       await deleteAgentGroup(room.id);
       onRoomDeleted?.(room.id);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to delete group room.');
+      setError(
+        err instanceof Error
+          ? err.message
+          : translate(agentShellHubMessages, 'groupDeleteRoomError')
+      );
     } finally {
       setDeleting(false);
     }
   };
 
   return (
-    <section className="agent-group" aria-label={`Group room ${room.name}`}>
+    <section className="agent-group" aria-label={t('groupRoomAria', { name: room.name })}>
       <header className="agent-group__header">
         <div className="agent-group__title-block">
           <div className="agent-group__title-row">
@@ -325,7 +342,7 @@ export const AgentGroupChatView: React.FC<AgentGroupChatViewProps> = ({
         </div>
 
         <div className="agent-group__header-meta">
-          <div className="agent-group__avatar-stack" aria-label="Room members">
+          <div className="agent-group__avatar-stack" aria-label={t('groupRoomMembersAria')}>
             {memberAgents.map((member) => (
               <span
                 key={member.id}
@@ -355,7 +372,7 @@ export const AgentGroupChatView: React.FC<AgentGroupChatViewProps> = ({
                 }
               }}
             >
-              Edit room
+              {t('groupEditRoom')}
             </button>
             <button
               type="button"
@@ -363,7 +380,7 @@ export const AgentGroupChatView: React.FC<AgentGroupChatViewProps> = ({
               disabled={deleting}
               onClick={() => void handleDeleteRoom()}
             >
-              {deleting ? 'Deleting...' : 'Delete room'}
+              {deleting ? t('groupDeletingRoom') : t('groupDeleteRoom')}
             </button>
           </div>
         </div>
@@ -375,19 +392,23 @@ export const AgentGroupChatView: React.FC<AgentGroupChatViewProps> = ({
         </div>
       ) : null}
 
-      <div className="agent-group__feed" role="log" aria-label="Group room messages">
+      <div className="agent-group__feed" role="log" aria-label={t('groupMessagesAria')}>
         {loading && messages.length === 0 ? (
-          <div className="agent-group__empty">Loading room history...</div>
+          <div className="agent-group__empty">{t('groupLoadingHistory')}</div>
         ) : messages.length === 0 ? (
-          <div className="agent-group__empty">
-            No messages yet. Mention a specialist with @name or send a room-wide prompt.
-          </div>
+          <div className="agent-group__empty">{t('groupEmptyMessages')}</div>
         ) : (
           messages.map((msg) => {
             const senderAgent =
               msg.senderKind === 'agent' ? agentById.get(msg.senderId) : undefined;
             const routedIds = msg.audience.length > 0 ? msg.audience : msg.mentionedAgentIds;
             const haltedByGuard = msg.turnDepth >= 3 && routedIds.length === 0;
+            const senderKindLabel =
+              msg.senderKind === 'agent'
+                ? t('groupSenderKindAgent')
+                : msg.senderKind === 'builder'
+                  ? t('groupSenderKindBuilder')
+                  : msg.senderKind;
 
             return (
               <article
@@ -413,9 +434,11 @@ export const AgentGroupChatView: React.FC<AgentGroupChatViewProps> = ({
                 <div className="agent-group__message-content">
                   <div className="agent-group__message-meta">
                     <span className="agent-group__sender-name">{msg.senderName}</span>
-                    <span className="agent-group__role-pill">{msg.senderKind}</span>
+                    <span className="agent-group__role-pill">{senderKindLabel}</span>
                     {msg.turnDepth > 0 ? (
-                      <span className="agent-group__role-pill">depth {msg.turnDepth}</span>
+                      <span className="agent-group__role-pill">
+                        {t('groupTurnDepth', { depth: msg.turnDepth })}
+                      </span>
                     ) : null}
                     <span className="agent-group__timestamp">
                       {formatMessageTime(msg.createdAtUnixMs)}
@@ -428,10 +451,10 @@ export const AgentGroupChatView: React.FC<AgentGroupChatViewProps> = ({
 
                   {routedIds.length > 0 || haltedByGuard ? (
                     <div className="agent-group__routing-row">
-                      <span className="agent-group__routing-label">Routed to</span>
+                      <span className="agent-group__routing-label">{t('groupRoutedTo')}</span>
                       {haltedByGuard ? (
                         <span className="agent-group__route-chip agent-group__route-chip--halted">
-                          Loop guard halted (depth {msg.turnDepth})
+                          {t('groupLoopGuardHalted', { depth: msg.turnDepth })}
                         </span>
                       ) : (
                         routedIds.map((targetId) => {
@@ -462,17 +485,18 @@ export const AgentGroupChatView: React.FC<AgentGroupChatViewProps> = ({
         >
           <span className="agent-group__responding-dot" aria-hidden="true" />
           <span className="agent-group__responding-label">
-            Responding:{' '}
-            {respondingAgentIds
-              .map((id) => `@${agentById.get(id)?.name ?? id}`)
-              .join(', ')}
+            {t('groupRespondingLabel', {
+              names: respondingAgentIds
+                .map((id) => `@${agentById.get(id)?.name ?? id}`)
+                .join(', '),
+            })}
           </span>
         </div>
       ) : null}
 
       <footer className="agent-group__composer">
         <div className="agent-group__composer-tools">
-          <div className="agent-group__mention-chips" aria-label="Quick-insert mentions">
+          <div className="agent-group__mention-chips" aria-label={t('groupQuickMentionsAria')}>
             {memberAgents.map((member) => (
               <button
                 key={member.id}
@@ -486,7 +510,7 @@ export const AgentGroupChatView: React.FC<AgentGroupChatViewProps> = ({
           </div>
 
           <SelectMenu
-            label="Reply audience"
+            label={t('groupReplyAudienceLabel')}
             variant="toolbar"
             value={replyAudience}
             rows={audienceRows}
@@ -496,9 +520,9 @@ export const AgentGroupChatView: React.FC<AgentGroupChatViewProps> = ({
 
         <div className="agent-group__composer-row">
           <textarea
-            aria-label="Message group room"
+            aria-label={t('groupComposerAria')}
             className="agent-group__composer-input"
-            placeholder="Ask the room or @mention a specialist..."
+            placeholder={t('groupComposerPlaceholder')}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
@@ -514,7 +538,7 @@ export const AgentGroupChatView: React.FC<AgentGroupChatViewProps> = ({
             disabled={posting || !draft.trim()}
             onClick={() => void handleSend()}
           >
-            {posting ? 'Sending...' : 'Send'}
+            {posting ? t('groupSending') : t('groupSend')}
           </button>
         </div>
       </footer>

@@ -10,6 +10,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { AgentProfile, Workspace } from '../../types';
+import { getAppLocale, translate, useMessages, type AppLocale } from '../../lib/i18n';
+import { subagentsCampaignsMessages } from '../../lib/i18n/messages/subagentsCampaigns';
 import {
   acceptCampaignSlice,
   approveCampaignProposal,
@@ -28,11 +30,7 @@ import {
 import { CampaignEditorDrawer } from './campaigns/CampaignEditorDrawer';
 import { CampaignPipelineStrip } from './campaigns/CampaignPipelineStrip';
 import { MorningReviewDigest } from './campaigns/MorningReviewDigest';
-import {
-  formatCampaignStatusLabel,
-  formatExecutionModeLabel,
-  type DigestFilter,
-} from './campaigns/types';
+import { type DigestFilter } from './campaigns/types';
 import './campaigns/campaigns.css';
 
 export interface CampaignsViewProps {
@@ -44,10 +42,48 @@ export interface CampaignsViewProps {
   onOpenThread?: (threadId: string) => void;
 }
 
-function errorMessage(err: unknown): string {
+function localizeCampaignError(err: unknown, locale: AppLocale = getAppLocale()): string {
   if (err instanceof Error && err.message.trim()) return err.message;
   if (typeof err === 'string' && err.trim()) return err;
-  return 'Unexpected campaign error.';
+  return translate(subagentsCampaignsMessages, 'unexpectedCampaignError', undefined, locale);
+}
+
+function localizedExecutionModeLabel(mode: string | null | undefined, locale: AppLocale): string {
+  return mode === 'propose_first'
+    ? translate(subagentsCampaignsMessages, 'execModeProposeFirst', undefined, locale)
+    : translate(subagentsCampaignsMessages, 'execModeAutonomous', undefined, locale);
+}
+
+function localizedCampaignStatusLabel(status: string, locale: AppLocale): string {
+  switch (status) {
+    case 'running':
+      return translate(subagentsCampaignsMessages, 'statusRunning', undefined, locale);
+    case 'paused':
+      return translate(subagentsCampaignsMessages, 'statusPaused', undefined, locale);
+    case 'completed':
+      return translate(subagentsCampaignsMessages, 'statusCompleted', undefined, locale);
+    case 'failed':
+      return translate(subagentsCampaignsMessages, 'statusFailed', undefined, locale);
+    default:
+      return translate(subagentsCampaignsMessages, 'statusIdle', undefined, locale);
+  }
+}
+
+function localizedFocusStatusLabel(status: string, locale: AppLocale): string {
+  switch (status) {
+    case 'active':
+      return translate(subagentsCampaignsMessages, 'focusStatusActive', undefined, locale);
+    case 'queued':
+      return translate(subagentsCampaignsMessages, 'focusStatusQueued', undefined, locale);
+    case 'completed':
+      return translate(subagentsCampaignsMessages, 'focusStatusCompleted', undefined, locale);
+    case 'paused':
+      return translate(subagentsCampaignsMessages, 'focusStatusPaused', undefined, locale);
+    case 'skipped':
+      return translate(subagentsCampaignsMessages, 'focusStatusSkipped', undefined, locale);
+    default:
+      return status;
+  }
 }
 
 export const CampaignsView: React.FC<CampaignsViewProps> = ({
@@ -58,6 +94,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
   onDigestCountChange,
   onOpenThread,
 }) => {
+  const { locale, t } = useMessages(subagentsCampaignsMessages);
   const [campaigns, setCampaigns] = useState<EvolutionCampaign[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [slices, setSlices] = useState<CampaignSlice[]>([]);
@@ -92,7 +129,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
       onDigestCountChange?.(readyTotal);
       setErrorBanner(null);
     } catch (err) {
-      setErrorBanner(errorMessage(err));
+      setErrorBanner(localizeCampaignError(err));
     } finally {
       setLoading(false);
     }
@@ -154,7 +191,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
       await loadData();
       return true;
     } catch (err) {
-      const msg = errorMessage(err);
+      const msg = localizeCampaignError(err, locale);
       if (isEditorOpen) {
         setEditorError(msg);
       } else {
@@ -183,7 +220,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
       }
       await loadData();
     } catch (err) {
-      setErrorBanner(errorMessage(err));
+      setErrorBanner(localizeCampaignError(err, locale));
     } finally {
       setBusy(false);
     }
@@ -195,7 +232,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
       await acceptCampaignSlice(sliceId);
       await loadData();
     } catch (err) {
-      setErrorBanner(errorMessage(err));
+      setErrorBanner(localizeCampaignError(err, locale));
     } finally {
       setBusySliceId(null);
     }
@@ -207,7 +244,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
       await rejectCampaignSlice(sliceId, reason);
       await loadData();
     } catch (err) {
-      setErrorBanner(errorMessage(err));
+      setErrorBanner(localizeCampaignError(err, locale));
     } finally {
       setBusySliceId(null);
     }
@@ -219,7 +256,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
       await approveCampaignProposal(sliceId, true);
       await loadData();
     } catch (err) {
-      setErrorBanner(errorMessage(err));
+      setErrorBanner(localizeCampaignError(err, locale));
     } finally {
       setBusySliceId(null);
     }
@@ -260,7 +297,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
   return (
     <section
       className="pane destination-pane campaigns-pane select-none"
-      aria-label="Autonomous Evolution Campaigns"
+      aria-label={t('campaignsViewAria')}
     >
       <header className="pane-titlebar pane-titlebar--large">
         {onBack && (
@@ -268,20 +305,18 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
             type="button"
             onClick={onBack}
             className="secondary-button campaigns-titlebar__back"
-            aria-label="Back to Agents"
+            aria-label={t('backToAgentsAria')}
           >
             <ArrowLeft size={13} />
-            <span>Back</span>
+            <span>{t('backLabel')}</span>
           </button>
         )}
         <span aria-hidden="true" className="pane-titlebar__icon">
           <Compass size={16} />
         </span>
         <span className="pane-titlebar__copy">
-          <strong>Evolution Campaigns</strong>
-          <small>
-            Continuous Focus loops with blind pre-build debate, isolated branches, and quota caps.
-          </small>
+          <strong>{t('campaignsTitle')}</strong>
+          <small>{t('campaignsSubtitle')}</small>
         </span>
 
         <div className="campaigns-toolbar">
@@ -292,7 +327,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
             disabled={loading || busy}
           >
             <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
-            <span>Refresh</span>
+            <span>{t('refreshLabel')}</span>
           </button>
           <button
             type="button"
@@ -305,17 +340,17 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
             disabled={busy}
           >
             <Plus size={13} />
-            <span>New campaign</span>
+            <span>{t('newCampaignBtn')}</span>
           </button>
         </div>
       </header>
 
       <div className="campaigns-body">
-        <aside className="campaigns-rail" aria-label="Campaigns list">
+        <aside className="campaigns-rail" aria-label={t('campaignsListAria')}>
           {campaigns.length === 0 ? (
             <div className="campaigns-empty">
-              <strong>No campaigns yet</strong>
-              <span>Create a Focus Campaign owned by Evolution Architect.</span>
+              <strong>{t('noCampaignsTitle')}</strong>
+              <span>{t('noCampaignsBody')}</span>
             </div>
           ) : (
             campaigns.map((camp) => {
@@ -345,14 +380,14 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                   <div className="campaigns-rail__head">
                     <span className="campaigns-rail__name">{camp.name}</span>
                     <span className={`campaigns-pill ${pillTone}`}>
-                      {formatCampaignStatusLabel(camp.status)}
+                      {localizedCampaignStatusLabel(camp.status, locale)}
                     </span>
                   </div>
                   <div className="campaigns-rail__meta">
-                    <span>{camp.focuses.length} Focuses</span>
+                    <span>{t('focusesCountLabel', { count: camp.focuses.length })}</span>
                     {readyCount > 0 && (
                       <span className="campaigns-pill campaigns-pill--accent">
-                        {readyCount} ready
+                        {t('readyCountPill', { count: readyCount })}
                       </span>
                     )}
                   </div>
@@ -371,17 +406,15 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                 className="secondary-button campaigns-action-btn"
                 onClick={() => setErrorBanner(null)}
               >
-                Dismiss
+                {t('dismissBtn')}
               </button>
             </div>
           )}
 
           {!selectedCampaign ? (
             <div className="campaigns-empty">
-              <strong>Design your first overnight Focus Campaign</strong>
-              <span>
-                Define ordered Focus Charters, cap weekly quota at 20%, and inspect verified morning bundles before merging.
-              </span>
+              <strong>{t('emptyCampaignMainTitle')}</strong>
+              <span>{t('emptyCampaignMainBody')}</span>
               <button
                 type="button"
                 className="primary-button campaigns-toolbar__create"
@@ -392,7 +425,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                 }}
               >
                 <Plus size={13} />
-                <span>Create Campaign</span>
+                <span>{t('createCampaignBtn')}</span>
               </button>
             </div>
           ) : (
@@ -402,15 +435,19 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                   <div className="campaigns-hero-card__title-group">
                     <h2 className="campaigns-hero-card__title">{selectedCampaign.name}</h2>
                     <span className="campaigns-hero-card__sub">
-                      Owner:{' '}
-                      {agents.find((a) => a.id === selectedCampaign.agentId)?.name ??
-                        selectedCampaign.agentId}{' '}
-                      · Mode: {formatExecutionModeLabel(selectedCampaign.executionMode)} · Status:{' '}
-                      {formatCampaignStatusLabel(selectedCampaign.status)}
+                      {t('campaignMetaLine', {
+                        owner:
+                          agents.find((a) => a.id === selectedCampaign.agentId)?.name ??
+                          selectedCampaign.agentId,
+                        mode: localizedExecutionModeLabel(selectedCampaign.executionMode, locale),
+                        status: localizedCampaignStatusLabel(selectedCampaign.status, locale),
+                      })}
                       {selectedCampaign.dryRun && (
                         <>
                           {' '}
-                          <span className="campaigns-pill campaigns-pill--warn">Dry-Run</span>
+                          <span className="campaigns-pill campaigns-pill--warn">
+                            {t('dryRunBadge')}
+                          </span>
                         </>
                       )}
                     </span>
@@ -425,8 +462,8 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                     >
                       <span>
                         {selectedCampaign.executionMode === 'propose_first'
-                          ? 'Switch to Autonomous'
-                          : 'Switch to Propose First'}
+                          ? t('switchToAutonomous')
+                          : t('switchToProposeFirst')}
                       </span>
                     </button>
                     <button
@@ -436,7 +473,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                       onClick={() => void handleToggleDryRun()}
                     >
                       <span>
-                        {selectedCampaign.dryRun ? 'Disable Dry-Run' : 'Enable Dry-Run'}
+                        {selectedCampaign.dryRun ? t('disableDryRun') : t('enableDryRun')}
                       </span>
                     </button>
                     {selectedCampaign.status === 'running' ? (
@@ -447,7 +484,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                         onClick={() => void handleControl('pause')}
                       >
                         <Pause size={13} />
-                        <span>Pause</span>
+                        <span>{t('pauseBtn')}</span>
                       </button>
                     ) : selectedCampaign.status === 'paused' ? (
                       <>
@@ -458,7 +495,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                           onClick={() => void handleControl('resume')}
                         >
                           <Play size={13} />
-                          <span>Resume</span>
+                          <span>{t('resumeBtn')}</span>
                         </button>
                         <button
                           type="button"
@@ -467,7 +504,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                           onClick={() => void handleControl('resume_plus10')}
                         >
                           <Play size={13} />
-                          <span>Resume +10%</span>
+                          <span>{t('resumePlus10Btn')}</span>
                         </button>
                       </>
                     ) : (
@@ -478,7 +515,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                         onClick={() => void handleControl('start')}
                       >
                         <Play size={13} />
-                        <span>Start Campaign</span>
+                        <span>{t('startCampaignBtn')}</span>
                       </button>
                     )}
 
@@ -493,7 +530,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                       }}
                     >
                       <Edit3 size={13} />
-                      <span>Edit</span>
+                      <span>{t('editLabel')}</span>
                     </button>
 
                     {confirmingDeleteId === selectedCampaign.id ? (
@@ -507,7 +544,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                             setConfirmingDeleteId(null);
                           }}
                         >
-                          <span>Confirm Delete</span>
+                          <span>{t('confirmDeleteBtn')}</span>
                         </button>
                         <button
                           type="button"
@@ -515,7 +552,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                           disabled={busy}
                           onClick={() => setConfirmingDeleteId(null)}
                         >
-                          <span>Cancel</span>
+                          <span>{t('cancelLabel')}</span>
                         </button>
                       </>
                     ) : (
@@ -524,7 +561,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                         className="secondary-button campaigns-action-btn"
                         disabled={busy}
                         onClick={() => setConfirmingDeleteId(selectedCampaign.id)}
-                        aria-label="Delete campaign"
+                        aria-label={t('deleteCampaignAria')}
                       >
                         <Trash2 size={13} />
                       </button>
@@ -546,7 +583,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                     }`}
                     onClick={() => setActiveTab('digest')}
                   >
-                    Morning Digest ({campaignSlices.length})
+                    {t('morningDigestTab', { count: campaignSlices.length })}
                   </button>
                   <button
                     type="button"
@@ -555,7 +592,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                     }`}
                     onClick={() => setActiveTab('focuses')}
                   >
-                    Focus Queue ({selectedCampaign.focuses.length})
+                    {t('focusQueueTab', { count: selectedCampaign.focuses.length })}
                   </button>
                 </div>
               </div>
@@ -589,22 +626,39 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                             #{idx + 1} · {focus.title}
                           </strong>
                           <span className="campaigns-pill">
-                            {focus.status} ({focus.completedSlices}/{focus.targetSlicesMax} slices)
+                            {t('focusSlicesBadge', {
+                              status: localizedFocusStatusLabel(focus.status, locale),
+                              completed: focus.completedSlices,
+                              max: focus.targetSlicesMax,
+                            })}
                           </span>
                         </div>
                         <p className="campaigns-slice-card__summary">{focus.goal}</p>
                         <div className="campaigns-slice-card__meta">
                           <span>
-                            Mode:{' '}
+                            {t('focusModePrefix')}{' '}
                             {focus.executionMode
-                              ? formatExecutionModeLabel(focus.executionMode)
-                              : `Inherit (${formatExecutionModeLabel(selectedCampaign.executionMode)})`}
+                              ? localizedExecutionModeLabel(focus.executionMode, locale)
+                              : t('focusModeInherit', {
+                                  mode: localizedExecutionModeLabel(
+                                    selectedCampaign.executionMode,
+                                    locale,
+                                  ),
+                                })}
                           </span>
-                          <span>Scope: {focus.scopePaths.join(', ') || 'All workspace'}</span>
                           <span>
-                            References: {(focus.references ?? []).length} internal
+                            {t('focusScopePrefix', {
+                              paths: focus.scopePaths.join(', ') || t('focusAllWorkspace'),
+                            })}
                           </span>
-                          <span>Protected: {focus.forbiddenZones.join(', ')}</span>
+                          <span>
+                            {t('focusRefsCount', { count: (focus.references ?? []).length })}
+                          </span>
+                          <span>
+                            {t('focusProtectedPrefix', {
+                              zones: focus.forbiddenZones.join(', '),
+                            })}
+                          </span>
                         </div>
                       </div>
                     ))}

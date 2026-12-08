@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { useMessages } from '../../../lib/i18n/react';
+import { chatComposerToolsMessages } from '../../../lib/i18n/messages/chatComposerTools';
 
 export interface PendingQuestion {
   id: string;
@@ -16,6 +18,7 @@ export function ComposerPendingUserInputPanel({
   questions: PendingQuestion[];
   onSubmit: (answers: Record<string, string>) => void;
 }) {
+  const { t } = useMessages(chatComposerToolsMessages);
   const [index, setIndex] = useState(0);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [custom, setCustom] = useState('');
@@ -48,8 +51,8 @@ export function ComposerPendingUserInputPanel({
   }, [question, index, answers]);
   if (!question) return null;
   return (
-    <section className="rounded-card border border-border p-3" aria-label="Agent question">
-      <p>{index + 1} of {questions.length}</p>
+    <section className="rounded-card border border-border p-3" aria-label={t('agentQuestionAria')}>
+      <p>{t('stepOfTotal', { current: index + 1, total: questions.length })}</p>
       <h3>{question.header}</h3>
       <ul>
         {question.options.map((option, optionIndex) => (
@@ -61,11 +64,11 @@ export function ComposerPendingUserInputPanel({
         ))}
       </ul>
       {question.allowCustomAnswer ? (
-        <input aria-label="Custom answer" value={custom} onChange={(event) => setCustom(event.target.value)} />
+        <input aria-label={t('customAnswerAria')} value={custom} onChange={(event) => setCustom(event.target.value)} />
       ) : null}
-      {question.allowAttachments ? <button type="button">Attach files</button> : null}
+      {question.allowAttachments ? <button type="button">{t('attachFiles')}</button> : null}
       {question.multiSelect ? (
-        <button type="button" onClick={() => onSubmit(answers)}>Continue</button>
+        <button type="button" onClick={() => onSubmit(answers)}>{t('continueLabel')}</button>
       ) : null}
     </section>
   );

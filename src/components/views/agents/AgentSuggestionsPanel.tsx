@@ -1,46 +1,64 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ArrowUpRight,
+  ExternalLink,
+  FileCode2,
+  RefreshCw,
+  RotateCcw,
+  Sparkles,
+} from 'lucide-react';
+import {
   acceptAgentSuggestion,
   clearDismissedSuggestions,
   dismissAgentSuggestion,
   listAgentSuggestions,
   type AgentSuggestion,
 } from '../../../lib/ipc/agentSuggestions';
+import { translate, useMessages, type MessageParams } from '../../../lib/i18n';
+import { agentControlPanelMessages } from '../../../lib/i18n/messages/agentControlPanel';
 import './agent-suggestions.css';
+
+type AgentControlPanelMessageKey = keyof typeof agentControlPanelMessages.en;
+type TranslateFn = (key: AgentControlPanelMessageKey, params?: MessageParams) => string;
 
 export interface AgentSuggestionsPanelProps {
   agentId: string;
+  embedded?: boolean;
   onStartInChat?: (suggestion: AgentSuggestion) => void | Promise<void>;
   onOpenRoutines?: () => void;
+  onSelectSuggestion?: (suggestion: AgentSuggestion) => void;
 }
 
-function formatSuggestionError(err: unknown): string {
+function formatSuggestionError(err: unknown, t: TranslateFn): string {
   if (err instanceof Error && err.message.trim()) return err.message;
   if (typeof err === 'string' && err.trim()) return err;
   if (typeof err === 'object' && err !== null && 'message' in err) {
     const msg = (err as { message?: unknown }).message;
     if (typeof msg === 'string' && msg.trim()) return msg;
   }
-  return 'Unexpected suggestions error';
+  return t('suggestionsUnexpectedError');
 }
 
-function formatCreatedAt(ts: number): string {
+function formatCreatedAt(ts: number, t: TranslateFn): string {
   if (!ts) return '';
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return 'Just now';
+  if (diffSec < 60) return t('timeJustNow');
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
+  if (diffMin < 60) return t('timeMinutesAgo', { count: diffMin });
   const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
+  if (diffHr < 24) return t('timeHoursAgo', { count: diffHr });
   const diffDays = Math.floor(diffHr / 24);
-  return `${diffDays}d ago`;
+  return t('timeDaysAgo', { count: diffDays });
 }
 
 export const AgentSuggestionsPanel: React.FC<AgentSuggestionsPanelProps> = ({
   agentId,
+  embedded = false,
   onStartInChat,
   onOpenRoutines,
+  onSelectSuggestion,
 }) => {
+  const { t } = useMessages(agentControlPanelMessages);
   const [suggestions, setSuggestions] = useState<AgentSuggestion[]>([]);
   const [dismissedTitles, setDismissedTitles] = useState<string[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -60,7 +78,10 @@ export const AgentSuggestionsPanel: React.FC<AgentSuggestionsPanelProps> = ({
       setDismissedTitles(Array.isArray(res?.dismissedTitles) ? res.dismissedTitles : []);
     } catch (err: unknown) {
       console.warn('[AgentSuggestionsPanel] Failed to load suggestions:', err);
-      setError(`Unable to load suggestions: ${formatSuggestionError(err)}`);
+      const msg = formatSuggestionError(err, (k, p) =>
+        translate(agentControlPanelMessages, k, p),
+      );
+      setError(translate(agentControlPanelMessages, 'suggestionsLoadError', { error: msg }));
     } finally {
       if (!silent) {
         setLoading(false);
@@ -112,7 +133,7 @@ export const AgentSuggestionsPanel: React.FC<AgentSuggestionsPanelProps> = ({
       }
     } catch (err: unknown) {
       console.warn('[AgentSuggestionsPanel] Failed to accept suggestion:', err);
-      setError(`Could not start suggestion: ${formatSuggestionError(err)}`);
+      setError(t('suggestionsStartError', { error: formatSuggestionError(err, t) }));
     } finally {
       setBusyId(null);
     }
@@ -134,7 +155,7 @@ export const AgentSuggestionsPanel: React.FC<AgentSuggestionsPanelProps> = ({
       }
     } catch (err: unknown) {
       console.warn('[AgentSuggestionsPanel] Failed to dismiss suggestion:', err);
-      setError(`Could not dismiss suggestion: ${formatSuggestionError(err)}`);
+      setError(t('suggestionsDismissError', { error: formatSuggestionError(err, t) }));
     } finally {
       setBusyId(null);
     }
@@ -149,7 +170,7 @@ export const AgentSuggestionsPanel: React.FC<AgentSuggestionsPanelProps> = ({
       setDismissedTitles([]);
     } catch (err: unknown) {
       console.warn('[AgentSuggestionsPanel] Failed to clear dismissed memory:', err);
-      setError(`Could not clear dismissed memory: ${formatSuggestionError(err)}`);
+      setError(t('suggestionsClearDismissedError', { error: formatSuggestionError(err, t) }));
     } finally {
       setClearingMemory(false);
     }
@@ -158,39 +179,91 @@ export const AgentSuggestionsPanel: React.FC<AgentSuggestionsPanelProps> = ({
   const pendingSuggestions = suggestions.filter((s) => s.status === 'pending');
 
   return (
-    <section className="agent-suggestions" aria-label="Agent suggestions">
-      <header className="agent-suggestions__header">
-        <div className="agent-suggestions__heading">
-          <div className="agent-suggestions__title-row">
-            <h2 className="agent-suggestions__title">Suggestions</h2>
-            <span className="agent-suggestions__count" aria-label="Pending suggestions count">
-              {pendingSuggestions.length}
+    <section
+      className={`agent-suggestions${embedded ? ' agent-suggestions--embedded' : ''}`}
+      aria-label={t('suggestionsSectionAriaLabel')}
+    >
+      {embedded ? (
+        <div className="agent-suggestions__toolbar">
+          <div className="agent-suggestions__toolbar-lead">
+            <span className="agent-suggestions__toolbar-label">
+              {t('suggestionsToolbarLabel')}
             </span>
+            {pendingSuggestions.length > 0 && (
+              <span
+                className="agent-suggestions__count"
+                aria-label={t('suggestionsPendingCountAriaLabel')}
+              >
+                {pendingSuggestions.length}
+              </span>
+            )}
           </div>
-          <p className="agent-suggestions__subtitle">
-            Proactive read-only findings queued by Look-Around sweeps for your review.
-          </p>
+          <div className="agent-suggestions__toolbar-actions">
+            {dismissedTitles.length > 0 && (
+              <button
+                type="button"
+                className="agent-suggestions__btn agent-suggestions__btn--ghost"
+                onClick={() => void handleClearDismissed()}
+                disabled={clearingMemory || Boolean(busyId)}
+                title={t('suggestionsClearDismissedTitle', { count: dismissedTitles.length })}
+                aria-label={t('suggestionsClearDismissedTitle', { count: dismissedTitles.length })}
+              >
+                <RotateCcw size={12} aria-hidden="true" />
+                <span>{t('suggestionsClearCount', { count: dismissedTitles.length })}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="agent-suggestions__icon-btn"
+              onClick={() => void loadSuggestions()}
+              disabled={loading || Boolean(busyId) || clearingMemory}
+              aria-label={t('suggestionsRefreshAriaLabel')}
+              title={t('suggestionsRefreshTitle')}
+            >
+              <RefreshCw size={12} aria-hidden="true" />
+            </button>
+          </div>
         </div>
+      ) : (
+        <header className="agent-suggestions__header">
+          <div className="agent-suggestions__heading">
+            <div className="agent-suggestions__title-row">
+              <h2 className="agent-suggestions__title">{t('suggestionsHeaderTitle')}</h2>
+              <span
+                className="agent-suggestions__count"
+                aria-label={t('suggestionsPendingCountAriaLabel')}
+              >
+                {pendingSuggestions.length}
+              </span>
+            </div>
+            <p className="agent-suggestions__subtitle">
+              {t('suggestionsHeaderSubtitle')}
+            </p>
+          </div>
 
-        <div className="agent-suggestions__header-actions">
-          <button
-            type="button"
-            className="agent-suggestions__btn"
-            onClick={() => void loadSuggestions()}
-            disabled={loading || Boolean(busyId) || clearingMemory}
-          >
-            Refresh
-          </button>
-          <button
-            type="button"
-            className="agent-suggestions__btn"
-            onClick={() => void handleClearDismissed()}
-            disabled={clearingMemory || Boolean(busyId) || dismissedTitles.length === 0}
-          >
-            Clear dismissed memory{dismissedTitles.length > 0 ? ` (${dismissedTitles.length})` : ''}
-          </button>
-        </div>
-      </header>
+          <div className="agent-suggestions__header-actions">
+            <button
+              type="button"
+              className="agent-suggestions__btn"
+              onClick={() => void loadSuggestions()}
+              disabled={loading || Boolean(busyId) || clearingMemory}
+            >
+              <RefreshCw size={12} aria-hidden="true" />
+              <span>{t('suggestionsRefreshAriaLabel')}</span>
+            </button>
+            <button
+              type="button"
+              className="agent-suggestions__btn"
+              onClick={() => void handleClearDismissed()}
+              disabled={clearingMemory || Boolean(busyId) || dismissedTitles.length === 0}
+            >
+              {dismissedTitles.length > 0
+                ? t('suggestionsClearDismissedWithCount', { count: dismissedTitles.length })
+                : t('suggestionsClearDismissed')}
+            </button>
+          </div>
+        </header>
+      )}
 
       {error && (
         <div className="agent-suggestions__error" role="alert">
@@ -199,20 +272,24 @@ export const AgentSuggestionsPanel: React.FC<AgentSuggestionsPanelProps> = ({
       )}
 
       {loading && pendingSuggestions.length === 0 ? (
-        <div className="agent-suggestions__empty">Loading suggestions…</div>
+        <div className="agent-suggestions__empty">{t('suggestionsLoading')}</div>
       ) : pendingSuggestions.length === 0 ? (
         <div className="agent-suggestions__empty">
-          <p className="agent-suggestions__empty-title">No pending suggestions</p>
+          <span className="agent-suggestions__empty-icon" aria-hidden="true">
+            <Sparkles size={17} />
+          </span>
+          <p className="agent-suggestions__empty-title">{t('suggestionsEmptyTitle')}</p>
           <p className="agent-suggestions__empty-copy">
-            Enable a Look-Around routine to let this agent surface non-intrusive ideas here.
+            {t('suggestionsEmptyDesc')}
           </p>
           {onOpenRoutines ? (
             <button
               type="button"
-              className="agent-suggestions__btn agent-suggestions__empty-cta"
+              className="agent-suggestions__btn agent-suggestions__btn--primary agent-suggestions__empty-cta"
               onClick={onOpenRoutines}
             >
-              Configure Look-Around Routine
+              <Sparkles size={12} aria-hidden="true" />
+              <span>{t('suggestionsConfigureRoutine')}</span>
             </button>
           ) : null}
         </div>
@@ -224,52 +301,92 @@ export const AgentSuggestionsPanel: React.FC<AgentSuggestionsPanelProps> = ({
               item.link && (item.link.startsWith('http://') || item.link.startsWith('https://')),
             );
             return (
-              <li key={item.id} className="agent-suggestions__card">
-                <div className="agent-suggestions__card-top">
-                  <h3 className="agent-suggestions__card-title">{item.title}</h3>
-                  {item.createdAtUnixMs > 0 && (
-                    <span className="agent-suggestions__card-time">
-                      {formatCreatedAt(item.createdAtUnixMs)}
+              <li
+                key={item.id}
+                className={`agent-suggestions__card${onSelectSuggestion ? ' agent-suggestions__card--clickable' : ''}`}
+                onClick={onSelectSuggestion ? () => onSelectSuggestion(item) : undefined}
+              >
+                <div className="agent-suggestions__card-main">
+                  <div className="agent-suggestions__card-top">
+                    <span className="agent-suggestions__card-eyebrow">
+                      <span className="agent-suggestions__card-emblem" aria-hidden="true">
+                        <Sparkles size={11} />
+                      </span>
+                      <span>{t('suggestionsProposalBadge')}</span>
                     </span>
-                  )}
-                </div>
-
-                {item.why && <p className="agent-suggestions__why">{item.why}</p>}
-
-                {item.link && (
-                  <div className="agent-suggestions__meta">
-                    {isExternalLink ? (
-                      <a
-                        className="agent-suggestions__link"
-                        href={item.link}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        {item.link}
-                      </a>
-                    ) : (
-                      <span className="agent-suggestions__link">{item.link}</span>
+                    {item.createdAtUnixMs > 0 && (
+                      <span className="agent-suggestions__card-time">
+                        {formatCreatedAt(item.createdAtUnixMs, t)}
+                      </span>
                     )}
                   </div>
-                )}
+
+                  <h3 className="agent-suggestions__card-title">{item.title}</h3>
+
+                  {item.why && <p className="agent-suggestions__why">{item.why}</p>}
+
+                  {item.link && (
+                    <div className="agent-suggestions__meta">
+                      {isExternalLink ? (
+                        <a
+                          className="agent-suggestions__link"
+                          href={item.link}
+                          target="_blank"
+                          rel="noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <ExternalLink size={11} aria-hidden="true" />
+                          <span>{item.link}</span>
+                        </a>
+                      ) : (
+                        <span className="agent-suggestions__link">
+                          <FileCode2 size={11} aria-hidden="true" />
+                          <span>{item.link}</span>
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
 
                 <div className="agent-suggestions__card-actions">
                   <button
                     type="button"
                     className="agent-suggestions__btn agent-suggestions__btn--primary"
                     disabled={itemBusy || clearingMemory}
-                    onClick={() => void handleAccept(item)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleAccept(item);
+                    }}
                   >
-                    Start in chat
+                    <Sparkles size={12} aria-hidden="true" />
+                    <span>{t('suggestionsStartInChat')}</span>
                   </button>
-                  <button
-                    type="button"
-                    className="agent-suggestions__btn"
-                    disabled={itemBusy || clearingMemory}
-                    onClick={() => void handleDismiss(item)}
-                  >
-                    Dismiss
-                  </button>
+                  <div className="agent-suggestions__card-secondary">
+                    {onSelectSuggestion ? (
+                      <button
+                        type="button"
+                        className="agent-suggestions__btn agent-suggestions__btn--ghost"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectSuggestion(item);
+                        }}
+                      >
+                        <span>{t('suggestionsDetails')}</span>
+                        <ArrowUpRight size={11} aria-hidden="true" />
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="agent-suggestions__btn agent-suggestions__btn--ghost"
+                      disabled={itemBusy || clearingMemory}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleDismiss(item);
+                      }}
+                    >
+                      {t('suggestionsDismiss')}
+                    </button>
+                  </div>
                 </div>
               </li>
             );

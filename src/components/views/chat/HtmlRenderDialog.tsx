@@ -1,5 +1,7 @@
 import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
+import { useMessages } from '../../../lib/i18n';
+import { chatViewCoreMessages } from '../../../lib/i18n/messages/chatViewCore';
 
 export function HtmlRenderDialog({
   html,
@@ -10,6 +12,8 @@ export function HtmlRenderDialog({
   title: string;
   onClose: () => void;
 }) {
+  const { t } = useMessages(chatViewCoreMessages);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
@@ -23,7 +27,7 @@ export function HtmlRenderDialog({
       <div className="html-render-dialog__bar">
         <span>{title}</span>
         <button type="button" className="chrome-button" onClick={onClose}>
-          Close
+          {t('close')}
         </button>
       </div>
       <iframe title={title} sandbox="allow-scripts" srcDoc={html} className="html-render-dialog__frame" />

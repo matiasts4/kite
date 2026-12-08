@@ -8,6 +8,8 @@ import {
   writeCitationClipboard,
   type CitationPayload,
 } from './citationChip';
+import { useMessages } from '../../../lib/i18n';
+import { chatViewCoreMessages } from '../../../lib/i18n/messages/chatViewCore';
 
 export function AssistantCitationChip({
   citation,
@@ -20,6 +22,7 @@ export function AssistantCitationChip({
   onEditComment?: (comment: string) => void;
   onRemove?: () => void;
 }) {
+  const { t } = useMessages(chatViewCoreMessages);
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draftComment, setDraftComment] = useState(citation.comment);
@@ -63,7 +66,7 @@ export function AssistantCitationChip({
         <button
           type="button"
           className="citation-chip__edit"
-          aria-label="Edit comment"
+          aria-label={t('editCommentAria')}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
             setDraftComment(citation.comment);
@@ -74,14 +77,14 @@ export function AssistantCitationChip({
         </button>
       ) : null}
       {quoteOpen ? (
-        <span className="citation-chip__quote" role="dialog" aria-label="Saved quote">
+        <span className="citation-chip__quote" role="dialog" aria-label={t('savedQuoteAria')}>
           {readableQuoteWithoutSource(citation)}
         </span>
       ) : null}
       {editing && onEditComment ? (
-        <span className="citation-chip__note" role="dialog" aria-label="Edit comment">
+        <span className="citation-chip__note" role="dialog" aria-label={t('editCommentAria')}>
           <input
-            aria-label="Comment"
+            aria-label={t('commentAria')}
             value={draftComment}
             onChange={(event) => setDraftComment(event.target.value)}
             onKeyDown={(event) => {
@@ -99,7 +102,7 @@ export function AssistantCitationChip({
               setEditing(false);
             }}
           >
-            Save
+            {t('save')}
           </button>
         </span>
       ) : null}

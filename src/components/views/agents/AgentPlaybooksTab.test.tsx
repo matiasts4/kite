@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import { AgentPlaybooksTab } from './AgentPlaybooksTab';
 import type { AgentProfile } from '../../../types';
 
@@ -39,6 +40,11 @@ describe('AgentPlaybooksTab (T5 Multi-Agent Playbooks & Live Graph)', () => {
 
   beforeEach(() => {
     mockInvoke.mockReset();
+    resetAppLocaleForTests();
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('creates, runs a Playbook, and renders live stage handoff graph + retry control', async () => {
@@ -265,5 +271,35 @@ describe('AgentPlaybooksTab (T5 Multi-Agent Playbooks & Live Graph)', () => {
       });
       expect(screen.getByText(/No Playbooks created yet/i)).toBeInTheDocument();
     });
+  });
+
+  it('updates Playbooks form labels and buttons live when switching between en and es', async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'list_agent_playbooks') return { playbooks: [] };
+      if (cmd === 'list_playbook_runs') return { runs: [] };
+      return null;
+    });
+
+    render(<AgentPlaybooksTab agentId="ag-1" agents={agents} />);
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('list_agent_playbooks');
+    });
+
+    expect(screen.getByText('Playbook name')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save Playbook' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Nombre del playbook')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Guardar playbook' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '+ Agregar etapa' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByRole('button', { name: 'Save Playbook' })).toBeInTheDocument();
   });
 });

@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import type { AgentProfile } from '../../../types';
 import { AgentAvatar } from '../../AgentAvatar';
+import { translate, useMessages } from '../../../lib/i18n';
+import { agentShellHubMessages } from '../../../lib/i18n/messages/agentShellHub';
 import {
   createAgentGroup,
   updateAgentGroup,
@@ -25,6 +27,7 @@ export const AgentGroupCreateModal: React.FC<AgentGroupCreateModalProps> = ({
   onClose,
   onSaved,
 }) => {
+  const { t } = useMessages(agentShellHubMessages);
   const isEdit = Boolean(initialRoom);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -54,12 +57,12 @@ export const AgentGroupCreateModal: React.FC<AgentGroupCreateModalProps> = ({
     e.preventDefault();
     const trimmedName = name.trim();
     if (!trimmedName) {
-      setError('Enter a room name.');
+      setError(translate(agentShellHubMessages, 'groupModalNameRequired'));
       return;
     }
     const distinctIds = Array.from(new Set(selectedIds));
     if (distinctIds.length < 2) {
-      setError('Select at least 2 member agents for a group room.');
+      setError(translate(agentShellHubMessages, 'groupModalMinMembers'));
       return;
     }
 
@@ -83,7 +86,11 @@ export const AgentGroupCreateModal: React.FC<AgentGroupCreateModalProps> = ({
       onSaved?.(saved);
       onClose();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to save group room.');
+      setError(
+        err instanceof Error
+          ? err.message
+          : translate(agentShellHubMessages, 'groupModalSaveError')
+      );
     } finally {
       setBusy(false);
     }
@@ -100,16 +107,14 @@ export const AgentGroupCreateModal: React.FC<AgentGroupCreateModalProps> = ({
         className="agent-group-modal__dialog"
         role="dialog"
         aria-modal="true"
-        aria-label={isEdit ? 'Edit Agent Group Room' : 'Create Agent Group Room'}
+        aria-label={isEdit ? t('groupModalEditAria') : t('groupModalCreateAria')}
       >
         <div className="agent-group-modal__header">
           <div>
             <h2 className="agent-group-modal__title">
-              {isEdit ? 'Edit group room' : 'Create group room'}
+              {isEdit ? t('groupModalEditTitle') : t('groupModalCreateTitle')}
             </h2>
-            <p className="agent-group-modal__subtitle">
-              Combine two or more specialists into a shared room with @mention routing.
-            </p>
+            <p className="agent-group-modal__subtitle">{t('groupModalSubtitle')}</p>
           </div>
           <button
             type="button"
@@ -117,18 +122,18 @@ export const AgentGroupCreateModal: React.FC<AgentGroupCreateModalProps> = ({
             disabled={busy}
             onClick={onClose}
           >
-            Close
+            {t('close')}
           </button>
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="agent-group-modal__field">
           <label className="agent-group-modal__field">
-            <span className="agent-group-modal__label">Room name</span>
+            <span className="agent-group-modal__label">{t('groupModalNameLabel')}</span>
             <input
               type="text"
-              aria-label="Room name"
+              aria-label={t('groupModalNameLabel')}
               className="agent-group-modal__input"
-              placeholder="Release War Room"
+              placeholder={t('groupModalNamePlaceholder')}
               value={name}
               onChange={(e) => {
                 setName(e.currentTarget.value);
@@ -138,11 +143,11 @@ export const AgentGroupCreateModal: React.FC<AgentGroupCreateModalProps> = ({
           </label>
 
           <label className="agent-group-modal__field">
-            <span className="agent-group-modal__label">Description (optional)</span>
+            <span className="agent-group-modal__label">{t('groupModalDescLabel')}</span>
             <textarea
-              aria-label="Room description"
+              aria-label={t('groupModalDescAria')}
               className="agent-group-modal__textarea"
-              placeholder="What these specialists collaborate on..."
+              placeholder={t('groupModalDescPlaceholder')}
               value={description}
               onChange={(e) => setDescription(e.currentTarget.value)}
             />
@@ -150,9 +155,9 @@ export const AgentGroupCreateModal: React.FC<AgentGroupCreateModalProps> = ({
 
           <div className="agent-group-modal__field">
             <span className="agent-group-modal__label">
-              Member agents ({selectedIds.length} selected · minimum 2)
+              {t('groupModalMembersLabel', { count: selectedIds.length })}
             </span>
-            <div className="agent-group-modal__members" role="group" aria-label="Member agents">
+            <div className="agent-group-modal__members" role="group" aria-label={t('groupModalMembersAria')}>
               {agents.map((agent) => {
                 const checked = selectedIds.includes(agent.id);
                 return (
@@ -180,9 +185,7 @@ export const AgentGroupCreateModal: React.FC<AgentGroupCreateModalProps> = ({
               })}
             </div>
             {selectedIds.length < 2 ? (
-              <p className="agent-group-modal__hint">
-                Select at least 2 agents to enable group routing.
-              </p>
+              <p className="agent-group-modal__hint">{t('groupModalMembersHint')}</p>
             ) : null}
           </div>
 
@@ -199,10 +202,14 @@ export const AgentGroupCreateModal: React.FC<AgentGroupCreateModalProps> = ({
               disabled={busy}
               onClick={onClose}
             >
-              Cancel
+              {t('cancel')}
             </button>
             <button type="submit" className="primary-button" disabled={busy}>
-              {busy ? 'Saving...' : isEdit ? 'Save Room' : 'Create Room'}
+              {busy
+                ? t('groupModalSaving')
+                : isEdit
+                  ? t('groupModalSaveRoom')
+                  : t('groupModalCreateRoom')}
             </button>
           </div>
         </form>

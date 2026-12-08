@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowRight } from 'lucide-react';
 import { resolvePackCharacter } from '../../../lib/packCharacters';
+import { useMessages } from '../../../lib/i18n';
+import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import type { SubagentRun, SwarmBoardPost, SwarmMember, SwarmState } from '../../../types';
 import { PackPoseFigure } from '../../ui/PackCharacterAvatar';
 import {
@@ -73,6 +75,7 @@ export const SwarmActivityGraph: React.FC<SwarmActivityGraphProps> = ({
   defaultView = 'territory',
   onInspectWorker,
 }) => {
+  const { t } = useMessages(subagentsCampaignsMessages);
   const svgRef = useRef<SVGSVGElement>(null);
   const [activeGraphView, setActiveGraphView] = useState<'territory' | 'mentions'>(defaultView);
   const [isLive, setIsLive] = useState(true);
@@ -312,7 +315,7 @@ export const SwarmActivityGraph: React.FC<SwarmActivityGraphProps> = ({
       });
     } catch (err) {
       console.warn('[SwarmActivityGraph] Failed to export GIF89a:', err);
-      setExportError(err instanceof Error ? err.message : 'GIF export failed');
+      setExportError(err instanceof Error ? err.message : t('gifExportFailed'));
     } finally {
       setExportingGif(false);
     }
@@ -369,7 +372,7 @@ export const SwarmActivityGraph: React.FC<SwarmActivityGraphProps> = ({
             <div className="swarm-graph__stall" role="status">
               <AlertTriangle size={13} strokeWidth={1.7} aria-hidden="true" />
               <span>
-                [stall] flagged on post #{latestStall.seq} by @{latestStall.author}
+                {t('stallFlaggedLine', { seq: latestStall.seq, author: latestStall.author })}
               </span>
             </div>
           )}

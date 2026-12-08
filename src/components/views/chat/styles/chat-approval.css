@@ -1,0 +1,543 @@
+/* ==========================================================================
+   Kite Code — Flagship Approval Surface (Inline, Recessed Dock & Lateral Panel)
+   Hardware-precision obsidian glass, 4-tier radii (AGENTS.md §1) & 3-tier heights (§2)
+   ========================================================================== */
+
+.chat-approval-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  margin: var(--space-2) 0 var(--space-4);
+  border-radius: var(--card-radius);
+  border: 1px solid color-mix(in srgb, var(--warning) 24%, var(--glass-border, var(--block-stroke)));
+  background:
+    radial-gradient(230px 100px at 0% 0%, color-mix(in srgb, var(--warning) 13%, transparent), transparent 72%),
+    var(--glass-elevated-bg, var(--composer));
+  box-shadow: var(--shadow-composer), inset 0 1px 0 var(--composer-edge, color-mix(in srgb, var(--text-primary) 9%, transparent));
+  color: var(--text-primary);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: visible;
+  transition: border-color var(--duration-ink) var(--ease-ink), box-shadow var(--duration-ink) var(--ease-ink);
+}
+
+.chat-approval-card--high-risk,
+.chat-approval-card--sensitive {
+  border-color: color-mix(in srgb, var(--status-failed) 36%, var(--glass-border, var(--block-stroke)));
+  background:
+    radial-gradient(240px 110px at 0% 0%, color-mix(in srgb, var(--status-failed) 16%, transparent), transparent 72%),
+    var(--glass-elevated-bg, var(--composer));
+}
+
+/* Docked variant — physically nested flush atop ChatComposer like .kite-composer-top-strip */
+.chat-approval-card--docked { margin: 0 auto 8px; }
+.chat-approval-card--flush {
+  width: calc(100% - 2rem);
+  margin: 0 auto;
+  border-radius: var(--card-radius) var(--card-radius) 0 0;
+  border-bottom: none;
+  box-shadow: inset 0 1px 0 var(--composer-edge, color-mix(in srgb, var(--text-primary) 7%, transparent));
+}
+.chat-approval-card--panel {
+  margin: 0;
+  box-shadow: inset 0 1px 0 var(--composer-edge, color-mix(in srgb, var(--text-primary) 6%, transparent));
+}
+
+.chat-approval-card__main { display: flex; flex-direction: column; gap: 8px; padding: 11px 14px 10px 16px; min-width: 0; }
+.chat-approval-card--docked .chat-approval-card__main,
+.chat-approval-card--panel .chat-approval-card__main { gap: 6px; padding: 9px 12px 9px 14px; }
+
+.chat-approval-card__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.chat-approval-card__band {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--text-primary);
+}
+
+.chat-approval-card__icon-well {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--vl-radius-sm);
+  border: 1px solid color-mix(in srgb, var(--warning) 28%, transparent);
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  color: var(--warning-text);
+  flex: 0 0 auto;
+}
+
+.chat-approval-card--high-risk .chat-approval-card__icon-well,
+.chat-approval-card--sensitive .chat-approval-card__icon-well {
+  border-color: color-mix(in srgb, var(--status-failed) 34%, transparent);
+  background: color-mix(in srgb, var(--status-failed) 14%, transparent);
+  color: var(--status-failed);
+}
+
+.chat-approval-card__risk-chip,
+.chat-approval-card__tool-chip,
+.chat-approval-card__module-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  font-size: var(--text-meta);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.chat-approval-card__risk-chip {
+  border-radius: var(--pill-radius);
+  background: color-mix(in srgb, var(--warning) 10%, var(--chip-fill));
+  border: 1px solid color-mix(in srgb, var(--warning) 26%, var(--block-stroke));
+  color: var(--warning-text);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.015em;
+}
+
+.chat-approval-card--high-risk .chat-approval-card__risk-chip,
+.chat-approval-card--sensitive .chat-approval-card__risk-chip {
+  border-color: color-mix(in srgb, var(--status-failed) 34%, transparent);
+  background: var(--danger-fill);
+  color: var(--danger-ink);
+}
+
+.chat-approval-card__tool-chip {
+  border-radius: var(--vl-radius-sm);
+  border: 1px solid var(--glass-inner-border, var(--separator));
+  background: var(--block-fill, color-mix(in srgb, var(--text-primary) 4%, transparent));
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-weight: var(--weight-medium);
+}
+
+.chat-approval-card__module-pill {
+  border-radius: var(--vl-radius-sm);
+  border: 1px solid color-mix(in srgb, var(--status-failed) 36%, var(--warning));
+  background: color-mix(in srgb, var(--status-failed) 14%, var(--chip-fill));
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+}
+
+.chat-approval-card__head-tools { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; }
+
+/* Segmented Inline | Dock switcher */
+.chat-approval-card__placement-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--glass-inner-border, var(--separator));
+  background: var(--chip-fill, color-mix(in srgb, var(--text-primary) 5%, transparent));
+}
+
+.chat-approval-card__seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: var(--vl-control-sm);
+  min-height: var(--vl-control-sm);
+  padding: 0 7px;
+  border-radius: var(--vl-radius-sm);
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-meta);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--duration-ink) var(--ease-ink), color var(--duration-ink) var(--ease-ink);
+}
+
+.chat-approval-card__seg-btn:hover { color: var(--text-primary); }
+.chat-approval-card__seg-btn--active {
+  background: var(--selected-fill);
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+  box-shadow: inset 0 1px 0 var(--composer-edge, color-mix(in srgb, var(--text-primary) 8%, transparent));
+}
+
+.chat-approval-card__tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: var(--vl-control-sm);
+  min-height: var(--vl-control-sm);
+  padding: 0 8px;
+  border-radius: var(--control-radius);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--duration-ink) var(--ease-ink), color var(--duration-ink) var(--ease-ink), border-color var(--duration-ink) var(--ease-ink);
+}
+
+.chat-approval-card__tool-btn:hover:not(:disabled) { background: var(--hover-fill); color: var(--text-primary); border-color: var(--separator); }
+.chat-approval-card__tool-btn:focus-visible,
+.chat-approval-card__seg-btn:focus-visible { outline: 2px solid var(--focus-ring, var(--accent)); outline-offset: -2px; }
+.chat-approval-card__tool-btn--icon { width: var(--vl-control-sm); padding: 0; }
+
+.chat-approval-card__body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.chat-approval-card__title {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--text-body);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-body);
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+.chat-approval-card--docked .chat-approval-card__title,
+.chat-approval-card--panel .chat-approval-card__title { font-size: var(--text-row); line-height: var(--leading-row); }
+.chat-approval-card__impact { margin: 0; color: var(--text-secondary); font-size: var(--text-caption); line-height: 1.45; overflow-wrap: anywhere; }
+
+.chat-approval-card__preview-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  height: var(--control-row);
+  min-height: var(--control-row);
+  padding: 0 10px;
+  margin-top: 2px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--glass-inner-border, var(--separator));
+  background: var(--block-fill, color-mix(in srgb, var(--text-primary) 4%, transparent));
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  transition: border-color var(--duration-ink) var(--ease-ink), color var(--duration-ink) var(--ease-ink);
+}
+
+.chat-approval-card__preview-trigger:hover { border-color: var(--control-stroke, var(--block-stroke)); color: var(--text-primary); }
+.chat-approval-card__preview-code {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  color: var(--text-primary);
+}
+.chat-approval-card__preview-cue { display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto; color: var(--text-secondary); font-size: var(--text-meta); font-weight: var(--weight-medium); }
+
+.chat-approval-card__detail-wrap { margin-top: 4px; min-width: 0; }
+.chat-approval-card__diff-frame {
+  border-radius: var(--control-radius);
+  border: 1px solid var(--glass-inner-border, var(--separator));
+  background: var(--block-fill, color-mix(in srgb, var(--text-primary) 4%, transparent));
+  max-height: 240px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.chat-approval-card__detail-shell {
+  position: relative;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--glass-inner-border, var(--separator));
+  background: var(--block-fill, color-mix(in srgb, var(--text-primary) 4%, transparent));
+}
+.chat-approval-card__copy-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--vl-control-sm);
+  min-height: var(--vl-control-sm);
+  padding: 0 7px;
+  border-radius: var(--vl-radius-sm);
+  border: 1px solid var(--separator);
+  background: var(--glass-elevated-bg, var(--composer));
+  color: var(--text-secondary);
+  font-size: var(--text-meta);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  transition: color var(--duration-ink) var(--ease-ink), background-color var(--duration-ink) var(--ease-ink);
+}
+.chat-approval-card__copy-btn:hover { background: var(--hover-fill); color: var(--text-primary); }
+
+.chat-approval-card__body .chat-approval-card__detail {
+  display: block;
+  margin: 0;
+  padding: 9px 68px 9px 11px;
+  border: 0;
+  border-radius: var(--control-radius);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  line-height: 1.5;
+  max-height: 220px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  box-sizing: border-box;
+}
+
+/* Separated elevated footer band */
+.chat-approval-card__actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 14px 8px 16px;
+  border-top: 1px solid var(--separator);
+  background: color-mix(in srgb, var(--text-primary) 2.5%, transparent);
+  border-radius: 0 0 var(--card-radius) var(--card-radius);
+}
+.chat-approval-card--docked .chat-approval-card__actions,
+.chat-approval-card--panel .chat-approval-card__actions { padding: 7px 12px 7px 14px; }
+.chat-approval-card--flush .chat-approval-card__actions { border-radius: 0; }
+
+.chat-approval-card__primary-group { position: relative; display: inline-flex; align-items: center; }
+.chat-approval-card__split {
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: var(--control-radius);
+  border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 26%, var(--glass-elevated-bg, var(--composer))) 0%, color-mix(in srgb, var(--accent) 16%, var(--glass-elevated-bg, var(--composer))) 100%);
+  overflow: hidden;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 16%, transparent);
+}
+
+.chat-approval-card__allow-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--control-row);
+  min-height: var(--control-row);
+  padding: 0 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--duration-ink) var(--ease-ink), transform var(--duration-press) var(--ease-snappy);
+}
+.chat-approval-card__allow-btn--solo {
+  border-radius: var(--control-radius);
+  border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 26%, var(--glass-elevated-bg, var(--composer))) 0%, color-mix(in srgb, var(--accent) 16%, var(--glass-elevated-bg, var(--composer))) 100%);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 16%, transparent);
+}
+.chat-approval-card__allow-btn:hover:not(:disabled),
+.chat-approval-card__split-caret:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.chat-approval-card__allow-btn--solo:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 70%, transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 34%, var(--glass-elevated-bg, var(--composer))) 0%, color-mix(in srgb, var(--accent) 22%, var(--glass-elevated-bg, var(--composer))) 100%);
+}
+.chat-approval-card__allow-btn:active:not(:disabled) { transform: scale(0.985); }
+.chat-approval-card__allow-btn:disabled,
+.chat-approval-card__split-caret:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.chat-approval-card__split-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-row);
+  height: var(--control-row);
+  min-height: var(--control-row);
+  padding: 0;
+  border: 0;
+  border-left: 1px solid color-mix(in srgb, var(--accent) 34%, transparent);
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background-color var(--duration-ink) var(--ease-ink);
+}
+
+.chat-approval-card__scope-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 40;
+  min-width: 248px;
+  padding: 5px;
+  border-radius: var(--card-radius);
+  border: 1px solid var(--glass-border, var(--panel-stroke, var(--block-stroke)));
+  background: var(--glass-popover-bg, var(--menu-plate, var(--pane)));
+  box-shadow: var(--glass-shadow, var(--shadow-lift));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.chat-approval-card--panel .chat-approval-card__scope-menu { bottom: auto; top: calc(100% + 6px); }
+
+.chat-approval-card__scope-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: var(--control-radius);
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--duration-ink) var(--ease-ink);
+}
+.chat-approval-card__scope-item:hover:not(:disabled),
+.chat-approval-card__scope-item:focus-visible { background: var(--hover-fill); outline: none; }
+.chat-approval-card__scope-item:disabled { opacity: 0.5; cursor: not-allowed; }
+.chat-approval-card__scope-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-top: 1px;
+  border-radius: var(--vl-radius-sm);
+  background: var(--chip-fill);
+  color: var(--text-secondary);
+  flex: 0 0 auto;
+}
+.chat-approval-card__scope-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.chat-approval-card__scope-label { font-size: var(--text-caption); font-weight: var(--weight-semibold); color: var(--text-primary); }
+.chat-approval-card__scope-hint { font-size: var(--text-meta); color: var(--text-secondary); line-height: 1.3; }
+
+.chat-approval-card__secondary-group { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.chat-approval-card__deny-btn,
+.chat-approval-card__stop-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: var(--control-row);
+  min-height: var(--control-row);
+  padding: 0 10px;
+  border-radius: var(--control-radius);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--duration-ink) var(--ease-ink), border-color var(--duration-ink) var(--ease-ink), color var(--duration-ink) var(--ease-ink);
+}
+.chat-approval-card__deny-btn { border: 1px solid var(--block-stroke); background: var(--chip-fill); color: var(--text-primary); }
+.chat-approval-card__deny-btn:hover:not(:disabled) { background: var(--hover-fill); border-color: var(--control-stroke, var(--vl-stroke-strong)); }
+.chat-approval-card__stop-btn { border: 1px solid transparent; background: transparent; color: var(--text-secondary); }
+.chat-approval-card__stop-btn:hover:not(:disabled) { border-color: color-mix(in srgb, var(--status-failed) 34%, transparent); background: var(--danger-fill); color: var(--danger-ink); }
+.chat-approval-card__deny-btn:disabled,
+.chat-approval-card__stop-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* Floating Glass Capsule (Standalone Scroll-Away) & Flush Composer Roof Tab */
+.chat-approval-slim {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: fit-content;
+  max-width: min(600px, 100%);
+  min-height: var(--vl-control-md);
+  padding: 4px 5px 4px 12px;
+  margin: 0 auto 8px;
+  border-radius: var(--pill-radius);
+  border: 1px solid color-mix(in srgb, var(--warning) 28%, var(--glass-border, var(--block-stroke)));
+  background:
+    radial-gradient(120px 44px at 14px 50%, color-mix(in srgb, var(--warning) 18%, transparent), transparent 72%),
+    var(--glass-elevated-bg, var(--composer));
+  box-shadow:
+    0 6px 20px color-mix(in srgb, var(--background, var(--pane)) 28%, transparent),
+    inset 0 1px 0 var(--composer-edge, color-mix(in srgb, var(--text-primary) 10%, transparent));
+  box-sizing: border-box;
+  min-width: 0;
+}
+.chat-approval-slim--flush {
+  width: calc(100% - 2rem);
+  max-width: none;
+  margin: 0 auto;
+  padding: 4px 8px 4px 12px;
+  border-radius: var(--card-radius) var(--card-radius) 0 0;
+  border-bottom: none;
+  box-shadow: inset 0 1px 0 var(--composer-edge, color-mix(in srgb, var(--text-primary) 8%, transparent));
+}
+.chat-approval-slim--sensitive,
+.chat-approval-slim--high-risk {
+  border-color: color-mix(in srgb, var(--status-failed) 36%, var(--glass-border, var(--block-stroke)));
+  background:
+    radial-gradient(130px 44px at 14px 50%, color-mix(in srgb, var(--status-failed) 22%, transparent), transparent 72%),
+    var(--glass-elevated-bg, var(--composer));
+}
+.chat-approval-slim__info { display: inline-flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 auto; }
+.chat-approval-slim__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warning);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning) 22%, transparent);
+  flex: 0 0 auto;
+}
+.chat-approval-slim--sensitive .chat-approval-slim__dot,
+.chat-approval-slim--high-risk .chat-approval-slim__dot {
+  background: var(--status-failed);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-failed) 24%, transparent);
+}
+.chat-approval-slim__label { font-size: var(--text-meta); font-weight: var(--weight-semibold); color: var(--warning-text); white-space: nowrap; flex: 0 0 auto; }
+.chat-approval-slim--sensitive .chat-approval-slim__label,
+.chat-approval-slim--high-risk .chat-approval-slim__label { color: var(--danger-ink); }
+.chat-approval-slim__title { font-size: var(--text-caption); font-weight: var(--weight-semibold); color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.chat-approval-slim__actions { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+
+.chat-approval-slim__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: var(--vl-control-sm);
+  min-height: var(--vl-control-sm);
+  padding: 0 10px;
+  border-radius: var(--pill-radius);
+  border: 1px solid var(--block-stroke);
+  background: var(--chip-fill);
+  color: var(--text-primary);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--duration-ink) var(--ease-ink), border-color var(--duration-ink) var(--ease-ink), color var(--duration-ink) var(--ease-ink);
+}
+.chat-approval-slim--flush .chat-approval-slim__btn { border-radius: var(--control-radius); }
+.chat-approval-slim__btn:hover:not(:disabled) { background: var(--hover-fill); }
+.chat-approval-slim__btn--primary {
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 26%, var(--glass-elevated-bg, var(--composer))) 0%, color-mix(in srgb, var(--accent) 16%, var(--glass-elevated-bg, var(--composer))) 100%);
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 16%, transparent);
+}
+.chat-approval-slim__btn--primary:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 70%, transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 34%, var(--glass-elevated-bg, var(--composer))) 0%, color-mix(in srgb, var(--accent) 22%, var(--glass-elevated-bg, var(--composer))) 100%);
+}
+.chat-approval-slim__btn--ghost { border-color: transparent; background: transparent; color: var(--text-secondary); }
+.chat-approval-slim__btn--ghost:hover:not(:disabled) { background: var(--hover-fill); color: var(--text-primary); }
+
+.chat-inline-approval-slot { width: 100%; min-width: 0; margin-top: var(--space-2); }
+.child-thread-approval { display: flex; flex-direction: column; gap: 4px; width: 100%; max-width: var(--chat-content-max-width, 46rem); margin: 0 auto 8px; }
+.child-thread-approval__label { font-size: var(--text-meta); font-weight: var(--weight-semibold); color: var(--text-secondary); padding-left: 4px; }

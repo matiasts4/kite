@@ -325,4 +325,50 @@ describe('notifications/presentation', () => {
     expect(longSettled.title.length).toBeLessThanOrEqual(40);
     expect(longSettled.description).toBe(longThreadTitle);
   });
+
+  it('strips markdown headings, raw :::suggestion blocks, and corrupted titles from agent routine toasts', () => {
+    const rawBody = [
+      '### Product Owner Summary',
+      '- Checked [ROADMAP.md](odd/ROADMAP.md) and **WIP limit 2/2** across `kite-ctx`.',
+      '',
+      ':::suggestion {"title": "Next step", "why": "Open task"} :::',
+      '',
+      ':::suggestion',
+      '{"title": "Another proposal", "why": "Detail"}',
+      ':::',
+      '',
+      'Additional finding details. '.repeat(25),
+    ].join('\n');
+
+    const toast = getNotificationToastContent(
+      makeRecord({
+        actorName: 'Product Owner',
+        profileId: 'agent-po',
+        routineId: 'routine-1',
+        threadTitle: ':::suggestion',
+        target: { source: 'agentChat', id: 'thread-po-1' },
+        body: rawBody,
+        kind: { kind: 'settled', outcome: 'completed' },
+      })
+    );
+
+    expect(toast.title).toBe('Product Owner finished');
+    expect(toast.description).toBeTruthy();
+    expect(toast.description!.length).toBeLessThanOrEqual(180);
+    expect(toast.description).not.toContain('###');
+    expect(toast.description).not.toContain('**');
+    expect(toast.description).not.toContain(':::suggestion');
+    expect(toast.description).toContain('ROADMAP.md');
+
+    const suggestionsOnlyToast = getNotificationToastContent(
+      makeRecord({
+        actorName: 'Product Owner',
+        profileId: 'agent-po',
+        routineId: 'routine-2',
+        body: ':::suggestion {"title": "A"} :::\n:::suggestion {"title": "B"} :::',
+        kind: { kind: 'settled', outcome: 'completed' },
+      })
+    );
+    expect(suggestionsOnlyToast.description).toBe('2 proposals ready to review');
+  });
 });

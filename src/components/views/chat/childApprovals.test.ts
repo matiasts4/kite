@@ -231,6 +231,7 @@ describe('child approvals', () => {
 
   it('does not send a direct message to an agent-started child', () => {
     expect(directMessageNotice({ startedByAgent: true, parentThreadId: 'parent' })).toBe('Message the parent thread.');
+    expect(directMessageNotice({ startedByAgent: true, parentThreadId: 'parent' }, 'es')).toBe('Escribe en el hilo principal.');
     expect(directMessageNotice({ startedByAgent: true, parentThreadId: null })).toBeNull();
     expect(directMessageNotice({ startedByAgent: false, parentThreadId: 'parent' })).toBeNull();
 

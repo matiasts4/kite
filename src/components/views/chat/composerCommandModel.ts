@@ -1,4 +1,6 @@
 import type { ProviderSlashCommand } from '../../../types';
+import { getAppLocale, translate, type AppLocale } from '../../../lib/i18n/core';
+import { chatComposerToolsMessages } from '../../../lib/i18n/messages/chatComposerTools';
 import { citationSpans } from './citationChip';
 import { mentionSpans } from './mentionChip';
 import {
@@ -39,6 +41,7 @@ export interface BuildCommandMenuOptions {
   skills?: readonly string[];
   providerCommands?: readonly ProviderSlashCommand[];
   antigravitySwarmEngine?: AntigravitySwarmEngine;
+  locale?: AppLocale;
 }
 
 function insideEncodedChip(text: string, caret: number): boolean {
@@ -118,13 +121,16 @@ function rankSort<T extends { item: CommandMenuItem; rank: number; index: number
 function buildBuiltInCommands(
   provider: string,
   antigravitySwarmEngine: AntigravitySwarmEngine,
+  locale: AppLocale,
 ): CommandMenuItem[] {
+  const t = (key: keyof typeof chatComposerToolsMessages.en) =>
+    translate(chatComposerToolsMessages, key, undefined, locale);
   const canCompact = provider === 'codex' || provider === 'claude';
   const canGoal = goalSupported(provider);
   const swarmDescription =
     provider === 'antigravity' && antigravitySwarmEngine === 'native'
-      ? 'Launch native Antigravity Swarm'
-      : 'Launch Kite Cross-Provider Swarm';
+      ? t('cmdSwarmNativeDesc')
+      : t('cmdSwarmKiteDesc');
 
   const items: CommandMenuItem[] = [
     {
@@ -132,7 +138,7 @@ function buildBuiltInCommands(
       kind: 'command',
       label: '/clear',
       insertText: '/clear',
-      description: 'Start a fresh provider session (keeps transcript visible)',
+      description: t('cmdClearDesc'),
       immediate: true,
     },
   ];
@@ -143,7 +149,7 @@ function buildBuiltInCommands(
       kind: 'command',
       label: '/compact',
       insertText: '/compact',
-      description: 'Compact conversation context',
+      description: t('cmdCompactDesc'),
       immediate: true,
     });
   }
@@ -153,8 +159,8 @@ function buildBuiltInCommands(
     kind: 'command',
     label: '/model',
     insertText: '/model',
-    description: 'Switch active model',
-    hint: '[model]',
+    description: t('cmdModelDesc'),
+    hint: t('cmdModelHint'),
     immediate: false,
     lineAnywhere: true,
   });
@@ -165,8 +171,8 @@ function buildBuiltInCommands(
       kind: 'command',
       label: '/goal',
       insertText: '/goal',
-      description: 'Start or manage an autonomous goal loop',
-      hint: '<condition>',
+      description: t('cmdGoalDesc'),
+      hint: t('cmdGoalHint'),
       immediate: false,
     });
   }
@@ -177,8 +183,8 @@ function buildBuiltInCommands(
       kind: 'command',
       label: '/side',
       insertText: '/side',
-      description: 'Ask a quick side question without cluttering the thread',
-      hint: '<question>',
+      description: t('cmdSideDesc'),
+      hint: t('cmdSideHint'),
       immediate: false,
     },
     {
@@ -186,8 +192,8 @@ function buildBuiltInCommands(
       kind: 'command',
       label: '/btw',
       insertText: '/btw',
-      description: 'Alias for /side',
-      hint: '<question>',
+      description: t('cmdBtwDesc'),
+      hint: t('cmdSideHint'),
       immediate: false,
     },
     {
@@ -196,7 +202,7 @@ function buildBuiltInCommands(
       label: '/swarm',
       insertText: '/swarm',
       description: swarmDescription,
-      hint: '<goal>',
+      hint: t('cmdSwarmHint'),
       immediate: false,
     },
   );
@@ -207,8 +213,8 @@ function buildBuiltInCommands(
       kind: 'command',
       label: '/kite-swarm',
       insertText: '/kite-swarm',
-      description: 'Launch Kite Cross-Provider Swarm',
-      hint: '<goal>',
+      description: t('cmdSwarmKiteDesc'),
+      hint: t('cmdSwarmHint'),
       immediate: false,
     });
   }
@@ -233,7 +239,10 @@ export function buildCommandMenuItems({
   skills = [],
   providerCommands = [],
   antigravitySwarmEngine,
+  locale = getAppLocale(),
 }: BuildCommandMenuOptions): CommandMenuItem[] {
+  const t = (key: keyof typeof chatComposerToolsMessages.en) =>
+    translate(chatComposerToolsMessages, key, undefined, locale);
   const needle = query.trim().toLowerCase();
   const seenSkills = new Set<string>();
   const skillEntries: Array<{ item: CommandMenuItem; rank: number; index: number }> = [];
@@ -257,9 +266,9 @@ export function buildCommandMenuItems({
         kind: 'skill',
         label,
         insertText: label,
-        description: 'Invoke enabled skill',
+        description: t('cmdSkillDesc'),
         lineAnywhere: true,
-        badge: 'Skill',
+        badge: t('commandBadgeSkill'),
       },
     });
   });
@@ -270,7 +279,7 @@ export function buildCommandMenuItems({
   }
 
   const resolvedSwarmEngine = antigravitySwarmEngine ?? getAntigravitySwarmEnginePreference();
-  const builtIns = buildBuiltInCommands(provider, resolvedSwarmEngine);
+  const builtIns = buildBuiltInCommands(provider, resolvedSwarmEngine, locale);
   const activeBuiltInNames = new Set(builtIns.map((cmd) => cmd.label.toLowerCase()));
 
   const builtInEntries: Array<{ item: CommandMenuItem; rank: number; index: number }> = [];
@@ -302,10 +311,10 @@ export function buildCommandMenuItems({
           kind: 'provider-command',
           label: normalized,
           insertText: normalized,
-          description: cmd.description?.trim() || 'Provider command',
+          description: cmd.description?.trim() || t('cmdProviderFallbackDesc'),
           hint: cmd.inputHint?.trim() || undefined,
           immediate: false,
-          badge: 'Provider',
+          badge: t('commandBadgeProvider'),
         },
       });
     });

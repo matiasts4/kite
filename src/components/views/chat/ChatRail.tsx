@@ -34,6 +34,8 @@ import {
   splitSearchSnippetSegments,
   type ThreadContentSearchMatch,
 } from '../../../lib/ipc/chat';
+import { getAppLocale, translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { chatViewCoreMessages } from '../../../lib/i18n/messages/chatViewCore';
 
 export interface ChatRailProps {
   threads: ExtendedChatThread[];
@@ -51,14 +53,18 @@ export interface ChatRailProps {
   disabled?: boolean;
 }
 
-export function formatThreadTrailing(thread: ExtendedChatThread, now = Date.now()): string {
-  if (thread.status === 'running') return 'Working';
-  if (thread.status === 'waiting') return 'Needs you';
-  if (isFailedThread(thread)) return 'Failed';
+export function formatThreadTrailing(
+  thread: ExtendedChatThread,
+  now = Date.now(),
+  locale: AppLocale = getAppLocale()
+): string {
+  if (thread.status === 'running') return translate(chatViewCoreMessages, 'working', undefined, locale);
+  if (thread.status === 'waiting') return translate(chatViewCoreMessages, 'needsYou', undefined, locale);
+  if (isFailedThread(thread)) return translate(chatViewCoreMessages, 'failed', undefined, locale);
   const lastTime = thread.updatedAtUnixMs || thread.createdAtUnixMs || 0;
-  if (!lastTime) return 'Draft';
+  if (!lastTime) return translate(chatViewCoreMessages, 'draft', undefined, locale);
   const elapsed = Math.max(0, now - lastTime);
-  if (elapsed < 60_000) return 'now';
+  if (elapsed < 60_000) return translate(chatViewCoreMessages, 'timeNow', undefined, locale);
   if (elapsed < 3_600_000) return `${Math.floor(elapsed / 60_000)}m`;
   if (elapsed < 86_400_000) return `${Math.floor(elapsed / 3_600_000)}h`;
   return `${Math.floor(elapsed / 86_400_000)}d`;
@@ -96,6 +102,7 @@ export const ChatRail: React.FC<ChatRailProps> = ({
   titlePending = false,
   disabled = false,
 }) => {
+  const { locale, t } = useMessages(chatViewCoreMessages);
   const [searchQuery, setSearchQuery] = useState('');
   const [contentMatchesByThreadId, setContentMatchesByThreadId] = useState<
     Record<string, ThreadContentSearchMatch>
@@ -277,8 +284,9 @@ export const ChatRail: React.FC<ChatRailProps> = ({
     const isSelected = thread.id === selectedThreadId;
     const activeChildren = activeChildrenByParent.get(thread.id) ?? [];
     const rollup = parentThreadRollupStatus(thread, activeChildren);
-    const trailingLabel = rollup.rollupBadge ?? formatThreadTrailing(thread);
+    const trailingLabel = rollup.rollupBadge ?? formatThreadTrailing(thread, Date.now(), locale);
     const childrenExpanded = activeChildren.length > 0 && !collapsedChildGroups.has(thread.id);
+    const threadTitleDisplay = thread.title || t('untitled');
 
     if (editingId === thread.id) {
       return (
@@ -289,7 +297,7 @@ export const ChatRail: React.FC<ChatRailProps> = ({
           onClick={(e) => e.stopPropagation()}
         >
           <label className="sr-only" htmlFor={`rename-${thread.id}`}>
-            Thread title
+            {t('threadTitleLabel')}
           </label>
           <input
             id={`rename-${thread.id}`}
@@ -301,10 +309,10 @@ export const ChatRail: React.FC<ChatRailProps> = ({
               if (e.key === 'Escape') setEditingId(null);
             }}
           />
-          <button type="submit" disabled={!renameInput.trim()} aria-label="Save thread title">
+          <button type="submit" disabled={!renameInput.trim()} aria-label={t('saveThreadTitleAria')}>
             <CheckIcon size={12} />
           </button>
-          <button type="button" onClick={() => setEditingId(null)} aria-label="Cancel thread rename">
+          <button type="button" onClick={() => setEditingId(null)} aria-label={t('cancelThreadRenameAria')}>
             <CloseIcon size={12} />
           </button>
         </form>
@@ -356,7 +364,7 @@ export const ChatRail: React.FC<ChatRailProps> = ({
             isTitleRecentlyUpdated ? ' chat-thread-row__title--updated' : ''
           }`}
         >
-          {thread.title || 'Untitled'}
+          {threadTitleDisplay}
         </span>
         {(rollup.rollupBadge || effectiveStatus !== 'running') && (
           <span
@@ -380,7 +388,7 @@ export const ChatRail: React.FC<ChatRailProps> = ({
           <button
             type="button"
             aria-current={isSelected ? 'page' : undefined}
-            aria-label={`${thread.title || 'Untitled'}, ${trailingLabel}`}
+            aria-label={`${threadTitleDisplay}, ${trailingLabel}`}
             className="chat-thread-row__select"
             onClick={() => {
               onSelectThread(thread.id);
@@ -422,10 +430,10 @@ export const ChatRail: React.FC<ChatRailProps> = ({
               aria-expanded={childrenExpanded}
               aria-label={
                 childrenExpanded
-                  ? `Collapse subagents for ${thread.title}`
-                  : `Expand subagents for ${thread.title}`
+                  ? t('collapseSubagentsFor', { title: threadTitleDisplay })
+                  : t('expandSubagentsFor', { title: threadTitleDisplay })
               }
-              title={childrenExpanded ? 'Hide active subagents' : 'Show active subagents'}
+              title={childrenExpanded ? t('hideActiveSubagents') : t('showActiveSubagents')}
               onClick={(event) => {
                 event.stopPropagation();
                 setCollapsedChildGroups((prev) => {
@@ -450,11 +458,11 @@ export const ChatRail: React.FC<ChatRailProps> = ({
             {onRegenerateTitle && isSelected ? (
               <button
                 type="button"
-                aria-label="Regenerate title"
+                aria-label={t('regenerateTitle')}
                 title={
                   thread.titleOrigin === 'user'
-                    ? 'Regenerate title (manual title is pinned)'
-                    : 'Regenerate title'
+                    ? t('regenerateTitlePinned')
+                    : t('regenerateTitle')
                 }
                 disabled={disabled || isRowRegenerating}
                 onClick={(event) => {
@@ -468,27 +476,31 @@ export const ChatRail: React.FC<ChatRailProps> = ({
             ) : null}
             <button
               type="button"
-              aria-label={thread.pinned ? `Unpin ${thread.title}` : `Pin ${thread.title}`}
+              aria-label={
+                thread.pinned
+                  ? t('unpinThreadAria', { title: threadTitleDisplay })
+                  : t('pinThreadAria', { title: threadTitleDisplay })
+              }
               disabled={disabled}
               onClick={(e) => {
                 e.stopPropagation();
                 rememberUndo(thread.pinned ? 'Unpin' : 'Pin', thread);
                 onPinThread(thread.id, !thread.pinned);
               }}
-              title={thread.pinned ? 'Unpin' : 'Pin to Top'}
+              title={thread.pinned ? t('unpin') : t('pinToTop')}
             >
               <PinIcon size={11} fill={thread.pinned ? 'currentColor' : 'none'} />
             </button>
             <button
               type="button"
-              aria-label={`Archive ${thread.title}`}
+              aria-label={t('archiveThreadAria', { title: threadTitleDisplay })}
               disabled={disabled}
               onClick={(e) => {
                 e.stopPropagation();
                 rememberUndo('Archive', thread);
                 onArchiveThread(thread.id);
               }}
-              title="Archive"
+              title={t('archive')}
             >
               <ArchiveIcon size={11} />
             </button>
@@ -497,7 +509,7 @@ export const ChatRail: React.FC<ChatRailProps> = ({
         {childrenExpanded && (
           <ActiveChildRows
             parentId={thread.id}
-            parentTitle={thread.title || 'Untitled'}
+            parentTitle={threadTitleDisplay}
             workspaceId={thread.workspaceId}
             childrenList={activeChildren}
             selectedThreadId={selectedThreadId}
@@ -508,19 +520,25 @@ export const ChatRail: React.FC<ChatRailProps> = ({
     );
   };
 
+  const shelfActionLabel = (action: ShelfAction): string => {
+    if (action === 'Archive') return t('shelfUndoArchive');
+    if (action === 'Pin') return t('shelfUndoPin');
+    return t('shelfUndoUnpin');
+  };
+
   return (
     <>
-      <nav aria-label="Threads" className="chat-rail">
+      <nav aria-label={t('threadsAria')} className="chat-rail">
         {/* Search / Filter input */}
         <div style={{ padding: '6px 8px', display: 'flex', alignItems: 'center', gap: '6px', borderBottom: '1px solid var(--separator)' }}>
           <SearchIcon size={12} style={{ color: 'var(--text-secondary)', flex: 'none' }} />
           <input
             type="text"
-            aria-label="Search threads"
-            title="Search threads and message content"
+            aria-label={t('searchThreads')}
+            title={t('searchThreadsTitle')}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search threads…"
+            placeholder={t('searchThreadsPlaceholder')}
             style={{ width: '100%', background: 'transparent', border: 0, outline: 'none', fontSize: 'var(--text-caption)', color: 'var(--text-primary)', padding: '2px 0' }}
           />
           {searchQuery && (
@@ -538,7 +556,7 @@ export const ChatRail: React.FC<ChatRailProps> = ({
         {listedThreads.length === 0 ? (
           <div className="sidebar-empty sidebar-empty--chat" style={{ padding: 'var(--space-4)', textAlign: 'center' }}>
             <p style={{ fontSize: 'var(--text-caption)', color: 'var(--text-secondary)', marginBottom: 'var(--space-3)' }}>
-              Thread mode works without a folder. Add one and every thread you start there is a coding session in it.
+              {t('chatRailEmptyDesc')}
             </p>
             <button
               type="button"
@@ -548,25 +566,25 @@ export const ChatRail: React.FC<ChatRailProps> = ({
               style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
             >
               <PlusIcon size={12} strokeWidth={2.5} />
-              <span>New thread</span>
+              <span>{t('newThread')}</span>
             </button>
           </div>
         ) : (
           <div style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', minHeight: 0 }}>
             {/* Pinned Section */}
             {pinnedThreads.length > 0 && (
-              <section className="chat-rail__band chat-rail__band--pinned" aria-label="Pinned threads">
-                <h3 className="chat-rail__band-title">Pinned threads</h3>
-                <section className="chat-thread-list" aria-label="Pinned threads">
+              <section className="chat-rail__band chat-rail__band--pinned" aria-label={t('pinnedThreads')}>
+                <h3 className="chat-rail__band-title">{t('pinnedThreads')}</h3>
+                <section className="chat-thread-list" aria-label={t('pinnedThreads')}>
                   {pinnedThreads.map(renderThreadRow)}
                 </section>
               </section>
             )}
 
             {workingThreads.length > 0 && (
-              <section className="chat-rail__band" aria-label="Working">
-                <h3 className="chat-rail__band-title">Working</h3>
-                <section className="chat-thread-list" aria-label="Working threads">
+              <section className="chat-rail__band" aria-label={t('working')}>
+                <h3 className="chat-rail__band-title">{t('working')}</h3>
+                <section className="chat-thread-list" aria-label={t('workingThreadsAria')}>
                   {workingThreads.map(renderThreadRow)}
                 </section>
               </section>
@@ -574,18 +592,18 @@ export const ChatRail: React.FC<ChatRailProps> = ({
 
             {/* Active Recent Section */}
             {readyThreads.length > 0 && (
-              <section className="chat-rail__band" aria-label="Active">
-                {pinnedThreads.length > 0 && <h3 className="chat-rail__band-title">Active</h3>}
-                <section className="chat-thread-list" aria-label="Active threads">
+              <section className="chat-rail__band" aria-label={t('active')}>
+                {pinnedThreads.length > 0 && <h3 className="chat-rail__band-title">{t('active')}</h3>}
+                <section className="chat-thread-list" aria-label={t('activeThreadsAria')}>
                   {readyThreads.map(renderThreadRow)}
                 </section>
               </section>
             )}
 
             {snoozedThreads.length > 0 && (
-              <section className="chat-rail__band" aria-label="Snoozed">
-                <h3 className="chat-rail__band-title">Snoozed</h3>
-                <section className="chat-thread-list" aria-label="Snoozed threads">
+              <section className="chat-rail__band" aria-label={t('snoozed')}>
+                <h3 className="chat-rail__band-title">{t('snoozed')}</h3>
+                <section className="chat-thread-list" aria-label={t('snoozedThreadsAria')}>
                   {snoozedThreads.map(renderThreadRow)}
                 </section>
               </section>
@@ -593,7 +611,7 @@ export const ChatRail: React.FC<ChatRailProps> = ({
 
             {/* Settled Section */}
             {settledThreads.length > 0 && (
-              <section className="chat-rail__band chat-rail__band--settled" aria-label="Settled threads">
+              <section className="chat-rail__band chat-rail__band--settled" aria-label={t('settledThreadsAria')}>
                 <button
                   type="button"
                   className="chat-rail__settled-toggle"
@@ -608,7 +626,7 @@ export const ChatRail: React.FC<ChatRailProps> = ({
                       flexShrink: 0,
                     }}
                   />
-                  <span className="chat-rail__band-title" style={{ margin: 0, textTransform: 'none' }}>Settled</span>
+                  <span className="chat-rail__band-title" style={{ margin: 0, textTransform: 'none' }}>{t('settled')}</span>
                   <span
                     style={{
                       marginLeft: 'auto',
@@ -623,7 +641,7 @@ export const ChatRail: React.FC<ChatRailProps> = ({
                   </span>
                 </button>
                 {isSettledExpanded && (
-                  <section className="chat-thread-list" aria-label="Settled threads">
+                  <section className="chat-thread-list" aria-label={t('settledThreadsAria')}>
                     {settledThreads.map(renderThreadRow)}
                   </section>
                 )}
@@ -632,7 +650,7 @@ export const ChatRail: React.FC<ChatRailProps> = ({
 
             {filteredThreads.length === 0 && searchQuery && (
               <div style={{ padding: 'var(--space-4)', textAlign: 'center', fontSize: 'var(--text-caption)', color: 'var(--text-secondary)' }}>
-                No threads matching "{searchQuery}"
+                {t('noMatchingThreadsQuery', { query: searchQuery })}
               </div>
             )}
           </div>
@@ -652,9 +670,9 @@ export const ChatRail: React.FC<ChatRailProps> = ({
               border: '1px solid var(--separator)',
             }}
           >
-            <span>{shelfUndo.action}</span>
+            <span>{shelfActionLabel(shelfUndo.action)}</span>
             <button type="button" className="chrome-button" onClick={runUndo}>
-              Undo
+              {t('undo')}
             </button>
           </div>
         ) : null}
@@ -665,11 +683,11 @@ export const ChatRail: React.FC<ChatRailProps> = ({
             type="button"
             className="chat-rail__more"
             onClick={() => setShowArchivedModal(true)}
-            aria-label="Archived threads"
+            aria-label={t('archivedThreads')}
             style={{ width: '100%', display: 'flex', alignItems: 'center', gap: '8px', padding: '6px 8px', fontSize: 'var(--text-caption)', color: 'var(--text-secondary)', background: 'none', border: 'none', borderRadius: 'var(--radius-chip)', cursor: 'pointer' }}
           >
             <ArchiveIcon size={12} />
-            <span>Archived threads</span>
+            <span>{t('archivedThreads')}</span>
           </button>
         </div>
       </nav>

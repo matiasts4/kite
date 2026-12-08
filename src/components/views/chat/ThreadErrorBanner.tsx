@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { openSettingsTab } from '../../../lib/settingsNav';
 import { toast } from '../../../lib/toast';
+import { getAppLocale, translate, type AppLocale } from '../../../lib/i18n/core';
+import { useMessages } from '../../../lib/i18n/react';
+import {
+  chatComposerToolsMessages,
+  type ChatComposerToolsKey,
+} from '../../../lib/i18n/messages/chatComposerTools';
 
 export interface TurnFailureView {
   kind: 'usageLimit' | 'authRequired' | 'cliUsageError' | 'processError';
@@ -61,7 +67,7 @@ export function useTransientFailureToast(
       failureMessage.length > 280
         ? `${failureMessage.slice(0, 280).trimEnd()}…`
         : failureMessage;
-    toast.error('Thread error', detail);
+    toast.error(translate(chatComposerToolsMessages, 'threadErrorTitle'), detail);
   }, [threadId, updatedAtUnixMs, failure, failureKind, failureMessage, suppressed]);
 }
 
@@ -114,16 +120,23 @@ export function useThreadFailureBanner(
   return { failureDismissed, setFailureDismissed, failureBanner };
 }
 
-export function formatResetTime(resetAtUnixMs: number | null | undefined): string | null {
+export function formatResetTime(
+  resetAtUnixMs: number | null | undefined,
+  locale: AppLocale = getAppLocale(),
+): string | null {
   if (!resetAtUnixMs) return null;
   const date = new Date(resetAtUnixMs);
-  return `Resets ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+  const time = date.toLocaleTimeString(locale === 'es' ? 'es' : [], {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  return translate(chatComposerToolsMessages, 'resetsAtTime', { time }, locale);
 }
 
-function failureTitle(kind: TurnFailureView['kind']): string {
-  if (kind === 'usageLimit') return 'Usage limit reached';
-  if (kind === 'authRequired') return 'Sign-in required';
-  return 'Thread error';
+function failureTitleKey(kind: TurnFailureView['kind']): ChatComposerToolsKey {
+  if (kind === 'usageLimit') return 'usageLimitReached';
+  if (kind === 'authRequired') return 'signInRequired';
+  return 'threadErrorTitle';
 }
 
 export function ThreadErrorBanner({
@@ -139,9 +152,10 @@ export function ThreadErrorBanner({
   onResumeAtReset?: (resetAtUnixMs: number) => void;
   onSignIn?: () => void;
 }) {
+  const { locale, t } = useMessages(chatComposerToolsMessages);
   const [open, setOpen] = useState(false);
   const lastDispatchedRef = useRef<string | null>(null);
-  const reset = formatResetTime(failure.resetAtUnixMs);
+  const reset = formatResetTime(failure.resetAtUnixMs, locale);
 
   useEffect(() => {
     if (failure.kind !== 'usageLimit') return;
@@ -164,7 +178,7 @@ export function ThreadErrorBanner({
       role="alert"
     >
       <div className="thread-error-banner__body">
-        <strong className="thread-error-banner__title">{failureTitle(failure.kind)}</strong>
+        <strong className="thread-error-banner__title">{t(failureTitleKey(failure.kind))}</strong>
         <p className="thread-error-banner__message">
           {open ? failure.message : failure.message.slice(0, 140)}
         </p>
@@ -173,26 +187,26 @@ export function ThreadErrorBanner({
       <div className="thread-error-banner__actions">
         {failure.message.length > 140 ? (
           <button type="button" onClick={() => setOpen((value) => !value)}>
-            {open ? 'Show less' : 'Show more'}
+            {open ? t('showLess') : t('showMore')}
           </button>
         ) : null}
         {failure.kind === 'usageLimit' ? (
           <>
-            <button type="button" onClick={onResume}>Resume now</button>
+            <button type="button" onClick={onResume}>{t('resumeNow')}</button>
             {failure.resetAtUnixMs ? (
               <button type="button" onClick={() => onResumeAtReset?.(failure.resetAtUnixMs!)}>
-                Resume at reset
+                {t('resumeAtReset')}
               </button>
             ) : null}
           </>
         ) : null}
         {failure.kind === 'authRequired' ? (
-          <button type="button" onClick={onSignIn}>Sign in</button>
+          <button type="button" onClick={onSignIn}>{t('signIn')}</button>
         ) : null}
         <button
           type="button"
           className="thread-error-banner__dismiss"
-          aria-label="Dismiss"
+          aria-label={t('dismiss')}
           onClick={onDismiss}
         >
           ×

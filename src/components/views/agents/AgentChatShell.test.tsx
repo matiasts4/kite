@@ -1,10 +1,16 @@
 import { createElement, useState } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import { MotionProvider } from '../../../motion/standard/context';
 import { toast } from '../../../lib/toast';
 import { AgentChatSurface, INITIAL_VISIBLE_AGENT_ROWS } from './AgentChatShell';
 import type { ExtendedChatThread } from '../chat/types';
+import * as ipc from '../../../lib/ipc';
+import * as ipcCore from '../../../lib/ipc/core';
+import { voiceSessionStore } from '../../../lib/operator/voice/voiceSessionStore';
+import { saveVoiceCallReceipt, VOICE_CALL_RECEIPTS_STORAGE_KEY } from '../../../lib/operator/voice/voiceCallReceipts';
+import { mergeTimeline, voiceTurnsToChatItems, flushPendingVoiceTranscriptTail } from '../chat/voiceTranscript';
 
 vi.mock('../../../lib/toast', () => ({ toast: { error: vi.fn() } }));
 
@@ -19,6 +25,12 @@ vi.mock('../../../lib/ipc', async (importOriginal) => {
     listConnections: vi.fn().mockResolvedValue([]),
   };
 });
+
+vi.mock('../../../lib/ipc/core', () => ({
+  invokeCommand: (cmd: string, args?: Record<string, unknown>) =>
+    ipc.invokeCommand(cmd, args),
+  isTauriEnvironment: vi.fn(() => false),
+}));
 
 function createAgentThread(id: string, title: string): ExtendedChatThread {
   return {
@@ -55,8 +67,13 @@ function createAgentThread(id: string, title: string): ExtendedChatThread {
 }
 
 describe('AgentChatSurface thread transitions', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests();
+  });
+
   afterEach(() => {
     cleanup();
+    resetAppLocaleForTests();
   });
 
   it('crossfades transcript swaps between agent tabs and isolates exiting transcript panes', () => {
@@ -457,130 +474,22 @@ describe('AgentChatSurface thread transitions', () => {
   });
 });
 
-describe('AgentChatSurface teammate inbox deep-links', () => {
+describe('AgentChatSurface chrome hygiene (S6)', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests();
+  });
+
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    resetAppLocaleForTests();
   });
 
-  it('navigates to threadId via onSelect or kite:select-thread while keeping legacy null threadId safe', async () => {
+  it('omits Teammate inbox chrome and never polls agent_message_inbox', async () => {
     const ipc = await import('../../../lib/ipc');
-    vi.mocked(ipc.invokeCommand).mockImplementation(async (cmd: string) => {
-      if (cmd === 'agent_message_inbox') {
-        return {
-          schemaVersion: 1,
-          profileId: 'agent-1',
-          messages: [
-            {
-              id: 'm-remote',
-              senderName: 'Reviewer',
-              body: 'Finished audit on remote thread.',
-              delivered: true,
-              threadId: 'thread-remote-42',
-              direction: 'incoming',
-            },
-            {
-              id: 'm-local',
-              senderName: 'Planner',
-              body: 'Updated local tab.',
-              delivered: true,
-              threadId: 'agent-t1',
-              direction: 'outgoing',
-            },
-            {
-              id: 'm-legacy',
-              senderName: 'Legacy Bot',
-              body: 'Historical audit message without thread.',
-              delivered: true,
-              threadId: null,
-            },
-          ],
-          nextCursor: null,
-        };
-      }
-      if (cmd === 'agent_messaging_preference') {
-        return { schemaVersion: 1, enabled: true, readOnly: false, revision: '1' };
-      }
-      return null;
-    });
+    vi.mocked(ipc.invokeCommand).mockResolvedValue(null);
 
-    const t1 = createAgentThread('agent-t1', 'First Tab');
-    const onSelect = vi.fn();
-    const selectThreadListener = vi.fn();
-    window.addEventListener('kite:select-thread', selectThreadListener);
-
-    render(
-      createElement(
-        MotionProvider,
-        null,
-        createElement(AgentChatSurface, {
-          agentId: 'agent-1',
-          agentName: 'Builder',
-          engineLabel: 'Claude',
-          workspaceId: 'ws-1',
-          workspaceName: 'Workspace',
-          workspaces: [{ id: 'ws-1', name: 'Workspace' }],
-          activeThread: t1,
-          tabs: [{ id: t1.id, title: t1.title }],
-          selectedId: t1.id,
-          isDraft: false,
-          running: false,
-          prompt: '',
-          attachments: [],
-          totalTokens: 0,
-          dynamicModels: [],
-          onNew: vi.fn(),
-          onSelect,
-          onRename: vi.fn(),
-          onArchive: vi.fn(),
-          onChangePrompt: vi.fn(),
-          onSend: vi.fn(),
-          onStop: vi.fn(),
-          onPickAttachments: vi.fn(),
-          onStageFiles: vi.fn(),
-          onStagePaths: vi.fn(),
-          onRemoveAttachment: vi.fn(),
-          onUpdateConfig: vi.fn(),
-        })
-      )
-    );
-
-    const summary = await screen.findByText(/Teammate inbox/i);
-    fireEvent.click(summary);
-
-    await waitFor(() => {
-      expect(screen.getByText('Finished audit on remote thread.')).toBeInTheDocument();
-      expect(screen.getByText('Historical audit message without thread.')).toBeInTheDocument();
-    });
-
-    const remoteBtn = screen.getByRole('button', { name: /Open thread for message from Reviewer/i });
-    fireEvent.click(remoteBtn);
-    expect(selectThreadListener).toHaveBeenCalledTimes(1);
-    const dispatchedEvent = selectThreadListener.mock.calls[0][0] as CustomEvent;
-    expect(dispatchedEvent.detail).toEqual({ threadId: 'thread-remote-42', mode: 'chat' });
-
-    const localBtn = screen.getByRole('button', { name: /Open thread for message from Planner/i });
-    fireEvent.click(localBtn);
-    expect(onSelect).toHaveBeenCalledWith('agent-t1');
-
-    expect(screen.queryByRole('button', { name: /Legacy Bot/i })).not.toBeInTheDocument();
-
-    window.removeEventListener('kite:select-thread', selectThreadListener);
-  });
-
-  it('auto-hides Teammate inbox strip when the agent has zero messages', async () => {
-    const ipc = await import('../../../lib/ipc');
-    vi.mocked(ipc.invokeCommand).mockImplementation(async (cmd: string) => {
-      if (cmd === 'agent_message_inbox') {
-        return { schemaVersion: 1, profileId: 'agent-1', messages: [], nextCursor: null };
-      }
-      if (cmd === 'agent_messaging_preference') {
-        return { schemaVersion: 1, enabled: true, readOnly: false, revision: '1' };
-      }
-      return null;
-    });
-
-    const t1 = createAgentThread('agent-empty-inbox-t1', 'First Tab');
+    const t1 = createAgentThread('agent-no-inbox-t1', 'First Tab');
     render(
       createElement(
         MotionProvider,
@@ -617,10 +526,9 @@ describe('AgentChatSurface teammate inbox deep-links', () => {
       )
     );
 
-    await waitFor(() => {
-      expect(ipc.invokeCommand).toHaveBeenCalledWith('agent_message_inbox', expect.anything());
-    });
     expect(screen.queryByText(/Teammate inbox/i)).not.toBeInTheDocument();
+    expect(document.querySelector('.agent-inbox-strip')).toBeNull();
+    expect(ipc.invokeCommand).not.toHaveBeenCalledWith('agent_message_inbox', expect.anything());
   });
 
   it('renders voice turns in AgentChatSurface and exits draft hero (T20)', async () => {
@@ -1115,5 +1023,812 @@ describe('AgentChatSurface teammate inbox deep-links', () => {
     expect(transcripts).toHaveLength(1);
     expect(transcripts[0]).toBe(firstTranscript);
     expect(container.querySelector('[data-testid="thread-composer-region"]')).toBe(composerRegion);
+  });
+});
+
+describe('AgentChatSurface inline proactive briefing', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.mocked(ipc.invokeCommand).mockReset();
+    vi.mocked(ipc.invokeCommand).mockResolvedValue(null);
+    resetAppLocaleForTests();
+  });
+
+  const makeProps = (overrides: Record<string, unknown> = {}) => ({
+    agentId: 'agent-1',
+    agentName: 'Builder',
+    engineLabel: 'Claude',
+    workspaceId: 'ws-1',
+    workspaceName: 'Workspace',
+    workspaces: [{ id: 'ws-1', name: 'Workspace' }],
+    activeThread: null,
+    tabs: [],
+    selectedId: null,
+    isDraft: true,
+    running: false,
+    prompt: '',
+    attachments: [],
+    totalTokens: 0,
+    dynamicModels: [],
+    onNew: vi.fn(),
+    onSelect: vi.fn(),
+    onRename: vi.fn(),
+    onArchive: vi.fn(),
+    onChangePrompt: vi.fn(),
+    onSend: vi.fn(),
+    onSendInitial: vi.fn(),
+    onStop: vi.fn(),
+    onPickAttachments: vi.fn(),
+    onStageFiles: vi.fn(),
+    onStagePaths: vi.fn(),
+    onRemoveAttachment: vi.fn(),
+    onUpdateConfig: vi.fn(),
+    ...overrides,
+  });
+
+  it('renders nothing when there are 0 pending Needs You items and 0 suggestions', async () => {
+    vi.mocked(ipc.invokeCommand).mockImplementation(async (cmd) => {
+      if (cmd === 'list_agent_work_items') {
+        return { agentId: 'agent-1', items: [] };
+      }
+      if (cmd === 'list_agent_suggestions') {
+        return { agentId: 'agent-1', suggestions: [], dismissedTitles: [], pendingCount: 0 };
+      }
+      return null;
+    });
+
+    render(createElement(MotionProvider, null, createElement(AgentChatSurface, makeProps())));
+
+    await waitFor(() => {
+      expect(vi.mocked(ipc.invokeCommand)).toHaveBeenCalledWith(
+        'list_agent_suggestions',
+        expect.objectContaining({ agentId: 'agent-1' }),
+      );
+    });
+    expect(screen.queryByTestId('agent-proactive-briefing')).not.toBeInTheDocument();
+  });
+
+  it('prioritizes Needs You over newest Suggestions (max 3 inline), collapses when inspectorVisible && !isDraft, and handles actions', async () => {
+    const onSendInitial = vi.fn();
+    let currentSuggestions = [
+      {
+        id: 'sug-old',
+        agentId: 'agent-1',
+        title: 'Older proposal',
+        why: 'Visible when inline briefing holds up to 3 cards',
+        ask: 'Run older proposal',
+        status: 'pending',
+        createdAtUnixMs: 1000,
+      },
+      {
+        id: 'sug-new',
+        agentId: 'agent-1',
+        title: 'Finish open ODD task',
+        why: 'Closes remaining verification gap',
+        ask: 'Finish the open ODD task now',
+        status: 'pending',
+        createdAtUnixMs: 3000,
+      },
+    ];
+
+    vi.mocked(ipc.invokeCommand).mockImplementation(async (cmd) => {
+      if (cmd === 'list_agent_work_items') {
+        return {
+          agentId: 'agent-1',
+          items: [
+            {
+              id: 'item-1',
+              agentId: 'agent-1',
+              title: 'Choose target branch',
+              question: 'Merge to main or feat?',
+              status: 'needs_you',
+              options: [
+                { id: 'opt-main', label: 'Use main', recommended: true },
+                { id: 'opt-feat', label: 'Keep feat' },
+              ],
+              version: 4,
+              createdAtUnixMs: 2000,
+              updatedAtUnixMs: 2000,
+            },
+          ],
+        };
+      }
+      if (cmd === 'list_agent_suggestions') {
+        return {
+          agentId: 'agent-1',
+          suggestions: currentSuggestions,
+          dismissedTitles: [],
+          pendingCount: currentSuggestions.length,
+        };
+      }
+      if (cmd === 'answer_agent_work_item') {
+        return { item: { id: 'item-1', status: 'working', version: 5 } };
+      }
+      if (cmd === 'accept_agent_suggestion') {
+        return { accepted: true, suggestion: { id: 'sug-new', status: 'accepted' } };
+      }
+      if (cmd === 'dismiss_agent_suggestion') {
+        currentSuggestions = currentSuggestions.filter((s) => s.id !== 'sug-old');
+        return { dismissed: true, dismissedTitles: ['Older proposal'] };
+      }
+      return null;
+    });
+
+    const t1 = createAgentThread('agent-t1', 'Active Thread');
+    const { rerender } = render(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(
+          AgentChatSurface,
+          makeProps({
+            activeThread: t1,
+            tabs: [{ id: t1.id, title: t1.title }],
+            selectedId: t1.id,
+            isDraft: false,
+            inspectorVisible: true,
+            onSendInitial,
+          }),
+        ),
+      ),
+    );
+
+    // Collapsed by default when inspectorVisible && !isDraft
+    const toggle = await screen.findByTestId('agent-proactive-briefing-toggle');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(toggle).toHaveTextContent('1 needs you · 2 proposals');
+
+    // Expanded by default in draft state
+    rerender(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(
+          AgentChatSurface,
+          makeProps({
+            isDraft: true,
+            inspectorVisible: true,
+            onSendInitial,
+          }),
+        ),
+      ),
+    );
+
+    expect(await screen.findByTestId('briefing-needs-you-item-1')).toBeInTheDocument();
+    expect(screen.getByTestId('briefing-suggestion-sug-new')).toBeInTheDocument();
+    expect(screen.getByTestId('briefing-suggestion-sug-old')).toBeInTheDocument();
+
+    // Quick reply on Needs You passes expectedVersion
+    fireEvent.click(screen.getByRole('button', { name: 'Use main' }));
+    await waitFor(() => {
+      expect(vi.mocked(ipc.invokeCommand)).toHaveBeenCalledWith(
+        'answer_agent_work_item',
+        expect.objectContaining({
+          agentId: 'agent-1',
+          itemId: 'item-1',
+          expectedVersion: 4,
+          optionId: 'opt-main',
+        }),
+      );
+    });
+
+    // Start in chat accepts suggestion and submits ask
+    const suggestionCard = screen.getByTestId('briefing-suggestion-sug-new');
+    fireEvent.click(within(suggestionCard).getByRole('button', { name: 'Start in chat' }));
+    await waitFor(() => {
+      expect(vi.mocked(ipc.invokeCommand)).toHaveBeenCalledWith(
+        'accept_agent_suggestion',
+        expect.objectContaining({ agentId: 'agent-1', suggestionId: 'sug-new' }),
+      );
+      expect(onSendInitial).toHaveBeenCalledWith('Finish the open ODD task now');
+    });
+  });
+
+  it('includes current-turn subagent changes in AgentChatSurface ChangedFilesCard', () => {
+    const t1 = createAgentThread('agent-sub-changes', 'Agent With Subagents');
+    t1.items = [
+      {
+        id: 'u1',
+        kind: 'user',
+        text: 'Delegate work',
+        title: null,
+        detail: null,
+        status: null,
+        streaming: false,
+        exitCode: null,
+        createdAtUnixMs: 100,
+        attachments: [],
+      },
+      {
+        id: 'sub-call-1',
+        kind: 'tool',
+        toolKind: 'subagent',
+        title: 'Backend Worker',
+        text: '',
+        detail: null,
+        status: 'completed',
+        streaming: false,
+        exitCode: null,
+        createdAtUnixMs: 110,
+        attachments: [],
+        subagentMeta: {
+          subagentId: 'sub-agent-1',
+          childThreadId: 'child-agent-1',
+          action: 'spawn',
+          role: 'Backend Worker',
+          status: 'completed',
+          stepCount: 1,
+        },
+      },
+    ];
+    t1.subagentRuns = [
+      {
+        subagentId: 'sub-agent-1',
+        parentThreadId: t1.id,
+        parentToolCallId: 'sub-call-1',
+        childThreadId: 'child-agent-1',
+        role: 'Backend Worker',
+        status: 'completed',
+        stepCount: 1,
+        items: [],
+        changedFilesSummary: {
+          filesCount: 2,
+          addedLines: 14,
+          removedLines: 3,
+          paths: ['src/workerA.ts', 'src/workerB.ts'],
+          files: [
+            { path: 'src/workerA.ts', additions: 10, deletions: 2 },
+            { path: 'src/workerB.ts', additions: 4, deletions: 1 },
+          ],
+        },
+        startedAtUnixMs: 110,
+        updatedAtUnixMs: 130,
+      },
+    ];
+
+    render(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(
+          AgentChatSurface,
+          makeProps({
+            activeThread: t1,
+            tabs: [{ id: t1.id, title: t1.title }],
+            selectedId: t1.id,
+            isDraft: false,
+          }),
+        ),
+      ),
+    );
+
+    const card = screen.getByRole('region', { name: '2 changed files' });
+    expect(within(card).getByText('+14')).toBeInTheDocument();
+    expect(within(card).getByText('-3')).toBeInTheDocument();
+  });
+
+  it('keeps briefing collapsed on active threads even with sensitive approvals and mounts agent live approval inline with docked toggle', async () => {
+    window.localStorage.removeItem('kite:approval-placement');
+    vi.mocked(ipc.invokeCommand).mockImplementation(async (cmd) => {
+      if (cmd === 'list_agent_work_items') {
+        return {
+          agentId: 'agent-1',
+          items: [
+            {
+              id: 'item-sens-1',
+              agentId: 'agent-1',
+              title: 'Edit Swarm coordinator',
+              status: 'needs_you',
+              gateKind: 'live_tool_approval',
+              sensitiveModules: ['Swarm'],
+              question: 'Approve Swarm edit?',
+              options: [{ id: 'allow_once', label: 'Approve once', recommended: true }],
+              version: 2,
+              createdAtUnixMs: 2000,
+              updatedAtUnixMs: 2000,
+            },
+          ],
+        };
+      }
+      if (cmd === 'list_agent_suggestions') {
+        return { agentId: 'agent-1', suggestions: [], dismissedTitles: [], pendingCount: 0 };
+      }
+      return null;
+    });
+
+    const openInspectorSpy = vi.fn();
+    const onOpenInspector = (ev: Event) => openInspectorSpy((ev as CustomEvent).detail);
+    window.addEventListener('kite:open-agent-inspector', onOpenInspector);
+
+    const t1 = createAgentThread('agent-apr-1', 'Active Agent Chat');
+    t1.items = [
+      {
+        id: 'u1',
+        kind: 'user',
+        text: 'Inspect repository state',
+        title: null,
+        detail: null,
+        status: null,
+        streaming: false,
+        exitCode: null,
+        createdAtUnixMs: 100,
+        attachments: [],
+      },
+    ];
+    t1.pendingApproval = {
+      id: 'apr-agent-1',
+      toolName: 'shell',
+      title: 'Run tests',
+      detail: 'npx vitest run',
+      risk: 'command',
+      impact: 'Executes test runner',
+    };
+
+    const { container } = render(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(
+          AgentChatSurface,
+          makeProps({
+            activeThread: t1,
+            tabs: [{ id: t1.id, title: t1.title }],
+            selectedId: t1.id,
+            isDraft: false,
+            inspectorVisible: false,
+            onApprovalDecision: vi.fn(),
+          }),
+        ),
+      ),
+    );
+
+    const toggle = await screen.findByTestId('agent-proactive-briefing-toggle');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('briefing-needs-you-item-sens-1')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('agent-proactive-review-in-panel'));
+    expect(openInspectorSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tab: 'items',
+        filter: 'needs_you',
+      }),
+    );
+
+    // Inline approval lives inside the scrollable transcript
+    const inlineSlot = screen.getByTestId('agent-inline-approval-slot');
+    expect(inlineSlot.contains(screen.getByTestId('chat-approval-card'))).toBe(true);
+
+    // Toggle to docked placement above composer
+    fireEvent.click(screen.getByTestId('chat-approval-placement-toggle'));
+    expect(screen.queryByTestId('agent-inline-approval-slot')).not.toBeInTheDocument();
+    expect(
+      container.querySelector('.kite-composer-shell')?.contains(screen.getByTestId('chat-approval-card')),
+    ).toBe(true);
+
+    window.removeEventListener('kite:open-agent-inspector', onOpenInspector);
+    window.localStorage.removeItem('kite:approval-placement');
+  });
+});
+
+describe('AgentChatSurface Voice Mode Parity & Bidirectional Sync (S1, S3, T8)', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests();
+  });
+
+  afterEach(() => {
+    cleanup();
+    voiceSessionStore.stopSession();
+    voiceSessionStore.setInactivityNotice(null);
+    voiceSessionStore.clearThreadVoiceTurns('agent-voice-1');
+    voiceSessionStore.clearThreadVoiceTurns('agent-voice-sync-1');
+    vi.mocked(ipcCore.isTauriEnvironment).mockReturnValue(false);
+    vi.mocked(ipc.invokeCommand).mockReset();
+    vi.mocked(ipc.invokeCommand).mockResolvedValue(null);
+    localStorage.removeItem(VOICE_CALL_RECEIPTS_STORAGE_KEY);
+    resetAppLocaleForTests();
+  });
+
+  const makeVoiceProps = (overrides: Record<string, unknown> = {}) => ({
+    agentId: 'agent-1',
+    agentName: 'Builder',
+    engineLabel: 'Claude',
+    workspaceId: 'ws-1',
+    workspaceName: 'Workspace',
+    workspaces: [{ id: 'ws-1', name: 'Workspace' }],
+    activeThread: null,
+    tabs: [],
+    selectedId: null,
+    isDraft: true,
+    running: false,
+    prompt: '',
+    attachments: [],
+    totalTokens: 0,
+    dynamicModels: [],
+    onNew: vi.fn().mockResolvedValue('agent-voice-1'),
+    onSelect: vi.fn(),
+    onRename: vi.fn(),
+    onArchive: vi.fn(),
+    onChangePrompt: vi.fn(),
+    onSend: vi.fn(),
+    onSendInitial: vi.fn(),
+    onStop: vi.fn(),
+    onPickAttachments: vi.fn(),
+    onStageFiles: vi.fn(),
+    onStagePaths: vi.fn(),
+    onRemoveAttachment: vi.fn(),
+    onUpdateConfig: vi.fn(),
+    ...overrides,
+  });
+
+  it('binds agentId/agentName on startSession, renders VoiceTeleprompterDock, hides VoiceTranscriptCard while active, flushes interim tail on stop, and renders inactivityNotice + VoiceTranscriptCard', async () => {
+    const activeThread = createAgentThread('agent-voice-1', 'Agent Voice Session');
+    activeThread.items = [];
+
+    await saveVoiceCallReceipt({
+      callId: 'call-agent-prev',
+      startedAt: 1000,
+      endedAt: 5000,
+      durationMs: 4000,
+      turnCount: 1,
+      toolsExecuted: [],
+      boundThreadId: 'agent-voice-1',
+      transport: 'cascaded',
+      summaryLead: 'Resumen previo del agente.',
+      summaryPoints: ['Se revisó el estado.', 'Todo limpio.'],
+    });
+
+    const { rerender } = render(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(
+          AgentChatSurface,
+          makeVoiceProps({
+            activeThread,
+            tabs: [{ id: activeThread.id, title: activeThread.title }],
+            selectedId: activeThread.id,
+            isDraft: false,
+          }),
+        ),
+      ),
+    );
+
+    // Prior receipt card renders while voice session is inactive
+    expect(await screen.findByTestId('voice-transcript-card')).toBeInTheDocument();
+
+    // Start Voice Mode -> binds agent identity on voiceSessionStore & shows VoiceTeleprompterDock
+    const startBtn = screen.getByLabelText('Iniciar sesión de voz');
+    await act(async () => {
+      fireEvent.click(startBtn);
+      await Promise.resolve();
+    });
+
+    expect(voiceSessionStore.getSnapshot()).toMatchObject({
+      phase: 'active',
+      boundThreadId: 'agent-voice-1',
+      boundAgentId: 'agent-1',
+      boundAgentName: 'Builder',
+      activeSurface: 'thread',
+    });
+
+    // Hydrate a live teleprompter voice line so VoiceTeleprompterDock reveals content while active
+    act(() => {
+      voiceSessionStore.appendLiveTeleprompterVoice('Analizando el estado del proyecto.', {
+        spokenChars: 10,
+      });
+    });
+
+    expect(screen.getByTestId('voice-teleprompter-dock')).toBeInTheDocument();
+    expect(screen.getByTestId('live-agent-turn')).toBeInTheDocument();
+    expect(screen.queryByTestId('voice-transcript-card')).not.toBeInTheDocument();
+
+    // Also verify draft voice hero renders when in draft state with active voice
+    rerender(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(
+          AgentChatSurface,
+          makeVoiceProps({
+            activeThread,
+            tabs: [{ id: activeThread.id, title: activeThread.title }],
+            selectedId: activeThread.id,
+            isDraft: true,
+          }),
+        ),
+      ),
+    );
+    expect(screen.getByTestId('thread-voice-hero')).toBeInTheDocument();
+    expect(screen.getByTestId('thread-voice-eyebrow')).toHaveTextContent('VOICE SESSION · BUILDER');
+    act(() => {
+      setAppLocale('es');
+    });
+    expect(screen.getByTestId('thread-voice-eyebrow')).toHaveTextContent('SESIÓN DE VOZ · BUILDER');
+    act(() => {
+      setAppLocale('en');
+    });
+
+    // Record a completed voice turn and stop session -> onSessionEnded sets ended boundary & refreshes receipt
+    act(() => {
+      voiceSessionStore.addThreadVoiceTurn('agent-voice-1', {
+        turnId: 'vt-ended-1',
+        userPrompt: 'Revisa los últimos cambios',
+        reply: 'Todo limpio en el workspace.',
+        source: 'voz',
+        createdAt: 2000,
+        completedAt: 2500,
+      });
+      voiceSessionStore.setInactivityNotice('Sesión pausada por inactividad.');
+      voiceSessionStore.stopSession();
+    });
+
+    // Verify flushPendingVoiceTranscriptTail helper preserves trailing partial speech cleanly
+    const flushedTail = flushPendingVoiceTranscriptTail(
+      'Revisa los últimos cambios pendientes',
+      'agent-voice-1',
+      voiceSessionStore.getThreadVoiceTurns('agent-voice-1'),
+      3000
+    );
+    expect(flushedTail).toMatchObject({
+      userPrompt: 'Revisa los últimos cambios pendientes',
+      strategy: 'tail_flush',
+      interrupted: true,
+    });
+
+    // Inactivity notice appears once voice session is inactive and dismisses cleanly
+    const notice = await screen.findByTestId('voice-inactivity-notice');
+    expect(notice).toHaveTextContent('Sesión pausada por inactividad.');
+    fireEvent.click(within(notice).getByRole('button', { name: 'Got it' }));
+    expect(screen.queryByTestId('voice-inactivity-notice')).not.toBeInTheDocument();
+    expect(await screen.findByTestId('voice-transcript-card')).toBeInTheDocument();
+  });
+
+  it('hydrates thread history bidirectionally, invokes sync_voice_turn_to_thread only for unsynced turns, and deduplicates timeline by voiceTurnId', async () => {
+    vi.mocked(ipcCore.isTauriEnvironment).mockReturnValue(true);
+    vi.mocked(ipc.invokeCommand).mockResolvedValue({
+      ok: true,
+      threadId: 'agent-voice-sync-1',
+      voiceTurnId: 'vt-new-2',
+      updated: true,
+    });
+
+    const thread = createAgentThread('agent-voice-sync-1', 'Synced Agent Thread');
+    thread.items = [
+      {
+        id: 'text-u1',
+        kind: 'user',
+        text: 'Primer mensaje de texto',
+        title: null,
+        detail: null,
+        status: null,
+        streaming: false,
+        exitCode: null,
+        createdAtUnixMs: 1000,
+        attachments: [],
+      },
+      {
+        id: 'text-a1',
+        kind: 'assistant',
+        text: 'Respuesta de texto inicial',
+        title: null,
+        detail: null,
+        status: null,
+        streaming: false,
+        exitCode: null,
+        createdAtUnixMs: 1100,
+        attachments: [],
+      },
+      {
+        id: 'persisted-vt-1-user',
+        kind: 'user',
+        text: 'Turno ya sincronizado por voz',
+        title: null,
+        detail: null,
+        status: null,
+        streaming: false,
+        exitCode: null,
+        createdAtUnixMs: 2000,
+        attachments: [],
+        voiceTurnId: 'vt-sync-1',
+      } as ExtendedChatThread['items'][number] & { voiceTurnId: string },
+      {
+        id: 'persisted-vt-1-assistant',
+        kind: 'assistant',
+        text: 'Respuesta ya sincronizada',
+        title: null,
+        detail: null,
+        status: null,
+        streaming: false,
+        exitCode: null,
+        createdAtUnixMs: 2200,
+        attachments: [],
+        voiceTurnId: 'vt-sync-1',
+      } as ExtendedChatThread['items'][number] & { voiceTurnId: string },
+    ];
+
+    // Store both the already-persisted turn (vt-sync-1) and a newly completed voice turn (vt-new-2)
+    voiceSessionStore.addThreadVoiceTurn('agent-voice-sync-1', {
+      turnId: 'vt-sync-1',
+      userPrompt: 'Turno ya sincronizado por voz',
+      reply: 'Respuesta ya sincronizada',
+      source: 'voz',
+      createdAt: 2000,
+      completedAt: 2200,
+    });
+    voiceSessionStore.addThreadVoiceTurn('agent-voice-sync-1', {
+      turnId: 'vt-new-2',
+      userPrompt: 'Nuevo turno por voz',
+      reply: 'Nueva respuesta sincronizable',
+      source: 'voz',
+      strategy: 'cascaded',
+      createdAt: 3000,
+      completedAt: 3400,
+    });
+
+    // Verify mergeTimeline deduplication directly by voiceTurnId
+    const projected = voiceTurnsToChatItems(
+      voiceSessionStore.getThreadVoiceTurns('agent-voice-sync-1')
+    );
+    const merged = mergeTimeline(thread.items, projected);
+    expect(merged.filter((i) => i.text === 'Turno ya sincronizado por voz')).toHaveLength(1);
+    expect(merged.filter((i) => i.text === 'Respuesta ya sincronizada')).toHaveLength(1);
+    expect(merged.filter((i) => i.text === 'Nuevo turno por voz')).toHaveLength(1);
+
+    render(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(
+          AgentChatSurface,
+          makeVoiceProps({
+            activeThread: thread,
+            tabs: [{ id: thread.id, title: thread.title }],
+            selectedId: thread.id,
+            isDraft: false,
+          }),
+        ),
+      ),
+    );
+
+    // Seeded text history + voice turns are hydrated into voiceSessionStore
+    const history = voiceSessionStore.getConversationHistory('agent-voice-sync-1', 8);
+    expect(history.some((m) => m.role === 'user' && m.content === 'Primer mensaje de texto')).toBe(
+      true
+    );
+    expect(history.some((m) => m.role === 'assistant' && m.content === 'Nueva respuesta sincronizable')).toBe(
+      true
+    );
+
+    // sync_voice_turn_to_thread runs for vt-new-2 and skips already-persisted vt-sync-1
+    await waitFor(() => {
+      expect(vi.mocked(ipc.invokeCommand)).toHaveBeenCalledWith(
+        'sync_voice_turn_to_thread',
+        expect.objectContaining({
+          threadId: 'agent-voice-sync-1',
+          voiceTurnId: 'vt-new-2',
+          userPrompt: 'Nuevo turno por voz',
+          assistantReply: 'Nueva respuesta sincronizable',
+        })
+      );
+    });
+    const syncCalls = vi
+      .mocked(ipc.invokeCommand)
+      .mock.calls.filter(([cmd]) => cmd === 'sync_voice_turn_to_thread');
+    expect(syncCalls).toHaveLength(1);
+
+    // Rendered DOM shows persisted voiceTurnId messages once (no duplicates)
+    expect(screen.getAllByText('Turno ya sincronizado por voz')).toHaveLength(1);
+    expect(screen.getAllByText('Respuesta ya sincronizada')).toHaveLength(1);
+    expect(screen.getAllByText('Nuevo turno por voz')).toHaveLength(1);
+  });
+
+  it('renders green unread dot on unselected unread agent tabs and hides it on the selected tab or running/waiting tabs', () => {
+    const tSelected = createAgentThread('agent-tab-sel', 'Selected Chat');
+    const tUnread = createAgentThread('agent-tab-unread', 'Routine: Roadmap Pulse');
+    const tRunning = createAgentThread('agent-tab-run', 'Running Tab');
+
+    render(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(AgentChatSurface, {
+          agentId: 'agent-1',
+          agentName: 'Product Owner',
+          engineLabel: 'Antigravity',
+          workspaceId: 'ws-1',
+          workspaces: [{ id: 'ws-1', name: 'Workspace' }],
+          activeThread: tSelected,
+          tabs: [
+            { id: tSelected.id, title: tSelected.title, unread: true },
+            { id: tUnread.id, title: tUnread.title, unread: true, routineId: 'r-1' },
+            { id: tRunning.id, title: tRunning.title, unread: true, running: true, status: 'running' },
+          ],
+          selectedId: tSelected.id,
+          isDraft: false,
+          running: false,
+          prompt: '',
+          attachments: [],
+          totalTokens: 0,
+          dynamicModels: [],
+          dynamicAgents: [],
+          ensureDynamicAgents: vi.fn(),
+          onNew: vi.fn(),
+          onSelect: vi.fn(),
+          onRename: vi.fn(),
+          onArchive: vi.fn(),
+          onChangePrompt: vi.fn(),
+          onSend: vi.fn(),
+          onSendInitial: vi.fn(),
+          onSetAttachments: vi.fn(),
+          onStop: vi.fn(),
+          onPickAttachments: vi.fn(),
+          onStageFiles: vi.fn(),
+          onStagePaths: vi.fn(),
+          onRemoveAttachment: vi.fn(),
+          onRefreshModels: vi.fn(),
+          onUpdateConfig: vi.fn(),
+          onApprovalDecision: vi.fn(),
+        }),
+      ),
+    );
+
+    expect(screen.queryByTestId(`agent-tab-unread-dot-${tSelected.id}`)).toBeNull();
+    expect(screen.getByTestId(`agent-tab-unread-dot-${tUnread.id}`)).toBeInTheDocument();
+    expect(screen.queryByTestId(`agent-tab-unread-dot-${tRunning.id}`)).toBeNull();
+  });
+
+  it('switches rail statuses, routine notice, and draft hero live between en and es', () => {
+    const tUnread = {
+      ...createAgentThread('agent-tab-unread-i18n', 'Routine Pulse'),
+      items: [],
+      routineId: 'routine-1',
+    };
+
+    render(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(AgentChatSurface, {
+          ...makeVoiceProps({
+            activeThread: tUnread,
+            tabs: [{ id: tUnread.id, title: tUnread.title, unread: true, routineId: 'routine-1' }],
+            selectedId: 'other-tab',
+            isDraft: true,
+          }),
+        }),
+      ),
+    );
+
+    expect(screen.getByText('What should we build?')).toBeInTheDocument();
+    expect(screen.getByText('New reply')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'This chat was created by a routine. Review it here; start a new chat to reply.'
+      )
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open in Thread' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('¿Qué construimos hoy?')).toBeInTheDocument();
+    expect(screen.getByText('Nueva respuesta')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Este chat fue creado por una rutina. Revísalo aquí; inicia un nuevo chat para responder.'
+      )
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Abrir en Hilo' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('What should we build?')).toBeInTheDocument();
   });
 });

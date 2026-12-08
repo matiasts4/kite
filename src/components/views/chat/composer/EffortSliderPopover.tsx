@@ -13,6 +13,24 @@ import { DEFAULT_EFFORT_CHOICES, EFFORT_LABELS } from '../types';
 import { ChevronRightIcon } from '../ChatIcons';
 import { resolveEffortGlyph } from '../effortGlyph';
 import { ComposerControl, ComposerControlChevron } from './ComposerControl';
+import { useMessages } from '../../../../lib/i18n/react';
+import {
+  chatComposerToolsMessages,
+  type ChatComposerToolsKey,
+} from '../../../../lib/i18n/messages/chatComposerTools';
+
+const EFFORT_LABEL_KEYS: Record<string, ChatComposerToolsKey> = {
+  none: 'effortOff',
+  minimal: 'effortMinimal',
+  low: 'effortLow',
+  medium: 'effortMedium',
+  high: 'effortHigh',
+  xhigh: 'effortVeryHigh',
+  'extra-high': 'effortVeryHigh',
+  'very-high': 'effortVeryHigh',
+  max: 'effortMax',
+  ultra: 'effortUltra',
+};
 import {
   anchoredPopoverPositionStyle,
   getAnchoredPopoverCoords,
@@ -57,6 +75,7 @@ export const EffortSliderPopover: React.FC<EffortSliderPopoverProps> = ({
   unlistedReason,
   onChangeEffort,
 }) => {
+  const { locale, t } = useMessages(chatComposerToolsMessages);
   const [isOpen, setIsOpen] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [optimisticIndex, setOptimisticIndex] = useState<number | null>(null);
@@ -72,9 +91,9 @@ export const EffortSliderPopover: React.FC<EffortSliderPopoverProps> = ({
     }
     return [
       ...DEFAULT_EFFORT_CHOICES,
-      { id: 'max', label: 'Max', detail: 'Maximum compute budget and formal verification' },
+      { id: 'max', label: t('effortMax'), detail: t('effortDetailMax') },
     ];
-  }, [declaration.effort]);
+  }, [declaration.effort, t]);
 
   const defaultStepId =
     declaration.defaultEffort ||
@@ -98,8 +117,10 @@ export const EffortSliderPopover: React.FC<EffortSliderPopoverProps> = ({
 
   const displayIndex = optimisticIndex !== null ? optimisticIndex : activeIndex;
   const activeStep = steps[displayIndex] || steps[0];
+  const activeStepLower = activeStep.id.toLowerCase();
+  const activeLabelKey = EFFORT_LABEL_KEYS[activeStepLower];
   const activeLabel =
-    EFFORT_LABELS[activeStep.id.toLowerCase()] || activeStep.label;
+    activeLabelKey ? t(activeLabelKey) : EFFORT_LABELS[activeStepLower] || activeStep.label;
 
   const stepRatio = steps.length > 1 ? displayIndex / (steps.length - 1) : 0.5;
 
@@ -206,9 +227,11 @@ export const EffortSliderPopover: React.FC<EffortSliderPopoverProps> = ({
     onChangeEffort(defaultStepId);
   };
 
-  const glyph = resolveEffortGlyph(steps.map((step) => step.id), effectiveEffortId);
+  const glyph = resolveEffortGlyph(steps.map((step) => step.id), effectiveEffortId, locale);
   const triggerTitle = unlistedReason
-    || (glyph.disabled ? `${modelName} ${glyph.reason}` : `Reasoning effort: ${activeLabel}`);
+    || (glyph.disabled
+      ? `${modelName} ${glyph.reason}`
+      : t('reasoningEffortValueTitle', { label: activeLabel }));
 
   return (
     <>
@@ -216,7 +239,7 @@ export const EffortSliderPopover: React.FC<EffortSliderPopoverProps> = ({
       <ComposerControl
         ref={triggerRef}
         role="combobox"
-        aria-label="Reasoning effort"
+        aria-label={t('reasoningEffort')}
         aria-expanded={isOpen}
         title={triggerTitle}
         disabled={disabled || Boolean(unlistedReason) || glyph.disabled}
@@ -260,7 +283,7 @@ export const EffortSliderPopover: React.FC<EffortSliderPopoverProps> = ({
           <div
             ref={panelRef}
             role="dialog"
-            aria-label="Reasoning effort slider"
+            aria-label={t('reasoningEffortSliderAria')}
             className="kite-floating-card kite-effort-slider-card"
             style={composerMenuStyle(anchoredPopoverPositionStyle(coords))}
           >
@@ -301,8 +324,8 @@ export const EffortSliderPopover: React.FC<EffortSliderPopoverProps> = ({
               {/* Right: Reset Button */}
               <button
                 type="button"
-                title="Reset to default effort"
-                aria-label="Reset to default effort"
+                title={t('resetDefaultEffort')}
+                aria-label={t('resetDefaultEffort')}
                 onClick={handleReset}
                 className="kite-effort-reset-btn"
               >
@@ -315,7 +338,7 @@ export const EffortSliderPopover: React.FC<EffortSliderPopoverProps> = ({
               ref={trackRef}
               role="slider"
               tabIndex={0}
-              aria-label="Reasoning effort"
+              aria-label={t('reasoningEffort')}
               aria-valuemin={0}
               aria-valuemax={steps.length - 1}
               aria-valuenow={displayIndex}

@@ -162,7 +162,12 @@ describe('SETH Voice Mode — Phase 3 (Spanish STT Phonetics, Clause Polarity, S
     const mockProvider: PlannerProvider = {
       id: 'mock-llm',
       plan: vi.fn(async (messages) => {
-        capturedSystemPrompts.push(messages[0]?.content || '');
+        capturedSystemPrompts.push(
+          messages
+            .filter((m: { role: string; content: string }) => m.role === 'system')
+            .map((m: { role: string; content: string }) => m.content)
+            .join('\n\n')
+        );
         if (capturedSystemPrompts.length === 1) {
           return {
             rawText: JSON.stringify({

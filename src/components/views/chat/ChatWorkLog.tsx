@@ -22,6 +22,8 @@ import {
 } from './activityPresentation';
 import { UnifiedDiffView } from './UnifiedDiffView';
 import { openFileInRightDock } from '../../../lib/filePreviewNav';
+import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { chatViewCoreMessages } from '../../../lib/i18n/messages/chatViewCore';
 
 interface ParsedToolMeta {
   titleText: string;
@@ -33,7 +35,7 @@ interface ParsedToolMeta {
   copyTarget: string | null;
 }
 
-function parseToolDisplayMeta(item: ChatItem): ParsedToolMeta {
+function parseToolDisplayMeta(item: ChatItem, locale: AppLocale): ParsedToolMeta {
   const isCommand = item.kind === 'command';
   const rawTitle = item.title || item.toolName || '';
   let serverName = item.serverName || null;
@@ -53,9 +55,9 @@ function parseToolDisplayMeta(item: ChatItem): ParsedToolMeta {
     }
   }
 
-  let formattedTitle = 'Tool execution';
+  let formattedTitle = translate(chatViewCoreMessages, 'toolExecution', undefined, locale);
   if (isCommand) {
-    formattedTitle = 'Run';
+    formattedTitle = translate(chatViewCoreMessages, 'runVerb', undefined, locale);
   } else if (cleanTitle) {
     const humanized = cleanTitle.replace(/^(mcp__|tool__|cmd__)/, '').replace(/_/g, ' ').trim();
     formattedTitle = humanized.charAt(0).toUpperCase() + humanized.slice(1);
@@ -110,6 +112,7 @@ export const ChatWorkEntry: React.FC<{
   running,
   enter = false,
 }) => {
+  const { locale, t } = useMessages(chatViewCoreMessages);
   const [expanded, setExpanded] = useState(false);
   const id = useId();
   const isCommand = item.kind === 'command';
@@ -117,28 +120,32 @@ export const ChatWorkEntry: React.FC<{
     item.status === 'failed' || (item.exitCode !== null && item.exitCode !== undefined && item.exitCode !== 0);
   const isCompleted = item.status === 'completed';
   const isRunning = Boolean(running || item.streaming || item.status === 'running' || item.status === 'inProgress');
-  const traceLabel = activityTraceLabel(item);
+  const traceLabel = activityTraceLabel(item, locale);
   const traceParts = splitTraceLabel(traceLabel);
   const lineRangeLabel = traceLineRangeLabel(item);
-  const statLabel = outputStatLabel(item.text);
+  const statLabel = outputStatLabel(item.text, locale);
   const bodyText = toolExpandedBody(item);
   const openPath = traceFilePath(item);
   const delegatedThreadId = item.delegatedThreadId || null;
   const delegatedLabel = delegatedThreadId
     ? item.delegatedMode === 'agents'
-      ? 'Open agent'
-      : 'Open thread'
+      ? t('openAgent')
+      : t('openThread')
     : null;
   const sidebarFile = opensInFilesSidebar(item);
   const hasText = !sidebarFile && bodyText.length > 0;
-  const meta = parseToolDisplayMeta(item);
+  const meta = parseToolDisplayMeta(item, locale);
   const commandWord = isCommand || meta.toolKind === 'commandExecution' ? commandStatusWord(item) : null;
   const failedMark =
-    commandWord === 'Failed' || commandWord === 'Declined' || commandWord === 'Stopped'
-      ? commandWord
-      : isFailed
-        ? 'Failed'
-        : null;
+    commandWord === 'Failed'
+      ? t('cmdFailed')
+      : commandWord === 'Declined'
+        ? t('cmdDeclined')
+        : commandWord === 'Stopped'
+          ? t('cmdStopped')
+          : isFailed
+            ? t('cmdFailed')
+            : null;
 
   const hasDiff = Boolean(
     item.text && (
@@ -244,7 +251,7 @@ export const ChatWorkEntry: React.FC<{
       {hasText && expanded && (
         <div className="chat-collapsible chat-collapsible--open">
           <div className="chat-collapsible__inner">
-            <section aria-label="Operation details" id={id}>
+            <section aria-label={t('operationDetailsAria')} id={id}>
               {hasDiff ? (
                 <div className="chat-work-entry__diff">
                   <UnifiedDiffView diff={bodyText} filePath={openPath ?? undefined} />
@@ -275,6 +282,7 @@ export const ChatWorkGroup: React.FC<{
   durationSeconds = null,
   defaultExpanded = false,
 }) => {
+  const { locale, t } = useMessages(chatViewCoreMessages);
   const [expanded, setExpanded] = useState(defaultExpanded);
   const groupId = useId();
   if (items.length === 0) return null;
@@ -288,14 +296,16 @@ export const ChatWorkGroup: React.FC<{
   );
   const isLive = Boolean(groupLive || running);
   const settled = !isLive;
-  const summary = summarizeWorkBurst(items);
+  const summary = summarizeWorkBurst(items, locale);
   const durationLine = interrupted
-    ? interruptedTurnLine(durationSeconds ?? burstDurationSeconds(items))
-    : workedForLine(durationSeconds ?? burstDurationSeconds(items));
-  const liveHeadline = liveWorkGroupHeadline(items);
+    ? interruptedTurnLine(durationSeconds ?? burstDurationSeconds(items), locale)
+    : workedForLine(durationSeconds ?? burstDurationSeconds(items), locale);
+  const liveHeadline = liveWorkGroupHeadline(items, locale);
+  const actionsCountLabel =
+    items.length === 1 ? t('actionsOne') : t('actionsMany', { count: items.length });
   const settledHeadline =
-    summary || (items.length === 1 ? activityTraceLabel(items[0]) : `${items.length} actions`);
-  const fallbackLabel = isLive ? 'Working' : `${items.length} ${items.length === 1 ? 'action' : 'actions'}`;
+    summary || (items.length === 1 ? activityTraceLabel(items[0], locale) : actionsCountLabel);
+  const fallbackLabel = isLive ? t('working') : actionsCountLabel;
   const headerLabel = (isLive ? liveHeadline : settledHeadline).trim() || fallbackLabel;
   const visibleItems = expanded ? items : [];
 
@@ -341,7 +351,7 @@ export const ChatWorkGroup: React.FC<{
           ))}
           {isLive ? (
             <div className="chat-work-group__working" role="status">
-              <span className="live-tool-shine chat-activity-shine">Working</span>
+              <span className="live-tool-shine chat-activity-shine">{t('working')}</span>
             </div>
           ) : null}
         </div>

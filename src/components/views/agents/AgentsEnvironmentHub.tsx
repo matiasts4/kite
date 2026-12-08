@@ -26,6 +26,8 @@ import {
   useAgentUpdates,
 } from '../../../lib/agentUpdates';
 import { invokeCommand } from '../../../lib/ipc';
+import { translate, useMessages } from '../../../lib/i18n';
+import { agentShellHubMessages } from '../../../lib/i18n/messages/agentShellHub';
 import {
   installAgentTemplateWithParts,
   listAgentTemplateCatalog,
@@ -102,6 +104,7 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
   onOpenRoutines,
   onClose,
 }) => {
+  const { t } = useMessages(agentShellHubMessages);
   const [uncontrolledTab, setUncontrolledTab] = useState<AgentsHubTab>(tab ?? initialTab);
   const [searchQuery, setSearchQuery] = useState('');
   const [rosterFilter, setRosterFilter] = useState<AgentRosterFilter>('all');
@@ -169,7 +172,7 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
         applyAvailability(res);
       } catch (err) {
         console.warn('[AgentsEnvironmentHub] Engine availability check failed:', err);
-        setEnvNotice('Could not refresh engine availability cleanly.');
+        setEnvNotice(translate(agentShellHubMessages, 'hubAvailabilityError'));
       } finally {
         setProbingEngines(false);
       }
@@ -246,7 +249,7 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
       await setAgentPinned(agent.id, nextPinned);
     } catch (err) {
       console.warn('[AgentsEnvironmentHub] Failed to toggle agent pin:', err);
-      setEnvNotice(`Could not update pin state for ${agent.name}.`);
+      setEnvNotice(translate(agentShellHubMessages, 'hubPinUpdateError', { name: agent.name }));
     }
   };
 
@@ -278,6 +281,7 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
         engine: submission.engine,
         enabledSkillIds: submission.enabledSkillIds,
         enabledRoutineIds: submission.enabledRoutineIds,
+        activateRoutinesOnInstall: submission.activateRoutinesOnInstall,
         confirmedByBuilder: true,
       });
       if (res?.agent) {
@@ -287,7 +291,11 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
       }
     } catch (err: unknown) {
       console.warn('[AgentsEnvironmentHub] Template install failed:', err);
-      setTemplateError(err instanceof Error ? err.message : 'Could not install agent template.');
+      setTemplateError(
+        err instanceof Error
+          ? err.message
+          : translate(agentShellHubMessages, 'hubTemplateInstallError')
+      );
     } finally {
       setInstallingTemplate(false);
     }
@@ -301,7 +309,7 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
         setCopiedEngine((cur) => (cur === engine ? null : cur));
       }, 2000);
     } catch {
-      setEnvNotice(`Copy command manually: ${command}`);
+      setEnvNotice(translate(agentShellHubMessages, 'hubCopyCommandManual', { command }));
     }
   };
 
@@ -317,7 +325,11 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
     try {
       const started = await triggerJob(engine, 'install');
       if (started?.status === 'failed') {
-        const msg = started.error || `Could not install ${getEngineDisplayName(engine)}.`;
+        const msg =
+          started.error ||
+          translate(agentShellHubMessages, 'hubInstallEngineError', {
+            engine: getEngineDisplayName(engine),
+          });
         setInstallErrors((prev) => ({ ...prev, [engine]: msg }));
         setEnvNotice(msg);
       } else if (started?.status === 'succeeded') {
@@ -327,7 +339,9 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
       const msg =
         err instanceof Error && err.message.trim()
           ? err.message
-          : `Could not launch installer for ${getEngineDisplayName(engine)}.`;
+          : translate(agentShellHubMessages, 'hubLaunchInstallerError', {
+              engine: getEngineDisplayName(engine),
+            });
       console.warn('[AgentsEnvironmentHub] start_agent_tool_job failed:', err);
       setInstallErrors((prev) => ({ ...prev, [engine]: msg }));
       setEnvNotice(msg);
@@ -356,10 +370,8 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
           <Users size={15} />
         </span>
         <span className="pane-titlebar__copy">
-          <strong id="agents-hub-title">Agents Workspace</strong>
-          <small>
-            Manage sidebar visibility, launch templates, and configure engines and subagent policies.
-          </small>
+          <strong id="agents-hub-title">{t('hubTitle')}</strong>
+          <small>{t('hubSubtitle')}</small>
         </span>
         <div className="agents-hub__header-actions">
           <button
@@ -368,14 +380,14 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
             onClick={onCreateCustomAgent}
           >
             <Plus size={14} aria-hidden="true" />
-            <span>New Agent</span>
+            <span>{t('newAgent')}</span>
           </button>
           {onClose && agents.length > 0 && (
             <button
               type="button"
               className="chrome-button"
-              aria-label="Back to agent workspace"
-              title="Back to agent chat"
+              aria-label={t('hubBackToWorkspaceAria')}
+              title={t('hubBackToChatTitle')}
               onClick={onClose}
             >
               <X size={14} aria-hidden="true" />
@@ -385,7 +397,7 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
       </header>
 
       <div className="agents-hub__nav">
-        <div className="agents-hub__tabs" role="tablist" aria-label="Agents workspace sections">
+        <div className="agents-hub__tabs" role="tablist" aria-label={t('hubSectionsAria')}>
           <button
             type="button"
             role="tab"
@@ -394,7 +406,7 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
             onClick={() => handleSelectTab('agents')}
           >
             <Users size={14} aria-hidden="true" />
-            <span>My Agents</span>
+            <span>{t('hubTabMyAgents')}</span>
             <span className="agents-hub__tab-count">{agents.length}</span>
           </button>
           <button
@@ -405,7 +417,7 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
             onClick={() => handleSelectTab('templates')}
           >
             <LayoutTemplate size={14} aria-hidden="true" />
-            <span>Templates</span>
+            <span>{t('hubTabTemplates')}</span>
           </button>
           <button
             type="button"
@@ -415,13 +427,13 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
             onClick={() => handleSelectTab('environment')}
           >
             <SlidersHorizontal size={14} aria-hidden="true" />
-            <span>Environment</span>
+            <span>{t('hubTabEnvironment')}</span>
           </button>
         </div>
 
-        <div className="agents-hub__policy-inline" aria-label="Sidebar display mode">
-          <span className="agents-hub__policy-label">Sidebar:</span>
-          <div className="agents-hub__segmented" role="group" aria-label="Sidebar agent display policy">
+        <div className="agents-hub__policy-inline" aria-label={t('hubSidebarPolicyAria')}>
+          <span className="agents-hub__policy-label">{t('hubSidebarLabel')}</span>
+          <div className="agents-hub__segmented" role="group" aria-label={t('hubSidebarGroupAria')}>
             <button
               type="button"
               aria-pressed={visibilityMode === 'auto'}
@@ -430,7 +442,7 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
               }`}
               onClick={() => handleVisibilityModeChange('auto')}
             >
-              Auto (Top 3)
+              {t('hubPolicyAutoShort')}
             </button>
             <button
               type="button"
@@ -440,7 +452,7 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
               }`}
               onClick={() => handleVisibilityModeChange('pinned-only')}
             >
-              Pinned Only
+              {t('hubPolicyPinnedOnly')}
             </button>
           </div>
         </div>
@@ -453,17 +465,17 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
       )}
 
       {activeTab === 'agents' && (
-        <div className="agents-hub__body" role="tabpanel" aria-label="My Agents">
+        <div className="agents-hub__body" role="tabpanel" aria-label={t('hubTabMyAgents')}>
           <div className="agents-hub__toolbar">
             <input
               type="search"
               className="ui-field agents-hub__search"
-              aria-label="Filter agents"
-              placeholder="Search agents by name, engine, or role…"
+              aria-label={t('hubFilterAgentsAria')}
+              placeholder={t('hubSearchPlaceholder')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
-            <div className="agents-hub__filters" role="group" aria-label="Roster filter">
+            <div className="agents-hub__filters" role="group" aria-label={t('hubRosterFilterAria')}>
               {(['all', 'pinned', 'hidden'] as const).map((filterKey) => {
                 const count =
                   filterKey === 'all'
@@ -472,7 +484,11 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
                       ? pinnedCount
                       : visibleHiddenCount;
                 const label =
-                  filterKey === 'all' ? 'All' : filterKey === 'pinned' ? 'Pinned' : 'Hidden';
+                  filterKey === 'all'
+                    ? t('all')
+                    : filterKey === 'pinned'
+                      ? t('hubFilterPinned')
+                      : t('hubFilterHidden');
                 return (
                   <button
                     key={filterKey}
@@ -496,7 +512,7 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
                 onClick={() => unhideAllSidebarAgents()}
               >
                 <Eye size={13} aria-hidden="true" />
-                <span>Show all hidden</span>
+                <span>{t('hubShowAllHidden')}</span>
               </button>
             )}
           </div>
@@ -505,12 +521,12 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
             <div className="agents-hub__empty">
               <p>
                 {agents.length === 0
-                  ? 'No agents created yet. Pick a template or create one from scratch.'
+                  ? t('hubEmptyNoAgents')
                   : rosterFilter === 'pinned'
-                    ? 'No pinned agents yet. Pin your favorites to keep them highlighted in the sidebar.'
+                    ? t('hubEmptyNoPinned')
                     : rosterFilter === 'hidden'
-                      ? 'No agents are hidden from the sidebar.'
-                      : 'No agents matched your filter.'}
+                      ? t('hubEmptyNoHidden')
+                      : t('hubEmptyNoMatch')}
               </p>
               {agents.length === 0 && (
                 <button
@@ -519,7 +535,7 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
                   onClick={() => handleSelectTab('templates')}
                 >
                   <Sparkles size={14} aria-hidden="true" />
-                  <span>Browse Templates</span>
+                  <span>{t('browseTemplates')}</span>
                 </button>
               )}
             </div>
@@ -545,22 +561,22 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
                           <span className="agents-hub__engine-pill">{engineName}</span>
                           {installed === false && (
                             <span className="agents-hub__state-pill agents-hub__state-pill--warn">
-                              Missing engine
+                              {t('hubStateMissingEngine')}
                             </span>
                           )}
                           {agent.pinned && !isHidden && (
                             <span className="agents-hub__state-pill agents-hub__state-pill--accent">
-                              Pinned
+                              {t('hubStatePinned')}
                             </span>
                           )}
                           {isHidden && (
                             <span className="agents-hub__state-pill agents-hub__state-pill--muted">
-                              Hidden in sidebar
+                              {t('hubStateHiddenInSidebar')}
                             </span>
                           )}
                         </div>
                         <p className="agents-hub__card-desc">
-                          {summary || 'No description yet. Open Configure to define instructions and skills.'}
+                          {summary || t('hubCardNoDescription')}
                         </p>
                       </div>
                     </div>
@@ -569,11 +585,11 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
                       <button
                         type="button"
                         className="agents-hub__action-btn"
-                        aria-label={`Chat with ${agent.name}`}
+                        aria-label={t('hubActionChatAria', { name: agent.name })}
                         onClick={() => onOpenAgentChat(agent.id)}
                       >
                         <MessageSquare size={13} aria-hidden="true" />
-                        <span>Chat</span>
+                        <span>{t('chat')}</span>
                       </button>
                       <button
                         type="button"
@@ -583,13 +599,13 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
                         }`}
                         aria-label={
                           agent.pinned && !isHidden
-                            ? `Unpin ${agent.name} from sidebar`
-                            : `Pin ${agent.name} to sidebar`
+                            ? t('hubActionUnpinAria', { name: agent.name })
+                            : t('hubActionPinAria', { name: agent.name })
                         }
                         onClick={() => void handlePinToggle(agent)}
                       >
                         <Pin size={13} aria-hidden="true" />
-                        <span>{agent.pinned && !isHidden ? 'Pinned' : 'Pin'}</span>
+                        <span>{agent.pinned && !isHidden ? t('hubStatePinned') : t('hubActionPinLabel')}</span>
                       </button>
                       <button
                         type="button"
@@ -599,8 +615,8 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
                         }`}
                         aria-label={
                           isHidden
-                            ? `Show ${agent.name} in sidebar`
-                            : `Hide ${agent.name} from sidebar`
+                            ? t('hubActionShowAria', { name: agent.name })
+                            : t('hubActionHideAria', { name: agent.name })
                         }
                         onClick={() => void handleHideToggle(agent)}
                       >
@@ -609,23 +625,23 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
                         ) : (
                           <EyeOff size={13} aria-hidden="true" />
                         )}
-                        <span>{isHidden ? 'Show' : 'Hide'}</span>
+                        <span>{isHidden ? t('hubActionShowLabel') : t('hubActionHideLabel')}</span>
                       </button>
                       <button
                         type="button"
                         className="agents-hub__action-btn"
-                        aria-label={`Configure ${agent.name}`}
+                        aria-label={t('hubActionConfigureAria', { name: agent.name })}
                         onClick={() => onOpenAgentSettings(agent.id)}
                       >
                         <Settings size={13} aria-hidden="true" />
-                        <span>Configure</span>
+                        <span>{t('hubActionConfigureLabel')}</span>
                       </button>
                       {onDeleteAgent && (
                         <button
                           type="button"
                           className="agents-hub__action-btn agents-hub__action-btn--danger"
-                          aria-label={`Delete ${agent.name}`}
-                          title={`Delete ${agent.name}`}
+                          aria-label={t('hubActionDeleteAria', { name: agent.name })}
+                          title={t('hubActionDeleteAria', { name: agent.name })}
                           onClick={() => void onDeleteAgent(agent.id)}
                         >
                           <Trash2 size={13} aria-hidden="true" />
@@ -644,7 +660,7 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
         <div
           className="agents-hub__body agents-hub__body--gallery"
           role="tabpanel"
-          aria-label="Templates"
+          aria-label={t('hubTabTemplates')}
         >
           <AgentTemplatesGallery
             templates={catalogTemplates}
@@ -658,19 +674,20 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
       )}
 
       {activeTab === 'environment' && (
-        <div className="agents-hub__body" role="tabpanel" aria-label="Environment">
+        <div className="agents-hub__body" role="tabpanel" aria-label={t('hubTabEnvironment')}>
           <div className="agents-hub__env-grid">
             <section className="agents-hub__env-card">
               <div className="agents-hub__env-head">
                 <div>
-                  <h3>Sidebar Display Policy</h3>
-                  <p>
-                    Control whether the Thread sidebar automatically surfaces your top 3 priority
-                    agents or strictly shows agents you pinned.
-                  </p>
+                  <h3>{t('hubEnvPolicyTitle')}</h3>
+                  <p>{t('hubEnvPolicySubtitle')}</p>
                 </div>
                 <span className="agents-hub__metrics">
-                  {agents.length} total · {pinnedCount} pinned · {visibleHiddenCount} hidden
+                  {t('hubEnvMetrics', {
+                    total: agents.length,
+                    pinned: pinnedCount,
+                    hidden: visibleHiddenCount,
+                  })}
                 </span>
               </div>
               <div className="agents-hub__policy-options">
@@ -682,8 +699,8 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
                   }`}
                   onClick={() => handleVisibilityModeChange('auto')}
                 >
-                  <strong>Auto (Top 3 Priority)</strong>
-                  <span>Shows pinned, active, and recent agents capped to 3 collapsed rows.</span>
+                  <strong>{t('hubEnvAutoLongTitle')}</strong>
+                  <span>{t('hubEnvAutoLongDesc')}</span>
                 </button>
                 <button
                   type="button"
@@ -693,8 +710,8 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
                   }`}
                   onClick={() => handleVisibilityModeChange('pinned-only')}
                 >
-                  <strong>Pinned Only</strong>
-                  <span>Keeps only explicitly pinned agents in the sidebar while hiding the rest.</span>
+                  <strong>{t('hubPolicyPinnedOnly')}</strong>
+                  <span>{t('hubEnvPinnedLongDesc')}</span>
                 </button>
               </div>
             </section>
@@ -702,11 +719,8 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
             <section className="agents-hub__env-card">
               <div className="agents-hub__env-head">
                 <div>
-                  <h3>Workspace Orchestration & Runtime Settings</h3>
-                  <p>
-                    Jump to multi-agent rooms, scheduled routines, or global subagent model stack
-                    and concurrency settings.
-                  </p>
+                  <h3>{t('hubEnvOrchestrationTitle')}</h3>
+                  <p>{t('hubEnvOrchestrationSubtitle')}</p>
                 </div>
               </div>
               <div className="agents-hub__shortcuts">
@@ -717,8 +731,8 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
                 >
                   <SlidersHorizontal size={15} aria-hidden="true" />
                   <div>
-                    <strong>Subagent Stack & Models</strong>
-                    <span>Configure delegation model, override policy, and heavy process caps.</span>
+                    <strong>{t('hubEnvSubagentStackTitle')}</strong>
+                    <span>{t('hubEnvSubagentStackDesc')}</span>
                   </div>
                 </button>
                 {onOpenRooms && (
@@ -729,8 +743,8 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
                   >
                     <Users size={15} aria-hidden="true" />
                     <div>
-                      <strong>Group Rooms</strong>
-                      <span>Coordinate multi-agent conversations in shared rooms.</span>
+                      <strong>{t('hubEnvGroupRoomsTitle')}</strong>
+                      <span>{t('hubEnvGroupRoomsDesc')}</span>
                     </div>
                   </button>
                 )}
@@ -742,8 +756,8 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
                   >
                     <Clock size={15} aria-hidden="true" />
                     <div>
-                      <strong>Routines & Schedules</strong>
-                      <span>Manage recurring prompts, triggers, and automated runs.</span>
+                      <strong>{t('hubEnvRoutinesTitle')}</strong>
+                      <span>{t('hubEnvRoutinesDesc')}</span>
                     </div>
                   </button>
                 )}
@@ -753,8 +767,8 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
             <section className="agents-hub__env-card agents-hub__env-card--wide">
               <div className="agents-hub__env-head">
                 <div>
-                  <h3>Available Agent Engines</h3>
-                  <p>Local CLI runtimes discovered for agents and templates.</p>
+                  <h3>{t('hubEnvEnginesTitle')}</h3>
+                  <p>{t('hubEnvEnginesSubtitle')}</p>
                 </div>
                 <button
                   type="button"
@@ -763,7 +777,7 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
                   onClick={() => void refreshAvailability(true)}
                 >
                   <RefreshCw size={13} aria-hidden="true" />
-                  <span>{probingEngines ? 'Checking…' : 'Refresh Engines'}</span>
+                  <span>{probingEngines ? t('hubEnvCheckingEngines') : t('hubEnvRefreshEngines')}</span>
                 </button>
               </div>
               <div className="agents-hub__engine-grid">
@@ -776,24 +790,26 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
                   const isRunning = Boolean(startingEngines[engineId]) || job?.status === 'running';
                   const errorMsg =
                     installErrors[engineId] ||
-                    (job?.status === 'failed' ? job.error || 'Installation failed.' : null);
+                    (job?.status === 'failed'
+                      ? job.error || t('hubEngineInstallFailedDefault')
+                      : null);
                   const isFailed = !isRunning && Boolean(errorMsg);
                   const isCopied = copiedEngine === engineId;
 
                   const statusText =
                     installed === true
-                      ? 'Installed'
+                      ? t('hubEngineStatusInstalled')
                       : installed === false
                         ? isRunning
-                          ? 'Installing…'
+                          ? t('hubEngineStatusInstalling')
                           : isFailed
-                            ? 'Install failed'
+                            ? t('hubEngineStatusFailed')
                             : installSupport === 'manual'
-                              ? 'Manual setup'
+                              ? t('hubEngineStatusManual')
                               : installSupport === 'unavailable'
-                                ? 'Unavailable'
-                                : 'Not installed'
-                        : 'Unknown';
+                                ? t('hubEngineStatusUnavailable')
+                                : t('hubEngineStatusNotInstalled')
+                        : t('hubEngineStatusUnknown');
 
                   const statusClass =
                     installed === true
@@ -833,17 +849,17 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
                                       className="agents-hub__spin"
                                       aria-hidden="true"
                                     />
-                                    <span>Installing…</span>
+                                    <span>{t('hubEngineStatusInstalling')}</span>
                                   </>
                                 ) : isFailed ? (
                                   <>
                                     <RefreshCw size={12} aria-hidden="true" />
-                                    <span>Retry</span>
+                                    <span>{t('hubEngineRetry')}</span>
                                   </>
                                 ) : (
                                   <>
                                     <Download size={12} aria-hidden="true" />
-                                    <span>Install</span>
+                                    <span>{t('hubEngineInstall')}</span>
                                   </>
                                 )}
                               </button>
@@ -853,25 +869,25 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
                               <button
                                 type="button"
                                 className="agents-hub__action-btn"
-                                title={`Copy: ${installCmd}`}
+                                title={t('hubEngineCopyTitle', { command: installCmd })}
                                 onClick={() => void handleCopyInstallCommand(engineId, installCmd)}
                               >
                                 {isCopied ? (
                                   <>
                                     <Check size={12} aria-hidden="true" />
-                                    <span>Copied</span>
+                                    <span>{t('copied')}</span>
                                   </>
                                 ) : (
                                   <>
                                     <Copy size={12} aria-hidden="true" />
-                                    <span>Copy cmd</span>
+                                    <span>{t('hubEngineCopyCmd')}</span>
                                   </>
                                 )}
                               </button>
                             )}
                             {installSupport === 'manual' && !installCmd && (
                               <span className="agents-hub__engine-badge" title={installHint}>
-                                Docs
+                                {t('hubEngineDocs')}
                               </span>
                             )}
                           </div>

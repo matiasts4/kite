@@ -17,6 +17,7 @@ import {
 import * as ipc from '../../../lib/ipc';
 import * as templateIpc from '../../../lib/ipc/agentTemplates';
 import * as settingsNav from '../../../lib/settingsNav';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 vi.mock('../../../lib/ipc', () => ({
   invokeCommand: vi.fn(),
@@ -49,6 +50,7 @@ describe('AgentsEnvironmentHub', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetAgentUpdatesForTest();
+    resetAppLocaleForTests();
     window.localStorage.removeItem(SIDEBAR_AGENT_VISIBILITY_STORAGE_KEY);
     window.localStorage.removeItem(SIDEBAR_HIDDEN_AGENTS_STORAGE_KEY);
     vi.mocked(ipc.invokeCommand).mockImplementation(async (cmd: string) => {
@@ -75,6 +77,7 @@ describe('AgentsEnvironmentHub', () => {
   afterEach(() => {
     cleanup();
     resetAgentUpdatesForTest();
+    resetAppLocaleForTests();
     window.localStorage.removeItem(SIDEBAR_AGENT_VISIBILITY_STORAGE_KEY);
     window.localStorage.removeItem(SIDEBAR_HIDDEN_AGENTS_STORAGE_KEY);
   });
@@ -375,5 +378,42 @@ describe('AgentsEnvironmentHub', () => {
       expect(within(findCard('Codex')).getByText('Installed')).toBeInTheDocument();
     });
     void AGENT_TOOL_JOB_EVENT;
+  });
+
+  it('switches Hub tabs, sidebar policy labels, and engine statuses live between en and es', async () => {
+    render(
+      <AgentsEnvironmentHub
+        agents={[makeAgent({ id: 'a-1', name: 'Orion', pinned: true })]}
+        onOpenAgentChat={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+        onCreateCustomAgent={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Agents Workspace')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /My Agents/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Templates/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Environment/i })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Espacio de trabajo de Agentes')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Mis agentes/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Plantillas/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Entorno/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Nuevo agente/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Entorno/i }));
+    expect(screen.getByText('Política de visualización de la barra lateral')).toBeInTheDocument();
+    expect(screen.getByText('Motores de agentes disponibles')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('Agents Workspace')).toBeInTheDocument();
+    expect(screen.getByText('Sidebar Display Policy')).toBeInTheDocument();
   });
 });

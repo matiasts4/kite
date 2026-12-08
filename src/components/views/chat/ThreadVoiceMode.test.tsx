@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n/core';
 import { ChatComposer } from './ChatComposer';
 import { ChatItemRow } from './ChatItemRow';
 import {
@@ -36,6 +37,14 @@ vi.mock('../../../lib/ipc', async (importOriginal) => {
       return {};
     }),
   };
+});
+
+beforeEach(() => {
+  resetAppLocaleForTests('es');
+});
+
+afterEach(() => {
+  resetAppLocaleForTests();
 });
 
 vi.mock('../../../lib/operator/operatorConfig', async (importOriginal) => {
@@ -171,6 +180,7 @@ describe('Thread Voice Mode — Integration & Surface Tests', () => {
   });
 
   it('pauses continuous voice microphone during one-shot dictation and resumes after (S1)', async () => {
+    resetAppLocaleForTests('en');
     // Continuous voice session is active in the background (e.g. on orb surface)
     voiceSessionStore.startSession(null, 'orb');
     expect(voiceSessionStore.getSnapshot().isPausedForDictation).toBe(false);
@@ -348,6 +358,7 @@ describe('Thread Voice Mode — Integration & Surface Tests', () => {
   });
 
   it('projects spawn_subagent as canonical SubagentActivityCard and keeps delegated thread/agent navigation links (S4, S5, S10)', () => {
+    resetAppLocaleForTests('en');
     const items = voiceTurnsToChatItems([
       {
         turnId: 'vt-del-1',
@@ -427,6 +438,17 @@ describe('Thread Voice Mode — Integration & Surface Tests', () => {
       { threadId: 'agent-thread-202', mode: 'agents' },
       { threadId: 'top-thread-303', mode: 'chat' },
     ]);
+  });
+
+  it('switches Voice Mode composer controls live between en and es', () => {
+    resetAppLocaleForTests('en');
+    render(<ChatComposer {...baseComposerProps} />);
+    expect(screen.getByLabelText('Start voice session')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+    expect(screen.getByLabelText('Iniciar sesión de voz')).toBeInTheDocument();
   });
 
   it('unwraps confirm_proposal delegated spawn_subagent receipts, groups parallel voice subagents into subagentGroup, and projects unmatched live SubagentRuns (S5)', () => {

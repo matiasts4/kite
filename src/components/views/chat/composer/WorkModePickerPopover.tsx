@@ -10,6 +10,8 @@ import {
 } from './anchoredPosition';
 import type { DriverChoice } from '../../../../lib/session/types';
 import type { ChatMode } from '../types';
+import { useMessages } from '../../../../lib/i18n/react';
+import { chatComposerToolsMessages } from '../../../../lib/i18n/messages/chatComposerTools';
 
 export interface WorkModePickerPopoverProps {
   workModes?: DriverChoice[];
@@ -35,6 +37,7 @@ export const WorkModePickerPopover: React.FC<WorkModePickerPopoverProps> = ({
   disabled = false,
   onSelectWorkMode,
 }) => {
+  const { t } = useMessages(chatComposerToolsMessages);
   const [isOpen, setIsOpen] = useState(false);
   const [coords, setCoords] = useState<PopoverCoords | null>(null);
 
@@ -42,12 +45,36 @@ export const WorkModePickerPopover: React.FC<WorkModePickerPopoverProps> = ({
   const panelRef = useRef<HTMLDivElement | null>(null);
 
   const effectiveChoices = useMemo<DriverChoice[]>(() => {
-    if (workModes && workModes.length > 0) return workModes;
+    if (workModes && workModes.length > 0) {
+      return workModes.map((choice) => {
+        if (choice.id === 'build' && choice.label === 'Build') {
+          return {
+            ...choice,
+            label: t('workModeBuildLabel'),
+            detail:
+              choice.detail === 'Works with the permission mode below'
+                ? t('workModeBuildDetail')
+                : choice.detail,
+          };
+        }
+        if (choice.id === 'plan' && choice.label === 'Plan') {
+          return {
+            ...choice,
+            label: t('workModePlanLabel'),
+            detail:
+              choice.detail === 'Reads and plans, changes nothing'
+                ? t('workModePlanDetail')
+                : choice.detail,
+          };
+        }
+        return choice;
+      });
+    }
     return [
-      { id: 'build', label: 'Build', detail: 'Works with the permission mode below', plan: false } as DriverChoice,
-      { id: 'plan', label: 'Plan', detail: 'Reads and plans, changes nothing', plan: true } as DriverChoice,
+      { id: 'build', label: t('workModeBuildLabel'), detail: t('workModeBuildDetail'), plan: false } as DriverChoice,
+      { id: 'plan', label: t('workModePlanLabel'), detail: t('workModePlanDetail'), plan: true } as DriverChoice,
     ];
-  }, [workModes]);
+  }, [workModes, t]);
 
   const activeChoice = useMemo<DriverChoice>(() => {
     if (currentAgent) {
@@ -111,9 +138,9 @@ export const WorkModePickerPopover: React.FC<WorkModePickerPopoverProps> = ({
       <ComposerControl
         ref={triggerRef}
         role="combobox"
-        aria-label="Work mode and agent"
+        aria-label={t('workModeAndAgentAria')}
         aria-expanded={isOpen}
-        title={`Work mode: ${activeChoice.label}${activeChoice.detail ? ` (${activeChoice.detail})` : ''}`}
+        title={`${t('workModeTitle', { label: activeChoice.label })}${activeChoice.detail ? ` (${activeChoice.detail})` : ''}`}
         disabled={disabled}
         data-state={isOpen ? 'open' : 'closed'}
         active={isPlanMode}
@@ -136,7 +163,7 @@ export const WorkModePickerPopover: React.FC<WorkModePickerPopoverProps> = ({
           <div
             ref={panelRef}
             role="dialog"
-            aria-label="Select Work Mode or Agent"
+            aria-label={t('selectWorkModeOrAgentAria')}
             className="kite-floating-card kite-context-menu"
             style={composerMenuStyle(anchoredPopoverPositionStyle(coords, PANEL_WIDTH))}
           >
@@ -150,7 +177,7 @@ export const WorkModePickerPopover: React.FC<WorkModePickerPopoverProps> = ({
                 letterSpacing: '0.05em',
               }}
             >
-              Work Modes & Agents
+              {t('workModesAndAgentsHeading')}
             </div>
 
             <div className="kite-context-menu-list">

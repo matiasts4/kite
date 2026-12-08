@@ -1,5 +1,6 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen, fireEvent } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import {
   AgentAvatarCustomizer,
   ACCESSORIES,
@@ -14,6 +15,14 @@ import {
 import type { AvatarChoice } from '../../AgentAvatar';
 
 describe('AgentAvatarCustomizer (Companion Studio)', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests();
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
+
   it('preserves exported geometry constants and helper', () => {
     expect(FORMS.length).toBe(8);
     expect(EYES.length).toBe(5);
@@ -118,5 +127,40 @@ describe('AgentAvatarCustomizer (Companion Studio)', () => {
     expect(resetBtn).not.toBeDisabled();
     fireEvent.click(resetBtn);
     expect(onResetAvatar).toHaveBeenCalledTimes(1);
+  });
+
+  it('updates avatar studio labels and options live when switching between en and es', () => {
+    render(
+      <AgentAvatarCustomizer
+        effectiveId="agent-orion"
+        customAvatar={null}
+        onUpdateAvatar={vi.fn()}
+        onResetAvatar={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Face')).toBeInTheDocument();
+    expect(screen.getByText('Generated')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Customize' }));
+    expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Shuffle' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Apariencia')).toBeInTheDocument();
+    expect(screen.getByText('Generado')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Listo' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Aleatorio' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Trabajando' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cápsula' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('Face')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
   });
 });

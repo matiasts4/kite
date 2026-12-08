@@ -2,6 +2,8 @@ import React, { useState, useRef, useEffect, useLayoutEffect, useReducer, useCal
 import { createPortal } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
 import { invokeCommand, isTauriEnvironment } from '../../../lib/ipc';
+import { translate, useMessages } from '../../../lib/i18n';
+import { agentMemoryAutopilotMessages } from '../../../lib/i18n/messages/agentMemoryAutopilot';
 import { BrandLogo, getEngineDisplayName } from './engineMetadata';
 import './agent-auto.css';
 
@@ -70,7 +72,7 @@ const initialState: State = {
   task: '',
   phase: 'off',
   menuOpen: false,
-  detail: 'Auto is off.',
+  detail: '',
 };
 
 function autoPilotReducer(state: State, action: Action): State {
@@ -164,20 +166,52 @@ const ChevronLeftIcon = ({ size = 10, strokeWidth = 2.5 }: { size?: number; stro
   </svg>
 );
 
+type AutoMessageKey = keyof typeof agentMemoryAutopilotMessages.en;
+
 interface AutoModeDef {
   id: AutoPilotMode;
-  label: string;
-  detail: string;
-  chip: string;
+  labelKey: AutoMessageKey;
+  detailKey: AutoMessageKey;
+  chipKey: AutoMessageKey;
   glyph: React.FC<{ size?: number; className?: string }>;
 }
 
-const MODES: AutoModeDef[] = [
-  { id: 'complete', label: 'Complete', detail: 'Finish what this agent started.', chip: 'Complete', glyph: CheckCircleIcon },
-  { id: 'dream', label: 'Dream', detail: 'Keep building — Auto picks what’s next.', chip: 'Dream', glyph: SparklesIcon },
-  { id: 'harden', label: 'Harden', detail: 'Run the project’s checks, fix failures.', chip: 'Harden', glyph: ShieldIcon },
-  { id: 'review', label: 'Review', detail: 'Read the diff and fix the defects.', chip: 'Review', glyph: SearchIcon },
-  { id: 'task', label: 'Custom task', detail: 'Type the goal; Auto drives to it.', chip: 'Auto', glyph: TextCursorInputIcon },
+const MODE_DEFS: AutoModeDef[] = [
+  {
+    id: 'complete',
+    labelKey: 'autoModeCompleteLabel',
+    detailKey: 'autoModeCompleteDetail',
+    chipKey: 'autoModeCompleteChip',
+    glyph: CheckCircleIcon,
+  },
+  {
+    id: 'dream',
+    labelKey: 'autoModeDreamLabel',
+    detailKey: 'autoModeDreamDetail',
+    chipKey: 'autoModeDreamChip',
+    glyph: SparklesIcon,
+  },
+  {
+    id: 'harden',
+    labelKey: 'autoModeHardenLabel',
+    detailKey: 'autoModeHardenDetail',
+    chipKey: 'autoModeHardenChip',
+    glyph: ShieldIcon,
+  },
+  {
+    id: 'review',
+    labelKey: 'autoModeReviewLabel',
+    detailKey: 'autoModeReviewDetail',
+    chipKey: 'autoModeReviewChip',
+    glyph: SearchIcon,
+  },
+  {
+    id: 'task',
+    labelKey: 'autoModeTaskLabel',
+    detailKey: 'autoModeTaskDetail',
+    chipKey: 'autoModeTaskChip',
+    glyph: TextCursorInputIcon,
+  },
 ];
 
 export function formatMmSs(totalSecs: number): string {
@@ -214,8 +248,10 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
   onSubmitThreadPrompt,
   readOnly = false,
 }) => {
+  const { t } = useMessages(agentMemoryAutopilotMessages);
   const [state, dispatch] = useReducer(autoPilotReducer, initialState);
   const { mode, task, phase, menuOpen, detail } = state;
+  const resolvedDetail = detail || t('autoDetailOff');
   const [customTaskOpen, setCustomTaskOpen] = useState(false);
   const [maxTurns, setMaxTurns] = useState<number>(12);
   const [maxWallClockMins, setMaxWallClockMins] = useState<number>(20);
@@ -300,7 +336,14 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
   const engineName = getEngineDisplayName(profile.engine);
   const isEngaged = phase === 'watching' || phase === 'thinking' || phase === 'waiting';
   const isTerminalDoneOrStuck = phase === 'done' || phase === 'stuck';
-  const currentModeDef = MODES.find((m) => m.id === mode) ?? MODES[0];
+  const modes = MODE_DEFS.map((m) => ({
+    id: m.id,
+    label: t(m.labelKey),
+    detail: t(m.detailKey),
+    chip: t(m.chipKey),
+    glyph: m.glyph,
+  }));
+  const currentModeDef = modes.find((m) => m.id === mode) ?? modes[0];
   const Glyph = currentModeDef.glyph;
 
   useEffect(() => {
@@ -442,7 +485,11 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
             agentName: profile.name,
             threadId,
             status,
-            message: `${profile.name} AutoPilot ${status === 'done' ? 'completed' : 'needs attention'}: ${summary}`,
+            message: translate(
+              agentMemoryAutopilotMessages,
+              status === 'done' ? 'autoArgosCompleted' : 'autoArgosNeedsAttention',
+              { agent: profile.name, summary }
+            ),
           },
         })
       );
@@ -452,7 +499,13 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
 
   // Stop handler
   const handleStop = useCallback(
-    (reason = `Auto stopped. The Agent ${surface === 'thread' ? 'thread' : 'terminal'} is still available.`) => {
+    (reason?: string) => {
+      const resolvedReason =
+        reason ??
+        translate(
+          agentMemoryAutopilotMessages,
+          surface === 'thread' ? 'autoStoppedThread' : 'autoStoppedTerminal'
+        );
       activeLoopRef.current += 1;
       activeWatchRef.current = null;
       sawThreadRunningRef.current = false;
@@ -460,7 +513,7 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
       void invokeCommand('cancel_autopilot', { agentId: profile.id }).catch((err) => {
         console.warn('[AutoPilot] cancel_autopilot failed:', err);
       });
-      dispatch({ type: 'transition', phase: 'off', detail: reason });
+      dispatch({ type: 'transition', phase: 'off', detail: resolvedReason });
     },
     [clearAutoTimers, profile.id, surface]
   );
@@ -504,7 +557,11 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
       if (startedAtUnixMsRef.current === null) {
         startedAtUnixMsRef.current = Date.now();
       }
-      dispatch({ type: 'transition', phase: 'thinking', detail: 'Auto is deciding next turn…' });
+      dispatch({
+        type: 'transition',
+        phase: 'thinking',
+        detail: translate(agentMemoryAutopilotMessages, 'autoDecidingTurn'),
+      });
 
       const effectiveGates = [
         ...selectedGates,
@@ -561,7 +618,9 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
           dispatch({
             type: 'transition',
             phase: 'thinking',
-            detail: `Running ${gatesToRun.length} verification gate(s)…`,
+            detail: translate(agentMemoryAutopilotMessages, 'autoRunningGates', {
+              count: gatesToRun.length,
+            }),
           });
           let results: AutoPilotVerificationResult[] = [];
           try {
@@ -579,7 +638,9 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
             results = gatesToRun.map((command) => ({
               command,
               passed: false,
-              output: gateErr?.message || 'Verification gate command failed to launch.',
+              output:
+                gateErr?.message ||
+                translate(agentMemoryAutopilotMessages, 'autoGateLaunchFailed'),
             }));
           }
           if (!mountedRef.current || activeLoopRef.current !== loopId) return;
@@ -591,7 +652,9 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
         }
 
         if (!decision || decision.action === 'stuck') {
-          const reason = decision?.reason || 'Auto stopped because this agent needs attention.';
+          const reason =
+            decision?.reason ||
+            translate(agentMemoryAutopilotMessages, 'autoStuckFallback');
           emitArgosAnnouncement('stuck', reason);
           dispatch({
             type: 'transition',
@@ -602,7 +665,9 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
         }
 
         if (decision.action === 'complete') {
-          const reason = decision.reason || 'Auto verified that all objectives are complete.';
+          const reason =
+            decision.reason ||
+            translate(agentMemoryAutopilotMessages, 'autoCompleteFallback');
           emitArgosAnnouncement('done', reason);
           dispatch({
             type: 'transition',
@@ -616,7 +681,9 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
           dispatch({
             type: 'transition',
             phase: 'waiting',
-            detail: decision.reason || 'The Agent is still working. Auto will check again.',
+            detail:
+              decision.reason ||
+              translate(agentMemoryAutopilotMessages, 'autoWaitingFallback'),
           });
           waitTimerRef.current = setTimeout(() => {
             waitTimerRef.current = null;
@@ -650,7 +717,11 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
           dispatch({
             type: 'transition',
             phase: 'watching',
-            detail: decision.reason || `Auto turn ${turnsCompletedRef.current} submitted.`,
+            detail:
+              decision.reason ||
+              translate(agentMemoryAutopilotMessages, 'autoTurnSubmitted', {
+                count: turnsCompletedRef.current,
+              }),
           });
 
           if (surface === 'thread') {
@@ -693,7 +764,9 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
         }
       } catch (err: any) {
         if (!mountedRef.current || activeLoopRef.current !== loopId) return;
-        const msg = err?.message || 'Auto encountered an unexpected error.';
+        const msg =
+          err?.message ||
+          translate(agentMemoryAutopilotMessages, 'autoUnexpectedError');
         emitArgosAnnouncement('stuck', msg);
         dispatch({
           type: 'transition',
@@ -817,7 +890,7 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
             dispatch({
               type: 'transition',
               phase: 'stuck',
-              detail: 'Terminal exited while Auto was watching.',
+              detail: translate(agentMemoryAutopilotMessages, 'autoTerminalExited'),
             });
           }
           return;
@@ -888,8 +961,8 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
         disabled={readOnly}
         onClick={() => handleStop()}
         ref={triggerRef}
-        title={detail}
-        aria-label={`Stop Auto — ${currentModeDef.chip}`}
+        title={resolvedDetail}
+        aria-label={t('autoStopAria', { chip: currentModeDef.chip })}
       >
         <Glyph size={10} className="agent-auto__capsule-glyph" />
         <span>{currentModeDef.chip}</span>
@@ -905,12 +978,12 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
         disabled={readOnly}
         onClick={() => dispatch({ type: 'setMenu', open: !menuOpen })}
         ref={triggerRef}
-        title={detail}
+        title={resolvedDetail}
         aria-haspopup="dialog"
         aria-expanded={menuOpen}
       >
         {phase === 'done' ? <CheckCircleIcon size={10} /> : <AlertTriangleIcon size={10} />}
-        <span>{phase === 'done' ? 'Done' : 'Stuck'}</span>
+        <span>{phase === 'done' ? t('autoDone') : t('autoStuck')}</span>
       </button>
     );
   } else {
@@ -921,12 +994,12 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
         disabled={isDisabledForSurface}
         onClick={() => dispatch({ type: 'setMenu', open: !menuOpen })}
         ref={triggerRef}
-        title="Let Auto drive this agent"
+        title={t('autoTriggerTitle')}
         aria-haspopup="dialog"
         aria-expanded={menuOpen}
       >
         <ZapIcon size={12} />
-        Auto
+        {t('autoTitle')}
       </button>
     );
   }
@@ -941,13 +1014,17 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
       {triggerElement}
 
       {isEngaged ? (
-        <span className="agent-auto__telemetry" aria-label="AutoPilot live telemetry">
-          Turn {turnsCompleted}/{maxTurns} · {formatMmSs(elapsedSecs)}
+        <span className="agent-auto__telemetry" aria-label={t('autoTelemetryAria')}>
+          {t('autoTelemetryText', {
+            done: turnsCompleted,
+            max: maxTurns,
+            elapsed: formatMmSs(elapsedSecs),
+          })}
         </span>
       ) : null}
 
       {lastGateResults.length > 0 ? (
-        <span className="agent-auto__gate-chips" aria-label="Verification gate results">
+        <span className="agent-auto__gate-chips" aria-label={t('autoGateResultsAria')}>
           {lastGateResults.map((gate, idx) => (
             <span
               key={`${gate.command}-${idx}`}
@@ -963,11 +1040,11 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
 
       {menuOpen && portalTarget
         ? createPortal(
-            <div className="ui-popover agent-auto__popover" ref={popoverRef} role="dialog" aria-label="Auto">
+            <div className="ui-popover agent-auto__popover" ref={popoverRef} role="dialog" aria-label={t('autoTitle')}>
               <div id="agent-auto-menu">
                 <header className="agent-auto__header">
                   <ZapIcon size={11} fill="currentColor" className="agent-auto__bolt" />
-                  <strong>Auto</strong>
+                  <strong>{t('autoTitle')}</strong>
                   <span className="agent-auto__engine">
                     <BrandLogo engine={profile.engine} size={14} />
                     {engineName}
@@ -982,7 +1059,7 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
                     </p>
                     <p className="agent-auto__reason" data-state={phase}>
                       {phase === 'done' ? <CheckCircleIcon size={11} /> : <AlertTriangleIcon size={11} />}
-                      <span>{detail}</span>
+                      <span>{resolvedDetail}</span>
                     </p>
                     <footer className="agent-auto__footer">
                       <span />
@@ -990,11 +1067,11 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
                         type="button"
                         className="primary-button"
                         onClick={() => {
-                          dispatch({ type: 'transition', phase: 'off', detail: 'Auto is off.' });
+                          dispatch({ type: 'transition', phase: 'off', detail: '' });
                           setCustomTaskOpen(false);
                         }}
                       >
-                        {phase === 'done' ? 'Run Auto again' : 'Back to Auto'}
+                        {phase === 'done' ? t('autoRunAgain') : t('autoBackToAuto')}
                       </button>
                     </footer>
                   </div>
@@ -1005,21 +1082,21 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
                         type="button"
                         className="agent-auto__back"
                         onClick={() => setCustomTaskOpen(false)}
-                        aria-label="Back to Auto modes"
+                        aria-label={t('autoBackModesAria')}
                       >
                         <ChevronLeftIcon size={10} strokeWidth={2.5} />
-                        Modes
+                        {t('autoModesShort')}
                       </button>
                       <span className="agent-auto__mode-chip">
                         <TextCursorInputIcon size={10} />
-                        Custom task
+                        {t('autoModeTaskLabel')}
                       </span>
                     </div>
                     <textarea
                       className="agent-auto__task"
                       rows={2}
                       maxLength={4000}
-                      placeholder="Describe what finished looks like…"
+                      placeholder={t('autoTaskPlaceholder')}
                       ref={textareaRef}
                       value={task}
                       onChange={(e) => dispatch({ type: 'editTask', task: e.target.value })}
@@ -1029,25 +1106,30 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
                           handleCustomTaskSubmit(e);
                         }
                       }}
-                      aria-label="Task for Auto"
+                      aria-label={t('autoTaskAria')}
                     />
                     <p className="agent-auto__note">
-                      Auto prompts {engineName} turn by turn — verifying, unblocking, and answering questions — until this is done.
+                      {t('autoTaskNote', { engine: engineName })}
                     </p>
                     <footer className="agent-auto__footer">
-                      <span className="agent-auto__credits">Max {maxTurns} turns · {maxWallClockMins}m</span>
+                      <span className="agent-auto__credits">
+                        {t('autoTaskLimits', { maxTurns, maxMins: maxWallClockMins })}
+                      </span>
                       <button type="submit" className="primary-button" disabled={!task.trim()}>
-                        Engage Auto
+                        {t('autoEngage')}
                       </button>
                     </footer>
                   </form>
                 ) : (
                   <div className="agent-auto__menu">
                     <p className="agent-auto__lede">
-                      Pick how Auto should drive {engineName} ({surface === 'thread' ? 'Thread' : 'Terminal'}).
+                      {t('autoMenuLede', {
+                        engine: engineName,
+                        surface: surface === 'thread' ? t('autoSurfaceThread') : t('autoSurfaceTerminal'),
+                      })}
                     </p>
-                    <div className="agent-auto__modes" role="menu" aria-label="Auto modes">
-                      {MODES.map((item) => {
+                    <div className="agent-auto__modes" role="menu" aria-label={t('autoModesAria')}>
+                      {modes.map((item) => {
                         const ItemGlyph = item.glyph;
                         return (
                           <button
@@ -1055,7 +1137,7 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
                             type="button"
                             className="agent-auto__mode"
                             role="menuitem"
-                            aria-label={`Auto mode: ${item.label}`}
+                            aria-label={t('autoModeAria', { label: item.label })}
                             onClick={() => {
                               if (item.id === 'task') {
                                 setCustomTaskOpen(true);
@@ -1075,34 +1157,34 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
                     </div>
 
                     <details className="agent-auto__guardrails" onToggle={updatePopoverPosition}>
-                      <summary>Guardrails &amp; Verification Gates</summary>
+                      <summary>{t('autoGuardrailsSummary')}</summary>
                       <div className="agent-auto__guardrails-body">
                         <div className="agent-auto__limits">
                           <label>
-                            <span>Max turns</span>
+                            <span>{t('autoMaxTurnsLabel')}</span>
                             <input
                               type="number"
                               min={1}
                               max={60}
                               value={maxTurns}
-                              aria-label="AutoPilot max turns"
+                              aria-label={t('autoMaxTurnsAria')}
                               onChange={(e) => setMaxTurns(Math.max(1, Math.min(60, Number(e.target.value) || 12)))}
                             />
                           </label>
                           <label>
-                            <span>Max mins</span>
+                            <span>{t('autoMaxMinsLabel')}</span>
                             <input
                               type="number"
                               min={1}
                               max={240}
                               value={maxWallClockMins}
-                              aria-label="AutoPilot max wall-clock minutes"
+                              aria-label={t('autoMaxMinsAria')}
                               onChange={(e) => setMaxWallClockMins(Math.max(1, Math.min(240, Number(e.target.value) || 20)))}
                             />
                           </label>
                         </div>
                         <div className="agent-auto__gates">
-                          <span className="agent-auto__gates-label">Verification Gates before Done</span>
+                          <span className="agent-auto__gates-label">{t('autoGatesLabel')}</span>
                           {DEFAULT_GATE_PRESETS.map((gate) => (
                             <label key={gate.id} className="agent-auto__gate-check">
                               <input
@@ -1116,8 +1198,8 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
                           <input
                             type="text"
                             className="agent-auto__custom-gate"
-                            placeholder="Custom check (e.g. npm test)"
-                            aria-label="Custom verification gate"
+                            placeholder={t('autoCustomGatePlaceholder')}
+                            aria-label={t('autoCustomGateAria')}
                             value={customGate}
                             onChange={(e) => setCustomGate(e.target.value)}
                           />
@@ -1128,13 +1210,13 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
                             checked={announceViaArgos}
                             onChange={(e) => setAnnounceViaArgos(e.target.checked)}
                           />
-                          <span>Announce finish/stuck via Argos</span>
+                          <span>{t('autoAnnounceArgos')}</span>
                         </label>
                       </div>
                     </details>
 
                     <p className="agent-auto__note">
-                      Evaluates turns with your connected provider (offline fallback available) and stops on loop detection.
+                      {t('autoMenuNote')}
                     </p>
                   </div>
                 )}
@@ -1144,7 +1226,7 @@ export const AgentAutoPilot: React.FC<AgentAutoPilotProps> = ({
           )
         : null}
 
-      <span className="sr-only" aria-live="polite">{detail}</span>
+      <span className="sr-only" aria-live="polite">{resolvedDetail}</span>
     </div>
   );
 };

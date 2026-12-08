@@ -31,10 +31,112 @@ function truncateToastLabel(value: string, maxChars: number): string {
   return `${value.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
 }
 
+function isCorruptedDirectiveTitle(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  return (
+    trimmed.startsWith(':::') ||
+    trimmed.startsWith('```') ||
+    trimmed.startsWith('~~~') ||
+    lower === 'suggestion' ||
+    lower === 'kite-agent-offer' ||
+    lower === 'heartbeat_ok'
+  );
+}
+
 function cleanNonGenericThreadTitle(value?: string | null): string | null {
   const trimmed = trimNonEmpty(value);
   if (!trimmed) return null;
-  return GENERIC_THREAD_TITLES.has(trimmed.toLowerCase()) ? null : trimmed;
+  if (GENERIC_THREAD_TITLES.has(trimmed.toLowerCase()) || isCorruptedDirectiveTitle(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
+/** Sanitizes and clamps notification markdown/directive bodies to a single plain-text toast preview. */
+export function formatNotificationBodyPreview(
+  raw?: string | null,
+  maxChars = 160
+): string | null {
+  const initial = trimNonEmpty(raw);
+  if (!initial) return null;
+
+  const lines = initial.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const plainParts: string[] = [];
+  let inSuggestion = false;
+  let inFence = false;
+  let suggestionCount = 0;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+
+    if (inSuggestion) {
+      if (trimmed.startsWith(':::') || trimmed.endsWith(':::')) {
+        inSuggestion = false;
+      }
+      continue;
+    }
+
+    if (inFence) {
+      if (/^(`{3,}|~{3,})/.test(trimmed)) {
+        inFence = false;
+      }
+      continue;
+    }
+
+    if (/^:::\s*suggestion(?=$|[\s{])/i.test(trimmed)) {
+      suggestionCount += 1;
+      const afterMarker = trimmed.replace(/^:::\s*suggestion/i, '').trimEnd();
+      if (!afterMarker.endsWith(':::')) {
+        inSuggestion = true;
+      }
+      continue;
+    }
+
+    if (trimmed.startsWith(':::')) {
+      const afterColons = trimmed.slice(3).trimEnd();
+      if (!afterColons.endsWith(':::') && afterColons.length > 0) {
+        inSuggestion = true;
+      }
+      continue;
+    }
+
+    if (/^(`{3,}|~{3,})/.test(trimmed)) {
+      inFence = true;
+      continue;
+    }
+
+    if (!trimmed) continue;
+    const compact = trimmed.replace(/\s+/g, '');
+    if (compact.length >= 3 && /^(?:-+|\*+|=+)$/.test(compact)) continue;
+
+    const noPrefix = trimmed
+      .replace(/^(?:>\s*)+/, '')
+      .replace(/^#{1,6}\s*/, '')
+      .replace(/^(?:[-*+•]\s+|\[\s*[xX]?\s*\]\s+|\d{1,3}[.)]\s+)/, '');
+
+    const noLinks = noPrefix.replace(/\[([^\]\n]+)\]\(([^)\n]+)\)/g, '$1');
+    const noInline = noLinks.replace(/\*\*/g, '').replace(/`/g, '').replace(/\s+/g, ' ').trim();
+    if (noInline) {
+      plainParts.push(noInline);
+    }
+  }
+
+  const collapsed = plainParts.join(' ').replace(/\s+/g, ' ').trim();
+  if (!collapsed) {
+    if (suggestionCount > 0) {
+      return `${suggestionCount} ${suggestionCount === 1 ? 'proposal' : 'proposals'} ready to review`;
+    }
+    return null;
+  }
+
+  if (collapsed.length <= maxChars) return collapsed;
+  const slice = collapsed.slice(0, Math.max(1, maxChars - 1));
+  const lastSpace = slice.lastIndexOf(' ');
+  const trimmedWord =
+    lastSpace >= Math.floor(maxChars / 2) ? slice.slice(0, lastSpace).trimEnd() : slice.trimEnd();
+  return `${trimmedWord}…`;
 }
 
 function resolveThreadTitle(
@@ -80,7 +182,7 @@ function resolveCharacteristicIdentity(
   }
 
   const explicitTitle = trimNonEmpty(rec.title);
-  if (explicitTitle) {
+  if (explicitTitle && !isCorruptedDirectiveTitle(explicitTitle)) {
     return { name: explicitTitle, isCharacteristic: true };
   }
 
@@ -204,7 +306,7 @@ export function getNotificationDetail(
   }
 
   const { name: actor, isCharacteristic } = resolveCharacteristicIdentity(rec, lookups);
-  const bodyText = trimNonEmpty(rec.body);
+  const bodyText = formatNotificationBodyPreview(rec.body, 180);
   const distinctBody =
     bodyText && bodyText.toLowerCase() !== actor.toLowerCase() ? bodyText : null;
   const threadTitle = resolveThreadTitle(rec, lookups);
@@ -270,7 +372,7 @@ export function getNotificationToastContent(
   }
 
   const { name: actor, isCharacteristic } = resolveCharacteristicIdentity(rec, lookups);
-  const bodyText = trimNonEmpty(rec.body);
+  const bodyText = formatNotificationBodyPreview(rec.body, 160);
   const distinctBody =
     bodyText && bodyText.toLowerCase() !== actor.toLowerCase() ? bodyText : null;
   const threadTitle = resolveThreadTitle(rec, lookups);
@@ -319,7 +421,7 @@ export function getNotificationToastContent(
       description =
         distinctThreadTitle &&
         !distinctBody.toLowerCase().includes(distinctThreadTitle.toLowerCase())
-          ? `${distinctThreadTitle} · ${distinctBody}`
+          ? truncateToastLabel(`${distinctThreadTitle} · ${distinctBody}`, 180)
           : distinctBody;
     } else if (distinctThreadTitle) {
       description = `${getNeedsInputBaseDetail(rec)} · ${distinctThreadTitle}`;
@@ -371,7 +473,7 @@ export function getNotificationToastContent(
         rec.target?.source === 'agentChat' &&
         distinctThreadTitle &&
         !distinctBody.toLowerCase().includes(distinctThreadTitle.toLowerCase())
-          ? `${distinctThreadTitle} · ${distinctBody}`
+          ? truncateToastLabel(`${distinctThreadTitle} · ${distinctBody}`, 180)
           : distinctBody;
     } else if (rec.target?.source === 'agentChat' && distinctThreadTitle) {
       description = isError ? `Needs attention · ${distinctThreadTitle}` : distinctThreadTitle;

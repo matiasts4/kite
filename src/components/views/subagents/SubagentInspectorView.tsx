@@ -9,6 +9,8 @@ import {
   type GlobalSubagentEntry,
 } from '../../../lib/ipc/chat';
 import { openSettingsTab } from '../../../lib/settingsNav';
+import { useMessages } from '../../../lib/i18n';
+import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import type { OpenRightDockSubagentDetail } from '../../../lib/subagentNav';
 import type { SwarmMember, Workspace } from '../../../types';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
@@ -57,6 +59,7 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
   onClearTarget,
   onStartAgent,
 }) => {
+  const { locale, t } = useMessages(subagentsCampaignsMessages);
   const reduceMotion = useReducedMotion();
 
   const [scope, setScope] = useState<InspectorScope>(
@@ -194,7 +197,7 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
     }
   }, [visibleSteps]);
 
-  const parentModelLabel = formatInspectorModelName(thread?.model, thread?.provider);
+  const parentModelLabel = formatInspectorModelName(thread?.model, thread?.provider, locale);
   const showingThreadOverview =
     scope === 'thread' && mode === 'subagent' && runs.length > 1 && !activeRun;
   const fromGlobalView = isGlobalScope && Boolean(globalTarget);
@@ -209,12 +212,12 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
         void refreshAllThreads();
         void refreshGlobal();
       } catch (err) {
-        setActionError(err instanceof Error ? err.message : 'Failed to stop thread');
+        setActionError(err instanceof Error ? err.message : t('errStopThread'));
       } finally {
         setStoppingThreadId(null);
       }
     },
-    [stoppingThreadId, refreshAllThreads, refreshGlobal],
+    [stoppingThreadId, refreshAllThreads, refreshGlobal, t],
   );
 
   const handleJumpToThread = useCallback(
@@ -261,12 +264,12 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
         void loadThreadSubagents(targetThreadId);
         void refreshGlobal();
       } catch (err) {
-        setActionError(err instanceof Error ? err.message : 'Failed to stop subagent');
+        setActionError(err instanceof Error ? err.message : t('errStopSubagent'));
       } finally {
         setStoppingRunKey(null);
       }
     },
-    [stoppingRunKey, setThread, loadThreadSubagents, refreshGlobal],
+    [stoppingRunKey, setThread, loadThreadSubagents, refreshGlobal, t],
   );
 
   const handlePopOutChildThread = () => {
@@ -304,7 +307,7 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
         }
         void refreshGlobal();
       } catch (err) {
-        setActionError(err instanceof Error ? err.message : 'Failed to resolve child approval');
+        setActionError(err instanceof Error ? err.message : t('errResolveApproval'));
       } finally {
         setResolvingApproval(false);
       }
@@ -317,6 +320,7 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
       setChildApproval,
       setThread,
       refreshGlobal,
+      t,
     ],
   );
 
@@ -534,18 +538,16 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
       ) : isThreadLoading ? (
         <div className="subagent-inspector__empty" data-testid="subagent-inspector-loading">
           <AgentStatusIndicator status="running" size={14} />
-          <strong>Loading subagents…</strong>
-          <span>Syncing thread orchestration telemetry.</span>
+          <strong>{t('loadingSubagentsTitle')}</strong>
+          <span>{t('syncingOrchestrationBody')}</span>
         </div>
       ) : isThreadEmpty ? (
         <div className="subagent-inspector__empty" data-testid="subagent-inspector-empty">
           <div className="subagent-inspector__empty-emblem" aria-hidden="true">
             <Waypoints size={20} strokeWidth={1.65} />
           </div>
-          <strong>No subagents active yet</strong>
-          <span>
-            Subagents and Swarms launched by the main agent will stream step by step here.
-          </span>
+          <strong>{t('emptyThreadSubagentsTitle')}</strong>
+          <span>{t('emptyThreadSubagentsBody')}</span>
           <div className="subagent-inspector__empty-actions">
             {globalSnapshot.totalCount > 0 && (
               <button
@@ -554,8 +556,8 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
                 onClick={() => handleSelectScope('subagents')}
               >
                 {globalSnapshot.activeCount > 0
-                  ? `View ${globalSnapshot.activeCount} live across all threads`
-                  : `Browse ${globalSnapshot.totalCount} across all threads`}
+                  ? t('viewLiveAcrossThreads', { count: globalSnapshot.activeCount })
+                  : t('browseAcrossThreads', { count: globalSnapshot.totalCount })}
               </button>
             )}
             <button
@@ -564,7 +566,7 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
               onClick={() => openSettingsTab('subagents')}
             >
               <SlidersHorizontal size={12} aria-hidden="true" />
-              <span>Configure subagents</span>
+              <span>{t('configureSubagents')}</span>
             </button>
           </div>
         </div>

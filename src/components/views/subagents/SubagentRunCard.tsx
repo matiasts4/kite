@@ -1,5 +1,7 @@
 import React, { useMemo } from 'react';
 import { ChevronRight, GitBranch, Square } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import type { SubagentRun } from '../../../types';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
 import { BrandLogo } from '../../ui/BrandLogo';
@@ -32,13 +34,15 @@ const SubagentRunCardInner: React.FC<SubagentRunCardProps> = ({
   onInspect,
   onStop,
 }) => {
+  const { locale, t } = useMessages(subagentsCampaignsMessages);
   const blocked = hasPendingApproval || isRunBlocked(run.status);
   const running = !blocked && isRunActive(run.status);
   const active = blocked || running;
   const visualStatus = blocked ? 'waiting' : run.status;
-  const modelLabel = formatInspectorModelName(run.model, run.provider);
+  const modelLabel = formatInspectorModelName(run.model, run.provider, locale);
   const preview = cleanRunPreviewText(run);
-  const roleLabel = formatSubagentDisplayTitle(run);
+  const roleLabel = formatSubagentDisplayTitle(run, locale);
+  const settledLabel = settledPrefixLabel(run.status, locale);
   const branchOrWorkspace =
     run.branchName?.trim() ||
     (run.workspaceMode && run.workspaceMode !== 'inherit' ? run.workspaceMode : '');
@@ -78,7 +82,7 @@ const SubagentRunCardInner: React.FC<SubagentRunCardProps> = ({
           type="button"
           className="subagent-run-card__trigger"
           onClick={onInspect}
-          aria-label={`Inspect ${roleLabel}`}
+          aria-label={t('inspectRoleAria', { role: roleLabel })}
         >
           <div className="subagent-run-card__top">
             <div className="subagent-run-card__identity">
@@ -113,14 +117,22 @@ const SubagentRunCardInner: React.FC<SubagentRunCardProps> = ({
                 <span
                   className="subagent-badge subagent-badge--diff"
                   data-testid="subagent-run-card-diff"
-                  title={`${diffStats.filesCount} changed ${diffStats.filesCount === 1 ? 'file' : 'files'}`}
+                  title={t('changedFilesTitle', {
+                    count: diffStats.filesCount,
+                    unit:
+                      diffStats.filesCount === 1
+                        ? t('changedFileSingular')
+                        : t('changedFilePlural'),
+                  })}
                 >
                   <span className="subagent-diff-add">+{diffStats.added}</span>
                   <span className="subagent-diff-del">-{diffStats.removed}</span>
                 </span>
               )}
               {blocked && (
-                <span className="subagent-badge subagent-badge--waiting">Needs approval</span>
+                <span className="subagent-badge subagent-badge--waiting">
+                  {t('needsApprovalBadge')}
+                </span>
               )}
             </div>
 
@@ -129,11 +141,11 @@ const SubagentRunCardInner: React.FC<SubagentRunCardProps> = ({
                 <span className="subagent-run-card__live">
                   <AgentStatusIndicator status="waiting" size={12} />
                   <span className="subagent-inspector__status-text subagent-inspector__status-text--waiting">
-                    Waiting
+                    {t('statusWaiting')}
                   </span>
                 </span>
               ) : running ? (
-                <span className="subagent-run-card__live" aria-label="Working">
+                <span className="subagent-run-card__live" aria-label={t('statusWorking')}>
                   <AgentStatusIndicator status="running" size={13} />
                   <LiveElapsedClock
                     className="subagent-inspector__status-text"
@@ -152,15 +164,15 @@ const SubagentRunCardInner: React.FC<SubagentRunCardProps> = ({
                     running={false}
                     startedAtUnixMs={run.startedAtUnixMs}
                     completedAtUnixMs={run.completedAtUnixMs ?? run.updatedAtUnixMs ?? null}
-                    prefix={`${settledPrefixLabel(run.status)} · `}
+                    prefix={`${settledLabel} · `}
                     format="duration"
-                    idleLabel={settledPrefixLabel(run.status)}
+                    idleLabel={settledLabel}
                   />
                 </span>
               )}
               {stepCount > 0 && (
                 <span className="subagent-run-card__steps">
-                  {stepCount} {stepCount === 1 ? 'step' : 'steps'}
+                  {stepCount} {stepCount === 1 ? t('stepSingular') : t('stepPlural')}
                 </span>
               )}
               <span className="subagent-run-card__chevron" aria-hidden="true">
@@ -179,12 +191,12 @@ const SubagentRunCardInner: React.FC<SubagentRunCardProps> = ({
             <button
               type="button"
               className="subagent-stop-btn"
-              aria-label={`Stop ${roleLabel}`}
+              aria-label={t('stopEntryAria', { title: roleLabel })}
               disabled={stopping}
               onClick={onStop}
             >
               <Square size={10} aria-hidden="true" />
-              <span>Stop</span>
+              <span>{t('stopLabel')}</span>
             </button>
           </div>
         )}

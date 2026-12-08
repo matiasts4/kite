@@ -8,6 +8,8 @@ import {
   Waypoints,
 } from 'lucide-react';
 import type { SubagentRun } from '../../../types';
+import { useMessages } from '../../../lib/i18n';
+import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
 import { BrandLogo } from '../../ui/BrandLogo';
 import { PackCharacterAvatar } from '../../ui/PackCharacterAvatar';
@@ -86,6 +88,7 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
   onStopActiveRun,
   onBackToSwarmRoster,
 }) => {
+  const { locale, t } = useMessages(subagentsCampaignsMessages);
   const showBackToOverview =
     scope === 'thread' &&
     mode === 'subagent' &&
@@ -98,15 +101,19 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
   const showOpenThreadBtn = Boolean(mode === 'subagent' && activeRun?.childThreadId && !showingOverview);
   const showSwarmSwitch = scope === 'thread' && hasSwarm;
 
-  const activeTitle = activeRun ? formatSubagentDisplayTitle(activeRun) : 'Subagent';
+  const activeTitle = activeRun
+    ? formatSubagentDisplayTitle(activeRun, locale)
+    : t('subagentFallbackTitle');
   const resolvedSubagentModel = activeRun
     ? !activeRun.model || activeRun.model.trim().toLowerCase() === 'inherit'
       ? parentModelLabel
-      : formatInspectorModelName(activeRun.model, activeRun.provider)
+      : formatInspectorModelName(activeRun.model, activeRun.provider, locale)
     : parentModelLabel;
   const branchOrWorkspace = activeRun
     ? activeRun.branchName?.trim() || activeRun.workspaceMode || ''
     : '';
+  const parentThreadDisplayTitle = thread?.title || t('untitledThread');
+  const settledLabel = activeRun ? settledPrefixLabel(activeRun.status, locale) : '';
 
   return (
     <div className="subagent-inspector__header">
@@ -115,7 +122,7 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
           <div
             className={`subagent-inspector__segmented${showSwarmSwitch ? ' subagent-inspector__segmented--with-swarm' : ''}`}
             role="tablist"
-            aria-label="Agents scope"
+            aria-label={t('agentsScopeAria')}
           >
             <button
               type="button"
@@ -129,7 +136,7 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
               ) : allThreadsUnreadCount > 0 ? (
                 <span className="subagent-inspector__scope-unread-dot" aria-hidden="true" />
               ) : null}
-              <span>All Threads</span>
+              <span>{t('allThreadsScope')}</span>
               {allThreadsTotalCount > 0 && (
                 <span className="subagent-inspector__scope-count">{allThreadsTotalCount}</span>
               )}
@@ -144,7 +151,7 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
               {globalActiveCount > 0 && (
                 <AgentStatusIndicator status="running" size={11} />
               )}
-              <span>Sub-agents</span>
+              <span>{t('subagentsScope')}</span>
               {globalTotalCount > 0 && (
                 <span className="subagent-inspector__scope-count">{globalTotalCount}</span>
               )}
@@ -165,7 +172,7 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
                 }
               }}
             >
-              <span>This Thread</span>
+              <span>{t('thisThreadScope')}</span>
               {threadRunsCount > 0 && (
                 <span className="subagent-inspector__scope-count">{threadRunsCount}</span>
               )}
@@ -187,7 +194,7 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
                 }}
               >
                 <Waypoints size={11} aria-hidden="true" />
-                <span>Swarm</span>
+                <span>{t('swarmScope')}</span>
               </button>
             )}
           </div>
@@ -198,11 +205,11 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
                 type="button"
                 className="subagent-inspector__popout-btn"
                 onClick={onPopOutChildThread}
-                aria-label="Open subagent thread in main pane"
-                title="Open subagent conversation in main pane"
+                aria-label={t('openSubagentThreadAria')}
+                title={t('openSubagentThreadTitle')}
               >
                 <ExternalLink size={11} aria-hidden="true" />
-                <span>Open thread</span>
+                <span>{t('openThreadLabel')}</span>
               </button>
             </div>
           )}
@@ -214,36 +221,42 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
               <button
                 type="button"
                 className="subagent-inspector__back-btn"
-                aria-label={globalReturnScope === 'all' ? '← All Threads' : '← Sub-agents'}
+                aria-label={
+                  globalReturnScope === 'all'
+                    ? t('backToAllThreadsAria')
+                    : t('backToSubagentsAria')
+                }
                 onClick={onBackToGlobal}
               >
                 <ArrowLeft size={12} aria-hidden="true" />
                 <span className="sr-only">← </span>
-                <span>{globalReturnScope === 'all' ? 'All Threads' : 'Sub-agents'}</span>
+                <span>
+                  {globalReturnScope === 'all' ? t('allThreadsScope') : t('subagentsScope')}
+                </span>
               </button>
             )}
             {fromSwarmRoster && hasSwarm && (
               <button
                 type="button"
                 className="subagent-inspector__back-btn"
-                aria-label="← Back to Swarm Roster"
+                aria-label={t('backToSwarmRosterAria')}
                 onClick={onBackToSwarmRoster}
               >
                 <ArrowLeft size={12} aria-hidden="true" />
                 <span className="sr-only">← </span>
-                <span>Back to Swarm Roster</span>
+                <span>{t('backToSwarmRosterLabel')}</span>
               </button>
             )}
             {showBackToOverview && (
               <button
                 type="button"
                 className="subagent-inspector__back-btn"
-                aria-label={`← Subagents (${runs.length})`}
+                aria-label={t('backToThreadRunsAria', { count: runs.length })}
                 onClick={onBackToOverview}
               >
                 <ArrowLeft size={12} aria-hidden="true" />
                 <span className="sr-only">← </span>
-                <span>Subagents ({runs.length})</span>
+                <span>{t('threadRunsCountLabel', { count: runs.length })}</span>
               </button>
             )}
             {thread && (
@@ -251,12 +264,12 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
                 type="button"
                 className="subagent-inspector__parent-link"
                 onClick={onJumpToParent}
-                aria-label={`Main Thread: ${thread.title || 'Untitled Thread'}`}
-                title={`Focus main thread: ${thread.title || thread.id}`}
+                aria-label={t('mainThreadAria', { title: parentThreadDisplayTitle })}
+                title={t('focusMainThreadTitle', { title: thread.title || thread.id })}
               >
                 <BrandLogo engine={thread.provider} size={11} />
                 <span className="subagent-inspector__parent-link-text">
-                  {thread.title || 'Untitled Thread'}
+                  {parentThreadDisplayTitle}
                 </span>
               </button>
             )}
@@ -268,10 +281,10 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
                 type="button"
                 className="subagent-inspector__popout-btn"
                 onClick={() => onSelectMode('swarm')}
-                title="Switch to Swarm Board"
+                title={t('switchToSwarmBoardTitle')}
               >
                 <Waypoints size={11} aria-hidden="true" />
-                <span>Swarm</span>
+                <span>{t('swarmScope')}</span>
               </button>
             )}
             {showOpenThreadBtn && (
@@ -279,11 +292,11 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
                 type="button"
                 className="subagent-inspector__popout-btn"
                 onClick={onPopOutChildThread}
-                aria-label="Open subagent thread in main pane"
-                title="Open subagent conversation in main pane"
+                aria-label={t('openSubagentThreadAria')}
+                title={t('openSubagentThreadTitle')}
               >
                 <ExternalLink size={11} aria-hidden="true" />
-                <span>Open thread</span>
+                <span>{t('openThreadLabel')}</span>
               </button>
             )}
           </div>
@@ -334,11 +347,11 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
                 <span className="subagent-run-card__live">
                   <AgentStatusIndicator status="waiting" size={13} />
                   <span className="subagent-inspector__status-text subagent-inspector__status-text--waiting">
-                    Waiting for approval
+                    {t('waitingForApproval')}
                   </span>
                 </span>
               ) : isRunActive(activeRun.status) ? (
-                <span className="subagent-run-card__live" aria-label="Working">
+                <span className="subagent-run-card__live" aria-label={t('statusWorking')}>
                   <AgentStatusIndicator status="running" size={13} />
                   <LiveElapsedClock
                     className="subagent-inspector__status-text"
@@ -357,9 +370,9 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
                     running={false}
                     startedAtUnixMs={activeRun.startedAtUnixMs}
                     completedAtUnixMs={activeRun.completedAtUnixMs ?? activeRun.updatedAtUnixMs ?? null}
-                    prefix={`${settledPrefixLabel(activeRun.status)} · `}
+                    prefix={`${settledLabel} · `}
                     format="duration"
-                    idleLabel={settledPrefixLabel(activeRun.status)}
+                    idleLabel={settledLabel}
                   />
                 </span>
               )}
@@ -367,12 +380,12 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
                 <button
                   type="button"
                   className="subagent-stop-btn"
-                  aria-label="Stop subagent"
+                  aria-label={t('stopSubagentAria')}
                   disabled={stoppingRun}
                   onClick={onStopActiveRun}
                 >
                   <Square size={10} aria-hidden="true" />
-                  <span>Stop</span>
+                  <span>{t('stopLabel')}</span>
                 </button>
               )}
             </div>
@@ -380,19 +393,19 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
 
           <div
             className="subagent-inspector__meta-subtitle"
-            title={`Main: ${parentModelLabel} ➔ Subagent: ${resolvedSubagentModel}${branchOrWorkspace ? ` · ${branchOrWorkspace}` : ''}`}
+            title={`${t('hierarchyTitle', { parent: parentModelLabel, subagent: resolvedSubagentModel })}${branchOrWorkspace ? ` · ${branchOrWorkspace}` : ''}`}
           >
             <span
               data-testid="subagent-model-hierarchy"
-              aria-label="Main to Subagent model hierarchy"
+              aria-label={t('hierarchyAria')}
               className="subagent-inspector__hierarchy-text"
             >
               <BrandLogo engine={thread?.provider} size={11} />
-              <span>Main: {parentModelLabel}</span>
+              <span>{t('hierarchyMainLabel', { model: parentModelLabel })}</span>
               <ArrowRight size={11} aria-hidden="true" className="subagent-inspector__hierarchy-arrow" />
               <span className="sr-only"> ➔ </span>
               <BrandLogo engine={activeRun.provider ?? thread?.provider} size={11} />
-              <span>Subagent: {resolvedSubagentModel}</span>
+              <span>{t('hierarchySubagentLabel', { model: resolvedSubagentModel })}</span>
             </span>
             {branchOrWorkspace && (
               <span

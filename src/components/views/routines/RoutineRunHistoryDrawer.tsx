@@ -1,27 +1,30 @@
 import React, { useEffect, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { invokeCommand } from '../../../lib/ipc/core';
+import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { routinesPluginsNotificationsMessages } from '../../../lib/i18n/messages/routinesPluginsNotifications';
 import type { RoutineItem, RoutineRunRecord } from './types';
 import { Clock, ExternalLink, Loader2, RefreshCw, X } from './routineIcons';
 import '../notifications.css';
 
-function formatDrawerError(err: unknown): string {
+function formatDrawerError(err: unknown, locale?: AppLocale): string {
   if (err instanceof Error) return err.message;
   if (typeof err === 'object' && err !== null && 'message' in err) {
     const msg = (err as { message?: unknown }).message;
     if (typeof msg === 'string' && msg.trim()) return msg;
   }
-  return 'Failed to load routine runs';
+  return translate(routinesPluginsNotificationsMessages, 'historyLoadError', undefined, locale);
 }
 
 export interface RoutineRunHistoryDrawerProps {
   routine: RoutineItem | null;
   onClose: () => void;
   onOpenThread?: (agentId: string, threadId: string) => void;
+  onOpenApprovalDot?: (routine: RoutineItem, run: RoutineRunRecord) => void;
 }
 
-function formatTimestamp(ms?: number | null): string {
+function formatTimestamp(ms?: number | null, locale?: AppLocale): string {
   if (!ms) return '—';
-  return new Date(ms).toLocaleString();
+  return new Date(ms).toLocaleString(locale === 'es' ? 'es' : undefined);
 }
 
 function formatDuration(startMs: number, endMs?: number | null): string {
@@ -37,7 +40,9 @@ export const RoutineRunHistoryDrawer: React.FC<RoutineRunHistoryDrawerProps> = (
   routine,
   onClose,
   onOpenThread,
+  onOpenApprovalDot,
 }) => {
+  const { locale, t } = useMessages(routinesPluginsNotificationsMessages);
   const [runs, setRuns] = useState<RoutineRunRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -48,12 +53,13 @@ export const RoutineRunHistoryDrawer: React.FC<RoutineRunHistoryDrawerProps> = (
     setLoading(true);
     setError(null);
     try {
-      const res = await invoke<{ runs?: RoutineRunRecord[] }>('list_routine_runs', {
-        request: { routineId: routine.id, limit: 30 },
+      const res = await invokeCommand<{ runs?: RoutineRunRecord[] }>('list_routine_runs', {
+        routineId: routine.id,
+        limit: 30,
       });
       setRuns(res?.runs ?? []);
     } catch (err: unknown) {
-      setError(formatDrawerError(err));
+      setError(formatDrawerError(err, locale));
     } finally {
       setLoading(false);
     }
@@ -107,7 +113,7 @@ export const RoutineRunHistoryDrawer: React.FC<RoutineRunHistoryDrawerProps> = (
       <div
         className="notif-modal-dialog"
         role="dialog"
-        aria-label={`Run history for ${routine.name}`}
+        aria-label={t('historyDialogAria', { name: routine.name })}
         style={{
           width: '680px',
           maxWidth: '100%',
@@ -137,16 +143,16 @@ export const RoutineRunHistoryDrawer: React.FC<RoutineRunHistoryDrawerProps> = (
             <Clock size={16} />
             <div>
               <h2 style={{ margin: 0, fontSize: '15px', fontWeight: 600, color: 'var(--text-primary, #fff)' }}>
-                Run History — {routine.name}
+                {t('historyHeading', { name: routine.name })}
               </h2>
               <p style={{ margin: '2px 0 0', fontSize: '12px', color: 'var(--text-secondary, #9da2b4)' }}>
-                SQLite audit ledger (`routine_runs`) for recent scheduled and event executions.
+                {t('historySubtitle')}
               </p>
             </div>
           </div>
           <div className="routine-triage-bar">
             <span className="routine-quiet-summary">
-              {quietCount} quiet ticks auto-archived
+              {t('routinesQuietTicksSummary', { count: quietCount })}
             </span>
             <button
               type="button"
@@ -154,22 +160,22 @@ export const RoutineRunHistoryDrawer: React.FC<RoutineRunHistoryDrawerProps> = (
               aria-pressed={actionableOnly}
               onClick={() => setActionableOnly((prev) => !prev)}
             >
-              Actionable only
+              {t('routinesActionableOnly')}
             </button>
             <button
               type="button"
               className="secondary-button routine-drawer__refresh-btn"
               onClick={() => void loadRuns()}
               disabled={loading}
-              aria-label="Refresh run history"
+              aria-label={t('historyRefreshAria')}
             >
               <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
-              <span>Refresh</span>
+              <span>{t('commonRefresh')}</span>
             </button>
             <button
               type="button"
               onClick={onClose}
-              aria-label="Close run history"
+              aria-label={t('historyCloseAria')}
               className="chrome-button"
             >
               <X size={15} />
@@ -185,17 +191,19 @@ export const RoutineRunHistoryDrawer: React.FC<RoutineRunHistoryDrawerProps> = (
           ) : loading ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--text-secondary)' }}>
               <Loader2 size={14} className="animate-spin" />
-              <span>Loading execution history...</span>
+              <span>{t('historyLoading')}</span>
             </div>
           ) : visibleRuns.length === 0 ? (
             <p style={{ color: 'var(--text-secondary, #9da2b4)', fontSize: '13px', margin: 0 }}>
               {quietCount > 0 && actionableOnly
-                ? `${quietCount} quiet ticks auto-archived (HEARTBEAT_OK). Toggle "Actionable only" to inspect them.`
-                : 'No recorded runs yet for this routine.'}
+                ? t('historyQuietOnlyHint', { count: quietCount })
+                : t('historyEmpty')}
             </p>
           ) : (
             <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: '8px' }}>
               {visibleRuns.map((run) => {
+                const isWaitingApproval =
+                  run.status === 'waiting_approval' || Boolean(run.approvalItemId);
                 const badgeClass =
                   run.status === 'quiet'
                     ? 'routine-run-badge routine-run-badge--quiet'
@@ -204,6 +212,22 @@ export const RoutineRunHistoryDrawer: React.FC<RoutineRunHistoryDrawerProps> = (
                       : run.status === 'succeeded'
                         ? 'routine-run-badge routine-run-badge--succeeded'
                         : 'routine-run-badge';
+                const statusText =
+                  run.status === 'quiet'
+                    ? t('historyStatusQuiet')
+                    : run.status === 'waiting_approval'
+                      ? t('historyStatusWaitingApproval')
+                      : run.status === 'running'
+                        ? t('historyStatusRunning')
+                        : run.status === 'succeeded'
+                          ? t('historyStatusSucceeded')
+                          : run.status === 'failed'
+                            ? t('historyStatusFailed')
+                            : run.status === 'skipped'
+                              ? t('historyStatusSkipped')
+                              : run.status === 'cancelled'
+                                ? t('historyStatusCancelled')
+                                : run.status;
                 return (
                 <li
                   key={run.runId}
@@ -217,52 +241,135 @@ export const RoutineRunHistoryDrawer: React.FC<RoutineRunHistoryDrawerProps> = (
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <strong className={badgeClass}>
-                        {run.status === 'quiet' ? 'quiet · HEARTBEAT_OK' : run.status}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <strong
+                        className={badgeClass}
+                        style={
+                          isWaitingApproval
+                            ? {
+                                padding: 'var(--space-0, 2px) var(--space-2, 8px)',
+                                borderRadius: 'var(--pill-radius)',
+                                backgroundColor: 'var(--warning-tint)',
+                                color: 'var(--warning-text)',
+                                fontSize: 'var(--text-badge)',
+                              }
+                            : undefined
+                        }
+                      >
+                        {statusText}
                       </strong>
-                      <span style={{ fontSize: '11px', color: 'var(--text-secondary, #9da2b4)' }}>
-                        Trigger: {run.triggerKind}
+                      <span style={{ fontSize: 'var(--text-caption)', color: 'var(--text-secondary)' }}>
+                        {t('historyTriggerLabel', { kind: run.triggerKind })}
                       </span>
+                      {run.worktreeBranch ? (
+                        <span
+                          className="routine-row__badge"
+                          style={{
+                            padding: 'var(--space-0, 2px) var(--space-2, 8px)',
+                            borderRadius: 'var(--pill-radius)',
+                            fontSize: 'var(--text-badge)',
+                            backgroundColor: 'var(--glass-field-bg)',
+                            border: '1px solid var(--glass-inner-border)',
+                            color: 'var(--text-secondary)',
+                            fontFamily: 'var(--font-mono)',
+                          }}
+                        >
+                          {t('historyBranchLabel', { branch: run.worktreeBranch })}
+                        </span>
+                      ) : null}
+                      {run.commitSha ? (
+                        <span
+                          className="routine-row__badge"
+                          style={{
+                            padding: 'var(--space-0, 2px) var(--space-2, 8px)',
+                            borderRadius: 'var(--pill-radius)',
+                            fontSize: 'var(--text-badge)',
+                            backgroundColor: 'var(--glass-field-bg)',
+                            border: '1px solid var(--glass-inner-border)',
+                            color: 'var(--text-secondary)',
+                            fontFamily: 'var(--font-mono)',
+                          }}
+                        >
+                          {t('historyCommitLabel', { sha: run.commitSha.slice(0, 8) })}
+                        </span>
+                      ) : null}
                       {run.retryAttempt > 0 ? (
-                        <span style={{ fontSize: '11px', color: 'var(--warning-color, #e3b341)' }}>
-                          Retry #{run.retryAttempt}
+                        <span style={{ fontSize: 'var(--text-caption)', color: 'var(--warning-text)' }}>
+                          {t('historyRetryLabel', { attempt: run.retryAttempt })}
                         </span>
                       ) : null}
                     </div>
-                    <span style={{ fontSize: '11px', color: 'var(--text-secondary, #9da2b4)' }}>
-                      {formatTimestamp(run.startedAtUnixMs)} ({formatDuration(run.startedAtUnixMs, run.finishedAtUnixMs)})
+                    <span style={{ fontSize: 'var(--text-caption)', color: 'var(--text-secondary)' }}>
+                      {formatTimestamp(run.startedAtUnixMs, locale)} ({formatDuration(run.startedAtUnixMs, run.finishedAtUnixMs)})
                     </span>
                   </div>
                   {run.summary ? (
-                    <p style={{ margin: 0, fontSize: '12px', color: 'var(--text-primary, #fff)' }}>
+                    <p style={{ margin: 0, fontSize: 'var(--text-caption)', color: 'var(--text-primary)' }}>
                       {run.summary}
                     </p>
                   ) : null}
                   {run.error ? (
-                    <p style={{ margin: 0, fontSize: '12px', color: 'var(--status-failed, #ff6568)' }}>
+                    <p style={{ margin: 0, fontSize: 'var(--text-caption)', color: 'var(--status-failed)' }}>
                       {run.error}
                     </p>
                   ) : null}
-                  {run.threadId && onOpenThread ? (
-                    <div>
-                      <button
-                        type="button"
-                        className="secondary-button"
-                        onClick={() => onOpenThread(run.agentId, run.threadId!)}
-                        style={{
-                          height: 'var(--vl-control-sm, 26px)',
-                          padding: '0 8px',
-                          borderRadius: 'var(--control-radius, 8px)',
-                          fontSize: '11px',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '4px',
-                        }}
-                      >
-                        <ExternalLink size={11} />
-                        <span>Open thread</span>
-                      </button>
+                  {(isWaitingApproval || (run.threadId && onOpenThread)) ? (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      {isWaitingApproval && (
+                        <button
+                          type="button"
+                          className="secondary-button"
+                          onClick={() => {
+                            if (onOpenApprovalDot) {
+                              onOpenApprovalDot(routine, run);
+                            } else {
+                              window.dispatchEvent(
+                                new CustomEvent('kite:open-agent-inspector', {
+                                  detail: {
+                                    agentId: run.agentId || routine.agentId,
+                                    tab: 'items',
+                                    itemId: run.approvalItemId ?? routine.pendingApprovalItemId ?? undefined,
+                                  },
+                                }),
+                              );
+                            }
+                          }}
+                          style={{
+                            height: 'var(--vl-control-sm)',
+                            padding: 'var(--space-0, 0) var(--space-2, 8px)',
+                            borderRadius: 'var(--control-radius)',
+                            fontSize: 'var(--text-caption)',
+                            fontWeight: 600,
+                            backgroundColor: 'var(--warning-tint)',
+                            color: 'var(--warning-text)',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <span>{t('routineOpenApprovalDot')}</span>
+                        </button>
+                      )}
+                      {run.threadId && onOpenThread ? (
+                        <button
+                          type="button"
+                          className="secondary-button"
+                          onClick={() => onOpenThread(run.agentId, run.threadId!)}
+                          style={{
+                            height: 'var(--vl-control-sm)',
+                            padding: 'var(--space-0, 0) var(--space-2, 8px)',
+                            borderRadius: 'var(--control-radius)',
+                            fontSize: 'var(--text-caption)',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                          }}
+                        >
+                          <ExternalLink size={11} />
+                          <span>{t('historyOpenThread')}</span>
+                        </button>
+                      ) : null}
                     </div>
                   ) : null}
                 </li>

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../../../../lib/i18n/core';
 import { VoiceTeleprompterDock } from './VoiceTeleprompterDock';
 import type { LiveTeleprompterLine } from '../../../../lib/operator/voice/audioSpanSync';
 
@@ -10,6 +11,7 @@ describe('VoiceTeleprompterDock (S2)', () => {
   const originalAnimate = Element.prototype.animate;
 
   beforeEach(() => {
+    resetAppLocaleForTests('es');
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-25T12:00:00Z'));
     document.documentElement.removeAttribute('data-motion');
@@ -49,6 +51,7 @@ describe('VoiceTeleprompterDock (S2)', () => {
     globalThis.ResizeObserver = OriginalResizeObserver;
     Element.prototype.animate = originalAnimate;
     document.documentElement.removeAttribute('data-motion');
+    resetAppLocaleForTests();
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
@@ -700,5 +703,28 @@ describe('VoiceTeleprompterDock (S2)', () => {
     expect(
       screen.getByTestId('live-agent-turn').querySelectorAll('.kite-voice-teleprompter__word--unspoken'),
     ).toHaveLength(0);
+  });
+
+  it('switches thinking and aria labels live between en and es', () => {
+    resetAppLocaleForTests('en');
+    render(
+      <VoiceTeleprompterDock
+        open={true}
+        lines={[]}
+        isThinking={true}
+        playbackSpeed={1}
+        onChangePlaybackSpeed={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByLabelText('Voice teleprompter')).toBeInTheDocument();
+    expect(screen.getByText('Thinking')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByLabelText('Teleprompter de voz')).toBeInTheDocument();
+    expect(screen.getByText('Pensando')).toBeInTheDocument();
   });
 });

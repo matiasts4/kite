@@ -1,6 +1,7 @@
 import { createElement, useState } from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n/core';
 import { SingleThreadPane } from './SingleThreadPane';
 import { toast } from '../../../lib/toast';
 import { composeRewoundPrompt, changedFilesForTurn } from './pane/threadTurnHelpers';
@@ -740,7 +741,7 @@ describe('SingleThreadPane component', () => {
       }),
     );
 
-    const voiceBtn = screen.getByLabelText('Iniciar sesión de voz');
+    const voiceBtn = screen.getByLabelText('Start voice session');
     expect(voiceBtn).not.toBeDisabled();
     fireEvent.click(voiceBtn);
 
@@ -756,6 +757,7 @@ describe('SingleThreadPane component', () => {
   });
 
   it('renders the Kite Voice Stage with interactive living figure, Spanish eyebrow, and quick-action chips when Voice Mode is active on a blank thread', async () => {
+    resetAppLocaleForTests('es');
     const { voiceSessionStore } = await import('../../../lib/operator/voice/voiceSessionStore');
     voiceSessionStore.stopSession();
     const blankThread = createThread({
@@ -810,7 +812,15 @@ describe('SingleThreadPane component', () => {
       expect(screen.getByTestId('thread-voice-hero')).toHaveAttribute('data-state', 'muted');
       expect(screen.getByTestId('thread-voice-eyebrow')).toHaveTextContent('MICRÓFONO EN PAUSA');
       expect(screen.getByRole('heading', { name: 'Micrófono en pausa' })).toBeInTheDocument();
+
+      // Live locale switch updates the active Voice Stage immediately
+      act(() => {
+        setAppLocale('en');
+      });
+      expect(screen.getByTestId('thread-voice-eyebrow')).toHaveTextContent('MIC PAUSED');
+      expect(screen.getByRole('heading', { name: 'Mic paused' })).toBeInTheDocument();
     } finally {
+      resetAppLocaleForTests();
       voiceSessionStore.setMicMuted(false);
       voiceSessionStore.registerTextTurnExecutor(null);
       voiceSessionStore.stopSession();
@@ -1363,6 +1373,89 @@ describe('SingleThreadPane component', () => {
       }),
     );
     expect(scrollTop).toBe(40);
+  });
+
+  it('renders pendingApproval inline inside the transcript by default and switches live between inline and docked placement', () => {
+    window.localStorage.removeItem('kite:approval-placement');
+    const onApprovalDecision = vi.fn();
+    const thread = createThread({
+      items: [
+        {
+          id: 'u-apr-1',
+          kind: 'user',
+          text: 'Run cargo check for me',
+          title: null,
+          detail: null,
+          status: null,
+          streaming: false,
+          exitCode: null,
+          createdAtUnixMs: 1,
+          attachments: [],
+        },
+      ],
+      pendingApproval: {
+        id: 'apr-dual-1',
+        toolName: 'shell',
+        title: 'Run cargo check',
+        detail: 'cargo check --manifest-path src-tauri/Cargo.toml',
+        risk: 'command',
+        impact: 'Runs compiler check',
+      },
+    });
+
+    const { container } = render(
+      createElement(SingleThreadPane, {
+        thread,
+        ...defaultProps,
+        onApprovalDecision,
+      }),
+    );
+
+    const inlineSlot = screen.getByTestId('thread-inline-approval-slot');
+    const card = screen.getByTestId('chat-approval-card');
+    expect(inlineSlot.contains(card)).toBe(true);
+    expect(card).toHaveAttribute('data-approval-variant', 'inline');
+
+    // Switch to docked placement live
+    fireEvent.click(screen.getByTestId('chat-approval-placement-toggle'));
+    expect(window.localStorage.getItem('kite:approval-placement')).toBe('docked');
+    expect(screen.queryByTestId('thread-inline-approval-slot')).not.toBeInTheDocument();
+
+    const dockedCard = screen.getByTestId('chat-approval-card');
+    expect(dockedCard).toHaveAttribute('data-approval-variant', 'docked');
+    expect(container.querySelector('.kite-composer-shell')?.contains(dockedCard)).toBe(true);
+
+    // Switch back inline
+    fireEvent.click(screen.getByTestId('chat-approval-placement-toggle'));
+    expect(window.localStorage.getItem('kite:approval-placement')).toBe('inline');
+    expect(screen.getByTestId('thread-inline-approval-slot')).toBeInTheDocument();
+
+    window.localStorage.removeItem('kite:approval-placement');
+  });
+
+  it('switches draft heading and action controls live between en and es', () => {
+    resetAppLocaleForTests('en');
+    try {
+      render(
+        createElement(SingleThreadPane, {
+          ...defaultProps,
+          thread: createThread({ items: [], workspaceId: undefined }),
+          workspaceId: null,
+          workspaceName: undefined,
+          workspaces: [],
+        }),
+      );
+      expect(screen.getByRole('heading', { name: "What's on your mind?" })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Add a folder' })).toBeInTheDocument();
+
+      act(() => {
+        setAppLocale('es');
+      });
+      expect(screen.getByRole('heading', { name: '¿En qué estás pensando?' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Agregar una carpeta' })).toBeInTheDocument();
+    } finally {
+      resetAppLocaleForTests();
+    }
   });
 });
 

@@ -6,6 +6,8 @@ import {
 } from '../composerPrimaryAction';
 import { composerGoalStop } from '../threadInteraction';
 import type { ChatProvider } from '../types';
+import { useMessages } from '../../../../lib/i18n/react';
+import { chatComposerToolsMessages } from '../../../../lib/i18n/messages/chatComposerTools';
 
 export interface ComposerPrimaryActionButtonProps {
   running: boolean;
@@ -44,14 +46,15 @@ export const ComposerPrimaryActionButton: React.FC<ComposerPrimaryActionButtonPr
   hasSteerHandler = false,
   editingQueued = false,
 }) => {
+  const { t } = useMessages(chatComposerToolsMessages);
   const defaultFollowUp = useDefaultFollowUp();
 
   if (editingQueued && hasQueueHandler) {
     return (
       <button
         type="button"
-        aria-label="Save"
-        title="Save queued message (Enter) · Cancel (Escape)"
+        aria-label={t('save')}
+        title={t('saveQueuedTitle')}
         disabled={!canSend}
         onClick={() => {
           if (canSend) deliverDraft('queue');
@@ -75,8 +78,8 @@ export const ComposerPrimaryActionButton: React.FC<ComposerPrimaryActionButtonPr
     return (
       <button
         type="button"
-        aria-label="Interrupt"
-        title="Interrupt"
+        aria-label={t('interrupt')}
+        title={t('interrupt')}
         onClick={() => {
           const stopped = composerGoalStop(threadProvider, goal ?? null);
           onGoalStop?.(stopped);
@@ -91,18 +94,18 @@ export const ComposerPrimaryActionButton: React.FC<ComposerPrimaryActionButtonPr
 
   const label =
     action === 'queue'
-      ? 'Queue'
+      ? t('queueAction')
       : action === 'steer'
-      ? 'Steer'
+      ? t('steerAction')
       : action === 'resume'
-      ? 'Resume'
-      : 'Send message';
+      ? t('resumeAction')
+      : t('sendMessageAction');
 
   return (
     <button
       type="button"
       aria-label={label}
-      title="Send prompt (Enter) · New line (Shift+Enter) · Earlier prompts (↑)"
+      title={t('sendPromptTitle')}
       disabled={(action === 'send' || action === 'queue' || action === 'steer') && !canSend}
       data-testid={agentName ? 'agent-chat-send' : undefined}
       onClick={() => {

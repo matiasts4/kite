@@ -776,6 +776,8 @@
 
 .chat-thread-layout--voice-draft > .chat-draft-hero--voice {
   flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -990,6 +992,15 @@
 }
 
 @media (max-height: 740px) {
+  .chat-thread-layout--voice-draft > .chat-draft-hero--voice {
+    padding: var(--space-2) var(--space-5);
+  }
+
+  .chat-draft-hero--voice .chat-voice-stage {
+    gap: 6px;
+    margin-bottom: 4px;
+  }
+
   .chat-draft-hero--voice h1 {
     font-size: 1.375rem;
   }

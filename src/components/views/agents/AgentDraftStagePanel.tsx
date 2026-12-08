@@ -6,6 +6,8 @@ import {
   RotateCcwIcon,
   ArrowLeftIcon,
 } from './agentIcons';
+import { useMessages } from '../../../lib/i18n';
+import { agentControlPanelMessages } from '../../../lib/i18n/messages/agentControlPanel';
 import { getEngineDisplayName } from './engineMetadata';
 import { SPECIALIST_AGENT_PRESETS, type SpecialistAgentPreset } from './agentPresets';
 
@@ -58,6 +60,7 @@ export const AgentDraftStagePanel: React.FC<AgentDraftStagePanelProps> = ({
   onUpdateDraftBrief,
   onSelectPresetForDraft,
 }) => {
+  const { t } = useMessages(agentControlPanelMessages);
   const seedInputRef = useRef<HTMLTextAreaElement>(null);
 
   if (stage.kind === 'idle') {
@@ -85,9 +88,9 @@ export const AgentDraftStagePanel: React.FC<AgentDraftStagePanelProps> = ({
                 <SparklesIcon size={22} />
               </span>
               <div>
-                <h2>What should this teammate own?</h2>
+                <h2>{t('draftIdleHeading')}</h2>
                 <p>
-                  Describe the role, responsibilities, and standards (in Spanish or English). Kite synthesizes a focused specialist name and charter that you can refine before saving.
+                  {t('draftIdleDescription')}
                 </p>
               </div>
             </div>
@@ -112,7 +115,7 @@ export const AgentDraftStagePanel: React.FC<AgentDraftStagePanelProps> = ({
               ))}
             </div>
 
-            <label htmlFor="agent-ai-seed">Agent description</label>
+            <label htmlFor="agent-ai-seed">{t('draftIdleSeedLabel')}</label>
             <textarea
               ref={seedInputRef}
               defaultValue={stage.seed}
@@ -120,10 +123,10 @@ export const AgentDraftStagePanel: React.FC<AgentDraftStagePanelProps> = ({
               maxLength={8192}
               name="seed"
               rows={7}
-              placeholder="Ej: Especialista en Frontend React y CSS que corrige bugs visuales, cuida el diseño responsive y mantiene componentes limpios…"
+              placeholder={t('draftIdleSeedPlaceholder')}
             />
             <p className="ai-create-stage__engine">
-              The saved Agent will be powered by <strong>{getEngineDisplayName(engine)}</strong>.
+              {t('draftIdleEnginePrefix')} <strong>{getEngineDisplayName(engine)}</strong>.
             </p>
             {error ? (
               <p className="form-error" role="alert">
@@ -133,7 +136,7 @@ export const AgentDraftStagePanel: React.FC<AgentDraftStagePanelProps> = ({
           </div>
         </div>
         <footer className="agent-editor__footer">
-          <p>Use Ctrl+Enter to draft.</p>
+          <p>{t('draftIdleFooterHint')}</p>
           <button
             type="button"
             className="secondary-button action-button--row"
@@ -142,13 +145,13 @@ export const AgentDraftStagePanel: React.FC<AgentDraftStagePanelProps> = ({
             <span aria-hidden="true" className="action-button__icon">
               <ArrowLeftIcon />
             </span>
-            Back to details
+            {t('draftBackToDetails')}
           </button>
           <button type="submit" className="primary-button action-button--row">
             <span aria-hidden="true" className="action-button__icon">
               <SparklesIcon strokeWidth={2.25} />
             </span>
-            Draft Agent
+            {t('draftStartButton')}
           </button>
         </footer>
       </form>
@@ -160,22 +163,20 @@ export const AgentDraftStagePanel: React.FC<AgentDraftStagePanelProps> = ({
       <div aria-busy="true" className="ai-create-stage ai-create-stage--center" data-state="drafting">
         <div aria-live="polite" className="ai-create-stage__working" role="status">
           <span aria-hidden="true" className="loading-spinner ai-create-stage__spinner" />
-          <h2>{stage.cancelling ? 'Stopping safely…' : 'Writing the charter…'}</h2>
+          <h2>{stage.cancelling ? t('draftingCancellingHeading') : t('draftingWorkingHeading')}</h2>
           <p>
-            {stage.cancelling
-              ? 'Kite is retiring this request before another draft can begin.'
-              : 'Kite is turning the job into a focused name and working brief.'}
+            {stage.cancelling ? t('draftingCancellingDesc') : t('draftingWorkingDesc')}
           </p>
         </div>
         <footer className="agent-editor__footer">
-          <p>The native runtime enforces the deadline and ignores stale completions.</p>
+          <p>{t('draftingFooterHint')}</p>
           <button
             type="button"
             className="secondary-button action-button--row"
             disabled={stage.cancelling}
             onClick={onCancelDraft}
           >
-            {stage.cancelling ? 'Cancelling…' : 'Cancel request'}
+            {stage.cancelling ? t('draftingCancellingButton') : t('draftingCancelButton')}
           </button>
         </footer>
       </div>
@@ -192,25 +193,27 @@ export const AgentDraftStagePanel: React.FC<AgentDraftStagePanelProps> = ({
                 <CheckIcon size={16} />
               </span>
               <div>
-                <h2>Meet {stage.draft.name}</h2>
-                <p>Review or customize the generated name and charter before saving.</p>
+                <h2>{t('draftReadyHeading', { name: stage.draft.name })}</h2>
+                <p>{t('draftReadySubtitle')}</p>
               </div>
             </div>
             <div className="ai-draft-preview" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
               <div>
-                <span>Name</span>
+                <span>{t('draftReadyNameLabel')}</span>
                 <input
                   type="text"
                   className="ui-field"
+                  aria-label={t('draftReadyNameLabel')}
                   value={stage.draft.name}
                   onChange={(e) => onUpdateDraftName(e.target.value)}
                   style={{ marginTop: '4px', width: '100%' }}
                 />
               </div>
               <div>
-                <span>Brief</span>
+                <span>{t('draftReadyBriefLabel')}</span>
                 <textarea
                   className="ui-field ui-field--area"
+                  aria-label={t('draftReadyBriefLabel')}
                   rows={6}
                   value={stage.draft.brief}
                   onChange={(e) => onUpdateDraftBrief(e.target.value)}
@@ -218,7 +221,7 @@ export const AgentDraftStagePanel: React.FC<AgentDraftStagePanelProps> = ({
                 />
               </div>
               <div>
-                <span>Powered by</span>
+                <span>{t('draftReadyPoweredByLabel')}</span>
                 <strong>{getEngineDisplayName(engine)}</strong>
               </div>
             </div>
@@ -230,14 +233,14 @@ export const AgentDraftStagePanel: React.FC<AgentDraftStagePanelProps> = ({
           </div>
         </div>
         <footer className="agent-editor__footer">
-          <p>Accepting saves this Agent once and opens its Chats face.</p>
+          <p>{t('draftReadyFooterHint')}</p>
           <button
             type="button"
             className="secondary-button action-button--row"
             disabled={stage.accepting || stage.abandoning}
             onClick={() => onAbandonReady(false)}
           >
-            {stage.abandoning ? 'Cleaning up…' : 'Discard draft'}
+            {stage.abandoning ? t('draftReadyCleaningUp') : t('draftReadyDiscard')}
           </button>
           <button
             type="button"
@@ -246,7 +249,7 @@ export const AgentDraftStagePanel: React.FC<AgentDraftStagePanelProps> = ({
             onClick={onAcceptReady}
           >
             {stage.accepting ? <span aria-hidden="true" className="button-spinner" /> : null}
-            {stage.accepting ? 'Saving…' : 'Accept Agent'}
+            {stage.accepting ? t('draftReadySaving') : t('draftReadyAccept')}
           </button>
         </footer>
       </div>
@@ -258,9 +261,9 @@ export const AgentDraftStagePanel: React.FC<AgentDraftStagePanelProps> = ({
       <div className="ai-create-stage ai-create-stage--center" data-state="cleanup-required">
         <div aria-live="assertive" className="ai-create-stage__problem" role="alert">
           <RotateCcwIcon size={22} />
-          <h2>Cleanup needs your connection</h2>
+          <h2>{t('draftCleanupHeading')}</h2>
           <p>{stage.message}</p>
-          <p>The editor will stay open so a hosted Agent row is never silently orphaned.</p>
+          <p>{t('draftCleanupDesc')}</p>
           <button
             type="button"
             className="primary-button"
@@ -268,7 +271,7 @@ export const AgentDraftStagePanel: React.FC<AgentDraftStagePanelProps> = ({
             onClick={onRetryCleanup}
           >
             <RotateCcwIcon size={13} />
-            {stage.retrying ? 'Retrying cleanup…' : 'Retry cleanup'}
+            {stage.retrying ? t('draftCleanupRetrying') : t('draftCleanupRetry')}
           </button>
         </div>
       </div>
@@ -279,7 +282,7 @@ export const AgentDraftStagePanel: React.FC<AgentDraftStagePanelProps> = ({
     <div className="ai-create-stage ai-create-stage--center" data-state="error">
       <div aria-live="assertive" className="ai-create-stage__problem" role="alert">
         <CloseIcon size={22} />
-        <h2>The draft did not finish</h2>
+        <h2>{t('draftErrorHeading')}</h2>
         <p>{stage.message}</p>
         <div className="ai-create-stage__problem-actions">
           <button
@@ -287,7 +290,7 @@ export const AgentDraftStagePanel: React.FC<AgentDraftStagePanelProps> = ({
             className="secondary-button"
             onClick={onBackToDetails}
           >
-            Back to details
+            {t('draftBackToDetails')}
           </button>
           <button
             type="button"
@@ -295,7 +298,7 @@ export const AgentDraftStagePanel: React.FC<AgentDraftStagePanelProps> = ({
             onClick={() => onStartDraft(stage.seed)}
           >
             <RotateCcwIcon size={13} />
-            Try again
+            {t('draftErrorTryAgain')}
           </button>
         </div>
       </div>

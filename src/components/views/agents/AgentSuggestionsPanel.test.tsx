@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import { AgentSuggestionsPanel } from './AgentSuggestionsPanel';
 
 const mockInvokeCommand = vi.fn();
@@ -10,6 +11,7 @@ vi.mock('../../../lib/ipc/core', () => ({
 
 describe('AgentSuggestionsPanel (S3)', () => {
   beforeEach(() => {
+    resetAppLocaleForTests('en');
     mockInvokeCommand.mockReset();
     mockInvokeCommand.mockImplementation(async (cmd: string) => {
       if (cmd === 'list_agent_suggestions') {
@@ -180,5 +182,80 @@ describe('AgentSuggestionsPanel (S3)', () => {
     await waitFor(() => {
       expect(calls).toBe(4);
     });
+  });
+
+  it('calls onSelectSuggestion when clicking card or Details without firing on Start in chat/Dismiss', async () => {
+    const onSelectSuggestion = vi.fn();
+    const onStartInChat = vi.fn();
+    render(
+      <AgentSuggestionsPanel
+        agentId="agent-1"
+        onStartInChat={onStartInChat}
+        onSelectSuggestion={onSelectSuggestion}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Add unit tests for precheck skips')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+    expect(onSelectSuggestion).toHaveBeenCalledTimes(1);
+    expect(onSelectSuggestion.mock.calls[0][0].id).toBe('sug-1');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start in chat' }));
+    await waitFor(() => {
+      expect(onStartInChat).toHaveBeenCalledTimes(1);
+    });
+    expect(onSelectSuggestion).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders a compact embedded toolbar without redundant heading clutter inside Control Panel (S6)', async () => {
+    render(<AgentSuggestionsPanel agentId="agent-1" embedded />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Add unit tests for precheck skips')).toBeInTheDocument();
+    });
+
+    expect(screen.queryByRole('heading', { name: 'Suggestions' })).not.toBeInTheDocument();
+    expect(screen.getByText('Proposals')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Clear dismissed memory/i })).toBeInTheDocument();
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
+
+  it('switches Suggestions header, proposal card, and action labels live between English and Spanish', async () => {
+    render(<AgentSuggestionsPanel agentId="agent-1" onSelectSuggestion={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Add unit tests for precheck skips')).toBeInTheDocument();
+    });
+
+    expect(screen.getByRole('heading', { name: 'Suggestions' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument();
+    expect(screen.getByText('Proposal')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start in chat' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Details' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Dismiss' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('heading', { name: 'Sugerencias' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Actualizar' })).toBeInTheDocument();
+    expect(screen.getByText('Propuesta')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Iniciar en chat' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Detalles' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Descartar' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByRole('heading', { name: 'Suggestions' })).toBeInTheDocument();
   });
 });

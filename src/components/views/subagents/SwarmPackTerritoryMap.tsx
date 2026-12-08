@@ -1,6 +1,8 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { LocateFixed, Minus, Plus, X } from 'lucide-react';
 import { PACK_CHARACTERS } from '../../../lib/packCharacters';
+import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import type { SubagentRun, SwarmMember, SwarmState } from '../../../types';
 import { PackCharacterAvatar, PackPoseFigure } from '../../ui/PackCharacterAvatar';
 import { formatCompactSwarmActivity } from './swarmBoardHelpers';
@@ -170,17 +172,45 @@ function isMemberVisible(living: SwarmLivingMember, hideInactive: boolean): bool
   return st !== 'killed' && st !== 'stopped' && living.status !== 'retired';
 }
 
-const STATUS_LABELS: Record<string, string> = {
-  working: 'Working',
-  needs_you: 'Needs you',
-  issue: 'Issue',
-  done: 'Done',
-  retired: 'Retired',
-};
+function statusBadgeLabel(living: SwarmLivingMember, locale: AppLocale): string {
+  if (living.status === 'waiting_on') {
+    return living.waitingOn
+      ? translate(subagentsCampaignsMessages, 'waitingOnTarget', { target: living.waitingOn }, locale)
+      : translate(subagentsCampaignsMessages, 'statusWaiting', undefined, locale);
+  }
+  switch (living.status) {
+    case 'working':
+      return translate(subagentsCampaignsMessages, 'statusWorking', undefined, locale);
+    case 'needs_you':
+      return translate(subagentsCampaignsMessages, 'needsYouLabel', undefined, locale);
+    case 'issue':
+      return translate(subagentsCampaignsMessages, 'statusIssue', undefined, locale);
+    case 'done':
+      return translate(subagentsCampaignsMessages, 'statusDone', undefined, locale);
+    case 'retired':
+      return translate(subagentsCampaignsMessages, 'statusRetired', undefined, locale);
+    default:
+      return translate(subagentsCampaignsMessages, 'statusStandingBy', undefined, locale);
+  }
+}
 
-function statusBadgeLabel(living: SwarmLivingMember): string {
-  if (living.status === 'waiting_on') return living.waitingOn ? `Waiting on @${living.waitingOn}` : 'Waiting';
-  return STATUS_LABELS[living.status] ?? 'Standing by';
+function localizeTerritoryCellTitle(cellId: string, rawTitle: string, locale: AppLocale): string {
+  if (cellId === '_working') return translate(subagentsCampaignsMessages, 'statusWorking', undefined, locale);
+  if (cellId === '_waiting') return translate(subagentsCampaignsMessages, 'statusWaiting', undefined, locale);
+  if (cellId === '_resting') return translate(subagentsCampaignsMessages, 'statusStandingBy', undefined, locale);
+  if (cellId === '_done') return translate(subagentsCampaignsMessages, 'statusDone', undefined, locale);
+  if (cellId === '_other') return translate(subagentsCampaignsMessages, 'territoryOtherTitle', undefined, locale);
+  return rawTitle;
+}
+
+function localizeCoordNowLine(nowLine: string, locale: AppLocale): string {
+  if (nowLine === 'Coordinating La Manada') {
+    return translate(subagentsCampaignsMessages, 'coordNowFallback', undefined, locale);
+  }
+  if (nowLine === 'Standing by') {
+    return translate(subagentsCampaignsMessages, 'statusStandingBy', undefined, locale);
+  }
+  return nowLine;
 }
 
 function packIdentityProps(living: SwarmLivingMember) {
@@ -216,6 +246,7 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
   hideInactive = false,
   onInspectWorker,
 }) => {
+  const { locale, t } = useMessages(subagentsCampaignsMessages);
   const uid = useId().replace(/:/g, '');
   const waitMarkerId = `${uid}-wait-arrow`;
   const beamId = `${uid}-latest-beam`;
@@ -297,8 +328,8 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
         cells.push({
           id: COORDINATOR_CELL_ID,
           isCoordinator: true,
-          title: 'Alpha · Lead',
-          goal: model.headline || model.coordinator.nowLine,
+          title: t('alphaLeadTitle'),
+          goal: model.headline || localizeCoordNowLine(model.coordinator.nowLine, locale),
           members: [model.coordinator],
           total: model.progress.total,
           done: model.progress.done,
@@ -318,7 +349,7 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
       cells.push({
         id: entry.cell.id,
         isCoordinator: false,
-        title: entry.cell.title,
+        title: localizeTerritoryCellTitle(entry.cell.id, entry.cell.title, locale),
         goal: entry.cell.goal,
         members: cellMembers,
         total: entry.cell.total,
@@ -348,7 +379,7 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
     });
 
     return { worldW, worldH, cells, tokens, posByMember };
-  }, [model, hideInactive, territoryMode]);
+  }, [model, hideInactive, territoryMode, locale, t]);
 
   const lod: 'full' | 'mid' | 'tiny' = zoom < 0.65 ? 'tiny' : zoom < 0.95 ? 'mid' : 'full';
   const selectedCell = useMemo(() => layout.cells.find((c) => c.id === selectedCellId) ?? null, [layout.cells, selectedCellId]);
@@ -450,7 +481,7 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
           className="swarm-territory__floating-controls"
           onPointerDown={(e) => e.stopPropagation()}
         >
-          <div className="swarm-territory__mode-switch" role="group" aria-label="Territory layout mode">
+          <div className="swarm-territory__mode-switch" role="group" aria-label={t('territoryLayoutAria')}>
             <button
               type="button"
               data-testid="swarm-territory-mode-open"
@@ -458,7 +489,7 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
               className={`swarm-territory__mode-btn${territoryMode === 'open' ? ' swarm-territory__mode-btn--active' : ''}`}
               onClick={() => setTerritoryMode('open')}
             >
-              Open
+              {t('territoryModeOpen')}
             </button>
             <button
               type="button"
@@ -467,20 +498,20 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
               className={`swarm-territory__mode-btn${territoryMode === 'hex' ? ' swarm-territory__mode-btn--active' : ''}`}
               onClick={() => setTerritoryMode('hex')}
             >
-              Hex
+              {t('territoryModeHex')}
             </button>
           </div>
           <div className="swarm-territory__zoom" data-testid="swarm-territory-zoom">
-            <button type="button" className="swarm-territory__zoom-btn" aria-label="Zoom out" onClick={() => setZoom((z) => clampZoom(z - 0.15))}>
+            <button type="button" className="swarm-territory__zoom-btn" aria-label={t('zoomOutAria')} onClick={() => setZoom((z) => clampZoom(z - 0.15))}>
               <Minus size={11} strokeWidth={1.8} aria-hidden="true" />
             </button>
             <span className="swarm-territory__zoom-pct">{Math.round(zoom * 100)}%</span>
-            <button type="button" className="swarm-territory__zoom-btn" aria-label="Zoom in" onClick={() => setZoom((z) => clampZoom(z + 0.15))}>
+            <button type="button" className="swarm-territory__zoom-btn" aria-label={t('zoomInAria')} onClick={() => setZoom((z) => clampZoom(z + 0.15))}>
               <Plus size={11} strokeWidth={1.8} aria-hidden="true" />
             </button>
-            <button type="button" className="swarm-territory__zoom-btn swarm-territory__zoom-btn--fit" aria-label="Fit territory map" onClick={handleFit}>
+            <button type="button" className="swarm-territory__zoom-btn swarm-territory__zoom-btn--fit" aria-label={t('fitTerritoryAria')} onClick={handleFit}>
               <LocateFixed size={11} strokeWidth={1.8} aria-hidden="true" />
-              <span>Fit</span>
+              <span>{t('fitLabel')}</span>
             </button>
           </div>
         </div>
@@ -495,7 +526,7 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
             viewBox={`0 0 ${layout.worldW} ${layout.worldH}`}
             width={layout.worldW}
             height={layout.worldH}
-            aria-label={territoryMode === 'open' ? 'La Manada open pack territory' : 'La Manada hexagonal territory map'}
+            aria-label={territoryMode === 'open' ? t('territoryOpenAria') : t('territoryHexAria')}
           >
             <defs>
               <marker id={waitMarkerId} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
@@ -601,7 +632,7 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
                       role="button"
                       tabIndex={0}
                       data-testid={`swarm-territory-cell-${cell.id}`}
-                      aria-label={`${cell.title} (${cell.members.length} members)`}
+                      aria-label={t('territoryCellAria', { title: cell.title, count: cell.members.length })}
                       className={cellClasses}
                       onClick={() => handleSelectCell(cell.id)}
                       onKeyDown={(e) => {
@@ -677,7 +708,7 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
                     role="button"
                     tabIndex={0}
                     data-testid={`swarm-territory-cell-${cell.id}`}
-                    aria-label={`${cell.title} (${cell.members.length} members)`}
+                    aria-label={t('territoryCellAria', { title: cell.title, count: cell.members.length })}
                     className={cellClasses}
                     onClick={() => handleSelectCell(cell.id)}
                     onKeyDown={(e) => {
@@ -722,7 +753,7 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
                   data-testid={`swarm-territory-member-${living.key}`}
                   className={`swarm-territory__token swarm-territory__token--${living.status}${living.isCoordinator ? ' swarm-territory__token--coordinator' : ''}${lod === 'tiny' ? ' swarm-territory__token--tiny' : ''}`}
                   style={{ left: x, top: y }}
-                  title={`@${living.rawName} · ${charMeta.name} (${statusBadgeLabel(living)})`}
+                  title={`@${living.rawName} · ${charMeta.name} (${statusBadgeLabel(living, locale)})`}
                   onClick={(e) => {
                     e.stopPropagation();
                     if (living.isCoordinator) handleSelectCell(COORDINATOR_CELL_ID);
@@ -764,15 +795,15 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
         <div className="swarm-territory__legend-dots">
           <span className="swarm-territory__legend-item">
             <span className="swarm-territory__status-dot swarm-territory__status-dot--working" aria-hidden="true" />
-            <span>Active</span>
+            <span>{t('territoryLegendActive')}</span>
           </span>
           <span className="swarm-territory__legend-item">
             <span className="swarm-territory__status-dot swarm-territory__status-dot--waiting_on" aria-hidden="true" />
-            <span>Waiting</span>
+            <span>{t('territoryLegendWaiting')}</span>
           </span>
           <span className="swarm-territory__legend-item">
             <span className="swarm-territory__status-dot swarm-territory__status-dot--done" aria-hidden="true" />
-            <span>Done</span>
+            <span>{t('territoryLegendDone')}</span>
           </span>
         </div>
         {model.latestBeam && (
@@ -783,20 +814,34 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
       </div>
 
       {selectedCell && (
-        <div className="swarm-territory__detail" data-testid="swarm-territory-detail-card" role="region" aria-label={`${selectedCell.title} territory details`}>
+        <div
+          className="swarm-territory__detail"
+          data-testid="swarm-territory-detail-card"
+          role="region"
+          aria-label={t('territoryDetailsAria', { title: selectedCell.title })}
+        >
           <div className="swarm-territory__detail-header">
             <div className="swarm-territory__detail-title-group">
               <span className="swarm-territory__detail-title">{selectedCell.title}</span>
-              {selectedCell.total > 0 && <span className="subagent-badge">{selectedCell.done}/{selectedCell.total} done</span>}
+              {selectedCell.total > 0 && (
+                <span className="subagent-badge">
+                  {t('territoryDoneRatio', { done: selectedCell.done, total: selectedCell.total })}
+                </span>
+              )}
               {selectedCell.goal && <span className="swarm-territory__detail-goal">{selectedCell.goal}</span>}
             </div>
-            <button type="button" className="swarm-territory__zoom-btn" aria-label="Close territory details" onClick={() => setSelectedCellId(null)}>
+            <button
+              type="button"
+              className="swarm-territory__zoom-btn"
+              aria-label={t('closeTerritoryDetailsAria')}
+              onClick={() => setSelectedCellId(null)}
+            >
               <X size={11} strokeWidth={1.8} aria-hidden="true" />
             </button>
           </div>
           <div className="swarm-territory__detail-list">
             {selectedCell.members.length === 0 ? (
-              <span className="swarm-post-card__time">No active pack members in this zone.</span>
+              <span className="swarm-post-card__time">{t('territoryZoneEmpty')}</span>
             ) : (
               selectedCell.members.map((m) => (
                 <button
@@ -810,9 +855,9 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
                   <PackCharacterAvatar {...packIdentityProps(m)} size="sm" showStateDot />
                   <span className="swarm-territory__detail-member-text">
                     <span className="swarm-territory__detail-member-name">{m.isCoordinator ? 'Alpha (@coordinator)' : `@${m.rawName}`}</span>
-                    <span className="swarm-territory__detail-member-now">{m.nowLine}</span>
+                    <span className="swarm-territory__detail-member-now">{localizeCoordNowLine(m.nowLine, locale)}</span>
                   </span>
-                  <span className="subagent-badge">{statusBadgeLabel(m)}</span>
+                  <span className="subagent-badge">{statusBadgeLabel(m, locale)}</span>
                 </button>
               ))
             )}

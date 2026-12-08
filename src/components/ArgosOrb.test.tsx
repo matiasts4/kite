@@ -74,7 +74,7 @@ describe('ArgosOrb — rAF Pause/Resume & Compositor Invariants', () => {
   });
 
   it('pauses rAF immediately on html[data-window-state="minimized"] and document.hidden, resuming without timestamp jump', async () => {
-    render(<ArgosOrb state="speaking" size={72} level={0.4} />);
+    render(<ArgosOrb figure="optical-aperture" state="speaking" size={72} level={0.4} />);
     expect(rafCallbacks.size).toBeGreaterThan(0);
 
     act(() => {
@@ -123,8 +123,17 @@ describe('ArgosOrb — rAF Pause/Resume & Compositor Invariants', () => {
 
   it('renders a single static frame with zero rAF when reduced motion is enabled', () => {
     document.documentElement.setAttribute('data-motion', 'reduce');
-    render(<ArgosOrb state="listening" size={72} level={0.3} />);
+    render(<ArgosOrb figure="visor-monolith" state="listening" size={72} level={0.3} />);
     expect(mockRender).toHaveBeenCalled();
+    expect(rafCallbacks.size).toBe(0);
+  });
+
+  it('renders default argos-emblem with zero WebGL contexts while still honoring reduced motion', () => {
+    document.documentElement.setAttribute('data-motion', 'reduce');
+    const { container } = render(<ArgosOrb state="listening" size={72} level={0.3} />);
+    expect(container.querySelector('canvas')).toBeNull();
+    expect(container.querySelector('.argos-emblem')).not.toBeNull();
+    expect(mockRender).not.toHaveBeenCalled();
     expect(rafCallbacks.size).toBe(0);
   });
 });

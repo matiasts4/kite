@@ -624,8 +624,13 @@ export async function handleSubagentSettlementEvent(
     }
 
     // 5. Deliver concise voice synthesis via VoiceTurnArbitrator (folds concurrent updates, never overlaps)
+    const latestVoiceSnap = voiceSessionStore.getSnapshot();
     const shouldSpeak = runtime ? runtime.isVoiceSessionOpen() : defaultIsVoiceOpen();
-    if (shouldSpeak && !voiceSessionStore.getSnapshot().speakerMuted) {
+    if (
+      shouldSpeak &&
+      !latestVoiceSnap.speakerMuted &&
+      latestVoiceSnap.progressUpdatesEnabled !== false
+    ) {
       const speakSink = runtime?.speak ?? defaultSpeak;
       voiceTurnArbitrator.requestProactiveSpeech(
         speech,

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../../../../lib/i18n/core';
 import { VoiceCallBar } from './VoiceCallBar';
 import { VoiceSpeedPopover } from './VoiceSpeedPopover';
 import { saveOperatorConfig, DEFAULT_OPERATOR_CONFIG } from '../../../../lib/operator/operatorConfig';
@@ -7,11 +8,13 @@ import { voiceSessionStore } from '../../../../lib/operator/voice/voiceSessionSt
 
 describe('VoiceCallBar & VoiceSpeedPopover (S3)', () => {
   beforeEach(() => {
+    resetAppLocaleForTests('es');
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-25T12:00:00Z'));
   });
 
   afterEach(() => {
+    resetAppLocaleForTests();
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
@@ -220,5 +223,35 @@ describe('VoiceCallBar & VoiceSpeedPopover (S3)', () => {
       voiceSessionStore.stopSession();
     });
     localStorage.clear();
+  });
+
+  it('switches speaker, link status, and end button labels live between en and es', () => {
+    resetAppLocaleForTests('en');
+    render(
+      <VoiceCallBar
+        activeSpeaker="you"
+        speakerLevel={0.4}
+        linkPhase="connecting"
+        startedAt={undefined}
+        playbackSpeed={1}
+        onChangePlaybackSpeed={vi.fn()}
+        collapsed={false}
+        onToggleCollapse={vi.fn()}
+        showCallActions={true}
+        onEndSession={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('live-turn-speaker')).toHaveTextContent('You');
+    expect(screen.getByTestId('voice-call-timer')).toHaveTextContent('Connecting…');
+    expect(screen.getByTestId('voice-call-end')).toHaveTextContent('End');
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByTestId('live-turn-speaker')).toHaveTextContent('Tú');
+    expect(screen.getByTestId('voice-call-timer')).toHaveTextContent('Conectando…');
+    expect(screen.getByTestId('voice-call-end')).toHaveTextContent('Finalizar');
   });
 });

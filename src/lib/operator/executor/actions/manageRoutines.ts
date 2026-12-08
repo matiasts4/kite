@@ -128,6 +128,10 @@ export async function executeManageRoutinesAction(
         taskBrief: (action.prompt || `Configurar rutina "${label}"`).trim(),
         role: action.agentQuery,
         questionForUser: `¿Confirmás que cree/actualice la rutina "${label}"${modeNote}?`,
+        deferredAction: {
+          kind: 'manage_routines',
+          action: { ...action, confirmed: true } as Record<string, unknown>,
+        },
       },
       actionIdx,
       context

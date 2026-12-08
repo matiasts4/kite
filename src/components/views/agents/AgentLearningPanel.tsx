@@ -20,6 +20,13 @@ import {
   type AgentLearningSourceKind,
   type AgentLearningSummary,
 } from '../../../lib/ipc/agentLearning';
+import {
+  getAppLocale,
+  translate,
+  useMessages,
+  type AppLocale,
+} from '../../../lib/i18n';
+import { agentMemoryAutopilotMessages } from '../../../lib/i18n/messages/agentMemoryAutopilot';
 import './agent-home.css';
 
 export type LearningFilterKey =
@@ -40,17 +47,27 @@ export interface AgentLearningPanelProps {
   onMindChanged?: () => void;
 }
 
-const CATEGORY_LABELS: Record<AgentLearningCategory, string> = {
-  preference: 'Preference',
-  dislike: 'Dislike',
-  convention: 'Convention',
-  constraint: 'Constraint',
-  decision: 'Decision',
-  open_odd: 'Open ODD',
+const CATEGORY_MESSAGE_KEYS: Record<
+  AgentLearningCategory,
+  keyof typeof agentMemoryAutopilotMessages.en
+> = {
+  preference: 'learningCategoryPreference',
+  dislike: 'learningCategoryDislike',
+  convention: 'learningCategoryConvention',
+  constraint: 'learningCategoryConstraint',
+  decision: 'learningCategoryDecision',
+  open_odd: 'learningCategoryOpenOdd',
 };
 
-export function formatLearningCategoryLabel(category: AgentLearningCategory | string): string {
-  return CATEGORY_LABELS[category as AgentLearningCategory] ?? category;
+export function formatLearningCategoryLabel(
+  category: AgentLearningCategory | string,
+  locale: AppLocale = getAppLocale(),
+): string {
+  const key = CATEGORY_MESSAGE_KEYS[category as AgentLearningCategory];
+  if (key) {
+    return translate(agentMemoryAutopilotMessages, key, undefined, locale);
+  }
+  return category;
 }
 
 export function extractOddSlug(sourceRef: string): string {
@@ -61,18 +78,21 @@ export function extractOddSlug(sourceRef: string): string {
 
 export function formatLearningSourceLabel(
   entry: Pick<AgentLearningRecord, 'sourceKind' | 'sourceRef'>,
+  locale: AppLocale = getAppLocale(),
 ): string {
   if (entry.sourceKind === 'odd') {
     const slug = extractOddSlug(entry.sourceRef || '');
-    return slug ? `From ODD · ${slug}` : 'From ODD';
+    return slug
+      ? translate(agentMemoryAutopilotMessages, 'learningSourceOddWithSlug', { slug }, locale)
+      : translate(agentMemoryAutopilotMessages, 'learningSourceOdd', undefined, locale);
   }
   if (entry.sourceKind === 'prompt') {
-    return 'From Prompt';
+    return translate(agentMemoryAutopilotMessages, 'learningSourcePrompt', undefined, locale);
   }
   if (entry.sourceKind === 'manual') {
-    return 'Manual';
+    return translate(agentMemoryAutopilotMessages, 'learningSourceManual', undefined, locale);
   }
-  return 'From Agent';
+  return translate(agentMemoryAutopilotMessages, 'learningSourceAgent', undefined, locale);
 }
 
 export function resolveLearningThreadId(
@@ -88,16 +108,42 @@ export function resolveLearningThreadId(
   return null;
 }
 
-export function formatRelativeLearningTime(tsUnixMs: number): string {
-  if (!tsUnixMs || tsUnixMs <= 0) return 'Recently';
+export function formatRelativeLearningTime(
+  tsUnixMs: number,
+  locale: AppLocale = getAppLocale(),
+): string {
+  if (!tsUnixMs || tsUnixMs <= 0) {
+    return translate(agentMemoryAutopilotMessages, 'learningTimeRecently', undefined, locale);
+  }
   const diffSec = Math.max(0, Math.floor((Date.now() - tsUnixMs) / 1000));
-  if (diffSec < 60) return 'Just now';
+  if (diffSec < 60) {
+    return translate(agentMemoryAutopilotMessages, 'learningTimeJustNow', undefined, locale);
+  }
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
+  if (diffMin < 60) {
+    return translate(
+      agentMemoryAutopilotMessages,
+      'learningTimeMinsAgo',
+      { count: diffMin },
+      locale,
+    );
+  }
   const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
+  if (diffHr < 24) {
+    return translate(
+      agentMemoryAutopilotMessages,
+      'learningTimeHoursAgo',
+      { count: diffHr },
+      locale,
+    );
+  }
   const diffDays = Math.floor(diffHr / 24);
-  return `${diffDays}d ago`;
+  return translate(
+    agentMemoryAutopilotMessages,
+    'learningTimeDaysAgo',
+    { count: diffDays },
+    locale,
+  );
 }
 
 function formatErrorMessage(err: unknown, fallback: string): string {
@@ -141,6 +187,7 @@ export const AgentLearningPanel: React.FC<AgentLearningPanelProps> = ({
   onOpenThread,
   onMindChanged,
 }) => {
+  const { locale, t } = useMessages(agentMemoryAutopilotMessages);
   const [entries, setEntries] = useState<AgentLearningRecord[]>([]);
   const [summary, setSummary] = useState<AgentLearningSummary | null>(null);
   const [filter, setFilter] = useState<LearningFilterKey>('all');
@@ -168,7 +215,12 @@ export const AgentLearningPanel: React.FC<AgentLearningPanelProps> = ({
         setSummary(res?.summary ?? computeLocalSummary(agentId, nextEntries));
       } catch (err: unknown) {
         console.warn('[AgentLearningPanel] Failed to load agent learnings:', err);
-        setError(formatErrorMessage(err, 'Unable to load learned preferences.'));
+        setError(
+          formatErrorMessage(
+            err,
+            translate(agentMemoryAutopilotMessages, 'learningLoadError'),
+          ),
+        );
       } finally {
         if (!silent) {
           setLoading(false);
@@ -223,14 +275,18 @@ export const AgentLearningPanel: React.FC<AgentLearningPanelProps> = ({
         setSummary(res.summary);
       }
       setStatusMessage(
-        `Synced ${res?.syncedFiles ?? 0} ODD file(s) · +${res?.addedCount ?? 0} new · ${res?.updatedCount ?? 0} updated.`,
+        t('learningSyncSuccess', {
+          syncedFiles: res?.syncedFiles ?? 0,
+          addedCount: res?.addedCount ?? 0,
+          updatedCount: res?.updatedCount ?? 0,
+        }),
       );
       window.dispatchEvent(
         new CustomEvent('kite:agent-learning-updated', { detail: { agentId } }),
       );
     } catch (err: unknown) {
       console.warn('[AgentLearningPanel] Failed to sync ODD learnings:', err);
-      setError(formatErrorMessage(err, 'Failed to sync ODD learnings.'));
+      setError(formatErrorMessage(err, t('learningSyncError')));
     } finally {
       setSyncing(false);
     }
@@ -263,13 +319,13 @@ export const AgentLearningPanel: React.FC<AgentLearningPanelProps> = ({
       setSummary(res?.summary ?? computeLocalSummary(agentId, updatedEntries, summary));
 
       if (action === 'approve') {
-        setStatusMessage('Confirmed learning and added to active memory.');
+        setStatusMessage(t('learningApproveSuccess'));
       } else if (action === 'promote_to_shared') {
-        setStatusMessage('Promoted learning to shared user preferences (user.txt).');
+        setStatusMessage(t('learningPromoteSuccess'));
       } else if (action === 'forget') {
-        setStatusMessage('Forgot learning and suppressed future re-extraction.');
+        setStatusMessage(t('learningForgetSuccess'));
       } else if (action === 'dismiss') {
-        setStatusMessage('Dismissed pending learning.');
+        setStatusMessage(t('learningDismissSuccess'));
       }
 
       if (
@@ -286,7 +342,7 @@ export const AgentLearningPanel: React.FC<AgentLearningPanelProps> = ({
       );
     } catch (err: unknown) {
       console.warn(`[AgentLearningPanel] Review action '${action}' failed:`, err);
-      setError(formatErrorMessage(err, `Failed to ${action} learning.`));
+      setError(formatErrorMessage(err, t('learningReviewError', { action })));
     } finally {
       setBusyId(null);
     }
@@ -358,13 +414,13 @@ export const AgentLearningPanel: React.FC<AgentLearningPanelProps> = ({
   }, [visibleEntries, filter, searchQuery]);
 
   const filterChips: Array<{ key: LearningFilterKey; label: string; count?: number }> = [
-    { key: 'all', label: 'All', count: counts.all },
-    { key: 'pending_review', label: 'Pending Review', count: counts.pendingReview },
-    { key: 'odd', label: 'From ODDs', count: counts.fromOdd },
-    { key: 'prompt', label: 'From Prompts', count: counts.fromPrompt },
-    { key: 'preference', label: 'Preferences' },
-    { key: 'dislike', label: 'Dislikes' },
-    { key: 'convention', label: 'Conventions' },
+    { key: 'all', label: t('learningFilterAll'), count: counts.all },
+    { key: 'pending_review', label: t('learningFilterPending'), count: counts.pendingReview },
+    { key: 'odd', label: t('learningFilterOdd'), count: counts.fromOdd },
+    { key: 'prompt', label: t('learningFilterPrompt'), count: counts.fromPrompt },
+    { key: 'preference', label: t('learningFilterPreference') },
+    { key: 'dislike', label: t('learningFilterDislike') },
+    { key: 'convention', label: t('learningFilterConvention') },
   ];
 
   const sourceIcon = (sourceKind: AgentLearningSourceKind) => {
@@ -376,7 +432,7 @@ export const AgentLearningPanel: React.FC<AgentLearningPanelProps> = ({
   if (!agentId) {
     return (
       <div className="agent-mind-column">
-        <p className="agent-mind-lede">Select an agent to inspect continuous learnings.</p>
+        <p className="agent-mind-lede">{t('learningSelectAgent')}</p>
       </div>
     );
   }
@@ -386,10 +442,16 @@ export const AgentLearningPanel: React.FC<AgentLearningPanelProps> = ({
       <div className="agent-learning__header">
         <div className="agent-learning__heading">
           <h2 className="agent-learning__title">
-            What {agentName ? `${agentName} ` : 'this agent '}learned
+            {agentName
+              ? t('learningTitleWithName', { agent: agentName })
+              : t('learningTitleUnnamed')}
           </h2>
           <p className="agent-learning__summary-line" data-testid="agent-learning-summary">
-            {counts.fromOdd} from ODDs · {counts.fromPrompt} from prompts · {counts.pendingReview} pending review
+            {t('learningSummaryLine', {
+              fromOdd: counts.fromOdd,
+              fromPrompt: counts.fromPrompt,
+              pendingReview: counts.pendingReview,
+            })}
           </p>
         </div>
 
@@ -397,8 +459,8 @@ export const AgentLearningPanel: React.FC<AgentLearningPanelProps> = ({
           <input
             type="search"
             className="ui-field agent-learning__search"
-            aria-label="Search learnings"
-            placeholder="Filter learned preferences, ODDs, or prompts..."
+            aria-label={t('learningSearchAria')}
+            placeholder={t('learningSearchPlaceholder')}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.currentTarget.value)}
           />
@@ -409,12 +471,12 @@ export const AgentLearningPanel: React.FC<AgentLearningPanelProps> = ({
             onClick={() => void handleSyncOdds()}
           >
             <RefreshCw size={13} aria-hidden="true" />
-            <span>{syncing ? 'Syncing…' : 'Sync ODDs'}</span>
+            <span>{syncing ? t('learningSyncing') : t('learningSyncOdds')}</span>
           </button>
         </div>
       </div>
 
-      <div className="agent-learning__filters" role="group" aria-label="Filter learnings">
+      <div className="agent-learning__filters" role="group" aria-label={t('learningFiltersAria')}>
         {filterChips.map((chip) => {
           const isActive = filter === chip.key;
           return (
@@ -447,18 +509,18 @@ export const AgentLearningPanel: React.FC<AgentLearningPanelProps> = ({
       ) : null}
 
       {loading && visibleEntries.length === 0 ? (
-        <div className="ui-card agent-learning__empty">Loading learned preferences…</div>
+        <div className="ui-card agent-learning__empty">{t('learningLoading')}</div>
       ) : filteredEntries.length === 0 ? (
         <div className="ui-card agent-learning__empty">
           <strong>
             {visibleEntries.length === 0
-              ? 'No continuous learnings recorded yet'
-              : 'No learnings match the current filter'}
+              ? t('learningEmptyTitle')
+              : t('learningFilteredEmptyTitle')}
           </strong>
           <p className="agent-learning__empty-copy">
             {visibleEntries.length === 0
-              ? 'Sync ODDs to extract tastes and open feature constraints, or share preferences in chat prompts.'
-              : 'Try clearing the search query or switching filter chips.'}
+              ? t('learningEmptyCopy')
+              : t('learningFilteredEmptyCopy')}
           </p>
         </div>
       ) : (
@@ -467,10 +529,11 @@ export const AgentLearningPanel: React.FC<AgentLearningPanelProps> = ({
             const isPending = entry.status === 'pending_review';
             const isBusy = busyId === entry.id;
             const threadId = resolveLearningThreadId(entry);
-            const sourceLabel = formatLearningSourceLabel(entry);
-            const categoryLabel = formatLearningCategoryLabel(entry.category);
+            const sourceLabel = formatLearningSourceLabel(entry, locale);
+            const categoryLabel = formatLearningCategoryLabel(entry.category, locale);
             const relativeTime = formatRelativeLearningTime(
               entry.lastSeenAtUnixMs || entry.learnedAtUnixMs,
+              locale,
             );
             return (
               <li
@@ -497,12 +560,12 @@ export const AgentLearningPanel: React.FC<AgentLearningPanelProps> = ({
                           : 'agent-learning__badge--active'
                       }`}
                     >
-                      {isPending ? 'Pending review' : 'Active'}
+                      {isPending ? t('learningStatusPending') : t('learningStatusActive')}
                     </span>
                     {entry.pinned ? (
                       <span className="agent-learning__badge agent-learning__badge--pinned">
                         <Pin size={10} aria-hidden="true" />
-                        <span>Pinned</span>
+                        <span>{t('badgePinned')}</span>
                       </span>
                     ) : null}
                   </div>
@@ -510,7 +573,7 @@ export const AgentLearningPanel: React.FC<AgentLearningPanelProps> = ({
                   <div className="agent-learning__meta">
                     <span>{relativeTime}</span>
                     <span>·</span>
-                    <span>Seen {Math.max(1, entry.seenCount)}×</span>
+                    <span>{t('learningSeenCount', { count: Math.max(1, entry.seenCount) })}</span>
                   </div>
                 </div>
 
@@ -528,7 +591,7 @@ export const AgentLearningPanel: React.FC<AgentLearningPanelProps> = ({
                         onClick={() => handleOpenLinkedThread(threadId)}
                       >
                         <ExternalLink size={11} aria-hidden="true" />
-                        <span>Jump to thread</span>
+                        <span>{t('learningJumpToThread')}</span>
                       </button>
                     ) : entry.sourceRef ? (
                       <span className="agent-learning__source-ref" title={entry.sourceRef}>
@@ -547,7 +610,7 @@ export const AgentLearningPanel: React.FC<AgentLearningPanelProps> = ({
                           onClick={() => void handleReviewAction(entry, 'approve')}
                         >
                           <Check size={12} aria-hidden="true" />
-                          <span>Confirm</span>
+                          <span>{t('learningConfirm')}</span>
                         </button>
                       ) : null}
                       <button
@@ -559,7 +622,7 @@ export const AgentLearningPanel: React.FC<AgentLearningPanelProps> = ({
                         }
                       >
                         <Pin size={12} aria-hidden="true" />
-                        <span>{entry.pinned ? 'Unpin' : 'Pin'}</span>
+                        <span>{entry.pinned ? t('unpin') : t('pin')}</span>
                       </button>
                       <button
                         type="button"
@@ -568,7 +631,7 @@ export const AgentLearningPanel: React.FC<AgentLearningPanelProps> = ({
                         onClick={() => void handleReviewAction(entry, 'promote_to_shared')}
                       >
                         <Share2 size={12} aria-hidden="true" />
-                        <span>Promote to Shared</span>
+                        <span>{t('learningPromoteToShared')}</span>
                       </button>
                       <button
                         type="button"
@@ -577,7 +640,7 @@ export const AgentLearningPanel: React.FC<AgentLearningPanelProps> = ({
                         onClick={() => void handleReviewAction(entry, 'forget')}
                       >
                         <Trash2 size={12} aria-hidden="true" />
-                        <span>Forget</span>
+                        <span>{t('learningForget')}</span>
                       </button>
                     </div>
                   ) : null}

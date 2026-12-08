@@ -1,5 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { formatDurationLabel, formatWorkingClock } from './activityPresentation';
+import { getAppLocale, translate, useLocale, type AppLocale } from '../../../lib/i18n';
+import { chatViewCoreMessages } from '../../../lib/i18n/messages/chatViewCore';
 
 export interface LiveElapsedClockProps {
   running?: boolean;
@@ -19,9 +21,12 @@ export function formatLiveElapsedText({
   durationSeconds = null,
   format = 'clock',
   prefix = '',
-  idleLabel = 'Live',
+  idleLabel,
   nowMs = Date.now(),
-}: LiveElapsedClockProps & { nowMs?: number }): string {
+  locale = getAppLocale(),
+}: LiveElapsedClockProps & { nowMs?: number; locale?: AppLocale }): string {
+  const resolvedIdleLabel =
+    idleLabel ?? translate(chatViewCoreMessages, 'live', undefined, locale);
   const start = typeof startedAtUnixMs === 'number' && startedAtUnixMs > 0 ? startedAtUnixMs : 0;
   if (!running) {
     let settledSec = 0;
@@ -37,11 +42,11 @@ export function formatLiveElapsedText({
     if (settledSec > 0) {
       return `${prefix}${formatDurationLabel(settledSec)}`;
     }
-    return idleLabel;
+    return resolvedIdleLabel;
   }
 
   if (start <= 0) {
-    return idleLabel;
+    return resolvedIdleLabel;
   }
 
   const elapsedSec = Math.max(0, (nowMs - start) / 1000);
@@ -78,9 +83,10 @@ const LiveElapsedClockInner: React.FC<LiveElapsedClockProps> = ({
   durationSeconds = null,
   format = 'clock',
   prefix = '',
-  idleLabel = 'Live',
+  idleLabel,
   className,
 }) => {
+  const [locale] = useLocale();
   const spanRef = useRef<HTMLSpanElement | null>(null);
   const initialText = formatLiveElapsedText({
     running,
@@ -90,6 +96,7 @@ const LiveElapsedClockInner: React.FC<LiveElapsedClockProps> = ({
     format,
     prefix,
     idleLabel,
+    locale,
   });
 
   useEffect(() => {
@@ -104,12 +111,13 @@ const LiveElapsedClockInner: React.FC<LiveElapsedClockProps> = ({
         format,
         prefix,
         idleLabel,
+        locale,
       });
     };
     syncText();
     if (!running || start <= 0) return;
     return subscribeSharedClock(syncText);
-  }, [running, startedAtUnixMs, completedAtUnixMs, durationSeconds, format, prefix, idleLabel]);
+  }, [running, startedAtUnixMs, completedAtUnixMs, durationSeconds, format, prefix, idleLabel, locale]);
 
   return (
     <span ref={spanRef} className={className} style={{ fontVariantNumeric: 'tabular-nums' }}>

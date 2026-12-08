@@ -1,8 +1,13 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChangedFilesCard } from './ChangedFilesCard';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 describe('ChangedFilesCard', () => {
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
+
   it('shows the file count, totals, and opens the turn diff', () => {
     const onOpenTurnDiff = vi.fn();
     render(
@@ -89,5 +94,28 @@ describe('ChangedFilesCard', () => {
     await waitFor(() => {
       expect(screen.queryByText('src/a.ts')).not.toBeInTheDocument();
     });
+  });
+
+  it('switches live between English and Spanish labels', () => {
+    render(
+      <ChangedFilesCard
+        files={[{ path: 'src/a.ts', additions: 3, deletions: 1 }]}
+        onOpenTurnDiff={vi.fn()}
+      />
+    );
+    expect(screen.getByText('1 changed file')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open diff' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+    expect(screen.getByText('1 archivo modificado')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Abrir diff' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Expandir archivos modificados' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+    expect(screen.getByText('1 changed file')).toBeInTheDocument();
   });
 });

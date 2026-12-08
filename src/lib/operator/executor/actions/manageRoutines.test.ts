@@ -1,11 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as ipc from '../../../ipc';
 import { executePlan } from '../index';
+import * as launchAgentModule from './launchAgent';
+import { executeConfirmProposalAction } from './peekWorkspace';
 import { voiceSessionStore } from '../../voice/voiceSessionStore';
 
 vi.mock('../../../ipc', () => ({
   isTauriEnvironment: vi.fn(() => true),
   invokeCommand: vi.fn().mockResolvedValue({}),
+  invokeFlatCommand: vi.fn().mockResolvedValue({}),
   listRoutines: vi.fn(),
   listAgentProfiles: vi.fn(),
 }));
@@ -211,5 +214,130 @@ describe('S4 / T4 — Routines & Autonomous Schedules Control (manage_routines)'
         }),
       })
     );
+  });
+
+  it('attaches deferredAction for create and executes create_routine on confirm instead of launch_agent', async () => {
+    const launchAgentSpy = vi.spyOn(launchAgentModule, 'executeLaunchAgentAction');
+
+    const proposeRes = await executePlan(
+      {
+        strategy: 'llm',
+        actions: [
+          {
+            type: 'manage_routines',
+            operation: 'create',
+            name: 'PR Watchdog',
+            agentQuery: 'Nova',
+            prompt: 'Inspect open PRs every hour',
+            intervalSeconds: 3600,
+            permissionMode: 'auto',
+          },
+        ],
+      },
+      { boundThreadId: 'thread-rot-1', workspaceId: 'ws-1' }
+    );
+
+    expect(proposeRes.overallSuccess).toBe(true);
+    expect((proposeRes.receipts[0].data as any).requiresConfirmation).toBe(true);
+
+    const draft = voiceSessionStore.getDraftProposal('thread-rot-1');
+    expect(draft).not.toBeNull();
+    expect(draft?.deferredAction).toEqual({
+      kind: 'manage_routines',
+      action: expect.objectContaining({
+        type: 'manage_routines',
+        operation: 'create',
+        name: 'PR Watchdog',
+        agentQuery: 'Nova',
+        prompt: 'Inspect open PRs every hour',
+        intervalSeconds: 3600,
+        permissionMode: 'auto',
+        confirmed: true,
+      }),
+    });
+
+    vi.mocked(ipc.invokeCommand).mockResolvedValue({ routines: [] });
+    const confirmReceipt = await executeConfirmProposalAction(
+      { type: 'confirm_proposal' },
+      0,
+      { boundThreadId: 'thread-rot-1', workspaceId: 'ws-1' }
+    );
+
+    expect(confirmReceipt.ok).toBe(true);
+    expect((confirmReceipt.data as any).deferredKind).toBe('manage_routines');
+    expect(launchAgentSpy).not.toHaveBeenCalled();
+    expect(ipc.invokeCommand).not.toHaveBeenCalledWith('create_agent_chat', expect.anything());
+    expect(ipc.invokeCommand).toHaveBeenCalledWith(
+      'create_routine',
+      expect.objectContaining({
+        agentId: AGENT_UUID,
+        expectedRevision: REVISION_HEX,
+        draft: expect.objectContaining({
+          name: 'PR Watchdog',
+          prompt: 'Inspect open PRs every hour',
+          cadence: { kind: 'interval', seconds: 3600 },
+          workspaceId: 'ws-1',
+          permissionMode: 'auto',
+        }),
+      })
+    );
+    expect(voiceSessionStore.getDraftProposal('thread-rot-1')).toBeNull();
+  });
+
+  it('attaches deferredAction for fullAccess mode toggle and executes set_routine_enabled on confirm', async () => {
+    const launchAgentSpy = vi.spyOn(launchAgentModule, 'executeLaunchAgentAction');
+
+    const proposeRes = await executePlan(
+      {
+        strategy: 'llm',
+        actions: [
+          {
+            type: 'manage_routines',
+            operation: 'toggle',
+            routineQuery: 'Nightly QA',
+            enabled: false,
+            permissionMode: 'fullAccess',
+          },
+        ],
+      },
+      { boundThreadId: 'thread-rot-1' }
+    );
+
+    expect(proposeRes.overallSuccess).toBe(true);
+    const draft = voiceSessionStore.getDraftProposal('thread-rot-1');
+    expect(draft?.deferredAction).toEqual({
+      kind: 'manage_routines',
+      action: expect.objectContaining({
+        type: 'manage_routines',
+        operation: 'toggle',
+        routineQuery: 'Nightly QA',
+        enabled: false,
+        permissionMode: 'fullAccess',
+        confirmed: true,
+      }),
+    });
+    expect(ipc.invokeCommand).not.toHaveBeenCalledWith('set_routine_enabled', expect.anything());
+
+    vi.mocked(ipc.invokeCommand).mockResolvedValue({ routines: [] });
+    const confirmRes = await executePlan(
+      {
+        strategy: 'llm',
+        actions: [{ type: 'confirm_proposal' }],
+      },
+      { boundThreadId: 'thread-rot-1' }
+    );
+
+    expect(confirmRes.overallSuccess).toBe(true);
+    expect(launchAgentSpy).not.toHaveBeenCalled();
+    expect(ipc.invokeCommand).toHaveBeenCalledWith(
+      'set_routine_enabled',
+      expect.objectContaining({
+        agentId: AGENT_UUID,
+        routineId: ROUTINE_UUID,
+        expectedRevision: REVISION_HEX,
+        enabled: false,
+      })
+    );
+    expect(voiceSessionStore.getDraftProposal('thread-rot-1')).toBeNull();
   });
 });

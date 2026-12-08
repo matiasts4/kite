@@ -1,5 +1,7 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { Bot, ChevronRight, Layers, Plus, Square, Terminal, Waypoints } from 'lucide-react';
+import { useMessages } from '../../../lib/i18n';
+import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import type { GlobalSubagentEntry } from '../../../lib/ipc/chat';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
 import { BrandLogo } from '../../ui/BrandLogo';
@@ -73,6 +75,7 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
   onChangeHistoryScope,
   onStartAgent,
 }) => {
+  const { t } = useMessages(subagentsCampaignsMessages);
   const [statusFilter, setStatusFilter] = useState<'all' | 'live' | 'unread'>('all');
   const [workspaceFilter, setWorkspaceFilter] = useState<'all' | 'current'>('all');
   const [showAllIdle, setShowAllIdle] = useState(false);
@@ -167,29 +170,30 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
         <div className="subagent-global__summary-title">
           <Layers size={13} aria-hidden="true" />
           <span>
-            <strong>{scopedStats.total}</strong> {scopedStats.total === 1 ? 'thread' : 'threads'}
+            <strong>{scopedStats.total}</strong>{' '}
+            {scopedStats.total === 1 ? t('threadSingular') : t('threadPlural')}
           </span>
         </div>
         <div className="subagent-global__summary-badges">
           {scopedStats.working > 0 && (
             <span className="subagent-badge subagent-badge--live">
               <AgentStatusIndicator status="running" size={10} />
-              <span>{scopedStats.working} working</span>
+              <span>{t('workingCountBadge', { count: scopedStats.working })}</span>
             </span>
           )}
           {scopedStats.waiting > 0 && (
             <span className="subagent-badge subagent-badge--waiting">
-              {scopedStats.waiting} waiting
+              {t('waitingCountBadge', { count: scopedStats.waiting })}
             </span>
           )}
           {scopedStats.unread > 0 && (
             <span className="subagent-badge all-threads-agents__badge--unread">
               <span className="all-threads-agents__dot all-threads-agents__dot--unread" aria-hidden="true" />
-              <span>{scopedStats.unread} unread</span>
+              <span>{t('unreadCountBadge', { count: scopedStats.unread })}</span>
             </span>
           )}
           {scopedStats.working === 0 && scopedStats.waiting === 0 && scopedStats.unread === 0 && (
-            <span className="subagent-badge">All caught up</span>
+            <span className="subagent-badge">{t('allCaughtUp')}</span>
           )}
         </div>
       </div>
@@ -198,7 +202,7 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
         <div
           className="subagent-inspector__segmented"
           role="tablist"
-          aria-label="Filter threads"
+          aria-label={t('filterThreadsAria')}
         >
           <button
             type="button"
@@ -207,7 +211,7 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
             className={`subagent-inspector__segment-btn${statusFilter === 'all' ? ' subagent-inspector__segment-btn--active' : ''}`}
             onClick={() => setStatusFilter('all')}
           >
-            All ({scopedStats.total})
+            {t('allCountTab', { count: scopedStats.total })}
           </button>
           <button
             type="button"
@@ -216,7 +220,7 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
             className={`subagent-inspector__segment-btn${statusFilter === 'live' ? ' subagent-inspector__segment-btn--active' : ''}`}
             onClick={() => setStatusFilter('live')}
           >
-            Live ({scopedStats.live})
+            {t('liveCountTab', { count: scopedStats.live })}
           </button>
           <button
             type="button"
@@ -225,7 +229,7 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
             className={`subagent-inspector__segment-btn${statusFilter === 'unread' ? ' subagent-inspector__segment-btn--active' : ''}`}
             onClick={() => setStatusFilter('unread')}
           >
-            Unread ({scopedStats.unread})
+            {t('unreadCountTab', { count: scopedStats.unread })}
           </button>
         </div>
 
@@ -233,7 +237,7 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
           <div
             className="subagent-inspector__segmented"
             role="tablist"
-            aria-label="Workspace filter"
+            aria-label={t('workspaceFilterAria')}
           >
             <button
               type="button"
@@ -242,7 +246,7 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
               className={`subagent-inspector__segment-btn${workspaceFilter === 'all' ? ' subagent-inspector__segment-btn--active' : ''}`}
               onClick={() => setWorkspaceFilter('all')}
             >
-              All projects
+              {t('allProjects')}
             </button>
             <button
               type="button"
@@ -251,7 +255,7 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
               className={`subagent-inspector__segment-btn${workspaceFilter === 'current' ? ' subagent-inspector__segment-btn--active' : ''}`}
               onClick={() => setWorkspaceFilter('current')}
             >
-              This project
+              {t('thisProject')}
             </button>
           </div>
         )}
@@ -259,7 +263,7 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
         <div
           className="subagent-inspector__segmented"
           role="tablist"
-          aria-label="Session history scope"
+          aria-label={t('sessionHistoryScopeAria')}
         >
           <button
             type="button"
@@ -268,7 +272,7 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
             className={`subagent-inspector__segment-btn${historyScope === 'session' ? ' subagent-inspector__segment-btn--active' : ''}`}
             onClick={() => onChangeHistoryScope?.('session')}
           >
-            This session
+            {t('thisSession')}
           </button>
           <button
             type="button"
@@ -278,8 +282,8 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
             onClick={() => onChangeHistoryScope?.('all')}
           >
             {historyCount > 0 && historyScope === 'session'
-              ? `All history (${historyCount})`
-              : 'All history'}
+              ? t('allHistoryCount', { count: historyCount })
+              : t('allHistory')}
           </button>
         </div>
       </div>
@@ -291,21 +295,21 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
           </div>
           <strong>
             {statusFilter === 'live'
-              ? 'No agents working right now'
+              ? t('emptyAllThreadsLiveTitle')
               : statusFilter === 'unread'
-                ? 'No unread replies'
+                ? t('emptyAllThreadsUnreadTitle')
                 : historyScope === 'session'
-                  ? 'No threads active in this session yet'
-                  : 'No active agents or threads yet'}
+                  ? t('emptyAllThreadsSessionTitle')
+                  : t('emptyAllThreadsAllTitle')}
           </strong>
           <span>
             {statusFilter === 'live'
-              ? 'All threads and agent terminals are currently settled.'
+              ? t('emptyAllThreadsLiveBody')
               : statusFilter === 'unread'
-                ? 'Completed replies waiting for your review appear here with a green dot.'
+                ? t('emptyAllThreadsUnreadBody')
                 : historyScope === 'session'
-                  ? 'Threads, Agent Chats, and Code Mode terminals started or opened in this session appear here.'
-                  : 'Threads, Agent Chats, and Code Mode agent terminals appear here as soon as you start one.'}
+                  ? t('emptyAllThreadsSessionBody')
+                  : t('emptyAllThreadsAllBody')}
           </span>
           <div className="subagent-inspector__empty-actions">
             {statusFilter !== 'all' && workspaceScoped.length > 0 ? (
@@ -314,7 +318,7 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
                 className="subagent-inspector__empty-cta"
                 onClick={() => setStatusFilter('all')}
               >
-                Show all ({workspaceScoped.length})
+                {t('showAllCount', { count: workspaceScoped.length })}
               </button>
             ) : (
               <>
@@ -324,7 +328,7 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
                     className="subagent-inspector__empty-cta"
                     onClick={() => onChangeHistoryScope('all')}
                   >
-                    Show all history ({historyCount})
+                    {t('showAllHistoryCount', { count: historyCount })}
                   </button>
                 )}
                 {onStartAgent && (
@@ -334,7 +338,7 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
                     onClick={onStartAgent}
                   >
                     <Plus size={13} aria-hidden="true" />
-                    <span>Start an agent</span>
+                    <span>{t('startAgentCta')}</span>
                   </button>
                 )}
               </>
@@ -356,11 +360,11 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
             );
             const statusLabel =
               entry.status === 'waiting'
-                ? 'Needs you'
+                ? t('needsYouLabel')
                 : entry.status === 'unread'
-                  ? 'Replied'
+                  ? t('repliedLabel')
                   : entry.status === 'error'
-                    ? 'Failed'
+                    ? t('statusFailed')
                     : entry.updatedAtUnixMs > 0
                       ? formatRelativeTime(entry.updatedAtUnixMs)
                       : '';
@@ -383,7 +387,7 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
                     type="button"
                     className="all-threads-agents__trigger"
                     onClick={() => onFocusEntry(entry)}
-                    title={`Focus ${entry.title}`}
+                    title={t('focusEntryTitle', { title: entry.title })}
                   >
                     <div className="all-threads-agents__top">
                       <div className="all-threads-agents__identity">
@@ -396,12 +400,12 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
                             <span
                               className="all-threads-agents__dot all-threads-agents__dot--unread"
                               data-testid="all-threads-unread-dot"
-                              aria-label="Unread reply"
+                              aria-label={t('unreadReplyAria')}
                             />
                           ) : entry.status === 'error' ? (
                             <span
                               className="all-threads-agents__dot all-threads-agents__dot--error"
-                              aria-label="Failed"
+                              aria-label={t('statusFailed')}
                             />
                           ) : (
                             <span
@@ -428,7 +432,7 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
                             startedAtUnixMs={entry.startedAtUnixMs ?? entry.updatedAtUnixMs}
                             prefix=""
                             format="clock"
-                            idleLabel="Working"
+                            idleLabel={t('statusWorking')}
                           />
                         ) : statusLabel ? (
                           <span
@@ -450,18 +454,20 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
 
                     <div className="all-threads-agents__meta">
                       {isCurrent && (
-                        <span className="subagent-badge subagent-badge--hierarchy">Current</span>
+                        <span className="subagent-badge subagent-badge--hierarchy">
+                          {t('currentBadge')}
+                        </span>
                       )}
                       {entry.kind === 'agent-chat' && (
                         <span className="subagent-badge">
                           <Bot size={10} aria-hidden="true" />
-                          <span>{entry.agentName || 'Agent'}</span>
+                          <span>{entry.agentName || t('agentBadgeFallback')}</span>
                         </span>
                       )}
                       {entry.kind === 'terminal' && (
                         <span className="subagent-badge">
                           <Terminal size={10} aria-hidden="true" />
-                          <span>Code</span>
+                          <span>{t('codeBadge')}</span>
                         </span>
                       )}
                       {entry.workspaceName && (
@@ -479,12 +485,12 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
                       <button
                         type="button"
                         className="subagent-stop-btn"
-                        aria-label={`Stop ${entry.title}`}
+                        aria-label={t('stopEntryAria', { title: entry.title })}
                         disabled={isStopping}
                         onClick={() => onStopThread(entry.threadId!)}
                       >
                         <Square size={10} aria-hidden="true" />
-                        <span>Stop</span>
+                        <span>{t('stopLabel')}</span>
                       </button>
                     </div>
                   )}
@@ -501,8 +507,8 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
                       aria-expanded={isSubagentsExpanded}
                       aria-label={
                         isSubagentsExpanded
-                          ? `Hide sub-agents for ${entry.title}`
-                          : `Show sub-agents for ${entry.title}`
+                          ? t('hideSubagentsAria', { title: entry.title })
+                          : t('showSubagentsAria', { title: entry.title })
                       }
                       onClick={() => handleToggleSubagents(entry.threadId!)}
                     >
@@ -516,16 +522,18 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
                       <Waypoints size={11} aria-hidden="true" />
                       <span className="all-threads-agents__subagent-toggle-count">
                         {entry.subagentCount}{' '}
-                        {entry.subagentCount === 1 ? 'sub-agent' : 'sub-agents'}
+                        {entry.subagentCount === 1
+                          ? t('subagentSingular')
+                          : t('subagentPlural')}
                       </span>
                       {entry.waitingSubagentCount > 0 ? (
                         <span className="subagent-badge subagent-badge--waiting">
-                          {entry.waitingSubagentCount} needs approval
+                          {t('needsApprovalCount', { count: entry.waitingSubagentCount })}
                         </span>
                       ) : entry.liveSubagentCount > 0 ? (
                         <span className="subagent-badge subagent-badge--live">
                           <AgentStatusIndicator status="running" size={9} />
-                          <span>{entry.liveSubagentCount} live</span>
+                          <span>{t('liveCountBadge', { count: entry.liveSubagentCount })}</span>
                         </span>
                       ) : null}
                     </button>
@@ -538,7 +546,7 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
                             data-testid="all-threads-subagents-loading"
                           >
                             <AgentStatusIndicator status="running" size={11} />
-                            <span>Loading sub-agents…</span>
+                            <span>{t('loadingSubagentsDots')}</span>
                           </div>
                         ) : (
                           entry.subagents.map((subEntry) => {
@@ -568,7 +576,10 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
               className="all-threads-agents__show-more"
               onClick={() => setShowAllIdle(true)}
             >
-              Show {hiddenIdleCount} older {hiddenIdleCount === 1 ? 'thread' : 'threads'}
+              {t('showOlderThreads', {
+                count: hiddenIdleCount,
+                unit: hiddenIdleCount === 1 ? t('threadSingular') : t('threadPlural'),
+              })}
             </button>
           )}
         </div>

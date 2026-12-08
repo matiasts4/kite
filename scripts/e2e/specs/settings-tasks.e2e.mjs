@@ -204,6 +204,7 @@ export async function run(ctx) {
     { id: 'customizations', screenshot: '02-settings-customizations-1366x840' },
     { id: 'layouts-mods', screenshot: null },
     { id: 'notifications', screenshot: '03-settings-notifications-1366x840' },
+    { id: 'remote', screenshot: '03b-settings-remote-1366x840' },
     { id: 'zed', screenshot: null },
     { id: 'subagents', screenshot: null },
   ];
@@ -1253,6 +1254,50 @@ export async function run(ctx) {
   await page.setViewportSize({ width: 1366, height: 840 });
   await page.waitForTimeout(180);
 
+  // 8a-default. Clicking Default tile in MarketplaceView Explorar opens detail modal specifically on Default with loaded <img>
+  const defaultTileTrigger = mktLayoutsGrid
+    .locator('[data-testid="marketplace-layout-tile-default"] .mkt-tile__trigger')
+    .first();
+  await defaultTileTrigger.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(100);
+  await assertVisibleAndClickableRect(defaultTileTrigger, 'Marketplace Default layout tile');
+  await defaultTileTrigger.click();
+
+  const mktDetailModal = page.locator('[data-testid="gallery-quick-preview-modal"]');
+  await mktDetailModal.waitFor({ state: 'visible', timeout: 8_000 });
+  const defaultModalTitle = (await mktDetailModal.locator('.gqp-header__title').textContent())?.trim() ?? '';
+  if (!/default/i.test(defaultModalTitle)) {
+    throw new Error(
+      `Expected Marketplace Default tile to open Default detail modal, got title: "${defaultModalTitle}"`
+    );
+  }
+  await assertLoadedRealPreviewImages(
+    page,
+    '[data-testid="gallery-quick-preview-modal"]',
+    'img[data-testid="layout-real-preview-img"]',
+    'Marketplace Detail Modal Default layout real image (09g)'
+  );
+  await page.waitForTimeout(160);
+  await assertNoHorizontalOverflow(page, 'Marketplace Detail Modal Default layout (1366x840)', [
+    '[data-testid="gallery-quick-preview-modal"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '09g-marketplace-detail-default-1366x840');
+  await page.keyboard.press('Escape');
+  await mktDetailModal.waitFor({ state: 'hidden', timeout: 5_000 });
+  await page.waitForTimeout(120);
+
+  // 8a-refresh. Clicking Actualizar refreshes catalog & clears preview cache cleanly with loaded thumbnails
+  const mktRefreshBtn = marketplaceView.locator('[data-testid="marketplace-refresh-btn"]');
+  await assertVisibleAndClickableRect(mktRefreshBtn, 'Marketplace Actualizar button');
+  await mktRefreshBtn.click();
+  await page.waitForTimeout(260);
+  await assertLoadedRealPreviewImages(
+    page,
+    '[data-testid="marketplace-layouts-grid"]',
+    'img.mkt-tile__img',
+    'Marketplace Layouts grid real WebP thumbnails after Actualizar'
+  );
+
   // 8b. Split Marketplace Detail Modal (S3) on Layout (agent-kanban)
   const agentKanbanTrigger = mktLayoutsGrid
     .locator('[data-testid="marketplace-layout-tile-agent-kanban"] .mkt-tile__trigger')
@@ -1262,7 +1307,6 @@ export async function run(ctx) {
   await assertVisibleAndClickableRect(agentKanbanTrigger, 'Marketplace agent-kanban tile');
   await agentKanbanTrigger.click();
 
-  const mktDetailModal = page.locator('[data-testid="gallery-quick-preview-modal"]');
   await mktDetailModal.waitFor({ state: 'visible', timeout: 8_000 });
   await mktDetailModal.locator('[data-testid="gallery-detail-inspector-layout"]').waitFor({
     state: 'visible',
@@ -1292,7 +1336,7 @@ export async function run(ctx) {
   const mktModsGrid = marketplaceView.locator('[data-testid="marketplace-mods-grid"]');
   await mktModsGrid.waitFor({ state: 'visible', timeout: 18_000 });
 
-  for (const newModId of ['scripts-runner', 'session-radar']) {
+  for (const newModId of ['scripts-runner', 'prompt-deck', 'session-radar']) {
     const modTile = mktModsGrid.locator(`[data-testid="marketplace-mod-tile-${newModId}"]`);
     await modTile.waitFor({ state: 'visible', timeout: 12_000 });
     await modTile.scrollIntoViewIfNeeded();
@@ -1320,6 +1364,70 @@ export async function run(ctx) {
     '[data-testid="marketplace-mods-grid"]',
   ]);
   await captureArtifactScreenshot(page, artifactsDir, '09d-marketplace-mods-1366x840');
+
+  // Verify Composer variant tab + Spotlight / En contexto toggle at 1366x840 & 960x680 on prompt-deck
+  const promptDeckTrigger = mktModsGrid
+    .locator('[data-testid="marketplace-mod-tile-prompt-deck"] .mkt-tile__trigger')
+    .first();
+  await promptDeckTrigger.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(120);
+  await assertVisibleAndClickableRect(promptDeckTrigger, 'Marketplace prompt-deck tile');
+  await promptDeckTrigger.click();
+
+  await mktDetailModal.waitFor({ state: 'visible', timeout: 8_000 });
+  await mktDetailModal.locator('[data-testid="gallery-detail-inspector-mod"]').waitFor({
+    state: 'visible',
+    timeout: 8_000,
+  });
+  const composerTab = mktDetailModal.locator('[data-testid="gallery-mod-region-composer"]');
+  await composerTab.waitFor({ state: 'visible', timeout: 5_000 });
+  await assertVisibleAndClickableRect(composerTab, 'Mod Quick Preview Compositor tab');
+  await composerTab.click();
+  await page.waitForTimeout(180);
+  await assertLoadedRealPreviewImages(
+    page,
+    '[data-testid="gallery-quick-preview-modal"]',
+    'img[data-testid="mod-real-preview-img"]',
+    'Marketplace Detail Modal Mod (prompt-deck) Compositor Spotlight (09h)'
+  );
+  const contextToggleBtn = mktDetailModal.locator('[data-testid="mod-preview-frame-context"]');
+  if (await contextToggleBtn.isVisible().catch(() => false)) {
+    await assertVisibleAndClickableRect(contextToggleBtn, 'Mod Quick Preview En contexto toggle');
+    await contextToggleBtn.click();
+    await page.waitForTimeout(180);
+    await assertLoadedRealPreviewImages(
+      page,
+      '[data-testid="gallery-quick-preview-modal"]',
+      'img[data-testid="mod-real-preview-img"]',
+      'Marketplace Detail Modal Mod (prompt-deck) En contexto capture'
+    );
+    const spotlightToggleBtn = mktDetailModal.locator('[data-testid="mod-preview-frame-spotlight"]');
+    await assertVisibleAndClickableRect(spotlightToggleBtn, 'Mod Quick Preview Primer plano toggle');
+    await spotlightToggleBtn.click();
+    await page.waitForTimeout(160);
+  }
+  await assertNoHorizontalOverflow(page, 'Marketplace Detail Modal Mod Compositor Spotlight (1366x840)', [
+    '[data-testid="gallery-quick-preview-modal"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '09h-marketplace-detail-mod-composer-1366x840');
+
+  await page.setViewportSize({ width: 960, height: 680 });
+  await page.waitForTimeout(180);
+  await assertLoadedRealPreviewImages(
+    page,
+    '[data-testid="gallery-quick-preview-modal"]',
+    'img[data-testid="mod-real-preview-img"]',
+    'Marketplace Detail Modal Mod (prompt-deck) Compositor Spotlight compact (09i)'
+  );
+  await assertNoHorizontalOverflow(page, 'Marketplace Detail Modal Mod Compositor Spotlight (960x680)', [
+    '[data-testid="gallery-quick-preview-modal"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '09i-marketplace-detail-mod-composer-960x680');
+  await page.setViewportSize({ width: 1366, height: 840 });
+  await page.waitForTimeout(140);
+  await page.keyboard.press('Escape');
+  await mktDetailModal.waitFor({ state: 'hidden', timeout: 5_000 });
+  await page.waitForTimeout(120);
 
   const sessionRadarTrigger = mktModsGrid
     .locator('[data-testid="marketplace-mod-tile-session-radar"] .mkt-tile__trigger')

@@ -206,6 +206,105 @@ export function planGateExecution(config, changedFiles, options = {}) {
 }
 
 /**
+ * Build minimal batched Cargo test/check stage commands from a gate execution plan.
+ * Groups `-p <crate>` workspace crates into one command and `--bin kite-code <filter>`
+ * module filters into one command (libtest treats multiple filters after `--` as OR).
+ */
+export function buildCargoStageCommands(plan) {
+  if (!plan.hasRustChanges) {
+    return [
+      {
+        id: 'cargo',
+        command: null,
+        notApplicableReason: 'No src-tauri/ Rust files changed',
+      },
+    ];
+  }
+
+  const filters = Array.isArray(plan.cargoFilters) ? plan.cargoFilters : [];
+  if (filters.length === 0) {
+    return [
+      {
+        id: 'cargo',
+        command: 'cargo check --manifest-path src-tauri/Cargo.toml --bins',
+      },
+    ];
+  }
+
+  const crateNames = [];
+  const crateSeen = new Set();
+  const monolithFilters = [];
+  const monolithSeen = new Set();
+  const customFilters = [];
+  const customSeen = new Set();
+
+  for (const raw of filters) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) continue;
+
+    const crateMatch = trimmed.match(/^-p\s+([A-Za-z0-9_-]+)$/);
+    if (crateMatch) {
+      if (!crateSeen.has(crateMatch[1])) {
+        crateSeen.add(crateMatch[1]);
+        crateNames.push(crateMatch[1]);
+      }
+      continue;
+    }
+
+    const binMatch = trimmed.match(/^--bin\s+kite-code\s+([^\s-]\S*)$/);
+    if (binMatch) {
+      if (!monolithSeen.has(binMatch[1])) {
+        monolithSeen.add(binMatch[1]);
+        monolithFilters.push(binMatch[1]);
+      }
+      continue;
+    }
+
+    if (!trimmed.startsWith('-') && !/\s/.test(trimmed)) {
+      if (!monolithSeen.has(trimmed)) {
+        monolithSeen.add(trimmed);
+        monolithFilters.push(trimmed);
+      }
+      continue;
+    }
+
+    if (!customSeen.has(trimmed)) {
+      customSeen.add(trimmed);
+      customFilters.push(trimmed);
+    }
+  }
+
+  const stages = [];
+  if (crateNames.length > 0) {
+    stages.push({
+      id: 'cargo:crates',
+      command: `cargo test --manifest-path src-tauri/Cargo.toml ${crateNames.map((c) => `-p ${c}`).join(' ')}`,
+    });
+  }
+  if (monolithFilters.length > 0) {
+    stages.push({
+      id: 'cargo:kite-code',
+      command: `cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code -- ${monolithFilters.join(' ')}`,
+    });
+  }
+  for (const custom of customFilters) {
+    stages.push({
+      id: `cargo:${custom}`,
+      command: `cargo test --manifest-path src-tauri/Cargo.toml ${custom}`,
+    });
+  }
+  if (stages.length === 0) {
+    return [
+      {
+        id: 'cargo',
+        command: 'cargo check --manifest-path src-tauri/Cargo.toml --bins',
+      },
+    ];
+  }
+  return stages;
+}
+
+/**
  * Build the markdown handoff consumed by the inline check or independent QA & Visual Verifier agent.
  */
 export function buildVerifierHandoffMarkdown(report) {
@@ -551,25 +650,7 @@ function runCli() {
     } else if (stageId === 'vitest-all') {
       stageCommands.push({ id: 'vitest-all', command: 'npx vitest run' });
     } else if (stageId === 'cargo') {
-      if (!plan.hasRustChanges) {
-        stageCommands.push({
-          id: 'cargo',
-          command: null,
-          notApplicableReason: 'No src-tauri/ Rust files changed',
-        });
-      } else if (plan.cargoFilters.length > 0) {
-        for (const filter of plan.cargoFilters) {
-          stageCommands.push({
-            id: `cargo:${filter}`,
-            command: `cargo test --manifest-path src-tauri/Cargo.toml ${filter}`,
-          });
-        }
-      } else {
-        stageCommands.push({
-          id: 'cargo',
-          command: 'cargo check --manifest-path src-tauri/Cargo.toml --bins',
-        });
-      }
+      stageCommands.push(...buildCargoStageCommands(plan));
     } else if (stageId === 'cargo-all') {
       stageCommands.push({
         id: 'cargo-all',

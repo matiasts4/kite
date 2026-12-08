@@ -6,14 +6,14 @@ npm run release -- patch            # o minor | major | x.y.z
 npm run release:dry                 # prueba: compila y firma, restaura versión, no publica
 ```
 Hace: tests → bump (package.json, tauri.conf.json, Cargo.toml) → build NSIS firmado de
-Kite Code → copia a `dist/feed/studio/` + `latest.json` → arranca solo el
+Kite Code → copia a `feed/studio/` + `latest.json` → arranca solo el
 feed server (`http://127.0.0.1:9101`) si no está corriendo → verifica el feed.
 Si falla, restaura las versiones. No toca git en modo local.
 
 ## Verificación al buildear / publicar
 
 - Las pruebas Desktop CDP E2E y la revisión visual ocurren **una sola vez al cerrar el ODD** (Nivel 2 o Nivel 3 en [`.agents/skills/kite-delivery-loop/SKILL.md`](../.agents/skills/kite-delivery-loop/SKILL.md)), no al empaquetar una release.
-- Al buildear o publicar (`npm run release`, `npm run release:fast`, `npm run build:installer`), alcanza con los tests unitarios habituales (`npm test` / `--fast`, o `--skip-tests` si ya pasaron sin ediciones posteriores) + `tauri build` (y opcionalmente `npm run verify:ipc`, ~0.5 s).
+- Al buildear o publicar (`npm run release`, `npm run release:fast`, `npm run build:installer`), `release.mjs` ejecuta `verify:ipc` (~1 s) + tests unitarios (`npm test`, o `tsc --noEmit` + `vitest related` en `--fast`, o `--skip-tests` si ya pasaron sin ediciones posteriores) + `tauri build --features custom-protocol`, y en modo local sincroniza automáticamente el binario acompañante `kite.exe` (desactivable con `--no-kite-cli`).
 - `npm run verify:gate -- --profile full` queda reservado exclusivamente para auditorías manuales de hito o pre-major, nunca como paso de rutina en cada patch.
 
 ## Cómo se entera la app

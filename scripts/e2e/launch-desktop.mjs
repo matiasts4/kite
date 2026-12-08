@@ -87,7 +87,7 @@ export function resolveDesktopBinary() {
 
   if (!fs.existsSync(candidate)) {
     throw new Error(
-      `Kite desktop binary not found at ${candidate}. Run "cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --bin kite-code --bin kite" first.`
+      `Kite desktop binary not found at ${candidate}. Run "cargo build --manifest-path src-tauri/Cargo.toml --bin kite-code --bin kite" first.`
     );
   }
   return candidate;

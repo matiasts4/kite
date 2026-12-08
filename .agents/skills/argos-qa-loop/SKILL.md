@@ -25,7 +25,7 @@ Use this skill to diagnose, reproduce, fix, and visually verify **Argos** and **
 
 3. **Run Full Virtual Audio Pipeline & Capabilities in Real Desktop WebView2**
    - If any file under `src-tauri/` changed, rebuild the debug binary first:
-     `cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --bin kite-code`
+     `cargo build --manifest-path src-tauri/Cargo.toml --bin kite-code`
    - Run CDP specs against local `scripts/e2e/voice-mocks/server.mjs` + WAV fixtures:
      - `node scripts/e2e/run.mjs --spec voice-audio-pipeline`
      - `node scripts/e2e/run.mjs --spec argos-capabilities`

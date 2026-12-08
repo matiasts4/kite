@@ -345,9 +345,30 @@ export async function run(ctx) {
       Array.from(document.querySelectorAll('.chat-turn--assistant')).some((el) =>
         (el.textContent || '').includes('LAYOUT_BETA_OK'),
       ) &&
-      Boolean(document.querySelector('.chat-rail__band--settled .chat-rail__settled-toggle')),
+      document.querySelectorAll('.chat-thread-row--selected .chat-thread-row__dot--unread').length === 1,
     null,
     { timeout: 15_000 },
+  );
+
+  // Explicit click on each settled active thread marks it read so both enter the Settled band cleanly.
+  const alphaRowBtn = page
+    .locator('.chat-thread-row__select')
+    .filter({ has: page.locator('.chat-thread-row__title', { hasText: 'alpha' }) })
+    .first();
+  await assertVisibleAndClickableRect(alphaRowBtn, 'Alpha thread row explicit click');
+  await alphaRowBtn.click();
+
+  const betaRowBtn = page
+    .locator('.chat-thread-row__select')
+    .filter({ has: page.locator('.chat-thread-row__title', { hasText: 'beta' }) })
+    .first();
+  await assertVisibleAndClickableRect(betaRowBtn, 'Beta thread row explicit click');
+  await betaRowBtn.click();
+
+  await page.waitForFunction(
+    () => Boolean(document.querySelector('.chat-rail__band--settled .chat-rail__settled-toggle')),
+    null,
+    { timeout: 10_000 },
   );
 
   // Verify Settled band starts collapsed by default before explicitly expanding it.

@@ -292,3 +292,43 @@ test('refuses to traverse symlinked/junction artifact directories escaping repo 
     fs.rmSync(outside, { recursive: true, force: true });
   }
 });
+
+test('prunes extracted workspace crates and repo-local e2e-build / verify-check auxiliary targets', () => {
+  const root = createTempFixture();
+  try {
+    const now = Date.now();
+    const hour = 60 * 60 * 1000;
+    const day = 24 * 60 * 60 * 1000;
+
+    // Newly extracted workspace crate kite_acp with 3 hashes in debug/deps -> keep 2 newest, prune 3rd
+    const depsDir = path.join(root, 'src-tauri', 'target', 'debug', 'deps');
+    for (let i = 1; i <= 3; i += 1) {
+      const h = `666666666666666${i}`;
+      touchFile(path.join(depsDir, `libkite_acp-${h}.rlib`), 1000, now - i * hour);
+      touchFile(path.join(depsDir, `kite_acp-${h}.d`), 100, now - i * hour);
+    }
+
+    // Repo-local src-tauri/target/e2e-build > 3 days old -> pruned whole
+    const repoE2e = path.join(root, 'src-tauri', 'target', 'e2e-build');
+    touchFile(path.join(repoE2e, 'debug', 'kite-code.exe'), 4000, now - 5 * day);
+    touchDir(path.join(repoE2e, 'debug'), now - 5 * day);
+    touchDir(repoE2e, now - 5 * day);
+
+    // Ephemeral .kite/cache/verify-check > 12h old -> pruned whole
+    const verifyCheck = path.join(root, '.kite', 'cache', 'verify-check');
+    touchFile(path.join(verifyCheck, 'debug', 'deps', 'kite_code-7777777777777771.d'), 2000, now - 16 * hour);
+    touchDir(path.join(verifyCheck, 'debug', 'deps'), now - 16 * hour);
+    touchDir(path.join(verifyCheck, 'debug'), now - 16 * hour);
+    touchDir(verifyCheck, now - 16 * hour);
+
+    const res = cleanArtifacts({ repoRoot: root, includeTemp: false, dryRun: false, nowMs: now });
+    assert.equal(fs.existsSync(path.join(depsDir, 'libkite_acp-6666666666666661.rlib')), true);
+    assert.equal(fs.existsSync(path.join(depsDir, 'libkite_acp-6666666666666662.rlib')), true);
+    assert.equal(fs.existsSync(path.join(depsDir, 'libkite_acp-6666666666666663.rlib')), false);
+    assert.equal(fs.existsSync(repoE2e), false);
+    assert.equal(fs.existsSync(verifyCheck), false);
+    assert.equal(res.reclaimedBytes, 1100 + 4000 + 2000);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

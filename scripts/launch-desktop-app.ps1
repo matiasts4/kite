@@ -388,9 +388,9 @@ if ($NativeDeck) {
         } | Stop-Process -Force -ErrorAction SilentlyContinue
         Start-Sleep -Milliseconds 300
 
-        Write-Host "Compilando backend en modo desarrollo en tiempo real (Vite devUrl activo, sin custom-protocol)..." -ForegroundColor Yellow
+        Write-Host "Compilando backend en modo desarrollo en tiempo real (Vite devUrl activo, cfg(dev) por defecto)..." -ForegroundColor Yellow
         Push-Location $SrcTauriDir
-        cargo build --bin kite-code --bin kite --no-default-features
+        cargo build --bin kite-code --bin kite
         Pop-Location
         if (-not (Test-Path $binary)) {
             Write-Error "No se pudo compilar el ejecutable $binary."

@@ -13,6 +13,7 @@ import {
 import { lintFileContent, verifyDesignWorkspace } from './verify-design.mjs';
 import {
   planGateExecution,
+  buildCargoStageCommands,
   buildVerifierHandoffMarkdown,
   computeGateVerdict,
   extractE2eArtifactDirs,
@@ -344,7 +345,7 @@ test('verify-gate routes changed areas to Vitest, Cargo, E2E specs, and flags Ru
   assert.ok(plan.matchedAreas.includes('chat-and-thread'));
   assert.ok(plan.matchedAreas.includes('voice-and-argos'));
   assert.ok(plan.vitestPaths.includes('src/components/views/chat'));
-  assert.ok(plan.cargoFilters.includes('voice_realtime'));
+  assert.ok(plan.cargoFilters.includes('--bin kite-code voice_realtime'));
   assert.ok(plan.e2eSpecs.includes('thread-streaming'));
   assert.ok(plan.e2eSpecs.includes('voice-mode'));
 });
@@ -833,7 +834,7 @@ test('verify-gate skips tsc without src/ or contracts/, runs quality.test.mjs on
     ],
     { tier: 'micro' },
   );
-  assert.ok(mixedDiff.cargoFilters.includes('chat::'));
+  assert.ok(mixedDiff.cargoFilters.includes('--bin kite-code chat::'));
   assert.ok(mixedDiff.cargoFilters.includes('-p kite-acp'));
   assert.ok(mixedDiff.cargoFilters.includes('-p kite-exec'));
 
@@ -909,4 +910,81 @@ test('verify-design blocks transform-box: fill-box + infinite transform keyframe
   assert.equal(fillBoxFindings.length, 2);
   assert.ok(fillBoxFindings.some((f) => f.message.includes('bad-spin')));
   assert.ok(fillBoxFindings.some((f) => f.message.includes('bad-scale')));
+});
+
+test('verify-gate batches monolith --bin kite-code filters and -p workspace crate filters into minimal cargo invocations', () => {
+  // Every areaMapping cargoFilter must explicitly scope --bin kite-code or -p <crate>
+  for (const area of GATE_CONFIG.gate.areaMapping) {
+    for (const filter of area.cargoFilters || []) {
+      assert.match(
+        filter,
+        /^(?:--bin\s+kite-code\s+\S+|-p\s+[A-Za-z0-9_-]+)$/,
+        `area '${area.id}' has unscoped cargoFilter '${filter}'`,
+      );
+    }
+  }
+
+  const agentsPlan = planGateExecution(
+    GATE_CONFIG,
+    ['src-tauri/src/agents.rs', 'src-tauri/src/routines.rs'],
+    { tier: 'micro' },
+  );
+  const agentsStages = buildCargoStageCommands(agentsPlan);
+  assert.equal(agentsStages.length, 1);
+  assert.equal(agentsStages[0].id, 'cargo:kite-code');
+  assert.equal(
+    agentsStages[0].command,
+    'cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code -- agents agent_mind agent_playbooks routines local_autopilot',
+  );
+
+  const mixedPlan = planGateExecution(
+    GATE_CONFIG,
+    [
+      'src-tauri/src/chat/threads.rs',
+      'src-tauri/crates/kite-acp/src/stream.rs',
+      'src-tauri/crates/kite-exec/src/lib.rs',
+    ],
+    { tier: 'micro' },
+  );
+  const mixedStages = buildCargoStageCommands(mixedPlan);
+  assert.deepEqual(
+    mixedStages.map((s) => ({ id: s.id, command: s.command })),
+    [
+      {
+        id: 'cargo:crates',
+        command: 'cargo test --manifest-path src-tauri/Cargo.toml -p kite-acp -p kite-exec',
+      },
+      {
+        id: 'cargo:kite-code',
+        command: 'cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code -- chat::',
+      },
+    ],
+  );
+
+  const wave1CratesPlan = planGateExecution(
+    GATE_CONFIG,
+    [
+      'src-tauri/crates/kite-vt/src/parser.rs',
+      'src-tauri/crates/kite-templates/src/store.rs',
+      'src-tauri/crates/kite-native-agent/src/types.rs',
+      'src-tauri/crates/kite-browser-core/src/policy.rs',
+      'src-tauri/crates/kite-cli-core/src/user_path.rs',
+    ],
+    { tier: 'micro' },
+  );
+  const wave1Stages = buildCargoStageCommands(wave1CratesPlan);
+  const cratesStage = wave1Stages.find((s) => s.id === 'cargo:crates');
+  assert.ok(cratesStage, 'expected batched cargo:crates stage');
+  for (const crateName of [
+    'kite-vt',
+    'kite-templates',
+    'kite-native-agent',
+    'kite-browser-core',
+    'kite-cli-core',
+  ]) {
+    assert.ok(
+      cratesStage.command.includes(`-p ${crateName}`),
+      `expected -p ${crateName} in ${cratesStage.command}`,
+    );
+  }
 });

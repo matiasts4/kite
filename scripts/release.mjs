@@ -19,6 +19,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { ensureFeedServer, FEED_PORT } from './feed-server.mjs';
 import { cleanArtifacts, formatBytes } from './clean-artifacts.mjs';
+import { resolveTargetFiles } from './quality/git-diff-files.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -330,12 +331,25 @@ console.log(`\n\x1b[32m✔ Notas preparadas para v${next} (${finalItems.length} 
 const fast = has('fast') || has('quick');
 
 if (!has('skip-tests')) {
-  step('Tests');
+  step('Verificación previa');
   const testsStart = Date.now();
   try {
+    run('node scripts/quality/verify-ipc.mjs');
     if (fast) {
-      console.log('⚡ Modo rápido: ejecutando tests sobre archivos modificados (--changed)...');
-      run('npx vitest run --changed --bail 1');
+      console.log('⚡ Modo rápido: ejecutando tsc incremental + Vitest acotado a cambios en src/...');
+      run('npx tsc --noEmit');
+      const changed = resolveTargetFiles(root, { scanDirs: ['src'] });
+      const changedSrc = changed.files.filter(
+        (f) => f.startsWith('src/') && /\.(ts|tsx|js|jsx|css)$/i.test(f) && fs.existsSync(path.join(root, f)),
+      );
+      if (changedSrc.length === 0) {
+        console.log('ℹ Sin cambios en src/; omitiendo Vitest en modo --fast.');
+      } else if (changedSrc.length <= 40 && changedSrc.join(' ').length <= 6000) {
+        run(`npx vitest related --run --bail 1 ${changedSrc.join(' ')}`);
+      } else {
+        console.log(`ℹ ${changedSrc.length} archivos modificados en src/; ejecutando vitest --changed (usa --skip-tests si el ODD ya pasó).`);
+        run('npx vitest run --changed --bail 1');
+      }
     } else {
       run('npm test -- --bail 1');
     }
@@ -361,7 +375,8 @@ const sub = (file, re, rep) => {
   const p = path.join(root, file);
   const t = fs.readFileSync(p, 'utf8');
   if (!re.test(t)) fail(`No pude actualizar la versión en ${file}`);
-  fs.writeFileSync(p, t.replace(re, rep));
+  const nextText = t.replace(re, rep);
+  if (nextText !== t) fs.writeFileSync(p, nextText);
 };
 sub('package.json', /("version":\s*")[^"]+(")/, `$1${next}$2`);
 sub('src-tauri/tauri.conf.json', /("version":\s*")[^"]+(")/, `$1${next}$2`);
@@ -377,8 +392,26 @@ for (const key of selected) {
   const prod = PRODUCTS[key];
   step(`Build ${prod.label}`);
   const buildStart = Date.now();
-  try { run(`npx tauri build --bundles nsis --ci ${prod.extra.join(' ')}`); }
-  catch { fail(`Falló el build de ${prod.label}. Versión restaurada.`); }
+  let skipFrontendConfig = null;
+  try {
+    const extraArgs = [...prod.extra];
+    if (has('skip-frontend')) {
+      if (!fs.existsSync(path.join(root, 'dist', 'index.html'))) {
+        fail('--skip-frontend requiere un build previo en dist/index.html.');
+      }
+      skipFrontendConfig = path.join(os.tmpdir(), `kite-tauri-skip-frontend-${process.pid}.json`);
+      fs.writeFileSync(skipFrontendConfig, JSON.stringify({ build: { beforeBuildCommand: '' } }));
+      extraArgs.push('--config', `"${skipFrontendConfig}"`);
+      console.log('⚡ Reutilizando dist/ existente (--skip-frontend).');
+    }
+    run(`npx tauri build --bundles nsis --features custom-protocol --ci ${extraArgs.join(' ')}`);
+  } catch {
+    fail(`Falló el build de ${prod.label}. Versión restaurada.`);
+  } finally {
+    if (skipFrontendConfig) {
+      try { fs.rmSync(skipFrontendConfig, { force: true }); } catch { /* ignore */ }
+    }
+  }
 
   const allFiles = fs.readdirSync(bundleDir);
   let artifact = allFiles.find((f) => f.includes(next) && prod.match.test(f) && f.endsWith('.nsis.zip') && fs.existsSync(path.join(bundleDir, `${f}.sig`)));
@@ -512,6 +545,45 @@ for (const b of built) {
   }
 }
 pruneOldReleases(path.join(root, 'releases'), 2);
+
+if (!has('no-kite-cli')) {
+  step('Sincronizar CLI acompañante (kite.exe)');
+  try {
+    const cliStart = Date.now();
+    run('cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --bin kite');
+    const cliSrc = path.join(root, 'src-tauri', 'target', 'release', process.platform === 'win32' ? 'kite.exe' : 'kite');
+    if (fs.existsSync(cliSrc)) {
+      const syncTargets = [];
+      if (process.env.LOCALAPPDATA) {
+        const localDir = path.join(process.env.LOCALAPPDATA, 'Kite Code');
+        if (fs.existsSync(localDir)) syncTargets.push(path.join(localDir, 'kite.exe'));
+      }
+      if (process.env.APPDATA) {
+        const roamingDir = path.join(process.env.APPDATA, 'Kite Code');
+        if (fs.existsSync(roamingDir)) {
+          syncTargets.push(path.join(roamingDir, 'kite.exe'));
+          const roamingBin = path.join(roamingDir, 'bin');
+          if (fs.existsSync(roamingBin)) syncTargets.push(path.join(roamingBin, 'kite.exe'));
+        }
+      }
+      for (const dst of syncTargets) {
+        const tmpDst = `${dst}.new.tmp`;
+        try {
+          fs.copyFileSync(cliSrc, tmpDst);
+          fs.renameSync(tmpDst, dst);
+          console.log(`✔ Sincronizado ${dst}`);
+        } catch (err) {
+          try { if (fs.existsSync(tmpDst)) fs.rmSync(tmpDst, { force: true }); } catch { /* ignore */ }
+          console.log(`\x1b[33m⚠ Omitido ${dst} (${err.code || err.message}; se actualizará al reiniciar Kite Code)\x1b[0m`);
+        }
+      }
+      console.log(`✔ kite.exe listo (${formatDuration(Date.now() - cliStart)})`);
+    }
+  } catch (err) {
+    console.log(`\x1b[33m⚠ No pude sincronizar kite.exe (${err.message}); continúa la publicación del feed.\x1b[0m`);
+  }
+}
+
 const ok = await ensureFeedServer();
 if (!ok) console.log('\x1b[33m⚠ No pude arrancar el feed server; ejecuta: npm run feed\x1b[0m');
 for (const b of built) {

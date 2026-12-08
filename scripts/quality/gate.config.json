@@ -164,7 +164,7 @@
   "gate": {
     "artifactsRoot": "test-results/quality-gate",
     "e2eArtifactsRoot": "test-results/e2e",
-    "rustRebuildCommand": "cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --bin kite-code",
+    "rustRebuildCommand": "cargo build --manifest-path src-tauri/Cargo.toml --bin kite-code",
     "sanitizerCommand": "node .kite/sanitizer/audit-references.mjs --check",
     "profiles": {
       "fast": {
@@ -193,7 +193,7 @@
           "src-tauri/src/chat_commands/**"
         ],
         "vitestPaths": ["src/components/views/chat", "src/components/sidebar/ThreadRoster.test.tsx"],
-        "cargoFilters": ["chat::"],
+        "cargoFilters": ["--bin kite-code chat::"],
         "e2eSpecs": ["thread-streaming", "thread-search-titles", "ui-layout"],
         "visualReview": true
       },
@@ -207,7 +207,7 @@
           "src-tauri/src/dispatch_wire/**"
         ],
         "vitestPaths": ["src/components/views/subagents", "src/components/RightDock.test.tsx"],
-        "cargoFilters": ["dispatch::", "dispatch_wire::"],
+        "cargoFilters": ["--bin kite-code dispatch::", "--bin kite-code dispatch_wire::"],
         "e2eSpecs": ["orchestration", "ui-layout"],
         "visualReview": true
       },
@@ -229,7 +229,13 @@
           "src-tauri/src/operator_runtime.rs"
         ],
         "vitestPaths": ["src/lib/operator", "src/components/views/voice", "src/components/views/settings/argos", "src/components/views/settings/ZedTab.test.tsx", "src/components/views/chat/ThreadVoiceMode.test.tsx"],
-        "cargoFilters": ["voice_audio", "voice_realtime", "dictation", "audio_ducking", "operator_runtime"],
+        "cargoFilters": [
+          "--bin kite-code voice_audio",
+          "--bin kite-code voice_realtime",
+          "--bin kite-code dictation",
+          "--bin kite-code audio_ducking",
+          "--bin kite-code operator_runtime"
+        ],
         "e2eSpecs": ["voice-mode"],
         "visualReview": true
       },
@@ -238,22 +244,38 @@
         "patterns": [
           "src/components/views/agents/**",
           "src/components/views/AgentsView.tsx",
-          "src/components/views/campaigns/**",
-          "src/components/views/CampaignsView.tsx",
-          "src/lib/ipc/agentCampaigns.ts",
           "src/components/views/routines/**",
           "src/components/views/RoutinesView.tsx",
           "src/components/sidebar/AgentRoster.tsx",
           "src-tauri/src/agents.rs",
-          "src-tauri/src/agent_campaigns/**",
           "src-tauri/src/agent_mind/**",
           "src-tauri/src/agent_playbooks.rs",
           "src-tauri/src/routines.rs",
           "src-tauri/src/local_autopilot.rs"
         ],
-        "vitestPaths": ["src/components/views/agents", "src/components/views/campaigns", "src/components/views/routines", "src/components/sidebar/AgentRoster.test.tsx"],
-        "cargoFilters": ["agents", "agent_campaigns", "agent_mind", "agent_playbooks", "routines", "local_autopilot"],
-        "e2eSpecs": ["agents-routines", "campaigns"],
+        "vitestPaths": ["src/components/views/agents", "src/components/views/routines", "src/components/sidebar/AgentRoster.test.tsx"],
+        "cargoFilters": [
+          "--bin kite-code agents",
+          "--bin kite-code agent_mind",
+          "--bin kite-code agent_playbooks",
+          "--bin kite-code routines",
+          "--bin kite-code local_autopilot"
+        ],
+        "e2eSpecs": ["agents-routines"],
+        "visualReview": true
+      },
+      {
+        "id": "evolution-campaigns",
+        "patterns": [
+          "src/components/views/campaigns/**",
+          "src/components/views/CampaignsView.tsx",
+          "src/lib/ipc/agentCampaigns.ts",
+          "src-tauri/src/agent_campaigns/**",
+          "scripts/e2e/specs/campaigns.e2e.mjs"
+        ],
+        "vitestPaths": ["src/components/views/campaigns", "src/components/views/agents/AgentTemplatesGallery.test.tsx", "src/components/sidebar/SidebarQuickNav.test.tsx"],
+        "cargoFilters": ["--bin kite-code agent_campaigns::"],
+        "e2eSpecs": ["campaigns"],
         "visualReview": true
       },
       {
@@ -305,14 +327,14 @@
           "src/lib/agentUpdates*",
           "src/components/quota/ProviderConnectionPanel*",
           "src-tauri/src/agent_maintenance.rs",
-          "src-tauri/src/user_path.rs"
+          "src-tauri/crates/kite-cli-core/src/user_path.rs"
         ],
         "vitestPaths": [
           "src/components/updates/AgentUpdates.test.tsx",
           "src/components/quota/ProviderConnectionPanel.test.tsx",
           "src/lib/agentUpdates.test.ts"
         ],
-        "cargoFilters": ["agent_maintenance::tests", "user_path::tests"],
+        "cargoFilters": ["--bin kite-code agent_maintenance::tests", "-p kite-cli-core"],
         "e2eSpecs": ["topbar-popovers", "settings-tasks"],
         "visualReview": true
       },
@@ -355,7 +377,7 @@
           "src/components/views/settings/RemoteTab*"
         ],
         "vitestPaths": ["src/lib/remote", "src/components/views/settings/RemoteTab.test.tsx"],
-        "cargoFilters": ["remote::"],
+        "cargoFilters": ["--bin kite-code remote::"],
         "e2eSpecs": ["settings-tasks"],
         "visualReview": true
       },
@@ -368,12 +390,15 @@
           "src/lib/ipc/browser.ts",
           "src-tauri/src/browser.rs",
           "src-tauri/src/browser_cdp.rs",
-          "src-tauri/src/browser_policy.rs",
-          "src-tauri/src/browser_discovery.rs",
+          "src-tauri/crates/kite-browser-core/**",
           "src-tauri/crates/kite-ctx/src/browser_*.rs"
         ],
         "vitestPaths": ["src/components/views/BrowserView.test.tsx", "src/components/RightDock.test.tsx"],
-        "cargoFilters": ["browser::", "browser_cdp::", "browser_policy::", "browser_discovery::"],
+        "cargoFilters": [
+          "-p kite-browser-core",
+          "--bin kite-code browser::",
+          "--bin kite-code browser_cdp::"
+        ],
         "e2eSpecs": ["browser-agent"],
         "visualReview": true
       },
@@ -410,6 +435,7 @@
           "src/lib/ipc/workspaceMods*",
           "src/lib/templates/**",
           "src-tauri/src/template_catalog/**",
+          "src-tauri/crates/kite-templates/**",
           "src-tauri/src/workspace_mods_ipc.rs"
         ],
         "vitestPaths": [
@@ -419,7 +445,7 @@
           "src/components/mods/RegionModHost.test.tsx",
           "src/lib/ipc/workspaceMods.test.ts"
         ],
-        "cargoFilters": ["--bin kite-code template_catalog", "--bin kite-code workspace_mods_ipc"],
+        "cargoFilters": ["-p kite-templates", "--bin kite-code template_catalog", "--bin kite-code workspace_mods_ipc"],
         "e2eSpecs": ["settings-tasks", "ui-layout"],
         "visualReview": true
       },

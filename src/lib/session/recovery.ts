@@ -188,11 +188,25 @@ function parseBinding(value: unknown): SessionBinding | null {
   };
 }
 
+function parseWorkItemAnswer(value: unknown): ChatItem['workItemAnswer'] {
+  if (!isRecord(value)) return null;
+  const itemId = readString(value, 'itemId', 'item_id') ?? '';
+  const title = readString(value, 'title') ?? '';
+  const decisionLabel = readString(value, 'decisionLabel', 'decision_label') ?? '';
+  if (!title.trim() && !decisionLabel.trim()) return null;
+  return {
+    itemId: itemId.trim(),
+    title: title.trim(),
+    decisionLabel: decisionLabel.trim(),
+  };
+}
+
 function parseItem(value: unknown): ChatItem | null {
   if (!isRecord(value)) return null;
   const id = readString(value, 'id');
   if (!id) return null;
   const kind = readString(value, 'kind');
+  const workItemAnswer = parseWorkItemAnswer(value.workItemAnswer ?? value.work_item_answer);
   return {
     id,
     kind:
@@ -215,6 +229,7 @@ function parseItem(value: unknown): ChatItem | null {
     addedLines: readNumber(value, 'addedLines', 'added_lines'),
     removedLines: readNumber(value, 'removedLines', 'removed_lines'),
     durationSeconds: readNumber(value, 'durationSeconds', 'duration_seconds'),
+    ...(workItemAnswer ? { workItemAnswer } : {}),
   };
 }
 

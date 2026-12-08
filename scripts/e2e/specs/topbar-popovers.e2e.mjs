@@ -104,6 +104,12 @@ export async function run(ctx) {
   await assertDialogClean(page, resourceDialog, 'SystemResourcePopover CPU (1366x840)');
   await captureArtifactScreenshot(page, artifactsDir, '03-resource-cpu-1366x840');
 
+  const contextTab = resourceDialog.getByRole('tab', { name: 'Context' });
+  await assertVisibleAndClickableRect(contextTab, 'Resource Monitor Context tab');
+  await contextTab.click();
+  await assertDialogClean(page, resourceDialog, 'SystemResourcePopover Context (1366x840)');
+  await captureArtifactScreenshot(page, artifactsDir, '03b-resource-context-1366x840');
+
   await page.keyboard.press('Escape');
   await resourceDialog.waitFor({ state: 'hidden', timeout: 5_000 });
 
@@ -152,6 +158,11 @@ export async function run(ctx) {
   await resourceBadge.click();
   await assertDialogClean(page, resourceDialog, 'SystemResourcePopover (960x680)');
   await captureArtifactScreenshot(page, artifactsDir, '07-resource-compact-960x680');
+  const contextTabCompact = resourceDialog.getByRole('tab', { name: 'Context' });
+  await assertVisibleAndClickableRect(contextTabCompact, 'Resource Monitor Context tab (960x680)');
+  await contextTabCompact.click();
+  await assertDialogClean(page, resourceDialog, 'SystemResourcePopover Context (960x680)');
+  await captureArtifactScreenshot(page, artifactsDir, '07b-resource-context-compact-960x680');
   await page.keyboard.press('Escape');
   await resourceDialog.waitFor({ state: 'hidden', timeout: 5_000 });
 

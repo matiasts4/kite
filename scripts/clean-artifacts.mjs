@@ -29,6 +29,16 @@ const WORKSPACE_CODE_CRATES = new Set([
   'kite_code',
   'kite',
   'kite_ctx',
+  'kite_ctx_qa',
+  'kite_exec',
+  'kite_acp',
+  'kite_show',
+  'kite_tickets',
+  'kite_vt',
+  'kite_templates',
+  'kite_native_agent',
+  'kite_browser_core',
+  'kite_cli_core',
   'kite_gpui',
   'kite_ondemand',
 ]);
@@ -36,6 +46,16 @@ const WORKSPACE_CODE_CRATES = new Set([
 const WORKSPACE_BUILD_CRATES = new Set([
   'kite-code',
   'kite-ctx',
+  'kite-ctx-qa',
+  'kite-exec',
+  'kite-acp',
+  'kite-show',
+  'kite-tickets',
+  'kite-vt',
+  'kite-templates',
+  'kite-native-agent',
+  'kite-browser-core',
+  'kite-cli-core',
   'kite-gpui',
   'kite-ondemand',
 ]);
@@ -74,6 +94,7 @@ export const DEFAULT_POLICY = Object.freeze({
   releaseExternalMaxAgeMs: 7 * DAY_MS,
   fingerprintMaxAgeMs: 2 * DAY_MS,
   e2eBuildMaxAgeMs: 3 * DAY_MS,
+  verifyCheckMaxAgeMs: 12 * HOUR_MS,
   maxIncrementalBytes: 6 * 1024 * 1024 * 1024,
 });
 
@@ -560,6 +581,30 @@ function getE2eBuildNewestMtimeMs(e2eBuildDir) {
   return newest;
 }
 
+function pruneAuxCargoTarget(auxDir, boundaryRealRoot, maxAgeMs, policy, nowMs, collector, category) {
+  const realAuxDir = resolveSafeSubdir(auxDir, boundaryRealRoot);
+  if (!realAuxDir) return;
+  const newestMtimeMs = getE2eBuildNewestMtimeMs(realAuxDir);
+  const ageMs = nowMs - newestMtimeMs;
+  if (ageMs >= maxAgeMs && ageMs >= policy.activeGraceMs) {
+    collector.removeTarget(realAuxDir, boundaryRealRoot, category);
+    return;
+  }
+  pruneTargetProfile(
+    realAuxDir,
+    realAuxDir,
+    'debug',
+    {
+      ...policy,
+      keepIncrementalPerCrate: 1,
+      keepWorkspaceDepsPerCrate: 1,
+      keepWorkspaceBuildPerCrate: 1,
+    },
+    nowMs,
+    collector,
+  );
+}
+
 function pruneKiteTempDir(tempDir, policy, nowMs, collector) {
   if (!tempDir) return;
   const tempStat = safeLstat(tempDir);
@@ -664,6 +709,25 @@ export function cleanArtifacts(options = {}) {
       pruneTargetProfile(realTargetRoot, realTargetRoot, profile, policy, nowMs, collector);
     }
   }
+
+  pruneAuxCargoTarget(
+    path.join(repoRealRoot, 'src-tauri', 'target', 'e2e-build'),
+    repoRealRoot,
+    policy.e2eBuildMaxAgeMs,
+    policy,
+    nowMs,
+    collector,
+    'target/e2e-build',
+  );
+  pruneAuxCargoTarget(
+    path.join(repoRealRoot, '.kite', 'cache', 'verify-check'),
+    repoRealRoot,
+    policy.verifyCheckMaxAgeMs,
+    policy,
+    nowMs,
+    collector,
+    '.kite/cache/verify-check',
+  );
 
   pruneTestResults(repoRealRoot, policy, nowMs, collector);
 

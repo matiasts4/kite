@@ -93,8 +93,8 @@ To prevent jarring height jumps when users navigate across lateral tabs and pane
    - **Ad-hoc shell commands**: before invoking `agy.exe` directly from PowerShell/shell, set `$env:AGY_CLI_DISABLE_AUTO_UPDATE = "true"` (and `CreateNoWindow = $true` when using `ProcessStartInfo`) so `agy --bg-updater` never triggers a Windows Console Delegation flash.
 6. **Swarm & Multi-Agent Test Hygiene**:
    - Swarm workers, reviewers, and commit runs MUST NOT run `cargo test --workspace` or unfiltered `cargo test` on the `kite-code` monolith.
-   - Use `cargo check --manifest-path src-tauri/Cargo.toml --bins` for compile checks, `cargo test --manifest-path src-tauri/Cargo.toml -p <crate>` for workspace crates (`kite-ctx`, `kite-exec`, `kite-acp`, `kite-show`, `kite-tickets`), `--bin kite-code <module>::` ONLY for touched monolith modules, and `npx vitest run <file>` for frontend slices.
-   - NEVER pass `--no-default-features` on `kite-code` (invalidates the warm `custom-protocol` Cargo cache).
+   - Use `cargo check --manifest-path src-tauri/Cargo.toml --bins` for compile checks, `cargo test --manifest-path src-tauri/Cargo.toml -p <crate>` for workspace crates (`kite-ctx`, `kite-exec`, `kite-acp`, `kite-show`, `kite-tickets`, `kite-vt`, `kite-templates`, `kite-native-agent`, `kite-browser-core`, `kite-cli-core`), `--bin kite-code <module>::` ONLY for touched monolith modules, and `npx vitest run <file>` for frontend slices.
+   - NEVER pass `--no-default-features` on `kite-code` (default features are already `[]` for dev/test so `cargo check`, `cargo test`, `npm run app`, and E2E share one warm debug cache; release bundles pass `--features custom-protocol`).
    - Defer full `tsc --noEmit` and `npm run verify:gate` to the post-merge coordinator or Sentinel verifier.
 
 ---

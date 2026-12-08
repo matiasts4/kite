@@ -197,7 +197,24 @@ export async function run(ctx) {
 
   await captureArtifactScreenshot(page, artifactsDir, '05-thread-a-settled-after-switch');
 
-  // Once both have settled, Thread B (started after Thread A) must remain above Thread A in Settled.
+  // Settling while viewing Thread A / B preserves each active thread's unread dot until an explicit user click.
+  await page.waitForFunction(
+    () => document.querySelectorAll('.chat-thread-row__dot--unread').length >= 2,
+    null,
+    { timeout: 10_000 },
+  );
+
+  // Explicitly select Thread B, then Thread A, to mark both read so they move into the Settled shelf.
+  await switchToSidebarThread(page, threadBTitle);
+  await switchToSidebarThread(page, threadATitle);
+
+  const settledToggle = page.locator('.chat-rail__band--settled .chat-rail__settled-toggle').first();
+  await settledToggle.waitFor({ state: 'visible', timeout: 10_000 });
+  if ((await settledToggle.getAttribute('aria-expanded')) === 'false') {
+    await settledToggle.click();
+  }
+
+  // Once both have settled and been marked read, Thread B (started after Thread A) must remain above Thread A in Settled.
   const settledTitles = await page
     .locator('.chat-rail__band--settled .chat-thread-row .chat-thread-row__title')
     .allInnerTexts();

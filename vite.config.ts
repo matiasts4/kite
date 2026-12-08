@@ -12,9 +12,27 @@ function resolveVitestMaxWorkers(): number {
   return Math.max(1, Math.min(4, parsed));
 }
 
-// Kite exclusively uses `@pierre/highlights` (`PREFERRED_DIFF_HIGHLIGHTER = 'highlights'`).
-// `@pierre/diffs` dynamically imports Shiki/TextMate backends in both the main bundle
-// and its `?worker` bundle, which otherwise emits ~700 unused grammar chunks (~22 MB).
+// Kite exclusively uses `@pierre/highlights` (`PREFERRED_DIFF_HIGHLIGHTER = 'highlights'`)
+// and the syntax themes declared in `VISUAL_THEME_PACKS` (`src/lib/themeCustomizations.ts`).
+// `@pierre/diffs` dynamically imports Shiki/TextMate backends and all 76 theme loaders
+// in both the main bundle and its `?worker` bundle, otherwise emitting hundreds of unused chunks.
+const USED_HIGHLIGHTS_THEMES = [
+  'pierre-dark',
+  'pierre-light',
+  'tokyo-night',
+  'catppuccin-mocha',
+  'nord',
+  'dracula',
+  'solarized-light',
+  'catppuccin-latte',
+  'github-light',
+  'github-dark',
+] as const;
+
+const FILTERED_HIGHLIGHTS_THEME_LOADER = `export const themes = {\n${USED_HIGHLIGHTS_THEMES.map(
+  (name) => `  ${JSON.stringify(name)}: () => import(${JSON.stringify(`@pierre/highlights/themes/${name}`)}),`,
+).join('\n')}\n};\n`;
+
 const UNUSED_SHIKI_STUBS: Record<string, string> = {
   'shiki/langs': 'export const bundledLanguages = {};',
   'shiki/core':
@@ -24,6 +42,7 @@ const UNUSED_SHIKI_STUBS: Record<string, string> = {
   'shiki/engine/oniguruma': 'export const createOnigurumaEngine = async () => ({});',
   'shiki/engine/javascript': 'export const createJavaScriptRegexEngine = () => ({});',
   '@pierre/theming/themes': 'export const themes = { getTheme: () => undefined };',
+  '@pierre/highlights/themes/loader': FILTERED_HIGHLIGHTS_THEME_LOADER,
 };
 
 function stripUnusedShikiPlugin(): Plugin {
@@ -152,6 +171,52 @@ export default defineConfig(({ command, mode }) => ({
       ['src/components/views/terminal/canvas/ptyResizeGate.test.ts', 'node'],
       ['src/components/views/terminal/canvas/snapshotApply.test.ts', 'node'],
       ['src/components/views/terminal/canvas/terminalGridText.test.ts', 'node'],
+      ['src/components/app/useModHostDataPublisher.test.ts', 'node'],
+      ['src/components/sidebar/workspaceMenuHelpers.test.ts', 'node'],
+      ['src/components/views/browser/browserSurfaceRegistry.test.ts', 'node'],
+      ['src/components/views/chat/activityPresentation.test.ts', 'node'],
+      ['src/components/views/chat/catalogEmptyState.test.ts', 'node'],
+      ['src/components/views/chat/citationChip.test.ts', 'node'],
+      ['src/components/views/chat/composer/composerMenu.test.ts', 'node'],
+      ['src/components/views/chat/composerCommandModel.test.ts', 'node'],
+      ['src/components/views/chat/connectionBinding.test.ts', 'node'],
+      ['src/components/views/chat/driverDeclaration.test.ts', 'node'],
+      ['src/components/views/chat/effortGlyph.test.ts', 'node'],
+      ['src/components/views/chat/hooks/useChatDraftConfig.test.ts', 'node'],
+      ['src/components/views/chat/liveTranscriptDraft.test.ts', 'node'],
+      ['src/components/views/chat/mentionChip.test.ts', 'node'],
+      ['src/components/views/chat/sessionCommands.test.ts', 'node'],
+      ['src/components/views/chat/subagentRunHelpers.test.ts', 'node'],
+      ['src/components/views/chat/threadSplitTree.test.ts', 'node'],
+      ['src/components/views/chat/toolVisibility.test.ts', 'node'],
+      ['src/components/views/subagents/swarmPackModel.test.ts', 'node'],
+      ['src/lib/connections/types.test.ts', 'node'],
+      ['src/lib/diffs/diffFileContents.test.ts', 'node'],
+      ['src/lib/diffs/diffRendering.test.ts', 'node'],
+      ['src/lib/ipc/accounts.test.ts', 'node'],
+      ['src/lib/liveChatRunsStore.test.ts', 'node'],
+      ['src/lib/mods/modSchema.test.ts', 'node'],
+      ['src/lib/notifications/deliveryPolicy.test.ts', 'node'],
+      ['src/lib/notifications/presentation.test.ts', 'node'],
+      ['src/lib/operator/assistantFailureNotice.test.ts', 'node'],
+      ['src/lib/operator/chatIndex.test.ts', 'node'],
+      ['src/lib/operator/context/liveWorkRadar.test.ts', 'node'],
+      ['src/lib/operator/context/reactEnvelope.test.ts', 'node'],
+      ['src/lib/operator/context/threadSearch.test.ts', 'node'],
+      ['src/lib/operator/contract.test.ts', 'node'],
+      ['src/lib/operator/executor/actions/argosV2Peek.test.ts', 'node'],
+      ['src/lib/operator/executor/actions/manageRoutines.test.ts', 'node'],
+      ['src/lib/operator/executor/actions/manageTasks.test.ts', 'node'],
+      ['src/lib/operator/executor/actions/resolveProactive.test.ts', 'node'],
+      ['src/lib/operator/executor/actions/workStatusAndSearch.test.ts', 'node'],
+      ['src/lib/operator/voice/audioSpanSync.test.ts', 'node'],
+      ['src/lib/operator/voice/nativeAudioBridge.test.ts', 'node'],
+      ['src/lib/operator/voice/realtimeBridge.test.ts', 'node'],
+      ['src/lib/operator/voice/realtimeContext.test.ts', 'node'],
+      ['src/lib/operator/voice/speechPartial.test.ts', 'node'],
+      ['src/lib/operator/workStatusWatcher.test.ts', 'node'],
+      ['src/lib/panels/panelRegistry.test.ts', 'node'],
+      ['src/lib/templates/legacyPacks.test.ts', 'node'],
     ],
     setupFiles: ['./src/test/setup.ts'],
     // Motion adds transform/collect work to many suites; 5s is tight on a

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkOfflineCatalogSync } from '../templates/layout-quality-checks.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -86,7 +87,7 @@ function collectResourceStrings(resourcesValue, out = []) {
  * preview packs are shipped in `public/`, `dist/` (when present), or `tauri.conf.json`.
  */
 export function verifyTemplateBundle(repoRoot = DEFAULT_REPO_ROOT, options = {}) {
-  const { requireDist = false } = options;
+  const { requireDist = false, checkOfflineSync = false } = options;
   const findings = [];
 
   const publicDir = path.join(repoRoot, 'public');
@@ -143,9 +144,40 @@ export function verifyTemplateBundle(repoRoot = DEFAULT_REPO_ROOT, options = {})
     }
   }
 
+  if (checkOfflineSync) {
+    const syncResult = checkOfflineCatalogSync(repoRoot);
+    findings.push(...syncResult.findings);
+
+    const distPrevsDir = path.join(repoRoot, 'template-packs', 'dist', 'previews');
+    for (const [catalogFile, key] of [
+      ['catalog.json', 'templates'],
+      ['mods-catalog.json', 'mods'],
+    ]) {
+      const catPath = path.join(repoRoot, 'template-packs', 'dist', catalogFile);
+      if (!fs.existsSync(catPath)) continue;
+      const parsed = JSON.parse(fs.readFileSync(catPath, 'utf8'));
+      for (const entry of parsed[key] ?? []) {
+        const variants = entry.previewImages ?? {};
+        for (const [variant, url] of Object.entries(variants)) {
+          const idx = String(url).indexOf('previews/');
+          const rel = idx >= 0 ? String(url).slice(idx + 'previews/'.length) : '';
+          const filePath = rel ? path.join(distPrevsDir, rel) : '';
+          if (!rel || !fs.existsSync(filePath) || !rel.endsWith('.webp')) {
+            findings.push({
+              scope: 'offline-sync',
+              path: `${catalogFile}:${entry.id}:${variant}`,
+              reason: `Missing or non-.webp packaged preview file in template-packs/dist/previews/ (${url})`,
+            });
+          }
+        }
+      }
+    }
+  }
+
   return {
     ok: findings.length === 0,
     distChecked: distPresent,
+    offlineSyncChecked: checkOfflineSync,
     findings,
   };
 }
@@ -153,15 +185,17 @@ export function verifyTemplateBundle(repoRoot = DEFAULT_REPO_ROOT, options = {})
 function runCli() {
   const args = process.argv.slice(2);
   const requireDist = args.includes('--require-dist');
+  const checkOfflineSync = args.includes('--check-offline-sync');
   const json = args.includes('--json');
 
-  const result = verifyTemplateBundle(DEFAULT_REPO_ROOT, { requireDist });
+  const result = verifyTemplateBundle(DEFAULT_REPO_ROOT, { requireDist, checkOfflineSync });
   if (json) {
     console.log(JSON.stringify(result, null, 2));
   } else if (result.ok) {
     const distNote = result.distChecked ? 'dist/ scanned' : 'dist/ not present (skipped)';
+    const syncNote = checkOfflineSync ? ', offline catalog & preview SHA-256 synced' : '';
     console.log(
-      `[PASS] verify-template-bundle: zero optional template archives or packs in public/, ${distNote}, and src-tauri/tauri.conf.json.`
+      `[PASS] verify-template-bundle: zero optional template archives or packs in public/, ${distNote}, and src-tauri/tauri.conf.json${syncNote}.`
     );
   } else {
     console.error(`[ERROR] verify-template-bundle found ${result.findings.length} violation(s):`);

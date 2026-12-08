@@ -1,4 +1,6 @@
 import React from 'react';
+import { useMessages } from '../../../../lib/i18n';
+import { codeTerminalMessages } from '../../../../lib/i18n/messages/codeTerminal';
 
 export interface TerminalFindBarProps {
   isOpen: boolean;
@@ -21,6 +23,7 @@ export const TerminalFindBar: React.FC<TerminalFindBarProps> = ({
   onStepFind,
   onClose,
 }) => {
+  const { t } = useMessages(codeTerminalMessages);
   if (!isOpen) return null;
 
   return (
@@ -33,8 +36,8 @@ export const TerminalFindBar: React.FC<TerminalFindBarProps> = ({
     >
       <input
         ref={findInputRef}
-        aria-label="Buscar en la terminal"
-        placeholder="Buscar"
+        aria-label={t('findInTerminalAria')}
+        placeholder={t('findPlaceholder')}
         value={query}
         onChange={(event) => onChangeQuery(event.target.value)}
         onKeyDown={(event) => {
@@ -52,15 +55,26 @@ export const TerminalFindBar: React.FC<TerminalFindBarProps> = ({
       <span className="terminal-canvas-find__count">
         {count === 0 ? '0' : `${index + 1}/${count}`}
       </span>
-      <button type="button" aria-label="Anterior" onClick={() => onStepFind(-1)}>
+      <button
+        type="button"
+        aria-label={t('findPreviousAria')}
+        title={t('findPreviousAria')}
+        onClick={() => onStepFind(-1)}
+      >
         ↑
       </button>
-      <button type="button" aria-label="Siguiente" onClick={() => onStepFind(1)}>
+      <button
+        type="button"
+        aria-label={t('findNextAria')}
+        title={t('findNextAria')}
+        onClick={() => onStepFind(1)}
+      >
         ↓
       </button>
       <button
         type="button"
-        aria-label="Cerrar búsqueda"
+        aria-label={t('findCloseAria')}
+        title={t('findCloseAria')}
         onClick={onClose}
       >
         ×

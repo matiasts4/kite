@@ -1,6 +1,8 @@
 import React from 'react';
 import { type SystemMetricsSnapshot } from '../../../lib/systemMetrics';
 import { CircularGauge, Sparkline } from '../TelemetryGauges';
+import { useMessages } from '../../../lib/i18n';
+import { rightDockChromeMessages } from '../../../lib/i18n/messages/rightDockChrome';
 
 export interface CpuTabProps {
   snapshot: SystemMetricsSnapshot;
@@ -15,6 +17,7 @@ export const CpuTab: React.FC<CpuTabProps> = React.memo(({
   cpuColor,
   uiFps,
 }) => {
+  const { t } = useMessages(rightDockChromeMessages);
   return (
     <div className="tm-hero-card">
       <div className="tm-hero-top">
@@ -25,11 +28,15 @@ export const CpuTab: React.FC<CpuTabProps> = React.memo(({
             label={`${Math.round(snapshot.cpu.systemUsagePercent)}%`}
           />
           <div>
-            <div className="tm-hero-kicker">Processor Load (CPU)</div>
-            <div className="tm-hero-value">App: {snapshot.cpu.appUsagePercent.toFixed(1)}%</div>
+            <div className="tm-hero-kicker">{t('processorLoadCpu')}</div>
+            <div className="tm-hero-value">
+              {t('appCpuValue', { pct: snapshot.cpu.appUsagePercent.toFixed(1) })}
+            </div>
             <div className="tm-hero-sub">
-              System Total: {snapshot.cpu.systemUsagePercent.toFixed(1)}% ·{' '}
-              {snapshot.cpu.logicalCores} logical threads
+              {t('systemTotalThreads', {
+                pct: snapshot.cpu.systemUsagePercent.toFixed(1),
+                cores: snapshot.cpu.logicalCores,
+              })}
             </div>
           </div>
         </div>
@@ -38,23 +45,28 @@ export const CpuTab: React.FC<CpuTabProps> = React.memo(({
 
       <div className="tm-spec-sheet">
         <div className="tm-spec-row">
-          <span className="tm-spec-label">Architecture / Model:</span>
+          <span className="tm-spec-label">{t('archModelColon')}</span>
           <span className="tm-spec-val" title={snapshot.cpu.model}>
             {snapshot.cpu.model}
           </span>
         </div>
         <div className="tm-spec-row">
-          <span className="tm-spec-label">Kite Process Tree:</span>
+          <span className="tm-spec-label">{t('kiteProcessTreeColon')}</span>
           <span className="tm-spec-val">
-            {snapshot.runtime.processCount} processes (PID {snapshot.pid})
+            {t('processesWithPid', {
+              count: snapshot.runtime.processCount,
+              pid: snapshot.pid,
+            })}
           </span>
         </div>
         <div className="tm-spec-row">
-          <span className="tm-spec-label">ConPTY / Agent Sessions:</span>
-          <span className="tm-spec-val">{snapshot.runtime.activeTerminals} active</span>
+          <span className="tm-spec-label">{t('conptyAgentSessionsColon')}</span>
+          <span className="tm-spec-val">
+            {t('countActive', { count: snapshot.runtime.activeTerminals })}
+          </span>
         </div>
         <div className="tm-spec-row">
-          <span className="tm-spec-label">UI Render / IPC Latency:</span>
+          <span className="tm-spec-label">{t('uiRenderIpcLatencyColon')}</span>
           <span className="tm-spec-val">
             {uiFps} FPS · {snapshot.ipcLatencyMs} ms
           </span>

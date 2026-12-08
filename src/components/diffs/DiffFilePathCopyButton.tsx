@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CheckGlyph, CopyGlyph } from '../dockIcons';
+import { useMessages } from '../../lib/i18n';
+import { filesDiffsMessages } from '../../lib/i18n/messages/filesDiffs';
 
 export interface DiffFilePathCopyButtonProps {
   path: string;
@@ -16,6 +18,7 @@ export function DiffFilePathCopyButton({
   className = '',
   size = 12,
 }: DiffFilePathCopyButtonProps) {
+  const { t } = useMessages(filesDiffsMessages);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -37,8 +40,8 @@ export function DiffFilePathCopyButton({
       type="button"
       className={`kite-diff-copy-btn ${copied ? 'copied' : ''} ${className}`.trim()}
       onClick={handleClick}
-      title={copied ? `Copied ${path}` : `Copy path: ${path}`}
-      aria-label={copied ? `Copied ${path}` : `Copy path ${path}`}
+      title={copied ? t('copiedPathTooltip', { path }) : t('copyPathTitle', { path })}
+      aria-label={copied ? t('copiedPathAria', { path }) : t('copyPathAria', { path })}
     >
       {copied ? <CheckGlyph size={size} /> : <CopyGlyph size={size} />}
     </button>

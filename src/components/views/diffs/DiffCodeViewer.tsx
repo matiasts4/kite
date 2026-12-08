@@ -1,6 +1,8 @@
 import React, { Suspense } from 'react';
 import type { FileDiffContentsLoader } from '@pierre/diffs';
 import type { DiffData } from '../chat/types';
+import { useMessages } from '../../../lib/i18n';
+import { filesDiffsMessages } from '../../../lib/i18n/messages/filesDiffs';
 
 const LazyKiteDiffView = React.lazy(() =>
   import('../../diffs/KiteDiffView').then((m) => ({ default: m.KiteDiffView }))
@@ -29,6 +31,7 @@ export const DiffCodeViewer = React.memo<DiffCodeViewerProps>(({
   cacheKey,
   loadDiffFiles,
 }) => {
+  const { t } = useMessages(filesDiffsMessages);
   return (
     <Suspense fallback={<div className="kite-diff-surface kite-diff-surface--loading" />}>
       <LazyKiteDiffView
@@ -43,7 +46,7 @@ export const DiffCodeViewer = React.memo<DiffCodeViewerProps>(({
         lineDiffType="word-alt"
         cacheKey={cacheKey}
         loadDiffFiles={loadDiffFiles}
-        emptyMessage="No changes in this file or file is empty."
+        emptyMessage={t('diffNoChangesOrEmpty')}
       />
     </Suspense>
   );

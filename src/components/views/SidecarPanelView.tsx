@@ -29,6 +29,11 @@ import {
 import { HandIcon, PlayIcon, RotateCcwIcon, RotateCwIcon, TriangleAlertIcon } from './browser/browserIcons';
 import { BrowserCostStrip } from './browser/BrowserCostStrip';
 import { PuzzleIcon, XIcon } from './plugins/pluginIcons';
+import { useMessages } from '../../lib/i18n';
+import {
+  browserMarketplacePanelsMessages,
+  type BrowserMarketplacePanelsMessageKey,
+} from '../../lib/i18n/messages/browserMarketplacePanels';
 import './browser/browser-v2.css';
 import './sidecar-panel.css';
 
@@ -46,6 +51,13 @@ export interface SidecarPanelViewProps {
 }
 
 type NormalizedDotState = 'running' | 'starting' | 'stopped' | 'crashed';
+
+const DOT_STATE_KEYS: Record<NormalizedDotState, BrowserMarketplacePanelsMessageKey> = {
+  running: 'sidecarStateRunning',
+  starting: 'sidecarStateStarting',
+  stopped: 'sidecarStateStopped',
+  crashed: 'sidecarStateCrashed',
+};
 
 function normalizeDotState(state: SidecarStateKind | null | undefined, hasError: boolean): NormalizedDotState {
   if (state === 'running') return 'running';
@@ -100,6 +112,7 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
   selectedThreadId = null,
   onOpenFileInEditor,
 }) => {
+  const { t } = useMessages(browserMarketplacePanelsMessages);
   const [snapshot, setSnapshot] = useState<SidecarStatusSnapshot | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<'open' | 'start' | 'stop' | 'restart' | null>('open');
@@ -637,6 +650,7 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
 
   const effectiveError = actionError || snapshot?.lastError || null;
   const dotState = normalizeDotState(snapshot?.state, Boolean(actionError));
+  const dotStateLabel = t(DOT_STATE_KEYS[dotState]);
   const resolvedTitle =
     title?.trim() ||
     snapshot?.views[0]?.title?.trim() ||
@@ -668,18 +682,18 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
       data-testid="sidecar-panel-view"
       data-sidecar-id={sidecarId}
     >
-      <header className="sidecar-panel__toolbar" role="toolbar" aria-label="Extension panel controls">
+      <header className="sidecar-panel__toolbar" role="toolbar" aria-label={t('sidecarToolbarAria')}>
         <span
           className={`sidecar-status-dot sidecar-status-dot--${dotState}`}
           data-testid="sidecar-status-dot"
           data-state={dotState}
-          title={`Status: ${dotState}`}
+          title={t('sidecarStatusTitle', { state: dotStateLabel })}
         />
         <span className="sidecar-panel__title" title={`${resolvedTitle} (${sidecarId})`}>
           {resolvedTitle}
         </span>
         <span className="sidecar-panel__state-label" data-testid="sidecar-state-label">
-          {dotState}
+          {dotStateLabel}
         </span>
 
         <div className="sidecar-panel__actions">
@@ -688,12 +702,12 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
               type="button"
               className="sidecar-panel__pill sidecar-panel__pill--stop"
               data-testid="sidecar-android-takeover-btn"
-              title={`Take manual control of ${drivingSession.deviceSerial}`}
+              title={t('sidecarAndroidStopTitle', { serial: drivingSession.deviceSerial })}
               disabled={androidControlBusy}
               onClick={() => void handleAndroidTakeover(drivingSession.deviceSerial)}
             >
               <HandIcon size={11} />
-              <span>Stop</span>
+              <span>{t('sidecarStop')}</span>
             </button>
           )}
 
@@ -702,14 +716,14 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
               type="button"
               className="sidecar-panel__pill sidecar-panel__pill--resume"
               data-testid="sidecar-android-resume-btn"
-              title="Resume Android agent control"
+              title={t('sidecarAndroidResumeTitle')}
               disabled={androidControlBusy}
               onClick={() =>
                 void handleAndroidResume((pausedSession ?? takeoverSession)?.deviceSerial)
               }
             >
               <PlayIcon size={11} />
-              <span>Resume</span>
+              <span>{t('sidecarResume')}</span>
             </button>
           )}
 
@@ -718,23 +732,23 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
               type="button"
               className={`sidecar-panel__icon-btn${costStripOpen ? ' sidecar-panel__icon-btn--active' : ''}${hasAndroidCostData ? ' sidecar-panel__icon-btn--has-data' : ''}`}
               data-testid="sidecar-android-cost-btn"
-              aria-label="Toggle Android cost telemetry"
+              aria-label={t('sidecarAndroidCostAria')}
               aria-pressed={costStripOpen}
-              title="Android kite-ctx cost & savings"
+              title={t('sidecarAndroidCostTitle')}
               onClick={() => {
                 setCostStripOpen((v) => !v);
                 void refreshAndroidCost();
               }}
             >
-              <span>Cost</span>
+              <span>{t('sidecarCostLabel')}</span>
             </button>
           )}
 
           <button
             type="button"
             className="sidecar-panel__icon-btn"
-            aria-label="Reload panel"
-            title="Reload panel"
+            aria-label={t('sidecarReloadPanel')}
+            title={t('sidecarReloadPanel')}
             disabled={!isReadyFrame || busyAction !== null}
             onClick={handleReloadIframe}
           >
@@ -744,8 +758,8 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
           <button
             type="button"
             className="sidecar-panel__icon-btn"
-            aria-label="Restart sidecar"
-            title="Restart sidecar"
+            aria-label={t('sidecarRestart')}
+            title={t('sidecarRestart')}
             disabled={busyAction !== null}
             onClick={() => void executeAction('restart')}
           >
@@ -755,26 +769,26 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
           <button
             type="button"
             className="sidecar-panel__icon-btn"
-            aria-label={isActive ? 'Stop sidecar' : 'Start sidecar'}
-            title={isActive ? 'Stop sidecar' : 'Start sidecar'}
+            aria-label={isActive ? t('sidecarStopSidecar') : t('sidecarStartSidecar')}
+            title={isActive ? t('sidecarStopSidecar') : t('sidecarStartSidecar')}
             disabled={busyAction !== null}
             onClick={() => void executeAction(isActive ? 'stop' : 'start')}
           >
             {isActive ? <StopGlyph /> : <PlayGlyph />}
-            <span>{isActive ? 'Stop' : 'Start'}</span>
+            <span>{isActive ? t('sidecarStop') : t('sidecarStart')}</span>
           </button>
 
           <button
             type="button"
             className="sidecar-panel__icon-btn"
-            aria-label="Toggle logs"
+            aria-label={t('sidecarToggleLogsAria')}
             aria-pressed={logsOpen}
             aria-expanded={logsOpen}
-            title="Toggle sidecar logs"
+            title={t('sidecarToggleLogsTitle')}
             onClick={handleToggleLogs}
           >
             <LogsGlyph />
-            <span>Logs</span>
+            <span>{t('sidecarLogsLabel')}</span>
           </button>
         </div>
       </header>
@@ -787,12 +801,17 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
         >
           <div className="sidecar-panel__agent-banner-copy">
             <span className="sidecar-panel__agent-banner-badge">
-              {pausedSession ? 'Paused for auth' : 'Manual control'}
+              {pausedSession ? t('sidecarPausedForAuth') : t('sidecarManualControl')}
             </span>
             <span className="sidecar-panel__agent-banner-detail">
               {pausedSession
-                ? `${pausedSession.deviceSerial} (${pausedSession.sensitiveKind || pausedSession.package}) — complete step manually, then resume.`
-                : `${takeoverSession?.deviceSerial} is under manual control.`}
+                ? t('sidecarPausedDetail', {
+                    serial: pausedSession.deviceSerial,
+                    target: pausedSession.sensitiveKind || pausedSession.package,
+                  })
+                : t('sidecarManualDetail', {
+                    serial: takeoverSession?.deviceSerial ?? '',
+                  })}
             </span>
           </div>
           <button
@@ -804,7 +823,7 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
             }
           >
             <PlayIcon size={11} />
-            <span>Resume agent</span>
+            <span>{t('sidecarResumeAgent')}</span>
           </button>
         </div>
       )}
@@ -813,7 +832,7 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
         <BrowserCostStrip
           summary={androidCostSummary}
           visible={costStripOpen}
-          ariaLabel="Android Cost Telemetry"
+          ariaLabel={t('sidecarCostTelemetryAria')}
           onRefresh={() => void refreshAndroidCost()}
         />
       )}
@@ -843,10 +862,10 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
         ) : dotState === 'starting' || (busyAction === 'open' && !effectiveError) ? (
           <div className="sidecar-panel__state sidecar-panel__state--starting" role="status">
             <span className="loading-spinner" aria-hidden="true" />
-            <p className="sidecar-panel__state-title">Starting {resolvedTitle}...</p>
-            <p className="sidecar-panel__state-message">
-              Waiting for the extension service to bind and respond on loopback.
+            <p className="sidecar-panel__state-title">
+              {t('sidecarStartingTitle', { title: resolvedTitle })}
             </p>
+            <p className="sidecar-panel__state-message">{t('sidecarStartingMessage')}</p>
             <div className="sidecar-panel__state-actions">
               <button
                 type="button"
@@ -856,7 +875,7 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
                   void loadLogs(sidecarId);
                 }}
               >
-                View Logs
+                {t('sidecarViewLogs')}
               </button>
             </div>
           </div>
@@ -865,9 +884,11 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
             <span className="sidecar-panel__state-glyph" aria-hidden="true">
               <TriangleAlertIcon size={24} />
             </span>
-            <p className="sidecar-panel__state-title">{resolvedTitle} failed to run</p>
+            <p className="sidecar-panel__state-title">
+              {t('sidecarCrashedTitle', { title: resolvedTitle })}
+            </p>
             <p className="sidecar-panel__state-error">
-              {effectiveError || 'The extension sidecar process exited unexpectedly.'}
+              {effectiveError || t('sidecarCrashedFallback')}
             </p>
             <div className="sidecar-panel__state-actions">
               <button
@@ -876,7 +897,7 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
                 disabled={busyAction !== null}
                 onClick={() => void executeAction(snapshot ? 'restart' : 'open')}
               >
-                Retry
+                {t('commonRetry')}
               </button>
               <button
                 type="button"
@@ -886,7 +907,7 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
                   void loadLogs(sidecarId);
                 }}
               >
-                View Logs
+                {t('sidecarViewLogs')}
               </button>
             </div>
           </div>
@@ -895,9 +916,11 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
             <span className="sidecar-panel__state-glyph" aria-hidden="true">
               <PuzzleIcon size={24} strokeWidth={1.5} />
             </span>
-            <p className="sidecar-panel__state-title">{resolvedTitle} is stopped</p>
+            <p className="sidecar-panel__state-title">
+              {t('sidecarStoppedTitle', { title: resolvedTitle })}
+            </p>
             <p className="sidecar-panel__state-message">
-              {effectiveError || 'Start this extension sidecar to render its interface.'}
+              {effectiveError || t('sidecarStoppedFallback')}
             </p>
             <div className="sidecar-panel__state-actions">
               <button
@@ -906,7 +929,7 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
                 disabled={busyAction !== null}
                 onClick={() => void executeAction('start')}
               >
-                Start
+                {t('sidecarStart')}
               </button>
               <button
                 type="button"
@@ -916,16 +939,16 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
                   void loadLogs(sidecarId);
                 }}
               >
-                View Logs
+                {t('sidecarViewLogs')}
               </button>
             </div>
           </div>
         )}
 
         {logsOpen && (
-          <aside className="sidecar-panel__logs" aria-label="Sidecar logs" data-testid="sidecar-logs-drawer">
+          <aside className="sidecar-panel__logs" aria-label={t('sidecarLogsDrawerAria')} data-testid="sidecar-logs-drawer">
             <div className="sidecar-panel__logs-header">
-              <span>Logs</span>
+              <span>{t('sidecarLogsLabel')}</span>
               {snapshot?.logPath && (
                 <span className="sidecar-panel__logs-path" title={snapshot.logPath}>
                   {snapshot.logPath}
@@ -934,7 +957,7 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
               <button
                 type="button"
                 className="sidecar-panel__icon-btn"
-                aria-label="Refresh logs"
+                aria-label={t('sidecarRefreshLogsAria')}
                 disabled={logsLoading}
                 onClick={() => void loadLogs(sidecarId)}
               >
@@ -943,7 +966,7 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
               <button
                 type="button"
                 className="sidecar-panel__icon-btn"
-                aria-label="Close logs"
+                aria-label={t('sidecarCloseLogsAria')}
                 onClick={() => setLogsOpen(false)}
               >
                 <XIcon size={12} />
@@ -951,13 +974,15 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
             </div>
             <pre className="sidecar-panel__logs-body">
               {logsLoading && logs.length === 0 ? (
-                <span className="sidecar-panel__logs-empty">Loading logs...</span>
+                <span className="sidecar-panel__logs-empty">{t('sidecarLoadingLogs')}</span>
               ) : logsError ? (
-                <span className="sidecar-panel__logs-empty">Failed to load logs: {logsError}</span>
+                <span className="sidecar-panel__logs-empty">
+                  {t('sidecarFailedLogs', { error: logsError })}
+                </span>
               ) : logs.length > 0 ? (
                 logs.join('\n')
               ) : (
-                <span className="sidecar-panel__logs-empty">No log output yet.</span>
+                <span className="sidecar-panel__logs-empty">{t('sidecarNoLogs')}</span>
               )}
             </pre>
           </aside>

@@ -1,6 +1,8 @@
 import React from 'react';
 import type { BrowserNavigationError as BrowserNavigationErrorData } from '../../../types';
 import type { DiscoveredBrowserServer } from '../../../lib/ipc';
+import { useMessages } from '../../../lib/i18n';
+import { browserMarketplacePanelsMessages } from '../../../lib/i18n/messages/browserMarketplacePanels';
 import {
   ArrowLeftIcon,
   ExternalLinkIcon,
@@ -34,6 +36,7 @@ export const BrowserNavigationError: React.FC<BrowserNavigationErrorProps> = ({
   onRescanServers,
   onOpenServer,
 }) => {
+  const { t } = useMessages(browserMarketplacePanelsMessages);
   return (
     <div
       className="browser-nav-error"
@@ -62,7 +65,7 @@ export const BrowserNavigationError: React.FC<BrowserNavigationErrorProps> = ({
             onClick={onRetry}
           >
             <RotateCwIcon size={12} />
-            <span>Retry</span>
+            <span>{t('commonRetry')}</span>
           </button>
           {canGoBack && (
             <button
@@ -73,7 +76,7 @@ export const BrowserNavigationError: React.FC<BrowserNavigationErrorProps> = ({
               onClick={onBack}
             >
               <ArrowLeftIcon size={12} />
-              <span>Back</span>
+              <span>{t('commonBack')}</span>
             </button>
           )}
           {error.url && (
@@ -84,7 +87,7 @@ export const BrowserNavigationError: React.FC<BrowserNavigationErrorProps> = ({
               onClick={() => onOpenExternal(error.url)}
             >
               <ExternalLinkIcon size={12} />
-              <span>Open externally</span>
+              <span>{t('browserNavOpenExternally')}</span>
             </button>
           )}
         </div>
@@ -94,7 +97,7 @@ export const BrowserNavigationError: React.FC<BrowserNavigationErrorProps> = ({
             <div className="browser-nav-error__servers-header">
               <span className="browser-nav-error__servers-label">
                 <ServerIcon size={11} />
-                <span>Running local servers</span>
+                <span>{t('browserNavRunningServers')}</span>
               </span>
               <button
                 type="button"
@@ -102,7 +105,7 @@ export const BrowserNavigationError: React.FC<BrowserNavigationErrorProps> = ({
                 disabled={discoveringServers}
                 onClick={onRescanServers}
               >
-                {discoveringServers ? 'Scanning…' : 'Rescan'}
+                {discoveringServers ? t('browserScanning') : t('browserRescan')}
               </button>
             </div>
             {discoveredServers.length > 0 ? (
@@ -115,15 +118,15 @@ export const BrowserNavigationError: React.FC<BrowserNavigationErrorProps> = ({
                     disabled={busy}
                     onClick={() => onOpenServer(srv.url)}
                   >
-                    {srv.frameworkHint || 'Local'} :{srv.port}
+                    {srv.frameworkHint || t('browserLocalChipFallback')} :{srv.port}
                   </button>
                 ))}
               </div>
             ) : (
               <p className="browser-nav-error__servers-empty">
                 {discoveringServers
-                  ? 'Probing loopback dev ports…'
-                  : 'No active local servers detected right now.'}
+                  ? t('browserProbingPorts')
+                  : t('browserNoActiveServers')}
               </p>
             )}
           </div>

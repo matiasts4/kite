@@ -15,6 +15,8 @@ import {
 import type { WorkspaceChanges } from './gitTypes';
 import { formatUpstreamDistance } from './gitTypes';
 import { addWorkspace } from '../../../lib/ipc';
+import { useMessages } from '../../../lib/i18n';
+import { filesDiffsMessages } from '../../../lib/i18n/messages/filesDiffs';
 
 export interface FilesToolbarProps {
   currentWsId: string | null;
@@ -67,6 +69,7 @@ export const FilesToolbar: React.FC<FilesToolbarProps> = ({
   onPush,
   onRefresh,
 }) => {
+  const { t } = useMessages(filesDiffsMessages);
   const [isFolderMenuOpen, setIsFolderMenuOpen] = useState(false);
   const [isBranchMenuOpen, setIsBranchMenuOpen] = useState(false);
 
@@ -79,60 +82,64 @@ export const FilesToolbar: React.FC<FilesToolbarProps> = ({
       <button
         type="button"
         className="_toolbarButton"
-        aria-label={showTree ? 'Hide file tree' : 'Show file tree'}
+        aria-label={showTree ? t('hideFileTree') : t('showFileTree')}
         aria-pressed={showTree}
         disabled={!canToggleTree}
         onClick={onToggleTree}
-        title={showTree ? 'Hide file tree' : 'Show file tree'}
+        title={showTree ? t('hideFileTree') : t('showFileTree')}
       >
         <PanelLeftIcon size={13} />
       </button>
 
       {/* 1b. Back / Forward History Controls */}
-      <div className="files-nav-history" role="group" aria-label="File history navigation">
+      <div className="files-nav-history" role="group" aria-label={t('fileHistoryNavAria')}>
         <button
           type="button"
           className="_toolbarButton"
-          aria-label="Back"
+          aria-label={t('back')}
           disabled={!canGoBack}
           onClick={onGoBack}
-          title={backLabel ? `Back to ${backLabel} (Alt+Left)` : 'Back (Alt+Left)'}
+          title={backLabel ? t('backToTitle', { name: backLabel }) : t('backTitle')}
         >
           <ChevronLeftIcon size={13} />
         </button>
         <button
           type="button"
           className="_toolbarButton"
-          aria-label="Forward"
+          aria-label={t('forward')}
           disabled={!canGoForward}
           onClick={onGoForward}
-          title={forwardLabel ? `Forward to ${forwardLabel} (Alt+Right)` : 'Forward (Alt+Right)'}
+          title={forwardLabel ? t('forwardToTitle', { name: forwardLabel }) : t('forwardTitle')}
         >
           <ChevronRightIcon size={13} />
         </button>
       </div>
 
       {/* 2. Mode Switcher (_t) */}
-      <fieldset aria-label="Files or changes" className="_modeSwitch">
+      <fieldset aria-label={t('filesOrChangesAria')} className="_modeSwitch">
         <button
           type="button"
-          aria-label="Files"
+          aria-label={t('filesLabel')}
           aria-pressed={mode === 'files'}
           className="_modeSegment"
           onClick={() => onModeChange('files')}
-          title="Files"
+          title={t('filesLabel')}
         >
           <FolderIcon size={13} />
         </button>
         <button
           type="button"
           aria-label={
-            modifiedCount > 0 ? `Changes, ${modifiedCount} changed files` : 'Changes'
+            modifiedCount === 1
+              ? t('changesCountOneAria')
+              : modifiedCount > 1
+              ? t('changesCountManyAria', { count: modifiedCount })
+              : t('changesLabel')
           }
           aria-pressed={mode === 'changes'}
           className="_modeSegment"
           onClick={() => onModeChange('changes')}
-          title="Changes"
+          title={t('changesLabel')}
         >
           <GitBranchIcon size={13} />
           {modifiedCount > 0 && <span className="_modeCount">{modifiedCount}</span>}
@@ -146,15 +153,15 @@ export const FilesToolbar: React.FC<FilesToolbarProps> = ({
           className="_folderButton"
           aria-expanded={isFolderMenuOpen}
           aria-haspopup="menu"
-          aria-label={`Folder, ${activeWorkspaceName ?? 'none'}`}
+          aria-label={t('folderAria', { name: activeWorkspaceName ?? t('noneLower') })}
           onClick={() => {
             setIsFolderMenuOpen((prev) => !prev);
             setIsBranchMenuOpen(false);
           }}
-          title="Show files from another folder"
+          title={t('showFilesFromAnotherFolder')}
         >
           <FolderIcon size={13} />
-          <span className="_folderName">{activeWorkspaceName ?? 'No folder'}</span>
+          <span className="_folderName">{activeWorkspaceName ?? t('noFolder')}</span>
           <ChevronDownIcon size={10} />
         </button>
         {isFolderMenuOpen && (
@@ -165,7 +172,7 @@ export const FilesToolbar: React.FC<FilesToolbarProps> = ({
             />
             <div
               role="menu"
-              aria-label="Show files from"
+              aria-label={t('showFilesFrom')}
               className="ui-menu"
               style={{
                 position: 'absolute',
@@ -189,11 +196,11 @@ export const FilesToolbar: React.FC<FilesToolbarProps> = ({
                     color: 'var(--text-primary, #f0f6fc)',
                   }}
                 >
-                  Show files from
+                  {t('showFilesFrom')}
                 </div>
                 {workspacesList.length === 0 && (
                   <div style={{ fontSize: '10px', color: 'var(--text-secondary, #8b949e)' }}>
-                    Add a folder in Code mode
+                    {t('addFolderInCodeMode')}
                   </div>
                 )}
               </div>
@@ -249,7 +256,7 @@ export const FilesToolbar: React.FC<FilesToolbarProps> = ({
                         flexShrink: 0,
                       }}
                     >
-                      Showing
+                      {t('showingBadge')}
                     </span>
                   )}
                 </button>
@@ -291,7 +298,7 @@ export const FilesToolbar: React.FC<FilesToolbarProps> = ({
                   }
                 }}
               >
-                <span>+ Open Folder…</span>
+                <span>{t('openFolderMenuItem')}</span>
               </button>
             </div>
           </>
@@ -306,14 +313,16 @@ export const FilesToolbar: React.FC<FilesToolbarProps> = ({
             className="_branchButton"
             aria-expanded={isBranchMenuOpen}
             aria-haspopup="menu"
-            aria-label={`Branch ${gitChanges.branch}${
-              upstreamDistance ? `, ${upstreamDistance}` : ''
-            }`}
+            aria-label={
+              upstreamDistance
+                ? t('branchWithDistanceAria', { branch: gitChanges.branch, distance: upstreamDistance })
+                : t('branchTitle', { branch: gitChanges.branch })
+            }
             onClick={() => {
               setIsBranchMenuOpen((prev) => !prev);
               setIsFolderMenuOpen(false);
             }}
-            title={`Branch ${gitChanges.branch}`}
+            title={t('branchTitle', { branch: gitChanges.branch })}
           >
             <GitBranchIcon size={12} />
             <span className="_branchName">{gitChanges.branch}</span>
@@ -327,7 +336,7 @@ export const FilesToolbar: React.FC<FilesToolbarProps> = ({
               />
               <div
                 role="menu"
-                aria-label="Branch"
+                aria-label={t('branchMenuAria')}
                 className="ui-menu"
                 style={{
                   position: 'absolute',
@@ -355,8 +364,8 @@ export const FilesToolbar: React.FC<FilesToolbarProps> = ({
                   </div>
                   <div style={{ fontSize: '11px', color: 'var(--text-secondary, #8b949e)' }}>
                     {gitChanges.upstream === null
-                      ? 'No upstream yet'
-                      : upstreamDistance || 'Up to date'}
+                      ? t('noUpstreamYet')
+                      : upstreamDistance || t('upToDate')}
                   </div>
                 </div>
                 <div
@@ -391,7 +400,7 @@ export const FilesToolbar: React.FC<FilesToolbarProps> = ({
                   }}
                 >
                   <CircleArrowDownIcon size={13} />
-                  <span>Pull</span>
+                  <span>{t('pullAction')}</span>
                 </button>
                 <button
                   type="button"
@@ -418,7 +427,7 @@ export const FilesToolbar: React.FC<FilesToolbarProps> = ({
                   }}
                 >
                   <CircleArrowUpIcon size={13} />
-                  <span>{gitChanges.upstream === null ? 'Publish Branch' : 'Push'}</span>
+                  <span>{gitChanges.upstream === null ? t('publishBranchAction') : t('pushAction')}</span>
                 </button>
                 <div
                   style={{
@@ -450,7 +459,7 @@ export const FilesToolbar: React.FC<FilesToolbarProps> = ({
                   }}
                 >
                   <RefreshIcon size={12} />
-                  <span>Refresh</span>
+                  <span>{t('refresh')}</span>
                 </button>
               </div>
             </>
@@ -479,10 +488,10 @@ export const FilesToolbar: React.FC<FilesToolbarProps> = ({
       <button
         type="button"
         className="_toolbarButton"
-        aria-label="Refresh"
+        aria-label={t('refresh')}
         disabled={!currentWsId}
         onClick={onRefresh}
-        title="Refresh"
+        title={t('refresh')}
       >
         <RefreshIcon size={13} className={loading ? 'animate-spin' : ''} />
       </button>

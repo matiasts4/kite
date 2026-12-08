@@ -1,8 +1,16 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import { MarkdownPreviewPane, resolveMarkdownRelativeCandidate } from './MarkdownPreviewPane';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 describe('MarkdownPreviewPane', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests('en');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
   it('renders headers, paragraphs, and lists correctly', () => {
     const md = `# Title Header
 ## Subtitle Header
@@ -142,6 +150,17 @@ Paragraph three.`;
       />
     );
 
+    expect(screen.getByText(/no headings in this document/i)).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+    expect(screen.getByRole('complementary', { name: 'Tabla de contenido' })).toBeInTheDocument();
+    expect(screen.getByText('No hay encabezados en este documento')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
     expect(screen.getByText(/no headings in this document/i)).toBeInTheDocument();
   });
 });

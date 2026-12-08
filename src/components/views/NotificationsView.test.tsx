@@ -152,18 +152,18 @@ describe('NotificationsView Component', () => {
     expect(screen.getByText(/Personal/i)).toBeInTheDocument();
     expect(screen.getByText(/Free/i)).toBeInTheDocument();
 
-    const modelSelect = screen.getByLabelText(/Modelo destino/i) as HTMLSelectElement;
+    const modelSelect = screen.getByLabelText(/Target model/i) as HTMLSelectElement;
     expect(modelSelect.value).toBe('gemini-2.5-flash');
 
     await user.selectOptions(modelSelect, 'gemini-2.5-pro');
     expect(modelSelect.value).toBe('gemini-2.5-pro');
 
-    const autoResumeToggle = screen.getByRole('checkbox', { name: /Reanudar turno/i });
+    const autoResumeToggle = screen.getByRole('checkbox', { name: /Auto-resume turn/i });
     expect(autoResumeToggle).toBeChecked();
     await user.click(autoResumeToggle);
     expect(autoResumeToggle).not.toBeChecked();
 
-    const confirmBtn = screen.getByRole('button', { name: /Confirmar cambio/i });
+    const confirmBtn = screen.getByRole('button', { name: /Confirm switch/i });
     await user.click(confirmBtn);
 
     expect(onNavigateThread).not.toHaveBeenCalled();
@@ -242,14 +242,14 @@ describe('NotificationsView Component', () => {
       });
 
     render(<NotificationsView />);
-    await screen.findByRole('button', { name: /Confirmar cambio/i });
-    expect(screen.getByText(/1 terminal/i)).toBeInTheDocument();
+    await screen.findByRole('button', { name: /Confirm switch/i });
+    expect(screen.getByText(/1 active terminal ·/i)).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /Confirmar cambio/i }));
+    await user.click(screen.getByRole('button', { name: /Confirm switch/i }));
     expect(await screen.findByText(/procesos residuales/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Cerrar procesos Antigravity/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Close Antigravity processes/i })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /Descartar/i }));
+    await user.click(screen.getByRole('button', { name: /Dismiss/i }));
     await waitFor(() => {
       expect(invokeCommand).toHaveBeenCalledWith('dismiss_pending_auto_switch', {
         confirmationId: 'conf-2',

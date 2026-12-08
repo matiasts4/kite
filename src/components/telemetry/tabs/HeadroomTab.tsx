@@ -17,6 +17,8 @@ import {
   type HeadroomMonitorState,
   type HeadroomMonitorView,
 } from '../../../lib/headroomMonitor';
+import { useMessages } from '../../../lib/i18n';
+import { rightDockChromeMessages } from '../../../lib/i18n/messages/rightDockChrome';
 
 export interface HeadroomTabProps {
   load?: () => Promise<HeadroomMonitorState>;
@@ -45,6 +47,7 @@ function MetricLine({ label, value }: { label: string; value: string }) {
 }
 
 function HeadroomPanel({ view }: { view: HeadroomMonitorView }) {
+  const { t } = useMessages(rightDockChromeMessages);
   const meta = [
     view.version ? `v${view.version}` : null,
     view.uptimeSeconds != null ? formatUptimeMinutes(view.uptimeSeconds) : null,
@@ -66,7 +69,7 @@ function HeadroomPanel({ view }: { view: HeadroomMonitorView }) {
               color: 'var(--text-secondary)',
             }}
           >
-            Cumulative savings
+            {t('headroomCumulativeSavings')}
           </div>
           <div
             style={{
@@ -77,12 +80,14 @@ function HeadroomPanel({ view }: { view: HeadroomMonitorView }) {
               color: 'var(--accent, #5c8fff)',
             }}
           >
-            {formatTokenCount(view.lifetime.tokensSaved)} tokens
+            {t('ctxTokensUnit', { count: formatTokenCount(view.lifetime.tokensSaved) })}
           </div>
           <div style={{ fontSize: '12px', fontWeight: 600, fontVariantNumeric: 'tabular-nums', marginTop: '2px' }}>
             {formatUsd(view.lifetime.savingsUsd)}
             {view.lifetime.estimatedUsd ? (
-              <span style={{ marginLeft: '6px', color: 'var(--text-secondary)', fontWeight: 500 }}>Estimated</span>
+              <span style={{ marginLeft: '6px', color: 'var(--text-secondary)', fontWeight: 500 }}>
+                {t('ctxEstimated')}
+              </span>
             ) : null}
           </div>
         </div>
@@ -92,10 +97,10 @@ function HeadroomPanel({ view }: { view: HeadroomMonitorView }) {
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-        <MetricLine label="Requests" value={formatTokenCount(view.lifetime.requests)} />
-        <MetricLine label="Cache tokens" value={formatTokenCount(view.lifetime.cacheReadTokens)} />
+        <MetricLine label={t('headroomRequests')} value={formatTokenCount(view.lifetime.requests)} />
+        <MetricLine label={t('headroomCacheTokens')} value={formatTokenCount(view.lifetime.cacheReadTokens)} />
         <MetricLine
-          label="Input cost"
+          label={t('headroomInputCost')}
           value={formatUsd(view.lifetime.inputCostUsd)}
         />
       </div>
@@ -111,14 +116,14 @@ function HeadroomPanel({ view }: { view: HeadroomMonitorView }) {
             marginBottom: '4px',
           }}
         >
-          This session
+          {t('ctxThisSession')}
         </div>
         <div style={{ fontSize: '12px', fontVariantNumeric: 'tabular-nums' }}>
-          {formatTokenCount(view.session.tokensSaved)} tokens · {formatPercent(view.session.savingsPercent)} ·{' '}
-          {formatUsd(view.session.savingsUsd)}
+          {t('ctxTokensUnit', { count: formatTokenCount(view.session.tokensSaved) })} ·{' '}
+          {formatPercent(view.session.savingsPercent)} · {formatUsd(view.session.savingsUsd)}
         </div>
         <div style={{ fontSize: '10px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-          {formatTokenCount(view.session.requests)} requests
+          {t('headroomRequestsCount', { count: formatTokenCount(view.session.requests) })}
         </div>
       </div>
 
@@ -137,7 +142,7 @@ function HeadroomPanel({ view }: { view: HeadroomMonitorView }) {
               color: 'var(--text-secondary)',
             }}
           >
-            By model
+            {t('ctxByModel')}
           </div>
           {view.models.map((row) => (
             <MetricLine
@@ -160,22 +165,24 @@ function HeadroomPanel({ view }: { view: HeadroomMonitorView }) {
               color: 'var(--text-secondary)',
             }}
           >
-            Session agents
+            {t('headroomSessionAgents')}
           </div>
           {view.agents.map((row) => (
             <MetricLine
               key={row.label}
               label={row.label}
-              value={`${formatTokenCount(row.tokensSaved)} tokens`}
+              value={t('ctxTokensUnit', { count: formatTokenCount(row.tokensSaved) })}
             />
           ))}
         </div>
       ) : null}
 
       <div style={{ fontSize: '10px', color: 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
-        {view.overheadMs != null ? `Overhead ${formatMs(view.overheadMs)}` : 'Overhead —'}
+        {view.overheadMs != null
+          ? t('headroomOverhead', { ms: formatMs(view.overheadMs) })
+          : t('headroomOverheadDash')}
         {' · '}
-        Failed {formatTokenCount(view.requestsFailed)}
+        {t('headroomFailed', { count: formatTokenCount(view.requestsFailed) })}
       </div>
     </div>
   );
@@ -185,6 +192,7 @@ export const HeadroomTab: React.FC<HeadroomTabProps> = ({
   load = loadHeadroomMonitor,
   intervalMs = 5000,
 }) => {
+  const { t } = useMessages(rightDockChromeMessages);
   const [state, setState] = useState<PanelState>({ status: 'loading' });
 
   const refresh = useCallback(async () => {
@@ -212,7 +220,7 @@ export const HeadroomTab: React.FC<HeadroomTabProps> = ({
   }, [intervalMs, load]);
 
   return (
-    <section aria-label="Headroom Monitor">
+    <section aria-label={t('headroomMonitorAria')}>
       <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '8px' }}>
         <button
           type="button"
@@ -228,12 +236,12 @@ export const HeadroomTab: React.FC<HeadroomTabProps> = ({
             cursor: 'pointer',
           }}
         >
-          Refresh
+          {t('refresh')}
         </button>
       </div>
       {state.status === 'loading' ? (
         <div role="status" style={{ ...cardStyle, color: 'var(--text-secondary)' }}>
-          Reading Headroom metrics.
+          {t('headroomReadingMetrics')}
         </div>
       ) : null}
       {state.status === 'offline' ? (

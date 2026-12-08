@@ -9,6 +9,11 @@ import {
 import { PriorityGlyph, StateGlyph, TicketAvatar } from './TicketCard';
 import { ChevronRightGlyph, PlusGlyph } from '../../dockIcons';
 import { ChevronDownMini } from './ticketIcons';
+import { useMessages } from '../../../lib/i18n';
+import {
+  getTicketStateLabel,
+  ticketsPromptsWorkspacesMessages,
+} from '../../../lib/i18n/messages/ticketsPromptsWorkspaces';
 
 export interface TicketsListViewProps {
   filteredIssues: TicketIssue[];
@@ -29,6 +34,7 @@ export const TicketsListView: React.FC<TicketsListViewProps> = ({
   onNewTaskInColumn,
   onContextMenu,
 }) => {
+  const { locale, t } = useMessages(ticketsPromptsWorkspacesMessages);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<TicketState>>(() => new Set());
 
   const toggleGroupCollapse = (col: TicketState) => {
@@ -52,10 +58,10 @@ export const TicketsListView: React.FC<TicketsListViewProps> = ({
           style={{ padding: '24px 16px', textAlign: 'center' }}
         >
           {searchQuery.trim().length > 0
-            ? 'No matching tasks. Clear search or choose another status.'
+            ? t('ticketsListEmptySearch')
             : statusFilter === 'all'
-              ? 'Create a task here or ask Kite by voice.'
-              : `No ${statusFilter} tasks. Choose another status or create a task.`}
+              ? t('ticketsBoardEmptyNoTasks')
+              : t('ticketsListEmptyForStatus', { status: getTicketStateLabel(statusFilter, locale) })}
         </p>
       ) : (
         COLUMNS.filter((col) =>
@@ -64,9 +70,10 @@ export const TicketsListView: React.FC<TicketsListViewProps> = ({
           const colIssues = filteredIssues.filter((i) => i.state === col);
           if (colIssues.length === 0) return null;
           const isExpanded = !collapsedGroups.has(col);
+          const colLabel = getTicketStateLabel(col, locale);
 
           return (
-            <section key={col} aria-label={col} className="ticket-group">
+            <section key={col} aria-label={colLabel} className="ticket-group">
               <header className="ticket-group__header">
                 <button
                   type="button"
@@ -82,15 +89,15 @@ export const TicketsListView: React.FC<TicketsListViewProps> = ({
                     )}
                   </span>
                   <StateGlyph state={col} size={13} />
-                  <span className="ticket-group__name">{col}</span>
+                  <span className="ticket-group__name">{colLabel}</span>
                   <span className="ticket-group__count">{colIssues.length}</span>
                 </button>
                 <button
                   type="button"
                   className="chrome-button ticket-group__add"
                   onClick={() => onNewTaskInColumn(col)}
-                  title={`New task in ${col}`}
-                  aria-label={`New task in ${col}`}
+                  title={t('ticketsNewTaskInColumn', { status: colLabel })}
+                  aria-label={t('ticketsNewTaskInColumn', { status: colLabel })}
                 >
                   <PlusGlyph size={13} />
                 </button>
@@ -136,7 +143,7 @@ export const TicketsListView: React.FC<TicketsListViewProps> = ({
                             {proj ? (
                               <span
                                 className="ticket-pill ticket-pill--project"
-                                title={`Project · ${proj.name}`}
+                                title={t('ticketsProjectPillTitle', { name: proj.name })}
                               >
                                 <span className="ticket-pill__name">{proj.name}</span>
                               </span>

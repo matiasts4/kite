@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ContextTab } from './ContextTab';
 import {
@@ -7,6 +7,7 @@ import {
   formatTokenCount,
   parseContextMonitorEnvelope,
 } from '../../../lib/contextMonitor';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 const online = parseContextMonitorEnvelope({
   ok: true,
@@ -306,5 +307,27 @@ describe('ContextTab', () => {
     });
     expect(onRefresh).toHaveBeenCalledTimes(1);
     expect(await screen.findByText(/Saved pricing for "flash"./)).toBeInTheDocument();
+  });
+
+  it('switches ContextTab and BrowserEconomicsSection labels live between English and Spanish', async () => {
+    resetAppLocaleForTests('en');
+    try {
+      const load = vi.fn().mockResolvedValue(online);
+      render(<ContextTab load={load} intervalMs={0} />);
+
+      expect(await screen.findByText('Net Savings')).toBeInTheDocument();
+      expect(screen.getByText('Engine Health')).toBeInTheDocument();
+      expect(screen.getByText('Browser Economics')).toBeInTheDocument();
+
+      act(() => {
+        setAppLocale('es');
+      });
+
+      expect(screen.getByText('Ahorro neto')).toBeInTheDocument();
+      expect(screen.getByText('Salud del motor')).toBeInTheDocument();
+      expect(screen.getByText('Economía del navegador')).toBeInTheDocument();
+    } finally {
+      resetAppLocaleForTests();
+    }
   });
 });

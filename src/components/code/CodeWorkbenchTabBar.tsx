@@ -17,6 +17,8 @@ import type { TerminalStatus } from './PaneNodeRenderer';
 import { getAllLeaves } from './treeUtils';
 import { cleanAgentTitle } from '../../lib/agentNames';
 import { BrandLogo } from '../views/agents/engineMetadata';
+import { useMessages } from '../../lib/i18n';
+import { codeTerminalMessages } from '../../lib/i18n/messages/codeTerminal';
 import { CodePaneNewMenu } from './CodePaneMenu';
 import './code-workbench.css';
 
@@ -40,11 +42,15 @@ export interface CodeWorkbenchTabBarProps {
   onOpenFiles: () => void;
 }
 
-function formatWorkbenchTabTitle(rawTitle: string | undefined, index: number): string {
+function formatWorkbenchTabTitle(
+  rawTitle: string | undefined,
+  index: number,
+  formatWindowTitle: (num: string | number) => string
+): string {
   const cleaned = cleanAgentTitle(rawTitle);
-  const legacyMatch = cleaned ? /^Ventana\s+(\d+)$/i.exec(cleaned) : null;
-  if (legacyMatch) {
-    return `Window ${legacyMatch[1]}`;
+  const defaultWindowMatch = cleaned ? /^(?:Ventana|Window)\s+(\d+)$/i.exec(cleaned) : null;
+  if (defaultWindowMatch) {
+    return formatWindowTitle(defaultWindowMatch[1]);
   }
   if (
     !cleaned ||
@@ -52,7 +58,7 @@ function formatWorkbenchTabTitle(rawTitle: string | undefined, index: number): s
     cleaned === 'Multi-seat Session' ||
     cleaned === 'Untitled'
   ) {
-    return `Window ${index + 1}`;
+    return formatWindowTitle(index + 1);
   }
   return cleaned;
 }
@@ -125,6 +131,7 @@ export const CodeWorkbenchTabBar: React.FC<CodeWorkbenchTabBarProps> = ({
   onOpenDiffs,
   onOpenFiles,
 }) => {
+  const { t } = useMessages(codeTerminalMessages);
   const [newMenuOpen, setNewMenuOpen] = useState(false);
   const newBtnRef = useRef<HTMLButtonElement | null>(null);
 
@@ -165,7 +172,7 @@ export const CodeWorkbenchTabBar: React.FC<CodeWorkbenchTabBarProps> = ({
     <header
       className="code-workbench-tabbar"
       data-testid="code-workbench-tabbar"
-      aria-label={`${workspaceName} workbench`}
+      aria-label={t('workbenchAria', { workspaceName })}
     >
       <div className="code-workbench-tabbar__context">
         <span className="code-workbench-workspace" title={workspaceName}>
@@ -176,7 +183,7 @@ export const CodeWorkbenchTabBar: React.FC<CodeWorkbenchTabBarProps> = ({
           <span
             className="code-workbench-branch"
             data-testid="workbench-git-branch"
-            title={`Git branch: ${gitBranch}`}
+            title={t('gitBranchTitle', { branch: gitBranch })}
           >
             <GitBranch size={11} aria-hidden="true" />
             <span>{gitBranch}</span>
@@ -187,8 +194,12 @@ export const CodeWorkbenchTabBar: React.FC<CodeWorkbenchTabBarProps> = ({
             type="button"
             className="code-workbench-dirty"
             data-testid="workbench-dirty-badge"
-            aria-label={`Open ${changedFilesCount} pending ${changedFilesCount === 1 ? 'change' : 'changes'} in Diffs`}
-            title="Open pending changes in Diffs"
+            aria-label={
+              changedFilesCount === 1
+                ? t('pendingChangesOneAria')
+                : t('pendingChangesManyAria', { count: changedFilesCount })
+            }
+            title={t('pendingChangesTitle')}
             onClick={onOpenDiffs}
           >
             +{changedFilesCount}
@@ -200,12 +211,14 @@ export const CodeWorkbenchTabBar: React.FC<CodeWorkbenchTabBarProps> = ({
         <div
           className="code-workbench-tabbar__tabs"
           role="tablist"
-          aria-label="Workbench session tabs"
+          aria-label={t('workbenchTabsAria')}
         >
           {tabs.map((tab, index) => {
             const isActive = tab.id === resolvedActiveId;
             const leafCount = getAllLeaves(tab.root).length;
-            const title = formatWorkbenchTabTitle(tab.title, index);
+            const title = formatWorkbenchTabTitle(tab.title, index, (num) =>
+              t('windowTitle', { index: num })
+            );
             const status = resolveTabStatus(tab, terminalStatus);
             const engine = resolvePrimaryTabEngine(
               tab,
@@ -242,7 +255,7 @@ export const CodeWorkbenchTabBar: React.FC<CodeWorkbenchTabBarProps> = ({
                   {leafCount > 1 ? (
                     <span
                       className="code-workbench-tab__count"
-                      title={`${leafCount} panes`}
+                      title={t('paneCountTitle', { count: leafCount })}
                     >
                       {leafCount}
                     </span>
@@ -251,8 +264,8 @@ export const CodeWorkbenchTabBar: React.FC<CodeWorkbenchTabBarProps> = ({
                 <button
                   type="button"
                   className="code-workbench-tab__close"
-                  aria-label={`Close ${title}`}
-                  title={`Close ${title}`}
+                  aria-label={t('closeNamedTab', { title })}
+                  title={t('closeNamedTab', { title })}
                   onClick={(e) => {
                     e.stopPropagation();
                     onCloseTab(tab.id);
@@ -271,9 +284,9 @@ export const CodeWorkbenchTabBar: React.FC<CodeWorkbenchTabBarProps> = ({
           className="code-workbench-new-tab-btn"
           aria-haspopup="menu"
           aria-expanded={newMenuOpen}
-          aria-label="New workbench tab"
+          aria-label={t('newWorkbenchTabAria')}
           data-pane-menu-trigger="workbenchNewTab"
-          title="New tab or pane"
+          title={t('newTabOrPaneTitle')}
           onClick={(e) => {
             e.stopPropagation();
             setNewMenuOpen((open) => !open);
@@ -301,8 +314,8 @@ export const CodeWorkbenchTabBar: React.FC<CodeWorkbenchTabBarProps> = ({
         <button
           type="button"
           className="code-workbench-action-btn"
-          aria-label="Split Right"
-          title="Split Right (Ctrl+D)"
+          aria-label={t('splitRight')}
+          title={t('splitRightTooltip')}
           onClick={() => onSplit('vertical')}
         >
           <Columns2 size={13} aria-hidden="true" />
@@ -310,8 +323,8 @@ export const CodeWorkbenchTabBar: React.FC<CodeWorkbenchTabBarProps> = ({
         <button
           type="button"
           className="code-workbench-action-btn"
-          aria-label="Split Down"
-          title="Split Down (Ctrl+Shift+D)"
+          aria-label={t('splitDown')}
+          title={t('splitDownTooltip')}
           onClick={() => onSplit('horizontal')}
         >
           <Rows2 size={13} aria-hidden="true" />
@@ -320,8 +333,8 @@ export const CodeWorkbenchTabBar: React.FC<CodeWorkbenchTabBarProps> = ({
           <button
             type="button"
             className="code-workbench-action-btn"
-            aria-label="Equalize"
-            title="Equalize Panes (Ctrl+Alt+=)"
+            aria-label={t('equalize')}
+            title={t('equalizePanesTooltip')}
             onClick={onEqualize}
           >
             <LayoutTemplate size={13} aria-hidden="true" />
@@ -333,32 +346,32 @@ export const CodeWorkbenchTabBar: React.FC<CodeWorkbenchTabBarProps> = ({
         <button
           type="button"
           className="code-workbench-action-btn"
-          aria-label="Diffs"
-          title="Open Diffs"
+          aria-label={t('diffsLabel')}
+          title={t('openDiffsTitle')}
           onClick={onOpenDiffs}
         >
           <FileDiff size={13} aria-hidden="true" />
-          <span className="code-workbench-action__label">Diffs</span>
+          <span className="code-workbench-action__label">{t('diffsLabel')}</span>
         </button>
         <button
           type="button"
           className="code-workbench-action-btn"
-          aria-label="Files"
-          title="Open Files"
+          aria-label={t('filesLabel')}
+          title={t('openFilesTitle')}
           onClick={onOpenFiles}
         >
           <FolderTree size={13} aria-hidden="true" />
-          <span className="code-workbench-action__label">Files</span>
+          <span className="code-workbench-action__label">{t('filesLabel')}</span>
         </button>
         <button
           type="button"
           className="code-workbench-action-btn code-workbench-action-btn--primary"
-          aria-label="Multi-Seat"
-          title="New Multi-Seat Session"
+          aria-label={t('multiSeatLabel')}
+          title={t('newMultiSeatSessionTitle')}
           onClick={onNewSession}
         >
           <LayoutGrid size={13} aria-hidden="true" />
-          <span className="code-workbench-action__label">Multi-Seat</span>
+          <span className="code-workbench-action__label">{t('multiSeatLabel')}</span>
         </button>
       </div>
     </header>

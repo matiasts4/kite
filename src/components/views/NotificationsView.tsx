@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { translate, useMessages, type AppLocale } from '../../lib/i18n';
+import { routinesPluginsNotificationsMessages } from '../../lib/i18n/messages/routinesPluginsNotifications';
 import type {
   NotificationsSnapshot,
   NotificationRecord,
@@ -49,24 +51,34 @@ function getDismissedSet(): Set<string> {
 }
 
 // Relative time formatting
-function formatPlural(count: number, singular: string, plural: string): string {
-  return `${count} ${count === 1 ? singular : plural}`;
-}
-
-function formatRelativeTime(timestampMs: number, nowMs = Date.now()): string {
+function formatRelativeTime(timestampMs: number, nowMs = Date.now(), locale?: AppLocale): string {
   const diffSec = Math.max(0, Math.floor((nowMs - timestampMs) / 1000));
-  if (diffSec < 1) return 'now';
-  if (diffSec < 60) return `${diffSec} sec`;
+  if (diffSec < 1) {
+    return translate(routinesPluginsNotificationsMessages, 'notifTimeNow', undefined, locale);
+  }
+  if (diffSec < 60) {
+    return translate(routinesPluginsNotificationsMessages, 'notifTimeSec', { count: diffSec }, locale);
+  }
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin} min`;
+  if (diffMin < 60) {
+    return translate(routinesPluginsNotificationsMessages, 'notifTimeMin', { count: diffMin }, locale);
+  }
   const diffHr = Math.floor(diffMin / 60);
   if (diffHr < 24) {
     const remMin = diffMin % 60;
-    return remMin > 0 ? `${diffHr} hr, ${remMin} min` : `${diffHr} hr`;
+    return remMin > 0
+      ? translate(routinesPluginsNotificationsMessages, 'notifTimeHrMin', { hr: diffHr, min: remMin }, locale)
+      : translate(routinesPluginsNotificationsMessages, 'notifTimeHr', { hr: diffHr }, locale);
   }
   const diffDays = Math.floor(diffHr / 24);
   const remHr = diffHr % 24;
-  return remHr > 0 ? `${formatPlural(diffDays, 'day', 'days')}, ${remHr} hr` : formatPlural(diffDays, 'day', 'days');
+  const daysStr =
+    diffDays === 1
+      ? translate(routinesPluginsNotificationsMessages, 'notifTimeDayOne', { count: diffDays }, locale)
+      : translate(routinesPluginsNotificationsMessages, 'notifTimeDayMany', { count: diffDays }, locale);
+  return remHr > 0
+    ? translate(routinesPluginsNotificationsMessages, 'notifTimeDaysHr', { days: daysStr, hr: remHr }, locale)
+    : daysStr;
 }
 
 function isWaitingForInput(rec: NotificationRecord): boolean {
@@ -181,6 +193,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   agents,
   threads,
 }) => {
+  const { locale, t } = useMessages(routinesPluginsNotificationsMessages);
   const [snapshot, setSnapshot] = useState<NotificationsSnapshot | null>(null);
   const [dismissedIds] = useState<Set<string>>(() => getDismissedSet());
   const lookups = useMemo(() => ({ agents, threads }), [agents, threads]);
@@ -351,11 +364,11 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
     const earlier = notWaiting.filter((r) => r.createdAtUnixMs < startOfTodayMs);
 
     return [
-      { title: 'Needs you', isNeedsYou: true, records: needsYou },
-      { title: 'Today', isNeedsYou: false, records: today },
-      { title: 'Earlier', isNeedsYou: false, records: earlier },
+      { id: 'needsYou', title: t('notifSectionNeedsYou'), isNeedsYou: true, records: needsYou },
+      { id: 'today', title: t('notifSectionToday'), isNeedsYou: false, records: today },
+      { id: 'earlier', title: t('notifSectionEarlier'), isNeedsYou: false, records: earlier },
     ].filter((g) => g.records.length > 0);
-  }, [snapshot, dismissedIds]);
+  }, [snapshot, dismissedIds, t]);
 
   const allRecords = useMemo(
     () => ((snapshot?.records || []) as NotificationRecord[]).filter((r) => !dismissedIds.has(r.id)),
@@ -419,7 +432,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
       if (res.freshCatalogModels?.length) {
         setSelectedModel(res.freshCatalogModels[0] || '');
       }
-      setCardError(res.error || 'No se pudo confirmar el cambio automático.');
+      setCardError(res.error || t('notifAutoSwitchConfirmError'));
       setCanCloseProcesses(Boolean(res.canCloseProcesses));
       setBaseAppTitles(res.baseAppTitles || []);
     };
@@ -463,13 +476,13 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
           await handleConfirm();
         } else {
           setCardError(
-            res?.error || 'No se pudieron cerrar los procesos residuales de Antigravity.'
+            res?.error || t('notifCloseProcessesError')
           );
         }
       } catch (err: any) {
         setClosingProcesses(false);
         setCardError(
-          err?.message || 'Error al cerrar procesos residuales de Antigravity.'
+          err?.message || t('notifCloseProcessesException')
         );
       }
     };
@@ -494,7 +507,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
               {title}
             </span>
             <time dateTime={new Date(rec.createdAtUnixMs).toISOString()}>
-              {formatRelativeTime(rec.createdAtUnixMs)}
+              {formatRelativeTime(rec.createdAtUnixMs, undefined, locale)}
             </time>
           </div>
 
@@ -503,18 +516,22 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
           {confirm.reason === 'busy_terminals_ask' || confirm.busySessions.length > 0 ? (
             <div className="notification-confirm-card__busy">
               {confirm.busySessions.length > 0
-                ? `${confirm.busySessions.length} ${confirm.busySessions.length === 1 ? 'terminal activa' : 'terminales activas'}${confirm.busySessions[0]?.cwd ? ` · ${confirm.busySessions[0].cwd}` : ''}`
-                : 'Terminales activas requieren confirmación'}
+                ? `${
+                    confirm.busySessions.length === 1
+                      ? t('notifBusyTerminalOne', { count: confirm.busySessions.length })
+                      : t('notifBusyTerminalMany', { count: confirm.busySessions.length })
+                  }${confirm.busySessions[0]?.cwd ? ` · ${confirm.busySessions[0].cwd}` : ''}`
+                : t('notifBusyTerminalsRequireConfirm')}
             </div>
           ) : null}
 
           <div className="notification-confirm-card__controls">
             {models.length > 0 ? (
               <label className="notification-confirm-card__field" onClick={stopBubble}>
-                <span>Modelo destino</span>
+                <span>{t('notifTargetModelLabel')}</span>
                 {/* kite-design-ok: native select required by AutoSwitchConfirmCard model picker test contract */}
                 <select
-                  aria-label="Modelo destino"
+                  aria-label={t('notifTargetModelLabel')}
                   className="notification-confirm-card__select"
                   value={selectedModel}
                   disabled={submitting || closingProcesses}
@@ -527,7 +544,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                   {models.map((modelId) => (
                     <option key={modelId} value={modelId}>
                       {modelId}
-                      {confirm.suggestedFallbackModel === modelId ? ' (sugerido)' : ''}
+                      {confirm.suggestedFallbackModel === modelId ? t('notifSuggestedSuffix') : ''}
                     </option>
                   ))}
                 </select>
@@ -546,7 +563,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                     setAutoResumeTurn(e.target.checked);
                   }}
                 />
-                <span>Reanudar turno automáticamente</span>
+                <span>{t('notifAutoResumeTurn')}</span>
               </label>
             ) : null}
           </div>
@@ -564,7 +581,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                   disabled={closingProcesses || submitting}
                   onClick={handleCloseResidualProcesses}
                 >
-                  {closingProcesses ? 'Cerrando procesos…' : 'Cerrar procesos Antigravity'}
+                  {closingProcesses ? t('notifClosingProcesses') : t('notifCloseProcessesBtn')}
                 </button>
               ) : null}
             </div>
@@ -577,7 +594,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
               disabled={submitting || closingProcesses}
               onClick={handleConfirm}
             >
-              {submitting ? 'Confirmando…' : 'Confirmar cambio'}
+              {submitting ? t('notifConfirmingSwitch') : t('notifConfirmSwitchBtn')}
             </button>
             <button
               type="button"
@@ -585,7 +602,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
               disabled={submitting || closingProcesses}
               onClick={handleDismiss}
             >
-              Descartar
+              {t('commonDismiss')}
             </button>
           </div>
         </div>
@@ -642,7 +659,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
           <span className="notification-center__icon-badge" aria-hidden="true">
             <BellIcon size={13} strokeWidth={1.9} />
           </span>
-          <strong>Notifications</strong>
+          <strong>{t('notifTitle')}</strong>
           {unreadCount > 0 && (
             <span className="notification-center__unread-pill">{unreadCount}</span>
           )}
@@ -654,7 +671,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
             className="notification-center__mark-read"
           >
             <CheckCheckIcon size={12} strokeWidth={2} />
-            <span>Mark all read</span>
+            <span>{t('notifMarkAllRead')}</span>
           </button>
         )}
       </header>
@@ -666,14 +683,14 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
             <span className="notification-center__empty-icon" aria-hidden="true">
               <BellIcon size={20} strokeWidth={1.6} />
             </span>
-            <strong>No notifications yet</strong>
-            <p>Agent updates land here when work finishes or an agent needs you.</p>
+            <strong>{t('notifEmptyTitle')}</strong>
+            <p>{t('notifEmptyDesc')}</p>
           </div>
         </div>
       ) : (
         <div className="notification-center__list scroll-quiet">
           {groupedSections.map((group) => (
-            <section key={group.title} className="notification-center__group">
+            <section key={group.id} className="notification-center__group">
               <h2
                 className={`ui-eyebrow notification-center__section${
                   group.isNeedsYou ? ' notification-center__section--needs-you' : ''
@@ -696,7 +713,11 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
 
                 const actor = getNotificationActor(rec, lookups);
                 const detail = getNotificationDetail(rec, lookups);
-                const statusStr = isWaitingForInput(rec) ? 'unanswered' : rec.isRead ? 'read' : 'unread';
+                const statusStr = isWaitingForInput(rec)
+                  ? t('notifStatusUnanswered')
+                  : rec.isRead
+                    ? t('notifStatusRead')
+                    : t('notifStatusUnread');
 
                 return (
                   <button
@@ -722,7 +743,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                           {actor}
                         </span>
                         <time dateTime={new Date(rec.createdAtUnixMs).toISOString()}>
-                          {formatRelativeTime(rec.createdAtUnixMs)}
+                          {formatRelativeTime(rec.createdAtUnixMs, undefined, locale)}
                         </time>
                       </span>
                       <span className="notification-row__detail">{detail}</span>
@@ -748,7 +769,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
         >
           <span className="notification-center__settings-main">
             <SettingsIcon aria-hidden="true" size={13} strokeWidth={1.8} />
-            <span>Notification settings…</span>
+            <span>{t('notifSettingsLink')}</span>
           </span>
           <ChevronRightIcon size={12} className="notification-center__settings-chevron" />
         </button>

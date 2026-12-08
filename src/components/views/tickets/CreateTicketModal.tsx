@@ -6,6 +6,12 @@ import { TagGlyph } from './ticketIcons';
 import { FolderGlyph } from '../../dockIcons';
 import { Sheet } from '../../ui/Sheet';
 import { SelectMenu } from '../../ui/SelectMenu';
+import { useMessages } from '../../../lib/i18n';
+import {
+  getTicketPriorityLabel,
+  getTicketStateLabel,
+  ticketsPromptsWorkspacesMessages,
+} from '../../../lib/i18n/messages/ticketsPromptsWorkspaces';
 
 export interface CreateTicketModalProps {
   initialState?: TicketState;
@@ -26,12 +32,12 @@ export interface CreateTicketModalProps {
   error?: string | null;
 }
 
-const PRIORITY_OPTIONS: Array<{ id: string; title: string; priority: TicketPriority }> = [
-  { id: 'Urgent', title: 'Urgent', priority: 'Urgent' },
-  { id: 'High', title: 'High', priority: 'High' },
-  { id: 'Medium', title: 'Medium', priority: 'Medium' },
-  { id: 'Low', title: 'Low', priority: 'Low' },
-  { id: 'None', title: 'None', priority: 'No priority' },
+const PRIORITY_OPTIONS: Array<{ id: string; priority: TicketPriority }> = [
+  { id: 'Urgent', priority: 'Urgent' },
+  { id: 'High', priority: 'High' },
+  { id: 'Medium', priority: 'Medium' },
+  { id: 'Low', priority: 'Low' },
+  { id: 'None', priority: 'No priority' },
 ];
 
 export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
@@ -42,6 +48,7 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
   busy = false,
   error = null,
 }) => {
+  const { locale, t } = useMessages(ticketsPromptsWorkspacesMessages);
   const [column, setColumn] = useState<TicketState>(initialState);
   const [priority, setPriority] = useState<TicketPriority>('Medium');
   const [title, setTitle] = useState('');
@@ -91,24 +98,24 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
   }, [snapshot]);
 
   const availableProjects = useMemo((): Array<{ id: string; name: string }> => {
-    const base = [{ id: '', name: 'No project' }];
+    const base = [{ id: '', name: t('ticketsNoProject') }];
     const source =
       snapshot?.projects && Array.isArray(snapshot.projects) && snapshot.projects.length > 0
         ? snapshot.projects
         : readStoredProjects();
     return [...base, ...source.map((p) => ({ id: p.id, name: p.name }))];
-  }, [snapshot]);
+  }, [snapshot, t]);
 
   const projectLabel = useMemo((): string => {
-    if (!selectedProject) return 'Project';
+    if (!selectedProject) return t('ticketsProjectLabel');
     const match = availableProjects.find((p) => p.id === selectedProject);
-    return match?.name || selectedProject || 'Project';
-  }, [selectedProject, availableProjects]);
+    return match?.name || selectedProject || t('ticketsProjectLabel');
+  }, [selectedProject, availableProjects, t]);
 
   const labelsLabel = useMemo((): string => {
-    if (selectedLabels.length === 0) return 'Labels';
+    if (selectedLabels.length === 0) return t('ticketsLabelsLabel');
     return selectedLabels.join(', ');
-  }, [selectedLabels]);
+  }, [selectedLabels, t]);
 
   const handleSubmit = () => {
     if (!title.trim() || busy) return;
@@ -130,20 +137,20 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
   return (
     <Sheet
       open={true}
-      title="New task"
+      title={t('ticketsNewTask')}
       width={560}
       className="ticket-sheet ticket-new"
       onCancel={() => {
         if (!busy) onClose();
       }}
       primary={{
-        label: 'Create task',
+        label: t('ticketsCreateTask'),
         onClick: handleSubmit,
         disabled: busy || !title.trim(),
         loading: busy,
       }}
       secondary={{
-        label: 'Cancel',
+        label: t('commonCancel'),
         onClick: onClose,
         disabled: busy,
       }}
@@ -166,9 +173,9 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
         <input
           ref={inputRef}
           type="text"
-          aria-label="Title"
+          aria-label={t('ticketsTitleLabel')}
           className="ticket-new__title"
-          placeholder="Task title"
+          placeholder={t('ticketsTitlePlaceholder')}
           maxLength={512}
           autoFocus
           value={title}
@@ -176,9 +183,9 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
         />
 
         <textarea
-          aria-label="Description"
+          aria-label={t('ticketsDescriptionLabel')}
           className="ticket-new__description"
-          placeholder="Add a description…"
+          placeholder={t('ticketsDescriptionPlaceholder')}
           rows={6}
           maxLength={65536}
           value={description}
@@ -188,9 +195,9 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
         <div className="ticket-new__odd-row">
           <input
             type="text"
-            aria-label="ODD link"
+            aria-label={t('ticketsOddLinkAria')}
             className="ui-field ticket-new__odd-input"
-            placeholder="ODD path (e.g. odd/tasks/my-feature.md)"
+            placeholder={t('ticketsOddPathPlaceholder')}
             maxLength={260}
             value={oddPath}
             onChange={(e) => setOddPath(e.target.value)}
@@ -200,15 +207,15 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
         <div className="ticket-new__chips">
           <SelectMenu
             disabled={busy}
-            label="Status"
+            label={t('ticketsStatusLabel')}
             variant="field"
             minWidth={180}
             value={column}
             triggerIcon={<StateGlyph state={column} size={13} />}
-            triggerLabel={column}
+            triggerLabel={getTicketStateLabel(column, locale)}
             rows={COLUMNS.map((col) => ({
               id: col,
-              title: col,
+              title: getTicketStateLabel(col, locale),
               icon: <StateGlyph state={col} size={14} />,
             }))}
             onSelect={(id) => setColumn(id as TicketState)}
@@ -216,15 +223,15 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
 
           <SelectMenu
             disabled={busy}
-            label="Priority"
+            label={t('ticketsPriorityLabel')}
             variant="field"
             minWidth={180}
             value={priorityLabel}
             triggerIcon={<PriorityGlyph priority={priority} size={13} />}
-            triggerLabel={priorityLabel}
+            triggerLabel={getTicketPriorityLabel(priorityLabel, locale, 'None')}
             rows={PRIORITY_OPTIONS.map((opt) => ({
               id: opt.id,
-              title: opt.title,
+              title: getTicketPriorityLabel(opt.id, locale, 'None'),
               icon: <PriorityGlyph priority={opt.priority} size={14} />,
             }))}
             onSelect={(id) => {
@@ -235,9 +242,9 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
 
           <input
             type="text"
-            aria-label="Assignee"
+            aria-label={t('ticketsAssigneeLabel')}
             className="ticket-new__chip-input"
-            placeholder="Assignee"
+            placeholder={t('ticketsAssigneeLabel')}
             maxLength={160}
             disabled={busy}
             value={assignee}
@@ -246,7 +253,7 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
 
           <SelectMenu
             disabled={busy}
-            label="Labels"
+            label={t('ticketsLabelsLabel')}
             variant="field"
             minWidth={200}
             closeOnSelect={false}
@@ -268,7 +275,7 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
 
           <SelectMenu
             disabled={busy}
-            label="Project"
+            label={t('ticketsProjectLabel')}
             variant="field"
             minWidth={200}
             value={selectedProject}
@@ -284,9 +291,9 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
 
           <input
             type="text"
-            aria-label="Due date"
+            aria-label={t('ticketsDueDateLabel')}
             className="ticket-new__chip-input"
-            placeholder="Due YYYY-MM-DD"
+            placeholder={t('ticketsDueDateInputPlaceholder')}
             maxLength={10}
             disabled={busy}
             value={dueDate}

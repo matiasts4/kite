@@ -20,6 +20,8 @@ import { getQuotaRefreshNotice } from '../../lib/quota/providerState';
 import { BrandLogo } from '../views/agents/engineMetadata';
 import { usePresence } from '../../motion/usePresence';
 import { Icon } from '../ui/Icon';
+import { useMessages } from '../../lib/i18n';
+import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 
 export interface SubscriptionQuotaBadgeProps {
   activeSessionTitle?: string | null;
@@ -34,6 +36,7 @@ export const SubscriptionQuotaBadge: React.FC<SubscriptionQuotaBadgeProps> = ({
   onOpenTokenUsage,
   className = '',
 }) => {
+  const { t } = useMessages(rightDockChromeMessages);
   const [quotas, setQuotas] = useState<Record<string, ProviderQuotaStatus>>({});
   const [prefs, setPrefs] = useState(() => readQuotaPreferences());
   const [selectedProvider, setSelectedProvider] = useState<string | null>(null);
@@ -100,7 +103,7 @@ export const SubscriptionQuotaBadge: React.FC<SubscriptionQuotaBadgeProps> = ({
 
   const remPct = hasData ? currentQuota?.primaryRemainingPercent ?? 100 : null;
   const usedPct = hasData ? currentQuota?.primaryUsagePercent ?? (100 - (remPct ?? 100)) : null;
-  const label = displayProvider ? PROVIDER_LABELS[displayProvider] || displayProvider : 'Quotas';
+  const label = displayProvider ? PROVIDER_LABELS[displayProvider] || displayProvider : t('quotasLabel');
 
   const handleRefresh = async () => {
     setIsRefreshing(true);
@@ -129,16 +132,23 @@ export const SubscriptionQuotaBadge: React.FC<SubscriptionQuotaBadgeProps> = ({
     hasData && remPct !== null && remPct > 0 && exhaustedWindows.length > 0;
   const exhaustedNote =
     exhaustedWindows.length > 0
-      ? ` Exhausted quota for: ${exhaustedWindows.map((w) => w.name).join(', ')}.`
+      ? t('exhaustedQuotaForWindows', { windows: exhaustedWindows.map((w) => w.name).join(', ') })
       : '';
   const staleNote = staleNotice ? ` ${staleNotice.message}` : '';
   const badgeTitle = !displayProvider
-    ? 'AI subscription quotas: add a provider to get started'
+    ? t('quotaBadgeEmptyTitle')
     : hasData
-    ? `${label}${windowLabel ? ` (${windowLabel})` : ''}: ${remPct}% quota remaining.${exhaustedNote}${staleNote}${currentQuota?.error ? ` (${currentQuota.error})` : ''} Click for details and limits.`
+    ? t('quotaBadgeTooltip', {
+        label,
+        windowLabel: windowLabel ? ` (${windowLabel})` : '',
+        remPct: remPct ?? 100,
+        exhaustedNote,
+        staleNote,
+        errorNote: currentQuota?.error ? ` (${currentQuota.error})` : '',
+      })
     : staleNotice
     ? `${label}: ${staleNotice.message}`
-    : currentQuota?.error || 'Checking AI subscription quota...';
+    : currentQuota?.error || t('checkingAiQuota');
 
   const isUsedMode = prefs.displayMode === 'percent_used';
 
@@ -216,7 +226,7 @@ export const SubscriptionQuotaBadge: React.FC<SubscriptionQuotaBadgeProps> = ({
               whiteSpace: 'nowrap',
             }}
           >
-            Quotas
+            {t('quotasLabel')}
           </span>
         ) : hasData && remPct != null ? (
           <span
@@ -233,7 +243,7 @@ export const SubscriptionQuotaBadge: React.FC<SubscriptionQuotaBadgeProps> = ({
                   : 'var(--accent)',
             }}
           >
-            {isUsedMode ? `${usedPct}% used` : `${remPct}%`}
+            {isUsedMode ? t('percentUsedShort', { pct: usedPct ?? 0 }) : `${remPct}%`}
           </span>
         ) : (
           <span

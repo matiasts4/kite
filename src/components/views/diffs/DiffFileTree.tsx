@@ -9,6 +9,8 @@ import {
 } from '../files/FileIcons';
 import { DiffStatBadge } from '../../diffs/DiffStatBadge';
 import { buildDiffFileTree, type DiffTreeNode } from './diffFileTree.logic';
+import { useMessages } from '../../../lib/i18n';
+import { filesDiffsMessages } from '../../../lib/i18n/messages/filesDiffs';
 
 export interface DiffFileTreeProps {
   files: GitFileChange[];
@@ -23,6 +25,7 @@ export const DiffFileTree: React.FC<DiffFileTreeProps> = ({
   onSelectFile,
   fileStats,
 }) => {
+  const { t } = useMessages(filesDiffsMessages);
   const [search, setSearch] = useState('');
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
 
@@ -60,7 +63,11 @@ export const DiffFileTree: React.FC<DiffFileTreeProps> = ({
               style={{ paddingLeft: `${indentPx}px` }}
               onClick={() => toggleFolder(node.path)}
               aria-expanded={!isCollapsed}
-              title={`${node.path} (${node.fileCount} ${node.fileCount === 1 ? 'file' : 'files'})`}
+              title={
+                node.fileCount === 1
+                  ? t('folderFileCountOne', { path: node.path })
+                  : t('folderFileCountMany', { path: node.path, count: node.fileCount })
+              }
             >
               <span
                 className={`diffs-tree-folder-chevron ${isCollapsed ? 'collapsed' : ''}`}
@@ -110,7 +117,11 @@ export const DiffFileTree: React.FC<DiffFileTreeProps> = ({
               <DiffStatBadge additions={stat.additions} deletions={stat.deletions} compact />
             )}
             {file.staged && (
-              <span className="diffs-tree-staged-dot" title="Staged" aria-label="Staged" />
+              <span
+                className="diffs-tree-staged-dot"
+                title={t('stagedLabel')}
+                aria-label={t('stagedLabel')}
+              />
             )}
           </button>
         </li>
@@ -119,7 +130,7 @@ export const DiffFileTree: React.FC<DiffFileTreeProps> = ({
   };
 
   return (
-    <aside className="diffs-file-tree" aria-label="Modified files navigation">
+    <aside className="diffs-file-tree" aria-label={t('modifiedFilesNavAria')}>
       <div className="diffs-file-tree-header">
         <div
           style={{
@@ -131,18 +142,18 @@ export const DiffFileTree: React.FC<DiffFileTreeProps> = ({
             color: 'var(--text-secondary, #94a3b8)',
           }}
         >
-          <span>Files</span>
+          <span>{t('filesLabel')}</span>
           <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: '10.5px' }}>
-            {filteredCount} of {files.length}
+            {t('countOfTotal', { filtered: filteredCount, total: files.length })}
           </span>
         </div>
         <input
           type="text"
           className="diffs-tree-search"
-          placeholder="Filter files…"
+          placeholder={t('filterFilesPlaceholder')}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          aria-label="Filter files"
+          aria-label={t('filterFilesAria')}
         />
       </div>
 

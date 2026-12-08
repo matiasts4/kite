@@ -10,6 +10,8 @@ import type { ChatThreadSummary } from '../../sidebar/types';
 import type { SubagentRun, Workspace } from '../../../types';
 import type { CommandCenterThreadSummary } from '../../../lib/stages/commandCenterData';
 import { openDiffsInRightDock } from '../../../lib/diffPreviewNav';
+import { getAppLocale, translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { browserMarketplacePanelsMessages } from '../../../lib/i18n/messages/browserMarketplacePanels';
 
 export type CommandCenterApprovalFeedback = {
   state: 'busy' | 'approved' | 'denied' | 'error';
@@ -27,27 +29,37 @@ export function isBlockedStatus(status?: string | null): boolean {
   return BLOCKED_STATUSES.has((status ?? '').trim().toLowerCase());
 }
 
-export function formatRunStatusLabel(status?: string | null): string {
+export function formatRunStatusLabel(
+  status?: string | null,
+  locale: AppLocale = getAppLocale(),
+): string {
   const normalized = (status ?? '').trim().toLowerCase();
   switch (normalized) {
     case 'running':
     case 'inprogress':
     case 'in_progress':
-      return 'Running';
+      return translate(browserMarketplacePanelsMessages, 'ccStatusRunning', undefined, locale);
     case 'queued':
-      return 'Queued';
+      return translate(browserMarketplacePanelsMessages, 'ccStatusQueued', undefined, locale);
     case 'pending':
-      return 'Pending';
+      return translate(browserMarketplacePanelsMessages, 'ccStatusPending', undefined, locale);
     case 'waiting':
-      return 'Waiting';
+      return translate(browserMarketplacePanelsMessages, 'ccStatusWaiting', undefined, locale);
     case 'needsinput':
-      return 'Needs Input';
+      return translate(browserMarketplacePanelsMessages, 'ccStatusNeedsInput', undefined, locale);
     case 'pendingapproval':
-      return 'Approval Needed';
+      return translate(
+        browserMarketplacePanelsMessages,
+        'ccStatusApprovalNeeded',
+        undefined,
+        locale,
+      );
     case 'blocked':
-      return 'Blocked';
+      return translate(browserMarketplacePanelsMessages, 'ccStatusBlocked', undefined, locale);
     default:
-      return status && status.trim().length > 0 ? status.trim() : 'Active';
+      return status && status.trim().length > 0
+        ? status.trim()
+        : translate(browserMarketplacePanelsMessages, 'ccStatusActive', undefined, locale);
   }
 }
 
@@ -94,6 +106,7 @@ export const CommandCenterInspector: React.FC<CommandCenterInspectorProps> = ({
   onSelectThread,
   onDecision,
 }) => {
+  const { locale, t } = useMessages(browserMarketplacePanelsMessages);
   let view: ResolvedInspectorView | null = null;
 
   if (inspectedRun) {
@@ -106,12 +119,12 @@ export const CommandCenterInspector: React.FC<CommandCenterInspectorProps> = ({
       (workspaceId ? workspaceNamesById.get(workspaceId) : undefined) ??
       inspectedRun.branchName ??
       inspectedRun.workspaceMode ??
-      'Workspace';
+      t('commonWorkspace');
     view = {
-      ariaLabel: 'Run inspector',
-      eyebrow: 'Subagent Run',
-      title: inspectedRun.role || inspectedRun.typeName || 'Subagent',
-      statusText: formatRunStatusLabel(inspectedRun.status),
+      ariaLabel: t('ccRunInspectorAria'),
+      eyebrow: t('ccRunEyebrow'),
+      title: inspectedRun.role || inspectedRun.typeName || t('ccSubagentFallback'),
+      statusText: formatRunStatusLabel(inspectedRun.status, locale),
       isBlocked: isBlockedStatus(inspectedRun.status) || Boolean(linkedSummary?.pendingApproval),
       workspaceId,
       workspaceLabel,
@@ -121,7 +134,7 @@ export const CommandCenterInspector: React.FC<CommandCenterInspectorProps> = ({
         linkedSummary?.pendingApproval?.command ||
         inspectedRun.latestActivity?.trim() ||
         inspectedRun.prompt?.trim() ||
-        'Running delegated task in background.',
+        t('ccRunSummaryFallback'),
       feedbackKey: `run:${inspectedRun.subagentId}`,
       targetThreadId,
       requestId: linkedSummary?.pendingApproval?.requestId,
@@ -130,23 +143,23 @@ export const CommandCenterInspector: React.FC<CommandCenterInspectorProps> = ({
     const raw = rawThreadsById.get(inspectedThread.id);
     const hasApproval = Boolean(raw?.pendingApproval) || raw?.status === 'waiting';
     view = {
-      ariaLabel: 'Thread inspector',
-      eyebrow: 'Thread',
+      ariaLabel: t('ccThreadInspectorAria'),
+      eyebrow: t('ccThreadEyebrow'),
       title: inspectedThread.title,
       statusText: hasApproval
-        ? 'Approval Needed'
+        ? t('ccStatusApprovalNeeded')
         : inspectedThread.isRunning
-          ? 'Running'
+          ? t('ccStatusRunning')
           : inspectedThread.unread
-            ? 'Unread'
-            : 'Idle',
+            ? t('ccStatusUnread')
+            : t('ccStatusIdle'),
       isBlocked: hasApproval,
       workspaceId: inspectedThread.workspaceId,
       workspaceLabel: inspectedThread.workspaceName,
       summary:
         raw?.pendingApproval?.reason ||
         raw?.pendingApproval?.command ||
-        `Active workspace thread in ${inspectedThread.workspaceName}.`,
+        t('ccThreadSummaryFallback', { workspace: inspectedThread.workspaceName }),
       feedbackKey: `thread:${inspectedThread.id}`,
       targetThreadId: inspectedThread.id,
       requestId: raw?.pendingApproval?.requestId,
@@ -173,7 +186,7 @@ export const CommandCenterInspector: React.FC<CommandCenterInspectorProps> = ({
         <button
           type="button"
           className="cc-btn cc-btn--compact"
-          aria-label="Close inspector"
+          aria-label={t('ccInspectorCloseAria')}
           onClick={onClose}
         >
           <X size={13} aria-hidden="true" />
@@ -201,7 +214,7 @@ export const CommandCenterInspector: React.FC<CommandCenterInspectorProps> = ({
         </div>
       ) : feedback?.state === 'approved' || feedback?.state === 'denied' ? (
         <div className="cc-inspector__notice" role="status">
-          {feedback.state === 'approved' ? 'Approved' : 'Denied'}
+          {feedback.state === 'approved' ? t('ccNoticeApproved') : t('ccNoticeDenied')}
         </div>
       ) : null}
 
@@ -222,7 +235,7 @@ export const CommandCenterInspector: React.FC<CommandCenterInspectorProps> = ({
               }
             >
               <CheckCircle2 size={13} aria-hidden="true" />
-              Approve
+              {t('commonApprove')}
             </button>
             <button
               type="button"
@@ -233,7 +246,7 @@ export const CommandCenterInspector: React.FC<CommandCenterInspectorProps> = ({
               }
             >
               <XCircle size={13} aria-hidden="true" />
-              Deny
+              {t('commonDeny')}
             </button>
           </div>
         ) : null}
@@ -246,7 +259,7 @@ export const CommandCenterInspector: React.FC<CommandCenterInspectorProps> = ({
               onClick={() => onSelectThread(view.targetThreadId!)}
             >
               <ArrowUpRight size={13} aria-hidden="true" />
-              Open Thread
+              {t('ccOpenThread')}
             </button>
           ) : null}
           <button
@@ -260,7 +273,7 @@ export const CommandCenterInspector: React.FC<CommandCenterInspectorProps> = ({
             }
           >
             <FileDiff size={13} aria-hidden="true" />
-            Open Diffs
+            {t('ccOpenDiffs')}
           </button>
         </div>
       </div>

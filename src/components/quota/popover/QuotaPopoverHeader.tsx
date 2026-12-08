@@ -14,6 +14,8 @@ import {
   SettingsGearIcon,
   UserVaultIcon,
 } from '../../titlebar/TopbarPopoverIcons';
+import { useMessages } from '../../../lib/i18n';
+import { rightDockChromeMessages } from '../../../lib/i18n/messages/rightDockChrome';
 
 export interface QuotaPopoverHeaderProps {
   activeIds: string[];
@@ -48,21 +50,22 @@ export const QuotaPopoverHeader: React.FC<QuotaPopoverHeaderProps> = ({
   onOpenSettings,
   onClose,
 }) => {
+  const { t } = useMessages(rightDockChromeMessages);
   const showScrollButtons = canScrollLeft || canScrollRight;
 
   return (
     <div className="qt-pop-header">
       <div className="qt-provider-rail">
         {activeIds.length === 0 ? (
-          <h3 className="tp-popover__title">Quotas</h3>
+          <h3 className="tp-popover__title">{t('quotasLabel')}</h3>
         ) : (
           <>
             {showScrollButtons && (
               <button
                 type="button"
                 className="tp-icon-btn"
-                aria-label="Previous providers"
-                title="Previous providers"
+                aria-label={t('previousProviders')}
+                title={t('previousProviders')}
                 disabled={!canScrollLeft}
                 onClick={() => onScrollTabs(-1)}
               >
@@ -99,7 +102,10 @@ export const QuotaPopoverHeader: React.FC<QuotaPopoverHeaderProps> = ({
                     }`}
                     title={
                       staleNotice
-                        ? `${fullLabel} (Unresponsive · ${staleNotice.lastUpdatedLabel})`
+                        ? t('providerUnresponsiveTitle', {
+                            label: fullLabel,
+                            lastUpdated: staleNotice.lastUpdatedLabel,
+                          })
                         : `${fullLabel} (${d.statusLabel})`
                     }
                   >
@@ -125,8 +131,8 @@ export const QuotaPopoverHeader: React.FC<QuotaPopoverHeaderProps> = ({
               <button
                 type="button"
                 className="tp-icon-btn"
-                aria-label="Next providers"
-                title="Next providers"
+                aria-label={t('nextProviders')}
+                title={t('nextProviders')}
                 disabled={!canScrollRight}
                 onClick={() => onScrollTabs(1)}
               >
@@ -143,8 +149,8 @@ export const QuotaPopoverHeader: React.FC<QuotaPopoverHeaderProps> = ({
           type="button"
           className="tp-icon-btn"
           onClick={onRefresh}
-          title="Refresh quotas"
-          aria-label="Refresh quotas"
+          title={t('refreshQuotas')}
+          aria-label={t('refreshQuotas')}
         >
           <RefreshIcon size={13} className={isRefreshing ? 'tp-spin' : undefined} />
         </button>
@@ -153,8 +159,8 @@ export const QuotaPopoverHeader: React.FC<QuotaPopoverHeaderProps> = ({
           type="button"
           className={`tp-icon-btn${isAccountsExpanded ? ' tp-icon-btn--active' : ''}`}
           onClick={onOpenAccounts}
-          title="Switch accounts / Multi-account vault"
-          aria-label="Switch accounts / Multi-account vault"
+          title={t('switchAccountsVaultTitle')}
+          aria-label={t('switchAccountsVaultTitle')}
           aria-expanded={isAccountsExpanded}
         >
           <UserVaultIcon size={14} />
@@ -164,8 +170,8 @@ export const QuotaPopoverHeader: React.FC<QuotaPopoverHeaderProps> = ({
           type="button"
           className="tp-icon-btn"
           onClick={() => onOpenSettings(selectedProvider)}
-          title="Provider and quota settings"
-          aria-label="Provider and quota settings"
+          title={t('providerAndQuotaSettings')}
+          aria-label={t('providerAndQuotaSettings')}
         >
           <SettingsGearIcon size={13} />
         </button>
@@ -174,8 +180,8 @@ export const QuotaPopoverHeader: React.FC<QuotaPopoverHeaderProps> = ({
           type="button"
           className="tp-icon-btn"
           onClick={onClose}
-          title="Close"
-          aria-label="Close"
+          title={t('close')}
+          aria-label={t('close')}
         >
           <CloseIcon size={14} />
         </button>

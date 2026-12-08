@@ -1,10 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { PluginsView, sortPlugins, filterPlugins } from './PluginsView';
 import { OFFICIAL_PLUGINS } from './plugins/catalog';
 import { invoke } from '@tauri-apps/api/core';
 import type { PluginConnection } from './plugins/types';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n/core';
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(),
@@ -15,22 +16,32 @@ describe('PluginsView Component', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    resetAppLocaleForTests('es');
     mockInvoke.mockResolvedValue([]);
   });
 
-  it('renders all 29 canonical plugins from catalog', async () => {
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
+
+  it('renders all 29 canonical plugins from catalog and switches labels live', async () => {
     render(<PluginsView />);
 
     expect(screen.getByText('29 integraciones oficiales')).toBeInTheDocument();
     const articles = screen.getAllByRole('article');
     expect(articles).toHaveLength(29);
+
+    act(() => {
+      setAppLocale('en');
+    });
+    expect(screen.getByText('29 official integrations')).toBeInTheDocument();
   });
 
   it('displays canonical footnote at the bottom', () => {
     render(<PluginsView />);
 
     const footnote = screen.getByText(
-      'Conecta una sola vez en Kite. Elige los plugins de cada agente en Ajustes del Agente. Su modo de acceso controla las aprobaciones; Solo lectura mantiene los plugins en modo de solo lectura.'
+      /Conecta una sola vez en Kite\. Elige los plugins de cada agente en Ajustes del agente/i
     );
     expect(footnote).toBeInTheDocument();
     expect(footnote).toHaveClass('plugin-pane__footnote');
@@ -78,7 +89,7 @@ describe('PluginsView Component', () => {
     expect(screen.getByRole('button', { name: /Configuración y Credenciales/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Proveedores/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Agentes/i })).toBeInTheDocument();
-    expect(screen.getByText('Capacidades Otorgadas')).toBeInTheDocument();
+    expect(screen.getByText(/Capacidades otorgadas/i)).toBeInTheDocument();
 
     // Close button dismisses dialog
     const closeBtn = screen.getByRole('button', { name: /Cerrar/i });

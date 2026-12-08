@@ -1,4 +1,6 @@
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { routinesPluginsNotificationsMessages } from '../../../lib/i18n/messages/routinesPluginsNotifications';
 import {
   pluginCatalogFetch,
   pluginCatalogInstall,
@@ -25,23 +27,29 @@ export interface PluginCatalogTabProps {
   onInstalled?: (plugin: PluginRecordDto) => void;
 }
 
-const STATUS_LABEL_MAP: Record<CatalogStatusFilter, string> = {
-  all: 'All',
-  available: 'Available',
-  installed: 'Installed',
-  updates: 'Updates',
+const STATUS_LABEL_KEYS: Record<
+  CatalogStatusFilter,
+  keyof typeof routinesPluginsNotificationsMessages.en
+> = {
+  all: 'catalogStatusAll',
+  available: 'catalogStatusAvailable',
+  installed: 'catalogStatusInstalled',
+  updates: 'catalogStatusUpdates',
 };
 
-function formatCatalogError(err: unknown): string {
+function formatCatalogError(err: unknown, locale?: AppLocale): string {
   if (err instanceof Error && err.message.trim()) return err.message;
   if (typeof err === 'string' && err.trim()) return err;
-  return 'Unexpected error while communicating with plugin catalog runtime.';
+  return translate(routinesPluginsNotificationsMessages, 'catalogErrorFallback', undefined, locale);
 }
 
-function inferFeedName(rawUrl: string): string {
+function inferFeedName(rawUrl: string, locale?: AppLocale): string {
   const cleaned = rawUrl.trim().replace(/[\\/]+$/, '');
   const parts = cleaned.split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] || 'Catalog Feed';
+  return (
+    parts[parts.length - 1] ||
+    translate(routinesPluginsNotificationsMessages, 'catalogInferFeedFallback', undefined, locale)
+  );
 }
 
 function createUniqueSourceId(nameOrUrl: string, existing: readonly PluginCatalogSource[]): string {
@@ -105,6 +113,7 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
   workspaceId,
   onInstalled,
 }) => {
+  const { locale, t } = useMessages(routinesPluginsNotificationsMessages);
   const [sources, setSources] = useState<PluginCatalogSource[]>([]);
   const [entries, setEntries] = useState<PluginCatalogEntry[]>([]);
   const [feedErrors, setFeedErrors] = useState<PluginCatalogFetchError[]>([]);
@@ -137,7 +146,7 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
       setFeedErrors(Array.isArray(result.errors) ? result.errors : []);
       setRequestError(null);
     } catch (err) {
-      const msg = formatCatalogError(err);
+      const msg = formatCatalogError(err, locale);
       console.warn('[PluginCatalogTab] pluginCatalogFetch failed:', err);
       if (!mountedRef.current) return;
       setRequestError(msg);
@@ -146,7 +155,7 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
         setLoading(false);
       }
     }
-  }, [workspaceId]);
+  }, [locale, workspaceId]);
 
   useEffect(() => {
     void loadCatalog();
@@ -162,7 +171,7 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
         setSources(Array.isArray(saved) ? saved : nextSources);
         await loadCatalog();
       } catch (err) {
-        const msg = formatCatalogError(err);
+        const msg = formatCatalogError(err, locale);
         console.warn('[PluginCatalogTab] pluginCatalogSaveSources failed:', err);
         if (mountedRef.current) {
           setRequestError(msg);
@@ -173,7 +182,7 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
         }
       }
     },
-    [loadCatalog]
+    [loadCatalog, locale]
   );
 
   const handleAddSource = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -181,10 +190,10 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
     if (savingSources) return;
     const trimmedUrl = newFeedUrl.trim();
     if (!trimmedUrl) {
-      setRequestError('Enter a feed URL or local catalog JSON path.');
+      setRequestError(t('catalogErrorMissingUrl'));
       return;
     }
-    const resolvedName = newFeedName.trim() || inferFeedName(trimmedUrl);
+    const resolvedName = newFeedName.trim() || inferFeedName(trimmedUrl, locale);
     const nextSource: PluginCatalogSource = {
       id: createUniqueSourceId(resolvedName, sources),
       name: resolvedName,
@@ -237,7 +246,7 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
       onInstalled?.(installedRecord);
       await loadCatalog();
     } catch (err) {
-      const msg = formatCatalogError(err);
+      const msg = formatCatalogError(err, locale);
       console.warn('[PluginCatalogTab] pluginCatalogInstall failed:', err);
       if (mountedRef.current) {
         setRequestError(msg);
@@ -264,12 +273,12 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
 
   const filterRows: SelectMenuRow[] = useMemo(
     () => [
-      { id: 'all', title: 'All', badge: String(entries.length) },
-      { id: 'available', title: 'Available', badge: String(availableCount) },
-      { id: 'installed', title: 'Installed', badge: String(installedCount) },
-      { id: 'updates', title: 'Updates', badge: String(updatesCount) },
+      { id: 'all', title: t('catalogStatusAll'), badge: String(entries.length) },
+      { id: 'available', title: t('catalogStatusAvailable'), badge: String(availableCount) },
+      { id: 'installed', title: t('catalogStatusInstalled'), badge: String(installedCount) },
+      { id: 'updates', title: t('catalogStatusUpdates'), badge: String(updatesCount) },
     ],
-    [entries.length, availableCount, installedCount, updatesCount]
+    [entries.length, availableCount, installedCount, updatesCount, t]
   );
 
   const deferredSearch = useDeferredValue(searchQuery);
@@ -287,8 +296,8 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
           <SearchIcon size={13} />
           <input
             type="search"
-            aria-label="Search catalog"
-            placeholder="Search catalog by name, author, or keyword..."
+            aria-label={t('catalogSearchAria')}
+            placeholder={t('catalogSearchPlaceholder')}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.currentTarget.value)}
             onKeyDown={(e) => {
@@ -301,7 +310,7 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
           {searchQuery ? (
             <button
               type="button"
-              aria-label="Clear catalog search"
+              aria-label={t('catalogClearSearchAria')}
               onClick={() => setSearchQuery('')}
             >
               <ClearIcon size={12} />
@@ -312,9 +321,9 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
         <div className="plugin-catalog__toolbar-actions">
           <SelectMenu
             variant="toolbar"
-            label="Filter catalog status"
+            label={t('catalogFilterSelectLabel')}
             value={statusFilter}
-            triggerLabel={STATUS_LABEL_MAP[statusFilter]}
+            triggerLabel={t(STATUS_LABEL_KEYS[statusFilter])}
             minWidth={180}
             className="plugin-catalog__filter-select"
             rows={filterRows}
@@ -328,15 +337,15 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
             onClick={() => void loadCatalog()}
           >
             <RefreshIcon size={12} />
-            <span>Refresh</span>
+            <span>{t('commonRefresh')}</span>
           </button>
         </div>
       </div>
 
-      <section className="plugin-catalog__sources" aria-label="Catalog feed sources">
+      <section className="plugin-catalog__sources" aria-label={t('catalogSourcesAria')}>
         <div className="plugin-catalog__sources-header">
           <div className="plugin-catalog__sources-title-group">
-            <h3 className="plugin-catalog__sources-title">Catalog Feeds</h3>
+            <h3 className="plugin-catalog__sources-title">{t('catalogSourcesTitle')}</h3>
             <span className="plugin-catalog__sources-count">{sources.length}</span>
           </div>
           <button
@@ -345,7 +354,7 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
             aria-expanded={sourcesExpanded}
             onClick={() => setSourcesExpanded((prev) => !prev)}
           >
-            {sourcesExpanded ? 'Hide feeds' : 'Manage feeds'}
+            {sourcesExpanded ? t('catalogHideFeeds') : t('catalogManageFeeds')}
           </button>
         </div>
 
@@ -355,8 +364,8 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
               <input
                 type="text"
                 className="plugin-catalog__input plugin-catalog__input--name"
-                aria-label="Feed name"
-                placeholder="Feed name (optional)"
+                aria-label={t('catalogFeedNameAria')}
+                placeholder={t('catalogFeedNamePlaceholder')}
                 disabled={savingSources}
                 value={newFeedName}
                 onChange={(e) => setNewFeedName(e.currentTarget.value)}
@@ -364,8 +373,8 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
               <input
                 type="text"
                 className="plugin-catalog__input plugin-catalog__input--url"
-                aria-label="Feed URL or path"
-                placeholder="https://example.com/catalog.json or C:\feeds\catalog.json"
+                aria-label={t('catalogFeedUrlAria')}
+                placeholder={t('catalogFeedUrlPlaceholder')}
                 disabled={savingSources}
                 value={newFeedUrl}
                 onChange={(e) => {
@@ -378,13 +387,13 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
                 className="primary-button plugin-catalog__add-btn"
                 disabled={savingSources}
               >
-                {savingSources ? 'Saving...' : 'Add feed'}
+                {savingSources ? t('commonSaving') : t('catalogAddFeedBtn')}
               </button>
             </form>
 
             {sources.length === 0 ? (
               <p className="plugin-catalog__empty-hint">
-                No feeds configured yet. Add an HTTPS catalog URL or local JSON path above.
+                {t('catalogNoFeedsHint')}
               </p>
             ) : (
               <div className="plugin-catalog__source-list">
@@ -397,7 +406,7 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
                           type="button"
                           role="switch"
                           aria-checked={src.enabled}
-                          aria-label={`Toggle feed ${label}`}
+                          aria-label={t('catalogToggleFeedAria', { label })}
                           className="ui-switch"
                           disabled={savingSources}
                           onClick={() => void handleToggleSource(src.id)}
@@ -412,11 +421,11 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
                       <button
                         type="button"
                         className="plugin-catalog__remove-btn"
-                        aria-label={`Remove feed ${label}`}
+                        aria-label={t('catalogRemoveFeedAria', { label })}
                         disabled={savingSources}
                         onClick={() => void handleRemoveSource(src.id)}
                       >
-                        Remove
+                        {t('commonRemove')}
                       </button>
                     </div>
                   );
@@ -447,9 +456,9 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
           <span aria-hidden="true" className="plugin-empty-card__icon">
             <PuzzleIcon size={18} />
           </span>
-          <h3 className="plugin-empty-card__title">Loading plugin catalog...</h3>
+          <h3 className="plugin-empty-card__title">{t('catalogLoadingTitle')}</h3>
           <p className="plugin-empty-card__copy">
-            Fetching configured feeds and comparing versions with installed extensions.
+            {t('catalogLoadingDesc')}
           </p>
         </div>
       ) : sources.length === 0 ? (
@@ -457,16 +466,16 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
           <span aria-hidden="true" className="plugin-empty-card__icon">
             <PuzzleIcon size={18} />
           </span>
-          <h3 className="plugin-empty-card__title">No catalog feeds configured</h3>
+          <h3 className="plugin-empty-card__title">{t('catalogEmptySourcesTitle')}</h3>
           <p className="plugin-empty-card__copy">
-            Add a JSON feed URL or local catalog file path to discover and install extensions in one click.
+            {t('catalogEmptySourcesDesc')}
           </p>
         </div>
       ) : filteredEntries.length === 0 ? (
         <p className="plugin-grid__empty">
           {entries.length === 0
-            ? 'No plugins returned by the enabled catalog feeds.'
-            : 'No catalog plugins match your current search or filter.'}
+            ? t('catalogEmptyFromFeeds')
+            : t('catalogEmptyFilter')}
         </p>
       ) : (
         <div className="plugin-catalog__grid">
@@ -482,13 +491,13 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
 
             const buttonLabel = isInstalling
               ? entry.updateAvailable
-                ? 'Updating...'
-                : 'Installing...'
+                ? t('catalogBtnUpdating')
+                : t('catalogBtnInstalling')
               : entry.installed
                 ? entry.updateAvailable
-                  ? 'Update'
-                  : 'Installed'
-                : 'Install';
+                  ? t('catalogBtnUpdate')
+                  : t('catalogBtnInstalled')
+                : t('catalogBtnInstall');
 
             const isActionDisabled =
               Boolean(installingKey) || (entry.installed && !entry.updateAvailable);
@@ -497,7 +506,7 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
               <article
                 key={entryKey}
                 className="plugin-catalog__card"
-                aria-label={`${title} catalog entry`}
+                aria-label={t('catalogCardAria', { title })}
               >
                 <div className="plugin-catalog__card-top">
                   <span aria-hidden="true" className="plugin-catalog__tile">
@@ -528,13 +537,15 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
                           : ' plugin-catalog__status-pill--installed'
                       }`}
                     >
-                      {entry.updateAvailable ? 'Update available' : 'Installed'}
+                      {entry.updateAvailable
+                        ? t('catalogBadgeUpdateAvailable')
+                        : t('catalogBtnInstalled')}
                     </span>
                   ) : null}
                 </div>
 
                 <p className="plugin-catalog__description">
-                  {entry.description || 'Installable plugin bundle.'}
+                  {entry.description || t('catalogDefaultDesc')}
                 </p>
 
                 {entry.keywords.length > 0 ? (
@@ -551,7 +562,9 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
                   <div className="plugin-catalog__footer-meta">
                     {entry.installed && entry.installedVersion ? (
                       <span className="plugin-catalog__installed-ver">
-                        v{entry.installedVersion.replace(/^v/i, '')} local
+                        {t('catalogLocalVersion', {
+                          version: entry.installedVersion.replace(/^v/i, ''),
+                        })}
                       </span>
                     ) : null}
                     {externalHref ? (
@@ -562,7 +575,7 @@ export const PluginCatalogTab: React.FC<PluginCatalogTabProps> = ({
                         rel="noreferrer noopener"
                       >
                         <ExternalLinkIcon size={12} />
-                        <span>Repo</span>
+                        <span>{t('catalogRepoLink')}</span>
                       </a>
                     ) : null}
                   </div>

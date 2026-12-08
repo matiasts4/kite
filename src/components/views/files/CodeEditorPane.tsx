@@ -31,14 +31,20 @@ import {
   formatMediaFormatLabel,
 } from './MediaPreviewPane';
 import { tokenizeLine } from './syntax';
+import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { filesDiffsMessages } from '../../../lib/i18n/messages/filesDiffs';
 
-export function getRevealTitle(): string {
+export function getRevealTitle(locale?: AppLocale): string {
   if (typeof navigator !== 'undefined') {
     const ua = navigator.userAgent || '';
-    if (/Macintosh|Mac OS X/i.test(ua)) return 'Reveal in Finder';
-    if (/Linux/i.test(ua)) return 'Open in File Manager';
+    if (/Macintosh|Mac OS X/i.test(ua)) {
+      return translate(filesDiffsMessages, 'revealInFinder', undefined, locale);
+    }
+    if (/Linux/i.test(ua)) {
+      return translate(filesDiffsMessages, 'openInFileManager', undefined, locale);
+    }
   }
-  return 'Reveal in File Explorer';
+  return translate(filesDiffsMessages, 'revealInFileExplorer', undefined, locale);
 }
 
 export interface OpenFileTab {
@@ -150,6 +156,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
   onSetActiveFolderPath,
   onToggleFolder,
 }) => {
+  const { locale, t } = useMessages(filesDiffsMessages);
   const gutterRef = useRef<HTMLPreElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const activeLineRef = useRef<HTMLDivElement | null>(null);
@@ -170,7 +177,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
 
   const activeMedia = useMemo(() => resolveTabMedia(activeTab), [activeTab]);
   const isTextFile = Boolean(activeTab && !activeMedia && !activeTab.isUnsupportedBinary);
-  const revealTitle = getRevealTitle();
+  const revealTitle = getRevealTitle(locale);
 
   useEffect(() => {
     setConfirmDeleteOpen(false);
@@ -259,7 +266,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
           {fileError ? (
             <div className="files-empty-error">{fileError}</div>
           ) : (
-            <span>Select a file from the explorer to view or edit</span>
+            <span>{t('selectFileToViewOrEdit')}</span>
           )}
         </div>
       </div>
@@ -275,6 +282,9 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
       : '';
   const durLabel = formatDuration(mediaTelemetry.duration);
 
+  const lineCountLabel =
+    lineCount === 1 ? t('lineCountOne') : t('lineCountMany', { count: lineCount });
+
   const headerMetaText = (() => {
     if (activeMedia) {
       const fmt = formatMediaFormatLabel(activeTab.name, activeMedia.mime, activeMedia.kind);
@@ -285,14 +295,12 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
       return parts.join(' · ');
     }
     if (activeTab.isUnsupportedBinary) {
-      return sizeLabel ? `Binary · ${sizeLabel}` : 'Binary / Media';
+      return sizeLabel ? t('binaryWithSize', { size: sizeLabel }) : t('binaryMediaLabel');
     }
     if (isMarkdown) {
-      return `${mdViewMode === 'preview' ? 'Preview' : 'Source'} · ${lineCount} ${
-        lineCount === 1 ? 'line' : 'lines'
-      }`;
+      return `${mdViewMode === 'preview' ? t('previewLabel') : t('sourceLabel')} · ${lineCountLabel}`;
     }
-    return `${lineCount} ${lineCount === 1 ? 'line' : 'lines'}`;
+    return lineCountLabel;
   })();
 
   const footerMetaText = (() => {
@@ -301,10 +309,10 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
       return [fmt, resLabel, durLabel, sizeLabel].filter(Boolean).join(' · ');
     }
     if (activeTab.isUnsupportedBinary) {
-      return ['Binary / Media', sizeLabel].filter(Boolean).join(' · ');
+      return [t('binaryMediaLabel'), sizeLabel].filter(Boolean).join(' · ');
     }
     return [
-      `${lineCount} ${lineCount === 1 ? 'line' : 'lines'}`,
+      lineCountLabel,
       activeTab.encoding ? activeTab.encoding.toUpperCase() : 'UTF-8',
       (activeTab.lineEnding || 'LF').toUpperCase(),
     ].join(' · ');
@@ -329,8 +337,8 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                     className={`files-toolbar-btn files-open-tabs-btn${tabsMenuOpen ? ' active' : ''}`}
                     aria-haspopup="menu"
                     aria-expanded={tabsMenuOpen}
-                    aria-label={`${openFiles.length} open files`}
-                    title="Switch open file"
+                    aria-label={t('openFilesCountAria', { count: openFiles.length })}
+                    title={t('switchOpenFileTitle')}
                     onClick={() => setTabsMenuOpen((prev) => !prev)}
                   >
                     <LayersIcon size={12} />
@@ -345,11 +353,11 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                       />
                       <div
                         role="menu"
-                        aria-label="Open files"
+                        aria-label={t('openFilesMenuAria')}
                         className="ui-menu files-open-tabs-menu"
                       >
                         <div className="ui-menu__header files-open-tabs-menu-header">
-                          Open files ({openFiles.length})
+                          {t('openFilesMenuHeader', { count: openFiles.length })}
                         </div>
                         <div className="files-open-tabs-list">
                           {openFiles.map((tab) => {
@@ -375,14 +383,14 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                                   </span>
                                   <span className="files-open-tab-name">{tab.name}</span>
                                   {tabDirty && (
-                                    <span className="files-tab-dot" title="Modified" />
+                                    <span className="files-tab-dot" title={t('modifiedTitle')} />
                                   )}
                                 </button>
                                 <button
                                   type="button"
                                   className="files-tab-close"
-                                  aria-label={`Close ${tab.name}`}
-                                  title={`Close ${tab.name}`}
+                                  aria-label={t('closeNamedFile', { name: tab.name })}
+                                  title={t('closeNamedFile', { name: tab.name })}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     onCloseTab(tab.entryId);
@@ -424,8 +432,8 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                   onCloseTab(activeTab.entryId);
                 }}
                 className="files-tab-close"
-                aria-label={`Close ${activeTab.name}`}
-                title={`Close ${activeTab.name}`}
+                aria-label={t('closeNamedFile', { name: activeTab.name })}
+                title={t('closeNamedFile', { name: activeTab.name })}
               >
                 <CloseIcon size={10} />
               </button>
@@ -437,28 +445,28 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
 
             <div className="files-header-actions">
               {isMarkdown && (
-                <div className="files-segmented" role="group" aria-label="Markdown view mode">
+                <div className="files-segmented" role="group" aria-label={t('markdownViewModeAria')}>
                   <button
                     type="button"
                     onClick={() => setMdViewMode('preview')}
                     className={`files-segmented-btn${mdViewMode === 'preview' ? ' active' : ''}`}
-                    title="View formatted markdown"
-                    aria-label="Rendered"
+                    title={t('viewFormattedMarkdown')}
+                    aria-label={t('renderedLabel')}
                     aria-pressed={mdViewMode === 'preview'}
                   >
                     <EyeIcon size={12} />
-                    <span className="files-segmented-label">Rendered</span>
+                    <span className="files-segmented-label">{t('renderedLabel')}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setMdViewMode('code')}
                     className={`files-segmented-btn${mdViewMode === 'code' ? ' active' : ''}`}
-                    title="View raw markdown"
-                    aria-label="Source"
+                    title={t('viewRawMarkdown')}
+                    aria-label={t('sourceLabel')}
                     aria-pressed={mdViewMode === 'code'}
                   >
                     <CodeIcon size={12} />
-                    <span className="files-segmented-label">Source</span>
+                    <span className="files-segmented-label">{t('sourceLabel')}</span>
                   </button>
                 </div>
               )}
@@ -468,11 +476,11 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                   type="button"
                   onClick={() => setShowOutline((prev) => !prev)}
                   className={`files-toolbar-btn files-md-overflowable${showOutline ? ' files-toolbar-btn--active' : ''}`}
-                  title={showOutline ? 'Hide document outline' : 'Show document outline'}
+                  title={showOutline ? t('hideDocumentOutline') : t('showDocumentOutline')}
                   aria-pressed={showOutline}
                 >
                   <ListTreeIcon size={12} />
-                  <span className="files-btn-label">Outline</span>
+                  <span className="files-btn-label">{t('outlineLabel')}</span>
                 </button>
               )}
 
@@ -480,8 +488,8 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                 type="button"
                 onClick={handleCopyPath}
                 className="files-toolbar-btn files-toolbar-btn--icon files-toolbar-btn--copy-path files-md-overflowable"
-                aria-label="Copy relative path"
-                title={copiedPath ? 'Copied path' : 'Copy relative path'}
+                aria-label={t('copyRelativePathLower')}
+                title={copiedPath ? t('copiedPathTitle') : t('copyRelativePathLower')}
               >
                 {copiedPath ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
               </button>
@@ -491,11 +499,11 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                   type="button"
                   onClick={() => onRevealInExplorer(activeTab.relativePath)}
                   className="files-toolbar-btn files-toolbar-btn--compactable files-md-overflowable"
-                  aria-label="Reveal"
+                  aria-label={t('revealShort')}
                   title={revealTitle}
                 >
                   <FolderSearchIcon size={12} />
-                  <span className="files-btn-label">Reveal</span>
+                  <span className="files-btn-label">{t('revealShort')}</span>
                 </button>
               )}
 
@@ -504,11 +512,11 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                   type="button"
                   onClick={() => onOpenInDefaultApp(activeTab.relativePath)}
                   className="files-toolbar-btn files-toolbar-btn--compactable files-md-overflowable"
-                  aria-label="Open"
-                  title="Open with system default application"
+                  aria-label={t('open')}
+                  title={t('openWithSystemDefaultApp')}
                 >
                   <ExternalLinkIcon size={12} />
-                  <span className="files-btn-label">Open</span>
+                  <span className="files-btn-label">{t('open')}</span>
                 </button>
               )}
 
@@ -517,11 +525,11 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                   type="button"
                   onClick={onToggleEditMode}
                   className="files-toolbar-btn files-toolbar-btn--accent"
-                  aria-label="Edit"
-                  title="Edit this file"
+                  aria-label={t('edit')}
+                  title={t('editThisFile')}
                 >
                   <PencilIcon size={12} />
-                  <span className="files-edit-label">Edit</span>
+                  <span className="files-edit-label">{t('edit')}</span>
                 </button>
               )}
 
@@ -532,8 +540,8 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                   className={`files-toolbar-btn files-toolbar-btn--icon files-toolbar-btn--danger files-md-overflowable${
                     confirmDeleteOpen ? ' active' : ''
                   }`}
-                  aria-label={`Delete ${activeTab.name}`}
-                  title={`Delete ${activeTab.name}`}
+                  aria-label={t('deleteNamedFile', { name: activeTab.name })}
+                  title={t('deleteNamedFile', { name: activeTab.name })}
                 >
                   <TrashIcon size={12} />
                 </button>
@@ -546,8 +554,8 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                     className={`files-toolbar-btn files-toolbar-btn--icon${moreMenuOpen ? ' active' : ''}`}
                     aria-haspopup="menu"
                     aria-expanded={moreMenuOpen}
-                    aria-label="More file actions"
-                    title="More actions"
+                    aria-label={t('moreFileActionsAria')}
+                    title={t('moreActionsTitle')}
                     onClick={() => setMoreMenuOpen((prev) => !prev)}
                   >
                     <MoreHorizontalIcon size={12} />
@@ -560,7 +568,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                       />
                       <div
                         role="menu"
-                        aria-label="More file actions"
+                        aria-label={t('moreFileActionsAria')}
                         className="ui-menu files-header-more-menu"
                       >
                         {mdViewMode === 'preview' && (
@@ -574,7 +582,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                             }}
                           >
                             <ListTreeIcon size={12} />
-                            <span>{showOutline ? 'Hide outline' : 'Show outline'}</span>
+                            <span>{showOutline ? t('hideOutline') : t('showOutline')}</span>
                           </button>
                         )}
                         <button
@@ -587,7 +595,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                           }}
                         >
                           <CopyIcon size={12} />
-                          <span>Copy relative path</span>
+                          <span>{t('copyRelativePathLower')}</span>
                         </button>
                         {onRevealInExplorer && (
                           <button
@@ -614,7 +622,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                             }}
                           >
                             <ExternalLinkIcon size={12} />
-                            <span>Open with Default App</span>
+                            <span>{t('openWithDefaultApp')}</span>
                           </button>
                         )}
                         {onDeleteEntry && canDeleteActive && (
@@ -628,7 +636,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                             }}
                           >
                             <TrashIcon size={12} />
-                            <span>Delete</span>
+                            <span>{t('delete')}</span>
                           </button>
                         )}
                       </div>
@@ -660,14 +668,14 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                 disabled={!isModified || isSaving}
                 onClick={onSave}
                 className="files-toolbar-btn files-save-btn"
-                title="Save changes (Ctrl+S)"
+                title={t('saveChangesTitle')}
               >
                 <SaveIcon size={12} />
-                <span>{isSaving ? 'Saving…' : 'Save'}</span>
+                <span>{isSaving ? t('savingEllipsis') : t('save')}</span>
               </button>
 
               <span role="status" className="files-doc-status files-header-meta">
-                {isModified ? 'Unsaved' : 'Saved'} · {(activeTab.encoding || 'UTF-8').toUpperCase()} ·{' '}
+                {isModified ? t('unsavedLabel') : t('savedLabel')} · {(activeTab.encoding || 'UTF-8').toUpperCase()} ·{' '}
                 {(activeTab.lineEnding || 'LF').toUpperCase()}
               </span>
 
@@ -677,7 +685,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                   checked={autoSave}
                   onChange={(e) => onToggleAutoSave(e.target.checked)}
                 />
-                <span>Auto-save</span>
+                <span>{t('autoSaveLabel')}</span>
               </label>
 
               {isModified && !isSaving && (
@@ -686,7 +694,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                   onClick={onDiscardAndReload}
                   className="files-toolbar-btn"
                 >
-                  Discard
+                  {t('discard')}
                 </button>
               )}
 
@@ -694,10 +702,10 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                 type="button"
                 onClick={onReloadFromDisk}
                 className="files-toolbar-btn"
-                title="Reload from disk"
+                title={t('reloadFromDisk')}
               >
                 <RotateCcwIcon size={12} className={loadingContent ? 'icon-spin' : ''} />
-                <span>Reload</span>
+                <span>{t('reload')}</span>
               </button>
             </div>
 
@@ -706,10 +714,10 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                 type="button"
                 onClick={onToggleEditMode}
                 className="files-toolbar-btn files-toolbar-btn--subtle"
-                title="Exit edit mode and view preview"
+                title={t('exitEditModeTitle')}
               >
                 <EyeIcon size={12} />
-                <span>Done</span>
+                <span>{t('done')}</span>
               </button>
             </div>
           </>
@@ -717,9 +725,9 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
       </div>
 
       {confirmDeleteOpen && (
-        <div className="files-confirm-bar" role="alertdialog" aria-label={`Confirm delete ${activeTab.name}`}>
+        <div className="files-confirm-bar" role="alertdialog" aria-label={t('confirmDeleteAria', { name: activeTab.name })}>
           <span className="files-confirm-bar-text">
-            Delete <strong>{activeTab.name}</strong> permanently from disk?
+            {t('deleteFromDiskPrefix')} <strong>{activeTab.name}</strong> {t('deleteFromDiskSuffix')}
           </span>
           <div className="files-confirm-bar-actions">
             <button
@@ -728,7 +736,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
               onClick={() => setConfirmDeleteOpen(false)}
               disabled={isDeleting}
             >
-              Cancel
+              {t('cancel')}
             </button>
             <button
               type="button"
@@ -737,7 +745,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
               disabled={isDeleting}
             >
               <TrashIcon size={12} />
-              <span>{isDeleting ? 'Deleting…' : 'Delete'}</span>
+              <span>{isDeleting ? t('deletingEllipsis') : t('delete')}</span>
             </button>
           </div>
         </div>
@@ -770,8 +778,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
             <h3 className="files-unsupported-title">{activeTab.name}</h3>
             <p className="files-unsupported-path">{activeTab.relativePath}</p>
             <p className="files-unsupported-desc">
-              This binary file cannot be previewed directly in Kite. You can reveal it in your
-              system file manager or open it with your system&apos;s default application.
+              {t('unsupportedBinaryDesc')}
             </p>
             <div className="files-unsupported-actions">
               {onRevealInExplorer && (
@@ -790,10 +797,10 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                   type="button"
                   onClick={() => onOpenInDefaultApp(activeTab.relativePath)}
                   className="files-unsupported-btn chrome-button"
-                  title="Open with system default application"
+                  title={t('openWithSystemDefaultApp')}
                 >
                   <ExternalLinkIcon size={14} />
-                  <span>Open in Default App</span>
+                  <span>{t('openInDefaultApp')}</span>
                 </button>
               )}
             </div>
@@ -875,7 +882,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
           {activeTab.revision && (
             <span
               className="files-status-rev"
-              title={`Revision: ${activeTab.revision}`}
+              title={t('revisionTitle', { revision: activeTab.revision })}
             >
               rev:{activeTab.revision.slice(0, 8)}…
             </span>

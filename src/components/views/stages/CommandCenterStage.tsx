@@ -28,6 +28,11 @@ import {
   isBlockedStatus,
   type CommandCenterApprovalFeedback,
 } from './CommandCenterInspector';
+import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import {
+  browserMarketplacePanelsMessages,
+  type BrowserMarketplacePanelsMessageKey,
+} from '../../../lib/i18n/messages/browserMarketplacePanels';
 import './command-center-stage.css';
 import './command-center-panels.css';
 
@@ -52,27 +57,33 @@ type InspectedCommandCenterItem =
 const RING_RADIUS = 17;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
-function formatQuotaToneLabel(tone: CommandCenterQuotaCard['tone']): string {
+function formatQuotaToneLabel(tone: CommandCenterQuotaCard['tone'], locale: AppLocale): string {
   switch (tone) {
     case 'low':
-      return 'Low';
+      return translate(browserMarketplacePanelsMessages, 'ccToneLow', undefined, locale);
     case 'warn':
-      return 'Moderate';
+      return translate(browserMarketplacePanelsMessages, 'ccToneModerate', undefined, locale);
     default:
-      return 'Healthy';
+      return translate(browserMarketplacePanelsMessages, 'ccToneHealthy', undefined, locale);
   }
 }
 
-function formatRelativeTime(timestampMs: number): string {
+function formatRelativeTime(timestampMs: number, locale: AppLocale): string {
   if (!timestampMs || !Number.isFinite(timestampMs)) return '';
   const diffMs = Math.max(0, Date.now() - timestampMs);
   const minutes = Math.floor(diffMs / 60_000);
-  if (minutes < 1) return 'Just now';
-  if (minutes < 60) return `${minutes}m ago`;
+  if (minutes < 1) {
+    return translate(browserMarketplacePanelsMessages, 'ccTimeJustNow', undefined, locale);
+  }
+  if (minutes < 60) {
+    return translate(browserMarketplacePanelsMessages, 'ccTimeMinutesAgo', { count: minutes }, locale);
+  }
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
+  if (hours < 24) {
+    return translate(browserMarketplacePanelsMessages, 'ccTimeHoursAgo', { count: hours }, locale);
+  }
   const days = Math.floor(hours / 24);
-  return `${days}d ago`;
+  return translate(browserMarketplacePanelsMessages, 'ccTimeDaysAgo', { count: days }, locale);
 }
 
 function formatElapsed(startedAtUnixMs: number): string | null {
@@ -85,8 +96,18 @@ function formatElapsed(startedAtUnixMs: number): string | null {
   return `${hours}h ${minutes % 60}m`;
 }
 
-function pluralize(count: number, singular: string, plural: string): string {
-  return `${count} ${count === 1 ? singular : plural}`;
+function pluralizeKey(
+  count: number,
+  singularKey: BrowserMarketplacePanelsMessageKey,
+  pluralKey: BrowserMarketplacePanelsMessageKey,
+  locale: AppLocale,
+): string {
+  return translate(
+    browserMarketplacePanelsMessages,
+    count === 1 ? singularKey : pluralKey,
+    { count },
+    locale,
+  );
 }
 
 interface QuotaRingProps {
@@ -96,6 +117,7 @@ interface QuotaRingProps {
 }
 
 const QuotaRing: React.FC<QuotaRingProps> = ({ percent, tone, providerLabel }) => {
+  const { t } = useMessages(browserMarketplacePanelsMessages);
   const clamped = Math.max(0, Math.min(100, Math.round(percent)));
   const dashOffset = RING_CIRCUMFERENCE * (1 - clamped / 100);
 
@@ -103,7 +125,7 @@ const QuotaRing: React.FC<QuotaRingProps> = ({ percent, tone, providerLabel }) =
     <div
       className={`cc-quota-ring cc-quota-ring--${tone}`}
       role="img"
-      aria-label={`${providerLabel} ${clamped}% remaining`}
+      aria-label={t('ccQuotaRingAria', { provider: providerLabel, pct: clamped })}
     >
       <svg className="cc-quota-ring__svg" viewBox="0 0 44 44" aria-hidden="true">
         <circle className="cc-quota-ring__track" cx="22" cy="22" r={RING_RADIUS} />
@@ -128,14 +150,15 @@ interface RunRowProps {
 }
 
 const SubagentRunRow: React.FC<RunRowProps> = ({ run, isSelected, onInspectRun }) => {
+  const { locale, t } = useMessages(browserMarketplacePanelsMessages);
   const blocked = isBlockedStatus(run.status);
-  const statusLabel = formatRunStatusLabel(run.status);
+  const statusLabel = formatRunStatusLabel(run.status, locale);
   const modelLabel = run.model?.trim() || run.provider?.trim() || null;
   const elapsedLabel = formatElapsed(run.startedAtUnixMs);
   const activityCopy =
     run.latestActivity?.trim() ||
     run.prompt?.trim() ||
-    'Running delegated task in background.';
+    t('ccRunSummaryFallback');
 
   return (
     <article
@@ -149,7 +172,9 @@ const SubagentRunRow: React.FC<RunRowProps> = ({ run, isSelected, onInspectRun }
     >
       <div className="cc-run-card__top">
         <div className="cc-run-card__heading">
-          <span className="cc-run-card__role">{run.role || run.typeName || 'Subagent'}</span>
+          <span className="cc-run-card__role">
+            {run.role || run.typeName || t('ccSubagentFallback')}
+          </span>
           {run.swarmMemberName ? (
             <span className="cc-run-card__swarm">@{run.swarmMemberName}</span>
           ) : null}
@@ -176,7 +201,7 @@ const SubagentRunRow: React.FC<RunRowProps> = ({ run, isSelected, onInspectRun }
           ) : null}
           <span className="cc-chip">
             <Layers size={11} aria-hidden="true" />
-            {pluralize(run.stepCount ?? 0, 'step', 'steps')}
+            {pluralizeKey(run.stepCount ?? 0, 'ccStepOne', 'ccStepMany', locale)}
           </span>
           {run.branchName || run.workspaceMode ? (
             <span className="cc-chip">
@@ -201,7 +226,7 @@ const SubagentRunRow: React.FC<RunRowProps> = ({ run, isSelected, onInspectRun }
             onInspectRun(run);
           }}
         >
-          Inspect
+          {t('ccInspect')}
           <ArrowUpRight size={12} aria-hidden="true" />
         </button>
       </div>
@@ -218,6 +243,7 @@ export const CommandCenterStage: React.FC<CommandCenterStageProps> = ({
   onCloseStage,
   onApproveAction,
 }) => {
+  const { locale, t } = useMessages(browserMarketplacePanelsMessages);
   const [inspectedTarget, setInspectedTarget] = useState<InspectedCommandCenterItem | null>(null);
   const [approvalFeedback, setApprovalFeedback] = useState<
     Record<string, CommandCenterApprovalFeedback>
@@ -263,11 +289,17 @@ export const CommandCenterStage: React.FC<CommandCenterStageProps> = ({
     return { running, unread };
   }, [recentThreads]);
 
-  const subtitle = `${pluralize(activeRunsCount, 'active run', 'active runs')} · ${pluralize(
-    workspacesCount,
-    'workspace',
-    'workspaces'
-  )} · ${pluralize(agentsCount, 'agent', 'agents')}`;
+  const subtitle = `${pluralizeKey(
+    activeRunsCount,
+    'ccActiveRunOne',
+    'ccActiveRunMany',
+    locale,
+  )} · ${pluralizeKey(workspacesCount, 'ccWorkspaceOne', 'ccWorkspaceMany', locale)} · ${pluralizeKey(
+    agentsCount,
+    'ccAgentOne',
+    'ccAgentMany',
+    locale,
+  )}`;
 
   const inspectedRun = useMemo(
     () =>
@@ -319,7 +351,7 @@ export const CommandCenterStage: React.FC<CommandCenterStageProps> = ({
         [key]: { state: decision === 'allowOnce' ? 'approved' : 'denied' },
       }));
     } catch (err) {
-      const msg = err instanceof Error && err.message ? err.message : 'Approval request failed.';
+      const msg = err instanceof Error && err.message ? err.message : t('ccApprovalFailed');
       console.warn('[CommandCenterStage] Approval decision failed:', err);
       setApprovalFeedback((prev) => ({
         ...prev,
@@ -333,7 +365,7 @@ export const CommandCenterStage: React.FC<CommandCenterStageProps> = ({
   return (
     <section
       className="cc-stage"
-      aria-label="Command Center"
+      aria-label={t('commonCommandCenter')}
       data-stage-id="command-center"
     >
       <div className="cc-stage__inner">
@@ -344,11 +376,11 @@ export const CommandCenterStage: React.FC<CommandCenterStageProps> = ({
             </div>
             <div className="cc-header__copy">
               <div className="cc-header__title-row">
-                <h1 className="cc-header__title">Command Center</h1>
+                <h1 className="cc-header__title">{t('commonCommandCenter')}</h1>
                 {activeRunsCount > 0 ? (
                   <span className="cc-live-badge">
                     <span className="cc-live-badge__dot" aria-hidden="true" />
-                    Live
+                    {t('ccLive')}
                   </span>
                 ) : null}
               </div>
@@ -364,7 +396,7 @@ export const CommandCenterStage: React.FC<CommandCenterStageProps> = ({
                 onClick={onOpenPlansBoard}
               >
                 <Columns3 size={14} aria-hidden="true" />
-                Plans Board
+                {t('ccPlansBoard')}
               </button>
             ) : null}
 
@@ -380,7 +412,7 @@ export const CommandCenterStage: React.FC<CommandCenterStageProps> = ({
                 className={loadingQuotas ? 'cc-icon-spin' : undefined}
                 aria-hidden="true"
               />
-              {loadingQuotas ? 'Refreshing…' : 'Refresh Quotas'}
+              {loadingQuotas ? t('ccRefreshingQuotas') : t('ccRefreshQuotas')}
             </button>
 
             <button
@@ -389,15 +421,15 @@ export const CommandCenterStage: React.FC<CommandCenterStageProps> = ({
               onClick={onCloseStage}
             >
               <ArrowLeft size={14} aria-hidden="true" />
-              Back to Workspace
+              {t('commonBackToWorkspace')}
             </button>
           </div>
         </header>
 
-        <div className="cc-kpi-grid" role="region" aria-label="Operational metrics">
+        <div className="cc-kpi-grid" role="region" aria-label={t('ccKpiRegionAria')}>
           <div className="cc-kpi-card" data-testid="cc-kpi-active-runs">
             <div className="cc-kpi-card__top">
-              <span className="cc-kpi-card__label">Active Subagents</span>
+              <span className="cc-kpi-card__label">{t('ccKpiActiveSubagents')}</span>
               <span
                 className={`cc-kpi-card__icon${
                   activeRunsCount > 0 ? ' cc-kpi-card__icon--active' : ''
@@ -411,10 +443,10 @@ export const CommandCenterStage: React.FC<CommandCenterStageProps> = ({
               <span className="cc-kpi-card__value">{activeRunsCount}</span>
               <span className="cc-kpi-card__meta">
                 {completedRunsCount > 0
-                  ? `${completedRunsCount} completed`
+                  ? t('ccKpiCompletedCount', { count: completedRunsCount })
                   : activeRunsCount > 0
-                    ? 'Executing now'
-                    : 'All quiet'}
+                    ? t('ccKpiExecutingNow')
+                    : t('ccKpiAllQuiet')}
               </span>
             </div>
           </div>
@@ -424,7 +456,7 @@ export const CommandCenterStage: React.FC<CommandCenterStageProps> = ({
             data-testid="cc-kpi-blocked-runs"
           >
             <div className="cc-kpi-card__top">
-              <span className="cc-kpi-card__label">Blocked / Attention</span>
+              <span className="cc-kpi-card__label">{t('ccKpiBlockedAttention')}</span>
               <span
                 className={`cc-kpi-card__icon${
                   blockedRunsCount > 0 ? ' cc-kpi-card__icon--warn' : ''
@@ -441,7 +473,7 @@ export const CommandCenterStage: React.FC<CommandCenterStageProps> = ({
                   blockedRunsCount > 0 ? ' cc-kpi-card__meta--warn' : ''
                 }`}
               >
-                {blockedRunsCount > 0 ? 'Needs review' : 'No blockers'}
+                {blockedRunsCount > 0 ? t('ccKpiNeedsReview') : t('ccKpiNoBlockers')}
               </span>
             </div>
           </div>
@@ -453,7 +485,7 @@ export const CommandCenterStage: React.FC<CommandCenterStageProps> = ({
             data-testid="cc-kpi-providers"
           >
             <div className="cc-kpi-card__top">
-              <span className="cc-kpi-card__label">Connected Providers</span>
+              <span className="cc-kpi-card__label">{t('ccKpiConnectedProviders')}</span>
               <span
                 className={`cc-kpi-card__icon${
                   lowestQuotaCard?.tone === 'low'
@@ -477,15 +509,15 @@ export const CommandCenterStage: React.FC<CommandCenterStageProps> = ({
                 }`}
               >
                 {lowestQuotaCard
-                  ? `Lowest ${lowestQuotaCard.lowestRemainingPct}%`
-                  : 'No quota data'}
+                  ? t('ccKpiLowestPct', { pct: lowestQuotaCard.lowestRemainingPct })
+                  : t('ccKpiNoQuotaData')}
               </span>
             </div>
           </div>
 
           <div className="cc-kpi-card" data-testid="cc-kpi-recent-threads">
             <div className="cc-kpi-card__top">
-              <span className="cc-kpi-card__label">Recent Threads</span>
+              <span className="cc-kpi-card__label">{t('ccKpiRecentThreads')}</span>
               <span className="cc-kpi-card__icon" aria-hidden="true">
                 <MessageSquare size={13} />
               </span>
@@ -494,12 +526,15 @@ export const CommandCenterStage: React.FC<CommandCenterStageProps> = ({
               <span className="cc-kpi-card__value">{recentThreads.length}</span>
               <span className="cc-kpi-card__meta">
                 {threadStats.running > 0
-                  ? `${threadStats.running} running · ${threadStats.unread} unread`
+                  ? t('ccKpiThreadsRunningUnread', {
+                      running: threadStats.running,
+                      unread: threadStats.unread,
+                    })
                   : threadStats.unread > 0
-                    ? `${threadStats.unread} unread`
+                    ? t('ccKpiThreadsUnread', { unread: threadStats.unread })
                     : recentThreads.length > 0
-                      ? 'Up to date'
-                      : 'No activity'}
+                      ? t('ccKpiThreadsUpToDate')
+                      : t('ccKpiThreadsNoActivity')}
               </span>
             </div>
           </div>
@@ -512,13 +547,13 @@ export const CommandCenterStage: React.FC<CommandCenterStageProps> = ({
               <div className="cc-panel__title-group">
                 <Activity size={15} className="cc-panel__icon" aria-hidden="true" />
                 <h2 id="cc-runs-heading" className="cc-panel__title">
-                  Live Subagent Runs
+                  {t('ccLiveRunsHeading')}
                 </h2>
               </div>
               <div className="cc-panel__header-meta">
                 {blockedRunsCount > 0 ? (
                   <span className="cc-count-pill cc-count-pill--warn">
-                    {blockedRunsCount} blocked
+                    {t('ccBlockedCount', { count: blockedRunsCount })}
                   </span>
                 ) : null}
                 <span className="cc-count-pill">{activeRunsCount}</span>
@@ -546,10 +581,8 @@ export const CommandCenterStage: React.FC<CommandCenterStageProps> = ({
                   <span className="cc-empty__icon" aria-hidden="true">
                     <Activity size={16} />
                   </span>
-                  <p className="cc-empty__title">No active subagent runs right now</p>
-                  <p className="cc-empty__desc">
-                    Delegated workers, parallel tasks, and approval gates will appear here as they run.
-                  </p>
+                  <p className="cc-empty__title">{t('ccRunsEmptyTitle')}</p>
+                  <p className="cc-empty__desc">{t('ccRunsEmptyDesc')}</p>
                 </div>
               )}
             </div>
@@ -561,7 +594,7 @@ export const CommandCenterStage: React.FC<CommandCenterStageProps> = ({
                 <div className="cc-panel__title-group">
                   <Gauge size={15} className="cc-panel__icon" aria-hidden="true" />
                   <h2 id="cc-quotas-heading" className="cc-panel__title">
-                    Provider Quotas
+                    {t('ccProviderQuotasHeading')}
                   </h2>
                 </div>
                 <div className="cc-panel__header-meta">
@@ -586,7 +619,7 @@ export const CommandCenterStage: React.FC<CommandCenterStageProps> = ({
                       onClick={() => void refreshQuotas()}
                       disabled={loadingQuotas}
                     >
-                      Retry
+                      {t('commonRetry')}
                     </button>
                   </div>
                 ) : null}
@@ -612,15 +645,20 @@ export const CommandCenterStage: React.FC<CommandCenterStageProps> = ({
                                 {card.providerLabel}
                               </span>
                               <span className={`cc-quota-tone cc-quota-tone--${card.tone}`}>
-                                {formatQuotaToneLabel(card.tone)}
+                                {formatQuotaToneLabel(card.tone, locale)}
                               </span>
                             </div>
                             <span className="cc-quota-card__reset">
                               {card.resetLabel
-                                ? `Resets in ${card.resetLabel}`
+                                ? t('ccResetsIn', { reset: card.resetLabel })
                                 : card.windowCount > 0
-                                  ? pluralize(card.windowCount, 'window', 'windows')
-                                  : 'Quota synced'}
+                                  ? pluralizeKey(
+                                      card.windowCount,
+                                      'quotasWindowOne',
+                                      'quotasWindowMany',
+                                      locale,
+                                    )
+                                  : t('ccQuotaSynced')}
                             </span>
                           </div>
                         </div>
@@ -643,10 +681,8 @@ export const CommandCenterStage: React.FC<CommandCenterStageProps> = ({
                     <span className="cc-empty__icon" aria-hidden="true">
                       <Gauge size={16} />
                     </span>
-                    <p className="cc-empty__title">No connected provider quotas</p>
-                    <p className="cc-empty__desc">
-                      Connect a subscription provider or refresh quotas to monitor headroom.
-                    </p>
+                    <p className="cc-empty__title">{t('ccQuotasEmptyTitle')}</p>
+                    <p className="cc-empty__desc">{t('ccQuotasEmptyDesc')}</p>
                   </div>
                 ) : null}
               </div>
@@ -657,7 +693,7 @@ export const CommandCenterStage: React.FC<CommandCenterStageProps> = ({
                 <div className="cc-panel__title-group">
                   <MessageSquare size={15} className="cc-panel__icon" aria-hidden="true" />
                   <h2 id="cc-threads-heading" className="cc-panel__title">
-                    Recent Threads
+                    {t('ccRecentThreadsHeading')}
                   </h2>
                 </div>
                 <div className="cc-panel__header-meta">
@@ -669,7 +705,7 @@ export const CommandCenterStage: React.FC<CommandCenterStageProps> = ({
                 {recentThreads.length > 0 ? (
                   <div className="cc-thread-list">
                     {recentThreads.map((thread) => {
-                      const timeLabel = formatRelativeTime(thread.updatedAt);
+                      const timeLabel = formatRelativeTime(thread.updatedAt, locale);
                       const isThreadSelected =
                         inspectedTarget?.kind === 'thread' && inspectedTarget.id === thread.id;
                       return (
@@ -701,12 +737,12 @@ export const CommandCenterStage: React.FC<CommandCenterStageProps> = ({
                               <span className="cc-ws-pill">{thread.workspaceName}</span>
                               {thread.isRunning ? (
                                 <span className="cc-thread-tag cc-thread-tag--running">
-                                  Running
+                                  {t('ccStatusRunning')}
                                 </span>
                               ) : null}
                               {thread.unread ? (
                                 <span className="cc-thread-tag cc-thread-tag--unread">
-                                  Unread
+                                  {t('ccStatusUnread')}
                                 </span>
                               ) : null}
                               {timeLabel ? (
@@ -728,10 +764,8 @@ export const CommandCenterStage: React.FC<CommandCenterStageProps> = ({
                     <span className="cc-empty__icon" aria-hidden="true">
                       <MessageSquare size={16} />
                     </span>
-                    <p className="cc-empty__title">No recent threads yet</p>
-                    <p className="cc-empty__desc">
-                      Active workspace conversations will surface here for quick jump access.
-                    </p>
+                    <p className="cc-empty__title">{t('ccThreadsEmptyTitle')}</p>
+                    <p className="cc-empty__desc">{t('ccThreadsEmptyDesc')}</p>
                   </div>
                 )}
               </div>

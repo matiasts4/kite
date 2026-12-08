@@ -20,6 +20,8 @@ import { SidebarContextMenu } from '../../sidebar/SidebarFooter';
 import type { ContextMenuState, MenuItem } from '../../sidebar/types';
 import { getRevealTitle } from './CodeEditorPane';
 import { formatByteSize } from './MediaPreviewPane';
+import { translate, useMessages } from '../../../lib/i18n';
+import { filesDiffsMessages } from '../../../lib/i18n/messages/filesDiffs';
 
 export interface FlatTreeItem {
   entry: FilesEntry;
@@ -150,6 +152,7 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
   onRenameEntry,
   onDeleteEntry,
 }) => {
+  const { locale, t } = useMessages(filesDiffsMessages);
   const treeButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const inlineInputRef = useRef<HTMLInputElement | null>(null);
   const lastScrolledRevealNonceRef = useRef<number>(0);
@@ -274,7 +277,7 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
       setInlineDraft('');
     } catch (err: unknown) {
       const errObj = err as { message?: string };
-      setActionError(errObj?.message || 'Could not create entry');
+      setActionError(errObj?.message || translate(filesDiffsMessages, 'errCreateEntry'));
     } finally {
       setMutating(false);
     }
@@ -295,7 +298,7 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
       setInlineDraft('');
     } catch (err: unknown) {
       const errObj = err as { message?: string };
-      setActionError(errObj?.message || 'Could not rename entry');
+      setActionError(errObj?.message || translate(filesDiffsMessages, 'errRenameEntry'));
     } finally {
       setMutating(false);
     }
@@ -314,7 +317,7 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
       setPendingDelete(null);
     } catch (err: unknown) {
       const errObj = err as { message?: string };
-      setActionError(errObj?.message || 'Could not delete entry');
+      setActionError(errObj?.message || translate(filesDiffsMessages, 'errDeleteEntryGeneric'));
     } finally {
       setMutating(false);
     }
@@ -327,7 +330,7 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
     depth: number
   ) => {
     const isDir = entry.kind === 'directory';
-    const revealTitle = getRevealTitle();
+    const revealTitle = getRevealTitle(locale);
 
     const primaryActions: MenuItem[] = [
       {
@@ -343,7 +346,7 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
     if (!isDir) {
       primaryActions.push({
         id: 'open-default-app',
-        title: 'Open with Default App',
+        title: t('openWithDefaultApp'),
         icon: <ExternalLinkIcon size={14} />,
         action: () => {
           onOpenDefaultApp?.(relativePath);
@@ -356,13 +359,13 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
       editActions.push(
         {
           id: 'new-file',
-          title: 'New File',
+          title: t('newFileTitle'),
           icon: <FilePlusIcon size={14} />,
           action: () => startCreate(entry.entryId, relativePath, 'file', depth + 1),
         },
         {
           id: 'new-folder',
-          title: 'New Folder',
+          title: t('newFolderTitle'),
           icon: <FolderPlusIcon size={14} />,
           action: () => startCreate(entry.entryId, relativePath, 'directory', depth + 1),
         }
@@ -371,7 +374,7 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
     if (mutationsAllowed && onRenameEntry) {
       editActions.push({
         id: 'rename-entry',
-        title: 'Rename',
+        title: t('rename'),
         icon: <PencilIcon size={14} />,
         action: () => startRename(entry, relativePath),
       });
@@ -379,7 +382,7 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
     if (mutationsAllowed && onDeleteEntry) {
       editActions.push({
         id: 'delete-entry',
-        title: 'Delete',
+        title: t('delete'),
         icon: <TrashIcon size={14} />,
         action: () => {
           setActionError(null);
@@ -393,7 +396,7 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
     const secondaryActions: MenuItem[] = [
       {
         id: 'copy-relative-path',
-        title: 'Copy Relative Path',
+        title: t('copyRelativePathTitle'),
         icon: <CopyIcon size={14} />,
         action: () => {
           void navigator.clipboard?.writeText(relativePath).catch((err) => {
@@ -546,8 +549,8 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
           ref={inlineInputRef}
           type="text"
           className="files-tree-inline-input"
-          aria-label={pendingCreate.kind === 'directory' ? 'New folder name' : 'New file name'}
-          placeholder={pendingCreate.kind === 'directory' ? 'folder-name' : 'filename.ts'}
+          aria-label={pendingCreate.kind === 'directory' ? t('newFolderNameAria') : t('newFileNameAria')}
+          placeholder={pendingCreate.kind === 'directory' ? t('newFolderPlaceholder') : t('newFilePlaceholder')}
           value={inlineDraft}
           disabled={mutating}
           onChange={(e) => setInlineDraft(e.target.value)}
@@ -582,7 +585,7 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
             className="files-tree-notice"
             style={{ paddingLeft: `${depth * 14 + 20}px` }}
           >
-            Reading…
+            {t('readingEllipsis')}
           </div>
         );
       }
@@ -596,14 +599,14 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
 
     if (visibleEntries.length === 0 && (!pendingCreate || pendingCreate.parentEntryId !== parentId)) {
       if (depth === 0 && queryLower) {
-        return <div className="files-tree-notice">No matching files</div>;
+        return <div className="files-tree-notice">{t('noMatchingFiles')}</div>;
       }
       return (
         <div
           className="files-tree-notice"
           style={{ paddingLeft: `${depth * 14 + 20}px` }}
         >
-          Empty
+          {t('emptyFolder')}
         </div>
       );
     }
@@ -654,7 +657,7 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
                     ref={inlineInputRef}
                     type="text"
                     className="files-tree-inline-input"
-                    aria-label={`Rename ${entry.displayName}`}
+                    aria-label={t('renameEntryAria', { name: entry.displayName })}
                     value={inlineDraft}
                     disabled={mutating}
                     onChange={(e) => setInlineDraft(e.target.value)}
@@ -763,7 +766,7 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
   return (
     <>
       <section
-        aria-label={`${rootEntry?.displayName || 'Workspace'} files`}
+        aria-label={t('workspaceFilesAria', { name: rootEntry?.displayName || t('workspaceFallback') })}
         className="files-tree-panel"
         style={{ width: `${treeWidth}px`, minWidth: '150px' }}
       >
@@ -774,8 +777,8 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
               <input
                 type="text"
                 className="files-tree-search-input"
-                aria-label="Filter files"
-                placeholder="Filter files…"
+                aria-label={t('filterFilesAria')}
+                placeholder={t('filterFilesPlaceholder')}
                 value={filterQuery}
                 onChange={(e) => setFilterQuery(e.target.value)}
                 onKeyDown={(e) => {
@@ -789,7 +792,7 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
                 <button
                   type="button"
                   className="files-tree-search-clear"
-                  aria-label="Clear filter"
+                  aria-label={t('clearFilterAria')}
                   onClick={() => setFilterQuery('')}
                 >
                   <CloseIcon size={9} />
@@ -801,8 +804,8 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
                 <button
                   type="button"
                   className="files-tree-action-btn"
-                  aria-label="New file"
-                  title="New file"
+                  aria-label={t('newFileLowerAria')}
+                  title={t('newFileLowerAria')}
                   onClick={() =>
                     startCreate(targetCreateParentId, activeFolderPath, 'file', targetCreateDepth)
                   }
@@ -812,8 +815,8 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
                 <button
                   type="button"
                   className="files-tree-action-btn"
-                  aria-label="New folder"
-                  title="New folder"
+                  aria-label={t('newFolderLowerAria')}
+                  title={t('newFolderLowerAria')}
                   onClick={() =>
                     startCreate(
                       targetCreateParentId,
@@ -840,10 +843,11 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
           <div
             className="files-tree-confirm-bar"
             role="alertdialog"
-            aria-label={`Confirm delete ${pendingDelete.entry.displayName}`}
+            aria-label={t('confirmDeleteAria', { name: pendingDelete.entry.displayName })}
           >
             <span>
-              Delete <strong>{pendingDelete.entry.displayName}</strong> permanently?
+              {t('deletePermanentlyPrefix')} <strong>{pendingDelete.entry.displayName}</strong>{' '}
+              {t('deletePermanentlySuffix')}
             </span>
             <div className="files-tree-confirm-actions">
               <button
@@ -852,7 +856,7 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
                 onClick={() => setPendingDelete(null)}
                 disabled={mutating}
               >
-                Cancel
+                {t('cancel')}
               </button>
               <button
                 type="button"
@@ -860,7 +864,7 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
                 onClick={() => void confirmDelete()}
                 disabled={mutating}
               >
-                {mutating ? 'Deleting…' : 'Delete'}
+                {mutating ? t('deletingEllipsis') : t('delete')}
               </button>
             </div>
           </div>
@@ -869,15 +873,15 @@ export const FilesTreePanel: React.FC<FilesTreePanelProps> = ({
         <div
           className="files-tree scroll-quiet"
           role="tree"
-          aria-label="Files and folders"
+          aria-label={t('filesAndFoldersAria')}
           tabIndex={0}
         >
           {rootEntry ? (
             renderTreeEntries(rootEntry.entryId, 0)
           ) : loading ? (
-            <div className="files-tree-notice">Loading workspace…</div>
+            <div className="files-tree-notice">{t('loadingWorkspaceEllipsis')}</div>
           ) : (
-            <div className="files-tree-notice">No files available</div>
+            <div className="files-tree-notice">{t('noFilesAvailable')}</div>
           )}
         </div>
       </section>

@@ -51,6 +51,8 @@ import {
   VIEW_STORAGE_KEY,
 } from './tickets/ticketStorage';
 import type { AgentProfile, Workspace } from '../../types';
+import { translate, useMessages } from '../../lib/i18n';
+import { ticketsPromptsWorkspacesMessages } from '../../lib/i18n/messages/ticketsPromptsWorkspaces';
 
 export type { TicketIssue, TicketState, TicketPriority, TaskExecutionRun };
 export {
@@ -74,6 +76,7 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
   workspaces = [],
   selectedWorkspaceId = null,
 }) => {
+  const { t } = useMessages(ticketsPromptsWorkspacesMessages);
   // State for issues: loaded from local storage cache, synchronized with ticket_snapshot
   const [issues, setIssues] = useState<TicketIssue[]>(() => readStoredIssues());
   const [labels, setLabels] = useState<TicketLabel[]>(() => readStoredLabels());
@@ -157,7 +160,7 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
                 ? crypto.randomUUID()
                 : 'temp-id'),
             revision: it.revision ?? 1,
-            title: it.title || 'Untitled Task',
+            title: it.title || translate(ticketsPromptsWorkspacesMessages, 'untitledTask'),
             description: it.description || '',
             state: (it.state as TicketState) || 'To Do',
             priority: (it.priority as TicketPriority) || 'Medium',
@@ -438,7 +441,7 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
         prev.map((c) => ({ ...c, revokedAt: new Date().toISOString() }))
       );
       setConfirmRestoreBackup(false);
-      setNoticeMessage('Restored the previous saved version of local tasks.');
+      setNoticeMessage(t('ticketsNoticeRestoredBackup'));
     } catch {
       setConfirmRestoreBackup(false);
     } finally {
@@ -466,7 +469,7 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
   );
 
   return (
-    <section aria-label="Tasks" className="pane tickets-pane">
+    <section aria-label={t('tasksModuleTitle')} className="pane tickets-pane">
       {/* Header */}
       <TicketsHeaderBar
         activeView={activeView}
@@ -500,14 +503,14 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
       {confirmRestoreBackup ? (
         <div className="tickets-notice tickets-notice--confirm">
           <span>
-            Restore the previous saved version? The current file is preserved. Newer edits will leave the active workspace and MCP connections will be revoked.
+            {t('ticketsRestoreConfirmPrompt')}
           </span>
           <button
             type="button"
             className="secondary-button action-button--row"
             onClick={() => setConfirmRestoreBackup(false)}
           >
-            Cancel restore
+            {t('ticketsRestoreCancel')}
           </button>
           <button
             type="button"
@@ -515,7 +518,7 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
             disabled={busy}
             onClick={() => void handleRecoverBackup()}
           >
-            Restore previous version
+            {t('ticketsRestoreConfirm')}
           </button>
         </div>
       ) : null}
@@ -637,7 +640,7 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
           onClose={() => setDispatchIssue(null)}
           onDispatched={(taskId, agentName) => {
             setDispatchIssue(null);
-            setNoticeMessage(`Dispatched ${taskId} to ${agentName}.`);
+            setNoticeMessage(t('ticketsNoticeDispatched', { taskId, agentName }));
             setSelectedIssueId(taskId);
             void fetchSnapshots();
           }}

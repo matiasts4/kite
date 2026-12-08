@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { SystemResourceBadge } from './SystemResourceBadge';
 import {
   isBrowserGloballyOccluded,
   resetBrowserOcclusionForTests,
 } from '../../lib/browserOcclusion';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 
 const { mockCoreInvoke } = vi.hoisted(() => ({
   mockCoreInvoke: vi.fn(),
@@ -496,5 +497,37 @@ describe('SystemResourceBadge & SystemResourcePopover', () => {
     await waitFor(() => {
       expect(isBrowserGloballyOccluded()).toBe(false);
     });
+  });
+
+  it('switches SystemResourceBadge and SystemResourcePopover copy live between English and Spanish', async () => {
+    resetAppLocaleForTests('en');
+    try {
+      const user = userEvent.setup();
+      render(<SystemResourceBadge />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('system-resource-ram-value')).toHaveTextContent('480 MB');
+      });
+
+      await user.click(screen.getByTestId('system-resource-badge'));
+      await screen.findByRole(
+        'dialog',
+        { name: /system and application resource monitor/i },
+        { timeout: 5000 }
+      );
+      expect(screen.getByText('Resource Monitor')).toBeInTheDocument();
+
+      act(() => {
+        setAppLocale('es');
+      });
+
+      expect(
+        screen.getByRole('dialog', { name: /monitor de recursos del sistema y la aplicación/i })
+      ).toBeInTheDocument();
+      expect(screen.getByText('Monitor de recursos')).toBeInTheDocument();
+      expect(screen.getByRole('tab', { name: 'Resumen' })).toBeInTheDocument();
+    } finally {
+      resetAppLocaleForTests();
+    }
   });
 });

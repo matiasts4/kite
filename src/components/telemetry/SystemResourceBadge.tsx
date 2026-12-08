@@ -12,6 +12,8 @@ import {
 import { usePresence } from '../../motion/usePresence';
 import { useBrowserOverlayOcclusion } from '../../lib/browserOcclusion';
 import { Icon } from '../ui/Icon';
+import { useMessages } from '../../lib/i18n';
+import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 
 const SystemResourcePopover = lazy(() =>
   import('./SystemResourcePopover').then((m) => ({ default: m.SystemResourcePopover }))
@@ -24,6 +26,7 @@ export interface SystemResourceBadgeProps {
 const MAX_HISTORY_POINTS = 24;
 
 export const SystemResourceBadge: React.FC<SystemResourceBadgeProps> = ({ className = '' }) => {
+  const { t } = useMessages(rightDockChromeMessages);
   const [snapshot, setSnapshot] = useState<SystemMetricsSnapshot | null>(null);
   const [history, setHistory] = useState<SystemMetricsHistoryPoint[]>([]);
   const [prefs, setPrefs] = useState(() => readSystemMetricsPreferences());
@@ -130,8 +133,16 @@ export const SystemResourceBadge: React.FC<SystemResourceBadgeProps> = ({ classN
   const dashOffset = circumference - (clampedPct / 100) * circumference;
 
   const tooltipText = snapshot
-    ? `App RAM Usage (Private): ${appRamFormatted} (Kite UI + Core: ${formatBytes(snapshot.memory.appCoreBytes)} · Terminals/Agents: ${formatBytes(snapshot.memory.appTerminalsBytes)} · ${snapshot.memory.appShareOfSystemPercent}% of system · Status: ${pressureTheme.label}) · CPU: ${snapshot.cpu.appUsagePercent.toFixed(1)}% · Free disk: ${formatBytes(snapshot.disk.availableBytes, 0)}. Click to open resource monitor.`
-    : 'Loading RAM usage and system resources...';
+    ? t('telemetryBadgeTooltip', {
+        appRam: appRamFormatted,
+        coreRam: formatBytes(snapshot.memory.appCoreBytes),
+        termRam: formatBytes(snapshot.memory.appTerminalsBytes),
+        sharePct: snapshot.memory.appShareOfSystemPercent,
+        status: pressureTheme.label,
+        cpuPct: snapshot.cpu.appUsagePercent.toFixed(1),
+        freeDisk: formatBytes(snapshot.disk.availableBytes, 0),
+      })
+    : t('telemetryBadgeLoading');
 
   return (
     <div

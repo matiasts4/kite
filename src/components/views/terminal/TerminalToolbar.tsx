@@ -1,5 +1,7 @@
 import React from 'react';
 import { type TerminalAppearancePrefs } from '../../../lib/terminalAppearancePrefs';
+import { useMessages } from '../../../lib/i18n';
+import { codeTerminalMessages } from '../../../lib/i18n/messages/codeTerminal';
 import {
   CloseIcon,
   FolderIcon,
@@ -43,32 +45,33 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
   onLaunch,
   onClose,
 }) => {
+  const { t } = useMessages(codeTerminalMessages);
   return (
     <header className="terminal-toolbar">
       <div className="terminal-toolbar__left">
         <div className="terminal-toolbar__icon">
           <TerminalIcon size={14} />
         </div>
-        <span className="terminal-toolbar__title">{customTitle || oscTitle || 'ConPTY Terminal'}</span>
-        <span className="terminal-session-badge" title={sessionId || 'Idle session'}>
-          {sessionId ? `[${sessionId}]` : '[Idle]'}
+        <span className="terminal-toolbar__title">{customTitle || oscTitle || t('conptyTerminalTitle')}</span>
+        <span className="terminal-session-badge" title={sessionId || t('idleSessionTitle')}>
+          {sessionId ? `[${sessionId}]` : t('idleSessionTag')}
         </span>
         <span className={`terminal-status-pill terminal-status-pill--${status}`}>
           <span className="terminal-status-dot" />
           <span>
             {status === 'running'
-              ? 'Active'
+              ? t('statusActive')
               : status === 'connecting'
-              ? 'Connecting'
+              ? t('statusConnecting')
               : status === 'exited'
-              ? `Exited (${exitCode ?? 0})`
+              ? t('statusExitedWithCode', { code: exitCode ?? 0 })
               : status === 'terminated'
-              ? 'Terminated'
-              : 'Idle'}
+              ? t('statusTerminated')
+              : t('statusIdle')}
           </span>
         </span>
         {workspaceId && (
-          <span className="terminal-workspace-tag" title={`Workspace: ${workspaceId}`}>
+          <span className="terminal-workspace-tag" title={t('workspaceTagTitle', { workspaceId })}>
             <FolderIcon size={11} />
             <span>{workspaceId}</span>
           </span>
@@ -76,12 +79,14 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
       </div>
 
       <div className="terminal-toolbar__right">
+        {/* kite-design-ok: pre-existing compact engine picker preserved during i18n rollout expires=2027-06-01 */}
         <select
           value={engine}
           onChange={(e) => setEngine(e.target.value)}
           disabled={status === 'running' || status === 'connecting'}
           className="terminal-engine-select"
-          title="Select Terminal Shell Engine"
+          title={t('selectTerminalShellEngineTitle')}
+          aria-label={t('selectTerminalShellEngineTitle')}
         >
           <option value="powershell">PowerShell</option>
           <option value="gentle-shell">Gentle Shell</option>
@@ -94,11 +99,11 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
         <button
           onClick={onClear}
           className="terminal-btn terminal-btn--ghost"
-          title="Clear Terminal Output"
+          title={t('clearTerminalOutputTitle')}
           type="button"
         >
           <TrashIcon size={13} />
-          <span>Clear</span>
+          <span>{t('clearLabel')}</span>
         </button>
 
         {status === 'running' ? (
@@ -106,20 +111,20 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
             <button
               onClick={onRestart}
               className="terminal-btn terminal-btn--secondary"
-              title="Restart Terminal Session"
+              title={t('restartTerminalSessionTitle')}
               type="button"
             >
               <RotateCwIcon size={13} />
-              <span>Restart</span>
+              <span>{t('restart')}</span>
             </button>
             <button
               onClick={onTerminate}
               className="terminal-btn terminal-btn--danger"
-              title="Terminate Terminal Session"
+              title={t('terminateTerminalSessionTitle')}
               type="button"
             >
               <SquareIcon size={13} />
-              <span>Terminate</span>
+              <span>{t('terminateLabel')}</span>
             </button>
           </>
         ) : (
@@ -127,18 +132,18 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
             onClick={onLaunch}
             disabled={status === 'connecting'}
             className="terminal-btn terminal-btn--primary"
-            title="Launch Terminal Session"
+            title={t('launchTerminalSessionTitle')}
             type="button"
           >
             {status === 'connecting' ? (
               <>
                 <SpinnerIcon size={13} />
-                <span>Starting...</span>
+                <span>{t('startingEllipsis')}</span>
               </>
             ) : (
               <>
                 <PlayIcon size={13} />
-                <span>Launch</span>
+                <span>{t('launchLabel')}</span>
               </>
             )}
           </button>
@@ -148,7 +153,8 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
           <button
             onClick={onClose}
             className="terminal-btn terminal-btn--ghost terminal-btn--icon-only"
-            title="Close Terminal Pane"
+            title={t('closeTerminalPaneTitle')}
+            aria-label={t('closeTerminalPaneTitle')}
             type="button"
           >
             <CloseIcon size={11} />

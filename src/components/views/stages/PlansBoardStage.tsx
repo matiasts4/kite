@@ -27,6 +27,11 @@ import {
 } from '../../../lib/stages/plansBoardData';
 import { openPanelInRegion } from '../../../lib/panels/panelCommands';
 import { OPEN_RIGHT_DOCK_FILE_EVENT } from '../../../lib/filePreviewNav';
+import { useMessages } from '../../../lib/i18n';
+import {
+  browserMarketplacePanelsMessages,
+  type BrowserMarketplacePanelsMessageKey,
+} from '../../../lib/i18n/messages/browserMarketplacePanels';
 import './plans-board-stage.css';
 
 export interface PlansBoardStageProps {
@@ -39,36 +44,39 @@ export interface PlansBoardStageProps {
 
 interface ColumnConfig {
   id: PlanBoardColumnId;
-  title: string;
-  emptyTitle: string;
-  emptyHint: string;
+  titleKey: BrowserMarketplacePanelsMessageKey;
+  emptyTitleKey: BrowserMarketplacePanelsMessageKey;
+  emptyHintKey: BrowserMarketplacePanelsMessageKey;
 }
 
 const COLUMNS: readonly ColumnConfig[] = [
   {
     id: 'pending',
-    title: 'Pending',
-    emptyTitle: 'No pending items',
-    emptyHint: 'Queued tasks and upcoming spec checklists will appear here.',
+    titleKey: 'pbColPendingTitle',
+    emptyTitleKey: 'pbColPendingEmptyTitle',
+    emptyHintKey: 'pbColPendingEmptyHint',
   },
   {
     id: 'in-progress',
-    title: 'In Progress',
-    emptyTitle: 'Nothing in progress',
-    emptyHint: 'Active tasks and partially completed specs move into this lane.',
+    titleKey: 'pbColInProgressTitle',
+    emptyTitleKey: 'pbColInProgressEmptyTitle',
+    emptyHintKey: 'pbColInProgressEmptyHint',
   },
   {
     id: 'done',
-    title: 'Done',
-    emptyTitle: 'No completed items yet',
-    emptyHint: 'Finished tasks and verified specs collect here as work closes.',
+    titleKey: 'pbColDoneTitle',
+    emptyTitleKey: 'pbColDoneEmptyTitle',
+    emptyHintKey: 'pbColDoneEmptyHint',
   },
 ];
 
-const SOURCE_OPTIONS: ReadonlyArray<{ id: PlanBoardSourceFilter; label: string }> = [
-  { id: 'all', label: 'All' },
-  { id: 'ticket', label: 'Tasks' },
-  { id: 'spec', label: 'Specs' },
+const SOURCE_OPTIONS: ReadonlyArray<{
+  id: PlanBoardSourceFilter;
+  labelKey: BrowserMarketplacePanelsMessageKey;
+}> = [
+  { id: 'all', labelKey: 'pbSourceAll' },
+  { id: 'ticket', labelKey: 'pbSourceTasks' },
+  { id: 'spec', labelKey: 'pbSourceSpecs' },
 ];
 
 function deriveWorkspaceLabel(
@@ -106,6 +114,7 @@ interface PlanCardProps {
 }
 
 function PlanBoardCard({ item, isSelected, onSelectCard, onOpenThread }: PlanCardProps) {
+  const { t } = useMessages(browserMarketplacePanelsMessages);
   const hasChecks = item.totalChecks > 0;
   const pct = clampProgressPercent(item.completedChecks, item.totalChecks);
   const isComplete = hasChecks && item.completedChecks >= item.totalChecks;
@@ -135,12 +144,12 @@ function PlanBoardCard({ item, isSelected, onSelectCard, onOpenThread }: PlanCar
           {item.source === 'ticket' ? (
             <>
               <CheckSquare size={11} aria-hidden="true" />
-              Task
+              {t('pbBadgeTask')}
             </>
           ) : (
             <>
               <FileText size={11} aria-hidden="true" />
-              Spec
+              {t('pbBadgeSpec')}
             </>
           )}
         </span>
@@ -161,7 +170,10 @@ function PlanBoardCard({ item, isSelected, onSelectCard, onOpenThread }: PlanCar
         <div className="plans-board__progress">
           <div className="plans-board__progress-header">
             <span>
-              {item.completedChecks}/{item.totalChecks} checks
+              {t('pbChecksCount', {
+                done: item.completedChecks,
+                total: item.totalChecks,
+              })}
             </span>
             <span>{pct}%</span>
           </div>
@@ -171,7 +183,7 @@ function PlanBoardCard({ item, isSelected, onSelectCard, onOpenThread }: PlanCar
                 isComplete ? ' plans-board__progress-fill--done' : ''
               }`}
               role="progressbar"
-              aria-label={`${item.title} checklist progress`}
+              aria-label={t('pbChecklistProgressAria', { title: item.title })}
               aria-valuemin={0}
               aria-valuemax={item.totalChecks}
               aria-valuenow={Math.min(item.completedChecks, item.totalChecks)}
@@ -210,7 +222,7 @@ function PlanBoardCard({ item, isSelected, onSelectCard, onOpenThread }: PlanCar
             disabled={!onOpenThread}
           >
             <MessageSquare size={12} aria-hidden="true" />
-            Open thread
+            {t('commonOpenThread')}
           </button>
         </div>
       )}
@@ -225,6 +237,7 @@ export function PlansBoardStage({
   onOpenCommandCenter,
   onCloseStage,
 }: PlansBoardStageProps) {
+  const { t } = useMessages(browserMarketplacePanelsMessages);
   const { columns, totalCount, loading, error, refresh } = usePlansBoardData(workspacePath);
   const [searchQuery, setSearchQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<PlanBoardSourceFilter>('all');
@@ -357,7 +370,7 @@ export function PlansBoardStage({
           <span className="plans-board__emblem" aria-hidden="true">
             <FolderKanban size={15} />
           </span>
-          <h1 className="plans-board__title">Plans &amp; Tasks Board</h1>
+          <h1 className="plans-board__title">{t('pbTitle')}</h1>
           {workspaceLabel && (
             <span
               className="plans-board__workspace-pill"
@@ -373,8 +386,8 @@ export function PlansBoardStage({
             data-testid="plans-board-total-badge"
           >
             {hasActiveFilters
-              ? `${filteredCount} / ${totalCount} ${totalCount === 1 ? 'item' : 'items'}`
-              : `${totalCount} ${totalCount === 1 ? 'item' : 'items'}`}
+              ? `${filteredCount} / ${totalCount} ${t(totalCount === 1 ? 'pbItemOne' : 'pbItemMany')}`
+              : `${totalCount} ${t(totalCount === 1 ? 'pbItemOne' : 'pbItemMany')}`}
           </span>
         </div>
 
@@ -386,7 +399,7 @@ export function PlansBoardStage({
               onClick={onOpenCommandCenter}
             >
               <Activity size={13} aria-hidden="true" />
-              Command Center
+              {t('commonCommandCenter')}
             </button>
           )}
 
@@ -395,14 +408,14 @@ export function PlansBoardStage({
             className="plans-board__action-btn"
             onClick={() => void refresh()}
             disabled={loading}
-            aria-label="Refresh plans board"
+            aria-label={t('pbRefreshAria')}
           >
             <RefreshCw
               size={13}
               className={loading ? 'plans-board__spin' : undefined}
               aria-hidden="true"
             />
-            Refresh
+            {t('commonRefresh')}
           </button>
 
           <button
@@ -411,7 +424,7 @@ export function PlansBoardStage({
             onClick={onCloseStage}
           >
             <ArrowLeft size={13} aria-hidden="true" />
-            Back to Workspace
+            {t('commonBackToWorkspace')}
           </button>
         </div>
       </header>
@@ -425,15 +438,15 @@ export function PlansBoardStage({
               className="plans-board__search-input"
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
-              placeholder="Search tasks, specs, status, or path..."
-              aria-label="Search plans and tasks"
+              placeholder={t('pbSearchPlaceholder')}
+              aria-label={t('pbSearchAria')}
             />
             {searchQuery.length > 0 && (
               <button
                 type="button"
                 className="plans-board__search-clear"
                 onClick={() => setSearchQuery('')}
-                aria-label="Clear search"
+                aria-label={t('commonClearSearch')}
               >
                 <X size={13} aria-hidden="true" />
               </button>
@@ -443,7 +456,7 @@ export function PlansBoardStage({
           <div
             className="plans-board__segmented"
             role="group"
-            aria-label="Filter by source"
+            aria-label={t('pbSourceFilterAria')}
           >
             {SOURCE_OPTIONS.map((option) => {
               const active = sourceFilter === option.id;
@@ -455,7 +468,7 @@ export function PlansBoardStage({
                   aria-pressed={active}
                   onClick={() => setSourceFilter(option.id)}
                 >
-                  <span>{option.label}</span>
+                  <span>{t(option.labelKey)}</span>
                   <span className="plans-board__segment-count">
                     {sourceCounts[option.id]}
                   </span>
@@ -467,15 +480,13 @@ export function PlansBoardStage({
 
         {hasActiveFilters && (
           <div className="plans-board__toolbar-summary">
-            <span>
-              Showing {filteredCount} of {totalCount}
-            </span>
+            <span>{t('pbShowingOfTotal', { filtered: filteredCount, total: totalCount })}</span>
             <button
               type="button"
               className="plans-board__reset-btn"
               onClick={handleResetFilters}
             >
-              Reset filters
+              {t('commonResetFilters')}
             </button>
           </div>
         )}
@@ -498,7 +509,7 @@ export function PlansBoardStage({
             disabled={loading}
           >
             <RefreshCw size={12} aria-hidden="true" />
-            Retry
+            {t('commonRetry')}
           </button>
         </div>
       )}
@@ -508,7 +519,7 @@ export function PlansBoardStage({
           <>
             <div className="plans-board__loading-status" role="status">
               <Loader2 size={14} className="plans-board__spin" aria-hidden="true" />
-              <span>Loading tasks and specification plans...</span>
+              <span>{t('pbLoadingStatus')}</span>
             </div>
             <div className="plans-board__grid" aria-hidden="true">
               {COLUMNS.map((col) => (
@@ -519,7 +530,7 @@ export function PlansBoardStage({
                   <div className="plans-board__column-header">
                     <div className="plans-board__column-heading">
                       <span className="plans-board__column-dot" />
-                      <span className="plans-board__column-title">{col.title}</span>
+                      <span className="plans-board__column-title">{t(col.titleKey)}</span>
                     </div>
                     <span className="plans-board__column-count">—</span>
                   </div>
@@ -542,17 +553,18 @@ export function PlansBoardStage({
           <div className="plans-board__grid">
             {COLUMNS.map((col) => {
               const items = filteredColumns[col.id];
+              const colTitle = t(col.titleKey);
               return (
                 <section
                   key={col.id}
                   className={`plans-board__column plans-board__column--${col.id}`}
-                  aria-label={col.title}
+                  aria-label={colTitle}
                   data-testid={`plans-column-${col.id}`}
                 >
                   <div className="plans-board__column-header">
                     <div className="plans-board__column-heading">
                       <span className="plans-board__column-dot" aria-hidden="true" />
-                      <h2 className="plans-board__column-title">{col.title}</h2>
+                      <h2 className="plans-board__column-title">{colTitle}</h2>
                     </div>
                     <span
                       className="plans-board__column-count"
@@ -567,12 +579,14 @@ export function PlansBoardStage({
                       <div className="plans-board__column-empty">
                         <ColumnEmptyIcon columnId={col.id} />
                         <span className="plans-board__column-empty-title">
-                          {hasActiveFilters ? 'No matching items' : col.emptyTitle}
+                          {hasActiveFilters
+                            ? t('pbColFilteredEmptyTitle')
+                            : t(col.emptyTitleKey)}
                         </span>
                         <span className="plans-board__column-empty-hint">
                           {hasActiveFilters
-                            ? 'Try adjusting your search query or source filter.'
-                            : col.emptyHint}
+                            ? t('pbColFilteredEmptyHint')
+                            : t(col.emptyHintKey)}
                         </span>
                       </div>
                     ) : (

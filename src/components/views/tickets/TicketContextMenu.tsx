@@ -8,6 +8,11 @@ import {
   BotGlyph,
   ArchiveGlyph,
 } from './ticketIcons';
+import { useMessages } from '../../../lib/i18n';
+import {
+  getTicketStateLabel,
+  ticketsPromptsWorkspacesMessages,
+} from '../../../lib/i18n/messages/ticketsPromptsWorkspaces';
 
 export interface TicketContextMenuState {
   issue: TicketIssue;
@@ -32,6 +37,8 @@ export const TicketContextMenu: React.FC<TicketContextMenuProps> = ({
   onMoveIssue,
   onArchiveIssue,
 }) => {
+  const { locale, t } = useMessages(ticketsPromptsWorkspacesMessages);
+
   useEffect(() => {
     if (!contextMenu) return;
     const handleDown = (e: KeyboardEvent) => {
@@ -53,7 +60,7 @@ export const TicketContextMenu: React.FC<TicketContextMenuProps> = ({
       />
       <div
         role="menu"
-        aria-label="Task actions"
+        aria-label={t('ticketsTaskActionsAria')}
         className="ui-menu scroll-quiet"
         style={{
           left: `${Math.min(contextMenu.x, window.innerWidth - 220)}px`,
@@ -75,7 +82,7 @@ export const TicketContextMenu: React.FC<TicketContextMenuProps> = ({
             <ExternalOpenGlyph size={13} />
           </span>
           <span className="ui-menu__label">
-            <span className="ui-menu__row-title">Open</span>
+            <span className="ui-menu__row-title">{t('ticketsActionOpen')}</span>
           </span>
         </div>
 
@@ -106,7 +113,7 @@ export const TicketContextMenu: React.FC<TicketContextMenuProps> = ({
             <SendGlyph size={13} />
           </span>
           <span className="ui-menu__label">
-            <span className="ui-menu__row-title">Send to Thread composer</span>
+            <span className="ui-menu__row-title">{t('ticketsActionSendToComposer')}</span>
           </span>
         </div>
 
@@ -124,14 +131,14 @@ export const TicketContextMenu: React.FC<TicketContextMenuProps> = ({
             <BotGlyph size={13} />
           </span>
           <span className="ui-menu__label">
-            <span className="ui-menu__row-title">Dispatch to agent…</span>
+            <span className="ui-menu__row-title">{t('ticketsActionDispatchToAgent')}</span>
           </span>
         </div>
 
         <div aria-hidden="true" className="ui-menu__rule" />
 
         <div className="ui-menu__heading" role="presentation">
-          Move to
+          {t('ticketsActionMoveTo')}
         </div>
         {COLUMNS.map((col) => {
           const disabled = contextMenu.issue.state === col;
@@ -153,7 +160,7 @@ export const TicketContextMenu: React.FC<TicketContextMenuProps> = ({
                 <StateGlyph state={col} size={13} />
               </span>
               <span className="ui-menu__label">
-                <span className="ui-menu__row-title">{col}</span>
+                <span className="ui-menu__row-title">{getTicketStateLabel(col, locale)}</span>
               </span>
             </div>
           );
@@ -176,7 +183,7 @@ export const TicketContextMenu: React.FC<TicketContextMenuProps> = ({
                 <ArchiveGlyph size={13} />
               </span>
               <span className="ui-menu__label">
-                <span className="ui-menu__row-title">Archive task</span>
+                <span className="ui-menu__row-title">{t('ticketsActionArchive')}</span>
               </span>
             </div>
           </>

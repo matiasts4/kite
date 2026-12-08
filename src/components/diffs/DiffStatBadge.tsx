@@ -1,4 +1,6 @@
 import React from 'react';
+import { useMessages } from '../../lib/i18n';
+import { filesDiffsMessages } from '../../lib/i18n/messages/filesDiffs';
 
 export interface DiffStatBadgeProps {
   additions: number;
@@ -21,6 +23,7 @@ export const DiffStatBadge: React.FC<DiffStatBadgeProps> = ({
   showZero = false,
   title,
 }) => {
+  const { t } = useMessages(filesDiffsMessages);
   if (!showZero && additions <= 0 && deletions <= 0) {
     return null;
   }
@@ -28,7 +31,7 @@ export const DiffStatBadge: React.FC<DiffStatBadgeProps> = ({
   return (
     <span
       className={`diffs-stat-badge ${compact ? 'diffs-stat-badge--compact' : ''} ${className}`.trim()}
-      title={title ?? `+${additions} additions, -${deletions} deletions`}
+      title={title ?? t('diffStatTitle', { additions, deletions })}
       aria-label={`+${additions} -${deletions}`}
     >
       {(additions > 0 || showZero) && (

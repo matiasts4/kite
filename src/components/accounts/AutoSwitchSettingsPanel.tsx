@@ -8,6 +8,8 @@ import type {
 } from '../../types';
 import { resolveOrderedAutoSwitchProfiles } from '../../lib/accounts/accountVaultStore';
 import { formatTimeUntil } from '../../lib/quota/useResetCountdownClock';
+import { translate, useMessages, type AppLocale } from '../../lib/i18n';
+import { settingsRuntimeMessages } from '../../lib/i18n/messages/settingsRuntime';
 
 export interface AutoSwitchPauseSummary {
   title: string;
@@ -16,7 +18,8 @@ export interface AutoSwitchPauseSummary {
 }
 
 export function formatAutoSwitchPauseMessage(
-  status: AutoSwitchRuntimeStatus
+  status: AutoSwitchRuntimeStatus,
+  locale?: AppLocale
 ): AutoSwitchPauseSummary {
   switch (status.pauseReason) {
     case 'ALL_ACCOUNTS_EXHAUSTED': {
@@ -29,51 +32,75 @@ export function formatAutoSwitchPauseMessage(
       const resetCountdown =
         resetMs != null && Number.isFinite(resetMs) ? formatTimeUntil(resetMs) : null;
       return {
-        title: 'Auto-cambio pausado: todas las cuentas en 0%',
+        title: translate(settingsRuntimeMessages, 'autoSwitchPauseExhaustedTitle', undefined, locale),
         detail: resetCountdown
-          ? `Próximo reset estimado en ${resetCountdown}.`
+          ? translate(
+              settingsRuntimeMessages,
+              'autoSwitchPauseExhaustedCountdown',
+              { countdown: resetCountdown },
+              locale
+            )
           : status.nextResetAt
-            ? `Próximo reset estimado: ${status.nextResetAt}.`
-            : 'Ninguna cuenta elegible tiene cuota disponible en este momento.',
+            ? translate(
+                settingsRuntimeMessages,
+                'autoSwitchPauseExhaustedAt',
+                { date: status.nextResetAt },
+                locale
+              )
+            : translate(settingsRuntimeMessages, 'autoSwitchPauseExhaustedDetail', undefined, locale),
         tone: 'warn',
       };
     }
     case 'CIRCUIT_BREAKER_PAUSED':
       return {
-        title: 'Auto-cambio pausado por seguridad',
-        detail: `${status.recentSwitchCount} rotaciones consecutivas alcanzaron el límite temporal.`,
+        title: translate(settingsRuntimeMessages, 'autoSwitchPauseCircuitTitle', undefined, locale),
+        detail: translate(
+          settingsRuntimeMessages,
+          'autoSwitchPauseCircuitDetail',
+          { count: status.recentSwitchCount },
+          locale
+        ),
         tone: 'error',
       };
     case 'IDE_PROCESS_BUSY':
       return {
-        title: 'Auto-cambio pausado: el IDE está abierto',
+        title: translate(settingsRuntimeMessages, 'autoSwitchPauseIdeTitle', undefined, locale),
         detail: status.baseAppTitles?.length
-          ? `Cierra ${status.baseAppTitles.join(', ')} y presiona Reanudar.`
-          : 'Cierra el IDE activo y presiona Reanudar para continuar.',
+          ? translate(
+              settingsRuntimeMessages,
+              'autoSwitchPauseIdeApps',
+              { apps: status.baseAppTitles.join(', ') },
+              locale
+            )
+          : translate(settingsRuntimeMessages, 'autoSwitchPauseIdeDetail', undefined, locale),
         tone: 'error',
       };
     case 'RESIDUAL_PROCESSES_BLOCKING':
       return {
-        title: 'Auto-cambio pausado: procesos residuales bloqueando',
+        title: translate(settingsRuntimeMessages, 'autoSwitchPauseResidualTitle', undefined, locale),
         detail:
           status.residualProcessCount && status.residualProcessCount > 0
-            ? `${status.residualProcessCount} proceso(s) secundarios de Antigravity bloquean la rotación.`
-            : 'Procesos secundarios de Antigravity impiden actualizar los archivos de sesión.',
+            ? translate(
+                settingsRuntimeMessages,
+                'autoSwitchPauseResidualCount',
+                { count: status.residualProcessCount },
+                locale
+              )
+            : translate(settingsRuntimeMessages, 'autoSwitchPauseResidualDetail', undefined, locale),
         tone: 'error',
       };
     case 'BUSY_TERMINALS_DEFERRED':
       return {
-        title: 'Auto-cambio en espera por terminales ocupadas',
-        detail:
-          'Existen turnos o terminales activas. Puedes esperar a que finalicen o reanudar manualmente.',
+        title: translate(settingsRuntimeMessages, 'autoSwitchPauseBusyTitle', undefined, locale),
+        detail: translate(settingsRuntimeMessages, 'autoSwitchPauseBusyDetail', undefined, locale),
         tone: 'warn',
       };
     default:
       return {
-        title: 'Auto-cambio pausado',
+        title: translate(settingsRuntimeMessages, 'autoSwitchPauseDefaultTitle', undefined, locale),
         detail:
           status.pauseReason ||
-          'Revisa el estado de tus cuentas y presiona Reanudar cuando estés listo.',
+          translate(settingsRuntimeMessages, 'autoSwitchPauseDefaultDetail', undefined, locale),
         tone: 'warn',
       };
   }
@@ -98,6 +125,7 @@ export const AutoSwitchStatusBanner: React.FC<AutoSwitchStatusBannerProps> = ({
   onResume,
   onCloseResidualProcesses,
 }) => {
+  const { locale, t } = useMessages(settingsRuntimeMessages);
   const inCooldown =
     !status.paused &&
     typeof status.cooldownUntilMs === 'number' &&
@@ -110,7 +138,7 @@ export const AutoSwitchStatusBanner: React.FC<AutoSwitchStatusBannerProps> = ({
     return null;
   }
 
-  const pauseCopy = status.paused ? formatAutoSwitchPauseMessage(status) : null;
+  const pauseCopy = status.paused ? formatAutoSwitchPauseMessage(status, locale) : null;
   const showCloseResidual =
     status.paused &&
     status.pauseReason === 'RESIDUAL_PROCESSES_BLOCKING' &&
@@ -138,7 +166,7 @@ export const AutoSwitchStatusBanner: React.FC<AutoSwitchStatusBannerProps> = ({
                 disabled={closingProcesses || resuming}
                 onClick={() => void onCloseResidualProcesses?.()}
               >
-                {closingProcesses ? 'Cerrando…' : 'Cerrar procesos Antigravity'}
+                {closingProcesses ? t('autoSwitchClosing') : t('autoSwitchCloseAntigravity')}
               </button>
             ) : null}
             {onResume ? (
@@ -148,7 +176,7 @@ export const AutoSwitchStatusBanner: React.FC<AutoSwitchStatusBannerProps> = ({
                 disabled={resuming || closingProcesses}
                 onClick={() => void onResume()}
               >
-                {resuming ? 'Reanudando…' : 'Reanudar'}
+                {resuming ? t('autoSwitchResuming') : t('autoSwitchResume')}
               </button>
             ) : null}
           </div>
@@ -158,9 +186,9 @@ export const AutoSwitchStatusBanner: React.FC<AutoSwitchStatusBannerProps> = ({
       {inCooldown ? (
         <div className="qt-banner qt-auto-banner" data-tone="warn">
           <div className="qt-auto-banner__copy">
-            <strong>Enfriamiento activo ({cooldownSeconds}s)</strong>
+            <strong>{t('autoSwitchCooldownTitle', { seconds: cooldownSeconds })}</strong>
             <span className="qt-auto-banner__detail">
-              Pausa breve tras una rotación reciente para evitar cambios en cascada.
+              {t('autoSwitchCooldownDesc')}
             </span>
           </div>
         </div>
@@ -171,11 +199,11 @@ export const AutoSwitchStatusBanner: React.FC<AutoSwitchStatusBannerProps> = ({
           <div className="qt-auto-banner__copy">
             <strong>
               {pendingCount === 1
-                ? '1 confirmación de cambio automático pendiente'
-                : `${pendingCount} confirmaciones de cambio automático pendientes`}
+                ? t('autoSwitchPendingOne')
+                : t('autoSwitchPendingMany', { count: pendingCount })}
             </strong>
             <span className="qt-auto-banner__detail">
-              Revisa Notificaciones para elegir modelo destino o confirmar el cambio.
+              {t('autoSwitchPendingDesc')}
             </span>
           </div>
         </div>
@@ -227,6 +255,7 @@ export const AutoSwitchSettingsPanel: React.FC<AutoSwitchSettingsPanelProps> = (
   onConfirmPending,
   onDismissPending,
 }) => {
+  const { t } = useMessages(settingsRuntimeMessages);
   const [compactExpanded, setCompactExpanded] = useState(false);
   const [fullExpanded, setFullExpanded] = useState(false);
   const isCompact = variant === 'compact';
@@ -253,30 +282,32 @@ export const AutoSwitchSettingsPanel: React.FC<AutoSwitchSettingsPanelProps> = (
   );
 
   const stateChip = status.paused
-    ? { label: 'Pausado', tone: 'warn' as const }
+    ? { label: t('autoSwitchChipPaused'), tone: 'warn' as const }
     : pendingConfirmations.length > 0
-      ? { label: 'Confirmar', tone: 'warn' as const }
+      ? { label: t('autoSwitchChipConfirm'), tone: 'warn' as const }
       : policy.enabled
-        ? { label: 'Activo', tone: 'ok' as const }
-        : { label: 'Inactivo', tone: undefined };
+        ? { label: t('autoSwitchChipActive'), tone: 'ok' as const }
+        : { label: t('autoSwitchChipInactive'), tone: undefined };
 
   return (
     <section
       className={`qt-auto-panel${isCompact ? ' qt-auto-panel--compact' : ''}`}
-      aria-label="Configuración de cambio automático"
+      aria-label={t('autoSwitchPanelAria')}
     >
       <header className="qt-auto-panel__header">
         <div className="qt-auto-panel__heading">
           <div className="qt-auto-panel__title-row">
-            <h4 className="qt-auto-panel__title">Cambio automático al 0%</h4>
+            <h4 className="qt-auto-panel__title">{t('autoSwitchTitle')}</h4>
             <span className="qt-chip" data-tone={stateChip.tone}>
               {stateChip.label}
             </span>
           </div>
           <p className="qt-auto-panel__subtitle">
             {policy.enabled
-              ? `Rotación automática habilitada con ${eligibleCount} cuenta${eligibleCount === 1 ? '' : 's'} elegible${eligibleCount === 1 ? '' : 's'}.`
-              : 'Rota automáticamente a otra cuenta guardada cuando la actual alcance 0% de cuota.'}
+              ? eligibleCount === 1
+                ? t('autoSwitchEnabledOne')
+                : t('autoSwitchEnabledMany', { count: eligibleCount })
+              : t('autoSwitchDisabledDesc')}
           </p>
         </div>
 
@@ -288,7 +319,7 @@ export const AutoSwitchSettingsPanel: React.FC<AutoSwitchSettingsPanelProps> = (
               aria-expanded={compactExpanded}
               onClick={() => setCompactExpanded((prev) => !prev)}
             >
-              Opciones
+              {t('autoSwitchOptions')}
             </button>
           ) : !policy.enabled && !status.paused && pendingConfirmations.length === 0 ? (
             <button
@@ -297,14 +328,14 @@ export const AutoSwitchSettingsPanel: React.FC<AutoSwitchSettingsPanelProps> = (
               aria-expanded={fullExpanded}
               onClick={() => setFullExpanded((prev) => !prev)}
             >
-              Configurar reglas
+              {t('autoSwitchConfigureRules')}
             </button>
           ) : null}
           <button
             type="button"
             role="switch"
             aria-checked={policy.enabled}
-            aria-label="Cambio automático al 0%"
+            aria-label={t('autoSwitchTitle')}
             className="ui-switch"
             disabled={saving}
             onClick={() => void onUpdatePolicy({ enabled: !policy.enabled })}
@@ -328,9 +359,9 @@ export const AutoSwitchSettingsPanel: React.FC<AutoSwitchSettingsPanelProps> = (
         <div className="qt-auto-panel__body">
           <div className="qt-auto-grid">
             <label className="qt-auto-field">
-              <span>Estrategia de selección</span>
+              <span>{t('autoSwitchStrategyLabel')}</span>
               <select
-                aria-label="Estrategia de selección"
+                aria-label={t('autoSwitchStrategyLabel')}
                 className="qt-input qt-auto-select"
                 value={policy.selectionStrategy}
                 disabled={saving}
@@ -341,15 +372,15 @@ export const AutoSwitchSettingsPanel: React.FC<AutoSwitchSettingsPanelProps> = (
                   })
                 }
               >
-                <option value="highest_quota">Mayor cuota disponible</option>
-                <option value="priority_order">Orden manual de prioridad</option>
+                <option value="highest_quota">{t('autoSwitchStrategyHighestQuota')}</option>
+                <option value="priority_order">{t('autoSwitchStrategyPriorityOrder')}</option>
               </select>
             </label>
 
             <label className="qt-auto-field">
-              <span>Si cambia el plan o modelo</span>
+              <span>{t('autoSwitchMismatchLabel')}</span>
               <select
-                aria-label="Si cambia el plan o modelo"
+                aria-label={t('autoSwitchMismatchLabel')}
                 className="qt-input qt-auto-select"
                 value={policy.modelMismatchPolicy}
                 disabled={saving}
@@ -361,18 +392,18 @@ export const AutoSwitchSettingsPanel: React.FC<AutoSwitchSettingsPanelProps> = (
                 }
               >
                 <option value="confirm_notification">
-                  Pedir confirmación (notificación)
+                  {t('autoSwitchMismatchConfirm')}
                 </option>
                 <option value="auto_fallback">
-                  Elegir equivalente automáticamente
+                  {t('autoSwitchMismatchFallback')}
                 </option>
               </select>
             </label>
 
             <label className="qt-auto-field">
-              <span>Terminales ocupadas</span>
+              <span>{t('autoSwitchBusyTerminalsLabel')}</span>
               <select
-                aria-label="Terminales ocupadas"
+                aria-label={t('autoSwitchBusyTerminalsLabel')}
                 className="qt-input qt-auto-select"
                 value={policy.busyTerminalsPolicy}
                 disabled={saving}
@@ -383,9 +414,9 @@ export const AutoSwitchSettingsPanel: React.FC<AutoSwitchSettingsPanelProps> = (
                   })
                 }
               >
-                <option value="wait_idle">Esperar en segundo plano</option>
-                <option value="ask">Preguntar antes de cambiar</option>
-                <option value="interrupt">Interrumpir y aplicar</option>
+                <option value="wait_idle">{t('autoSwitchBusyWaitIdle')}</option>
+                <option value="ask">{t('autoSwitchBusyAsk')}</option>
+                <option value="interrupt">{t('autoSwitchBusyInterrupt')}</option>
               </select>
             </label>
           </div>
@@ -399,18 +430,18 @@ export const AutoSwitchSettingsPanel: React.FC<AutoSwitchSettingsPanelProps> = (
                 void onUpdatePolicy({ autoContinueChatTurn: e.target.checked })
               }
             />
-            <span>Reanudar turno de chat automáticamente tras rotar cuenta</span>
+            <span>{t('autoSwitchResumeTurn')}</span>
           </label>
 
           {orderedProfiles.length > 0 ? (
             <div className="qt-auto-accounts">
               <div className="qt-auto-accounts__head">
                 <span className="qt-auto-accounts__label">
-                  Cuentas elegibles y orden de prioridad
+                  {t('autoSwitchEligibleHead')}
                 </span>
                 {policy.selectionStrategy !== 'priority_order' ? (
                   <span className="qt-hint">
-                    Orden activo solo en «Orden manual de prioridad»
+                    {t('autoSwitchOrderOnlyManual')}
                   </span>
                 ) : null}
               </div>
@@ -429,7 +460,7 @@ export const AutoSwitchSettingsPanel: React.FC<AutoSwitchSettingsPanelProps> = (
                       <label className="qt-auto-account-row__toggle">
                         <input
                           type="checkbox"
-                          aria-label={`Incluir ${prof.label}`}
+                          aria-label={t('autoSwitchIncludeAria', { label: prof.label })}
                           checked={!isExcluded}
                           disabled={saving}
                           onChange={() => void onToggleAccountEligibility(prof.id)}
@@ -448,20 +479,20 @@ export const AutoSwitchSettingsPanel: React.FC<AutoSwitchSettingsPanelProps> = (
                         <button
                           type="button"
                           className="qt-button qt-button--sm"
-                          aria-label={`Subir prioridad de ${prof.label}`}
+                          aria-label={t('autoSwitchMoveUpAria', { label: prof.label })}
                           disabled={disableReorder || idx === 0}
                           onClick={() => void onMoveAccountPriority(prof.id, 'up')}
-                          title="Subir prioridad"
+                          title={t('autoSwitchMoveUpTitle')}
                         >
                           ↑
                         </button>
                         <button
                           type="button"
                           className="qt-button qt-button--sm"
-                          aria-label={`Bajar prioridad de ${prof.label}`}
+                          aria-label={t('autoSwitchMoveDownAria', { label: prof.label })}
                           disabled={disableReorder || idx === orderedProfiles.length - 1}
                           onClick={() => void onMoveAccountPriority(prof.id, 'down')}
-                          title="Bajar prioridad"
+                          title={t('autoSwitchMoveDownTitle')}
                         >
                           ↓
                         </button>
@@ -482,13 +513,15 @@ export const AutoSwitchSettingsPanel: React.FC<AutoSwitchSettingsPanelProps> = (
                   <div key={item.confirmationId} className="qt-auto-pending-item">
                     <div className="qt-auto-pending-item__copy">
                       <strong>
-                        Pendiente: {item.fromAccountLabel || 'actual'} →{' '}
-                        {item.toAccountLabel || item.toAccountId}
+                        {t('autoSwitchPendingItemTitle', {
+                          from: item.fromAccountLabel || t('autoSwitchPendingCurrentFallback'),
+                          to: item.toAccountLabel || item.toAccountId,
+                        })}
                       </strong>
                       <span>
                         {targetModel
-                          ? `Modelo sugerido: ${targetModel}`
-                          : 'Requiere confirmación para continuar'}
+                          ? t('autoSwitchSuggestedModel', { model: targetModel })
+                          : t('autoSwitchNeedsConfirmation')}
                       </span>
                     </div>
                     <div className="qt-auto-pending-item__actions">
@@ -498,7 +531,7 @@ export const AutoSwitchSettingsPanel: React.FC<AutoSwitchSettingsPanelProps> = (
                           className="qt-button qt-button--sm qt-button--primary"
                           onClick={() => void onConfirmPending(item, targetModel)}
                         >
-                          Confirmar cambio
+                          {t('autoSwitchConfirmSwitch')}
                         </button>
                       ) : null}
                       {onDismissPending ? (
@@ -507,7 +540,7 @@ export const AutoSwitchSettingsPanel: React.FC<AutoSwitchSettingsPanelProps> = (
                           className="qt-button qt-button--sm"
                           onClick={() => void onDismissPending(item.confirmationId)}
                         >
-                          Descartar
+                          {t('commonDismiss')}
                         </button>
                       ) : null}
                     </div>

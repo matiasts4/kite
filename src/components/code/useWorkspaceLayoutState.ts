@@ -38,6 +38,8 @@ import {
   takeSeatName,
   releasePaneTerminals,
 } from './workspaceUtils';
+import { useMessages } from '../../lib/i18n';
+import { codeTerminalMessages } from '../../lib/i18n/messages/codeTerminal';
 
 export interface UseWorkspaceLayoutStateParams {
   selectedWorkspace: Workspace | null;
@@ -69,10 +71,17 @@ export function useWorkspaceLayoutState({
     fullscreenLeafId: null,
   });
 
+  const { t } = useMessages(codeTerminalMessages);
   const [focusedLeafId, setFocusedLeafId] = useState<string | null>(null);
-  const [operationError, setOperationError] = useState<string | null>(null);
-  const [persistenceWarning, setPersistenceWarning] = useState<string | null>(null);
+  const [operationErrorRaw, setOperationError] = useState<string | null>(null);
+  const [hasPersistenceWarning, setHasPersistenceWarning] = useState(false);
   const [failedSaveAttempts, setFailedSaveAttempts] = useState(0);
+
+  const operationError =
+    operationErrorRaw === 'sessionsAlreadyOpenError'
+      ? t('sessionsAlreadyOpenError')
+      : operationErrorRaw;
+  const persistenceWarning = hasPersistenceWarning ? t('paneLayoutSaveWarning') : null;
 
   const latestLayoutRef = useRef<WorkspaceLayout>(layout);
 
@@ -138,11 +147,11 @@ export function useWorkspaceLayoutState({
           workspaceId: selectedWorkspace.id,
           layout: stamped,
         });
-        setPersistenceWarning(null);
+        setHasPersistenceWarning(false);
         setFailedSaveAttempts(0);
       } catch (err) {
         console.warn('Failed to persist workspace layout:', err);
-        setPersistenceWarning('Pane layout could not be saved.');
+        setHasPersistenceWarning(true);
         setFailedSaveAttempts((prev: number) => prev + 1);
       }
     },
@@ -554,7 +563,7 @@ export function useWorkspaceLayoutState({
         )
       );
       if (slots && slots.some((s) => existingSessionIds.has(s.sessionId))) {
-        setOperationError('One or more sessions are already open in another tab.');
+        setOperationError('sessionsAlreadyOpenError');
         return;
       }
       const leaves: PaneLeaf[] = planned.map((seat, index) => {

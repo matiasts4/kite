@@ -2,6 +2,11 @@ import React, { useState, useRef } from 'react';
 import { TicketIssue, TicketState, TaskExecutionRun, COLUMNS } from './types';
 import { TicketCard, StateGlyph } from './TicketCard';
 import { PlusGlyph } from '../../dockIcons';
+import { useMessages } from '../../../lib/i18n';
+import {
+  getTicketStateLabel,
+  ticketsPromptsWorkspacesMessages,
+} from '../../../lib/i18n/messages/ticketsPromptsWorkspaces';
 
 export interface TicketsBoardViewProps {
   filteredIssues: TicketIssue[];
@@ -22,6 +27,7 @@ export const TicketsBoardView: React.FC<TicketsBoardViewProps> = ({
   onNewTaskInColumn,
   onContextMenu,
 }) => {
+  const { locale, t } = useMessages(ticketsPromptsWorkspacesMessages);
   const [dragTargetStatus, setDragTargetStatus] = useState<TicketState | null>(null);
   const [draggedIssueId, setDraggedIssueId] = useState<string | null>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -51,6 +57,7 @@ export const TicketsBoardView: React.FC<TicketsBoardViewProps> = ({
         {COLUMNS.map((col) => {
           const count = filteredIssues.filter((i) => i.state === col).length;
           const isArmed = dragTargetStatus === col;
+          const colLabel = getTicketStateLabel(col, locale);
 
           return (
             <button
@@ -76,11 +83,11 @@ export const TicketsBoardView: React.FC<TicketsBoardViewProps> = ({
                 setDragTargetStatus(null);
                 setDraggedIssueId(null);
               }}
-              title={`Show ${col}`}
-              aria-label={`${col}, ${count}`}
+              title={t('ticketsShowStatusTitle', { status: colLabel })}
+              aria-label={`${colLabel}, ${count}`}
             >
               <StateGlyph state={col} size={13} />
-              <span className="ticket-board__chip-name">{col}</span>
+              <span className="ticket-board__chip-name">{colLabel}</span>
               <span className="ticket-board__chip-count">{count}</span>
             </button>
           );
@@ -91,8 +98,8 @@ export const TicketsBoardView: React.FC<TicketsBoardViewProps> = ({
       {totalCount === 0 && (
         <p className="ticket-board__hint">
           {searchQuery.trim().length > 0
-            ? 'No matching tasks. Clear search to see every task.'
-            : 'Create a task here or ask Kite by voice.'}
+            ? t('ticketsBoardEmptySearch')
+            : t('ticketsBoardEmptyNoTasks')}
         </p>
       )}
 
@@ -101,11 +108,12 @@ export const TicketsBoardView: React.FC<TicketsBoardViewProps> = ({
         {COLUMNS.map((col) => {
           const colIssues = filteredIssues.filter((i) => i.state === col);
           const isArmed = dragTargetStatus === col;
+          const colLabel = getTicketStateLabel(col, locale);
 
           return (
             <section
               key={col}
-              aria-label={col}
+              aria-label={colLabel}
               className="ticket-board__column"
               data-board-status={col}
               data-armed={isArmed ? 'true' : undefined}
@@ -128,14 +136,14 @@ export const TicketsBoardView: React.FC<TicketsBoardViewProps> = ({
             >
               <header className="ticket-board__column-header">
                 <StateGlyph state={col} size={13} />
-                <span className="ticket-board__column-name">{col}</span>
+                <span className="ticket-board__column-name">{colLabel}</span>
                 <span className="ticket-board__column-count">{colIssues.length}</span>
                 <button
                   type="button"
                   className="chrome-button ticket-board__add"
                   onClick={() => onNewTaskInColumn(col)}
-                  title={`New task in ${col}`}
-                  aria-label={`New task in ${col}`}
+                  title={t('ticketsNewTaskInColumn', { status: colLabel })}
+                  aria-label={t('ticketsNewTaskInColumn', { status: colLabel })}
                 >
                   <PlusGlyph size={13} />
                 </button>
@@ -160,7 +168,7 @@ export const TicketsBoardView: React.FC<TicketsBoardViewProps> = ({
                 </ul>
               ) : (
                 <p className="ticket-board__empty">
-                  {isArmed ? 'Drop here' : 'No tasks'}
+                  {isArmed ? t('ticketsDropHere') : t('ticketsNoTasksInColumn')}
                 </p>
               )}
             </section>

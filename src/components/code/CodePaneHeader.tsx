@@ -10,6 +10,8 @@ import {
   CloseIcon,
 } from './codeIcons';
 import { BrandLogo } from '../views/agents/engineMetadata';
+import { useMessages } from '../../lib/i18n';
+import { codeTerminalMessages } from '../../lib/i18n/messages/codeTerminal';
 import { CodePaneActionsMenu, CodePaneNewMenu } from './CodePaneMenu';
 
 export interface CodePaneHeaderProps {
@@ -83,6 +85,7 @@ export const CodePaneHeader: React.FC<CodePaneHeaderProps> = ({
   onDragGripPointerDown,
   onOpenAccountSwitcher: _onOpenAccountSwitcher,
 }) => {
+  const { t } = useMessages(codeTerminalMessages);
   const isRenaming = renamingLeafId === nodeId;
   const actionsBtnRef = useRef<HTMLButtonElement | null>(null);
   const newBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -121,7 +124,7 @@ export const CodePaneHeader: React.FC<CodePaneHeaderProps> = ({
             }}
             onBlur={() => onCommitRename(renameValue)}
             maxLength={64}
-            aria-label="Pane name"
+            aria-label={t('paneNameAria')}
           />
         </form>
       ) : (
@@ -175,8 +178,8 @@ export const CodePaneHeader: React.FC<CodePaneHeaderProps> = ({
         <div
           role="button"
           tabIndex={-1}
-          aria-label="Drag to reorder pane"
-          title="Drag to reorder pane"
+          aria-label={t('dragToReorderPane')}
+          title={t('dragToReorderPane')}
           className="code-pane-grip"
           data-testid="pane-drag-grip"
           onPointerDown={(e) => {
@@ -194,9 +197,9 @@ export const CodePaneHeader: React.FC<CodePaneHeaderProps> = ({
           ref={actionsBtnRef}
           type="button"
           aria-haspopup="menu"
-          aria-label={`${displayName} pane actions`}
+          aria-label={t('paneActionsNamedAria', { name: displayName })}
           data-pane-menu-trigger="actions"
-          title="Pane actions"
+          title={t('paneActionsTitle')}
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
@@ -211,9 +214,13 @@ export const CodePaneHeader: React.FC<CodePaneHeaderProps> = ({
         {(canSwap || isFullscreen) && (
           <button
             type="button"
-            aria-label={isFullscreen ? `Exit ${displayName} fullscreen` : `Fullscreen ${displayName} pane`}
+            aria-label={
+              isFullscreen
+                ? t('exitFullscreenNamedAria', { name: displayName })
+                : t('fullscreenNamedAria', { name: displayName })
+            }
             className={isFullscreen ? 'code-pane-action--selected' : undefined}
-            title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+            title={isFullscreen ? t('exitFullscreenTitle') : t('fullscreenTitle')}
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
@@ -233,9 +240,9 @@ export const CodePaneHeader: React.FC<CodePaneHeaderProps> = ({
           ref={newBtnRef}
           type="button"
           aria-haspopup="menu"
-          aria-label={`New pane beside ${displayName}`}
+          aria-label={t('newPaneBesideAria', { name: displayName })}
           data-pane-menu-trigger="newPane"
-          title="New pane — terminal or an agent"
+          title={t('newPaneTitle')}
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
@@ -250,8 +257,8 @@ export const CodePaneHeader: React.FC<CodePaneHeaderProps> = ({
         <button
           type="button"
           className="code-pane-action--close"
-          aria-label={`Close ${displayName} pane`}
-          title="Close pane (Ctrl+W outside the terminal)"
+          aria-label={t('closePaneNamedAria', { name: displayName })}
+          title={t('closePaneTooltip')}
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();

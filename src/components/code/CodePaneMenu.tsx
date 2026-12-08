@@ -5,6 +5,8 @@ import { SquareTerminalIcon, SplitHorizontalIcon, PlusIcon } from './codeIcons';
 import { BrandLogo } from '../views/agents/engineMetadata';
 
 import { invokeCommand } from '../../lib/ipc';
+import { useMessages } from '../../lib/i18n';
+import { codeTerminalMessages } from '../../lib/i18n/messages/codeTerminal';
 
 export interface CodePaneActionsMenuProps {
   displayName: string;
@@ -39,6 +41,7 @@ export const CodePaneActionsMenu: React.FC<CodePaneActionsMenuProps> = ({
   onResumePrevious,
   onCloseMenu,
 }) => {
+  const { t } = useMessages(codeTerminalMessages);
   const menuStyle: React.CSSProperties = anchorRect
     ? {
         position: 'fixed',
@@ -72,7 +75,7 @@ export const CodePaneActionsMenu: React.FC<CodePaneActionsMenuProps> = ({
         }}
       >
         <span className="ui-menu__label">
-          <span className="ui-menu__row-title">Split Right</span>
+          <span className="ui-menu__row-title">{t('splitRight')}</span>
         </span>
         <span className="ui-menu__shortcut">Ctrl+D</span>
       </div>
@@ -85,7 +88,7 @@ export const CodePaneActionsMenu: React.FC<CodePaneActionsMenuProps> = ({
         }}
       >
         <span className="ui-menu__label">
-          <span className="ui-menu__row-title">Split Down</span>
+          <span className="ui-menu__row-title">{t('splitDown')}</span>
         </span>
         <span className="ui-menu__shortcut">Ctrl+Shift+D</span>
       </div>
@@ -102,7 +105,7 @@ export const CodePaneActionsMenu: React.FC<CodePaneActionsMenuProps> = ({
         }}
       >
         <span className="ui-menu__label">
-          <span className="ui-menu__row-title">Swap with Previous Pane</span>
+          <span className="ui-menu__row-title">{t('swapPreviousPane')}</span>
         </span>
         <span className="ui-menu__shortcut">Ctrl+Alt+[</span>
       </div>
@@ -117,7 +120,7 @@ export const CodePaneActionsMenu: React.FC<CodePaneActionsMenuProps> = ({
         }}
       >
         <span className="ui-menu__label">
-          <span className="ui-menu__row-title">Swap with Next Pane</span>
+          <span className="ui-menu__row-title">{t('swapNextPane')}</span>
         </span>
         <span className="ui-menu__shortcut">Ctrl+Alt+]</span>
       </div>
@@ -132,7 +135,7 @@ export const CodePaneActionsMenu: React.FC<CodePaneActionsMenuProps> = ({
         }}
       >
         <span className="ui-menu__label">
-          <span className="ui-menu__row-title">Move to New Tab</span>
+          <span className="ui-menu__row-title">{t('moveToNewTab')}</span>
         </span>
       </div>
       <div
@@ -146,7 +149,7 @@ export const CodePaneActionsMenu: React.FC<CodePaneActionsMenuProps> = ({
         }}
       >
         <span className="ui-menu__label">
-          <span className="ui-menu__row-title">Equalize Panes</span>
+          <span className="ui-menu__row-title">{t('equalizePanes')}</span>
         </span>
         <span className="ui-menu__shortcut">Ctrl+Alt+=</span>
       </div>
@@ -164,7 +167,7 @@ export const CodePaneActionsMenu: React.FC<CodePaneActionsMenuProps> = ({
             }}
           >
             <span className="ui-menu__label">
-              <span className="ui-menu__row-title">Bigger Text</span>
+              <span className="ui-menu__row-title">{t('biggerText')}</span>
             </span>
           </div>
           <div
@@ -176,7 +179,7 @@ export const CodePaneActionsMenu: React.FC<CodePaneActionsMenuProps> = ({
             }}
           >
             <span className="ui-menu__label">
-              <span className="ui-menu__row-title">Smaller Text</span>
+              <span className="ui-menu__row-title">{t('smallerText')}</span>
             </span>
           </div>
           <div
@@ -188,7 +191,7 @@ export const CodePaneActionsMenu: React.FC<CodePaneActionsMenuProps> = ({
             }}
           >
             <span className="ui-menu__label">
-              <span className="ui-menu__row-title">Rename Pane…</span>
+              <span className="ui-menu__row-title">{t('renamePane')}</span>
             </span>
           </div>
           <div className="ui-menu__rule" aria-hidden="true" />
@@ -201,7 +204,7 @@ export const CodePaneActionsMenu: React.FC<CodePaneActionsMenuProps> = ({
             }}
           >
             <span className="ui-menu__label">
-              <span className="ui-menu__row-title">Clear Screen</span>
+              <span className="ui-menu__row-title">{t('clearScreen')}</span>
             </span>
           </div>
           <div
@@ -213,7 +216,7 @@ export const CodePaneActionsMenu: React.FC<CodePaneActionsMenuProps> = ({
             }}
           >
             <span className="ui-menu__label">
-              <span className="ui-menu__row-title">Interrupt</span>
+              <span className="ui-menu__row-title">{t('interrupt')}</span>
             </span>
             <span className="ui-menu__shortcut">Ctrl+C</span>
           </div>
@@ -226,7 +229,7 @@ export const CodePaneActionsMenu: React.FC<CodePaneActionsMenuProps> = ({
             }}
           >
             <span className="ui-menu__label">
-              <span className="ui-menu__row-title">Restart</span>
+              <span className="ui-menu__row-title">{t('restart')}</span>
             </span>
           </div>
           <div
@@ -248,7 +251,7 @@ export const CodePaneActionsMenu: React.FC<CodePaneActionsMenuProps> = ({
             }}
           >
             <span className="ui-menu__label">
-              <span className="ui-menu__row-title">Export Diagnostics</span>
+              <span className="ui-menu__row-title">{t('exportDiagnostics')}</span>
             </span>
           </div>
           {(() => {
@@ -264,7 +267,7 @@ export const CodePaneActionsMenu: React.FC<CodePaneActionsMenuProps> = ({
               >
                 <span className="ui-menu__label">
                   <span className="ui-menu__row-title">
-                    Resume Previous Conversation…
+                    {t('resumePreviousConversation')}
                   </span>
                 </span>
               </div>
@@ -284,7 +287,7 @@ export const CodePaneActionsMenu: React.FC<CodePaneActionsMenuProps> = ({
         }}
       >
         <span className="ui-menu__label">
-          <span className="ui-menu__row-title">Close Pane</span>
+          <span className="ui-menu__row-title">{t('closePane')}</span>
         </span>
         <span className="ui-menu__shortcut">Ctrl+W</span>
       </div>
@@ -319,6 +322,7 @@ export const CodePaneNewMenu: React.FC<CodePaneNewMenuProps> = ({
   onNewSession,
   onCloseMenu,
 }) => {
+  const { t } = useMessages(codeTerminalMessages);
   const menuStyle: React.CSSProperties = anchorRect
     ? {
         position: 'fixed',
@@ -337,7 +341,7 @@ export const CodePaneNewMenu: React.FC<CodePaneNewMenuProps> = ({
       onClick={(e) => e.stopPropagation()}
     >
       <div className="ui-menu__header" role="presentation">
-        <span className="ui-menu__title">New pane</span>
+        <span className="ui-menu__title">{t('newPaneShort')}</span>
         <span className="ui-menu__subtitle">{workspaceName}</span>
       </div>
       <div className="ui-menu__rule" aria-hidden="true" />
@@ -353,7 +357,7 @@ export const CodePaneNewMenu: React.FC<CodePaneNewMenuProps> = ({
           <SquareTerminalIcon size={13} />
         </span>
         <span className="ui-menu__label">
-          <span className="ui-menu__row-title">Terminal</span>
+          <span className="ui-menu__row-title">{t('terminalLabel')}</span>
         </span>
         <span className="ui-menu__shortcut">Ctrl+D</span>
       </div>
@@ -389,7 +393,7 @@ export const CodePaneNewMenu: React.FC<CodePaneNewMenuProps> = ({
           <SplitHorizontalIcon size={13} />
         </span>
         <span className="ui-menu__label">
-          <span className="ui-menu__row-title">Split Down</span>
+          <span className="ui-menu__row-title">{t('splitDown')}</span>
         </span>
         <span className="ui-menu__shortcut">Ctrl+Shift+D</span>
       </div>
@@ -405,7 +409,7 @@ export const CodePaneNewMenu: React.FC<CodePaneNewMenuProps> = ({
           <PlusIcon size={13} />
         </span>
         <span className="ui-menu__label">
-          <span className="ui-menu__row-title">New Tab</span>
+          <span className="ui-menu__row-title">{t('newTab')}</span>
         </span>
         <span className="ui-menu__shortcut">Ctrl+T</span>
       </div>
@@ -421,7 +425,7 @@ export const CodePaneNewMenu: React.FC<CodePaneNewMenuProps> = ({
           <SquareTerminalIcon size={13} />
         </span>
         <span className="ui-menu__label">
-          <span className="ui-menu__row-title">New Session…</span>
+          <span className="ui-menu__row-title">{t('newSessionEllipsis')}</span>
         </span>
       </div>
     </div>

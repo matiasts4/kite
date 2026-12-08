@@ -3,6 +3,7 @@ import { render, screen, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { GuidedLoginBanner } from './GuidedLoginBanner';
 import { guidedLoginCoordinator, GUIDED_LOGIN_TIMEOUT_MS } from '../../lib/accounts/guidedLoginCoordinator';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 
 const ipcMocks = vi.hoisted(() => ({
   startAccountLoginFlow: vi.fn(),
@@ -23,6 +24,7 @@ vi.mock('../../lib/quota/quotaManager', () => ({
 
 describe('GuidedLoginBanner', () => {
   beforeEach(() => {
+    resetAppLocaleForTests('es');
     vi.clearAllMocks();
     guidedLoginCoordinator.reset();
     (window as unknown as { __kiteCodeWorkspaceMounted?: boolean }).__kiteCodeWorkspaceMounted = true;
@@ -51,6 +53,7 @@ describe('GuidedLoginBanner', () => {
   });
 
   afterEach(() => {
+    resetAppLocaleForTests();
     guidedLoginCoordinator.reset();
     vi.useRealTimers();
   });
@@ -142,5 +145,22 @@ describe('GuidedLoginBanner', () => {
 
     expect(ipcMocks.closeResidualProviderProcesses).toHaveBeenCalledWith('antigravity');
     expect(await screen.findByText(/Esperando inicio de sesión \(agy acp --login\)/i)).toBeInTheDocument();
+  });
+
+  it('renders English by default and switches live to Spanish', async () => {
+    resetAppLocaleForTests('en');
+    render(<GuidedLoginBanner />);
+    await act(async () => {
+      await guidedLoginCoordinator.start('antigravity');
+    });
+
+    expect(await screen.findByText(/Waiting for sign-in \(agy acp --login\)/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Cancel and restore/i })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+    expect(screen.getByText(/Esperando inicio de sesión \(agy acp --login\)/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Cancelar y restaurar/i })).toBeInTheDocument();
   });
 });

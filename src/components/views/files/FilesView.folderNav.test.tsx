@@ -1,8 +1,9 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { FilesView } from '../FilesView';
 import { openFileInRightDock, consumePendingFilePreview } from '../../../lib/filePreviewNav';
 import * as ipc from '../../../lib/ipc';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 vi.mock('../../../lib/ipc', () => ({
   invokeCommand: vi.fn(),
@@ -29,9 +30,14 @@ vi.mock('./gitTypes', () => ({
 describe('FilesView folder navigation and tree visibility preservation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetAppLocaleForTests('en');
     consumePendingFilePreview();
     localStorage.clear();
     Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   function setupMockFileSystem() {
@@ -323,5 +329,36 @@ describe('FilesView folder navigation and tree visibility preservation', () => {
     // Alt+ArrowLeft keyboard shortcut also navigates back to guide.md
     fireEvent.keyDown(window, { key: 'ArrowLeft', altKey: true });
     await screen.findByRole('link', { name: 'Hero Image' });
+  });
+
+  it('updates FilesView toolbar and empty state live when switching between en and es', async () => {
+    setupMockFileSystem();
+
+    render(
+      <FilesView
+        workspaceId="ws-1"
+        workspaceName="kite"
+        workspaces={[{ id: 'ws-1', name: 'kite' }]}
+      />
+    );
+
+    await screen.findByText('docs');
+    expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument();
+    expect(screen.getByText('Select a file from the explorer to view or edit')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('button', { name: 'Atrás' })).toBeInTheDocument();
+    expect(
+      screen.getByText('Selecciona un archivo del explorador para ver o editar')
+    ).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument();
   });
 });

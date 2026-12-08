@@ -11,6 +11,8 @@ import {
   ZoomInIcon,
   ZoomOutIcon,
 } from './FileIcons';
+import { useMessages } from '../../../lib/i18n';
+import { filesDiffsMessages } from '../../../lib/i18n/messages/filesDiffs';
 
 export interface MediaTelemetry {
   width?: number;
@@ -76,6 +78,7 @@ export const MediaPreviewPane: React.FC<MediaPreviewPaneProps> = ({
   onRevealInExplorer,
   onOpenInDefaultApp,
 }) => {
+  const { t } = useMessages(filesDiffsMessages);
   const [decodeError, setDecodeError] = useState<boolean>(false);
   const [telemetry, setTelemetry] = useState<MediaTelemetry>({});
   const [zoomMode, setZoomMode] = useState<'fit' | number>('fit');
@@ -114,8 +117,7 @@ export const MediaPreviewPane: React.FC<MediaPreviewPaneProps> = ({
           <h3 className="files-unsupported-title">{name}</h3>
           <p className="files-unsupported-path">{relativePath}</p>
           <p className="files-unsupported-desc">
-            The embedded player could not decode this {formatLabel} codec or container. Open it with
-            your system default app for full playback support.
+            {t('mediaCodecErrorDesc', { format: formatLabel })}
           </p>
           <div className="files-unsupported-actions">
             {onOpenInDefaultApp && (
@@ -123,10 +125,10 @@ export const MediaPreviewPane: React.FC<MediaPreviewPaneProps> = ({
                 type="button"
                 onClick={() => onOpenInDefaultApp(relativePath)}
                 className="files-unsupported-btn primary-button"
-                title="Open with system default application"
+                title={t('openWithSystemDefaultApp')}
               >
                 <ExternalLinkIcon size={14} />
-                <span>Open in Default App</span>
+                <span>{t('openInDefaultApp')}</span>
               </button>
             )}
             {onRevealInExplorer && (
@@ -157,7 +159,7 @@ export const MediaPreviewPane: React.FC<MediaPreviewPaneProps> = ({
             playsInline
             preload="metadata"
             className="files-preview-video"
-            aria-label={`Video preview for ${name}`}
+            aria-label={t('videoPreviewAria', { name })}
             onLoadedMetadata={(e) => {
               const el = e.currentTarget;
               reportTelemetry({
@@ -201,7 +203,7 @@ export const MediaPreviewPane: React.FC<MediaPreviewPaneProps> = ({
             controls
             preload="metadata"
             className="files-preview-audio"
-            aria-label={`Audio player for ${name}`}
+            aria-label={t('audioPlayerAria', { name })}
             onLoadedMetadata={(e) => {
               const el = e.currentTarget;
               reportTelemetry({
@@ -275,14 +277,14 @@ export const MediaPreviewPane: React.FC<MediaPreviewPaneProps> = ({
           />
         </div>
 
-        <div className="files-image-controls" role="toolbar" aria-label="Image view controls">
+        <div className="files-image-controls" role="toolbar" aria-label={t('imageViewControlsAria')}>
           <button
             type="button"
             className="files-image-ctrl-btn"
             onClick={handleZoomOut}
             disabled={zoomMode !== 'fit' && zoomMode <= IMAGE_ZOOM_STEPS[0]}
-            aria-label="Zoom out"
-            title="Zoom out"
+            aria-label={t('zoomOut')}
+            title={t('zoomOut')}
           >
             <ZoomOutIcon size={12} />
           </button>
@@ -292,18 +294,18 @@ export const MediaPreviewPane: React.FC<MediaPreviewPaneProps> = ({
               zoomMode === 100 ? ' active' : ''
             }`}
             onClick={() => setZoomMode(100)}
-            aria-label="Actual size 100%"
-            title="Actual size (100%)"
+            aria-label={t('actualSize100Aria')}
+            title={t('actualSize100Title')}
           >
-            <span>{zoomMode === 'fit' ? 'Fit' : `${zoomMode}%`}</span>
+            <span>{zoomMode === 'fit' ? t('fitLabel') : `${zoomMode}%`}</span>
           </button>
           <button
             type="button"
             className="files-image-ctrl-btn"
             onClick={handleZoomIn}
             disabled={zoomMode !== 'fit' && zoomMode >= IMAGE_ZOOM_STEPS[IMAGE_ZOOM_STEPS.length - 1]}
-            aria-label="Zoom in"
-            title="Zoom in"
+            aria-label={t('zoomIn')}
+            title={t('zoomIn')}
           >
             <ZoomInIcon size={12} />
           </button>
@@ -312,9 +314,9 @@ export const MediaPreviewPane: React.FC<MediaPreviewPaneProps> = ({
             type="button"
             className={`files-image-ctrl-btn${zoomMode === 'fit' ? ' active' : ''}`}
             onClick={() => setZoomMode('fit')}
-            aria-label="Fit image to pane"
+            aria-label={t('fitImageToPane')}
             aria-pressed={zoomMode === 'fit'}
-            title="Fit to pane"
+            title={t('fitToPane')}
           >
             <MaximizeIcon size={12} />
           </button>
@@ -322,9 +324,9 @@ export const MediaPreviewPane: React.FC<MediaPreviewPaneProps> = ({
             type="button"
             className={`files-image-ctrl-btn${showCheckerboard ? ' active' : ''}`}
             onClick={() => setShowCheckerboard((prev) => !prev)}
-            aria-label="Toggle transparency grid"
+            aria-label={t('toggleTransparencyGrid')}
             aria-pressed={showCheckerboard}
-            title="Toggle transparency checkerboard"
+            title={t('toggleTransparencyCheckerboard')}
           >
             <GridIcon size={12} />
           </button>
@@ -353,7 +355,7 @@ export const MediaPreviewPane: React.FC<MediaPreviewPaneProps> = ({
     <div className="files-binary-preview">
       <div className="files-preview-generic">
         <FileTextIcon size={48} className="files-empty-icon" />
-        <p>Preview available ({media.mime})</p>
+        <p>{t('previewAvailableMime', { mime: media.mime })}</p>
       </div>
     </div>
   );

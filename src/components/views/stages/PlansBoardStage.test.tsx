@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import PlansBoardStageDefault, { PlansBoardStage } from './PlansBoardStage';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import type {
   PlansBoardColumns,
   UsePlansBoardDataResult,
@@ -99,8 +100,13 @@ function createHookState(
 
 describe('PlansBoardStage', () => {
   beforeEach(() => {
+    resetAppLocaleForTests();
     usePlansBoardDataMock.mockReset();
     usePlansBoardDataMock.mockReturnValue(createHookState());
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('exports both named and default PlansBoardStage for React.lazy', () => {
@@ -268,7 +274,7 @@ describe('PlansBoardStage', () => {
 
     const { rerender } = render(<PlansBoardStage onCloseStage={vi.fn()} />);
     expect(screen.getByRole('status')).toHaveTextContent(
-      'Loading tasks and specification plans...'
+      'Loading tasks and specification plans…'
     );
 
     usePlansBoardDataMock.mockReturnValue(
@@ -352,5 +358,28 @@ describe('PlansBoardStage', () => {
       window.removeEventListener(PANEL_COMMAND_EVENT, onPanel);
       window.removeEventListener(OPEN_RIGHT_DOCK_FILE_EVENT, onFile);
     }
+  });
+
+  it('switches live between en and es locales', () => {
+    render(<PlansBoardStage onCloseStage={vi.fn()} />);
+
+    expect(screen.getByRole('heading', { name: 'Plans & Tasks Board' })).toBeInTheDocument();
+    expect(screen.getByTestId('plans-board-total-badge')).toHaveTextContent('4 items');
+    expect(screen.getByRole('heading', { name: 'In Progress' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('heading', { name: 'Tablero de planes y tareas' })).toBeInTheDocument();
+    expect(screen.getByTestId('plans-board-total-badge')).toHaveTextContent('4 elementos');
+    expect(screen.getByRole('heading', { name: 'En curso' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Volver al espacio/i })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByRole('heading', { name: 'Plans & Tasks Board' })).toBeInTheDocument();
   });
 });

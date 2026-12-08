@@ -56,6 +56,8 @@ import { BrowserServersPopover } from './browser/BrowserServersPopover';
 import { BrowserStartScreen } from './browser/BrowserStartScreen';
 import { useBrowserApprovalsAndCost } from './browser/useBrowserApprovalsAndCost';
 import { useIsBrowserOccluded } from '../../lib/browserOcclusion';
+import { useMessages } from '../../lib/i18n';
+import { browserMarketplacePanelsMessages } from '../../lib/i18n/messages/browserMarketplacePanels';
 import './browser.css';
 import './browser/browser-v2.css';
 
@@ -102,6 +104,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   scopeKey = null,
   isOccluded = false,
 }) => {
+  const { t } = useMessages(browserMarketplacePanelsMessages);
   const session = useMemo(
     () => getBrowserSurfaceSession(workspaceId, scopeKey),
     [workspaceId, scopeKey]
@@ -280,11 +283,11 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
       setDiscoveredServers(Array.isArray(res?.servers) ? res.servers : []);
     } catch (err) {
       console.warn('[BrowserView] Failed to discover local dev servers:', err);
-      flashNotice('Could not scan local dev servers.');
+      flashNotice(t('browserNoticeScanError'));
     } finally {
       setDiscoveringServers(false);
     }
-  }, [flashNotice]);
+  }, [flashNotice, t]);
 
   // Auto-discover local dev servers when viewing the start screen or a localhost connection error.
   const navErrorIsLocalhost = Boolean(view?.navigationError?.isLocalhost);
@@ -360,8 +363,14 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   );
   const hasCostData = Boolean(costSummary && costSummary.session.actionCount > 0);
   const costToggleTitle = hasCostData
-    ? `Browser telemetry: $${costSummary!.session.actualUsd.toFixed(4)} (${Math.round(costSummary!.session.costReductionPct)}% saved) — click to ${costStripVisible ? 'hide' : 'show'}`
-    : 'Show browser token & USD savings';
+    ? t(
+        costStripVisible ? 'browserCostTitleWithDataHide' : 'browserCostTitleWithDataShow',
+        {
+          amount: costSummary!.session.actualUsd.toFixed(4),
+          pct: Math.round(costSummary!.session.costReductionPct),
+        },
+      )
+    : t('browserCostTitleEmpty');
 
   const openAddress = (raw: string): void => {
     setServersOpen(false);
@@ -408,10 +417,10 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
       const updated = await takeoverBrowserSurface(view.surfaceId);
       setSurfaces((prev) => upsertSurfaceList(prev, updated));
       session.syncView(updated);
-      flashNotice('Agent paused — you have manual control.');
+      flashNotice(t('browserNoticeAgentPaused'));
     } catch (err) {
       console.warn('[BrowserView] Failed to take over browser tab:', err);
-      flashNotice('Could not take over browser tab.');
+      flashNotice(t('browserNoticeTakeoverError'));
     } finally {
       setActionBusy(false);
     }
@@ -424,10 +433,10 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
       const updated = await resumeBrowserSurface(view.surfaceId, view.ownerThreadId ?? null);
       setSurfaces((prev) => upsertSurfaceList(prev, updated));
       session.syncView(updated);
-      flashNotice('Agent control resumed.');
+      flashNotice(t('browserNoticeAgentResumed'));
     } catch (err) {
       console.warn('[BrowserView] Failed to resume agent control:', err);
-      flashNotice('Could not resume agent control.');
+      flashNotice(t('browserNoticeResumeError'));
     } finally {
       setActionBusy(false);
     }
@@ -439,7 +448,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
     try {
       const result = await captureBrowserSurfaceScreenshot(view.surfaceId, 'png', 90);
       if (!result.ok || !result.dataBase64) {
-        flashNotice(result.error || 'Screenshot capture returned no image.');
+        flashNotice(result.error || t('browserNoticeScreenshotEmpty'));
         return;
       }
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -451,10 +460,10 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
         sha256: result.sha256,
       };
       window.dispatchEvent(new CustomEvent<BrowserScreenshotEventDetail>(ATTACH_BROWSER_SCREENSHOT_EVENT, { detail }));
-      flashNotice('Screenshot attached to active thread.');
+      flashNotice(t('browserNoticeScreenshotAttached'));
     } catch (err) {
       console.warn('[BrowserView] Failed to capture browser screenshot:', err);
-      flashNotice('Failed to capture browser screenshot.');
+      flashNotice(t('browserNoticeScreenshotError'));
     } finally {
       setCapturingScreenshot(false);
     }
@@ -493,7 +502,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
 
       {/* Browser Controls Toolbar */}
       <div
-        aria-label="Browser controls"
+        aria-label={t('browserControlsAria')}
         className="app-browser-toolbar"
         data-tooltip-placement="above"
         role="toolbar"
@@ -501,19 +510,19 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
         {/* Navigation buttons: Back & Forward */}
         <span className="browser-pane-nav">
           <button
-            aria-label="Back"
+            aria-label={t('browserNavBack')}
             disabled={!view?.canGoBack || busy}
             onClick={() => control('back')}
-            title="Back"
+            title={t('browserNavBack')}
             type="button"
           >
             <ArrowLeftIcon size={12} />
           </button>
           <button
-            aria-label="Forward"
+            aria-label={t('browserNavForward')}
             disabled={!view?.canGoForward || busy}
             onClick={() => control('forward')}
-            title="Forward"
+            title={t('browserNavForward')}
             type="button"
           >
             <ArrowRightIcon size={12} />
@@ -524,31 +533,31 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
         <div className={`browser-pane-address${isEditingAddress ? ' browser-pane-address--editing' : ''}`}>
           {currentSecurity === 'secure' ? (
             <span
-              aria-label="Secure connection"
+              aria-label={t('browserSecureConn')}
               className="browser-pane-security browser-pane-security--secure"
               role="img"
-              title="Secure connection"
+              title={t('browserSecureConn')}
             >
               <LockKeyholeIcon size={11} />
             </span>
           ) : currentSecurity === 'local' ? (
             <span
-              aria-label="Local connection"
+              aria-label={t('browserLocalConn')}
               className="browser-pane-security browser-pane-security--local"
               role="img"
-              title="Local connection"
+              title={t('browserLocalConn')}
             >
               <EarthIcon size={11} />
             </span>
           ) : currentSecurity === 'insecure' ? (
             <span
-              aria-label="Not secure"
+              aria-label={t('browserNotSecure')}
               className="browser-pane-security browser-pane-security--insecure"
               role="img"
-              title="Not secure — HTTP outside loopback"
+              title={t('browserNotSecureTitle')}
             >
               <TriangleAlertIcon size={11} />
-              <span aria-hidden="true">Not secure</span>
+              <span aria-hidden="true">{t('browserNotSecure')}</span>
             </span>
           ) : (
             <span className="browser-pane-security">
@@ -558,7 +567,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
 
           {isEditingAddress ? (
             <input
-              aria-label="Address"
+              aria-label={t('browserAddressAria')}
               id="browser-toolbar-address-app-browser"
               maxLength={BROWSER_ADDRESS_MAX_LENGTH}
               onChange={(e) => setAddressInput(e.target.value)}
@@ -576,42 +585,42 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
                   setAddressInput(view?.displayUrl || '');
                 }
               }}
-              placeholder="Address or search"
+              placeholder={t('browserAddressPlaceholder')}
               spellCheck={false}
               value={addressInput}
             />
           ) : (
             <button
-              aria-label="Address"
+              aria-label={t('browserAddressAria')}
               className="browser-pane-address__label"
               onClick={() => {
                 setIsEditingAddress(true);
                 setAddressInput(view?.displayUrl || '');
               }}
-              title={view?.displayUrl || 'Click to enter an address'}
+              title={view?.displayUrl || t('browserAddressClickTitle')}
               type="button"
             >
-              {view ? browserAddressLabel(view.displayUrl) : 'Address or search'}
+              {view ? browserAddressLabel(view.displayUrl) : t('browserAddressPlaceholder')}
             </button>
           )}
 
           <button
-            aria-label={view?.loading ? 'Page is loading' : 'Reload page'}
+            aria-label={view?.loading ? t('browserPageLoading') : t('browserReloadPage')}
             disabled={!view || busy || view.loading}
             onClick={() => control('reload')}
-            title={view?.loading ? 'Page is loading' : 'Reload'}
+            title={view?.loading ? t('browserPageLoading') : t('browserReload')}
             type="button"
           >
             <RotateCcwIcon size={12} className={view?.loading ? 'browser-pane-address__loading' : ''} />
           </button>
           <span aria-live="polite" className="sr-only">
-            {error ?? (view?.loading ? 'Page loading' : '')}
+            {error ?? (view?.loading ? t('browserPageLoadingSr') : '')}
           </span>
         </div>
 
         {/* Local Dev Servers quick-picker */}
         <button
-          aria-label="Local dev servers"
+          aria-label={t('browserLocalServers')}
           aria-expanded={serversOpen}
           className="browser-toolbar-action"
           data-testid="browser-local-servers-btn"
@@ -620,7 +629,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
             setServersOpen(next);
             if (next) void refreshLocalServers();
           }}
-          title="Local dev servers"
+          title={t('browserLocalServers')}
           type="button"
         >
           <ServerIcon size={12} />
@@ -628,12 +637,12 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
 
         {/* Capture Screenshot to Active Thread */}
         <button
-          aria-label="Capture screenshot to thread"
+          aria-label={t('browserCaptureScreenshotAria')}
           className="browser-toolbar-action"
           data-testid="browser-capture-screenshot-btn"
           disabled={!view || busy || capturingScreenshot}
           onClick={() => void handleCaptureScreenshot()}
-          title="Capture screenshot to active thread"
+          title={t('browserCaptureScreenshotTitle')}
           type="button"
         >
           <CameraIcon size={12} />
@@ -641,7 +650,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
 
         {/* Toggle Browser Cost Telemetry Strip */}
         <button
-          aria-label="Toggle browser cost metrics"
+          aria-label={t('browserToggleCostAria')}
           aria-expanded={costStripVisible}
           aria-pressed={costStripVisible}
           className={`browser-toolbar-action${costStripVisible ? ' browser-toolbar-action--active' : ''}${hasCostData ? ' browser-toolbar-action--has-data' : ''}`}
@@ -657,12 +666,12 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
         {isAgentControlled && (
           <button
             type="button"
-            aria-label="Stop agent control"
+            aria-label={t('browserStopAgentAria')}
             className="browser-toolbar-action browser-toolbar-action--stop"
             data-testid="browser-takeover-btn"
             disabled={actionBusy}
             onClick={() => void handleTakeover()}
-            title="Stop agent control and take over manually"
+            title={t('browserStopAgentTitle')}
           >
             <HandIcon size={12} />
           </button>
@@ -674,10 +683,10 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
             data-testid="browser-resume-btn"
             disabled={actionBusy}
             onClick={() => void handleResumeAgent()}
-            title={view.pauseReason || 'Resume agent control'}
+            title={view.pauseReason || t('browserResumeAgentTitle')}
           >
             {view.pausedForAuth ? <ShieldAlertIcon size={12} /> : <PlayIcon size={12} />}
-            <span>{view.pausedForAuth ? 'Resume (Auth)' : 'Resume'}</span>
+            <span>{view.pausedForAuth ? t('browserResumeAuth') : t('browserResume')}</span>
           </button>
         )}
         {view?.emulatedViewport && (
@@ -687,7 +696,10 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
             data-testid="browser-emulated-viewport-btn"
             disabled={busy}
             onClick={() => control('resetViewport')}
-            title={`Agent emulated viewport (${view.emulatedViewport.width}×${view.emulatedViewport.height}) — click to fit pane`}
+            title={t('browserEmulatedViewportTitle', {
+              width: view.emulatedViewport.width,
+              height: view.emulatedViewport.height,
+            })}
           >
             <span>
               {view.emulatedViewport.width}×{view.emulatedViewport.height}
@@ -697,14 +709,14 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
 
         {/* Toggle Element Picker (Select Element -> Chat) */}
         <button
-          aria-label="Select element"
+          aria-label={t('browserSelectElementAria')}
           aria-pressed={designMode}
           className="browser-design-mode"
           data-testid="browser-element-picker-btn"
           data-variant="toolbar"
           disabled={!view || busy}
           onClick={() => void session.setDesignMode(!designMode)}
-          title={designMode ? 'Stop selecting elements (Esc)' : 'Select element — attach to active chat'}
+          title={designMode ? t('browserSelectElementActiveTitle') : t('browserSelectElementIdleTitle')}
           type="button"
         >
           <SquareMousePointerIcon size={12} />
@@ -712,12 +724,12 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
 
         {/* Quote Selected Text to Active Thread */}
         <button
-          aria-label="Quote selected text to chat"
+          aria-label={t('browserQuoteAria')}
           className="browser-toolbar-action"
           data-testid="browser-quote-selection-btn"
           disabled={!view || busy}
           onClick={() => control('quoteSelection')}
-          title="Quote selected text to active chat (Ctrl+Shift+L)"
+          title={t('browserQuoteTitle')}
           type="button"
         >
           <QuoteIcon size={12} />
@@ -731,7 +743,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
             data-testid="browser-zoom-reset-btn"
             disabled={busy}
             onClick={() => control('zoomReset')}
-            title="Reset page zoom to 100% (Ctrl+0)"
+            title={t('browserZoomResetTitle')}
           >
             <span>{Math.round(zoomFactor * 100)}%</span>
           </button>
@@ -739,12 +751,12 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
 
         {/* Open Page DevTools */}
         <button
-          aria-label="Open DevTools"
+          aria-label={t('browserDevtoolsAria')}
           className="browser-toolbar-action"
           data-testid="browser-devtools-btn"
           disabled={!view || busy}
           onClick={() => control('openDevTools')}
-          title="Open DevTools (F12)"
+          title={t('browserDevtoolsTitle')}
           type="button"
         >
           <CodeIcon size={12} />
@@ -752,7 +764,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
 
         {/* Open in external browser */}
         <button
-          aria-label="Open in external browser"
+          aria-label={t('browserExternalOpen')}
           className="browser-external-open"
           data-variant="toolbar"
           disabled={!view?.displayUrl && !addressInput}
@@ -762,16 +774,16 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
               openExternalLink(currentUrl);
             }
           }}
-          title="Open in external browser"
+          title={t('browserExternalOpen')}
           type="button"
         >
           <ExternalLinkIcon size={12} />
         </button>
 
         {/* Device Viewport Toolbar (Responsive preview: Desktop, Phone, Tablet, Rotate) */}
-        <fieldset className="browser-device-toolbar" aria-label="Responsive preview">
+        <fieldset className="browser-device-toolbar" aria-label={t('browserResponsivePreviewAria')}>
           <button
-            aria-label="Desktop preview"
+            aria-label={t('browserDesktopPreviewAria')}
             aria-pressed={viewport.mode === 'desktop'}
             onClick={() => {
               session.setViewport({ mode: 'desktop', landscape: false });
@@ -779,37 +791,37 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
                 control('resetViewport');
               }
             }}
-            title="Desktop viewport"
+            title={t('browserDesktopViewportTitle')}
             type="button"
           >
             <MonitorIcon size={12} />
-            <span>Desktop</span>
+            <span>{t('browserDesktopLabel')}</span>
           </button>
           <button
-            aria-label="Phone preview"
+            aria-label={t('browserPhonePreviewAria')}
             aria-pressed={viewport.mode === 'phone'}
             onClick={() => session.setViewport({ mode: 'phone', landscape: viewport.landscape })}
-            title="Phone viewport"
+            title={t('browserPhoneViewportTitle')}
             type="button"
           >
             <SmartphoneIcon size={12} />
-            <span>Phone</span>
+            <span>{t('browserPhoneLabel')}</span>
           </button>
           <button
-            aria-label="Tablet preview"
+            aria-label={t('browserTabletPreviewAria')}
             aria-pressed={viewport.mode === 'tablet'}
             onClick={() => session.setViewport({ mode: 'tablet', landscape: viewport.landscape })}
-            title="Tablet viewport"
+            title={t('browserTabletViewportTitle')}
             type="button"
           >
             <TabletIcon size={12} />
-            <span>Tablet</span>
+            <span>{t('browserTabletLabel')}</span>
           </button>
           <button
-            aria-label="Rotate preview"
+            aria-label={t('browserRotatePreviewAria')}
             disabled={viewport.mode === 'desktop'}
             onClick={() => session.setViewport({ mode: viewport.mode, landscape: !viewport.landscape })}
-            title={viewport.landscape ? 'Rotate to portrait' : 'Rotate to landscape'}
+            title={viewport.landscape ? t('browserRotateToPortrait') : t('browserRotateToLandscape')}
             type="button"
           >
             <RotateCwIcon size={12} />
@@ -927,14 +939,14 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
                 >
                   {deviceDim.width} × {deviceDim.height} · {Math.round((localFittedBounds.zoom ?? 1) * 100)}%
                   <span className="sr-only">
-                    {' '}— CSS viewport preview. Touch and device hardware are unchanged.
+                    {t('browserViewportSrNotice')}
                   </span>
                 </p>
               </>
             )}
             {showDevicePreview && localFittedBounds === null && (
               <p className="browser-device-space" role="status">
-                Enlarge this pane to fit the preview.
+                {t('browserEnlargePane')}
               </p>
             )}
           </div>
@@ -956,8 +968,8 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
           {phase === 'creating' && (
             <div className="browser-preview-state" role="status">
               <span className="loading-spinner" />
-              <strong>Preparing the browser…</strong>
-              <p>The page is opening in an isolated browser surface.</p>
+              <strong>{t('browserPreparingTitle')}</strong>
+              <p>{t('browserPreparingDesc')}</p>
             </div>
           )}
 
@@ -966,20 +978,20 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
             <div className="browser-preview-state browser-preview-state--error" role="alert">
               <WifiOffIcon size={30} />
               <strong>
-                {isTauriEnvironment() ? "Couldn't load this page" : 'Desktop Browser Surface'}
+                {isTauriEnvironment() ? t('browserErrorLoadTitle') : t('browserErrorDesktopTitle')}
               </strong>
               <p>
                 {error ||
                   (isTauriEnvironment()
-                    ? 'The isolated browser surface is unavailable.'
-                    : 'Native WebView2 child surfaces require running in the desktop Tauri window (npm run tauri dev).')}
+                    ? t('browserErrorTauriFallback')
+                    : t('browserErrorWebFallback'))}
               </p>
               <button
                 type="button"
                 className="secondary-button browser-preview-state__action"
                 onClick={() => session.reset()}
               >
-                Back to start
+                {t('browserBackToStart')}
               </button>
             </div>
           )}

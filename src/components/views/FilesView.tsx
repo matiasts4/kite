@@ -55,6 +55,8 @@ import {
   updateDockScopeFiles,
 } from '../dock/dockScopeStore';
 import { FilesEmptyState } from './files/FilesEmptyState';
+import { translate, useMessages } from '../../lib/i18n';
+import { filesDiffsMessages } from '../../lib/i18n/messages/filesDiffs';
 import './files.css';
 
 interface ResolvedFileLink {
@@ -170,6 +172,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
   onSelectWorkspace,
   initialMode = 'files',
 }) => {
+  const { t } = useMessages(filesDiffsMessages);
   const initialRuntime = useMemo(
     () => (scopeKey ? getFilesRuntimeSnapshot<FilesRuntimeSnapshot>(scopeKey) : null),
     // Computed once per mounted scope instance (RightDock keys FilesView by scopeKey)
@@ -202,12 +205,20 @@ export const FilesView: React.FC<FilesViewProps> = ({
   }, [workspaceId, scopeKey]);
 
   const [workspacesList, setWorkspacesList] = useState<Array<{ id: string; name: string }>>(() =>
-    (workspaces || []).map((w) => ({ id: w.id, name: w.name ?? w.displayName ?? 'Workspace' }))
+    (workspaces || []).map((w) => ({
+      id: w.id,
+      name: w.name ?? w.displayName ?? translate(filesDiffsMessages, 'workspaceFallback'),
+    }))
   );
 
   useEffect(() => {
     if (workspaces && workspaces.length > 0) {
-      setWorkspacesList(workspaces.map((w) => ({ id: w.id, name: w.name ?? w.displayName ?? 'Workspace' })));
+      setWorkspacesList(
+        workspaces.map((w) => ({
+          id: w.id,
+          name: w.name ?? w.displayName ?? translate(filesDiffsMessages, 'workspaceFallback'),
+        }))
+      );
       return;
     }
     invokeCommand<BootstrapResponse>('bootstrap')
@@ -241,8 +252,8 @@ export const FilesView: React.FC<FilesViewProps> = ({
   const activeWorkspace = useMemo(() => {
     if (!currentWsId) return null;
     const found = workspacesList.find((w) => w.id === currentWsId);
-    return found || { id: currentWsId, name: workspaceName || 'Workspace' };
-  }, [currentWsId, workspacesList, workspaceName]);
+    return found || { id: currentWsId, name: workspaceName || t('workspaceFallback') };
+  }, [currentWsId, workspacesList, workspaceName, t]);
 
   // Tree & Editor State (hydrated immediately from per-scope runtime snapshot when returning to a thread)
   const runtimeMatchesInitialWs = Boolean(
@@ -423,7 +434,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
         }
       } catch (err: unknown) {
         const errObj = err as { message?: string };
-        setErrorMessage(errObj?.message || 'Failed to initialize workspace files');
+        setErrorMessage(errObj?.message || translate(filesDiffsMessages, 'errInitWorkspaceFiles'));
       } finally {
         setLoading(false);
       }
@@ -553,7 +564,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
           });
         } catch (err: unknown) {
           const errObj = err as { message?: string };
-          setErrorMessage(errObj?.message || 'Failed to list directory');
+          setErrorMessage(errObj?.message || translate(filesDiffsMessages, 'errListDirectory'));
         } finally {
           setLoadingFolders((prev) => {
             const next = new Set(prev);
@@ -742,7 +753,9 @@ export const FilesView: React.FC<FilesViewProps> = ({
 
         if (!link) {
           if (lastResolveErr) throw lastResolveErr;
-          throw new Error(`Could not resolve file: ${req.candidate}`);
+          throw new Error(
+            translate(filesDiffsMessages, 'errResolveFile', { candidate: req.candidate })
+          );
         }
 
         const switchedWorkspace =
@@ -768,7 +781,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
               workspaceId: link.workspaceId,
               entryId: link.entryId,
               relativePath: link.relativePath,
-              displayName: link.displayName || 'Workspace',
+              displayName: link.displayName || translate(filesDiffsMessages, 'workspaceFallback'),
             });
           }
           setLoadingContent(false);
@@ -1003,7 +1016,10 @@ export const FilesView: React.FC<FilesViewProps> = ({
         }
       } catch (err: unknown) {
         const errObj = err as { message?: string };
-        setFileError(errObj?.message || `Could not open ${req.candidate}`);
+        setFileError(
+          errObj?.message ||
+            translate(filesDiffsMessages, 'errOpenCandidate', { candidate: req.candidate })
+        );
       } finally {
         setLoadingContent(false);
       }
@@ -1130,7 +1146,11 @@ export const FilesView: React.FC<FilesViewProps> = ({
       const res = await createFilesEntry(currentWsId, resourceId, parentEntryId, name, kind);
       setExpandedFolders((prev) => new Set(prev).add(parentEntryId));
       await refreshDirectory(parentEntryId, parentPath);
-      setStatusMessage(kind === 'directory' ? `Created folder ${name}` : `Created ${name}`);
+      setStatusMessage(
+        kind === 'directory'
+          ? translate(filesDiffsMessages, 'statusCreatedFolder', { name })
+          : translate(filesDiffsMessages, 'statusCreatedFile', { name })
+      );
       setTimeout(() => setStatusMessage(null), 2500);
       void refreshGit(currentWsId);
       if (kind === 'file') {
@@ -1235,7 +1255,9 @@ export const FilesView: React.FC<FilesViewProps> = ({
       } else {
         await initWorkspaceFiles(currentWsId);
       }
-      setStatusMessage(`Renamed to ${res.entry.displayName}`);
+      setStatusMessage(
+        translate(filesDiffsMessages, 'statusRenamedTo', { name: res.entry.displayName })
+      );
       setTimeout(() => setStatusMessage(null), 2500);
       void refreshGit(currentWsId);
     },
@@ -1259,7 +1281,10 @@ export const FilesView: React.FC<FilesViewProps> = ({
         await deleteFilesEntry(currentWsId, resourceId, entryIdToDelete);
       } catch (err: unknown) {
         const errObj = err as { message?: string };
-        setFileError(errObj?.message || `Could not delete ${displayName}`);
+        setFileError(
+          errObj?.message ||
+            translate(filesDiffsMessages, 'errDeleteEntryNamed', { name: displayName })
+        );
         throw err;
       }
 
@@ -1297,7 +1322,9 @@ export const FilesView: React.FC<FilesViewProps> = ({
       } else {
         await initWorkspaceFiles(currentWsId);
       }
-      setStatusMessage(`Deleted ${displayName}`);
+      setStatusMessage(
+        translate(filesDiffsMessages, 'statusDeletedNamed', { name: displayName })
+      );
       setTimeout(() => setStatusMessage(null), 2500);
       void refreshGit(currentWsId);
     },
@@ -1442,7 +1469,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
     try {
       const hexRevision = await toHex64String(activeTab.revision, activeTab.initialText);
       if (!isValidRevision64(hexRevision)) {
-        throw new Error('expectedRevision must be a valid 64-character hexadecimal SHA-256 string.');
+        throw new Error(translate(filesDiffsMessages, 'errInvalidRevision'));
       }
 
       const saved = await invokeCommand<FilesTextResponse>('save_files_text', {
@@ -1469,12 +1496,12 @@ export const FilesView: React.FC<FilesViewProps> = ({
         )
       );
 
-      setStatusMessage('File saved');
+      setStatusMessage(translate(filesDiffsMessages, 'statusFileSaved'));
       setTimeout(() => setStatusMessage(null), 2500);
       void refreshGit(currentWsId);
     } catch (err: unknown) {
       const errObj = err as { message?: string };
-      setFileError(errObj?.message || 'Failed to save file. Revision conflict or permission issue.');
+      setFileError(errObj?.message || translate(filesDiffsMessages, 'errSaveFile'));
     } finally {
       setIsSaving(false);
     }

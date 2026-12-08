@@ -31,6 +31,8 @@ import {
   getDockScopeState,
   updateDockScopeDiffs,
 } from '../../dock/dockScopeStore';
+import { useMessages } from '../../../lib/i18n';
+import { filesDiffsMessages } from '../../../lib/i18n/messages/filesDiffs';
 import './diffs.css';
 
 export interface DiffsViewProps {
@@ -48,6 +50,7 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
   onSelectWorkspace,
   onOpenFileInEditor,
 }) => {
+  const { t } = useMessages(filesDiffsMessages);
   const initialPersistedDiffs = useMemo(
     () => (scopeKey ? getDockScopeState(scopeKey).diffs ?? null : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -93,8 +96,8 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
   const activeWorkspaceName = useMemo(() => {
     if (!currentWsId) return null;
     const found = workspaces?.find((w) => w.id === currentWsId);
-    return found?.displayName || found?.name || 'Workspace';
-  }, [currentWsId, workspaces]);
+    return found?.displayName || found?.name || t('workspaceFallback');
+  }, [currentWsId, workspaces, t]);
 
   const gitService = useMemo(() => createWorkspaceGitService(), []);
   const {
@@ -644,8 +647,8 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
       <div className="diffs-container">
         <div className="diffs-empty-state">
           <FolderIcon size={36} style={{ color: 'var(--text-secondary, #64748b)', marginBottom: '8px' }} />
-          <p className="diffs-empty-title">No workspace selected</p>
-          <p className="diffs-empty-desc">Select a project or workspace to review its git diffs.</p>
+          <p className="diffs-empty-title">{t('noWorkspaceSelected')}</p>
+          <p className="diffs-empty-desc">{t('noWorkspaceSelectedDesc')}</p>
           {workspaces && workspaces.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '12px', width: '100%', maxWidth: '240px' }}>
               {workspaces.map((ws) => (
@@ -664,7 +667,7 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
                 >
                   <FolderIcon size={13} />
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {ws.displayName ?? ws.name ?? 'Workspace'}
+                    {ws.displayName ?? ws.name ?? t('workspaceFallback')}
                   </span>
                 </button>
               ))}
@@ -680,7 +683,7 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
       <div className="diffs-container">
         <div className="diffs-empty-state">
           <SpinnerIcon size={24} style={{ color: 'var(--text-secondary, #94a3b8)' }} />
-          <p className="diffs-empty-desc">Reading workspace git status…</p>
+          <p className="diffs-empty-desc">{t('readingWorkspaceGitStatus')}</p>
         </div>
       </div>
     );
@@ -690,9 +693,9 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
     return (
       <div className="diffs-container">
         <div className="diffs-empty-state">
-          <p className="diffs-empty-title">Not a git repository</p>
+          <p className="diffs-empty-title">{t('notAGitRepoTitle')}</p>
           <p className="diffs-empty-desc">
-            The selected workspace folder is not part of a Git repository.
+            {t('notAGitRepoDiffsDesc')}
           </p>
         </div>
       </div>
@@ -704,7 +707,7 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
       <div className="diffs-container">
         <div className="diffs-empty-state">
           <AlertCircleIcon size={32} style={{ color: 'var(--status-failed, #f43f5e)' }} />
-          <p className="diffs-empty-title">Changes could not be read</p>
+          <p className="diffs-empty-title">{t('changesCouldNotBeRead')}</p>
           <p className="diffs-empty-desc">{gitError}</p>
         </div>
       </div>
@@ -785,9 +788,11 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
 
       {/* Focused Thread Turn Changes Bar */}
       {isTurnFocusActive && (
-        <div className="diffs-turn-focus-bar" role="status" aria-label="Focused turn changes">
+        <div className="diffs-turn-focus-bar" role="status" aria-label={t('focusedTurnChangesAria')}>
           <span className="diffs-turn-focus-bar__label">
-            Showing {displayedFiles.length} {displayedFiles.length === 1 ? 'change' : 'changes'} from thread
+            {displayedFiles.length === 1
+              ? t('showingThreadChangesOne')
+              : t('showingThreadChangesMany', { count: displayedFiles.length })}
           </span>
           <button
             type="button"
@@ -797,7 +802,7 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
               setTurnFocusPaths(null);
             }}
           >
-            Show all ({allFiles.length})
+            {t('showAllCount', { count: allFiles.length })}
           </button>
         </div>
       )}
@@ -818,22 +823,29 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
         {isClean ? (
           <div className="diffs-empty-state">
             <CheckIcon size={32} style={{ color: 'var(--status-running, #10b981)' }} />
-            <p className="diffs-empty-title">Working tree clean</p>
+            <p className="diffs-empty-title">{t('workingTreeCleanTitle')}</p>
             <p className="diffs-empty-desc">
-              There are no modified, staged, or untracked files in this workspace.
+              {t('workingTreeCleanDiffsDesc')}
             </p>
           </div>
         ) : displayedFiles.length === 0 ? (
           <div className="diffs-empty-state">
             <p className="diffs-empty-title">
               {hideTestFiles && baseDisplayedFiles.length > 0
-                ? 'All matching changes are test files'
-                : 'No files match the filter'}
+                ? t('allMatchingChangesAreTests')
+                : t('noFilesMatchFilter')}
             </p>
             <p className="diffs-empty-desc">
               {hideTestFiles && baseDisplayedFiles.length > 0
-                ? 'Show test files to inspect modified specs and test suites.'
-                : `No files found in the '${filter}' category.`}
+                ? t('showTestFilesToInspect')
+                : t('noFilesInFilterCategory', {
+                    filter:
+                      filter === 'staged'
+                        ? t('filterStaged')
+                        : filter === 'unstaged'
+                        ? t('filterUnstaged')
+                        : t('filterAll'),
+                  })}
             </p>
             {hideTestFiles && baseDisplayedFiles.length > 0 && (
               <button
@@ -841,7 +853,7 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
                 className="diffs-turn-focus-bar__clear"
                 onClick={() => setHideTestFiles(false)}
               >
-                Show test files
+                {t('showTestFiles')}
               </button>
             )}
           </div>
@@ -877,7 +889,7 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
                   }}
                 >
                   <SpinnerIcon size={15} />
-                  <span>Loading diff for {splitPath(activeSelectedFile.path).name}…</span>
+                  <span>{t('loadingDiffForFile', { name: splitPath(activeSelectedFile.path).name })}</span>
                 </div>
               ) : diffError ? (
                 <div style={{ padding: '16px', color: 'var(--status-failed, #f43f5e)', fontSize: '11.5px' }}>

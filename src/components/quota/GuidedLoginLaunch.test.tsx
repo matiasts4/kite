@@ -152,7 +152,7 @@ describe('Guided login workspace argv & AccountVault integration', () => {
     const { unmount } = render(<AccountVault />);
     await screen.findByText('Personal Pro');
 
-    const btn = screen.getByRole('button', { name: /\+ Conectar nueva cuenta/i });
+    const btn = screen.getByRole('button', { name: /\+ (Connect new account|Conectar nueva cuenta)/i });
     await user.click(btn);
 
     expect(ipcMocks.startAccountLoginFlow).toHaveBeenCalledWith('antigravity', { force: undefined });

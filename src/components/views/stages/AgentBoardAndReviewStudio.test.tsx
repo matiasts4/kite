@@ -9,6 +9,7 @@ import { MOD_INTENT_EVENT, type ModIntentEventDetail } from '../../../lib/mods/m
 import type { ModParameterizedIntent } from '../../../lib/mods/modTypes';
 import { OPEN_RIGHT_DOCK_FILE_EVENT } from '../../../lib/filePreviewNav';
 import { resetLayoutPreferencesForTests, setLayoutOption } from '../../../lib/templates/templateRuntime';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import type { AgentProfile, FilesEntry, Workspace } from '../../../types';
 import type { ChatThreadSummary } from '../../sidebar/types';
 import type { WorkspaceChanges } from '../../../lib/ipc/git';
@@ -101,6 +102,7 @@ describe('AgentBoardStage, ReviewStudioStage & SidebarFilesExplorerBand', () => 
 
   beforeEach(() => {
     localStorage.clear();
+    resetAppLocaleForTests('es');
     resetLayoutPreferencesForTests();
     resetModHostStoreForTests();
     ipcCoreMocks.isTauriEnvironment.mockReturnValue(true);
@@ -114,6 +116,7 @@ describe('AgentBoardStage, ReviewStudioStage & SidebarFilesExplorerBand', () => 
   });
 
   afterEach(() => {
+    resetAppLocaleForTests();
     window.removeEventListener(MOD_INTENT_EVENT, intentListener);
     vi.clearAllMocks();
   });
@@ -228,6 +231,34 @@ describe('AgentBoardStage, ReviewStudioStage & SidebarFilesExplorerBand', () => 
       expect(screen.queryByTestId('agent-board-lane-settled')).not.toBeInTheDocument();
       expect(within(screen.getByTestId('agent-board-lane-review')).getByTestId('agent-board-card-th-settled')).toBeInTheDocument();
     });
+
+    it('switches live between en and es locales in AgentBoardStage', () => {
+      act(() => {
+        resetAppLocaleForTests('en');
+      });
+
+      render(
+        <AgentBoardStage
+          agents={AGENTS}
+          onCloseStage={vi.fn()}
+          selectedWorkspaceId="ws-kite"
+          threads={THREADS}
+          workspaces={WORKSPACES}
+        />
+      );
+
+      expect(screen.getByRole('heading', { name: 'Agent Board' })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: 'Needs Attention' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Back to Threads/i })).toBeInTheDocument();
+
+      act(() => {
+        setAppLocale('es');
+      });
+
+      expect(screen.getByRole('heading', { name: 'Tablero de Agentes' })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: 'Requiere tu atención' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Volver a Hilos/i })).toBeInTheDocument();
+    });
   });
 
   describe('ReviewStudioStage', () => {
@@ -298,6 +329,33 @@ describe('AgentBoardStage, ReviewStudioStage & SidebarFilesExplorerBand', () => 
       } finally {
         window.removeEventListener('kite:insert-composer-text', onComposerInsert);
       }
+    });
+
+    it('switches live between en and es locales in ReviewStudioStage', async () => {
+      act(() => {
+        resetAppLocaleForTests('en');
+      });
+      gitIpcMocks.readWorkspaceChanges.mockResolvedValue({
+        isRepo: true,
+        branch: 'feat/v4',
+        workspacePrefix: '',
+        upstream: { ahead: 0, behind: 0 },
+        files: [],
+      });
+
+      render(<ReviewStudioStage onCloseStage={vi.fn()} workspaceId="ws-kite" workspaceName="kite" />);
+
+      expect(screen.getByRole('heading', { name: 'Review Studio' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Split' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Unified' })).toBeInTheDocument();
+
+      act(() => {
+        setAppLocale('es');
+      });
+
+      expect(screen.getByRole('heading', { name: 'Estudio de revisión' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Dividida' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Unificada' })).toBeInTheDocument();
     });
   });
 

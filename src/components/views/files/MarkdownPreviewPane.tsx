@@ -3,6 +3,8 @@ import { tokenizeLine } from './syntax';
 import { CopyIcon, CheckIcon } from '../chat/ChatIcons';
 import { ListTreeIcon } from './FileIcons';
 import { MermaidDiagram } from '../../ui/MermaidDiagram';
+import { useMessages } from '../../../lib/i18n';
+import { filesDiffsMessages } from '../../../lib/i18n/messages/filesDiffs';
 
 export function resolveMarkdownRelativeCandidate(
   currentRelativePath: string | null | undefined,
@@ -67,6 +69,7 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
   showOutline = false,
   onToggleOutline,
 }) => {
+  const { t } = useMessages(filesDiffsMessages);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null);
   const [scrollProgress, setScrollProgress] = useState<number>(0);
@@ -519,7 +522,7 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
                       color: 'var(--text-secondary, #8b949e)',
                     }}
                   >
-                    <span style={{ fontFamily: 'var(--font-mono, monospace)' }}>{block.lang || 'code'}</span>
+                    <span style={{ fontFamily: 'var(--font-mono, monospace)' }}>{block.lang || t('codeBlockFallback')}</span>
                     <button
                       type="button"
                       onClick={() => handleCopy(block.code, idx)}
@@ -539,7 +542,7 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
                       ) : (
                         <CopyIcon size={12} />
                       )}
-                      <span>{copiedIndex === idx ? 'Copied' : 'Copy'}</span>
+                      <span>{copiedIndex === idx ? t('copied') : t('copy')}</span>
                     </button>
                   </div>
                   <pre
@@ -764,7 +767,7 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
           )}
           <aside
             className="markdown-outline-sidebar scroll-quiet"
-            aria-label="Table of contents"
+            aria-label={t('tableOfContentsAria')}
             style={{
               ...(isNarrow
                 ? {
@@ -808,7 +811,7 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <ListTreeIcon size={12} />
-                <span>Outline</span>
+                <span>{t('outlineLabel')}</span>
                 {headings.length > 0 && (
                   <span
                     style={{
@@ -827,8 +830,8 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
                 <button
                   type="button"
                   onClick={onToggleOutline}
-                  title="Close outline"
-                  aria-label="Close outline"
+                  title={t('closeOutline')}
+                  aria-label={t('closeOutline')}
                   style={{
                     background: 'none',
                     border: 'none',
@@ -858,7 +861,7 @@ export const MarkdownPreviewPane: React.FC<MarkdownPreviewPaneProps> = ({
             >
               {headings.length === 0 ? (
                 <div style={{ padding: '16px 12px', color: 'var(--text-faint, #666)', fontSize: '11px', textAlign: 'center' }}>
-                  No headings in this document
+                  {t('noHeadingsInDoc')}
                 </div>
               ) : (
                 headings.map((h) => {

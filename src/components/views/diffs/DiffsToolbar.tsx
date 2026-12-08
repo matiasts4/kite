@@ -22,6 +22,8 @@ import {
 } from '../files/FileIcons';
 import { RefreshIcon } from '../../code/codeIcons';
 import { useDiffsMenuPresence } from './diffsMotion';
+import { useMessages } from '../../../lib/i18n';
+import { filesDiffsMessages } from '../../../lib/i18n/messages/filesDiffs';
 
 export interface DiffsToolbarProps {
   workspaces?: Array<{ id: string; name?: string; displayName?: string }>;
@@ -84,6 +86,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
   onToggleAllCollapse,
   displayedFilesCount,
 }) => {
+  const { t } = useMessages(filesDiffsMessages);
   const [isFolderMenuOpen, setIsFolderMenuOpen] = React.useState<boolean>(false);
   const folderMenuPresence = useDiffsMenuPresence(isFolderMenuOpen);
 
@@ -112,7 +115,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
   }, [moreMenuOpen]);
 
   return (
-    <nav className="diffs-toolbar" aria-label="Diffs toolbar">
+    <nav className="diffs-toolbar" aria-label={t('diffsToolbarAria')}>
       {/* Left: Folder Picker & Filter Pills */}
       <div className="diffs-toolbar-left">
         {workspaces && workspaces.length > 0 && (
@@ -122,9 +125,9 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
               className="_folderButton"
               aria-expanded={isFolderMenuOpen}
               aria-haspopup="menu"
-              aria-label={`Folder, ${activeWorkspaceName ?? 'none'}`}
+              aria-label={t('folderAria', { name: activeWorkspaceName ?? t('noneLower') })}
               onClick={() => setIsFolderMenuOpen((prev) => !prev)}
-              title="Switch diff folder"
+              title={t('switchDiffFolderTitle')}
               style={{
                 height: '24px',
                 padding: '0 8px',
@@ -142,7 +145,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
             >
               <FolderIcon size={12} style={{ color: 'var(--accent, #6366f1)', flexShrink: 0 }} />
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {activeWorkspaceName ?? 'Select folder'}
+                {activeWorkspaceName ?? t('selectFolder')}
               </span>
               <ChevronDownIcon size={10} style={{ opacity: 0.6, flexShrink: 0 }} />
             </button>
@@ -155,7 +158,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
                 />
                 <div
                   role="menu"
-                  aria-label="Select workspace folder"
+                  aria-label={t('selectWorkspaceFolderAria')}
                   className={`ui-menu diffs-overflow-menu diffs-overflow-menu--anchor-left scroll-quiet${
                     folderMenuPresence.motionClass ? ` ${folderMenuPresence.motionClass}` : ''
                   }`}
@@ -175,7 +178,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
                         color: 'var(--text-primary, #f0f6fc)',
                       }}
                     >
-                      Show diffs from
+                      {t('showDiffsFrom')}
                     </div>
                   </div>
                   <div
@@ -212,7 +215,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
                     >
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         <FolderIcon size={12} style={{ color: 'var(--accent, #6366f1)' }} />
-                        <span>{ws.displayName ?? ws.name ?? 'Workspace'}</span>
+                        <span>{ws.displayName ?? ws.name ?? t('workspaceFallback')}</span>
                       </span>
                       {ws.id === currentWsId && <CheckIcon size={11} />}
                     </button>
@@ -228,7 +231,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
           className={`diffs-filter-pill ${filter === 'all' ? 'active' : ''}`}
           onClick={() => setFilter('all')}
         >
-          <span>All</span>
+          <span>{t('filterAll')}</span>
           <span style={{ opacity: 0.7, fontFamily: 'var(--font-mono, monospace)' }}>
             ({allFilesCount})
           </span>
@@ -238,7 +241,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
           className={`diffs-filter-pill ${filter === 'staged' ? 'active' : ''}`}
           onClick={() => setFilter('staged')}
         >
-          <span>Staged</span>
+          <span>{t('filterStaged')}</span>
           <span style={{ opacity: 0.7, fontFamily: 'var(--font-mono, monospace)' }}>
             ({stagedFilesCount})
           </span>
@@ -248,7 +251,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
           className={`diffs-filter-pill ${filter === 'unstaged' ? 'active' : ''}`}
           onClick={() => setFilter('unstaged')}
         >
-          <span>Unstaged</span>
+          <span>{t('filterUnstaged')}</span>
           <span style={{ opacity: 0.7, fontFamily: 'var(--font-mono, monospace)' }}>
             ({unstagedFilesCount})
           </span>
@@ -261,7 +264,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
           <DiffStatBadge
             additions={totalStats.additions}
             deletions={totalStats.deletions}
-            title="Total additions and deletions across shown files"
+            title={t('totalAdditionsDeletionsTitle')}
           />
         )}
 
@@ -270,8 +273,8 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
           type="button"
           className="diffs-tool-btn"
           onClick={onRefresh}
-          title="Refresh changes"
-          aria-label="Refresh changes"
+          title={t('refreshChanges')}
+          aria-label={t('refreshChanges')}
         >
           <RefreshIcon size={12} className={gitLoading ? 'icon-spin' : ''} />
         </button>
@@ -283,11 +286,11 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
               type="button"
               className={`diffs-filter-pill ${viewMode === 'focused' ? 'active' : ''}`}
               onClick={() => setViewMode((m) => (m === 'focused' ? 'stream' : 'focused'))}
-              title={viewMode === 'focused' ? 'Switch to All Files Stream' : 'Switch to Focused File View'}
-              aria-label="Toggle view mode"
+              title={viewMode === 'focused' ? t('switchToStreamTitle') : t('switchToFocusedTitle')}
+              aria-label={t('toggleViewModeAria')}
               style={{ fontSize: '10.5px' }}
             >
-              {viewMode === 'focused' ? 'Focused' : 'Stream'}
+              {viewMode === 'focused' ? t('viewModeFocused') : t('viewModeStream')}
             </button>
 
             {/* Expand / Collapse All (active in Stream mode) */}
@@ -296,8 +299,8 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
                 type="button"
                 className="diffs-tool-btn"
                 onClick={onToggleAllCollapse}
-                title={allCollapsed ? 'Expand all files' : 'Collapse all files'}
-                aria-label={allCollapsed ? 'Expand all files' : 'Collapse all files'}
+                title={allCollapsed ? t('expandAllFiles') : t('collapseAllFiles')}
+                aria-label={allCollapsed ? t('expandAllFiles') : t('collapseAllFiles')}
               >
                 {allCollapsed ? <ChevronsUpDownGlyph size={13} /> : <ChevronsDownUpGlyph size={13} />}
               </button>
@@ -310,8 +313,8 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
               type="button"
               className={`diffs-tool-btn ${layout === 'unified' ? 'active' : ''}`}
               onClick={() => setLayout('unified')}
-              title="Unified diff view (stacked)"
-              aria-label="Unified diff view"
+              title={t('unifiedDiffViewTitle')}
+              aria-label={t('unifiedDiffViewAria')}
             >
               <RowsGlyph size={13} />
             </button>
@@ -319,8 +322,8 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
               type="button"
               className={`diffs-tool-btn ${layout === 'split' ? 'active' : ''}`}
               onClick={() => setLayout('split')}
-              title="Split diff view (side-by-side)"
-              aria-label="Split diff view"
+              title={t('splitDiffViewTitle')}
+              aria-label={t('splitDiffViewAria')}
             >
               <ColumnsGlyph size={13} />
             </button>
@@ -333,8 +336,8 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
               className={`diffs-tool-btn ${ignoreWhitespace ? 'active' : ''}`}
               onClick={() => setIgnoreWhitespace((v) => !v)}
               aria-pressed={ignoreWhitespace}
-              title={ignoreWhitespace ? 'Show whitespace changes' : 'Ignore whitespace changes'}
-              aria-label={ignoreWhitespace ? 'Show whitespace changes' : 'Ignore whitespace changes'}
+              title={ignoreWhitespace ? t('showWhitespaceChanges') : t('ignoreWhitespaceChanges')}
+              aria-label={ignoreWhitespace ? t('showWhitespaceChanges') : t('ignoreWhitespaceChanges')}
             >
               <PilcrowGlyph size={13} />
             </button>
@@ -345,8 +348,8 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
               className={`diffs-tool-btn ${hideTestFiles ? 'active' : ''}`}
               onClick={() => setHideTestFiles((v) => !v)}
               aria-pressed={hideTestFiles}
-              title={hideTestFiles ? 'Show test files' : 'Hide test files'}
-              aria-label={hideTestFiles ? 'Show test files' : 'Hide test files'}
+              title={hideTestFiles ? t('showTestFiles') : t('hideTestFiles')}
+              aria-label={hideTestFiles ? t('showTestFiles') : t('hideTestFiles')}
             >
               <HideTestsGlyph size={13} />
             </button>
@@ -357,8 +360,8 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
               className={`diffs-tool-btn ${wordWrap ? 'active' : ''}`}
               onClick={() => setWordWrap((v) => !v)}
               aria-pressed={wordWrap}
-              title={wordWrap ? 'Disable line wrapping' : 'Enable line wrapping'}
-              aria-label={wordWrap ? 'Disable line wrapping' : 'Enable line wrapping'}
+              title={wordWrap ? t('disableLineWrapping') : t('enableLineWrapping')}
+              aria-label={wordWrap ? t('disableLineWrapping') : t('enableLineWrapping')}
             >
               <WrapTextGlyph size={13} />
             </button>
@@ -370,8 +373,8 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
               type="button"
               className={`diffs-tool-btn ${moreMenuOpen ? 'active' : ''}`}
               onClick={() => setMoreMenuOpen((v) => !v)}
-              title="Diff display options"
-              aria-label="Diff display options"
+              title={t('diffDisplayOptions')}
+              aria-label={t('diffDisplayOptions')}
               aria-expanded={moreMenuOpen}
               aria-haspopup="menu"
             >
@@ -381,18 +384,18 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
             {moreMenuPresence.mounted && (
               <div
                 role="menu"
-                aria-label="Diff display options"
+                aria-label={t('diffDisplayOptions')}
                 className={`ui-menu diffs-overflow-menu scroll-quiet${
                   moreMenuPresence.motionClass ? ` ${moreMenuPresence.motionClass}` : ''
                 }`}
               >
                 <div className="ui-menu__header" role="presentation">
-                  <span className="ui-menu__title">Diff options</span>
+                  <span className="ui-menu__title">{t('diffOptionsTitle')}</span>
                 </div>
                 <div aria-hidden="true" className="ui-menu__rule" />
 
                 <div className="ui-menu__heading" role="presentation">
-                  View mode
+                  {t('viewModeHeading')}
                 </div>
                 <button
                   type="button"
@@ -407,7 +410,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
                     <FileTextIcon size={12} />
                   </span>
                   <span className="ui-menu__label">
-                    <span className="ui-menu__row-title">Focused</span>
+                    <span className="ui-menu__row-title">{t('viewModeFocused')}</span>
                   </span>
                   {viewMode === 'focused' && (
                     <span className="ui-menu__status">
@@ -428,7 +431,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
                     <ListGlyph size={12} />
                   </span>
                   <span className="ui-menu__label">
-                    <span className="ui-menu__row-title">Stream (All files)</span>
+                    <span className="ui-menu__row-title">{t('streamAllFilesOption')}</span>
                   </span>
                   {viewMode === 'stream' && (
                     <span className="ui-menu__status">
@@ -439,7 +442,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
 
                 <div aria-hidden="true" className="ui-menu__rule" />
                 <div className="ui-menu__heading" role="presentation">
-                  Diff layout
+                  {t('diffLayoutHeading')}
                 </div>
                 <button
                   type="button"
@@ -454,7 +457,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
                     <RowsGlyph size={12} />
                   </span>
                   <span className="ui-menu__label">
-                    <span className="ui-menu__row-title">Unified (Stacked)</span>
+                    <span className="ui-menu__row-title">{t('unifiedStackedOption')}</span>
                   </span>
                   {layout === 'unified' && (
                     <span className="ui-menu__status">
@@ -475,7 +478,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
                     <ColumnsGlyph size={12} />
                   </span>
                   <span className="ui-menu__label">
-                    <span className="ui-menu__row-title">Split (Side by side)</span>
+                    <span className="ui-menu__row-title">{t('splitSideBySideOption')}</span>
                   </span>
                   {layout === 'split' && (
                     <span className="ui-menu__status">
@@ -486,7 +489,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
 
                 <div aria-hidden="true" className="ui-menu__rule" />
                 <div className="ui-menu__heading" role="presentation">
-                  Formatting
+                  {t('formattingHeading')}
                 </div>
                 <button
                   type="button"
@@ -500,7 +503,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
                     <WrapTextGlyph size={12} />
                   </span>
                   <span className="ui-menu__label">
-                    <span className="ui-menu__row-title">Wrap lines</span>
+                    <span className="ui-menu__row-title">{t('wrapLinesOption')}</span>
                   </span>
                   {wordWrap && (
                     <span className="ui-menu__status">
@@ -521,7 +524,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
                     <PilcrowGlyph size={12} />
                   </span>
                   <span className="ui-menu__label">
-                    <span className="ui-menu__row-title">Ignore whitespace</span>
+                    <span className="ui-menu__row-title">{t('ignoreWhitespaceOption')}</span>
                   </span>
                   {ignoreWhitespace && (
                     <span className="ui-menu__status">
@@ -542,7 +545,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
                     <HideTestsGlyph size={12} />
                   </span>
                   <span className="ui-menu__label">
-                    <span className="ui-menu__row-title">Hide test files</span>
+                    <span className="ui-menu__row-title">{t('hideTestFiles')}</span>
                   </span>
                   {hideTestFiles && (
                     <span className="ui-menu__status">
@@ -555,7 +558,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
                   <>
                     <div aria-hidden="true" className="ui-menu__rule" />
                     <div className="ui-menu__heading" role="presentation">
-                      Cards
+                      {t('cardsHeading')}
                     </div>
                     <button
                       type="button"
@@ -575,7 +578,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
                       </span>
                       <span className="ui-menu__label">
                         <span className="ui-menu__row-title">
-                          {allCollapsed ? 'Expand all files' : 'Collapse all files'}
+                          {allCollapsed ? t('expandAllFiles') : t('collapseAllFiles')}
                         </span>
                       </span>
                     </button>
@@ -591,8 +594,8 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
           type="button"
           className={`diffs-tool-btn ${fileTreeOpen ? 'active' : ''}`}
           onClick={() => setFileTreeOpen((v) => !v)}
-          title={fileTreeOpen ? 'Hide file tree' : 'Show file tree'}
-          aria-label={fileTreeOpen ? 'Hide file tree' : 'Show file tree'}
+          title={fileTreeOpen ? t('hideFileTree') : t('showFileTree')}
+          aria-label={fileTreeOpen ? t('hideFileTree') : t('showFileTree')}
         >
           <FolderTreeGlyph size={13} />
         </button>

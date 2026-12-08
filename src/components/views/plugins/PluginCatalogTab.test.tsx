@@ -1,7 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, waitFor, within, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { PluginCatalogTab } from './PluginCatalogTab';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import * as pluginRuntime from '../../../lib/ipc/pluginRuntime';
 import type {
   PluginCatalogEntry,
@@ -82,6 +83,11 @@ function makePluginRecord(overrides: Partial<PluginRecordDto> = {}): PluginRecor
 describe('PluginCatalogTab', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetAppLocaleForTests('en');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('fetches catalog feeds on mount and renders entries with Install, Update, and Installed states', async () => {
@@ -384,5 +390,33 @@ describe('PluginCatalogTab', () => {
     // Refresh triggers IPC rejection error
     await user.click(screen.getByRole('button', { name: 'Refresh' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Catalog backend offline');
+  });
+
+  it('switches catalog headers and action buttons live between en and es', async () => {
+    vi.mocked(pluginRuntime.pluginCatalogFetch).mockResolvedValueOnce({
+      sources: [makeSource()],
+      entries: [makeEntry({ id: 'alpha-tools', displayName: 'Alpha Tools', installed: false })],
+      errors: [],
+    });
+
+    render(<PluginCatalogTab />);
+    expect(await screen.findByText('Alpha Tools')).toBeInTheDocument();
+
+    expect(screen.getByText('Catalog Feeds')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Install' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Feeds del catálogo')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Instalar' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('Catalog Feeds')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Install' })).toBeInTheDocument();
   });
 });

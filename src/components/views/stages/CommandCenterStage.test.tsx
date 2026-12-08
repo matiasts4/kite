@@ -1,10 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ChatThreadSummary } from '../../sidebar/types';
 import type { AgentProfile, SubagentRun, Workspace } from '../../../types';
 import type { CommandCenterSnapshot } from '../../../lib/stages/commandCenterData';
 import CommandCenterStageDefault, { CommandCenterStage } from './CommandCenterStage';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 const mockUseCommandCenterData = vi.hoisted(() => vi.fn());
 
@@ -67,7 +68,12 @@ function makeSnapshot(overrides: Partial<CommandCenterSnapshot> = {}): CommandCe
 
 describe('CommandCenterStage (S2)', () => {
   beforeEach(() => {
+    resetAppLocaleForTests();
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('exports both named and default CommandCenterStage for React.lazy', () => {
@@ -313,5 +319,45 @@ describe('CommandCenterStage (S2)', () => {
 
     await user.click(within(alert).getByRole('button', { name: 'Retry' }));
     expect(refreshQuotas).toHaveBeenCalledTimes(1);
+  });
+
+  it('switches live between en and es locales', () => {
+    mockUseCommandCenterData.mockReturnValue(
+      makeSnapshot({
+        activeRunsCount: 1,
+        blockedRunsCount: 0,
+        completedRunsCount: 2,
+        workspacesCount: 1,
+        agentsCount: 2,
+      })
+    );
+
+    render(
+      <CommandCenterStage
+        workspaces={[SAMPLE_WORKSPACES[0]]}
+        agents={SAMPLE_AGENTS.slice(0, 2)}
+        onOpenPlansBoard={vi.fn()}
+        onCloseStage={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('heading', { name: 'Command Center' })).toBeInTheDocument();
+    expect(screen.getByText('1 active run · 1 workspace · 2 agents')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Plans Board/i })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('heading', { name: 'Centro de comando' })).toBeInTheDocument();
+    expect(screen.getByText('1 ejecución activa · 1 espacio de trabajo · 2 agentes')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Tablero de planes/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Volver al espacio/i })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByRole('heading', { name: 'Command Center' })).toBeInTheDocument();
   });
 });

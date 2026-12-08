@@ -11,6 +11,8 @@ import {
   ArrowRightIcon,
   HardDriveIcon,
 } from '../../titlebar/TopbarPopoverIcons';
+import { useMessages } from '../../../lib/i18n';
+import { rightDockChromeMessages } from '../../../lib/i18n/messages/rightDockChrome';
 
 export interface OverviewTabProps {
   snapshot: SystemMetricsSnapshot;
@@ -38,6 +40,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = React.memo(({
   transportMetrics,
   onSelectTab,
 }) => {
+  const { t } = useMessages(rightDockChromeMessages);
   const activeMuxDaemons = transportMetrics?.activeMuxDaemons ?? 0;
   const muxSessionsTotal =
     (transportMetrics?.agyAcp?.sessions ?? 0) +
@@ -64,7 +67,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = React.memo(({
           onClick={() => onSelectTab('cpu')}
         >
           <div className="tm-bento-card__head">
-            <span className="tm-hero-kicker">Processor (CPU)</span>
+            <span className="tm-hero-kicker">{t('processorCpuTitle')}</span>
             <span style={{ color: cpuColor }}>
               <ActivityPulseIcon size={13} />
             </span>
@@ -75,7 +78,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = React.memo(({
                 {snapshot.cpu.appUsagePercent.toFixed(1)}%
               </div>
               <div className="tm-bento-card__sub">
-                App · System {snapshot.cpu.systemUsagePercent.toFixed(1)}%
+                {t('appSystemCpuSub', { pct: snapshot.cpu.systemUsagePercent.toFixed(1) })}
               </div>
             </div>
             <Sparkline values={appCpuHistory} maxVal={100} color={cpuColor} width={66} height={24} />
@@ -98,17 +101,20 @@ export const OverviewTab: React.FC<OverviewTabProps> = React.memo(({
           onClick={() => onSelectTab('disk')}
         >
           <div className="tm-bento-card__head">
-            <span className="tm-hero-kicker">Disk ({snapshot.disk.mountPoint})</span>
+            <span className="tm-hero-kicker">{t('diskMountTitle', { mount: snapshot.disk.mountPoint })}</span>
             <span style={{ color: diskColor }}>
               <HardDriveIcon size={13} />
             </span>
           </div>
           <div>
             <div className="tm-bento-card__val">
-              {formatBytes(snapshot.disk.availableBytes, 0)} free
+              {t('diskFreeVal', { val: formatBytes(snapshot.disk.availableBytes, 0) })}
             </div>
             <div className="tm-bento-card__sub">
-              {snapshot.disk.usagePercent}% used of {formatBytes(snapshot.disk.totalBytes, 0)}
+              {t('diskUsedOfTotal', {
+                pct: snapshot.disk.usagePercent,
+                total: formatBytes(snapshot.disk.totalBytes, 0),
+              })}
             </div>
           </div>
           <div className="tp-meter">
@@ -126,59 +132,72 @@ export const OverviewTab: React.FC<OverviewTabProps> = React.memo(({
       {/* RUNTIME & UI DIAGNOSTICS STRIP */}
       <div className="tm-diag-strip">
         <div className="tm-diag-cell">
-          <div className="tm-diag-cell__label">PTY Terminals</div>
-          <div className="tm-diag-cell__val">{snapshot.runtime.activeTerminals} active</div>
+          <div className="tm-diag-cell__label">{t('ptyTerminalsLabel')}</div>
+          <div className="tm-diag-cell__val">
+            {t('countActive', { count: snapshot.runtime.activeTerminals })}
+          </div>
         </div>
         <div className="tm-diag-cell">
-          <div className="tm-diag-cell__label">AI Agents</div>
+          <div className="tm-diag-cell__label">{t('aiAgentsLabel')}</div>
           <div className="tm-diag-cell__val tm-diag-cell__val--accent">
             {formatBytes(snapshot.memory.appAgentsBytes ?? snapshot.memory.appTerminalsBytes)}
           </div>
         </div>
         <div className="tm-diag-cell">
-          <div className="tm-diag-cell__label">MCP Servers</div>
+          <div className="tm-diag-cell__label">{t('mcpServersLabel')}</div>
           <div className="tm-diag-cell__val tm-diag-cell__val--violet">
             {snapshot.memory.appMcpsBytes ? formatBytes(snapshot.memory.appMcpsBytes) : '0 B'}
           </div>
         </div>
         <div className="tm-diag-cell">
-          <div className="tm-diag-cell__label">UI Frame Rate</div>
+          <div className="tm-diag-cell__label">{t('uiFrameRateLabel')}</div>
           <div className="tm-diag-cell__val tm-diag-cell__val--success">{uiFps} FPS</div>
         </div>
       </div>
 
       {/* RUNTIME TRANSPORT & GOVERNOR SUMMARY */}
-      <section aria-label="Transport architecture" className="ctx-card">
-        <div className="tp-eyebrow">Transport architecture</div>
+      <section aria-label={t('transportArchitecture')} className="ctx-card">
+        <div className="tp-eyebrow">{t('transportArchitecture')}</div>
         <div className="ctx-health-grid">
           <div className="ctx-health-tile">
-            <span className="ctx-health-tile-label">Multiplexed daemons</span>
+            <span className="ctx-health-tile-label">{t('multiplexedDaemons')}</span>
             <span className="ctx-health-tile-value">{activeMuxDaemons}</span>
-            <span className="ctx-health-tile-sub">{muxSessionsTotal} mux sessions</span>
+            <span className="ctx-health-tile-sub">
+              {t('muxSessionsCount', { count: muxSessionsTotal })}
+            </span>
           </div>
           <div className="ctx-health-tile">
-            <span className="ctx-health-tile-label">MCP Pool</span>
+            <span className="ctx-health-tile-label">{t('mcpPool')}</span>
             <span className="ctx-health-tile-value">
-              {pooledStdioServers} servers · HTTP {mcpHttpRunning ? 'active' : 'idle'}
+              {t('mcpServersHttpState', {
+                count: pooledStdioServers,
+                state: mcpHttpRunning ? t('stateActive') : t('stateIdle'),
+              })}
             </span>
             <span className="ctx-health-tile-sub">
-              {mcpPort != null ? `Port ${mcpPort} · ${mcpRequestCount} req` : `${mcpRequestCount} req`}
+              {mcpPort != null
+                ? t('mcpPortRequests', { port: mcpPort, count: mcpRequestCount })
+                : t('mcpRequestsOnly', { count: mcpRequestCount })}
             </span>
           </div>
           <div className="ctx-health-tile">
-            <span className="ctx-health-tile-label">Fast Lane</span>
-            <span className="ctx-health-tile-value">{fastLaneSessions} sessions</span>
+            <span className="ctx-health-tile-label">{t('fastLane')}</span>
+            <span className="ctx-health-tile-value">
+              {t('sessionsCount', { count: fastLaneSessions })}
+            </span>
             <span className="ctx-health-tile-sub">
-              {fastLaneEnabled ? 'Enabled (API / Go)' : 'Standby / idle'}
+              {fastLaneEnabled ? t('enabledApiGo') : t('standbyIdle')}
             </span>
           </div>
           <div className="ctx-health-tile">
-            <span className="ctx-health-tile-label">Heavy concurrency</span>
+            <span className="ctx-health-tile-label">{t('heavyConcurrency')}</span>
             <span className="ctx-health-tile-value">
               {heavyActive}/{heavyLimit}
             </span>
             <span className="ctx-health-tile-sub">
-              {heavyQueued > 0 ? `${heavyQueued} queued` : 'No queued processes'}
+              {heavyQueued > 0
+                ? t('queuedCount', { count: heavyQueued })
+                : t('noQueuedProcesses')}
             </span>
           </div>
         </div>
@@ -191,21 +210,25 @@ export const OverviewTab: React.FC<OverviewTabProps> = React.memo(({
         onClick={() => onSelectTab('context')}
       >
         <span className="tm-spec-label">
-          Context engine:{' '}
+          {t('contextEngineColon')}{' '}
           <strong className="tm-hero-sub--accent">
             {contextSummary && contextSummary.requests > 0
-              ? `${formatTokenCount(contextSummary.tokensSaved)} tokens saved (${formatPercent(contextSummary.savingsPercent)})`
-              : 'No activity yet'}
+              ? t('tokensSavedSummary', {
+                  tokens: formatTokenCount(contextSummary.tokensSaved),
+                  pct: formatPercent(contextSummary.savingsPercent),
+                })
+              : t('noActivityYet')}
           </strong>
           {(contextSummary?.wastedTurn0Tokens ?? 0) > 0 ? (
             <span className="ctx-overview-turn0">
-              {' '}
-              · Turn-0: ~{formatTokenCount(contextSummary?.wastedTurn0Tokens ?? 0)} redundant
+              {t('turn0RedundantHint', {
+                tokens: formatTokenCount(contextSummary?.wastedTurn0Tokens ?? 0),
+              })}
             </span>
           ) : null}
         </span>
         <span className="tm-nav-row__cta">
-          <span>By feature</span>
+          <span>{t('byFeature')}</span>
           <ArrowRightIcon size={12} />
         </span>
       </button>

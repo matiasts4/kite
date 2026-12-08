@@ -1,8 +1,16 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import { MediaPreviewPane, formatByteSize, formatDuration } from './MediaPreviewPane';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 describe('MediaPreviewPane', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests('en');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
   it('formats byte sizes and media durations accurately', () => {
     expect(formatByteSize(512)).toBe('512 B');
     expect(formatByteSize(2048)).toBe('2.0 KB');
@@ -127,5 +135,16 @@ describe('MediaPreviewPane', () => {
     expect(surface.className).not.toContain('files-media-surface--checker');
     fireEvent.click(screen.getByRole('button', { name: 'Toggle transparency grid' }));
     expect(surface.className).toContain('files-media-surface--checker');
+
+    act(() => {
+      setAppLocale('es');
+    });
+    expect(screen.getByRole('button', { name: 'Acercar' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Tamaño real 100%' })).toHaveTextContent('Ajustar');
+
+    act(() => {
+      setAppLocale('en');
+    });
+    expect(screen.getByRole('button', { name: 'Zoom in' })).toBeInTheDocument();
   });
 });

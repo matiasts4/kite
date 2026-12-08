@@ -7,6 +7,8 @@ import {
   type TabResolvedDef,
 } from '../../lib/panels/panelRegistry';
 import { builtInPanelRegistry } from '../../lib/panels/builtInPanels';
+import { getAppLocale, translate, type AppLocale } from '../../lib/i18n';
+import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 
 export type {
   RightDockTabKind,
@@ -129,6 +131,101 @@ export const TAB_CONFIGS: Record<string, TabResolvedDef> = builtInPanelRegistry
 
 export function resolveTabDef(tab: DockTabItem): TabResolvedDef {
   return builtInPanelRegistry.resolveTabDef(tab);
+}
+
+export function resolvePanelMenuLabel(
+  panelId: string,
+  fallback: string,
+  locale: AppLocale = getAppLocale()
+): string {
+  switch (panelId) {
+    case 'agents':
+      return translate(rightDockChromeMessages, 'panelAgentsTitle', undefined, locale);
+    case 'browser':
+      return translate(rightDockChromeMessages, 'panelBrowserTitle', undefined, locale);
+    case 'files':
+      return translate(rightDockChromeMessages, 'panelFilesTitle', undefined, locale);
+    case 'diffs':
+      return translate(rightDockChromeMessages, 'panelDiffsTitle', undefined, locale);
+    case 'terminal':
+      return translate(rightDockChromeMessages, 'panelTerminalTitle', undefined, locale);
+    case 'tasks':
+      return translate(rightDockChromeMessages, 'panelTasksTitle', undefined, locale);
+    case 'prompts':
+      return translate(rightDockChromeMessages, 'panelPromptsTitle', undefined, locale);
+    case 'voice-transcript':
+      return translate(rightDockChromeMessages, 'panelVoiceMenuLabel', undefined, locale);
+    case 'quotas':
+      return translate(rightDockChromeMessages, 'panelQuotasTitle', undefined, locale);
+    case 'skills':
+      return translate(rightDockChromeMessages, 'panelSkillsTitle', undefined, locale);
+    case 'odd-tracker':
+      return translate(rightDockChromeMessages, 'panelOddTrackerTitle', undefined, locale);
+    case 'project-roadmap':
+      return translate(rightDockChromeMessages, 'panelRoadmapTitle', undefined, locale);
+    case 'show':
+      return translate(rightDockChromeMessages, 'panelShowTitle', undefined, locale);
+    default:
+      return fallback;
+  }
+}
+
+export function resolveLocalizedTabDef(
+  tab: DockTabItem,
+  locale: AppLocale = getAppLocale()
+): TabResolvedDef {
+  const base = builtInPanelRegistry.resolveTabDef(tab);
+  const tr = (key: keyof typeof rightDockChromeMessages.en) =>
+    translate(rightDockChromeMessages, key, undefined, locale);
+
+  switch (tab.kind) {
+    case 'agents':
+      return { ...base, label: tr('panelAgentsTitle'), tooltip: tr('panelAgentsTooltip') };
+    case 'browser':
+      return { ...base, label: tr('panelBrowserTitle'), tooltip: tr('panelBrowserTooltip') };
+    case 'files':
+      return { ...base, label: tr('panelFilesTitle'), tooltip: tr('panelFilesTooltip') };
+    case 'diffs':
+      return { ...base, label: tr('panelDiffsTitle'), tooltip: tr('panelDiffsTooltip') };
+    case 'terminal':
+      return {
+        ...base,
+        label: tab.title?.trim() || tr('panelTerminalTitle'),
+      };
+    case 'tasks':
+      return { ...base, label: tr('panelTasksTitle'), tooltip: tr('panelTasksTooltip') };
+    case 'prompts':
+      return { ...base, label: tr('panelPromptsTitle'), tooltip: tr('panelPromptsTooltip') };
+    case 'voice-transcript':
+      return { ...base, label: tr('panelVoiceTitle'), tooltip: tr('panelVoiceTooltip') };
+    case 'quotas':
+      return { ...base, label: tr('panelQuotasTitle'), tooltip: tr('panelQuotasTooltip') };
+    case 'skills':
+      return { ...base, label: tr('panelSkillsTitle'), tooltip: tr('panelSkillsTooltip') };
+    case 'odd-tracker':
+      return { ...base, label: tr('panelOddTrackerTitle'), tooltip: tr('panelOddTrackerTooltip') };
+    case 'project-roadmap':
+      return { ...base, label: tr('panelRoadmapTitle'), tooltip: tr('panelRoadmapTooltip') };
+    case 'show':
+      return { ...base, label: tr('panelShowTitle'), tooltip: tr('panelShowTooltip') };
+    case 'sidecar':
+      if (!tab.title?.trim() && !tab.sidecarId?.split('/').pop()?.trim()) {
+        return { ...base, label: tr('panelExtensionTitle'), tooltip: tr('panelExtensionTitle') };
+      }
+      return base;
+    case 'mcp-app':
+      if (!tab.title?.trim() && !tab.mcpAppSpec?.title?.trim() && !tab.mcpAppSpec?.toolName) {
+        return { ...base, label: tr('panelMcpAppTitle'), tooltip: tr('panelMcpAppTitle') };
+      }
+      return base;
+    case 'mod':
+      if (!tab.title?.trim() && !tab.modId) {
+        return { ...base, label: tr('panelModTitle'), tooltip: tr('panelModTitle') };
+      }
+      return base;
+    default:
+      return base;
+  }
 }
 
 export function nextSequentialTerminalTitle(existingTabs: readonly DockTabItem[]): string {

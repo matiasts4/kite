@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from 'react';
+import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { routinesPluginsNotificationsMessages } from '../../../lib/i18n/messages/routinesPluginsNotifications';
 import type { AgentProfile } from '../../../types';
 import {
   fetchSidecarLogs,
@@ -30,36 +32,36 @@ export interface InstalledPluginDrawerProps {
   onTogglePluginForAgent: (agentId: string, pluginId: string, enable: boolean) => Promise<void>;
 }
 
-function getFormatLabel(format: PluginManifestFormat): string {
+function getFormatLabel(format: PluginManifestFormat, locale?: AppLocale): string {
   switch (format) {
     case 'native':
-      return 'Kite Native';
+      return translate(routinesPluginsNotificationsMessages, 'installedFormatNative', undefined, locale);
     case 'claude':
-      return 'Bundle CC';
+      return translate(routinesPluginsNotificationsMessages, 'installedFormatClaude', undefined, locale);
     case 'cursor':
-      return 'Bundle Editor';
+      return translate(routinesPluginsNotificationsMessages, 'installedFormatCursor', undefined, locale);
     case 'geminiExtension':
-      return 'Extensión';
+      return translate(routinesPluginsNotificationsMessages, 'installedFormatGemini', undefined, locale);
     case 'legacyManifest':
-      return 'Manifiesto';
+      return translate(routinesPluginsNotificationsMessages, 'installedFormatLegacy', undefined, locale);
   }
 }
 
-function getSidecarStateLabel(state: SidecarStateKind): string {
+function getSidecarStateLabel(state: SidecarStateKind, locale?: AppLocale): string {
   switch (state) {
     case 'running':
-      return 'En ejecución';
+      return translate(routinesPluginsNotificationsMessages, 'sidecarStateRunning', undefined, locale);
     case 'starting':
-      return 'Iniciando';
+      return translate(routinesPluginsNotificationsMessages, 'sidecarStateStarting', undefined, locale);
     case 'unhealthy':
-      return 'Con alertas';
+      return translate(routinesPluginsNotificationsMessages, 'sidecarStateUnhealthy', undefined, locale);
     case 'crashed':
-      return 'Caído';
+      return translate(routinesPluginsNotificationsMessages, 'sidecarStateCrashed', undefined, locale);
     case 'stopping':
-      return 'Deteniendo';
+      return translate(routinesPluginsNotificationsMessages, 'sidecarStateStopping', undefined, locale);
     case 'stopped':
     default:
-      return 'Detenido';
+      return translate(routinesPluginsNotificationsMessages, 'sidecarStateStopped', undefined, locale);
   }
 }
 
@@ -73,10 +75,10 @@ function safeExternalUrl(raw?: string | null): string | null {
   return /^https?:\/\//i.test(trimmed) ? trimmed : null;
 }
 
-function formatDrawerError(err: unknown): string {
+function formatDrawerError(err: unknown, locale?: AppLocale): string {
   if (err instanceof Error && err.message.trim()) return err.message;
   if (typeof err === 'string' && err.trim()) return err;
-  return 'Ocurrió un error al ejecutar la acción.';
+  return translate(routinesPluginsNotificationsMessages, 'installedDrawerActionError', undefined, locale);
 }
 
 export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
@@ -91,6 +93,7 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
   isPluginEnabledForAgent,
   onTogglePluginForAgent,
 }) => {
+  const { locale, t } = useMessages(routinesPluginsNotificationsMessages);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
@@ -110,7 +113,7 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
   if (!isOpen || !plugin) return null;
 
   const title = plugin.displayName || plugin.name;
-  const sourceLabel = getPluginSourceLabel(plugin.source);
+  const sourceLabel = getPluginSourceLabel(plugin.source, locale);
   const repoUrl = safeExternalUrl(plugin.repository);
   const homeUrl = safeExternalUrl(plugin.homepage);
   const loadLogsFn = onFetchLogs ?? fetchSidecarLogs;
@@ -121,7 +124,7 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
     try {
       await onToggleEnabled(plugin.dirId, !plugin.enabled);
     } catch (err) {
-      setActionError(formatDrawerError(err));
+      setActionError(formatDrawerError(err, locale));
     } finally {
       setBusyKey(null);
     }
@@ -136,7 +139,7 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
     try {
       await onSidecarAction(sidecar.namespacedId, action);
     } catch (err) {
-      setActionError(formatDrawerError(err));
+      setActionError(formatDrawerError(err, locale));
     } finally {
       setBusyKey(null);
     }
@@ -149,7 +152,7 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
       const lines = await loadLogsFn(namespacedId, 200);
       setLogsBySidecar((prev) => ({ ...prev, [namespacedId]: lines }));
     } catch (err) {
-      setActionError(formatDrawerError(err));
+      setActionError(formatDrawerError(err, locale));
     } finally {
       setLogsLoading((prev) => ({ ...prev, [namespacedId]: false }));
     }
@@ -167,7 +170,7 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
     try {
       await onTogglePluginForAgent(agentId, plugin.dirId, !enabled);
     } catch (err) {
-      setActionError(formatDrawerError(err));
+      setActionError(formatDrawerError(err, locale));
     }
   };
 
@@ -179,7 +182,7 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
       await onUninstall(plugin.dirId);
       onClose();
     } catch (err) {
-      setActionError(formatDrawerError(err));
+      setActionError(formatDrawerError(err, locale));
     } finally {
       setBusyKey(null);
     }
@@ -191,7 +194,7 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
       onCancel={onClose}
       width={620}
       title={title}
-      secondary={{ label: 'Cerrar', onClick: onClose }}
+      secondary={{ label: t('commonClose'), onClick: onClose }}
       description={
         <div className="installed-drawer__header-meta">
           <div className="installed-drawer__header-badges">
@@ -213,19 +216,23 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
             <span className={`installed-plugin-card__source installed-plugin-card__source--${plugin.source}`}>
               {sourceLabel}
             </span>
-            <span className="installed-drawer__chip">{getFormatLabel(plugin.format)}</span>
+            <span className="installed-drawer__chip">{getFormatLabel(plugin.format, locale)}</span>
           </div>
 
           <div className="installed-drawer__header-switch">
             <span className={`installed-drawer__status-pill${plugin.enabled ? ' installed-drawer__status-pill--active' : ''}`}>
               <i aria-hidden="true" className="installed-drawer__status-dot" />
-              {plugin.enabled ? 'Habilitada' : 'Deshabilitada'}
+              {plugin.enabled ? t('installedDrawerEnabled') : t('installedDrawerDisabled')}
             </span>
             <button
               type="button"
               role="switch"
               aria-checked={plugin.enabled}
-              aria-label={`${plugin.enabled ? 'Desactivar' : 'Activar'} ${title}`}
+              aria-label={
+                plugin.enabled
+                  ? t('installedCardDisableAria', { title })
+                  : t('installedCardEnableAria', { title })
+              }
               className="ui-switch"
               disabled={busyKey === 'toggle-plugin'}
               onClick={handleToggleExtension}
@@ -244,26 +251,26 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
         ) : null}
 
         <section className="installed-drawer__section">
-          <h3 className="installed-drawer__section-title">Información general</h3>
+          <h3 className="installed-drawer__section-title">{t('installedDrawerOverviewTitle')}</h3>
           <p className="installed-drawer__description">
-            {plugin.description || 'Sin descripción disponible en el manifiesto.'}
+            {plugin.description || t('installedDrawerNoManifestDesc')}
           </p>
 
           <dl className="installed-drawer__meta-grid">
             {plugin.author ? (
               <div className="installed-drawer__meta-item">
-                <dt>Autor</dt>
+                <dt>{t('installedDrawerAuthorLabel')}</dt>
                 <dd>{plugin.author}</dd>
               </div>
             ) : null}
             {plugin.license ? (
               <div className="installed-drawer__meta-item">
-                <dt>Licencia</dt>
+                <dt>{t('installedDrawerLicenseLabel')}</dt>
                 <dd>{plugin.license}</dd>
               </div>
             ) : null}
             <div className="installed-drawer__meta-item installed-drawer__meta-item--wide">
-              <dt>Ruta</dt>
+              <dt>{t('installedDrawerPathLabel')}</dt>
               <dd className="installed-drawer__mono-value" title={plugin.rootPath}>
                 {plugin.rootPath}
               </dd>
@@ -274,13 +281,13 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
             <div className="installed-drawer__links">
               {repoUrl ? (
                 <a href={repoUrl} target="_blank" rel="noreferrer" className="installed-drawer__link">
-                  <span>Repositorio</span>
+                  <span>{t('installedDrawerRepoLink')}</span>
                   <ExternalLinkIcon size={12} />
                 </a>
               ) : null}
               {homeUrl ? (
                 <a href={homeUrl} target="_blank" rel="noreferrer" className="installed-drawer__link">
-                  <span>Sitio web</span>
+                  <span>{t('installedDrawerWebLink')}</span>
                   <ExternalLinkIcon size={12} />
                 </a>
               ) : null}
@@ -297,7 +304,7 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
 
           {plugin.suggestedPrompts.length > 0 ? (
             <div className="installed-drawer__prompts">
-              <span className="installed-drawer__sublabel">Prompts sugeridos</span>
+              <span className="installed-drawer__sublabel">{t('installedDrawerPromptsLabel')}</span>
               <ul className="installed-drawer__prompt-list">
                 {plugin.suggestedPrompts.map((prompt) => (
                   <li key={prompt} className="installed-drawer__prompt-item">{prompt}</li>
@@ -308,9 +315,11 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
         </section>
 
         <section className="installed-drawer__section">
-          <h3 className="installed-drawer__section-title">Sidecars ({plugin.sidecars.length})</h3>
+          <h3 className="installed-drawer__section-title">
+            {t('installedDrawerSidecarsTitle', { count: plugin.sidecars.length })}
+          </h3>
           {plugin.sidecars.length === 0 ? (
-            <p className="installed-drawer__empty">Esta extensión no declara servicios sidecar.</p>
+            <p className="installed-drawer__empty">{t('installedDrawerNoSidecars')}</p>
           ) : (
             <div className="installed-drawer__list">
               {plugin.sidecars.map((sidecar) => {
@@ -331,7 +340,7 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
                       </div>
                       <span className={`installed-drawer__state-badge installed-drawer__state-badge--${sidecar.state}`}>
                         <i aria-hidden="true" className="installed-drawer__status-dot" />
-                        {getSidecarStateLabel(sidecar.state)}
+                        {getSidecarStateLabel(sidecar.state, locale)}
                       </span>
                     </div>
 
@@ -352,17 +361,17 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
                             onClose();
                           }}
                         >
-                          Abrir panel
+                          {t('installedCardOpenPanel')}
                         </button>
                       ) : null}
                       <button
                         type="button"
                         className="secondary-button installed-drawer__action-btn"
                         disabled={!plugin.enabled || isBusy}
-                        title={plugin.enabled ? undefined : 'Habilita la extensión para controlar el sidecar.'}
+                        title={plugin.enabled ? undefined : t('installedDrawerEnableToControlSidecar')}
                         onClick={() => handleSidecarCommand(sidecar, active ? 'stop' : 'start')}
                       >
-                        {active ? 'Detener' : 'Iniciar'}
+                        {active ? t('installedDrawerSidecarStop') : t('installedDrawerSidecarStart')}
                       </button>
                       <button
                         type="button"
@@ -370,7 +379,7 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
                         disabled={!plugin.enabled || isBusy}
                         onClick={() => handleSidecarCommand(sidecar, 'restart')}
                       >
-                        Reiniciar
+                        {t('installedDrawerSidecarRestart')}
                       </button>
                       <button
                         type="button"
@@ -378,7 +387,7 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
                         aria-expanded={logsOpen}
                         onClick={() => handleToggleLogs(sidecar.namespacedId)}
                       >
-                        {logsOpen ? 'Ocultar logs' : 'Ver logs'}
+                        {logsOpen ? t('installedDrawerHideLogs') : t('installedDrawerShowLogs')}
                       </button>
                     </div>
 
@@ -393,15 +402,15 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
                             onClick={() => refreshSidecarLogs(sidecar.namespacedId)}
                           >
                             <RefreshIcon size={12} />
-                            <span>Actualizar</span>
+                            <span>{t('commonRefresh')}</span>
                           </button>
                         </div>
                         <pre className="installed-drawer__logs-pre">
                           {logsLoading[sidecar.namespacedId]
-                            ? 'Cargando logs...'
+                            ? t('installedDrawerLoadingLogs')
                             : logs.length > 0
                               ? logs.join('\n')
-                              : 'Sin entradas de log todavía.'}
+                              : t('installedDrawerNoLogs')}
                         </pre>
                       </div>
                     ) : null}
@@ -413,12 +422,14 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
         </section>
 
         <section className="installed-drawer__section">
-          <h3 className="installed-drawer__section-title">Capacidades</h3>
+          <h3 className="installed-drawer__section-title">{t('installedDrawerCapabilitiesTitle')}</h3>
           <div className="installed-drawer__cap-grid">
             <div className="installed-drawer__cap-block">
-              <span className="installed-drawer__sublabel">Skills ({plugin.skills.length})</span>
+              <span className="installed-drawer__sublabel">
+                {t('installedDrawerSkillsTitle', { count: plugin.skills.length })}
+              </span>
               {plugin.skills.length === 0 ? (
-                <p className="installed-drawer__empty">Ninguna skill declarada.</p>
+                <p className="installed-drawer__empty">{t('installedDrawerNoSkills')}</p>
               ) : (
                 <ul className="installed-drawer__cap-list">
                   {plugin.skills.map((skill) => (
@@ -432,9 +443,11 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
             </div>
 
             <div className="installed-drawer__cap-block">
-              <span className="installed-drawer__sublabel">Servidores MCP ({plugin.mcpServers.length})</span>
+              <span className="installed-drawer__sublabel">
+                {t('installedDrawerMcpTitle', { count: plugin.mcpServers.length })}
+              </span>
               {plugin.mcpServers.length === 0 ? (
-                <p className="installed-drawer__empty">Sin servidores MCP.</p>
+                <p className="installed-drawer__empty">{t('installedDrawerNoMcp')}</p>
               ) : (
                 <ul className="installed-drawer__cap-list">
                   {plugin.mcpServers.map((mcp) => (
@@ -448,9 +461,11 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
             </div>
 
             <div className="installed-drawer__cap-block">
-              <span className="installed-drawer__sublabel">Reglas ({plugin.ruleNames.length})</span>
+              <span className="installed-drawer__sublabel">
+                {t('installedDrawerRulesTitle', { count: plugin.ruleNames.length })}
+              </span>
               {plugin.ruleNames.length === 0 ? (
-                <p className="installed-drawer__empty">Sin reglas declaradas.</p>
+                <p className="installed-drawer__empty">{t('installedDrawerNoRules')}</p>
               ) : (
                 <div className="installed-drawer__tags">
                   {plugin.ruleNames.map((rule) => (
@@ -462,11 +477,11 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
 
             <div className="installed-drawer__cap-block">
               <span className="installed-drawer__sublabel">
-                Perfiles de agente ({plugin.agentSlugs.length}) · Lifecycle Hooks
+                {t('installedDrawerProfilesTitle', { count: plugin.agentSlugs.length })}
               </span>
               <div className="installed-drawer__tags">
                 <span className={`installed-drawer__tag${plugin.hasHooks ? ' installed-drawer__tag--accent' : ''}`}>
-                  {plugin.hasHooks ? 'Hooks activos' : 'Sin hooks'}
+                  {plugin.hasHooks ? t('installedDrawerHooksActive') : t('installedDrawerHooksNone')}
                 </span>
                 {plugin.agentSlugs.map((slug) => (
                   <span key={slug} className="installed-drawer__tag">{slug}</span>
@@ -477,9 +492,11 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
         </section>
 
         <section className="installed-drawer__section">
-          <h3 className="installed-drawer__section-title">Agentes ({agents.length})</h3>
+          <h3 className="installed-drawer__section-title">
+            {t('installedDrawerAgentsTitle', { count: agents.length })}
+          </h3>
           {agents.length === 0 ? (
-            <p className="installed-drawer__empty">No hay agentes registrados en este espacio de trabajo.</p>
+            <p className="installed-drawer__empty">{t('pluginDetailsAgentsEmpty')}</p>
           ) : (
             <div className="installed-drawer__list">
               {agents.map((agent) => {
@@ -500,7 +517,10 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
                     <button
                       type="button"
                       role="switch"
-                      aria-label={`Habilitar ${title} para ${agent.name}`}
+                      aria-label={t('pluginDetailsEnableForAgentAria', {
+                        plugin: title,
+                        agent: agent.name,
+                      })}
                       aria-checked={enabledForAgent}
                       className="ui-switch"
                       onClick={() => handleToggleAgent(agent.id)}
@@ -521,16 +541,18 @@ export const InstalledPluginDrawer: React.FC<InstalledPluginDrawerProps> = ({
             disabled={!plugin.canUninstall || busyKey === 'uninstall'}
             title={
               plugin.canUninstall
-                ? 'Desinstalar esta extensión de Kite'
-                : 'Las extensiones de workspace o raíces compartidas del sistema son de solo lectura.'
+                ? t('installedDrawerUninstallTitle')
+                : t('installedDrawerReadonlyTitle')
             }
             onClick={handleUninstall}
           >
-            {busyKey === 'uninstall' ? 'Desinstalando...' : 'Desinstalar'}
+            {busyKey === 'uninstall'
+              ? t('installedDrawerUninstallingBtn')
+              : t('installedDrawerUninstallBtn')}
           </button>
           {!plugin.canUninstall ? (
             <span className="installed-drawer__readonly-note">
-              Solo lectura ({sourceLabel}) — no se puede desinstalar desde Kite.
+              {t('installedDrawerReadonlyNote', { source: sourceLabel })}
             </span>
           ) : null}
         </footer>

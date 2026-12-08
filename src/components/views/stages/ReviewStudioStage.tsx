@@ -25,6 +25,8 @@ import { isTauriEnvironment } from '../../../lib/ipc';
 import { OPEN_RIGHT_DOCK_FILE_EVENT } from '../../../lib/filePreviewNav';
 import { useModHostSlice } from '../../../lib/mods/useModHostSlice';
 import { useLayoutOptions } from '../../../lib/templates/useSurfaceSlot';
+import { useMessages } from '../../../lib/i18n';
+import { browserMarketplacePanelsMessages } from '../../../lib/i18n/messages/browserMarketplacePanels';
 import './review-studio-stage.css';
 
 export interface ReviewStudioStageProps {
@@ -77,6 +79,7 @@ export const ReviewStudioStage: React.FC<ReviewStudioStageProps> = ({
   workspaceName,
   onCloseStage,
 }) => {
+  const { t } = useMessages(browserMarketplacePanelsMessages);
   const layoutOptions = useLayoutOptions('review-studio');
   const defaultDiffMode: DiffViewMode = layoutOptions['diff-mode'] === 'unified' ? 'unified' : 'split';
   const gitSlice = useModHostSlice('git');
@@ -193,7 +196,7 @@ export const ReviewStudioStage: React.FC<ReviewStudioStageProps> = ({
     window.dispatchEvent(
       new CustomEvent('kite:insert-composer-text', {
         detail: {
-          text: `Revisa cuidadosamente los cambios en \`${activePath}\` y dime si detectas algún bug, regresión o borde sin cubrir.`,
+          text: t('rsAskReviewPrompt', { path: activePath }),
         },
       })
     );
@@ -210,7 +213,7 @@ export const ReviewStudioStage: React.FC<ReviewStudioStageProps> = ({
 
   return (
     <section
-      aria-label="Review Studio"
+      aria-label={t('rsAria')}
       className="rs-stage"
       data-testid="review-studio-stage"
     >
@@ -221,23 +224,27 @@ export const ReviewStudioStage: React.FC<ReviewStudioStageProps> = ({
           </div>
           <div className="rs-header__titles">
             <div className="rs-header__title-row">
-              <h1 className="rs-header__title">Review Studio</h1>
+              <h1 className="rs-header__title">{t('rsTitle')}</h1>
               <span className="rs-branch-pill">
                 <GitBranch aria-hidden="true" size={11} />
                 <span>{branchLabel}</span>
               </span>
               <span className="rs-progress-pill" data-testid="review-studio-progress">
-                {reviewedCount}/{effectiveFiles.length} revisados
+                {t('rsReviewedCount', {
+                  reviewed: reviewedCount,
+                  total: effectiveFiles.length,
+                })}
               </span>
             </div>
             <p className="rs-header__sub">
-              {workspaceName ? `${workspaceName} · ` : ''}Auditoría de diffs centrada en código con tu agente en el dock derecho.
+              {workspaceName ? `${workspaceName} · ` : ''}
+              {t('rsSubtitle')}
             </p>
           </div>
         </div>
 
         <div className="rs-header__actions">
-          <div className="rs-segmented" role="group" aria-label="Modo de diff">
+          <div className="rs-segmented" role="group" aria-label={t('rsDiffModeAria')}>
             <button
               aria-pressed={viewMode === 'split'}
               className={`rs-seg-btn${viewMode === 'split' ? ' rs-seg-btn--active' : ''}`}
@@ -245,7 +252,7 @@ export const ReviewStudioStage: React.FC<ReviewStudioStageProps> = ({
               type="button"
             >
               <Columns2 aria-hidden="true" size={13} />
-              <span>Dividida</span>
+              <span>{t('rsModeSplit')}</span>
             </button>
             <button
               aria-pressed={viewMode === 'unified'}
@@ -254,7 +261,7 @@ export const ReviewStudioStage: React.FC<ReviewStudioStageProps> = ({
               type="button"
             >
               <Rows2 aria-hidden="true" size={13} />
-              <span>Unificada</span>
+              <span>{t('rsModeUnified')}</span>
             </button>
           </div>
 
@@ -265,7 +272,7 @@ export const ReviewStudioStage: React.FC<ReviewStudioStageProps> = ({
             type="button"
           >
             <RefreshCw aria-hidden="true" size={13} />
-            <span>Actualizar</span>
+            <span>{t('commonRefresh')}</span>
           </button>
 
           <button
@@ -275,7 +282,7 @@ export const ReviewStudioStage: React.FC<ReviewStudioStageProps> = ({
             type="button"
           >
             <ArrowLeft aria-hidden="true" size={13} />
-            <span>Volver</span>
+            <span>{t('commonBack')}</span>
           </button>
         </div>
       </header>
@@ -285,10 +292,10 @@ export const ReviewStudioStage: React.FC<ReviewStudioStageProps> = ({
           <label className="rs-files__search">
             <Search aria-hidden="true" size={12} />
             <input
-              aria-label="Filtrar archivos modificados"
+              aria-label={t('rsFilterFilesAria')}
               className="rs-files__input"
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filtrar archivos..."
+              placeholder={t('rsFilterFilesPlaceholder')}
               type="search"
               value={query}
             />
@@ -298,7 +305,7 @@ export const ReviewStudioStage: React.FC<ReviewStudioStageProps> = ({
             {filteredFiles.length === 0 ? (
               <div className="rs-empty">
                 <CheckCircle2 aria-hidden="true" size={16} />
-                <span>Sin cambios pendientes en este workspace.</span>
+                <span>{t('rsNoPendingChanges')}</span>
               </div>
             ) : (
               filteredFiles.map((file) => {
@@ -311,7 +318,7 @@ export const ReviewStudioStage: React.FC<ReviewStudioStageProps> = ({
                     className={`rs-file-row${isSelected ? ' rs-file-row--active' : ''}`}
                   >
                     <button
-                      aria-label={`Marcar ${file.path} como revisado`}
+                      aria-label={t('rsMarkReviewedAria', { path: file.path })}
                       aria-pressed={isReviewed}
                       className={`rs-check-btn${isReviewed ? ' rs-check-btn--done' : ''}`}
                       onClick={() =>
@@ -345,7 +352,7 @@ export const ReviewStudioStage: React.FC<ReviewStudioStageProps> = ({
                 <div className="rs-diff-bar__file">
                   <FileCode2 aria-hidden="true" size={14} />
                   <span className="rs-diff-bar__path">{activeFile.path}</span>
-                  {activeFile.staged && <span className="rs-staged-pill">Staged</span>}
+                  {activeFile.staged && <span className="rs-staged-pill">{t('rsStaged')}</span>}
                 </div>
                 <div className="rs-diff-bar__actions">
                   <button
@@ -354,14 +361,14 @@ export const ReviewStudioStage: React.FC<ReviewStudioStageProps> = ({
                     onClick={() => void handleToggleStage(activeFile)}
                     type="button"
                   >
-                    {activeFile.staged ? 'Quitar de stage' : 'Agregar a stage'}
+                    {activeFile.staged ? t('rsUnstage') : t('rsStage')}
                   </button>
                   <button
                     className="secondary-button rs-mini-btn"
                     onClick={handleOpenFile}
                     type="button"
                   >
-                    Abrir archivo
+                    {t('rsOpenFile')}
                   </button>
                   <button
                     className="primary-button rs-mini-btn"
@@ -370,17 +377,17 @@ export const ReviewStudioStage: React.FC<ReviewStudioStageProps> = ({
                     type="button"
                   >
                     <MessageSquarePlus aria-hidden="true" size={12} />
-                    <span>Pedir revisión</span>
+                    <span>{t('rsAskReview')}</span>
                   </button>
                 </div>
               </div>
 
               <div className="rs-diff-scroll">
                 {diffLoading ? (
-                  <div className="rs-empty">Cargando diff de {activeFile.path}...</div>
+                  <div className="rs-empty">{t('rsLoadingDiff', { path: activeFile.path })}</div>
                 ) : diffLines.length === 0 ? (
                   <div className="rs-empty">
-                    <span>Selecciona un archivo modificado o actualiza para inspeccionar los hunks.</span>
+                    <span>{t('rsSelectModifiedHint')}</span>
                   </div>
                 ) : viewMode === 'unified' ? (
                   <div className="rs-diff-unified">
@@ -413,7 +420,7 @@ export const ReviewStudioStage: React.FC<ReviewStudioStageProps> = ({
           ) : (
             <div className="rs-empty">
               <FileDiff aria-hidden="true" size={20} />
-              <span>Sin archivos modificados seleccionados.</span>
+              <span>{t('rsNoModifiedSelected')}</span>
             </div>
           )}
         </main>

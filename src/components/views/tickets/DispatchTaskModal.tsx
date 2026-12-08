@@ -4,6 +4,8 @@ import { SelectMenu } from '../../ui/SelectMenu';
 import { TicketIssue } from './types';
 import { AgentProfile, Workspace } from '../../../types';
 import { invokeCommand } from '../../../lib/ipc';
+import { useMessages } from '../../../lib/i18n';
+import { ticketsPromptsWorkspacesMessages } from '../../../lib/i18n/messages/ticketsPromptsWorkspaces';
 
 export interface DispatchTaskModalProps {
   issue: TicketIssue;
@@ -28,6 +30,7 @@ export const DispatchTaskModal: React.FC<DispatchTaskModalProps> = ({
   onClose,
   onDispatched,
 }) => {
+  const { t } = useMessages(ticketsPromptsWorkspacesMessages);
   const eligibleAgents = useMemo(
     () => agents.filter((a) => supportsTaskExecution(a.engine)),
     [agents]
@@ -64,7 +67,9 @@ export const DispatchTaskModal: React.FC<DispatchTaskModalProps> = ({
   const reviewerRows = [
     {
       id: SAME_AGENT_ID,
-      title: selectedAgent ? `${selectedAgent.name} (same agent)` : 'Same agent',
+      title: selectedAgent
+        ? t('ticketsDispatchSameAgentNamed', { name: selectedAgent.name })
+        : t('ticketsDispatchSameAgent'),
     },
     ...eligibleAgents
       .filter((a) => a.id !== agentId)
@@ -82,9 +87,9 @@ export const DispatchTaskModal: React.FC<DispatchTaskModalProps> = ({
 
   const blockerNote =
     eligibleAgents.length === 0
-      ? 'Add a saved Agent that runs Claude Code or Codex in Agent mode first.'
+      ? t('ticketsDispatchNoAgentBlocker')
       : eligibleWorkspaces.length === 0
-        ? "Add a local folder first. SSH folders can't run dispatched tasks."
+        ? t('ticketsDispatchNoWorkspaceBlocker')
         : null;
 
   const handleDispatch = async () => {
@@ -111,7 +116,7 @@ export const DispatchTaskModal: React.FC<DispatchTaskModalProps> = ({
       const msg =
         err?.message && typeof err.message === 'string' && err.message.length <= 500
           ? err.message
-          : `${issue.id} couldn't be dispatched. Try again.`;
+          : t('ticketsDispatchErrorFallback', { id: issue.id });
       setError(msg);
       setBusy(false);
     }
@@ -123,35 +128,35 @@ export const DispatchTaskModal: React.FC<DispatchTaskModalProps> = ({
       onCancel={() => {
         if (!busy) onClose();
       }}
-      title={`Dispatch ${issue.id}`}
-      description="The agent works in its own branch, then a second session reviews the work. Progress shows on the task."
+      title={t('ticketsDispatchTitle', { id: issue.id })}
+      description={t('ticketsDispatchDescription')}
       width={480}
       className="ticket-sheet"
       primary={{
-        label: 'Dispatch',
+        label: t('ticketsDispatchButton'),
         onClick: () => void handleDispatch(),
         disabled: blockerNote !== null || !selectedAgent || !selectedWorkspace,
         loading: busy,
       }}
       secondary={{
-        label: 'Cancel',
+        label: t('commonCancel'),
         onClick: onClose,
         disabled: busy,
       }}
     >
       <div className="task-dispatch">
         <p className="task-dispatch__task" title={issue.title}>
-          {issue.title || 'Untitled task'}
+          {issue.title || t('untitledTask')}
         </p>
 
         {blockerNote === null ? (
           <>
             <div className="task-dispatch__field">
-              <span className="task-dispatch__label">Agent</span>
+              <span className="task-dispatch__label">{t('ticketsAgentLabel')}</span>
               <SelectMenu
                 disabled={busy}
-                label="Agent"
-                panelTitle="Agent"
+                label={t('ticketsAgentLabel')}
+                panelTitle={t('ticketsAgentLabel')}
                 rows={agentRows}
                 searchable={agentRows.length > 8}
                 triggerEngine={selectedAgent?.engine}
@@ -165,11 +170,11 @@ export const DispatchTaskModal: React.FC<DispatchTaskModalProps> = ({
             </div>
 
             <div className="task-dispatch__field">
-              <span className="task-dispatch__label">Reviewer</span>
+              <span className="task-dispatch__label">{t('ticketsDispatchReviewerLabel')}</span>
               <SelectMenu
                 disabled={busy}
-                label="Reviewer"
-                panelTitle="Reviewer"
+                label={t('ticketsDispatchReviewerLabel')}
+                panelTitle={t('ticketsDispatchReviewerLabel')}
                 rows={reviewerRows}
                 triggerEngine={(selectedReviewer ?? selectedAgent)?.engine}
                 triggerLabel={selectedReviewer?.name ?? reviewerRows[0]?.title}
@@ -179,11 +184,11 @@ export const DispatchTaskModal: React.FC<DispatchTaskModalProps> = ({
             </div>
 
             <div className="task-dispatch__field">
-              <span className="task-dispatch__label">Folder</span>
+              <span className="task-dispatch__label">{t('ticketsDispatchFolderLabel')}</span>
               <SelectMenu
                 disabled={busy}
-                label="Folder"
-                panelTitle="Folder"
+                label={t('ticketsDispatchFolderLabel')}
+                panelTitle={t('ticketsDispatchFolderLabel')}
                 rows={workspaceRows}
                 searchable={workspaceRows.length > 8}
                 triggerLabel={selectedWorkspace?.displayName}
@@ -193,7 +198,7 @@ export const DispatchTaskModal: React.FC<DispatchTaskModalProps> = ({
             </div>
 
             <p className="task-dispatch__note">
-              A Git folder gets a new branch and worktree, so your checkout isn't touched.
+              {t('ticketsDispatchGitNote')}
             </p>
           </>
         ) : (

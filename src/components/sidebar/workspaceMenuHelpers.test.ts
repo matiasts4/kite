@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetAppLocaleForTests } from '../../lib/i18n';
 import type { Workspace } from '../../types';
 import {
   applyWorkspaceOptimisticOrder,
+  buildWorkspaceContextMenuState,
   calculateWorkspaceDropSlot,
   resolveWorkspaceDropTargetIndex,
   splitWorkspacesByPin,
@@ -30,6 +32,13 @@ function simulateRustMoveWorkspace(list: readonly Workspace[], id: string, toInd
 }
 
 describe('workspaceMenuHelpers drag-reorder math', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests('en');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
   it('resolves exact raw move_workspace indices across interleaved pinned and unpinned lists', () => {
     const raw = [
       makeWorkspace('u1', false),
@@ -99,5 +108,52 @@ describe('workspaceMenuHelpers drag-reorder math', () => {
       'u2',
     ]);
     expect(applyWorkspaceOptimisticOrder(['p1', 'u1'], 'u1', 'u1')).toBeNull();
+  });
+
+  it('builds localized workspace context menus for en and es', () => {
+    const ws = makeWorkspace('ws-1', true);
+    const noop = vi.fn();
+
+    const enMenu = buildWorkspaceContextMenuState({
+      workspace: { ...ws, available: false },
+      x: 0,
+      y: 0,
+      groupIndex: 0,
+      groupLength: 1,
+      primaryActionTitle: 'New Session…',
+      pinNoun: 'Workspace',
+      onPrimaryAction: noop,
+      onTogglePin: noop,
+      onMove: noop,
+      onReveal: noop,
+      onCopyPath: noop,
+      onStartRename: noop,
+      onRemoveFromList: noop,
+      locale: 'en',
+    });
+    expect(enMenu.header?.subtitle).toBe('Folder unavailable');
+    expect(enMenu.sections.flat().find((i) => i.id === 'pin')?.title).toBe('Unpin Workspace');
+    expect(enMenu.sections.flat().find((i) => i.id === 'copy-path')?.title).toBe('Copy Path');
+
+    const esMenu = buildWorkspaceContextMenuState({
+      workspace: { ...ws, available: false },
+      x: 0,
+      y: 0,
+      groupIndex: 0,
+      groupLength: 1,
+      primaryActionTitle: 'Nueva sesión…',
+      pinNoun: 'Workspace',
+      onPrimaryAction: noop,
+      onTogglePin: noop,
+      onMove: noop,
+      onReveal: noop,
+      onCopyPath: noop,
+      onStartRename: noop,
+      onRemoveFromList: noop,
+      locale: 'es',
+    });
+    expect(esMenu.header?.subtitle).toBe('Carpeta no disponible');
+    expect(esMenu.sections.flat().find((i) => i.id === 'pin')?.title).toBe('Desfijar espacio de trabajo');
+    expect(esMenu.sections.flat().find((i) => i.id === 'copy-path')?.title).toBe('Copiar ruta');
   });
 });

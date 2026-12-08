@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { Sidebar, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_WIDTH_STORAGE_KEY } from './Sidebar';
+import {
+  Sidebar,
+  SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_WIDTH_STORAGE_KEY,
+  clampSidebarWidth,
+} from './Sidebar';
 
 const { mockInvokeCommand } = vi.hoisted(() => ({
   mockInvokeCommand: vi.fn(),
@@ -327,6 +332,70 @@ describe('Sidebar resize grip', () => {
     fireEvent(window, new Event('resize'));
     expect(grip).toHaveAttribute('aria-valuenow', '184');
     expect(screen.getByTestId('sidebar')).toHaveStyle({ width: '184px' });
+  });
+
+  it('ignores transient minimized/hidden/iconic viewport resize events and disables legacy CSS width transition', async () => {
+    const originalInnerHeight = window.innerHeight;
+    const setViewportSize = (w: number, h: number) => {
+      setViewportWidth(w);
+      Object.defineProperty(window, 'innerHeight', {
+        configurable: true,
+        writable: true,
+        value: h,
+      });
+    };
+
+    try {
+      expect(clampSidebarWidth(300, 0)).toBe(300);
+
+      window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, '300');
+      setViewportSize(1366, 840);
+      document.documentElement.setAttribute('data-window-state', 'focused');
+      renderSidebar();
+
+      const sidebar = screen.getByTestId('sidebar');
+      const grip = screen.getByRole('separator', { name: 'Resize sidebar' });
+      expect(sidebar).toHaveStyle({ width: '300px' });
+      expect(grip).toHaveAttribute('aria-valuenow', '300');
+
+      // Win32 minimize 0x0 must NOT collapse effective width to 184px
+      setViewportSize(0, 0);
+      fireEvent(window, new Event('resize'));
+      expect(sidebar).toHaveStyle({ width: '300px' });
+      expect(grip).toHaveAttribute('aria-valuenow', '300');
+
+      // Win32 iconic minimized rect (160x28) must NOT collapse effective width
+      setViewportSize(160, 28);
+      fireEvent(window, new Event('resize'));
+      expect(sidebar).toHaveStyle({ width: '300px' });
+
+      // Minimized window state must ignore transient resize events
+      document.documentElement.setAttribute('data-window-state', 'minimized');
+      setViewportSize(700, 768);
+      fireEvent(window, new Event('resize'));
+      expect(sidebar).toHaveStyle({ width: '300px' });
+
+      // Returning to focused full desktop keeps the exact width without flicker
+      document.documentElement.setAttribute('data-window-state', 'focused');
+      setViewportSize(1366, 840);
+      fireEvent(window, new Event('resize'));
+      expect(sidebar).toHaveStyle({ width: '300px' });
+
+      // Legacy bundle.css .sidebar width/min-width transition must be disabled on the desktop shell sidebar
+      const fsSpecifier = ['node', 'fs'].join(':');
+      const fsMod = (await import(/* @vite-ignore */ fsSpecifier)) as {
+        readFileSync: (filePath: string, encoding: 'utf8') => string;
+      };
+      const visualCss = fsMod.readFileSync('src/visual-language.css', 'utf8');
+      expect(visualCss).toMatch(/body\.kite-app\s+\.workspace-shell\s*>\s*\.sidebar\s*\{[^}]*transition:\s*none;/s);
+    } finally {
+      document.documentElement.removeAttribute('data-window-state');
+      Object.defineProperty(window, 'innerHeight', {
+        configurable: true,
+        writable: true,
+        value: originalInnerHeight,
+      });
+    }
   });
 });
 

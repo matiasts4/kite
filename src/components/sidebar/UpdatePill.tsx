@@ -1,6 +1,8 @@
 import React from 'react';
 import { AlertCircle, ArrowUp, Check, Loader2, RefreshCw, X } from 'lucide-react';
 import { useAppUpdater, checkSilently } from '../../hooks/useAppUpdater';
+import { useMessages } from '../../lib/i18n/react';
+import { sidebarNavigationMessages } from '../../lib/i18n/messages/sidebarNavigation';
 import { Icon } from '../ui/Icon';
 
 // ============================================================================
@@ -25,6 +27,7 @@ export const UpdateCircularButton: React.FC<UpdateCircularButtonProps> = ({
   isDetailsOpen = false,
 }) => {
   const { state, restart } = useAppUpdater();
+  const { t } = useMessages(sidebarNavigationMessages);
 
   if (
     state.status === 'idle' ||
@@ -54,12 +57,18 @@ export const UpdateCircularButton: React.FC<UpdateCircularButtonProps> = ({
   };
 
   const title = isError
-    ? `Update error: ${state.error.message || 'Error'} · Click to retry`
+    ? t('updateErrorTitle', {
+        message: state.error.message || t('updateErrorDefaultMessage'),
+      })
     : isReady
-    ? `Update ${version ? `v${version} ` : ''}ready · Click to restart Kite`
+    ? version
+      ? t('updateReadyTitleVersion', { version })
+      : t('updateReadyTitleNoVersion')
     : isDownloading
-    ? `Downloading update${state.percent !== null ? `: ${state.percent}%` : '…'}`
-    : `Update v${version} available · Click for details or to update`;
+    ? state.percent !== null
+      ? t('downloadingUpdatePercent', { percent: state.percent })
+      : t('downloadingUpdateIndeterminate')
+    : t('updateAvailableTitle', { version });
 
   // SVG Progress Ring calculations for downloading
   const radius = 9;
@@ -168,6 +177,7 @@ export interface UpdateDetailCardProps {
  */
 export const UpdateDetailCard: React.FC<UpdateDetailCardProps> = ({ isOpen, onClose }) => {
   const { state, updateAndRestart, restart } = useAppUpdater();
+  const { t } = useMessages(sidebarNavigationMessages);
 
   React.useEffect(() => {
     if (isOpen && state.status !== 'error') {
@@ -231,12 +241,12 @@ export const UpdateDetailCard: React.FC<UpdateDetailCardProps> = ({ isOpen, onCl
             }}
           >
             {isError
-              ? 'Update notice'
+              ? t('updateNotice')
               : isReady
-              ? 'Update ready'
+              ? t('updateReady')
               : isDownloading
-              ? 'Downloading'
-              : 'New version'}
+              ? t('downloading')
+              : t('newVersion')}
           </span>
           {version ? (
             <span
@@ -258,8 +268,8 @@ export const UpdateDetailCard: React.FC<UpdateDetailCardProps> = ({ isOpen, onCl
         <button
           type="button"
           onClick={onClose}
-          aria-label="Close update panel"
-          title="Minimize (circular button remains visible)"
+          aria-label={t('closeUpdatePanel')}
+          title={t('minimizeUpdatePanelTitle')}
           style={{
             background: 'transparent',
             border: 'none',
@@ -289,14 +299,16 @@ export const UpdateDetailCard: React.FC<UpdateDetailCardProps> = ({ isOpen, onCl
         }}
       >
         {isError
-          ? `${state.error.message || 'Could not complete installation.'} You can retry.`
+          ? t('updateInstallFailedRetry', {
+              message: state.error.message || t('updateInstallDefaultError'),
+            })
           : isReady
-          ? 'Update verified. Restart Kite to apply changes.'
+          ? t('updateVerifiedRestart')
           : isDownloading
           ? state.percent !== null
-            ? `${state.percent}% downloaded. Applying in background…`
-            : 'Downloading and installing components…'
-          : 'A new version is available with improvements and optimizations.'}
+            ? t('percentDownloadedApplying', { percent: state.percent })
+            : t('downloadingInstallingComponents')
+          : t('newVersionAvailableDesc')}
       </div>
 
       {/* Progress Bar */}
@@ -383,22 +395,22 @@ export const UpdateDetailCard: React.FC<UpdateDetailCardProps> = ({ isOpen, onCl
         {isError ? (
           <>
             <Icon icon={ArrowUp} size={12} strokeWidth={2.2} />
-            <span>Retry update</span>
+            <span>{t('retryUpdate')}</span>
           </>
         ) : isReady ? (
           <>
             <Icon icon={RefreshCw} size={12} strokeWidth={2.2} />
-            <span>Restart to update</span>
+            <span>{t('restartToUpdate')}</span>
           </>
         ) : isDownloading ? (
           <>
             <Icon icon={Loader2} size={12} strokeWidth={2.4} className="animate-spin" />
-            <span>Downloading…</span>
+            <span>{t('downloadingEllipsis')}</span>
           </>
         ) : (
           <>
             <Icon icon={ArrowUp} size={12} strokeWidth={2.2} />
-            <span>Update and restart</span>
+            <span>{t('updateAndRestart')}</span>
           </>
         )}
       </button>

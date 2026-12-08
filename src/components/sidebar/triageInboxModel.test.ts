@@ -1,8 +1,10 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { resetAppLocaleForTests } from '../../lib/i18n';
 import {
   TRIAGE_INBOX_STORAGE_KEY,
   buildTriageInboxSections,
   computeSnoozeUntil,
+  formatSnoozeWakeLabel,
   loadTriageInboxState,
   resolveNextTriageThreadId,
   restoreTriageThread,
@@ -28,7 +30,12 @@ describe('triageInboxModel', () => {
   const BASE_NOW = new Date(2026, 5, 10, 14, 0, 0, 0).getTime();
 
   beforeEach(() => {
+    resetAppLocaleForTests('en');
     window.localStorage.removeItem(TRIAGE_INBOX_STORAGE_KEY);
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('computes 1h, tonight, and tomorrow snooze timestamps deterministically', () => {
@@ -187,5 +194,12 @@ describe('triageInboxModel', () => {
     expect(resolveNextTriageThreadId(visible, 'c', 'home')).toBe('a');
     expect(resolveNextTriageThreadId(visible, 'a', 'end')).toBe('d');
     expect(resolveNextTriageThreadId([], 'a', 'down')).toBeNull();
+  });
+
+  it('formats snooze wake labels in en and es', () => {
+    const inTwoDays = BASE_NOW + 30 * 60 * 60 * 1000;
+    expect(formatSnoozeWakeLabel(inTwoDays, BASE_NOW, 'en')).toBe('Tomorrow');
+    expect(formatSnoozeWakeLabel(inTwoDays, BASE_NOW, 'es')).toBe('Mañana');
+    expect(formatSnoozeWakeLabel(BASE_NOW + 30 * 60 * 1000, BASE_NOW, 'es')).toBe('30m');
   });
 });

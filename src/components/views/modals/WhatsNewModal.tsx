@@ -10,6 +10,8 @@ export interface WhatsNewModalProps {
 
 import { useAppUpdater } from '../../../hooks/useAppUpdater';
 import { getReleases, type ReleaseCategory as ChangeCategory } from '../../../lib/changelogData';
+import { useMessages } from '../../../lib/i18n';
+import { ticketsPromptsWorkspacesMessages } from '../../../lib/i18n/messages/ticketsPromptsWorkspaces';
 
 // Clean inline SVG components (zero Lucide, zero emojis)
 const IconSparkles: React.FC<{ size?: number }> = ({ size = 13 }) => (
@@ -86,25 +88,29 @@ type SvgIconComponent = React.FC<{ size?: number }>;
 
 const CATEGORY_META: Record<
   ChangeCategory,
-  { label: string; colorVar: string; icon: SvgIconComponent }
+  {
+    labelKey: 'whatsNewCatAdded' | 'whatsNewCatChanged' | 'whatsNewCatFixed' | 'whatsNewCatSecurity';
+    colorVar: string;
+    icon: SvgIconComponent;
+  }
 > = {
   added: {
-    label: 'New',
+    labelKey: 'whatsNewCatAdded',
     colorVar: '--status-running',
     icon: IconSparkles,
   },
   changed: {
-    label: 'Improved',
+    labelKey: 'whatsNewCatChanged',
     colorVar: '--brand-electric-blue',
     icon: IconArrowUpRight,
   },
   fixed: {
-    label: 'Fixed',
+    labelKey: 'whatsNewCatFixed',
     colorVar: '--brand-amber',
     icon: IconWrench,
   },
   security: {
-    label: 'Security',
+    labelKey: 'whatsNewCatSecurity',
     colorVar: '--text-primary',
     icon: IconShieldCheck,
   },
@@ -120,6 +126,7 @@ function getUiScale(el: HTMLElement | null): number {
 }
 
 export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({ isOpen, onClose }) => {
+  const { t } = useMessages(ticketsPromptsWorkspacesMessages);
   const layerPresence = usePresence(isOpen);
   const headingId = useId();
   const modalRef = useRef<HTMLDivElement | null>(null);
@@ -254,7 +261,7 @@ export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({ isOpen, onClose })
   const categories = (['added', 'changed', 'fixed', 'security'] as ChangeCategory[])
     .map((cat) => ({
       id: cat,
-      label: CATEGORY_META[cat].label,
+      label: t(CATEGORY_META[cat].labelKey),
       colorVar: CATEGORY_META[cat].colorVar,
       count: counts[cat],
     }))
@@ -283,19 +290,19 @@ export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({ isOpen, onClose })
           <div className="whats-new__hero-copy">
             <p className="whats-new__badge">
               <IconSparkles size={11} />
-              What’s new
+              {t('whatsNewBadge')}
             </p>
             <h2 className="whats-new__title" id={headingId}>
               Kite <span className="whats-new__version">{currentRelease.version}</span>
             </h2>
             <p className="whats-new__meta">
-              {currentRelease.date} · {counts.all} updates in this build
+              {t('whatsNewMeta', { date: currentRelease.date, count: counts.all })}
             </p>
           </div>
         </header>
 
         {/* Category Filter Tabs */}
-        <div aria-label="Filter changes" className="whats-new__tabs" role="tablist">
+        <div aria-label={t('whatsNewFilterAria')} className="whats-new__tabs" role="tablist">
           <button
             type="button"
             role="tab"
@@ -303,7 +310,7 @@ export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({ isOpen, onClose })
             className="whats-new__tab"
             onClick={() => setSelectedCategory('all')}
           >
-            All <span className="whats-new__count">{counts.all}</span>
+            {t('commonAll')} <span className="whats-new__count">{counts.all}</span>
           </button>
           {categories.map((cat) => (
             <button
@@ -339,7 +346,7 @@ export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({ isOpen, onClose })
                       } as React.CSSProperties
                     }
                   >
-                    <span className="whats-new__tile" title={meta.label}>
+                    <span className="whats-new__tile" title={t(meta.labelKey)}>
                       <IconComponent size={13} />
                     </span>
                     <span className="whats-new__text">{item.text}</span>
@@ -352,14 +359,14 @@ export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({ isOpen, onClose })
 
         {/* Footer */}
         <footer className="whats-new__footer">
-          <p className="whats-new__hint">Every release lives in Settings → Changelog</p>
+          <p className="whats-new__hint">{t('whatsNewFooterHint')}</p>
           <div>
             <button
               type="button"
               className="primary-button"
               onClick={handleDismiss}
             >
-              <span>Got it</span>
+              <span>{t('whatsNewGotIt')}</span>
               <span aria-hidden="true" className="whats-new__kbd">↵</span>
             </button>
           </div>

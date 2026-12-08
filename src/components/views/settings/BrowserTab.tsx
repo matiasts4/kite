@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type { BrowserActuationPolicy, BrowserDomainRule } from '../../../types';
 import {
   clearBrowserSessionData,
@@ -12,6 +12,8 @@ import {
   setOpenLinksInBuiltInBrowser,
   setTerminalWebLinksTarget,
 } from '../../../lib/terminalLinkNav';
+import { useMessages } from '../../../lib/i18n';
+import { settingsRuntimeMessages } from '../../../lib/i18n/messages/settingsRuntime';
 import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
 import './browser-settings.css';
 
@@ -25,12 +27,6 @@ const DEFAULT_POLICY: BrowserActuationPolicy = {
   downloadDir: null,
 };
 
-const JS_EVAL_OPTIONS: Array<{ id: 'ask' | 'allow' | 'deny'; label: string }> = [
-  { id: 'ask', label: 'Preguntar' },
-  { id: 'allow', label: 'Permitir' },
-  { id: 'deny', label: 'Denegar' },
-];
-
 function ruleDecisionKind(rule: BrowserDomainRule): 'allow' | 'deny' | 'ask' {
   if (rule.decision === 'allow') return 'allow';
   if (typeof rule.decision === 'object' && rule.decision !== null) {
@@ -41,6 +37,7 @@ function ruleDecisionKind(rule: BrowserDomainRule): 'allow' | 'deny' | 'ask' {
 }
 
 export const BrowserTab: React.FC = () => {
+  const { locale, t } = useMessages(settingsRuntimeMessages);
   const [policy, setPolicy] = useState<BrowserActuationPolicy>(DEFAULT_POLICY);
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
@@ -52,6 +49,15 @@ export const BrowserTab: React.FC = () => {
   );
   const [domainInput, setDomainInput] = useState<string>('');
   const [downloadDomainInput, setDownloadDomainInput] = useState<string>('');
+
+  const jsEvalOptions = useMemo<Array<{ id: 'ask' | 'allow' | 'deny'; label: string }>>(
+    () => [
+      { id: 'ask', label: t('commonAsk') },
+      { id: 'allow', label: t('browserJsEvalOptionAllow') },
+      { id: 'deny', label: t('browserJsEvalOptionDeny') },
+    ],
+    [t]
+  );
 
   const loadPolicy = useCallback(async () => {
     setLoading(true);
@@ -67,11 +73,11 @@ export const BrowserTab: React.FC = () => {
       }
     } catch (err) {
       console.warn('[BrowserTab] Failed to load browser policy:', err);
-      setError('No se pudo cargar la política del navegador.');
+      setError(t('browserPolicyLoadError'));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     void loadPolicy();
@@ -89,11 +95,11 @@ export const BrowserTab: React.FC = () => {
       if (successMessage) setNotice(successMessage);
     } catch (err) {
       console.warn('[BrowserTab] Failed to update browser policy:', err);
-      setError('No se pudo guardar la configuración del navegador.');
+      setError(t('browserPolicySaveError'));
     } finally {
       setSaving(false);
     }
-  }, []);
+  }, [t]);
 
   const handleToggleBuiltInLinks = () => {
     const next = !openLinksBuiltIn;
@@ -108,7 +114,9 @@ export const BrowserTab: React.FC = () => {
     setDomainInput('');
     void applyPatch(
       kind === 'allow' ? { addAllowRule: pattern } : { addDenyRule: pattern },
-      kind === 'allow' ? `Dominio permitido: ${pattern}` : `Dominio bloqueado: ${pattern}`
+      kind === 'allow'
+        ? t('browserDomainAllowedNotice', { pattern })
+        : t('browserDomainBlockedNotice', { pattern })
     );
   };
 
@@ -119,8 +127,8 @@ export const BrowserTab: React.FC = () => {
     void applyPatch(
       kind === 'allow' ? { addDownloadAllowRule: pattern } : { addDownloadDenyRule: pattern },
       kind === 'allow'
-        ? `Descargas permitidas para ${pattern}`
-        : `Descargas bloqueadas para ${pattern}`
+        ? t('browserDownloadAllowedNotice', { pattern })
+        : t('browserDownloadBlockedNotice', { pattern })
     );
   };
 
@@ -133,12 +141,12 @@ export const BrowserTab: React.FC = () => {
       const count = res?.clearedSurfaces ?? 0;
       setNotice(
         count > 0
-          ? `Se limpiaron cookies, almacenamiento y caché en ${count} pestaña(s).`
-          : 'Se limpiaron los datos de sesión del navegador integrado.'
+          ? t('browserSessionClearedCountNotice', { count })
+          : t('browserSessionClearedNotice')
       );
     } catch (err) {
       console.warn('[BrowserTab] Failed to clear browser session data:', err);
-      setError('No se pudieron limpiar los datos de sesión del navegador.');
+      setError(t('browserSessionClearError'));
     } finally {
       setClearingSession(false);
     }
@@ -154,7 +162,7 @@ export const BrowserTab: React.FC = () => {
         <div className="browser-settings__banner browser-settings__banner--error" role="alert">
           <span>{error}</span>
           <button type="button" className="ghost-button" onClick={() => setError(null)}>
-            Descartar
+            {t('commonDismiss')}
           </button>
         </div>
       )}
@@ -162,30 +170,28 @@ export const BrowserTab: React.FC = () => {
         <div className="browser-settings__banner" role="status" data-testid="browser-settings-notice">
           <span>{notice}</span>
           <button type="button" className="ghost-button" onClick={() => setNotice(null)}>
-            Cerrar
+            {t('commonClose')}
           </button>
         </div>
       )}
 
-      {/* 1. Navegación y comportamiento */}
+      {/* 1. Navigation & behavior */}
       <section className="settings-group" aria-labelledby="settings-browser-behavior-title">
         <h2 id="settings-browser-behavior-title" className="settings-group__title">
-          Comportamiento y enlaces
+          {t('browserBehaviorTitle')}
         </h2>
         <div className="ui-card">
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Abrir enlaces web en el navegador integrado</h3>
-              <p>
-                Abre enlaces http(s) del chat y terminal en el panel derecho de Kite en lugar de salir al navegador externo.
-              </p>
+              <h3 className="settings-row__title">{t('browserOpenLinksTitle')}</h3>
+              <p>{t('browserOpenLinksDesc')}</p>
             </div>
             <div className="settings-row__control">
               <button
                 type="button"
                 role="switch"
                 aria-checked={openLinksBuiltIn}
-                aria-label="Abrir enlaces web en el navegador integrado"
+                aria-label={t('browserOpenLinksTitle')}
                 className="ui-switch"
                 data-testid="browser-setting-open-links-switch"
                 onClick={handleToggleBuiltInLinks}
@@ -195,17 +201,15 @@ export const BrowserTab: React.FC = () => {
 
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Permitir servidores locales detectados automáticamente</h3>
-              <p>
-                Autoriza de forma automática los puertos de desarrollo locales descubiertos (Vite, Next, localhost) para los agentes.
-              </p>
+              <h3 className="settings-row__title">{t('browserAutoLoopbackTitle')}</h3>
+              <p>{t('browserAutoLoopbackDesc')}</p>
             </div>
             <div className="settings-row__control">
               <button
                 type="button"
                 role="switch"
                 aria-checked={policy.autoAllowDiscoveredLoopback}
-                aria-label="Permitir servidores locales detectados automáticamente"
+                aria-label={t('browserAutoLoopbackTitle')}
                 className="ui-switch"
                 disabled={loading || saving}
                 onClick={() =>
@@ -219,15 +223,15 @@ export const BrowserTab: React.FC = () => {
 
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Permitir iframes entre orígenes</h3>
-              <p>Permite inspeccionar marcos embebidos de terceros durante automatizaciones del agente.</p>
+              <h3 className="settings-row__title">{t('browserCrossOriginTitle')}</h3>
+              <p>{t('browserCrossOriginDesc')}</p>
             </div>
             <div className="settings-row__control">
               <button
                 type="button"
                 role="switch"
                 aria-checked={policy.allowCrossOriginIframes}
-                aria-label="Permitir iframes entre orígenes"
+                aria-label={t('browserCrossOriginTitle')}
                 className="ui-switch"
                 disabled={loading || saving}
                 onClick={() =>
@@ -241,20 +245,20 @@ export const BrowserTab: React.FC = () => {
         </div>
       </section>
 
-      {/* 2. Ejecución de JavaScript */}
+      {/* 2. Agent JavaScript execution */}
       <section className="settings-group" aria-labelledby="settings-browser-jseval-title">
         <h2 id="settings-browser-jseval-title" className="settings-group__title">
-          Ejecución de JavaScript por agentes
+          {t('browserJsEvalTitle')}
         </h2>
         <div className="ui-card">
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Política de JS eval</h3>
-              <p>Controla si un agente puede ejecutar scripts arbitrarios dentro de una página.</p>
+              <h3 className="settings-row__title">{t('browserJsEvalPolicyTitle')}</h3>
+              <p>{t('browserJsEvalPolicyDesc')}</p>
             </div>
             <div className="settings-row__control">
-              <fieldset aria-label="Política de JS eval" className="ui-segmented">
-                {JS_EVAL_OPTIONS.map((opt) => (
+              <fieldset aria-label={t('browserJsEvalPolicyTitle')} className="ui-segmented">
+                {jsEvalOptions.map((opt) => (
                   <button
                     key={opt.id}
                     type="button"
@@ -277,7 +281,7 @@ export const BrowserTab: React.FC = () => {
           {evalDomains.length > 0 && (
             <div className="ui-card__row settings-row settings-row--stacked">
               <div className="settings-row__copy">
-                <h3 className="settings-row__title">Dominios autorizados para JS eval</h3>
+                <h3 className="settings-row__title">{t('browserJsEvalAllowedDomainsTitle')}</h3>
               </div>
               <div className="browser-settings__chips">
                 {evalDomains.map((domain) => (
@@ -285,7 +289,7 @@ export const BrowserTab: React.FC = () => {
                     <code>{domain}</code>
                     <button
                       type="button"
-                      aria-label={`Quitar ${domain}`}
+                      aria-label={t('browserRemoveDomainAria', { domain })}
                       className="browser-settings__chip-rm"
                       disabled={saving}
                       onClick={() => void applyPatch({ removeJsEvalDomain: domain })}
@@ -300,17 +304,20 @@ export const BrowserTab: React.FC = () => {
         </div>
       </section>
 
-      {/* 3. Reglas de dominios */}
+      {/* 3. Domain rules */}
       <section className="settings-group" aria-labelledby="settings-browser-domains-title">
         <h2 id="settings-browser-domains-title" className="settings-group__title">
-          Reglas de dominios (navegación y actuación)
+          {t('browserDomainsTitle')}
         </h2>
         <div className="ui-card">
           <div className="ui-card__row settings-row settings-row--stacked">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Agregar dominio o puerto local</h3>
+              <h3 className="settings-row__title">{t('browserAddDomainTitle')}</h3>
               <p>
-                Ejemplos: <code>localhost:3000</code>, <code>staging.miapp.com</code> o <code>*.miapp.com</code>.
+                {t('browserAddDomainExamplesPrefix')} <code>localhost:3000</code>,{' '}
+                <code>{locale === 'es' ? 'staging.miapp.com' : 'staging.myapp.com'}</code>{' '}
+                {t('browserAddDomainExamplesOr')}{' '}
+                <code>{locale === 'es' ? '*.miapp.com' : '*.myapp.com'}</code>.
               </p>
             </div>
             <div className="browser-settings__rule-form">
@@ -318,7 +325,7 @@ export const BrowserTab: React.FC = () => {
                 type="text"
                 className="ui-field browser-settings__input"
                 data-testid="browser-domain-rule-input"
-                placeholder="localhost:5173 o ejemplo.com"
+                placeholder={t('browserDomainInputPlaceholder')}
                 value={domainInput}
                 disabled={loading || saving}
                 onChange={(e) => setDomainInput(e.target.value)}
@@ -336,7 +343,7 @@ export const BrowserTab: React.FC = () => {
                 disabled={loading || saving || !domainInput.trim()}
                 onClick={() => handleAddDomainRule('allow')}
               >
-                Permitir
+                {t('commonAllow')}
               </button>
               <button
                 type="button"
@@ -345,7 +352,7 @@ export const BrowserTab: React.FC = () => {
                 disabled={loading || saving || !domainInput.trim()}
                 onClick={() => handleAddDomainRule('deny')}
               >
-                Bloquear
+                {t('commonBlock')}
               </button>
             </div>
           </div>
@@ -353,7 +360,7 @@ export const BrowserTab: React.FC = () => {
           {domainRules.length === 0 ? (
             <div className="ui-card__row settings-row">
               <p className="browser-settings__empty">
-                No hay reglas personalizadas. Los sitios externos solicitarán aprobación antes de actuar.
+                {t('browserDomainsEmpty')}
               </p>
             </div>
           ) : (
@@ -363,7 +370,11 @@ export const BrowserTab: React.FC = () => {
                 <div key={rule.pattern} className="ui-card__row settings-row browser-settings__rule-row">
                   <div className="browser-settings__rule-meta">
                     <span className={`browser-settings__badge browser-settings__badge--${kind}`}>
-                      {kind === 'deny' ? 'Bloqueado' : kind === 'ask' ? 'Preguntar' : 'Permitido'}
+                      {kind === 'deny'
+                        ? t('commonBlocked')
+                        : kind === 'ask'
+                        ? t('commonAsk')
+                        : t('commonAllowed')}
                     </span>
                     <code className="browser-settings__pattern">{rule.pattern}</code>
                   </div>
@@ -373,7 +384,7 @@ export const BrowserTab: React.FC = () => {
                     disabled={saving}
                     onClick={() => void applyPatch({ removeRule: rule.pattern })}
                   >
-                    Eliminar
+                    {t('commonRemove')}
                   </button>
                 </div>
               );
@@ -382,17 +393,19 @@ export const BrowserTab: React.FC = () => {
         </div>
       </section>
 
-      {/* 4. Guardrails de descargas */}
+      {/* 4. Download guardrails */}
       <section className="settings-group" aria-labelledby="settings-browser-downloads-title">
         <h2 id="settings-browser-downloads-title" className="settings-group__title">
-          Protección de descargas
+          {t('browserDownloadsTitle')}
         </h2>
         <div className="ui-card">
           <div className="ui-card__row settings-row settings-row--stacked">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Reglas de descarga por dominio</h3>
+              <h3 className="settings-row__title">{t('browserDownloadRulesTitle')}</h3>
               <p>
-                Los ejecutables y archivos activos (.exe, .ps1, .bat, .msi, .svg) se bloquean automáticamente bajo control de agente; los orígenes <code>blob:</code> y <code>data:</code> siempre piden aprobación única.
+                {t('browserDownloadRulesDescBefore')} <code>blob:</code>{' '}
+                {t('browserDownloadRulesDescMiddle')} <code>data:</code>{' '}
+                {t('browserDownloadRulesDescAfter')}
               </p>
             </div>
             <div className="browser-settings__rule-form">
@@ -400,7 +413,7 @@ export const BrowserTab: React.FC = () => {
                 type="text"
                 className="ui-field browser-settings__input"
                 data-testid="browser-download-rule-input"
-                placeholder="cdn.ejemplo.com"
+                placeholder={t('browserDownloadInputPlaceholder')}
                 value={downloadDomainInput}
                 disabled={loading || saving}
                 onChange={(e) => setDownloadDomainInput(e.target.value)}
@@ -418,7 +431,7 @@ export const BrowserTab: React.FC = () => {
                 disabled={loading || saving || !downloadDomainInput.trim()}
                 onClick={() => handleAddDownloadRule('allow')}
               >
-                Permitir
+                {t('commonAllow')}
               </button>
               <button
                 type="button"
@@ -427,7 +440,7 @@ export const BrowserTab: React.FC = () => {
                 disabled={loading || saving || !downloadDomainInput.trim()}
                 onClick={() => handleAddDownloadRule('deny')}
               >
-                Bloquear
+                {t('commonBlock')}
               </button>
             </div>
           </div>
@@ -435,7 +448,7 @@ export const BrowserTab: React.FC = () => {
           {downloadRules.length === 0 ? (
             <div className="ui-card__row settings-row">
               <p className="browser-settings__empty">
-                Sin dominios de descarga configurados. Las descargas iniciadas por agentes requerirán confirmación.
+                {t('browserDownloadsEmpty')}
               </p>
             </div>
           ) : (
@@ -445,7 +458,7 @@ export const BrowserTab: React.FC = () => {
                 <div key={rule.pattern} className="ui-card__row settings-row browser-settings__rule-row">
                   <div className="browser-settings__rule-meta">
                     <span className={`browser-settings__badge browser-settings__badge--${kind}`}>
-                      {kind === 'deny' ? 'Bloqueado' : 'Permitido'}
+                      {kind === 'deny' ? t('commonBlocked') : t('commonAllowed')}
                     </span>
                     <code className="browser-settings__pattern">{rule.pattern}</code>
                   </div>
@@ -455,7 +468,7 @@ export const BrowserTab: React.FC = () => {
                     disabled={saving}
                     onClick={() => void applyPatch({ removeDownloadRule: rule.pattern })}
                   >
-                    Eliminar
+                    {t('commonRemove')}
                   </button>
                 </div>
               );
@@ -464,16 +477,16 @@ export const BrowserTab: React.FC = () => {
         </div>
       </section>
 
-      {/* 5. Datos de sesión */}
+      {/* 5. Session data */}
       <section className="settings-group" aria-labelledby="settings-browser-data-title">
         <h2 id="settings-browser-data-title" className="settings-group__title">
-          Datos de navegación
+          {t('browserDataTitle')}
         </h2>
         <div className="ui-card">
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Limpiar cookies, caché y almacenamiento local</h3>
-              <p>Elimina sesiones guardadas del navegador integrado para reiniciar pruebas limpias.</p>
+              <h3 className="settings-row__title">{t('browserClearDataTitle')}</h3>
+              <p>{t('browserClearDataDesc')}</p>
             </div>
             <div className="settings-row__control">
               <button
@@ -483,7 +496,7 @@ export const BrowserTab: React.FC = () => {
                 disabled={clearingSession}
                 onClick={() => void handleClearSessionData()}
               >
-                {clearingSession ? 'Limpiando…' : 'Limpiar datos'}
+                {clearingSession ? t('browserClearingData') : t('browserClearDataButton')}
               </button>
             </div>
           </div>

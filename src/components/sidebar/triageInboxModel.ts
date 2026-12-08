@@ -1,3 +1,5 @@
+import { getAppLocale, translate, type AppLocale } from '../../lib/i18n/core';
+import { sidebarNavigationMessages } from '../../lib/i18n/messages/sidebarNavigation';
 import type { ChatThreadSummary } from './types';
 
 export const TRIAGE_INBOX_STORAGE_KEY = 'kite.triageInboxState.v1';
@@ -268,9 +270,17 @@ export function resolveNextTriageThreadId(
   return idx < 0 ? visibleIds[visibleIds.length - 1] : visibleIds[Math.max(0, idx - 1)];
 }
 
-export function formatSnoozeWakeLabel(snoozedUntil: number, nowMs: number = Date.now()): string {
+export function formatSnoozeWakeLabel(
+  snoozedUntil: number,
+  nowMs: number = Date.now(),
+  locale: AppLocale = getAppLocale()
+): string {
   const diffMin = Math.max(1, Math.round((snoozedUntil - nowMs) / 60_000));
-  if (diffMin < 60) return `${diffMin}m`;
+  if (diffMin < 60) {
+    return translate(sidebarNavigationMessages, 'timeMinutes', { count: diffMin }, locale);
+  }
   const hours = Math.round(diffMin / 60);
-  return hours < 24 ? `${hours}h` : 'Tomorrow';
+  return hours < 24
+    ? translate(sidebarNavigationMessages, 'timeHours', { count: hours }, locale)
+    : translate(sidebarNavigationMessages, 'tomorrow', undefined, locale);
 }

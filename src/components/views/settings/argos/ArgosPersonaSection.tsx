@@ -8,9 +8,20 @@ import {
   sanitizeArgosFigure,
 } from '../../../../lib/operator/operatorConfig';
 import { getOrbModeThumbnails } from '../../../orbRenderer';
+import { ArgosEmblemOrb } from '../../../ArgosEmblemOrb';
 import { SegmentedIndicator } from '../../../ui/SegmentedIndicator';
 import { SelectMenu, type SelectMenuRow } from '../../../ui/SelectMenu';
 import { toast } from '../../../../lib/toast';
+import { useMessages } from '../../../../lib/i18n';
+import {
+  ELEVEN_CURATED_VOICE_KEY_BY_ID,
+  ELEVEN_TTS_MODEL_KEY_BY_ID,
+  FIGURE_BLURB_KEY_BY_ID,
+  FIGURE_LABEL_KEY_BY_ID,
+  FIGURE_TIER_KEY_BY_ID,
+  settingsVoiceArgosMessages,
+  type SettingsVoiceArgosKey,
+} from '../../../../lib/i18n/messages/settingsVoiceArgos';
 
 export const VOICE_OPTIONS = [
   { id: 'Ara', label: 'Ara — Clara, ágil (recomendada)' },
@@ -19,6 +30,14 @@ export const VOICE_OPTIONS = [
   { id: 'Leo', label: 'Leo — Firme, conciso' },
   { id: 'Sal', label: 'Sal — Relajado, conversacional' },
 ];
+
+const VOICE_OPTION_KEY_BY_ID: Record<string, SettingsVoiceArgosKey> = {
+  Ara: 'voiceOptionAra',
+  Rex: 'voiceOptionRex',
+  Eve: 'voiceOptionEve',
+  Leo: 'voiceOptionLeo',
+  Sal: 'voiceOptionSal',
+};
 
 export const LANGUAGE_OPTIONS = [
   { id: 'es-ES', label: 'Español (es-ES)' },
@@ -35,6 +54,15 @@ function menuTitle(rows: SelectMenuRow[], value: string, fallback: string): stri
   return rows.find((row) => row.id === value)?.title ?? fallback;
 }
 
+export type ArgosPreviewState = 'connected' | 'listening' | 'thinking' | 'speaking';
+
+const PREVIEW_STATE_DEFS: readonly { id: ArgosPreviewState; labelKey: SettingsVoiceArgosKey }[] = [
+  { id: 'connected', labelKey: 'argosPersonaStateConnected' },
+  { id: 'listening', labelKey: 'argosPersonaStateListening' },
+  { id: 'thinking', labelKey: 'argosPersonaStateThinking' },
+  { id: 'speaking', labelKey: 'argosPersonaStateSpeaking' },
+];
+
 export interface ArgosPersonaSectionProps {
   config: OperatorConfig;
   persona: ArgosPersonaConfig;
@@ -50,6 +78,8 @@ export interface ArgosPersonaSectionProps {
   testingVoice: boolean;
   onTestVoice: () => void;
   openingPreview: string;
+  previewState?: ArgosPreviewState;
+  onPreviewStateChange?: (state: ArgosPreviewState) => void;
 }
 
 export type ZedPersonaSectionProps = ArgosPersonaSectionProps;
@@ -63,13 +93,16 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
   testingVoice,
   onTestVoice,
   openingPreview,
+  previewState = 'connected',
+  onPreviewStateChange,
 }) => {
+  const { t } = useMessages(settingsVoiceArgosMessages);
   const [showElevenKey, setShowElevenKey] = useState(false);
   const [savedElevenKey, setSavedElevenKey] = useState(false);
   const figureThumbnails = useMemo(
     () =>
       getOrbModeThumbnails(
-        ARGOS_FIGURE_OPTIONS.map((opt) => opt.shaderMode),
+        ARGOS_FIGURE_OPTIONS.filter((opt) => opt.renderer === 'webgl').map((opt) => opt.shaderMode),
         'listening'
       ),
     []
@@ -80,13 +113,13 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
   const systemVoiceRows: SelectMenuRow[] = [
     ...VOICE_OPTIONS.map((voice, index) => ({
       id: voice.id,
-      title: voice.label,
-      sectionTitle: index === 0 ? 'Perfiles de Voz Argos' : undefined,
+      title: VOICE_OPTION_KEY_BY_ID[voice.id] ? t(VOICE_OPTION_KEY_BY_ID[voice.id]) : voice.label,
+      sectionTitle: index === 0 ? t('argosPersonaProfilesSection') : undefined,
     })),
     ...systemVoices.map((voice, index) => ({
       id: voice.name,
       title: `${voice.name} (${voice.lang})`,
-      sectionTitle: index === 0 ? 'Voces del Sistema' : undefined,
+      sectionTitle: index === 0 ? t('argosPersonaSystemVoicesSection') : undefined,
       ruleBefore: index === 0,
     })),
   ];
@@ -94,22 +127,60 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
     persona.voice &&
     !systemVoiceRows.some((row) => row.id === persona.voice)
   ) {
-    systemVoiceRows.push({ id: persona.voice, title: `${persona.voice} (actual)` });
+    systemVoiceRows.push({
+      id: persona.voice,
+      title: t('argosPersonaVoiceCurrent', { voice: persona.voice }),
+    });
   }
   const speedId = (config.ttsRate || 1).toFixed(2);
   const speedRows = SPEED_ROWS.some((row) => row.id === speedId)
     ? SPEED_ROWS
     : [...SPEED_ROWS, { id: speedId, title: `${speedId}x` }];
 
+  const elevenTtsModelRows: SelectMenuRow[] = ELEVENLABS_TTS_MODELS.map((model) => ({
+    id: model.id,
+    title: ELEVEN_TTS_MODEL_KEY_BY_ID[model.id]
+      ? t(ELEVEN_TTS_MODEL_KEY_BY_ID[model.id])
+      : model.label,
+  }));
+
+  const elevenCuratedVoiceRows: SelectMenuRow[] = [
+    ...ELEVENLABS_CURATED_VOICES.map((voice, index) => ({
+      id: voice.id,
+      title: ELEVEN_CURATED_VOICE_KEY_BY_ID[voice.id]
+        ? t(ELEVEN_CURATED_VOICE_KEY_BY_ID[voice.id])
+        : voice.label,
+      sectionTitle: index === 0 ? t('argosPersonaCuratedVoicesSection') : undefined,
+    })),
+    {
+      id: 'custom',
+      title: t('argosPersonaCustomVoiceOption'),
+      sectionTitle: t('argosPersonaCustomVoiceSection'),
+      ruleBefore: true,
+    },
+  ];
+
+  const toneOptions = [
+    { id: 'direct', label: t('argosPersonaToneDirect') },
+    { id: 'warm', label: t('argosPersonaToneWarm') },
+    { id: 'chill', label: t('argosPersonaToneChill') },
+  ] as const;
+
+  const brevityOptions = [
+    { id: 'tight', label: t('argosPersonaBrevityTight') },
+    { id: 'normal', label: t('argosPersonaBrevityNormal') },
+    { id: 'detailed', label: t('argosPersonaBrevityDetailed') },
+  ] as const;
+
   return (
     <section className="settings-group">
-      <h2 className="settings-group__title">Identidad y Comportamiento de Argos</h2>
+      <h2 className="settings-group__title">{t('argosPersonaHeading')}</h2>
       <div className="ui-card">
         {/* Nombre del asistente */}
         <div className="ui-card__row settings-row">
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">Nombre del Asistente</h3>
-            <p>Nombre con el que responde el asistente en los saludos e interfaces.</p>
+            <h3 className="settings-row__title">{t('argosPersonaNameTitle')}</h3>
+            <p>{t('argosPersonaNameDesc')}</p>
           </div>
           <div className="settings-row__control">
             <input
@@ -120,23 +191,52 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
               onChange={(e) => onPersonaChange('name', e.target.value)}
               placeholder="Argos"
               style={{ width: 140 }}
-              aria-label="Nombre del asistente"
+              aria-label={t('argosPersonaNameAria')}
             />
           </div>
         </div>
 
         {/* Figura visual del asistente */}
         <div className="ui-card__row settings-row settings-row--stacked">
-          <div className="settings-row__copy">
-            <h3 className="settings-row__title">Figura del Asistente</h3>
-            <p>
-              Elige la figura interactiva para el asistente flotante y el Voice Mode. Todas responden al cursor, al clic y a la voz con shader optimizado de bajo consumo.
-            </p>
+          <div className="argos-figure-header">
+            <div className="settings-row__copy">
+              <h3 className="settings-row__title">{t('argosPersonaFigureTitle')}</h3>
+              <p>{t('argosPersonaFigureDesc')}</p>
+            </div>
+            {onPreviewStateChange ? (
+              <div
+                className="argos-figure-state-bar"
+                role="group"
+                aria-label={t('argosPersonaFigureStateAria')}
+              >
+                {PREVIEW_STATE_DEFS.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={previewState === item.id}
+                    data-testid={`argos-figure-preview-state-${item.id}`}
+                    className="customizations-lab__state-pill"
+                    onClick={() => onPreviewStateChange(item.id)}
+                  >
+                    {t(item.labelKey)}
+                  </button>
+                ))}
+              </div>
+            ) : null}
           </div>
-          <div className="customizations-figure-grid zed-figure-grid" role="group" aria-label="Figura del Asistente">
+          <div className="customizations-figure-grid zed-figure-grid" role="group" aria-label={t('argosPersonaFigureTitle')}>
             {ARGOS_FIGURE_OPTIONS.map((option) => {
               const selectedFigure = sanitizeArgosFigure(persona.figure);
               const active = selectedFigure === option.id;
+              const figLabel = FIGURE_LABEL_KEY_BY_ID[option.id]
+                ? t(FIGURE_LABEL_KEY_BY_ID[option.id])
+                : option.label;
+              const figBlurb = FIGURE_BLURB_KEY_BY_ID[option.id]
+                ? t(FIGURE_BLURB_KEY_BY_ID[option.id])
+                : option.blurb;
+              const figTier = FIGURE_TIER_KEY_BY_ID[option.id]
+                ? t(FIGURE_TIER_KEY_BY_ID[option.id])
+                : option.resourceLabel;
               return (
                 <button
                   key={option.id}
@@ -147,7 +247,9 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
                   onClick={() => onPersonaChange('figure', option.id)}
                 >
                   <span aria-hidden="true" className="customizations-figure-tile__art">
-                    {figureThumbnails[option.shaderMode] ? (
+                    {option.renderer === 'emblem' ? (
+                      <ArgosEmblemOrb state="listening" size={52} thumbnail />
+                    ) : figureThumbnails[option.shaderMode] ? (
                       <img
                         src={figureThumbnails[option.shaderMode]}
                         alt=""
@@ -160,12 +262,12 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
                       <span className={`zed-figure-preview zed-figure-preview--${option.id}`} />
                     )}
                   </span>
-                  <span className="customizations-figure-tile__label">{option.label}</span>
-                  <span className="customizations-figure-tile__blurb">{option.blurb}</span>
+                  <span className="customizations-figure-tile__label">{figLabel}</span>
+                  <span className="customizations-figure-tile__blurb">{figBlurb}</span>
                   <span
                     className={`zed-figure-tile__tier zed-figure-tile__tier--${option.resourceTier}`}
                   >
-                    {option.resourceLabel}
+                    {figTier}
                   </span>
                 </button>
               );
@@ -176,11 +278,11 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
         {/* Motor de Síntesis (TTS Engine) */}
         <div className="ui-card__row settings-row">
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">Motor de Síntesis de Voz (TTS)</h3>
-            <p>Elige entre la síntesis local del navegador o el streaming neuronal de ElevenLabs.</p>
+            <h3 className="settings-row__title">{t('argosPersonaTtsTitle')}</h3>
+            <p>{t('argosPersonaTtsDesc')}</p>
           </div>
           <div className="settings-row__control">
-            <fieldset aria-label="Motor de Síntesis de Voz" className="ui-segmented">
+            <fieldset aria-label={t('argosPersonaTtsAria')} className="ui-segmented">
               <button
                 type="button"
                 aria-pressed={!isEleven}
@@ -188,7 +290,7 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
                 onClick={() => onFieldChange('ttsEngine', 'browser')}
               >
                 {!isEleven && <SegmentedIndicator group="settings-zed-tts-engine" />}
-                <span>Nativo (Sistema)</span>
+                <span>{t('argosPersonaTtsNative')}</span>
               </button>
               <button
                 type="button"
@@ -197,7 +299,7 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
                 onClick={() => onFieldChange('ttsEngine', 'elevenlabs')}
               >
                 {isEleven && <SegmentedIndicator group="settings-zed-tts-engine" />}
-                <span>ElevenLabs Neural (v4 Turbo)</span>
+                <span>{t('argosPersonaTtsElevenLabs')}</span>
               </button>
             </fieldset>
           </div>
@@ -208,11 +310,11 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
           <>
             <div className="ui-card__row settings-row settings-row--stacked">
               <div className="settings-row__copy">
-                <h3 className="settings-row__title">Clave de API ElevenLabs (Texto a Voz · TTS)</h3>
-                <p>Requerida para streaming de audio de alta fidelidad (~100ms de latencia). Se sincroniza con la Bóveda Local SQLite.</p>
+                <h3 className="settings-row__title">{t('argosPersonaElevenKeyTitle')}</h3>
+                <p>{t('argosPersonaElevenKeyDesc')}</p>
                 {config.elevenlabsApiKey?.trim() ? (
                   <p style={{ marginTop: 4, color: 'var(--status-running, #4ade80)' }}>
-                    Protegida en Bóveda Local SQLite
+                    {t('vaultProtected')}
                   </p>
                 ) : null}
               </div>
@@ -226,15 +328,15 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
                     placeholder="xi_..."
                     autoComplete="off"
                     spellCheck={false}
-                    aria-label="Clave de API ElevenLabs"
+                    aria-label={t('argosPersonaElevenKeyAria')}
                   />
                   <button
                     type="button"
                     className="settings-control ui-button"
                     onClick={() => setShowElevenKey(!showElevenKey)}
-                    title={showElevenKey ? 'Ocultar clave' : 'Mostrar clave'}
+                    title={showElevenKey ? t('hideKey') : t('showKey')}
                   >
-                    {showElevenKey ? 'Ocultar' : 'Ver'}
+                    {showElevenKey ? t('hide') : t('show')}
                   </button>
                   <button
                     type="button"
@@ -243,10 +345,10 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
                       onFieldChange('elevenlabsApiKey', (config.elevenlabsApiKey || '').trim());
                       setSavedElevenKey(true);
                       window.setTimeout(() => setSavedElevenKey(false), 1800);
-                      toast.success('API Key de ElevenLabs guardada en Bóveda SQLite');
+                      toast.success(t('argosPersonaElevenKeyToast'));
                     }}
                   >
-                    {savedElevenKey ? 'Guardado ✓' : 'Guardar'}
+                    {savedElevenKey ? t('savedCheck') : t('save')}
                   </button>
                 </div>
               </div>
@@ -254,47 +356,37 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
 
             <div className="ui-card__row settings-row">
               <div className="settings-row__copy">
-                <h3 className="settings-row__title">Modelo y Voz ElevenLabs</h3>
-                <p>Selecciona el modelo optimizado de baja latencia y el timbre de voz deseado.</p>
+                <h3 className="settings-row__title">{t('argosPersonaElevenModelTitle')}</h3>
+                <p>{t('argosPersonaElevenModelDesc')}</p>
               </div>
               <div className="settings-row__control" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                 <SelectMenu
-                  label="Modelo de ElevenLabs"
+                  label={t('argosPersonaElevenModelLabel')}
                   variant="field"
                   className="settings-select"
                   value={config.elevenlabsModel || 'eleven_flash_v2_5'}
-                  rows={ELEVENLABS_TTS_MODELS.map((model) => ({ id: model.id, title: model.label }))}
+                  rows={elevenTtsModelRows}
                   triggerLabel={menuTitle(
-                    ELEVENLABS_TTS_MODELS.map((model) => ({ id: model.id, title: model.label })),
+                    elevenTtsModelRows,
                     config.elevenlabsModel || 'eleven_flash_v2_5',
                     config.elevenlabsModel || 'eleven_flash_v2_5'
                   )}
                   onSelect={(id) => onFieldChange('elevenlabsModel', id)}
                 />
                 <SelectMenu
-                  label="Voz de ElevenLabs"
+                  label={t('argosPersonaElevenVoiceLabel')}
                   variant="field"
                   className="settings-select"
                   value={customVoiceActive ? 'custom' : (config.elevenlabsVoiceId || '21m00Tcm4TlvDq8ikWAM')}
-                  rows={[
-                    ...ELEVENLABS_CURATED_VOICES.map((voice, index) => ({
-                      id: voice.id,
-                      title: voice.label,
-                      sectionTitle: index === 0 ? 'Voces Curadas' : undefined,
-                    })),
-                    {
-                      id: 'custom',
-                      title: 'ID Personalizado...',
-                      sectionTitle: 'Personalizada',
-                      ruleBefore: true,
-                    },
-                  ]}
+                  rows={elevenCuratedVoiceRows}
                   triggerLabel={
                     customVoiceActive
-                      ? 'ID Personalizado...'
-                      : ELEVENLABS_CURATED_VOICES.find((voice) => voice.id === config.elevenlabsVoiceId)?.label
-                        || config.elevenlabsVoiceId
-                        || 'Voz'
+                      ? t('argosPersonaCustomVoiceOption')
+                      : menuTitle(
+                          elevenCuratedVoiceRows,
+                          config.elevenlabsVoiceId || '',
+                          config.elevenlabsVoiceId || t('argosPersonaVoiceFallback')
+                        )
                   }
                   onSelect={(id) => {
                     if (id === 'custom') {
@@ -312,9 +404,9 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
                     className="zed-settings__input"
                     value={config.elevenlabsVoiceId || ''}
                     onChange={(e) => onFieldChange('elevenlabsVoiceId', e.target.value)}
-                    placeholder="Voice ID (ej. 21m00T...)"
+                    placeholder={t('argosPersonaCustomVoicePlaceholder')}
                     style={{ width: 150, fontSize: 12, fontFamily: 'monospace' }}
-                    aria-label="Voice ID personalizado"
+                    aria-label={t('argosPersonaCustomVoiceAria')}
                   />
                 )}
 
@@ -332,7 +424,7 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
                     fontSize: '12px',
                     whiteSpace: 'nowrap',
                   }}
-                  title="Probar streaming de voz con ElevenLabs"
+                  title={t('argosPersonaTestElevenTitle')}
                 >
                   <svg
                     width="13"
@@ -350,7 +442,7 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
                       <polygon points="5 3 19 12 5 21 5 3" />
                     )}
                   </svg>
-                  <span>{testingVoice ? 'Detener' : 'Probar voz'}</span>
+                  <span>{testingVoice ? t('stop') : t('argosPersonaTestVoiceBtn')}</span>
                 </button>
               </div>
             </div>
@@ -359,12 +451,12 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
           /* Configuración Nativa del Sistema */
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Voz del Asistente (Sistema)</h3>
-              <p>Perfil de voz emulada o voz instalada en el sistema operativo.</p>
+              <h3 className="settings-row__title">{t('argosPersonaSystemVoiceTitle')}</h3>
+              <p>{t('argosPersonaSystemVoiceDesc')}</p>
             </div>
             <div className="settings-row__control" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
               <SelectMenu
-                label="Voz del asistente"
+                label={t('argosPersonaSystemVoiceAria')}
                 variant="field"
                 className="settings-select"
                 value={persona.voice}
@@ -385,7 +477,7 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
                   fontSize: '12px',
                   whiteSpace: 'nowrap',
                 }}
-                title="Probar cómo suena la voz seleccionada"
+                title={t('argosPersonaTestSystemTitle')}
               >
                 <svg
                   width="13"
@@ -403,7 +495,7 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
                     <polygon points="5 3 19 12 5 21 5 3" />
                   )}
                 </svg>
-                <span>{testingVoice ? 'Detener' : 'Probar voz'}</span>
+                <span>{testingVoice ? t('stop') : t('argosPersonaTestVoiceBtn')}</span>
               </button>
             </div>
           </div>
@@ -411,12 +503,12 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
 
         <div className="ui-card__row settings-row">
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">Velocidad de Voz</h3>
-            <p>Ritmo de lectura y cadencia de la síntesis ({((config.ttsRate || 1.0)).toFixed(2)}x).</p>
+            <h3 className="settings-row__title">{t('argosPersonaSpeedTitle')}</h3>
+            <p>{t('argosPersonaSpeedDesc', { rate: (config.ttsRate || 1.0).toFixed(2) })}</p>
           </div>
           <div className="settings-row__control settings-row__control--menu">
             <SelectMenu
-              label="Velocidad de voz"
+              label={t('argosPersonaSpeedAria')}
               variant="field"
               className="settings-select"
               value={speedId}
@@ -429,29 +521,23 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
 
         <div className="ui-card__row settings-row">
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">Tono</h3>
-            <p>Estilo de comunicación cuando confirma acciones o resume estado.</p>
+            <h3 className="settings-row__title">{t('argosPersonaToneTitle')}</h3>
+            <p>{t('argosPersonaToneDesc')}</p>
           </div>
           <div className="settings-row__control">
-            <fieldset aria-label="Tono" className="ui-segmented">
-              {(
-                [
-                  { id: 'direct', label: 'Direct' },
-                  { id: 'warm', label: 'Warm' },
-                  { id: 'chill', label: 'Chill' },
-                ] as const
-              ).map((t) => {
-                const isSelected = persona.tone === t.id;
+            <fieldset aria-label={t('argosPersonaToneTitle')} className="ui-segmented">
+              {toneOptions.map((toneOpt) => {
+                const isSelected = persona.tone === toneOpt.id;
                 return (
                   <button
-                    key={t.id}
+                    key={toneOpt.id}
                     type="button"
                     aria-pressed={isSelected}
                     className="ui-segmented__item"
-                    onClick={() => onPersonaChange('tone', t.id)}
+                    onClick={() => onPersonaChange('tone', toneOpt.id)}
                   >
                     {isSelected && <SegmentedIndicator group="settings-zed-tone" />}
-                    <span>{t.label}</span>
+                    <span>{toneOpt.label}</span>
                   </button>
                 );
               })}
@@ -461,29 +547,23 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
 
         <div className="ui-card__row settings-row">
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">Brevedad</h3>
-            <p>Nivel de detalle en las respuestas habladas y escritas.</p>
+            <h3 className="settings-row__title">{t('argosPersonaBrevityTitle')}</h3>
+            <p>{t('argosPersonaBrevityDesc')}</p>
           </div>
           <div className="settings-row__control">
-            <fieldset aria-label="Brevedad" className="ui-segmented">
-              {(
-                [
-                  { id: 'tight', label: 'Tight' },
-                  { id: 'normal', label: 'Normal' },
-                  { id: 'detailed', label: 'Detailed' },
-                ] as const
-              ).map((b) => {
-                const isSelected = persona.brevity === b.id;
+            <fieldset aria-label={t('argosPersonaBrevityTitle')} className="ui-segmented">
+              {brevityOptions.map((brevityOpt) => {
+                const isSelected = persona.brevity === brevityOpt.id;
                 return (
                   <button
-                    key={b.id}
+                    key={brevityOpt.id}
                     type="button"
                     aria-pressed={isSelected}
                     className="ui-segmented__item"
-                    onClick={() => onPersonaChange('brevity', b.id)}
+                    onClick={() => onPersonaChange('brevity', brevityOpt.id)}
                   >
                     {isSelected && <SegmentedIndicator group="settings-zed-brevity" />}
-                    <span>{b.label}</span>
+                    <span>{brevityOpt.label}</span>
                   </button>
                 );
               })}
@@ -493,8 +573,8 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
 
         <div className="ui-card__row settings-row">
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">¿Cómo debe llamarte Argos?</h3>
-            <p>Opcional — usado en saludos y confirmaciones.</p>
+            <h3 className="settings-row__title">{t('argosPersonaCallMeTitle')}</h3>
+            <p>{t('argosPersonaCallMeDesc')}</p>
           </div>
           <div className="settings-row__control" style={{ display: 'flex', gap: 8 }}>
             <input
@@ -503,11 +583,12 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
               value={persona.builderCallMe}
               maxLength={40}
               onChange={(e) => onPersonaChange('builderCallMe', e.target.value)}
-              placeholder="ej. Alex"
+              placeholder={t('argosPersonaCallMePlaceholder')}
+              aria-label={t('argosPersonaCallMeAria')}
               style={{ width: 150 }}
             />
             <SelectMenu
-              label="Idioma"
+              label={t('voiceTabLanguageTitle')}
               variant="field"
               className="settings-select"
               value={persona.language}
@@ -531,7 +612,7 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <h3 className="settings-row__title" style={{ margin: 0 }}>
-              Instrucciones permanentes (Standing instructions)
+              {t('argosPersonaStandingTitle')}
             </h3>
             <span className="zed-settings__counter">
               {persona.standingInstructions.length} / 600
@@ -543,7 +624,8 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
             maxLength={600}
             value={persona.standingInstructions}
             onChange={(e) => onPersonaChange('standingInstructions', e.target.value)}
-            placeholder="ej. Prefiere abrir subagentes con Grok para frontend, no pidas confirmación al cerrar terminales inactivas."
+            placeholder={t('argosPersonaStandingPlaceholder')}
+            aria-label={t('argosPersonaStandingAria')}
           />
           <div
             style={{
@@ -558,7 +640,7 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
             }}
           >
             <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)' }}>
-              Argos opening preview
+              {t('argosPersonaOpeningPreviewLabel')}
             </span>
             <span style={{ color: 'var(--text-primary)' }}>&ldquo;{openingPreview}&rdquo;</span>
           </div>
@@ -567,14 +649,15 @@ export const ArgosPersonaSection: React.FC<ArgosPersonaSectionProps> = ({
         {/* Voice synthesis controls */}
         <div className="ui-card__row settings-row">
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">Lectura en voz alta (TTS)</h3>
-            <p>Leer automáticamente las respuestas y resúmenes de agentes en voz alta.</p>
+            <h3 className="settings-row__title">{t('argosPersonaReadAloudTitle')}</h3>
+            <p>{t('argosPersonaReadAloudDesc')}</p>
           </div>
           <div className="settings-row__control" style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <button
               type="button"
               role="switch"
               aria-checked={config.ttsEnabled}
+              aria-label={t('argosPersonaReadAloudAria')}
               className={`ui-switch${config.ttsEnabled ? ' is-on' : ''}`}
               onClick={() => onFieldChange('ttsEnabled', !config.ttsEnabled)}
             >

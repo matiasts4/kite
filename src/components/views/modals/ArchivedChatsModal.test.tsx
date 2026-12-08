@@ -1,7 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { ArchivedChatsModal } from './ArchivedChatsModal';
 import * as ipc from '../../../lib/ipc';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 vi.mock('../../../lib/ipc', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../lib/ipc')>();
@@ -16,6 +17,11 @@ vi.mock('../../../lib/ipc', async (importOriginal) => {
 describe('ArchivedChatsModal', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetAppLocaleForTests('en');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('renders empty state when there are no archived chats', async () => {
@@ -176,5 +182,34 @@ describe('ArchivedChatsModal', () => {
       expect(ipc.purgeArchivedChat).toHaveBeenCalledWith('chat-delete-1', null);
       expect(screen.queryByText('Ephemeral Spike')).not.toBeInTheDocument();
     });
+  });
+
+  it('switches archived chats modal copy live between English and Spanish', async () => {
+    vi.mocked(ipc.listArchivedChats).mockResolvedValueOnce([]);
+
+    render(
+      <ArchivedChatsModal
+        isOpen={true}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText('No archived conversations')).toBeInTheDocument();
+    expect(screen.getByText('Archived chats')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Search archived chats…')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Chats archivados')).toBeInTheDocument();
+    expect(screen.getByText('No hay conversaciones archivadas')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Buscar chats archivados…')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('Archived chats')).toBeInTheDocument();
   });
 });

@@ -22,6 +22,8 @@ import {
 } from '../../../../lib/operator/voice/voiceCallReceipts';
 import { Badge } from '../../../ui/Badge';
 import { Card } from '../../../ui/Card';
+import { useMessages } from '../../../../lib/i18n';
+import { settingsVoiceArgosMessages } from '../../../../lib/i18n/messages/settingsVoiceArgos';
 
 export interface ArgosLatencySectionProps {
   testMessage: string | null;
@@ -53,6 +55,7 @@ export const ArgosLatencySection: React.FC<ArgosLatencySectionProps> = ({
   onClearMetrics,
   config: externalConfig,
 }) => {
+  const { t } = useMessages(settingsVoiceArgosMessages);
   const [voiceReport, setVoiceReport] = useState<VoiceLatencyReport>(() =>
     runLedger.getVoiceLatencyReport()
   );
@@ -119,9 +122,9 @@ export const ArgosLatencySection: React.FC<ArgosLatencySectionProps> = ({
     voiceReport.byTransport.realtime.ttfaAudio.p50 <= 450;
 
   const tierEntries: Array<{ key: VoiceTier; label: string }> = [
-    { key: 'L0', label: 'L0 (Heurística)' },
-    { key: 'L1', label: 'L1 (Fast)' },
-    { key: 'L2', label: 'L2 (Diagnosis)' },
+    { key: 'L0', label: t('argosLatencyTierL0') },
+    { key: 'L1', label: t('argosLatencyTierL1') },
+    { key: 'L2', label: t('argosLatencyTierL2') },
   ];
   const transportEntries: Array<{ key: VoiceTransportMode; label: string }> = [
     { key: 'cascaded', label: 'cascaded' },
@@ -141,12 +144,12 @@ export const ArgosLatencySection: React.FC<ArgosLatencySectionProps> = ({
     })),
     ...transportEntries.map((e) => ({
       id: `transport-${e.key}`,
-      label: `Transport: ${e.label}`,
+      label: t('argosLatencyTransportPrefix', { mode: e.label }),
       stat: voiceReport.byTransport[e.key],
     })),
     ...ttsEntries.map((e) => ({
       id: `tts-${e.key}`,
-      label: `TTS: ${e.label}`,
+      label: t('argosLatencyTtsPrefix', { engine: e.label }),
       stat: voiceReport.byTtsEngine[e.key],
     })),
   ].filter((row) => row.stat.count > 0);
@@ -154,20 +157,20 @@ export const ArgosLatencySection: React.FC<ArgosLatencySectionProps> = ({
   return (
     <section className="settings-group">
       <div className="subagent-settings__section-head">
-        <h2 className="settings-group__title">Rendimiento y Latencia por Proveedor / Tarea</h2>
+        <h2 className="settings-group__title">{t('argosLatencyHeading')}</h2>
         <button
           type="button"
           className="secondary-button"
           onClick={handleClearAll}
         >
-          Limpiar métricas
+          {t('argosLatencyClearBtn')}
         </button>
       </div>
 
       <Card padding="md" data-testid="voice-sli-hud">
         <div className="kite-card__header" style={{ flexWrap: 'wrap' }}>
           <span className="settings-row__title">
-            Telemetría Voice Mode · SLI / SLO ({voiceReport.sampleCount} turnos)
+            {t('argosLatencyHudTitle', { count: voiceReport.sampleCount })}
           </span>
           <div className="customizations-inline-actions">
             <Badge
@@ -179,10 +182,10 @@ export const ArgosLatencySection: React.FC<ArgosLatencySectionProps> = ({
               {activeTransportLabel}
             </Badge>
             <Badge tone={cascadedMeetsSlo ? 'success' : 'danger'} shape="chip">
-              SLO Cascaded &le; 900ms
+              {t('argosLatencySloCascaded')}
             </Badge>
             <Badge tone={realtimeMeetsSlo ? 'success' : 'danger'} shape="chip">
-              SLO Realtime &le; 450ms
+              {t('argosLatencySloRealtime')}
             </Badge>
           </div>
         </div>
@@ -211,7 +214,7 @@ export const ArgosLatencySection: React.FC<ArgosLatencySectionProps> = ({
           </div>
 
           <div className="customizations-color-chip">
-            <div className="customizations-color-chip__label">Cache Hit Ratio</div>
+            <div className="customizations-color-chip__label">{t('argosLatencyCacheHitRatio')}</div>
             <div
               data-testid="voice-cache-hit-ratio"
               className={`tabular ${cacheHitPct >= 60 ? 'customizations-status--ok' : ''}`.trim()}
@@ -222,33 +225,39 @@ export const ArgosLatencySection: React.FC<ArgosLatencySectionProps> = ({
           </div>
 
           <div className="customizations-color-chip">
-            <div className="customizations-color-chip__label">Tokens / Turno (prom.)</div>
+            <div className="customizations-color-chip__label">{t('argosLatencyTokensPerTurn')}</div>
             <div
               data-testid="voice-token-breakdown"
               className="tabular"
               style={{ fontWeight: 600, fontFamily: 'var(--font-mono)' }}
             >
-              {voiceReport.tokenAverages.promptTokensTotal} in / {voiceReport.tokenAverages.completionTokens} out
+              {t('argosLatencyTokensValue', {
+                inTokens: voiceReport.tokenAverages.promptTokensTotal,
+                outTokens: voiceReport.tokenAverages.completionTokens,
+              })}
             </div>
           </div>
 
           <div className="customizations-color-chip">
-            <div className="customizations-color-chip__label">Stream de audio est.</div>
+            <div className="customizations-color-chip__label">{t('argosLatencyStreamLabel')}</div>
             <div
               data-testid="voice-stream-seconds"
               className="tabular"
               style={{ fontWeight: 600, fontFamily: 'var(--font-mono)' }}
             >
-              {totalStreamSeconds}s total · {latestStreamSeconds}s última
+              {t('argosLatencyStreamValue', {
+                total: totalStreamSeconds,
+                latest: latestStreamSeconds,
+              })}
             </div>
           </div>
         </div>
 
         <div className="settings-note">
-          Prefix: <strong>{voiceReport.tokenAverages.systemStaticTokens}t</strong> · Dynamic:{' '}
-          <strong>{voiceReport.tokenAverages.contextDynamicTokens}t</strong> · Tools:{' '}
-          <strong>{voiceReport.tokenAverages.toolsSchemaTokens}t</strong> · History:{' '}
-          <strong>{voiceReport.tokenAverages.historyTokens}t</strong>
+          {t('argosLatencyPrefix')} <strong>{voiceReport.tokenAverages.systemStaticTokens}t</strong> ·{' '}
+          {t('argosLatencyDynamic')} <strong>{voiceReport.tokenAverages.contextDynamicTokens}t</strong> ·{' '}
+          {t('argosLatencyTools')} <strong>{voiceReport.tokenAverages.toolsSchemaTokens}t</strong> ·{' '}
+          {t('argosLatencyHistory')} <strong>{voiceReport.tokenAverages.historyTokens}t</strong>
         </div>
 
         {segmentRows.length > 0 && (
@@ -257,7 +266,7 @@ export const ArgosLatencySection: React.FC<ArgosLatencySectionProps> = ({
               <div key={row.id} className="ui-card__row settings-row">
                 <div className="settings-row__copy">
                   <span className="settings-row__title">{row.label}</span>
-                  <p>{row.stat.count} turnos</p>
+                  <p>{t('argosLatencyTurnsCount', { count: row.stat.count })}</p>
                 </div>
                 <div className="customizations-inline-actions tabular">
                   <Badge tone="neutral" shape="chip">
@@ -285,11 +294,7 @@ export const ArgosLatencySection: React.FC<ArgosLatencySectionProps> = ({
         )}
 
         {summaries.length === 0 ? (
-          <p className="settings-note">
-            Aún no hay mediciones registradas. Pulsa &ldquo;Probar latencia&rdquo; o ejecuta un
-            comando en el orbe de Argos para comparar la velocidad real de cada proveedor y
-            modelo.
-          </p>
+          <p className="settings-note">{t('argosLatencyEmpty')}</p>
         ) : (
           <div className="ui-card">
             {summaries.map((s) => (
@@ -302,8 +307,13 @@ export const ArgosLatencySection: React.FC<ArgosLatencySectionProps> = ({
                     {s.providerId.toUpperCase()} · {s.taskType}
                   </span>
                   <p className="tabular">
-                    {s.count} muestras · Última {s.lastMs}ms · Mín/Máx {s.minMs}ms/{s.maxMs}ms · Éxito{' '}
-                    {Math.round(s.successRate * 100)}%
+                    {t('argosLatencySampleRow', {
+                      count: s.count,
+                      last: s.lastMs,
+                      min: s.minMs,
+                      max: s.maxMs,
+                      rate: Math.round(s.successRate * 100),
+                    })}
                   </p>
                 </div>
                 <div className="settings-row__control">

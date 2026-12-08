@@ -5,6 +5,8 @@ import {
 } from '../../../../lib/operator/operatorConfig';
 import { invokeCommand } from '../../../../lib/ipc';
 import { SegmentedIndicator } from '../../../ui/SegmentedIndicator';
+import { useMessages } from '../../../../lib/i18n';
+import { settingsVoiceArgosMessages } from '../../../../lib/i18n/messages/settingsVoiceArgos';
 
 export interface ArgosMemorySectionProps {
   persona: ArgosPersonaConfig;
@@ -30,35 +32,40 @@ export const ArgosMemorySection: React.FC<ArgosMemorySectionProps> = ({
   onAddMemoryNote,
   onDeleteMemoryNote,
 }) => {
+  const { t } = useMessages(settingsVoiceArgosMessages);
+  const afterCallModes = [
+    { id: 'summary', label: t('argosMemoryAfterCallSummary') },
+    { id: 'transcript', label: t('argosMemoryAfterCallTranscript') },
+    { id: 'nothing', label: t('argosMemoryAfterCallNothing') },
+  ] as const;
+
   return (
     <section className="settings-group">
-      <h2 className="settings-group__title">Memoria Compartida de Argos</h2>
+      <h2 className="settings-group__title">{t('argosMemoryHeading')}</h2>
       <div className="ui-card">
         <div className="ui-card__row settings-row">
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">Recordar entre sesiones</h3>
-            <p>
-              Conserva notas clave y resúmenes de llamadas para que Argos mantenga el contexto del
-              proyecto.
-            </p>
+            <h3 className="settings-row__title">{t('argosMemoryRememberTitle')}</h3>
+            <p>{t('argosMemoryRememberDesc')}</p>
           </div>
           <div className="settings-row__control" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <button
               type="button"
               className="secondary-button"
-              title="persona.json, USER.md, MEMORY.md y journal.json en la carpeta local de memoria."
+              title={t('argosMemoryRevealTitle')}
               onClick={() => {
                 void invokeCommand('zed_memory_reveal').catch((err) => {
                   console.error('[ArgosTab] zed_memory_reveal failed:', err);
                 });
               }}
             >
-              Reveal folder
+              {t('argosMemoryRevealBtn')}
             </button>
             <button
               type="button"
               role="switch"
               aria-checked={persona.rememberBetweenCalls}
+              aria-label={t('argosMemoryRememberAria')}
               className={`ui-switch${persona.rememberBetweenCalls ? ' is-on' : ''}`}
               onClick={() =>
                 onPersonaChange('rememberBetweenCalls', !persona.rememberBetweenCalls)
@@ -71,18 +78,12 @@ export const ArgosMemorySection: React.FC<ArgosMemorySectionProps> = ({
 
         <div className="ui-card__row settings-row">
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">Al finalizar cada intervención</h3>
-            <p>Qué registro conserva Argos después de ejecutar comandos.</p>
+            <h3 className="settings-row__title">{t('argosMemoryAfterCallTitle')}</h3>
+            <p>{t('argosMemoryAfterCallDesc')}</p>
           </div>
           <div className="settings-row__control">
-            <fieldset aria-label="Al finalizar cada intervención" className="ui-segmented">
-              {(
-                [
-                  { id: 'summary', label: 'Save summary' },
-                  { id: 'transcript', label: 'Save transcript' },
-                  { id: 'nothing', label: 'Nothing' },
-                ] as const
-              ).map((mode) => {
+            <fieldset aria-label={t('argosMemoryAfterCallTitle')} className="ui-segmented">
+              {afterCallModes.map((mode) => {
                 const isSelected = persona.afterCallMode === mode.id;
                 return (
                   <button
@@ -104,22 +105,21 @@ export const ArgosMemorySection: React.FC<ArgosMemorySectionProps> = ({
         {/* Memory Notes List */}
         <div className="ui-card__row settings-row">
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">Registro de auditoría y trazas (Logs)</h3>
-            <p>
-              Guarda en formato JSONL cada orden, decisión, herramientas consultadas y resultado de
-              las acciones para depuración técnica.
-            </p>
+            <h3 className="settings-row__title">{t('argosMemoryTracesTitle')}</h3>
+            <p>{t('argosMemoryTracesDesc')}</p>
           </div>
           <div className="settings-row__control">
             <button
               type="button"
               className="secondary-button"
-              title="Abre la carpeta operator-traces con los archivos .jsonl del asistente."
+              title={t('argosMemoryTracesBtnTitle')}
               onClick={() => {
-                void invokeCommand('operator_trace_reveal').catch(() => {});
+                void invokeCommand('operator_trace_reveal').catch((err) => {
+                  console.warn('[ArgosMemorySection] operator_trace_reveal failed:', err);
+                });
               }}
             >
-              Abrir carpeta de trazas
+              {t('argosMemoryTracesBtn')}
             </button>
           </div>
         </div>
@@ -129,7 +129,7 @@ export const ArgosMemorySection: React.FC<ArgosMemorySectionProps> = ({
           style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '14px 18px' }}
         >
           <h3 className="settings-row__title" style={{ margin: 0 }}>
-            Notas en memoria ({memoryNotes.length})
+            {t('argosMemoryNotesTitle', { count: memoryNotes.length })}
           </h3>
           <div style={{ display: 'flex', gap: 8 }}>
             <input
@@ -140,11 +140,12 @@ export const ArgosMemorySection: React.FC<ArgosMemorySectionProps> = ({
               onKeyDown={(e) => {
                 if (e.key === 'Enter') onAddMemoryNote();
               }}
-              placeholder="Añadir nota persistente para Argos (ej. El backend corre en el puerto 4000)..."
+              placeholder={t('argosMemoryNotesPlaceholder')}
+              aria-label={t('argosMemoryNotesAria')}
               style={{ flex: 1 }}
             />
             <button type="button" className="secondary-button" onClick={onAddMemoryNote}>
-              Guardar nota
+              {t('argosMemoryNotesSaveBtn')}
             </button>
           </div>
 
@@ -172,7 +173,7 @@ export const ArgosMemorySection: React.FC<ArgosMemorySectionProps> = ({
                     onClick={() => onDeleteMemoryNote(note.id)}
                     style={{ padding: '2px 8px', fontSize: 11 }}
                   >
-                    Eliminar
+                    {t('delete')}
                   </button>
                 </div>
               ))}

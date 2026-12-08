@@ -3,6 +3,8 @@ import { ArrowUp } from 'lucide-react';
 import { useAgentUpdates } from '../../lib/agentUpdates';
 import { Icon } from '../ui/Icon';
 import { AgentUpdatesPopover } from './AgentUpdatesPopover';
+import { useMessages } from '../../lib/i18n';
+import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 import './AgentUpdatesBadge.css';
 
 export interface AgentUpdatesBadgeProps {
@@ -10,6 +12,7 @@ export interface AgentUpdatesBadgeProps {
 }
 
 export const AgentUpdatesBadge: React.FC<AgentUpdatesBadgeProps> = ({ className = '' }) => {
+  const { t } = useMessages(rightDockChromeMessages);
   const { summary, activeJobs, isChecking, refresh } = useAgentUpdates();
   const [isOpen, setIsOpen] = useState(false);
   const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null);
@@ -31,6 +34,11 @@ export const AgentUpdatesBadge: React.FC<AgentUpdatesBadgeProps> = ({ className 
     }
   };
 
+  const badgeTooltip =
+    outdatedCount === 1
+      ? t('agentUpdatesAvailableOne')
+      : t('agentUpdatesAvailableMany', { count: outdatedCount });
+
   return (
     <div className={`agent-updates-container ${className}`.trim()}>
       <button
@@ -38,8 +46,8 @@ export const AgentUpdatesBadge: React.FC<AgentUpdatesBadgeProps> = ({ className 
         type="button"
         data-agent-updates-badge=""
         className="agent-updates-badge"
-        aria-label={`${outdatedCount} actualizaciones de agentes disponibles`}
-        title={`${outdatedCount} actualizaciones de agentes disponibles`}
+        aria-label={badgeTooltip}
+        title={badgeTooltip}
         aria-expanded={isOpen}
         aria-haspopup="dialog"
         onClick={handleToggle}
@@ -49,7 +57,7 @@ export const AgentUpdatesBadge: React.FC<AgentUpdatesBadgeProps> = ({ className 
         </span>
 
         <span className="agent-updates-badge__label" aria-hidden="true">
-          Updates
+          {t('updatesBadgeLabel')}
         </span>
 
         <span className="agent-updates-badge__count">

@@ -1,6 +1,7 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { act, cleanup, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import { CustomizationsTab } from './CustomizationsTab';
 import {
   BACKDROP_PRESETS,
@@ -13,6 +14,12 @@ import {
 describe('CustomizationsTab UI overhaul', () => {
   beforeEach(() => {
     localStorage.clear();
+    resetAppLocaleForTests('es');
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetAppLocaleForTests();
   });
 
   it('renders 3-mode switcher (Claro, Oscuro, Sistema) and all 12 rich Visual Theme Pack miniature cards', async () => {
@@ -526,5 +533,44 @@ describe('CustomizationsTab UI overhaul', () => {
 
     expect(screen.queryByRole('heading', { name: /Galería de Layouts y Mods/i })).not.toBeInTheDocument();
     expect(screen.queryByTestId('template-memory-strip')).not.toBeInTheDocument();
+  });
+
+  it('renders English by default and switches live between en and es without reload', () => {
+    resetAppLocaleForTests();
+    render(
+      <CustomizationsTab
+        mode="dark"
+        appearanceMode="dark"
+        palette="kite-dark"
+        customizations={DEFAULT_THEME_CUSTOMIZATIONS}
+        onToggleMode={vi.fn()}
+        onSelectTheme={vi.fn()}
+        onUpdateCustomizations={vi.fn()}
+        onResetThemeOverrides={vi.fn()}
+        onResetAllCustomizations={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('heading', { name: /^Appearance$/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /^Dark theme packs$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Light$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Dark$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^System$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Reset colors & fonts/i })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('heading', { name: /^Apariencia$/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /^Paquetes de tema oscuro$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Claro$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Restablecer colores y fuentes/i })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByRole('heading', { name: /^Dark theme packs$/i })).toBeInTheDocument();
   });
 });

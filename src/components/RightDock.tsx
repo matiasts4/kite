@@ -2,6 +2,7 @@ import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMe
 import { listen } from '@tauri-apps/api/event';
 import type { PendingBrowserApproval } from '../types';
 import { listBrowserApprovals } from '../lib/ipc/browser';
+import { isViewportCollapsedOrHidden, readStableViewportWidth } from '../lib/viewportGuard';
 import {
   getAndroidQaState,
   isAndroidDeviceHubSidecar,
@@ -64,6 +65,11 @@ const SkillsLauncherPanel = React.lazy(() =>
 const OddTrackerPanel = React.lazy(() =>
   import('./views/panels/OddTrackerPanel').then((m) => ({
     default: m.OddTrackerPanel,
+  }))
+);
+const ProjectRoadmapPanel = React.lazy(() =>
+  import('./views/panels/ProjectRoadmapPanel').then((m) => ({
+    default: m.ProjectRoadmapPanel,
   }))
 );
 const ShowPanel = React.lazy(() =>
@@ -140,8 +146,10 @@ import {
   type DockTabItem,
   type TabResolvedDef,
   computeResponsiveDockWidth,
-  resolveTabDef,
+  resolveLocalizedTabDef,
 } from './dock/dockConfig';
+import { useMessages } from '../lib/i18n';
+import { rightDockChromeMessages } from '../lib/i18n/messages/rightDockChrome';
 import {
   DEFAULT_SIDE_DOCK_SPLIT_RATIO_PCT,
   MAX_SIDE_DOCK_SPLIT_RATIO_PCT,
@@ -202,24 +210,6 @@ export interface RightDockProps {
   onModAction?: (action: ModWidgetAction) => void;
 }
 
-const FALLBACK_MOD_DATA: ModRuntimeDataContext = {
-  workspaceName: 'Workspace',
-  workspaceChangedCount: 0,
-  agentsTotalCount: 0,
-  agentsRunningCount: 0,
-  agentsNeedsYouCount: 0,
-  threadsTotalCount: 0,
-  threadsActiveTitle: 'Sin hilo activo',
-  quotasSummaryPct: null,
-  quotasStatusTone: 'neutral',
-  quotasActiveLabel: 'Sin datos',
-  tasksPendingCount: 0,
-  tasksInProgressCount: 0,
-  tasksCompletedCount: 0,
-  sessionElapsedLabel: '0m',
-  skillsTotalCount: 0,
-};
-
 interface RightDockPanelRenderContext {
   tab: DockTabItem;
   effectiveScopeKey: DockScopeKey;
@@ -243,6 +233,7 @@ interface RightDockPanelRenderContext {
   onNewTerminalTab: () => void;
   modRuntimeData: ModRuntimeDataContext;
   onModAction: (action: ModWidgetAction) => void;
+  mcpAppNotConfiguredText: string;
 }
 
 const PANEL_VIEW_RENDERERS: Record<
@@ -368,6 +359,14 @@ const PANEL_VIEW_RENDERERS: Record<
       />
     </React.Suspense>
   ),
+  'project-roadmap': (ctx) => (
+    <React.Suspense fallback={null}>
+      <ProjectRoadmapPanel
+        workspaceId={ctx.effectiveWorkspaceId}
+        onOpenFile={ctx.onOpenFileInEditor}
+      />
+    </React.Suspense>
+  ),
   show: (ctx) => (
     <React.Suspense fallback={null}>
       <ShowPanel
@@ -412,7 +411,7 @@ const PANEL_VIEW_RENDERERS: Record<
             {ctx.tab.title || 'MCP App'}
           </p>
           <p className="ui-status-notice__message">
-            MCP App view is not configured for this tab.
+            {ctx.mcpAppNotConfiguredText}
           </p>
         </div>
       </div>
@@ -458,6 +457,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
   modRuntimeData,
   onModAction,
 }) => {
+  const { locale, t } = useMessages(rightDockChromeMessages);
   const enabledDockMods = useDockAvailableMods();
   const menuDockMods = useMemo(
     () =>
@@ -466,11 +466,32 @@ const RightDockInner: React.FC<RightDockProps> = ({
           entry.manifest.id !== 'quotas' &&
           entry.manifest.id !== 'skills' &&
           entry.manifest.id !== 'odd-tracker' &&
+          entry.manifest.id !== 'project-roadmap' &&
           entry.manifest.id !== 'show'
       ),
     [enabledDockMods]
   );
-  const resolvedModData = modRuntimeData ?? FALLBACK_MOD_DATA;
+  const fallbackModData = useMemo<ModRuntimeDataContext>(
+    () => ({
+      workspaceName: 'Workspace',
+      workspaceChangedCount: 0,
+      agentsTotalCount: 0,
+      agentsRunningCount: 0,
+      agentsNeedsYouCount: 0,
+      threadsTotalCount: 0,
+      threadsActiveTitle: t('noActiveThread'),
+      quotasSummaryPct: null,
+      quotasStatusTone: 'neutral',
+      quotasActiveLabel: t('noData'),
+      tasksPendingCount: 0,
+      tasksInProgressCount: 0,
+      tasksCompletedCount: 0,
+      sessionElapsedLabel: '0m',
+      skillsTotalCount: 0,
+    }),
+    [t]
+  );
+  const resolvedModData = modRuntimeData ?? fallbackModData;
   const resolvedModAction = useCallback(
     (action: ModWidgetAction) => {
       if (onModAction) {
@@ -577,13 +598,20 @@ const RightDockInner: React.FC<RightDockProps> = ({
     return () => window.removeEventListener('kite:thread-materialized', onThreadMaterialized);
   }, []);
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
-    typeof window !== 'undefined' ? window.innerWidth : 1366
+    readStableViewportWidth(1366)
   );
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const handleResize = () => setViewportWidth(window.innerWidth);
+    const handleResize = () => {
+      if (isViewportCollapsedOrHidden()) return;
+      setViewportWidth(window.innerWidth);
+    };
     window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
+    document.addEventListener('visibilitychange', handleResize);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      document.removeEventListener('visibilitychange', handleResize);
+    };
   }, []);
   const layoutStructure = useEffectiveLayoutStructure();
   const effectiveLayoutId = (() => {
@@ -2005,7 +2033,13 @@ const RightDockInner: React.FC<RightDockProps> = ({
 
     focusPendingTabIdRef.current = tab.id;
     moveTab(tab.id, nextSlot);
-    setAnnouncement(`${tabDef.label} moved to position ${nextSlot + 1} of ${tabs.length}`);
+    setAnnouncement(
+      t('tabMovedAnnouncement', {
+        label: tabDef.label,
+        position: nextSlot + 1,
+        total: tabs.length,
+      })
+    );
   };
 
   const onGripDown = (event: React.PointerEvent<HTMLElement>) => {
@@ -2138,6 +2172,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
   const closeTimerRef = useRef<number | null>(null);
   const widthGlideTimerRef = useRef<number | null>(null);
   const prevSettledWidthRef = useRef<number>(effectivePanelWidth);
+  const prevGlideViewportWidthRef = useRef<number>(viewportWidth);
   const lastVisibleWidthRef = useRef<number>(effectivePanelWidth);
   const lastVisibleTabsRef = useRef<DockTabItem[]>(tabs);
   const lastVisibleActiveTabRef = useRef<DockTabItem | undefined>(
@@ -2246,13 +2281,16 @@ const RightDockInner: React.FC<RightDockProps> = ({
     };
   }, [visible]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const prevWidth = prevSettledWidthRef.current;
+    const prevViewport = prevGlideViewportWidthRef.current;
     prevSettledWidthRef.current = effectivePanelWidth;
+    prevGlideViewportWidthRef.current = viewportWidth;
     if (
       !visible ||
       dragging ||
       isFullScreen ||
+      prevViewport !== viewportWidth ||
       dockPhaseRef.current !== 'open' ||
       prefersReducedMotion() ||
       Math.abs(prevWidth - effectivePanelWidth) < 1
@@ -2267,7 +2305,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
       widthGlideTimerRef.current = null;
       setIsWidthGliding(false);
     }, DOCK_WIDTH_TRANSITION_MS + 30);
-  }, [effectivePanelWidth, visible, dragging, isFullScreen]);
+  }, [effectivePanelWidth, viewportWidth, visible, dragging, isFullScreen]);
 
   useEffect(() => {
     return () => {
@@ -2329,6 +2367,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
     onNewTerminalTab: handleNewTerminalTab,
     modRuntimeData: resolvedModData,
     onModAction: resolvedModAction,
+    mcpAppNotConfiguredText: t('mcpAppNotConfigured'),
   });
 
   const asideInlineStyle: React.CSSProperties | undefined = isFullScreen
@@ -2380,14 +2419,14 @@ const RightDockInner: React.FC<RightDockProps> = ({
           aria-hidden={isClosing || undefined}
           data-dock-motion={dockPhase}
           data-split-active={isSplitActive ? 'true' : undefined}
-          className={`app-browser-sidebar${isFullScreen ? ' app-browser-sidebar--fullscreen' : ''}${dragging ? ' app-browser-sidebar--resizing' : ''}${isEntering || isClosing ? ' app-browser-sidebar--transitioning' : ''}${isClosing ? ' app-browser-sidebar--closing' : ''}`}
+          className={`app-browser-sidebar${isFullScreen ? ' app-browser-sidebar--fullscreen' : ''}${dragging ? ' app-browser-sidebar--resizing' : ''}${isEntering || isClosing ? ' app-browser-sidebar--transitioning' : ''}${isClosing ? ' app-browser-sidebar--closing' : ''}${isWidthGliding ? ' app-browser-sidebar--width-gliding' : ''}`}
           data-testid="app-browser-sidebar"
           style={asideInlineStyle}
         >
           {!isFullScreen && (
             <hr
               className="app-browser-sidebar__grip"
-              aria-label="Resize side panel"
+              aria-label={t('resizeSidePanel')}
               aria-orientation="vertical"
               aria-valuemin={viewportWidth < 900 ? 260 : 320}
               aria-valuemax={computeResponsiveDockWidth(viewportWidth, viewportWidth)}
@@ -2411,7 +2450,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
 
               {/* Tab list */}
               <div
-                aria-label="Sidebar tabs"
+                aria-label={t('sidebarTabs')}
                 className="side-panel-header__tabs"
                 ref={tabsContainerRef}
                 role="tablist"
@@ -2428,7 +2467,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
                 )}
 
                 {renderedTabs.map((tab, index) => {
-                  const def = resolveTabDef(tab);
+                  const def = resolveLocalizedTabDef(tab, locale);
                   const isSelected = tab.id === activeTab?.id;
                   const isCarried = activeDrag?.id === tab.id;
                   const isSettling = settling?.id === tab.id;
@@ -2477,7 +2516,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
                           if (el === null) tabButtonRefs.current.delete(tab.id);
                           else tabButtonRefs.current.set(tab.id, el);
                         }}
-                        title={canReorder ? `${def.tooltip} · drag to reorder` : def.tooltip}
+                        title={canReorder ? t('dragToReorder', { tooltip: def.tooltip }) : def.tooltip}
                       >
                         {def.renderIcon()}
                         <span className="side-panel-tab__label">{def.label}</span>
@@ -2579,8 +2618,8 @@ const RightDockInner: React.FC<RightDockProps> = ({
                             handleCloseTab(tab.id);
                           }}
                           tabIndex={-1}
-                          title="Close tab"
-                          aria-label={`Close ${def.label}`}
+                          title={t('closeTab')}
+                          aria-label={t('closeNamedTab', { label: def.label })}
                         >
                           <CloseGlyph />
                         </button>
@@ -2596,10 +2635,10 @@ const RightDockInner: React.FC<RightDockProps> = ({
                   type="button"
                   aria-expanded={isNewTabMenuOpen}
                   aria-haspopup="menu"
-                  aria-label="New tab"
+                  aria-label={t('newTab')}
                   className={`side-panel-header__action${isNewTabMenuOpen ? ' side-panel-header__action--on' : ''}`}
                   onClick={() => setIsNewTabMenuOpen((v) => !v)}
-                  title="New tab"
+                  title={t('newTab')}
                 >
                   <PlusGlyph />
                 </button>
@@ -2623,7 +2662,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
               {/* Vertical 2-Pane Split Toggle Action */}
               <button
                 type="button"
-                aria-label={isSplitActive ? 'Exit split dock' : 'Split dock vertically'}
+                aria-label={isSplitActive ? t('exitSplitDock') : t('splitDockVertically')}
                 aria-pressed={isSplitActive}
                 data-testid="side-dock-split-toggle"
                 disabled={!canSplitDock}
@@ -2632,11 +2671,11 @@ const RightDockInner: React.FC<RightDockProps> = ({
                 title={
                   !canSplitDock
                     ? viewportWidth <= 960
-                      ? 'Split dock collapses at narrow widths'
-                      : 'Open a second tab to split dock'
+                      ? t('splitDockNarrow')
+                      : t('splitDockNeedSecondTab')
                     : isSplitActive
-                      ? 'Exit split dock'
-                      : 'Split dock vertically'
+                      ? t('exitSplitDock')
+                      : t('splitDockVertically')
                 }
               >
                 <RowsGlyph />
@@ -2645,11 +2684,11 @@ const RightDockInner: React.FC<RightDockProps> = ({
               {/* Fullscreen Action */}
               <button
                 type="button"
-                aria-label={isFullScreen ? 'Exit full screen' : 'Full screen'}
+                aria-label={isFullScreen ? t('exitFullScreen') : t('fullScreen')}
                 aria-pressed={isFullScreen}
                 className={`side-panel-header__action${isFullScreen ? ' side-panel-header__action--on' : ''}`}
                 onClick={() => setIsFullScreen((v) => !v)}
-                title={isFullScreen ? 'Exit full screen' : 'Full screen'}
+                title={isFullScreen ? t('exitFullScreen') : t('fullScreen')}
               >
                 {isFullScreen ? <Minimize2Glyph /> : <Maximize2Glyph />}
               </button>
@@ -2677,7 +2716,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
                     role="separator"
                     className="side-dock-split__divider"
                     data-testid="side-dock-split-divider"
-                    aria-label="Resize split dock panes"
+                    aria-label={t('resizeSplitDockPanes')}
                     aria-orientation="horizontal"
                     aria-valuemin={MIN_SIDE_DOCK_SPLIT_RATIO_PCT}
                     aria-valuemax={MAX_SIDE_DOCK_SPLIT_RATIO_PCT}
@@ -2696,11 +2735,11 @@ const RightDockInner: React.FC<RightDockProps> = ({
                     <div className="side-dock-split__secondary-header">
                       <div
                         role="tablist"
-                        aria-label="Secondary split pane tabs"
+                        aria-label={t('secondarySplitPaneTabs')}
                         className="side-dock-split__picker"
                       >
                         {secondaryCandidates.map((cand) => {
-                          const candDef = resolveTabDef(cand);
+                          const candDef = resolveLocalizedTabDef(cand, locale);
                           const isSecSelected = cand.id === secondaryTab.id;
                           return (
                             <button
@@ -2725,8 +2764,8 @@ const RightDockInner: React.FC<RightDockProps> = ({
                       <button
                         type="button"
                         className="side-dock-split__close"
-                        aria-label="Close split pane"
-                        title="Close split pane"
+                        aria-label={t('closeSplitPane')}
+                        title={t('closeSplitPane')}
                         onClick={() =>
                           setSideDockSplit(effectiveScopeKeyRef.current, { enabled: false })
                         }

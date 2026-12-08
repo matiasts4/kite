@@ -1,6 +1,7 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import { SidebarFooter } from './SidebarFooter';
 
 vi.mock('../../hooks/useAppUpdater', () => ({
@@ -15,6 +16,14 @@ vi.mock('../../hooks/useAppUpdater', () => ({
 }));
 
 describe('SidebarFooter Component', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests('en');
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetAppLocaleForTests();
+  });
   it('renders account name without plan tier or credits', () => {
     const onOpenSettings = vi.fn();
     const onToggleAppearance = vi.fn();
@@ -270,5 +279,40 @@ describe('SidebarFooter Component', () => {
       resetRegionModsState();
       resetModHostStoreForTests();
     }
+  });
+
+  it('switches footer tooltips and aria-labels live between en and es', () => {
+    render(
+      <SidebarFooter
+        accountName="Alex"
+        appearance="dark"
+        onOpenSettings={vi.fn()}
+        onToggleAppearance={vi.fn()}
+        onOpenCommandPalette={vi.fn()}
+        runningAgentsCount={2}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: 'Account' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Command palette' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Use light theme' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Settings' })).toBeInTheDocument();
+    expect(screen.getByTestId('sidebar-footer-running')).toHaveAttribute('title', '2 running');
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('button', { name: 'Cuenta' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Paleta de comandos' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Usar tema claro' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Configuración' })).toBeInTheDocument();
+    expect(screen.getByTestId('sidebar-footer-running')).toHaveAttribute('title', '2 en ejecución');
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByRole('button', { name: 'Settings' })).toBeInTheDocument();
   });
 });

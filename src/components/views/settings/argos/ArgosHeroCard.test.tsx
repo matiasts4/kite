@@ -1,7 +1,8 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 import { ArgosHeroCard } from './ArgosHeroCard';
 import type { ArgosPersonaConfig, OperatorConfig } from '../../../../lib/operator/operatorConfig';
+import { resetAppLocaleForTests, setAppLocale } from '../../../../lib/i18n';
 
 vi.mock('../../../ZedOrb', () => ({
   ZedOrb: ({ state }: { state: string }) => (
@@ -24,6 +25,15 @@ const baseConfig: OperatorConfig = {
 } as OperatorConfig;
 
 describe('ArgosHeroCard', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetAppLocaleForTests('es');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
+
   it('renders persona title, provider badge, and saved toast without blur filters', () => {
     const onRunProbe = vi.fn();
     render(
@@ -60,5 +70,30 @@ describe('ArgosHeroCard', () => {
     expect(screen.getByTestId('mock-zed-orb')).toHaveAttribute('data-state', 'thinking');
     const probeBtn = screen.getByRole('button', { name: /Midiendo/i });
     expect(probeBtn).toBeDisabled();
+  });
+
+  it('switches hero card copy live between en and es', () => {
+    resetAppLocaleForTests('en');
+    render(
+      <ArgosHeroCard
+        persona={basePersona}
+        config={baseConfig}
+        savedToast={true}
+        testingProvider={null}
+        onRunProbe={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/Argos — AI Operator & Assistant/)).toBeInTheDocument();
+    expect(screen.getByText('Saved')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Test latency/i })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText(/Argos — Operador y Asistente de IA/)).toBeInTheDocument();
+    expect(screen.getByText('Guardado')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Probar latencia/i })).toBeInTheDocument();
   });
 });

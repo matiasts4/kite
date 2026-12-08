@@ -2,6 +2,8 @@ import React, { useState, useEffect, useCallback, useId } from 'react';
 import { invokeCommand } from '../../../lib/ipc';
 import type { Workspace } from '../../../types';
 import { Sheet } from '../../ui/Sheet';
+import { translate, useMessages } from '../../../lib/i18n';
+import { ticketsPromptsWorkspacesMessages } from '../../../lib/i18n/messages/ticketsPromptsWorkspaces';
 
 export interface SshWorkspaceModalProps {
   isOpen: boolean;
@@ -78,6 +80,7 @@ export const SshWorkspaceModal: React.FC<SshWorkspaceModalProps> = ({
   onConnect,
   reconnectWorkspaceId,
 }) => {
+  const { t } = useMessages(ticketsPromptsWorkspacesMessages);
   const baseId = useId();
   const [host, setHost] = useState<string>('');
   const [username, setUsername] = useState<string>('');
@@ -109,7 +112,7 @@ export const SshWorkspaceModal: React.FC<SshWorkspaceModalProps> = ({
     async (workspaceId: string) => {
       setIsConnecting(true);
       setErrorMessage(null);
-      setStatusMessage('Reconnecting to existing SSH workspace session…');
+      setStatusMessage(translate(ticketsPromptsWorkspacesMessages, 'sshReconnecting'));
 
       try {
         const result = await invokeCommand<Workspace | null>('reconnect_ssh_workspace', {
@@ -120,11 +123,11 @@ export const SshWorkspaceModal: React.FC<SshWorkspaceModalProps> = ({
           if (onConnect) onConnect(result);
           onClose();
         } else {
-          setErrorMessage('Could not reconnect to this SSH workspace. Please connect again.');
+          setErrorMessage(translate(ticketsPromptsWorkspacesMessages, 'sshReconnectFailedDetail'));
         }
       } catch (err: unknown) {
         console.warn('SSH reconnect error:', err);
-        setErrorMessage('Failed to reconnect to SSH workspace.');
+        setErrorMessage(translate(ticketsPromptsWorkspacesMessages, 'sshReconnectFailed'));
       } finally {
         setIsConnecting(false);
       }
@@ -160,31 +163,27 @@ export const SshWorkspaceModal: React.FC<SshWorkspaceModalProps> = ({
     const parsedPort = port.trim() === '' ? 22 : Number(port);
 
     if (!trimmedHost) {
-      setErrorMessage('Enter a machine or SSH config name to connect.');
+      setErrorMessage(t('sshValidationHost'));
       return;
     }
 
     if (!trimmedFolder) {
-      setErrorMessage('Enter a project folder path, such as ~/projects/app.');
+      setErrorMessage(t('sshValidationFolder'));
       return;
     }
 
     if (isRestrictedFolder(trimmedFolder)) {
-      setErrorMessage(
-        'Choose a project folder, such as ~/projects/app. The filesystem root, home folder and credential folders cannot be workspaces.'
-      );
+      setErrorMessage(t('sshValidationRestricted'));
       return;
     }
 
     if (isNaN(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
-      setErrorMessage('Enter a valid port number between 1 and 65535 (default 22).');
+      setErrorMessage(t('sshValidationPort'));
       return;
     }
 
     setIsConnecting(true);
-    setStatusMessage(
-      'Connecting… Complete or cancel any system sign-in prompt. This may take up to two minutes.'
-    );
+    setStatusMessage(t('sshConnectingStatus'));
 
     try {
       const result = await invokeCommand<Workspace | null>('connect_ssh_workspace', {
@@ -212,19 +211,15 @@ export const SshWorkspaceModal: React.FC<SshWorkspaceModalProps> = ({
           // ignore storage error
         }
 
-        setStatusMessage('Connected to SSH workspace.');
+        setStatusMessage(t('sshConnectedStatus'));
         if (onConnect) onConnect(result);
         onClose();
       } else {
-        setErrorMessage(
-          'Could not connect. Check your SSH key, machine identity, and folder, then try again.'
-        );
+        setErrorMessage(t('sshConnectFailed'));
       }
     } catch (err: unknown) {
       console.warn('SSH connect error:', err);
-      setErrorMessage(
-        'Could not connect. Check your SSH key, machine identity, and folder, then try again.'
-      );
+      setErrorMessage(t('sshConnectFailed'));
     } finally {
       setIsConnecting(false);
     }
@@ -257,33 +252,33 @@ export const SshWorkspaceModal: React.FC<SshWorkspaceModalProps> = ({
   return (
     <Sheet
       className="ssh-workspace-dialog"
-      description="Open a folder on a Linux or Mac machine. Your agent runs there using its existing login."
+      description={t('sshDescription')}
       onCancel={handleCancel}
       open={isOpen}
       primary={{
-        label: isConnecting ? 'Connecting…' : 'Connect',
+        label: isConnecting ? t('sshConnectingBtn') : t('sshConnectBtn'),
         onClick: () => void handleConnect(),
         disabled: !isFormValid || isConnecting,
         loading: isConnecting,
       }}
       secondary={{
-        label: 'Cancel',
+        label: t('commonCancel'),
         onClick: handleCancel,
         disabled: isConnecting,
       }}
-      title="Connect via SSH"
+      title={t('sshTitle')}
       width={440}
     >
       <fieldset className="ssh-workspace-dialog__fields" disabled={isConnecting}>
-        <label htmlFor={`${baseId}-host`}>Machine</label>
+        <label htmlFor={`${baseId}-host`}>{t('sshMachineLabel')}</label>
         <input
           id={`${baseId}-host`}
           type="text"
           autoComplete="off"
           autoFocus
-          placeholder="server or SSH config name"
+          placeholder={t('sshMachinePlaceholder')}
           spellCheck={false}
-          title="Hostname, IP address, or a name from your SSH config"
+          title={t('sshMachineTitle')}
           value={host}
           onChange={(e) => {
             setErrorMessage(null);
@@ -291,12 +286,12 @@ export const SshWorkspaceModal: React.FC<SshWorkspaceModalProps> = ({
           }}
           onKeyDown={handleKeyDown}
         />
-        <label htmlFor={`${baseId}-user`}>Username</label>
+        <label htmlFor={`${baseId}-user`}>{t('sshUsernameLabel')}</label>
         <input
           id={`${baseId}-user`}
           type="text"
           autoComplete="off"
-          placeholder="Use SSH configuration"
+          placeholder={t('sshUsernamePlaceholder')}
           spellCheck={false}
           value={username}
           onChange={(e) => {
@@ -305,7 +300,7 @@ export const SshWorkspaceModal: React.FC<SshWorkspaceModalProps> = ({
           }}
           onKeyDown={handleKeyDown}
         />
-        <label htmlFor={`${baseId}-folder`}>Folder</label>
+        <label htmlFor={`${baseId}-folder`}>{t('sshFolderLabel')}</label>
         <input
           id={`${baseId}-folder`}
           type="text"
@@ -339,10 +334,10 @@ export const SshWorkspaceModal: React.FC<SshWorkspaceModalProps> = ({
           >
             <path d="m9 18 6-6-6-6" />
           </svg>
-          <span>Advanced</span>
+          <span>{t('sshAdvancedLabel')}</span>
         </button>
         <div className="ssh-workspace-dialog__advanced" hidden={!isAdvancedOpen} id={`${baseId}-advanced`}>
-          <label htmlFor={`${baseId}-port`}>Port</label>
+          <label htmlFor={`${baseId}-port`}>{t('sshPortLabel')}</label>
           <input
             id={`${baseId}-port`}
             type="text"
@@ -364,10 +359,10 @@ export const SshWorkspaceModal: React.FC<SshWorkspaceModalProps> = ({
               checked={chooseKey}
               onChange={(e) => setChooseKey(e.target.checked)}
             />
-            <label htmlFor={`${baseId}-key`}>Choose an SSH key when connecting</label>
+            <label htmlFor={`${baseId}-key`}>{t('sshChooseKeyLabel')}</label>
           </div>
           <p className="ssh-workspace-dialog__hint">
-            Otherwise, use your SSH agent or existing SSH configuration.
+            {t('sshChooseKeyHint')}
           </p>
         </div>
       </fieldset>
@@ -396,7 +391,7 @@ export const SshWorkspaceModal: React.FC<SshWorkspaceModalProps> = ({
               marginBottom: 'var(--space-1)',
             }}
           >
-            Recent SSH Workspaces
+            {t('sshRecentHeading')}
           </div>
           <div style={{ display: 'grid', gap: '4px', maxHeight: '120px', overflowY: 'auto' }}>
             {savedEndpoints.map((ep) => (
@@ -458,7 +453,7 @@ export const SshWorkspaceModal: React.FC<SshWorkspaceModalProps> = ({
                       cursor: 'pointer',
                     }}
                   >
-                    Reconnect
+                    {t('sshReconnectBtn')}
                   </button>
                   <button
                     type="button"
@@ -470,7 +465,7 @@ export const SshWorkspaceModal: React.FC<SshWorkspaceModalProps> = ({
                       cursor: 'pointer',
                       padding: '2px 4px',
                     }}
-                    title="Remove from recents"
+                    title={t('sshRemoveRecentTitle')}
                   >
                     <IconTrash size={12} />
                   </button>

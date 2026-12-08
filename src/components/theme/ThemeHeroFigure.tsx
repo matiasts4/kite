@@ -15,6 +15,8 @@ import {
 } from '../../lib/themeCustomizations';
 import { ArgosHeroSvg } from './argosHeroFigures';
 import { applyElementGaze, useViewportGaze } from '../../lib/useViewportGaze';
+import { useMessages } from '../../lib/i18n';
+import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 
 export type FigureVoiceState =
   | 'idle'
@@ -63,6 +65,7 @@ export const ThemeHeroFigure: React.FC<ThemeHeroFigureProps> = ({
   interactive,
   className = '',
 }) => {
+  const { t } = useMessages(rightDockChromeMessages);
   const uid = useId().replace(/:/g, '');
   const isHero = variant === 'hero';
   const isInteractive = interactive ?? isHero;
@@ -182,7 +185,7 @@ export const ThemeHeroFigure: React.FC<ThemeHeroFigureProps> = ({
     <div
       ref={rootRef}
       aria-hidden={isInteractive ? undefined : true}
-      aria-label={isInteractive ? `Interactuar con ${characterMeta.shortLabel}` : undefined}
+      aria-label={isInteractive ? t('interactWithCharacter', { label: characterMeta.shortLabel }) : undefined}
       className={`theme-hero-figure theme-hero-figure--${variant} theme-hero-figure--${resolvedFigure} theme-hero-figure--char-${resolvedCharacter} theme-hero-figure--family-${resolvedFamily} ${
         isInteractive ? 'theme-hero-figure--interactive' : ''
       } ${className}`.trim()}
@@ -212,7 +215,7 @@ export const ThemeHeroFigure: React.FC<ThemeHeroFigureProps> = ({
       role={isInteractive ? 'button' : undefined}
       style={rootStyle}
       tabIndex={isInteractive ? 0 : undefined}
-      title={isInteractive ? 'Haz clic para activar el pulso óptico de Argos' : undefined}
+      title={isInteractive ? t('clickToPulseArgos') : undefined}
     >
       <div className="theme-hero-figure__halo" />
       <div

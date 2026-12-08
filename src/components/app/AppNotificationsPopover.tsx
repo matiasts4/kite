@@ -6,6 +6,8 @@ import { NotificationsView } from '../views/NotificationsView';
 import { navigateToTerminalTarget } from '../dock/dockScopeStore';
 import { writeKitePref } from '../../lib/kitePrefs';
 import { useBrowserOverlayOcclusion } from '../../lib/browserOcclusion';
+import { useMessages } from '../../lib/i18n';
+import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 import type { WorkMode } from '../Sidebar';
 import type { AgentViewMode } from '../views/AgentsView';
 import type { NotificationsSnapshot } from '../../types';
@@ -29,6 +31,7 @@ export interface AppNotificationsPopoverProps {
   setSettingsOpen: (open: boolean) => void;
   setRoutinesOpen?: (open: boolean) => void;
   setCampaignsOpen?: (open: boolean) => void;
+  onMarkThreadRead?: (threadId: string) => void;
 }
 
 export const AppNotificationsPopover: React.FC<AppNotificationsPopoverProps> = ({
@@ -48,7 +51,9 @@ export const AppNotificationsPopover: React.FC<AppNotificationsPopoverProps> = (
   setSettingsOpen,
   setRoutinesOpen,
   setCampaignsOpen,
+  onMarkThreadRead,
 }) => {
+  const { t } = useMessages(rightDockChromeMessages);
   const popoverRef = useRef<HTMLDivElement>(null);
   useBrowserOverlayOcclusion(isOpen, 'notifications');
   const [position, setPosition] = useState<{ top: number; right: number }>({
@@ -106,7 +111,7 @@ export const AppNotificationsPopover: React.FC<AppNotificationsPopoverProps> = (
       {...surfaceMotion('popover')}
       ref={popoverRef}
       role="dialog"
-      aria-label="Notifications"
+      aria-label={t('notifications')}
       className="notification-center notification-center--popover"
       style={{
         position: 'fixed',
@@ -143,6 +148,7 @@ export const AppNotificationsPopover: React.FC<AppNotificationsPopoverProps> = (
             setSelectedThreadId(threadId);
             setWorkMode('chat');
           }
+          onMarkThreadRead?.(threadId);
           closeOverlaysAndPopover();
         }}
         onNavigateTerminal={(sessionId, workspaceId) => {

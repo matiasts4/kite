@@ -24,6 +24,8 @@ import {
 import { AutoSwitchSettingsPanel } from '../../accounts/AutoSwitchSettingsPanel';
 import { BrandLogo } from '../../ui/BrandLogo';
 import { SparklesIcon } from './icons';
+import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { settingsRuntimeMessages } from '../../../lib/i18n/messages/settingsRuntime';
 
 /** Providers whose local session can be snapshotted into the account vault. */
 export const MULTI_ACCOUNT_PROVIDERS: { id: string; label: string }[] = [
@@ -36,14 +38,16 @@ export const MULTI_ACCOUNT_PROVIDERS: { id: string; label: string }[] = [
 
 const toneFor = (pct: number) => (pct >= 45 ? 'ok' : pct >= 20 ? 'warn' : 'low');
 
-function formatReset(ms?: number | null, resetAt?: string | null): string | null {
+function formatReset(ms?: number | null, resetAt?: string | null, locale?: AppLocale): string | null {
   if (ms && ms > 0) {
     const mins = Math.round(ms / 60000);
     const h = Math.floor(mins / 60);
     const m = mins % 60;
-    return h > 0 ? `Reinicia en ${h} h ${m} min` : `Reinicia en ${m} min`;
+    return h > 0
+      ? translate(settingsRuntimeMessages, 'quotasResetsInHoursMins', { h, m }, locale)
+      : translate(settingsRuntimeMessages, 'quotasResetsInMins', { m }, locale);
   }
-  return resetAt ? `Reinicia ${resetAt}` : null;
+  return resetAt ? translate(settingsRuntimeMessages, 'quotasResetsRaw', { resetAt }, locale) : null;
 }
 
 export interface AccountVaultProps {
@@ -52,6 +56,7 @@ export interface AccountVaultProps {
 }
 
 export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: externalQuotas }) => {
+  const { locale, t } = useMessages(settingsRuntimeMessages);
   const [provider, setProvider] = useState<string>(MULTI_ACCOUNT_PROVIDERS[0].id);
   const [label, setLabel] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -154,7 +159,7 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
 
   return (
     <div className="qt-vault">
-      <div className="qt-segment" role="tablist" aria-label="Proveedor">
+      <div className="qt-segment" role="tablist" aria-label={t('subagentsProviderLabel')}>
         {MULTI_ACCOUNT_PROVIDERS.map((p) => (
           <button
             key={p.id}
@@ -200,7 +205,7 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
             <div>
               {loginState.timedOut
                 ? loginState.notice
-                : `Esperando inicio de sesión (${loginState.loginCommand || 'agy acp --login'})...`}
+                : t('vaultWaitingLogin', { cmd: loginState.loginCommand || 'agy acp --login' })}
             </div>
             {!loginState.timedOut && loginState.notice ? (
               <div style={{ fontSize: '11px', opacity: 0.85, marginTop: '2px' }}>{loginState.notice}</div>
@@ -213,7 +218,7 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
                 className="qt-button qt-button--primary"
                 onClick={() => void guidedLoginCoordinator.retryWaiting()}
               >
-                Reintentar
+                {t('commonRetry')}
               </button>
             ) : null}
             <button
@@ -221,7 +226,7 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
               className="qt-button"
               onClick={() => void guidedLoginCoordinator.cancelAndRestore()}
             >
-              Cancelar y restaurar
+              {t('vaultCancelAndRestore')}
             </button>
           </div>
         </div>
@@ -253,11 +258,11 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
           <div>
             <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
               <SparklesIcon size={13} />
-              <span>Sesión en uso no registrada:</span>
+              <span>{t('vaultUnregisteredTitle')}</span>
             </strong>{' '}
             <code>{vault.unregisteredLiveSession.email}</code>
             <div style={{ fontSize: '11px', opacity: 0.85, marginTop: '2px' }}>
-              Esta cuenta está activa en tu sistema operativo pero aún no la has guardado en la bóveda de {providerLabel}.
+              {t('vaultUnregisteredDesc', { provider: providerLabel })}
             </div>
           </div>
           <button
@@ -267,17 +272,17 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
             disabled={vault.saving}
             onClick={() => void handleSave(vault.unregisteredLiveSession!.email)}
           >
-            Guardar en bóveda
+            {t('vaultSaveToVault')}
           </button>
         </div>
       ) : null}
 
       {vault.loading && vault.profiles.length === 0 ? (
-        <div className="qt-empty">Cargando cuentas…</div>
+        <div className="qt-empty">{t('vaultLoadingAccounts')}</div>
       ) : vault.profiles.length === 0 ? (
         <div className="qt-empty">
-          <strong>Aún no hay cuentas de {providerLabel} en la bóveda.</strong>
-          <span>Guarda la sesión con la que estás trabajando para empezar a rotar cuentas en un clic.</span>
+          <strong>{t('vaultEmptyTitle', { provider: providerLabel })}</strong>
+          <span>{t('vaultEmptyDesc')}</span>
         </div>
       ) : (
         <div className="qt-accounts">
@@ -302,7 +307,8 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
                 : prof.timeUntilResetMs,
               prof.isActive && activeLiveQuota?.primaryResetAt
                 ? activeLiveQuota.primaryResetAt
-                : prof.primaryResetAt
+                : prof.primaryResetAt,
+              locale
             );
 
             return (
@@ -328,7 +334,7 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
                         <input
                           type="text"
                           className="qt-input qt-input--md"
-                          aria-label={`Nuevo nombre para ${prof.label}`}
+                          aria-label={t('vaultRenameInputAria', { label: prof.label })}
                           value={editingLabel}
                           autoFocus
                           onChange={(e) => setEditingLabel(e.target.value)}
@@ -344,14 +350,14 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
                           className="qt-button qt-button--primary"
                           disabled={vault.renamingId === prof.id}
                         >
-                          Guardar
+                          {t('commonSave')}
                         </button>
                         <button
                           type="button"
                           className="qt-button"
                           onClick={() => setEditingId(null)}
                         >
-                          Cancelar
+                          {t('commonCancel')}
                         </button>
                       </form>
                     ) : (
@@ -360,16 +366,18 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
                         <button
                           type="button"
                           className="qt-icon-button"
-                          aria-label={`Renombrar perfil ${prof.label}`}
-                          title="Renombrar perfil"
+                          aria-label={t('vaultRenameProfileAria', { label: prof.label })}
+                          title={t('vaultRenameProfileTitle')}
                           onClick={() => handleStartRename(prof.id, prof.label)}
                         >
                           <PencilIcon size={12} />
                         </button>
-                        {prof.isActive ? <span className="qt-chip" data-tone="ok">Activa</span> : null}
+                        {prof.isActive ? (
+                          <span className="qt-chip" data-tone="ok">{t('vaultActiveChip')}</span>
+                        ) : null}
                       </div>
                     )}
-                    <div className="qt-account__meta">{prof.email || 'Sin correo detectado'}</div>
+                    <div className="qt-account__meta">{prof.email || t('vaultNoEmailDetected')}</div>
                   </div>
                 </header>
 
@@ -387,21 +395,21 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
                   ) : null}
                   {prof.isActive && splitBrain ? (
                     <span className="qt-chip" data-tone="warn">
-                      IDE desincronizada
+                      {t('vaultSplitBrainChip')}
                     </span>
                   ) : null}
                 </div>
 
                 {prof.isActive && splitBrain ? (
                   <div className="qt-account__split-box">
-                    <span>{splitBrainDetail || 'El IDE apunta a otra sesión.'}</span>
+                    <span>{splitBrainDetail || t('vaultSplitBrainFallback')}</span>
                     <button
                       type="button"
                       className="qt-button"
                       disabled={Boolean(vault.switchingId)}
                       onClick={() => void vault.alignIde()}
                     >
-                      Alinear IDE
+                      {t('vaultAlignIde')}
                     </button>
                   </div>
                 ) : null}
@@ -411,15 +419,15 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
                     <>
                       <div className="qt-account__quota-row">
                         <span className="qt-account__pct" data-tone={toneFor(pct)}>{pct}%</span>
-                        <span className="qt-account__hint">disponible</span>
+                        <span className="qt-account__hint">{t('vaultAvailableSuffix')}</span>
                         {prof.isActive ? (
                           <button
                             type="button"
                             className="qt-icon-button"
                             style={{ marginLeft: 'auto' }}
                             disabled={refreshingQuota}
-                            aria-label="Actualizar cuota"
-                            title="Actualizar cuota en vivo"
+                            aria-label={t('vaultRefreshQuotaAria')}
+                            title={t('vaultRefreshQuotaTitle')}
                             onClick={() => void handleRefreshActiveQuota()}
                           >
                             <RefreshSmallIcon size={12} />
@@ -435,16 +443,16 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                       <span className="qt-account__hint">
                         {prof.isActive
-                          ? 'Cuota no disponible todavía'
-                          : 'Activa esta cuenta para consultar su cuota en vivo'}
+                          ? t('vaultQuotaUnavailableActive')
+                          : t('vaultQuotaActivateHint')}
                       </span>
                       {prof.isActive ? (
                         <button
                           type="button"
                           className="qt-icon-button"
                           disabled={refreshingQuota}
-                          aria-label="Actualizar cuota"
-                          title="Actualizar cuota en vivo"
+                          aria-label={t('vaultRefreshQuotaAria')}
+                          title={t('vaultRefreshQuotaTitle')}
                           onClick={() => void handleRefreshActiveQuota()}
                         >
                           <RefreshSmallIcon size={12} />
@@ -457,7 +465,7 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
                 <footer className="qt-account__actions">
                   {prof.isActive ? (
                     <span className="qt-account__hint">
-                      {isSwitching ? 'Cambiando y verificando...' : 'En uso ahora'}
+                      {isSwitching ? t('vaultSwitchingAndVerifying') : t('vaultInUseNow')}
                     </span>
                   ) : (
                     <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
@@ -467,7 +475,7 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
                         disabled={isSwitching || Boolean(vault.switchingId)}
                         onClick={() => void handleSwitch(prof.id)}
                       >
-                        {isSwitching ? 'Cambiando y verificando...' : 'Activar'}
+                        {isSwitching ? t('vaultSwitchingAndVerifying') : t('vaultActivate')}
                       </button>
                       {health?.needsReauth ? (
                         <button
@@ -476,7 +484,7 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
                           disabled={isConnectingNew}
                           onClick={() => void handleConnectNewAccount()}
                         >
-                          Reautenticar
+                          {t('vaultReauthenticate')}
                         </button>
                       ) : null}
                     </div>
@@ -485,9 +493,9 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
                     type="button"
                     className="qt-button qt-button--ghost"
                     onClick={() => vault.requestDeleteProfile(prof)}
-                    title="Eliminar perfil guardado"
+                    title={t('vaultDeleteTitle')}
                   >
-                    Eliminar
+                    {t('commonDelete')}
                   </button>
                 </footer>
               </article>
@@ -530,15 +538,15 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
 
       <div className="qt-save">
         <div className="qt-save__copy">
-          <h4>Guardar la sesión actual de {providerLabel}</h4>
-          <p>Captura las credenciales de la cuenta activa en tu equipo y las guarda en la bóveda local.</p>
+          <h4>{t('vaultSaveCurrentTitle', { provider: providerLabel })}</h4>
+          <p>{t('vaultSaveCurrentDesc')}</p>
         </div>
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', width: '100%' }}>
           <input
             className="qt-input qt-input--md"
             type="text"
             style={{ flex: 1 }}
-            placeholder="Nombre de la cuenta (ej. Google Pro Personal)"
+            placeholder={t('vaultAccountNamePlaceholder')}
             value={label}
             onChange={(e) => setLabel(e.target.value)}
             onKeyDown={(e) => {
@@ -552,7 +560,7 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
             disabled={vault.saving}
             onClick={() => void handleSave()}
           >
-            {vault.saving ? 'Guardando…' : 'Guardar sesión'}
+            {vault.saving ? t('commonSaving') : t('vaultSaveSession')}
           </button>
           <button
             type="button"
@@ -561,20 +569,23 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
             disabled={isConnectingNew}
             onClick={() => void handleConnectNewAccount()}
           >
-            {isConnectingNew ? 'Preparando…' : '+ Conectar nueva cuenta'}
+            {isConnectingNew ? t('vaultPreparing') : t('vaultConnectNewAccount')}
           </button>
         </div>
       </div>
 
       {provider === 'antigravity' ? (
         <details className="qt-howto">
-          <summary>¿Cómo agrego otra cuenta de Antigravity?</summary>
+          <summary>{t('vaultHowtoSummary')}</summary>
           <ol>
-            <li>Pulsa <strong>+ Conectar nueva cuenta</strong> para abrir una terminal guiada con <code>agy acp --login</code>.</li>
-            <li>Completa el inicio de sesión en tu navegador; Kite verificará los tokens OAuth y guardará la cuenta automáticamente.</li>
-            <li>Si cancelas el proceso, Kite restaurará tu sesión anterior automáticamente para no interrumpir tu trabajo.</li>
+            <li>
+              {t('vaultHowtoStep1Before')} <strong>{t('vaultConnectNewAccount')}</strong>{' '}
+              {t('vaultHowtoStep1Middle')} <code>agy acp --login</code>.
+            </li>
+            <li>{t('vaultHowtoStep2')}</li>
+            <li>{t('vaultHowtoStep3')}</li>
           </ol>
-          <p>El inicio de sesión se hace una sola vez por cuenta; después rotas en un clic, sin proxies externos.</p>
+          <p>{t('vaultHowtoNote')}</p>
         </details>
       ) : null}
 

@@ -33,6 +33,12 @@ import {
 } from '../../../../lib/operator/voice/voiceCallReceipts';
 import { getVoicePalette, isKnownVoicePreset } from '../../../../lib/operator/config/voicePalettes';
 import { VoicePickerModal } from './VoicePickerModal';
+import { useMessages } from '../../../../lib/i18n';
+import {
+  ELEVEN_REALTIME_MODEL_KEY_BY_ID,
+  VOICE_PRESET_TONE_KEY_BY_ID,
+  settingsVoiceArgosMessages,
+} from '../../../../lib/i18n/messages/settingsVoiceArgos';
 
 const GROK_TRANSCRIPTION_KEY_STORAGE_KEY = 'kite_grok_transcription_api_key';
 
@@ -59,88 +65,6 @@ export interface ArgosAudioSectionProps {
 
 export type ZedAudioSectionProps = ArgosAudioSectionProps;
 
-const OFFLINE_ENGINE_ROWS: SelectMenuRow[] = [
-  {
-    id: 'auto',
-    title: 'Automático (Cloud + fallback offline)',
-    detail: 'Usa Cloud STT y degrada a Whisper/Parakeet local si falta conexión',
-  },
-  {
-    id: 'whisper',
-    title: 'Whisper Local',
-    detail: 'Prioriza modelo local GGML/GGUF',
-  },
-  {
-    id: 'parakeet',
-    title: 'Parakeet Local',
-    detail: 'Prioriza modelo local ONNX',
-  },
-  {
-    id: 'disabled',
-    title: 'Solo Cloud / Navegador',
-    detail: 'No usar motor STT local offline',
-  },
-];
-
-const TRANSPORT_MODE_ROWS: SelectMenuRow[] = [
-  {
-    id: 'cascaded',
-    title: 'Cascaded (Multi-Proveedor · Recomendado)',
-    detail: 'Funciona con cualquier proveedor LLM de Kite y TTS ElevenLabs/Nativo',
-  },
-  {
-    id: 'realtime',
-    title: 'Realtime 24 kHz (Full-Duplex S2S)',
-    detail: 'Audio bidireccional 24 kHz con fallback automático a Cascaded',
-  },
-];
-
-const REALTIME_PROVIDER_ROWS: SelectMenuRow[] = [
-  {
-    id: 'xai',
-    title: 'xAI Realtime (24 kHz)',
-    detail: 'WebSocket full-duplex 24 kHz con voz nativa y VAD de servidor',
-  },
-  {
-    id: 'gemini_live',
-    title: 'Google Gemini Live API (16/24 kHz)',
-    detail: 'BidiGenerateContent 16 kHz entrada / 24 kHz salida con barge-in nativo',
-  },
-  {
-    id: 'openai',
-    title: 'OpenAI Realtime (24 kHz)',
-    detail: 'WebSocket full-duplex 24 kHz compatible con gpt-realtime',
-  },
-  {
-    id: 'elevenlabs',
-    title: 'ElevenLabs Realtime (24 kHz)',
-    detail: 'Canal Speech-to-Speech nativo con voices ElevenLabs y semantic VAD',
-  },
-];
-
-const IDLE_TIMEOUT_ROWS: SelectMenuRow[] = [
-  {
-    id: '60',
-    title: '1 min',
-    detail: 'Pausa rápido tras 60s de silencio total',
-  },
-  {
-    id: '180',
-    title: '3 min (Recomendado)',
-    detail: 'Balance ideal entre charla y ahorro de cuota',
-  },
-  {
-    id: '300',
-    title: '5 min',
-    detail: 'Ventana extendida antes de cerrar el stream',
-  },
-  {
-    id: '0',
-    title: 'Desactivado',
-    detail: 'Mantiene el canal abierto sin límite automático',
-  },
-];
-
 const KNOWN_DEFAULT_ENDPOINTS = new Set<string>([
   DEFAULT_REALTIME_ENDPOINTS.xai,
   DEFAULT_REALTIME_ENDPOINTS.gemini_live,
@@ -157,12 +81,6 @@ function isDefaultOrEmptyRealtimeEndpoint(endpoint?: string): boolean {
   return trimmed.length === 0 || KNOWN_DEFAULT_ENDPOINTS.has(trimmed);
 }
 
-const LANGUAGE_ROWS: SelectMenuRow[] = [
-  { id: 'es-AR', title: 'Español (Argentina · Río de la Plata)' },
-  { id: 'es-ES', title: 'Español (Neutro)' },
-  { id: 'en-US', title: 'English (US)' },
-];
-
 function formatDurationSeconds(ms: number): string {
   const sec = Math.max(0, Math.round(ms / 1000));
   if (sec < 60) return `${sec}s`;
@@ -175,6 +93,7 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
   config: externalConfig,
   onFieldChange,
 }) => {
+  const { t } = useMessages(settingsVoiceArgosMessages);
   const [unifiedAudio, setUnifiedAudio] = useState<UnifiedAudioSettings>(() =>
     readUnifiedAudioSettings()
   );
@@ -293,7 +212,7 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
     }
     setSavedModel(true);
     window.setTimeout(() => setSavedModel(false), 1800);
-    toast.success('Configuración STT offline actualizada');
+    toast.success(t('argosAudioOfflineSavedToast'));
   };
 
   const activeRealtimeProvider: RealtimeProviderId = sanitizeRealtimeProvider(
@@ -325,37 +244,133 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
     void updateUnifiedAudioSettings({ voiceIdleTimeoutSec: nextSec });
   };
 
+  const offlineEngineRows: SelectMenuRow[] = [
+    {
+      id: 'auto',
+      title: t('argosAudioOfflineAutoTitle'),
+      detail: t('argosAudioOfflineAutoDetail'),
+    },
+    {
+      id: 'whisper',
+      title: t('argosAudioOfflineWhisperTitle'),
+      detail: t('argosAudioOfflineWhisperDetail'),
+    },
+    {
+      id: 'parakeet',
+      title: t('argosAudioOfflineParakeetTitle'),
+      detail: t('argosAudioOfflineParakeetDetail'),
+    },
+    {
+      id: 'disabled',
+      title: t('argosAudioOfflineDisabledTitle'),
+      detail: t('argosAudioOfflineDisabledDetail'),
+    },
+  ];
+
+  const transportModeRows: SelectMenuRow[] = [
+    {
+      id: 'cascaded',
+      title: t('argosAudioTransportCascadedTitle'),
+      detail: t('argosAudioTransportCascadedDetail'),
+    },
+    {
+      id: 'realtime',
+      title: t('argosAudioTransportRealtimeTitle'),
+      detail: t('argosAudioTransportRealtimeDetail'),
+    },
+  ];
+
+  const realtimeProviderRows: SelectMenuRow[] = [
+    {
+      id: 'xai',
+      title: 'xAI Realtime (24 kHz)',
+      detail: t('argosAudioRealtimeXaiDetail'),
+    },
+    {
+      id: 'gemini_live',
+      title: 'Google Gemini Live API (16/24 kHz)',
+      detail: t('argosAudioRealtimeGeminiDetail'),
+    },
+    {
+      id: 'openai',
+      title: 'OpenAI Realtime (24 kHz)',
+      detail: t('argosAudioRealtimeOpenaiDetail'),
+    },
+    {
+      id: 'elevenlabs',
+      title: 'ElevenLabs Realtime (24 kHz)',
+      detail: t('argosAudioRealtimeElevenDetail'),
+    },
+  ];
+
+  const idleTimeoutRows: SelectMenuRow[] = [
+    {
+      id: '60',
+      title: t('argosAudioIdle1MinTitle'),
+      detail: t('argosAudioIdle1MinDetail'),
+    },
+    {
+      id: '180',
+      title: t('argosAudioIdle3MinTitle'),
+      detail: t('argosAudioIdle3MinDetail'),
+    },
+    {
+      id: '300',
+      title: t('argosAudioIdle5MinTitle'),
+      detail: t('argosAudioIdle5MinDetail'),
+    },
+    {
+      id: '0',
+      title: t('argosAudioIdleOffTitle'),
+      detail: t('argosAudioIdleOffDetail'),
+    },
+  ];
+
+  const languageRows: SelectMenuRow[] = [
+    { id: 'es-AR', title: t('argosAudioLangEsAr') },
+    { id: 'es-ES', title: t('argosAudioLangEsEs') },
+    { id: 'en-US', title: t('argosAudioLangEnUs') },
+  ];
+
+  const elevenRealtimeModelRows: SelectMenuRow[] = ELEVENLABS_REALTIME_MODELS.map((m) => ({
+    id: m.id,
+    title: ELEVEN_REALTIME_MODEL_KEY_BY_ID[m.id]
+      ? t(ELEVEN_REALTIME_MODEL_KEY_BY_ID[m.id])
+      : m.label,
+  }));
+
   const localEngines = availability?.localEngines ?? [
-    { id: 'whisper', label: 'Whisper', available: false, detail: 'Sin verificar' },
-    { id: 'parakeet', label: 'Parakeet', available: false, detail: 'Sin verificar' },
+    { id: 'whisper', label: 'Whisper', available: false, detail: t('argosAudioEngineUnverified') },
+    { id: 'parakeet', label: 'Parakeet', available: false, detail: t('argosAudioEngineUnverified') },
   ];
 
   const micRows: SelectMenuRow[] = [
-    { id: 'automatic', title: 'Automático (Predeterminado del sistema)' },
+    { id: 'automatic', title: t('argosAudioMicAuto') },
     ...inputDevices.map((d) => ({ id: d.deviceId, title: d.label })),
   ];
   const speakerRows: SelectMenuRow[] = [
-    { id: 'automatic', title: 'Automático (Salida predeterminada)' },
+    { id: 'automatic', title: t('argosAudioSpeakerAuto') },
     ...outputDevices.map((d) => ({ id: d.deviceId, title: d.label })),
   ];
 
   const currentVoiceName =
     selectedVoiceOverride ?? effectiveConfig.persona?.voice ?? 'Ara';
   const voicePreset = getVoicePalette(currentVoiceName);
+  const voiceToneKey = VOICE_PRESET_TONE_KEY_BY_ID[voicePreset.id];
   const voiceToneLabel = isKnownVoicePreset(currentVoiceName)
-    ? voicePreset.toneEs
-    : 'Voz personalizada';
+    ? voiceToneKey
+      ? t(voiceToneKey)
+      : voicePreset.toneEs
+    : t('argosAudioCustomVoice');
 
   return (
     <section className="settings-group">
-      <h2 className="settings-group__title">Entrada de Audio y Micrófono del Asistente</h2>
+      <h2 className="settings-group__title">{t('argosAudioHeading')}</h2>
       <div className="ui-card">
         <div className="ui-card__row settings-row settings-row--stacked">
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">Audio, Salida e Idioma Unificados</h3>
-            <p>
-              Sincronizado en tiempo real entre Dictado, Voice Mode del hilo, Orb y Companion Bar.
-            </p>
+            <h3 className="settings-row__title">{t('argosAudioUnifiedTitle')}</h3>
+            <p>{t('argosAudioUnifiedDesc')}</p>
           </div>
           <div
             className="settings-row__control"
@@ -363,7 +378,7 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
           >
             <div data-testid="unified-mic-select">
               <SelectMenu
-                label="Micrófono activo"
+                label={t('argosAudioMicLabel')}
                 value={unifiedAudio.micDeviceId}
                 triggerLabel={
                   micRows.find((r) => r.id === unifiedAudio.micDeviceId)?.title ||
@@ -378,7 +393,7 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
             </div>
             <div data-testid="unified-speaker-select">
               <SelectMenu
-                label="Altavoz de salida"
+                label={t('argosAudioSpeakerLabel')}
                 value={unifiedAudio.outputDeviceId}
                 triggerLabel={
                   speakerRows.find((r) => r.id === unifiedAudio.outputDeviceId)?.title ||
@@ -393,13 +408,13 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
             </div>
             <div data-testid="unified-language-select">
               <SelectMenu
-                label="Idioma de Voz y Dictado"
+                label={t('argosAudioLanguageLabel')}
                 value={unifiedAudio.language}
                 triggerLabel={
-                  LANGUAGE_ROWS.find((r) => r.id === unifiedAudio.language)?.title ||
+                  languageRows.find((r) => r.id === unifiedAudio.language)?.title ||
                   unifiedAudio.language
                 }
-                rows={LANGUAGE_ROWS}
+                rows={languageRows}
                 variant="field"
                 onSelect={(id) => {
                   updateField('ttsLanguage', id);
@@ -412,13 +427,11 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
 
         <div className="ui-card__row settings-row settings-row--stacked">
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">Grok API Key (Transcripción Voz a Texto · STT)</h3>
-            <p>
-              Clave dedicada para transcribir tu voz a texto en el dictado global y en el modo de voz de Argos. Si queda vacía, reutiliza la API Key principal de Grok o Cloudflare Whisper.
-            </p>
+            <h3 className="settings-row__title">{t('argosAudioGrokSttTitle')}</h3>
+            <p>{t('argosAudioGrokSttDesc')}</p>
             {sttKeyValue.trim() ? (
               <p className="customizations-status customizations-status--ok">
-                Protegida en Bóveda Local SQLite
+                {t('vaultProtected')}
               </p>
             ) : null}
           </div>
@@ -431,19 +444,19 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
                 onChange={(e) => handleSttKeyChange(e.target.value)}
                 placeholder={
                   effectiveConfig.grokApiKey?.trim()
-                    ? 'Usando API Key principal de Grok (opcional dedicar otra xai-...)'
-                    : 'xai-... (API Key de console.x.ai)'
+                    ? t('argosAudioGrokSttPlaceholderMain')
+                    : t('argosAudioGrokSttPlaceholderEmpty')
                 }
                 autoComplete="off"
                 spellCheck={false}
-                aria-label="Grok API Key para Transcripción Voz a Texto"
+                aria-label={t('argosAudioGrokSttAria')}
               />
               <button
                 type="button"
                 className="settings-control ui-button"
                 onClick={() => setShowSttKey((v) => !v)}
               >
-                {showSttKey ? 'Ocultar' : 'Ver'}
+                {showSttKey ? t('hide') : t('show')}
               </button>
               <button
                 type="button"
@@ -452,10 +465,10 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
                   handleSttKeyChange((effectiveConfig.grokTranscriptionApiKey || '').trim());
                   setSavedSttKey(true);
                   window.setTimeout(() => setSavedSttKey(false), 1800);
-                  toast.success('API Key de transcripción guardada en Bóveda SQLite');
+                  toast.success(t('argosAudioGrokSttSavedToast'));
                 }}
               >
-                {savedSttKey ? 'Guardado' : 'Guardar'}
+                {savedSttKey ? t('saved') : t('save')}
               </button>
             </div>
           </div>
@@ -463,10 +476,8 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
 
         <div className="ui-card__row settings-row settings-row--stacked">
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">Motor STT Local Offline (Whisper / Parakeet)</h3>
-            <p>
-              Respaldo 100% offline usando captura nativa WASAPI cuando no hay clave Cloud o conexión a internet.
-            </p>
+            <h3 className="settings-row__title">{t('argosAudioOfflineTitle')}</h3>
+            <p>{t('argosAudioOfflineDesc')}</p>
             <div className="customizations-inline-actions" style={{ marginTop: 6 }}>
               {localEngines.map((eng) => (
                 <Badge
@@ -475,7 +486,7 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
                   shape="chip"
                   data-testid={`offline-stt-badge-${eng.id}`}
                 >
-                  {eng.label}: {eng.available ? 'Disponible' : 'No instalado'}
+                  {eng.label}: {eng.available ? t('argosAudioEngineAvailable') : t('argosAudioEngineNotInstalled')}
                 </Badge>
               ))}
             </div>
@@ -485,14 +496,14 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
             style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%' }}
           >
             <SelectMenu
-              label="Modo STT local"
+              label={t('argosAudioOfflineModeLabel')}
               value={effectiveConfig.offlineSttEngine || 'auto'}
               triggerLabel={
-                OFFLINE_ENGINE_ROWS.find(
+                offlineEngineRows.find(
                   (r) => r.id === (effectiveConfig.offlineSttEngine || 'auto')
-                )?.title || 'Automático'
+                )?.title || t('micCardAutomatic')
               }
-              rows={OFFLINE_ENGINE_ROWS}
+              rows={offlineEngineRows}
               variant="field"
               onSelect={(id) => {
                 const engine = id as NonNullable<OperatorConfig['offlineSttEngine']>;
@@ -515,8 +526,8 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
                   setModelPathInput(e.target.value);
                   updateField('offlineSttModelPath', e.target.value);
                 }}
-                placeholder="Ruta del modelo local (ej. C:\models\ggml-base.bin)"
-                aria-label="Ruta del modelo local STT"
+                placeholder={t('argosAudioOfflinePathPlaceholder')}
+                aria-label={t('argosAudioOfflinePathAria')}
                 spellCheck={false}
               />
               <button
@@ -525,7 +536,7 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
                 className="settings-control ui-button ui-button--primary"
                 onClick={() => void handleSaveOfflineModel()}
               >
-                {savedModel ? 'Guardado' : 'Guardar'}
+                {savedModel ? t('saved') : t('save')}
               </button>
             </div>
           </div>
@@ -533,10 +544,8 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
 
         <div className="ui-card__row settings-row settings-row--stacked">
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">Modo de Transporte de Voz</h3>
-            <p>
-              Elige entre el pipeline en cascada (STT + LLM + TTS) o el canal directo full-duplex a 24 kHz con fallback automático.
-            </p>
+            <h3 className="settings-row__title">{t('argosAudioTransportTitle')}</h3>
+            <p>{t('argosAudioTransportDesc')}</p>
           </div>
           <div
             className="settings-row__control"
@@ -544,14 +553,14 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
             style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%' }}
           >
             <SelectMenu
-              label="Modo de transporte de voz"
+              label={t('argosAudioTransportTitle')}
               value={effectiveConfig.voiceTransportMode ?? 'cascaded'}
               triggerLabel={
-                TRANSPORT_MODE_ROWS.find(
+                transportModeRows.find(
                   (r) => r.id === (effectiveConfig.voiceTransportMode ?? 'cascaded')
                 )?.title || 'Cascaded'
               }
-              rows={TRANSPORT_MODE_ROWS}
+              rows={transportModeRows}
               variant="field"
               onSelect={(id) => {
                 const mode = id as 'cascaded' | 'realtime';
@@ -562,15 +571,15 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
             {(effectiveConfig.voiceTransportMode ?? 'cascaded') === 'realtime' && (
               <>
                 <div className="subagent-settings__field-group" data-testid="realtime-provider-select">
-                  <span className="subagent-settings__label">Proveedor Talker Realtime</span>
+                  <span className="subagent-settings__label">{t('argosAudioRealtimeProviderLabel')}</span>
                   <SelectMenu
-                    label="Proveedor Talker Realtime"
+                    label={t('argosAudioRealtimeProviderLabel')}
                     value={activeRealtimeProvider}
                     triggerLabel={
-                      REALTIME_PROVIDER_ROWS.find((r) => r.id === activeRealtimeProvider)?.title ||
+                      realtimeProviderRows.find((r) => r.id === activeRealtimeProvider)?.title ||
                       'xAI Realtime (24 kHz)'
                     }
-                    rows={REALTIME_PROVIDER_ROWS}
+                    rows={realtimeProviderRows}
                     variant="field"
                     onSelect={handleRealtimeProviderSelect}
                   />
@@ -583,7 +592,7 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
                     updateField('realtimeEndpoint', e.target.value);
                   }}
                   placeholder={DEFAULT_REALTIME_ENDPOINTS[activeRealtimeProvider]}
-                  aria-label="Endpoint WebSocket Realtime"
+                  aria-label={t('argosAudioRealtimeEndpointAria')}
                   spellCheck={false}
                 />
                 {activeRealtimeProvider === 'gemini_live' && (
@@ -596,7 +605,7 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
                         data-testid="gemini-live-api-key-input"
                         value={effectiveConfig.geminiLiveApiKey || ''}
                         onChange={(e) => updateField('geminiLiveApiKey', e.target.value)}
-                        placeholder="AIza... (API Key de Google AI Studio / Gemini Live)"
+                        placeholder={t('argosAudioGeminiKeyPlaceholder')}
                         autoComplete="off"
                         spellCheck={false}
                         aria-label="Google Gemini Live API Key"
@@ -606,7 +615,7 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
                         className="settings-control ui-button"
                         onClick={() => setShowGeminiKey((v) => !v)}
                       >
-                        {showGeminiKey ? 'Ocultar' : 'Ver'}
+                        {showGeminiKey ? t('hide') : t('show')}
                       </button>
                     </div>
                   </div>
@@ -621,7 +630,7 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
                         data-testid="openai-realtime-api-key-input"
                         value={effectiveConfig.openaiRealtimeApiKey || ''}
                         onChange={(e) => updateField('openaiRealtimeApiKey', e.target.value)}
-                        placeholder="sk-... (API Key de OpenAI Realtime)"
+                        placeholder={t('argosAudioOpenaiKeyPlaceholder')}
                         autoComplete="off"
                         spellCheck={false}
                         aria-label="OpenAI Realtime API Key"
@@ -631,7 +640,7 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
                         className="settings-control ui-button"
                         onClick={() => setShowOpenaiKey((v) => !v)}
                       >
-                        {showOpenaiKey ? 'Ocultar' : 'Ver'}
+                        {showOpenaiKey ? t('hide') : t('show')}
                       </button>
                     </div>
                   </div>
@@ -642,24 +651,21 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
                       className="subagent-settings__field-group"
                       data-testid="elevenlabs-realtime-model-select"
                     >
-                      <span className="subagent-settings__label">Modelo ElevenLabs Realtime</span>
+                      <span className="subagent-settings__label">{t('argosAudioElevenModelLabel')}</span>
                       <SelectMenu
-                        label="Modelo ElevenLabs Realtime"
+                        label={t('argosAudioElevenModelLabel')}
                         value={effectiveConfig.elevenlabsRealtimeModel || 'eleven_realtime_v1_mini'}
                         triggerLabel={
-                          ELEVENLABS_REALTIME_MODELS.find(
+                          elevenRealtimeModelRows.find(
                             (m) =>
                               m.id ===
                               (effectiveConfig.elevenlabsRealtimeModel ||
                                 'eleven_realtime_v1_mini')
-                          )?.label ||
+                          )?.title ||
                           effectiveConfig.elevenlabsRealtimeModel ||
-                          'Eleven Realtime v1 Mini — Latencia mínima (~300–500 ms, recomendado)'
+                          t('elevenRtMini')
                         }
-                        rows={ELEVENLABS_REALTIME_MODELS.map((m) => ({
-                          id: m.id,
-                          title: m.label,
-                        }))}
+                        rows={elevenRealtimeModelRows}
                         variant="field"
                         onSelect={(id) => {
                           updateField('elevenlabsRealtimeModel', id);
@@ -676,7 +682,7 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
                       <span className="subagent-settings__label">ElevenLabs API Key</span>
                       {effectiveConfig.elevenlabsApiKey?.trim() ? (
                         <p className="customizations-status customizations-status--ok">
-                          Protegida en Bóveda Local SQLite
+                          {t('vaultProtected')}
                         </p>
                       ) : null}
                       <div className="settings-credential">
@@ -686,17 +692,17 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
                           data-testid="elevenlabs-realtime-api-key-input"
                           value={effectiveConfig.elevenlabsApiKey || ''}
                           onChange={(e) => updateField('elevenlabsApiKey', e.target.value)}
-                          placeholder="xi_... (API Key de ElevenLabs)"
+                          placeholder={t('argosAudioElevenKeyPlaceholder')}
                           autoComplete="off"
                           spellCheck={false}
-                          aria-label="ElevenLabs Realtime API Key"
+                          aria-label={t('argosAudioElevenRealtimeKeyAria')}
                         />
                         <button
                           type="button"
                           className="settings-control ui-button"
                           onClick={() => setShowElevenRealtimeKey((v) => !v)}
                         >
-                          {showElevenRealtimeKey ? 'Ocultar' : 'Ver'}
+                          {showElevenRealtimeKey ? t('hide') : t('show')}
                         </button>
                       </div>
                     </div>
@@ -709,13 +715,11 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
 
         <div className="ui-card__row settings-row">
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">Atenuar otras apps al escuchar o hablar</h3>
-            <p>
-              Reduce temporalmente el volumen de otras aplicaciones en Windows mientras Argos escucha tu micrófono o habla por altavoces.
-            </p>
+            <h3 className="settings-row__title">{t('argosAudioDuckingTitle')}</h3>
+            <p>{t('argosAudioDuckingDesc')}</p>
           </div>
           <div className="settings-row__control" data-testid="audio-ducking-toggle">
-            <fieldset aria-label="Atenuar otras apps al escuchar o hablar" className="ui-segmented">
+            <fieldset aria-label={t('argosAudioDuckingTitle')} className="ui-segmented">
               <button
                 type="button"
                 aria-pressed={effectiveConfig.audioDuckingEnabled !== false}
@@ -725,7 +729,7 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
                 {effectiveConfig.audioDuckingEnabled !== false && (
                   <SegmentedIndicator group="settings-argos-audio-ducking" />
                 )}
-                <span>Activado</span>
+                <span>{t('enabled')}</span>
               </button>
               <button
                 type="button"
@@ -736,7 +740,7 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
                 {effectiveConfig.audioDuckingEnabled === false && (
                   <SegmentedIndicator group="settings-argos-audio-ducking" />
                 )}
-                <span>Desactivado</span>
+                <span>{t('disabled')}</span>
               </button>
             </fieldset>
           </div>
@@ -744,23 +748,21 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
 
         <div className="ui-card__row settings-row">
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">Auto-pausa por inactividad</h3>
-            <p>
-              Protege tu cuota de audio continuo pausando automáticamente el stream Realtime S2S tras silencio total sin subagentes activos (en modo Cascaded no consume cuota en silencio).
-            </p>
+            <h3 className="settings-row__title">{t('argosAudioIdleTimeoutTitle')}</h3>
+            <p>{t('argosAudioIdleTimeoutDesc')}</p>
           </div>
           <div
             className="settings-row__control settings-row__control--menu"
             data-testid="voice-idle-timeout-select"
           >
             <SelectMenu
-              label="Auto-pausa por inactividad"
+              label={t('argosAudioIdleTimeoutTitle')}
               value={String(idleTimeoutValue)}
               triggerLabel={
-                IDLE_TIMEOUT_ROWS.find((r) => r.id === String(idleTimeoutValue))?.title ||
-                '3 min (Recomendado)'
+                idleTimeoutRows.find((r) => r.id === String(idleTimeoutValue))?.title ||
+                t('argosAudioIdle3MinTitle')
               }
-              rows={IDLE_TIMEOUT_ROWS}
+              rows={idleTimeoutRows}
               variant="field"
               onSelect={handleIdleTimeoutSelect}
             />
@@ -769,12 +771,10 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
 
         <div className="ui-card__row settings-row">
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">Voz y Paleta de Argos</h3>
-            <p>
-              Elige el perfil vocal del asistente y su paleta de 3 tonos para el brillo del compositor.
-            </p>
+            <h3 className="settings-row__title">{t('argosAudioVoicePaletteTitle')}</h3>
+            <p>{t('argosAudioVoicePaletteDesc')}</p>
             <p className="settings-note" data-testid="current-voice-summary">
-              Voz actual: <strong>{currentVoiceName}</strong> · {voiceToneLabel}
+              {t('argosAudioCurrentVoice')} <strong>{currentVoiceName}</strong> · {voiceToneLabel}
             </p>
           </div>
           <div className="settings-row__control">
@@ -784,7 +784,7 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
               data-testid="open-voice-picker-btn"
               onClick={() => setVoicePickerOpen(true)}
             >
-              Elegir voz y paleta
+              {t('argosAudioChooseVoiceBtn')}
             </button>
           </div>
         </div>
@@ -794,19 +794,15 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
           data-testid="voice-call-receipts-section"
         >
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">Historial de Llamadas de Voz</h3>
-            <p>
-              Recibos persistentes de sesiones de voz con duración, TTFA p50, ratio de caché y herramientas ejecutadas.
-            </p>
+            <h3 className="settings-row__title">{t('argosAudioReceiptsTitle')}</h3>
+            <p>{t('argosAudioReceiptsDesc')}</p>
           </div>
           <div
             className="settings-row__control"
             style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%' }}
           >
             {receipts.length === 0 ? (
-              <span className="settings-note">
-                Todavía no hay llamadas de voz registradas.
-              </span>
+              <span className="settings-note">{t('argosAudioReceiptsEmpty')}</span>
             ) : (
               receipts.map((rec) => {
                 const isExpanded = expandedReceiptId === rec.callId;
@@ -822,24 +818,39 @@ export const ArgosAudioSection: React.FC<ArgosAudioSectionProps> = ({
                     >
                       <span className="subagent-settings__section-head">
                         <span>
-                          {rec.turnCount} turnos · {formatDurationSeconds(rec.durationMs)} ·{' '}
-                          {rec.transport}
+                          {rec.turnCount}{' '}
+                          {rec.turnCount === 1
+                            ? t('argosAudioReceiptTurnSingle')
+                            : t('argosAudioReceiptTurnPlural')}{' '}
+                          · {formatDurationSeconds(rec.durationMs)} · {rec.transport}
                         </span>
                         <span className="settings-note">
-                          {rec.ttfaP50Ms != null ? `TTFA ${Math.round(rec.ttfaP50Ms)}ms` : 'Sin TTFA'}
+                          {rec.ttfaP50Ms != null
+                            ? `TTFA ${Math.round(rec.ttfaP50Ms)}ms`
+                            : t('argosAudioReceiptNoTtfa')}
                           {rec.cacheHitRatio != null
-                            ? ` · Caché ${Math.round(rec.cacheHitRatio * 100)}%`
+                            ? ` · ${t('argosAudioReceiptCache', {
+                                pct: Math.round(rec.cacheHitRatio * 100),
+                              })}`
                             : ''}
                         </span>
                       </span>
                     </button>
                     {isExpanded && (
                       <div className="settings-transcription-result__meta">
-                        {rec.boundThreadId && <span>Hilo vinculado: {rec.boundThreadId}</span>}
-                        {rec.toolsExecuted.length > 0 && (
-                          <span>Herramientas: {rec.toolsExecuted.join(', ')}</span>
+                        {rec.boundThreadId && (
+                          <span>{t('argosAudioReceiptThread', { id: rec.boundThreadId })}</span>
                         )}
-                        {rec.summary && <span>Resumen: {rec.summary}</span>}
+                        {rec.toolsExecuted.length > 0 && (
+                          <span>
+                            {t('argosAudioReceiptTools', {
+                              tools: rec.toolsExecuted.join(', '),
+                            })}
+                          </span>
+                        )}
+                        {rec.summary && (
+                          <span>{t('argosAudioReceiptSummary', { summary: rec.summary })}</span>
+                        )}
                       </div>
                     )}
                   </Card>

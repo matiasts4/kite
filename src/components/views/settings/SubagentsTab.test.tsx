@@ -1,6 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 const { mockInvoke } = vi.hoisted(() => ({
   mockInvoke: vi.fn(),
@@ -96,6 +97,8 @@ describe('SubagentsTab', () => {
 
   beforeEach(() => {
     resetSubagentsTabCacheForTest();
+    localStorage.clear();
+    resetAppLocaleForTests();
     state = structuredClone(INITIAL_SNAPSHOT);
     runtimeSettingsState = {
       fastLaneEnabled: false,
@@ -204,19 +207,23 @@ describe('SubagentsTab', () => {
     });
   });
 
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
+
   it('loads stack, override policy, default delegation, and roles, and updates policy/stack', async () => {
     const user = userEvent.setup();
     render(<SubagentsTab />);
 
     expect((await screen.findAllByText('grok-4.7-build-fast')).length).toBeGreaterThan(0);
     expect(screen.getByText('fast-reviewer')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Preguntar' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Ask' })).toHaveAttribute('aria-pressed', 'true');
 
     // Switch renders animated knob element and clears defaultDelegation when disabling active default.
-    const toggleBtn = screen.getByRole('switch', { name: 'Alternar grok/grok-4.7-build-fast' });
+    const toggleBtn = screen.getByRole('switch', { name: 'Toggle grok/grok-4.7-build-fast' });
     expect(toggleBtn.querySelector('.ui-switch__knob')).not.toBeNull();
 
-    await user.click(screen.getByRole('button', { name: 'Estricto' }));
+    await user.click(screen.getByRole('button', { name: 'Strict' }));
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
         'save_subagent_settings',
@@ -232,13 +239,13 @@ describe('SubagentsTab', () => {
       expect(state.settings.defaultDelegation).toBeNull();
     });
 
-    await user.click(screen.getByRole('button', { name: /Agregar al stack/i }));
+    await user.click(screen.getByRole('button', { name: /Add to stack/i }));
     await waitFor(() => {
       expect(state.settings.stack[0].enabled).toBe(true);
     });
 
     // When curated stack is non-empty, default delegation options exclude out-of-stack sample models.
-    const defaultSelectBtn = screen.getByRole('combobox', { name: 'Modelo predeterminado de subagentes' });
+    const defaultSelectBtn = screen.getByRole('combobox', { name: 'Default subagent model' });
     await user.click(defaultSelectBtn);
     expect(screen.queryByText(/gemini-3-flash/)).not.toBeInTheDocument();
     await user.click(defaultSelectBtn);
@@ -250,11 +257,11 @@ describe('SubagentsTab', () => {
 
     expect(await screen.findByText('fast-reviewer')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /Nuevo rol/i }));
-    await user.type(screen.getByLabelText(/Identificador del rol/i), 'security-auditor');
-    await user.type(screen.getByLabelText(/Descripción/i), 'Checks auth boundaries');
-    await user.type(screen.getByLabelText(/Instrucciones de sistema/i), 'Inspect auth flows.');
-    await user.click(screen.getByRole('button', { name: /Guardar rol/i }));
+    await user.click(screen.getByRole('button', { name: /New role/i }));
+    await user.type(screen.getByLabelText(/Role identifier/i), 'security-auditor');
+    await user.type(screen.getByLabelText(/Description/i), 'Checks auth boundaries');
+    await user.type(screen.getByLabelText(/System instructions/i), 'Inspect auth flows.');
+    await user.click(screen.getByRole('button', { name: /Save role/i }));
 
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
@@ -273,7 +280,7 @@ describe('SubagentsTab', () => {
     });
     expect(await screen.findByText('security-auditor')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Eliminar rol security-auditor' }));
+    await user.click(screen.getByRole('button', { name: 'Delete role security-auditor' }));
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith(
         'delete_subagent_role',
@@ -289,10 +296,10 @@ describe('SubagentsTab', () => {
     const user = userEvent.setup();
     render(<SettingsView isOpen={true} onClose={vi.fn()} />);
 
-    const navBtn = screen.getByRole('button', { name: /Subagentes/i });
+    const navBtn = screen.getByRole('button', { name: /Subagents/i });
     await user.click(navBtn);
 
-    expect(await screen.findByText('Política de delegación y modelo predeterminado')).toBeInTheDocument();
+    expect(await screen.findByText('Delegation policy & default model')).toBeInTheDocument();
     expect(await screen.findByText('fast-reviewer')).toBeInTheDocument();
   });
 
@@ -306,7 +313,7 @@ describe('SubagentsTab', () => {
     render(<SubagentsTab />);
 
     const defaultSelectBtn = await screen.findByRole('combobox', {
-      name: 'Modelo predeterminado de subagentes',
+      name: 'Default subagent model',
     });
     await user.click(defaultSelectBtn);
     await user.click(screen.getByText(/gemini-3-flash/));
@@ -338,13 +345,13 @@ describe('SubagentsTab', () => {
     const user = userEvent.setup();
     render(<SubagentsTab />);
 
-    expect(await screen.findByText('Motor de ejecución y recursos')).toBeInTheDocument();
+    expect(await screen.findByText('Execution engine & resources')).toBeInTheDocument();
 
     const fastLaneSwitch = screen.getByRole('switch', {
-      name: /Fast Lane nativo en Rust/i,
+      name: /Native Rust Fast Lane/i,
     });
     const mcpHubSwitch = screen.getByRole('switch', {
-      name: /Pool HTTP\/Stdio del Hub MCP/i,
+      name: /MCP Hub HTTP\/Stdio pool/i,
     });
 
     expect(fastLaneSwitch).toHaveAttribute('aria-checked', 'false');
@@ -393,12 +400,12 @@ describe('SubagentsTab', () => {
     const user = userEvent.setup();
     render(<SubagentsTab />);
 
-    expect(await screen.findByText('Motor de ejecución y recursos')).toBeInTheDocument();
+    expect(await screen.findByText('Execution engine & resources')).toBeInTheDocument();
     const fastLaneSwitch = screen.getByRole('switch', {
-      name: /Fast Lane nativo en Rust/i,
+      name: /Native Rust Fast Lane/i,
     });
     const mcpHubSwitch = screen.getByRole('switch', {
-      name: /Pool HTTP\/Stdio del Hub MCP/i,
+      name: /MCP Hub HTTP\/Stdio pool/i,
     });
 
     expect(fastLaneSwitch).toHaveAttribute('aria-checked', 'false');
@@ -421,28 +428,28 @@ describe('SubagentsTab', () => {
     const user = userEvent.setup();
     render(<SubagentsTab />);
 
-    expect(await screen.findByText('Política de delegación y modelo predeterminado')).toBeInTheDocument();
+    expect(await screen.findByText('Delegation policy & default model')).toBeInTheDocument();
 
     // Select Antigravity provider
-    await user.click(screen.getByRole('combobox', { name: 'Proveedor' }));
+    await user.click(screen.getByRole('combobox', { name: 'Provider' }));
     await user.click(await screen.findByRole('option', { name: /Antigravity/i }));
 
     // Pick Gemini 3 Flash and choose "high" effort
-    await user.click(screen.getByRole('combobox', { name: 'Esfuerzo' }));
+    await user.click(screen.getByRole('combobox', { name: 'Effort' }));
     await user.click(await screen.findByRole('option', { name: 'high' }));
-    expect(screen.getByRole('combobox', { name: 'Esfuerzo' })).toHaveTextContent('Esfuerzo: high');
+    expect(screen.getByRole('combobox', { name: 'Effort' })).toHaveTextContent('Effort: high');
 
     // Switch to Orchestrator (Neon) which has supportsEffort: false
-    await user.click(screen.getByRole('combobox', { name: 'Modelo' }));
+    await user.click(screen.getByRole('combobox', { name: 'Model' }));
     await user.click(await screen.findByRole('option', { name: /Orchestrator \(Neon\)/i }));
 
-    // Effort must reset to Por defecto and not offer fabricated levels like "high"
+    // Effort must reset to Default and not offer fabricated levels like "high"
     await waitFor(() => {
-      expect(screen.getByRole('combobox', { name: 'Esfuerzo' })).toHaveTextContent(
-        'Esfuerzo: Por defecto'
+      expect(screen.getByRole('combobox', { name: 'Effort' })).toHaveTextContent(
+        'Effort: Default'
       );
     });
-    await user.click(screen.getByRole('combobox', { name: 'Esfuerzo' }));
+    await user.click(screen.getByRole('combobox', { name: 'Effort' }));
     expect(screen.queryByRole('option', { name: 'high' })).not.toBeInTheDocument();
   });
 
@@ -451,17 +458,17 @@ describe('SubagentsTab', () => {
     render(<SubagentsTab />);
 
     expect(
-      await screen.findByText('Modelo predeterminado de orquestador (Threads grandes)')
+      await screen.findByText('Default orchestrator model (Large threads)')
     ).toBeInTheDocument();
 
     const settingsEvents: Event[] = [];
     const listener = (ev: Event) => settingsEvents.push(ev);
     window.addEventListener('kite:subagent-settings-changed', listener);
     try {
-      await user.click(screen.getByRole('combobox', { name: 'Proveedor de orquestador' }));
+      await user.click(screen.getByRole('combobox', { name: 'Orchestrator provider' }));
       await user.click(await screen.findByRole('option', { name: /Antigravity/i }));
 
-      await user.click(screen.getByRole('combobox', { name: 'Modelo de orquestador' }));
+      await user.click(screen.getByRole('combobox', { name: 'Orchestrator model' }));
       await user.click(await screen.findByRole('option', { name: /Orchestrator \(Neon\)/i }));
 
       await waitFor(() => {
@@ -477,10 +484,10 @@ describe('SubagentsTab', () => {
       expect(state.settings.defaultDelegation?.model).toBe('grok-4.7-build-fast');
       expect(settingsEvents.length).toBeGreaterThan(0);
 
-      // Switching to Gemini 3 Flash enables Esfuerzo de orquestador and saves effort
-      await user.click(screen.getByRole('combobox', { name: 'Modelo de orquestador' }));
+      // Switching to Gemini 3 Flash enables Orchestrator effort and saves effort
+      await user.click(screen.getByRole('combobox', { name: 'Orchestrator model' }));
       await user.click(await screen.findByRole('option', { name: /Gemini 3 Flash/i }));
-      await user.click(screen.getByRole('combobox', { name: 'Esfuerzo de orquestador' }));
+      await user.click(screen.getByRole('combobox', { name: 'Orchestrator effort' }));
       await user.click(await screen.findByRole('option', { name: /^high/i }));
       await waitFor(() => {
         expect(state.settings.defaultOrchestrator).toEqual({
@@ -490,9 +497,9 @@ describe('SubagentsTab', () => {
         });
       });
 
-      // Selecting Automático clears defaultOrchestrator cleanly
-      await user.click(screen.getByRole('combobox', { name: 'Proveedor de orquestador' }));
-      await user.click(await screen.findByRole('option', { name: /^Automático/i }));
+      // Selecting Automatic clears defaultOrchestrator cleanly
+      await user.click(screen.getByRole('combobox', { name: 'Orchestrator provider' }));
+      await user.click(await screen.findByRole('option', { name: /^Automatic/i }));
       await waitFor(() => {
         expect(state.settings.defaultOrchestrator).toBeNull();
       });
@@ -505,12 +512,12 @@ describe('SubagentsTab', () => {
     const user = userEvent.setup();
     render(<SubagentsTab />);
 
-    expect(await screen.findByText('Modelo para browser (--role browser)')).toBeInTheDocument();
+    expect(await screen.findByText('Browser model (--role browser)')).toBeInTheDocument();
 
     const browserCombo = screen.getByRole('combobox', {
-      name: 'Modelo para browser (--role browser)',
+      name: 'Browser model (--role browser)',
     });
-    expect(browserCombo).toHaveTextContent(/Heredar/i);
+    expect(browserCombo).toHaveTextContent(/Inherit/i);
 
     await user.click(browserCombo);
     const browserList = await screen.findByRole('listbox');
@@ -527,12 +534,33 @@ describe('SubagentsTab', () => {
     expect(state.settings.defaultOrchestrator).toBeNull();
 
     await user.click(
-      screen.getByRole('combobox', { name: 'Modelo para browser (--role browser)' })
+      screen.getByRole('combobox', { name: 'Browser model (--role browser)' })
     );
-    await user.click(await screen.findByRole('option', { name: /Heredar subagente por defecto/i }));
+    await user.click(await screen.findByRole('option', { name: /Inherit default subagent/i }));
 
     await waitFor(() => {
       expect(state.settings.browserDelegation).toBeNull();
     });
+  });
+
+  it('switches SubagentsTab and BrowserDelegationRow copy live between English and Spanish', async () => {
+    render(<SubagentsTab />);
+
+    expect(await screen.findByText('Delegation policy & default model')).toBeInTheDocument();
+    expect(screen.getByText('Browser model (--role browser)')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(await screen.findByText('Política de delegación y modelo predeterminado')).toBeInTheDocument();
+    expect(screen.getByText('Modelo para browser (--role browser)')).toBeInTheDocument();
+    expect(screen.getByText('Motor de ejecución y recursos')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(await screen.findByText('Delegation policy & default model')).toBeInTheDocument();
   });
 });

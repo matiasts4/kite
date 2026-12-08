@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState, useId } from 'react';
 import type mermaidType from 'mermaid';
+import { translate, useMessages } from '../../lib/i18n';
+import { modsSecondaryAndArgosUiMessages } from '../../lib/i18n/messages/modsSecondaryAndArgosUi';
 import { CopyIcon, CheckIcon } from '../views/chat/ChatIcons';
 
 let mermaidModulePromise: Promise<typeof mermaidType> | null = null;
@@ -73,6 +75,7 @@ export interface MermaidDiagramProps {
 }
 
 export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className = '' }) => {
+  const { t } = useMessages(modsSecondaryAndArgosUiMessages);
   const [svgHtml, setSvgHtml] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'diagram' | 'code'>('diagram');
@@ -122,7 +125,9 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className 
         if (errEl) errEl.remove();
 
         if (isMounted) {
-          setError(err?.message || 'Error al renderizar el diagrama Mermaid');
+          setError(
+            err?.message || translate(modsSecondaryAndArgosUiMessages, 'mermaidRenderFailed')
+          );
           setSvgHtml(null);
         }
       }
@@ -173,7 +178,7 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className 
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <span style={{ fontWeight: 600, color: 'var(--text-primary, #f3f4f6)' }}>
-            Diagrama Mermaid
+            {t('mermaidDiagramTitle')}
           </span>
           {!error && (
             <div
@@ -201,7 +206,7 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className 
                   transition: 'all 0.15s ease',
                 }}
               >
-                Gráfico
+                {t('mermaidViewDiagram')}
               </button>
               <button
                 type="button"
@@ -218,7 +223,7 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className 
                   transition: 'all 0.15s ease',
                 }}
               >
-                Código
+                {t('mermaidViewCode')}
               </button>
             </div>
           )}
@@ -237,14 +242,14 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className 
             cursor: 'pointer',
             fontSize: 'inherit',
           }}
-          title="Copiar código fuente Mermaid"
+          title={t('mermaidCopySourceTitle')}
         >
           {copied ? (
             <CheckIcon size={12} style={{ color: 'var(--status-running, #22c55e)' }} />
           ) : (
             <CopyIcon size={12} />
           )}
-          <span>{copied ? 'Copiado' : 'Copiar'}</span>
+          <span>{copied ? t('copied') : t('copy')}</span>
         </button>
       </div>
 
@@ -259,7 +264,7 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className 
                 textAlign: 'left',
               }}
             >
-              ⚠️ No se pudo renderizar el diagrama ({error}). Mostrando código fuente:
+              ⚠️ {t('mermaidRenderErrorFallback', { error })}
             </div>
             <pre
               style={{
@@ -315,7 +320,7 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className 
               padding: '20px',
             }}
           >
-            Generando diagrama...
+            {t('mermaidGenerating')}
           </div>
         )}
       </div>

@@ -1,4 +1,6 @@
 import React from 'react';
+import { getAppLocale, translate, type AppLocale } from '../../lib/i18n/core';
+import { sidebarNavigationMessages } from '../../lib/i18n/messages/sidebarNavigation';
 import { invokeCommand } from '../../lib/ipc';
 import type { Workspace } from '../../types';
 import type { ContextMenuState, MenuItem } from './types';
@@ -17,11 +19,15 @@ export interface WorkspaceWithSsh extends Workspace {
   ssh?: { host: string; folder: string };
 }
 
-export function getRevealWorkspaceTitle(): string {
+export function getRevealWorkspaceTitle(locale: AppLocale = getAppLocale()): string {
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
-  if (/Windows/i.test(ua)) return 'Reveal in File Explorer';
-  if (/Mac OS X|Macintosh/i.test(ua)) return 'Reveal in Finder';
-  return 'Open in File Manager';
+  if (/Windows/i.test(ua)) {
+    return translate(sidebarNavigationMessages, 'revealInFileExplorer', undefined, locale);
+  }
+  if (/Mac OS X|Macintosh/i.test(ua)) {
+    return translate(sidebarNavigationMessages, 'revealInFinder', undefined, locale);
+  }
+  return translate(sidebarNavigationMessages, 'openInFileManager', undefined, locale);
 }
 
 export function splitWorkspacesByPin<T extends Workspace>(workspaces: readonly T[]): {
@@ -242,6 +248,7 @@ export interface BuildWorkspaceContextMenuOptions {
   onCopyPath: () => void;
   onStartRename: () => void;
   onRemoveFromList: () => void;
+  locale?: AppLocale;
 }
 
 export function buildWorkspaceContextMenuState({
@@ -253,7 +260,7 @@ export function buildWorkspaceContextMenuState({
   primaryActionTitle,
   primaryActionIcon,
   pinNoun = 'Workspace',
-  removeDetail = 'Keeps project files and sessions.',
+  removeDetail,
   readOnly = false,
   onPrimaryAction,
   onTogglePin,
@@ -262,8 +269,20 @@ export function buildWorkspaceContextMenuState({
   onCopyPath,
   onStartRename,
   onRemoveFromList,
+  locale = getAppLocale(),
 }: BuildWorkspaceContextMenuOptions): ContextMenuState {
+  const t = (key: keyof typeof sidebarNavigationMessages.en) =>
+    translate(sidebarNavigationMessages, key, undefined, locale);
   const sshInfo = workspace.ssh;
+  const resolvedRemoveDetail = removeDetail ?? t('keepsProjectFilesAndSessions');
+  const pinTitle =
+    pinNoun === 'Project'
+      ? workspace.pinned
+        ? t('unpinProject')
+        : t('pinProject')
+      : workspace.pinned
+        ? t('unpinWorkspace')
+        : t('pinWorkspace');
 
   const sections: MenuItem[][] = [
     [
@@ -277,21 +296,21 @@ export function buildWorkspaceContextMenuState({
     [
       {
         id: 'pin',
-        title: workspace.pinned ? `Unpin ${pinNoun}` : `Pin ${pinNoun}`,
+        title: pinTitle,
         icon: React.createElement(PinIcon, { size: 12, filled: workspace.pinned }),
         disabled: readOnly,
         action: onTogglePin,
       },
       {
         id: 'move-up',
-        title: 'Move Up',
+        title: t('moveUp'),
         icon: React.createElement(ArrowUpIcon, { size: 12 }),
         disabled: readOnly || groupIndex <= 0,
         action: () => onMove(-1),
       },
       {
         id: 'move-down',
-        title: 'Move Down',
+        title: t('moveDown'),
         icon: React.createElement(ArrowDownIcon, { size: 12 }),
         disabled: readOnly || groupIndex < 0 || groupIndex >= groupLength - 1,
         action: () => onMove(1),
@@ -301,14 +320,14 @@ export function buildWorkspaceContextMenuState({
       !sshInfo && workspace.available !== false
         ? {
             id: 'reveal',
-            title: getRevealWorkspaceTitle(),
+            title: getRevealWorkspaceTitle(locale),
             icon: React.createElement(FolderOpenIcon, { size: 12 }),
             action: onReveal,
           }
         : null,
       {
         id: 'copy-path',
-        title: 'Copy Path',
+        title: t('copyPath'),
         icon: React.createElement(CopyIcon, { size: 12 }),
         action: onCopyPath,
       },
@@ -316,15 +335,15 @@ export function buildWorkspaceContextMenuState({
     [
       {
         id: 'rename',
-        title: 'Rename…',
+        title: t('renameEllipsis'),
         icon: React.createElement(PencilIcon, { size: 12 }),
         disabled: readOnly,
         action: onStartRename,
       },
       {
         id: 'remove',
-        title: 'Remove from List…',
-        detail: removeDetail,
+        title: t('removeFromListEllipsis'),
+        detail: resolvedRemoveDetail,
         role: 'destructive',
         icon: React.createElement(TrashIcon, { size: 13 }),
         disabled: readOnly,
@@ -342,7 +361,7 @@ export function buildWorkspaceContextMenuState({
       subtitle: sshInfo
         ? `${sshInfo.host}:${sshInfo.folder}`
         : workspace.available === false
-        ? 'Folder unavailable'
+        ? t('folderUnavailable')
         : undefined,
     },
     sections,

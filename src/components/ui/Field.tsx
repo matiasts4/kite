@@ -1,4 +1,6 @@
 import React, { useId } from 'react';
+import { useMessages } from '../../lib/i18n';
+import { modsSecondaryAndArgosUiMessages } from '../../lib/i18n/messages/modsSecondaryAndArgosUi';
 import './primitives.css';
 
 export type FieldSize = 'sm' | 'md' | 'lg';
@@ -153,9 +155,11 @@ export interface SearchFieldProps extends Omit<InputFieldProps, 'leftAddon' | 'r
 
 export const SearchField = React.forwardRef<HTMLInputElement, SearchFieldProps>(
   function SearchField(
-    { shortcut, onClear, clearLabel = 'Clear search', value, ...rest },
+    { shortcut, onClear, clearLabel, value, ...rest },
     ref
   ) {
+    const { t } = useMessages(modsSecondaryAndArgosUiMessages);
+    const resolvedClearLabel = clearLabel ?? t('clearSearch');
     const hasValue = typeof value === 'string' ? value.length > 0 : false;
     const rightAddon =
       hasValue && onClear ? (
@@ -163,7 +167,7 @@ export const SearchField = React.forwardRef<HTMLInputElement, SearchFieldProps>(
           type="button"
           className="kite-field__clear"
           onClick={onClear}
-          aria-label={clearLabel}
+          aria-label={resolvedClearLabel}
         >
           <ClearIcon />
         </button>

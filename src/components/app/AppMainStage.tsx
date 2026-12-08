@@ -11,6 +11,9 @@ import { useEffectiveLayoutStructure } from '../../lib/templates/useSurfaceSlot'
 import { requestThreadSplit } from '../../lib/threadSplitNav';
 import { readCachedSavedGrid } from '../views/chat/hooks/useChatGridPersistence';
 import { WORKSPACE_STAGE_SYNCED_EVENT } from '../sidebar/SidebarFooter';
+import { isViewportCollapsedOrHidden, readStableViewportWidth } from '../../lib/viewportGuard';
+import { useMessages } from '../../lib/i18n';
+import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 import '../sidebar/sidebar-layout-modes.css';
 
 export const STAGE_ARRANGEMENT_CHANGED_EVENT = 'kite:stage-arrangement-changed';
@@ -119,6 +122,7 @@ export interface AppMainStageProps {
   threads?: ChatThreadSummary[];
   onOpenWorkspaceStage?: (stage: WorkspaceStageId) => void;
   onCloseWorkspaceStage?: () => void;
+  onMarkThreadRead?: (threadId: string) => void;
 }
 
 const AppMainStageInner: React.FC<AppMainStageProps> = ({
@@ -167,7 +171,9 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
   threads = [],
   onOpenWorkspaceStage,
   onCloseWorkspaceStage,
+  onMarkThreadRead,
 }) => {
+  const { t } = useMessages(rightDockChromeMessages);
   const effectiveThreadSurface: 'thread' | 'agent' =
     threadSurface ?? (workMode === 'agent' ? 'agent' : 'thread');
   const isAgentSurfaceSelected =
@@ -288,8 +294,9 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
       setCampaignsOpen?.(false);
       setSelectedThreadId?.(threadId);
       setWorkMode('chat');
+      onMarkThreadRead?.(threadId);
     },
-    [setCampaignsOpen, setSelectedThreadId, setWorkMode]
+    [setCampaignsOpen, setSelectedThreadId, setWorkMode, onMarkThreadRead]
   );
 
   const handleCloseMarketplace = useCallback(() => {
@@ -304,9 +311,11 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
         setSelectedAgentThreadId?.(threadId ?? null);
         setWorkMode('agent');
         setAgentViewMode('chats');
+        if (threadId) onMarkThreadRead?.(threadId);
       } else if (threadId) {
         setSelectedThreadId?.(threadId);
         setWorkMode('chat');
+        onMarkThreadRead?.(threadId);
       }
     },
     [
@@ -316,6 +325,7 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
       setWorkMode,
       setAgentViewMode,
       setSelectedThreadId,
+      onMarkThreadRead,
     ],
   );
 
@@ -339,16 +349,16 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
               </svg>
             </div>
             <h3 style={{ fontSize: 'var(--text-body)', fontWeight: 'var(--weight-semibold)', color: 'var(--text-primary)', marginBottom: '8px' }}>
-              Kite Code Runs in Tauri Window
+              {t('desktopWindowTitle')}
             </h3>
             <p style={{ fontSize: 'var(--text-caption)', color: 'var(--text-secondary)', lineHeight: 'var(--leading-body)', marginBottom: '16px' }}>
-              This page is running in a standard web browser at http://localhost:1420. Native desktop capabilities (frameless window cromo, child WebView2, ConPTY terminal, and local SQLite IPC) require launching the desktop application.
+              {t('desktopWindowDesc')}
             </p>
             <div style={{ background: 'var(--glass-code-bg, #0d1117)', border: '1px solid var(--glass-border, var(--separator))', borderRadius: 'var(--radius-chip)', padding: '12px', fontSize: 'var(--text-mono)', fontFamily: 'var(--font-mono)', color: 'var(--accent)', userSelect: 'all', marginBottom: '16px', textAlign: 'left' }}>
               npm run tauri dev
             </div>
             <p style={{ fontSize: 'var(--text-meta)', color: 'var(--text-faint)', margin: 0 }}>
-              Studio runs in the frameless desktop window. Close any lingering background instances first.
+              {t('desktopWindowNote')}
             </p>
           </div>
         </div>
@@ -360,7 +370,7 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
         <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--glass-island-bg, var(--pane))', height: '100%' }}>
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px' }}>
             <div className="loading-spinner" style={{ width: '24px', height: '24px', borderWidth: '2px' }} />
-            <span style={{ fontSize: 'var(--text-caption)', color: 'var(--text-secondary)' }}>Connecting to Kite Code...</span>
+            <span style={{ fontSize: 'var(--text-caption)', color: 'var(--text-secondary)' }}>{t('connectingToKite')}</span>
           </div>
         </div>
       );
@@ -370,10 +380,10 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
       return (
         <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--glass-island-bg, var(--pane))', padding: '24px', height: '100%' }}>
           <div className="ui-status-notice ui-status-notice--warning">
-            <h3 className="ui-status-notice__title">Backend Connection Issue</h3>
+            <h3 className="ui-status-notice__title">{t('backendConnectionIssue')}</h3>
             <p className="ui-status-notice__message">{error}</p>
             <button onClick={loadBootstrap} className="primary-button" style={{ marginTop: '16px' }}>
-              Retry Connection
+              {t('retryConnection')}
             </button>
           </div>
         </div>
@@ -550,21 +560,29 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
       onCloseWorkspaceStage?.();
       setSelectedThreadId?.(threadId);
       setWorkMode('chat');
+      onMarkThreadRead?.(threadId);
     },
-    [onCloseWorkspaceStage, setSelectedThreadId, setWorkMode]
+    [onCloseWorkspaceStage, setSelectedThreadId, setWorkMode, onMarkThreadRead]
   );
 
   const { stageArrangement, readingMeasure } = useEffectiveLayoutStructure();
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
-    typeof window !== 'undefined' ? window.innerWidth : 1366
+    readStableViewportWidth(1366)
   );
   const lastSeededSplitPairRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const handleResize = () => setViewportWidth(window.innerWidth);
+    const handleResize = () => {
+      if (isViewportCollapsedOrHidden()) return;
+      setViewportWidth(window.innerWidth);
+    };
     window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
+    document.addEventListener('visibilitychange', handleResize);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      document.removeEventListener('visibilitychange', handleResize);
+    };
   }, []);
 
   const isFocusedMeasure = readingMeasure === 'focused';

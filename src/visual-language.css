@@ -1385,6 +1385,7 @@ body.kite-app .workspace-shell > .sidebar {
   border-right: 1px solid var(--shell-seam);
   border-radius: 0;
   box-shadow: none;
+  transition: none;
 }
 
 body.kite-app .workspace-shell > .sidebar.sidebar--resizing {
@@ -2261,4 +2262,15 @@ html[data-layout-template] body.kite-app .mode-toggle--stadium {
   background: var(--status-running);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--status-running) 22%, transparent);
   flex: none;
+}
+
+body.kite-app .settings-row--stacked .select-menu-trigger {
+  width: 100%;
+  justify-content: space-between;
+}
+
+body.kite-app .settings-row--stacked .select-menu-trigger__label {
+  max-width: none;
+  flex: 1 1 auto;
+  text-align: left;
 }

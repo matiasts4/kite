@@ -6,6 +6,8 @@ import {
   useSidebarAgentPrefs,
   type SidebarAgentVisibilityMode,
 } from '../../lib/sidebarAgentPrefs';
+import { useMessages } from '../../lib/i18n/react';
+import { sidebarNavigationMessages } from '../../lib/i18n/messages/sidebarNavigation';
 import { AgentAvatar } from '../AgentAvatar';
 import { AgentStatusIndicator } from '../ui/AgentStatusIndicator';
 import { RosterRowDecoratorBadges } from '../mods/RosterRowDecoratorBadges';
@@ -220,6 +222,7 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
   const [bandExpanded, setBandExpanded] = useState(true);
   const [listExpanded, setListExpanded] = useState(false);
   const [roomsExpanded, setRoomsExpanded] = useState(true);
+  const { t, locale } = useMessages(sidebarNavigationMessages);
   const { visibilityMode, hiddenSet } = useSidebarAgentPrefs();
 
   const shownAvailability = probedAvailability ?? availability;
@@ -324,6 +327,7 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
         onTogglePinAgent,
         onToggleHideAgent: handleToggleHideAgent,
         onDeleteAgent,
+        locale,
       }),
     );
   };
@@ -332,7 +336,7 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
     <section
       className="chat-rail__band sidebar-agents-band"
       data-testid="sidebar-agents-band"
-      aria-label="Agents"
+      aria-label={t('agents')}
     >
       <div className="sidebar-agents-band__header">
         <button
@@ -348,7 +352,7 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
               bandExpanded ? ' sidebar-agents-band__chevron--open' : ''
             }`}
           />
-          <span className="chat-rail__band-title sidebar-agents-band__title">Agents</span>
+          <span className="chat-rail__band-title sidebar-agents-band__title">{t('agents')}</span>
           {allAgents.length > 0 && (
             <span className="sidebar-agents-band__count">{allAgents.length}</span>
           )}
@@ -367,8 +371,8 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
                   ? ' sidebar-agents-band__icon-btn--active'
                   : ''
               }`}
-              aria-label="Manage agents & templates"
-              title="Manage agents, templates & environment"
+              aria-label={t('manageAgentsTemplatesAria')}
+              title={t('manageAgentsTemplatesTitle')}
               onClick={() => onOpenAgentsHub('agents')}
             >
               <SlidersHorizontalIcon size={15} />
@@ -380,8 +384,8 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
               className={`sidebar-agents-band__icon-btn${
                 activeAgentNav === 'campaigns' ? ' sidebar-agents-band__icon-btn--active' : ''
               }`}
-              aria-label="Evolution Campaigns"
-              title="Evolution Campaigns"
+              aria-label={t('evolutionCampaigns')}
+              title={t('evolutionCampaigns')}
               onClick={onOpenCampaigns}
             >
               <Compass size={15} aria-hidden="true" />
@@ -396,8 +400,8 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
               className={`sidebar-agents-band__icon-btn${
                 activeAgentNav === 'rooms' ? ' sidebar-agents-band__icon-btn--active' : ''
               }`}
-              aria-label="Group Rooms"
-              title="Group Rooms"
+              aria-label={t('groupRooms')}
+              title={t('groupRooms')}
               onClick={onOpenRooms}
             >
               <MessagesSquare size={15} aria-hidden="true" />
@@ -409,8 +413,8 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
           <button
             type="button"
             className="sidebar-agents-band__icon-btn"
-            aria-label="New agent"
-            title="New agent & templates"
+            aria-label={t('newAgentLower')}
+            title={t('newAgentTemplatesTitle')}
             onClick={onNewAgent}
           >
             <PlusIcon size={15} strokeWidth={2.2} />
@@ -427,11 +431,11 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
               onClick={onNewAgent}
             >
               <PlusIcon size={14} strokeWidth={2.4} />
-              <span>Create agent</span>
+              <span>{t('createAgent')}</span>
             </button>
           ) : visibleAgents.length === 0 ? (
             normalizedQuery ? (
-              <p className="sidebar-agents-band__empty">No matching agents</p>
+              <p className="sidebar-agents-band__empty">{t('noMatchingAgents')}</p>
             ) : (
               <button
                 type="button"
@@ -439,12 +443,12 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
                 onClick={() => onOpenAgentsHub?.('agents')}
               >
                 {visibilityMode === 'pinned-only'
-                  ? 'No pinned agents · Manage'
-                  : 'All agents hidden · Manage'}
+                  ? t('noPinnedAgentsManage')
+                  : t('allAgentsHiddenManage')}
               </button>
             )
           ) : (
-            <div className="sidebar-agents-band__list" role="region" aria-label="Agents team">
+            <div className="sidebar-agents-band__list" role="region" aria-label={t('agentsTeamAria')}>
               {visibleAgents.map((agent) => {
                 const act = shownActivity[agent.id];
                 const runningCount = act?.runningCount ?? 0;
@@ -475,7 +479,7 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
                       onContextMenu={(e) => handleRowContextMenu(agent, e)}
                       title={
                         !isInstalled
-                          ? `${agent.name} · ${engineLabel} not installed`
+                          ? t('agentEngineNotInstalledTitle', { name: agent.name, engine: engineLabel })
                           : `${agent.name} · ${engineLabel}`
                       }
                     >
@@ -487,7 +491,7 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
                       />
                       <span className="sidebar-agent-row__name">{agent.name}</span>
                       {runningCount > 0 ? (
-                        <span className="sidebar-agent-row__status" title={`${runningCount} running`}>
+                        <span className="sidebar-agent-row__status" title={t('runningCountLabel', { count: runningCount })}>
                           <AgentStatusIndicator status="running" size={13} />
                           <span className="sidebar-agent-row__count">{runningCount}</span>
                         </span>
@@ -496,17 +500,21 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
                           aria-hidden="true"
                           data-testid="agent-row-unread-dot"
                           className="sidebar-agent-row__unread-dot"
-                          title={unreadCount === 1 ? 'New reply' : `${unreadCount} unread replies`}
+                          title={
+                            unreadCount === 1
+                              ? t('newReply')
+                              : t('unreadReplyPlural', { count: unreadCount })
+                          }
                         />
                       ) : usageLimited ? (
                         <span
                           className="sidebar-agent-row__paused"
-                          title={act?.usageLimitReason || 'Usage limit reached'}
+                          title={act?.usageLimitReason || t('usageLimitReached')}
                         >
-                          Paused
+                          {t('paused')}
                         </span>
                       ) : !isInstalled ? (
-                        <span className="sidebar-agent-row__missing">Missing</span>
+                        <span className="sidebar-agent-row__missing">{t('missing')}</span>
                       ) : null}
                     </button>
 
@@ -521,15 +529,17 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
                         type="button"
                         data-testid="agent-row-needs-you"
                         className="sidebar-agent-row__needs-you"
-                        aria-label={`Needs you: ${agent.name}`}
-                        title="Open items needing your input"
+                        aria-label={t('needsYouAgentAria', { name: agent.name })}
+                        title={t('openItemsNeedingInput')}
                         onClick={(e) => {
                           e.stopPropagation();
                           onSelectAgent(agent.id);
                           onOpenNeedsYou?.();
                         }}
                       >
-                        {needsYouCount > 1 ? `Needs you (${needsYouCount})` : 'Needs you'}
+                        {needsYouCount > 1
+                          ? t('needsYouCountBadge', { count: needsYouCount })
+                          : t('statusNeedsYou')}
                       </button>
                     )}
 
@@ -538,8 +548,12 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
                         {onTogglePinAgent && (
                           <button
                             type="button"
-                            aria-label={agent.pinned ? `Unpin ${agent.name}` : `Pin ${agent.name}`}
-                            title={agent.pinned ? 'Unpin agent' : 'Pin agent'}
+                            aria-label={
+                              agent.pinned
+                                ? t('unpinAgentAria', { name: agent.name })
+                                : t('pinAgentAria', { name: agent.name })
+                            }
+                            title={agent.pinned ? t('unpinAgentTitle') : t('pinAgentTitle')}
                             onClick={(e) => {
                               e.stopPropagation();
                               onTogglePinAgent(agent.id, !agent.pinned);
@@ -551,8 +565,8 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
                         {onOpenAgentSettings && (
                           <button
                             type="button"
-                            aria-label={`Settings for ${agent.name}`}
-                            title="Agent settings"
+                            aria-label={t('settingsForAgentAria', { name: agent.name })}
+                            title={t('agentSettingsTitle')}
                             onClick={(e) => {
                               e.stopPropagation();
                               onOpenAgentSettings(agent.id);
@@ -576,7 +590,7 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
               aria-expanded={listExpanded}
               onClick={() => setListExpanded((prev) => !prev)}
             >
-              {listExpanded ? 'Show less' : `+${hiddenCount} more`}
+              {listExpanded ? t('showLess') : t('moreCount', { count: hiddenCount })}
             </button>
           )}
 
@@ -587,13 +601,15 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
               onClick={() => onOpenAgentsHub?.('agents')}
             >
               {hiddenByUserCount > 0
-                ? `Manage agents · ${hiddenByUserCount} hidden`
-                : `All agents (${allAgents.length})`}
+                ? hiddenByUserCount === 1
+                  ? t('manageAgentsHiddenSingular', { count: hiddenByUserCount })
+                  : t('manageAgentsHiddenPlural', { count: hiddenByUserCount })
+                : t('allAgentsCount', { count: allAgents.length })}
             </button>
           )}
 
           {showRoomsSublist && (
-            <div className="sidebar-agents-band__rooms" aria-label="Group Rooms">
+            <div className="sidebar-agents-band__rooms" aria-label={t('groupRooms')}>
               <div className="sidebar-agents-band__rooms-header">
                 <button
                   type="button"
@@ -608,18 +624,18 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
                       roomsExpanded ? ' sidebar-agents-band__chevron--open' : ''
                     }`}
                   />
-                  <span>Group Rooms</span>
+                  <span>{t('groupRooms')}</span>
                   <span className="sidebar-agents-band__count">{rooms.length}</span>
                 </button>
                 {onNewGroupRoom && (
                   <button
                     type="button"
                     className="sidebar-roster__group-new"
-                    aria-label="+ New group room"
-                    title="New group room"
+                    aria-label={t('newGroupRoomAria')}
+                    title={t('newGroupRoomTitle')}
                     onClick={onNewGroupRoom}
                   >
-                    <span>+ New</span>
+                    <span>{t('plusNew')}</span>
                   </button>
                 )}
               </div>
@@ -627,7 +643,7 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
               {roomsExpanded && (
                 <div className="sidebar-roster__group-list">
                   {rooms.length === 0 ? (
-                    <p className="sidebar-roster__groups-empty">No group rooms yet</p>
+                    <p className="sidebar-roster__groups-empty">{t('noGroupRoomsYet')}</p>
                   ) : (
                     rooms.map((room) => {
                       const isRoomSelected =
@@ -651,7 +667,11 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
                           <span className="sidebar-roster__room-name">{room.name}</span>
                           <span
                             className="sidebar-roster__room-members"
-                            title={`${memberCount} member${memberCount === 1 ? '' : 's'}`}
+                            title={
+                              memberCount === 1
+                                ? t('memberSingular', { count: memberCount })
+                                : t('memberPlural', { count: memberCount })
+                            }
                           >
                             {memberCount}
                           </span>

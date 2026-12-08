@@ -18,6 +18,8 @@ const ArgosCompanionBar = lazy(() =>
   import('./components/ArgosCompanionBar').then((m) => ({ default: m.ArgosCompanionBar }))
 );
 import {
+  attachContextSnapshotToVoiceTurn,
+  captureVisualContextSnapshot,
   COMPANION_GLOBAL_HOTKEY_EVENT,
   loadCompanionGlobalShortcut,
   matchesCompanionHotkey,
@@ -54,6 +56,7 @@ import { useNotifications } from './lib/notifications/useNotifications';
 import { startTerminalNotificationBridge } from './lib/notifications/terminalNotificationBridge';
 import { Toaster } from './lib/toast';
 import { requestNewThread, resolveHeldThreadSelection } from './lib/newThreadRequest';
+import { isEphemeralDraftId } from './lib/ephemeralDraft';
 import { getPlatform } from './lib/shortcuts/shortcutsRegistry';
 import type { Workspace, AgentProfile, BootstrapResponse, ProviderSlashCommand } from './types';
 import type { AgentViewMode } from './components/views/AgentsView';
@@ -120,6 +123,8 @@ import { THREAD_GRID_CHANGED_EVENT, type ThreadGridChangedDetail } from './lib/t
 import { readCachedSavedGrid } from './components/views/chat/hooks/useChatGridPersistence';
 import { subscribeLiveChatRuns } from './lib/liveChatRunsStore';
 import { useBrowserOverlayOcclusion } from './lib/browserOcclusion';
+import { translate, useMessages } from './lib/i18n';
+import { appShellMessages } from './lib/i18n/messages/appShell';
 
 export type ShellRoute =
   | { kind: 'agent' }
@@ -128,6 +133,7 @@ export type ShellRoute =
   | { kind: 'destination'; destination: string };
 
 export const App: React.FC = () => {
+  const { t } = useMessages(appShellMessages);
   const hadSavedWorkModeRef = useRef<boolean>(readSavedWorkMode() !== null);
   const initialModeState = React.useMemo(() => normalizeWorkMode(readSavedWorkMode()), []);
   const [workMode, setWorkModeState] = useState<WorkMode>(() => initialModeState.workMode);
@@ -162,6 +168,7 @@ export const App: React.FC = () => {
       setModeTransitionDir(nextWorkMode === 'chat' ? 'to-thread' : 'to-code');
     }
     workModeRef.current = nextWorkMode;
+    hadSavedWorkModeRef.current = true;
     writeSavedWorkMode(nextWorkMode);
     setWorkModeState(nextWorkMode);
   }, []);
@@ -600,6 +607,9 @@ export const App: React.FC = () => {
   useEffect(() => {
     ensureVoiceSessionPrewarmHook();
     const summonCompanion = () => {
+      void attachContextSnapshotToVoiceTurn(
+        captureVisualContextSnapshot({ activeSurface: 'companion' })
+      ).catch(() => undefined);
       setCompanionBarOpen(true);
       const snapshot = voiceSessionStore.getSnapshot();
       if (snapshot.phase === 'active' || snapshot.phase === 'starting') {
@@ -613,6 +623,9 @@ export const App: React.FC = () => {
       setCompanionBarOpen((prev) => {
         const next = !prev;
         if (next) {
+          void attachContextSnapshotToVoiceTurn(
+            captureVisualContextSnapshot({ activeSurface: 'companion' })
+          ).catch(() => undefined);
           const snapshot = voiceSessionStore.getSnapshot();
           if (snapshot.phase === 'active' || snapshot.phase === 'starting') {
             transferVoiceCallSurface('companion');
@@ -855,7 +868,7 @@ export const App: React.FC = () => {
       })();
     } catch (err: any) {
       console.error('Failed to bootstrap Studio:', err);
-      setError(err?.message || 'Failed to connect to Kite backend.');
+      setError(err?.message || translate(appShellMessages, 'backendConnectError'));
       setLoading(false);
       setBootstrapDone(true);
     }
@@ -939,6 +952,27 @@ export const App: React.FC = () => {
     setOperatorOpen,
   });
 
+  const markThreadReadIfNeeded = useCallback((threadId: string | null | undefined) => {
+    const cleanId = typeof threadId === 'string' ? threadId.trim() : '';
+    if (!cleanId || isEphemeralDraftId(cleanId)) return;
+    setThreads((prev) =>
+      prev.some((t) => t.id === cleanId && t.unread)
+        ? prev.map((t) => (t.id === cleanId ? { ...t, unread: false, isSettled: true } : t))
+        : prev,
+    );
+    if (!isTauriEnvironment()) return;
+    void markChatThreadRead(cleanId)
+      .then((res) => {
+        if (res?.changed) {
+          window.dispatchEvent(new CustomEvent('kite:threads-changed'));
+          window.dispatchEvent(new CustomEvent('kite:notifications-refresh'));
+        }
+      })
+      .catch((err) => {
+        console.warn('[App] mark_chat_thread_read failed:', err);
+      });
+  }, []);
+
   useAppGlobalEvents({
     setWorkMode,
     setThreadSurface,
@@ -949,6 +983,7 @@ export const App: React.FC = () => {
     setSelectedAgentThreadId,
     setSelectedThreadId,
     setAgentViewMode,
+    onMarkThreadRead: markThreadReadIfNeeded,
     setRightDockVisible,
     activeDockScopeKey: dockScopeKey,
     setIsCommandPaletteOpen,
@@ -1139,63 +1174,6 @@ export const App: React.FC = () => {
     },
     [setSelectedAgentId, setThreadSurface, setWorkMode],
   );
-
-  const markThreadReadIfNeeded = useCallback((threadId: string | null | undefined) => {
-    const cleanId = typeof threadId === 'string' ? threadId.trim() : '';
-    if (!cleanId) return;
-    setThreads((prev) =>
-      prev.some((t) => t.id === cleanId && t.unread)
-        ? prev.map((t) => (t.id === cleanId ? { ...t, unread: false, isSettled: true } : t))
-        : prev,
-    );
-    if (!isTauriEnvironment()) return;
-    void markChatThreadRead(cleanId)
-      .then((res) => {
-        if (res?.changed) {
-          window.dispatchEvent(new CustomEvent('kite:threads-changed'));
-          window.dispatchEvent(new CustomEvent('kite:notifications-refresh'));
-        }
-      })
-      .catch((err) => {
-        console.warn('[App] mark_chat_thread_read failed:', err);
-      });
-  }, []);
-
-  useEffect(() => {
-    const clearActiveUnread = () => {
-      if (settingsOpen || routinesOpen || marketplaceOpen) return;
-      if (typeof document !== 'undefined') {
-        if (document.hidden || document.visibilityState === 'hidden') return;
-        if (typeof document.hasFocus === 'function' && !document.hasFocus()) return;
-      }
-      if (workMode === 'chat' && threadSurface === 'thread' && selectedThreadId) {
-        const current = threads.find((t) => t.id === selectedThreadId);
-        if (current?.unread) {
-          markThreadReadIfNeeded(selectedThreadId);
-        }
-      } else if (workMode === 'chat' && threadSurface === 'agent' && selectedAgentThreadId) {
-        markThreadReadIfNeeded(selectedAgentThreadId);
-      }
-    };
-
-    clearActiveUnread();
-    window.addEventListener('focus', clearActiveUnread);
-    document.addEventListener('visibilitychange', clearActiveUnread);
-    return () => {
-      window.removeEventListener('focus', clearActiveUnread);
-      document.removeEventListener('visibilitychange', clearActiveUnread);
-    };
-  }, [
-    workMode,
-    threadSurface,
-    selectedThreadId,
-    selectedAgentThreadId,
-    threads,
-    settingsOpen,
-    routinesOpen,
-    marketplaceOpen,
-    markThreadReadIfNeeded,
-  ]);
 
   const handleSelectThread = useCallback(
     (id: string) => {
@@ -1873,6 +1851,30 @@ export const App: React.FC = () => {
     settingsOpen ||
     isCommandPaletteOpen;
 
+  const activeViewAttr = settingsOpen
+    ? 'settings'
+    : routinesOpen
+      ? 'routines'
+      : workMode === 'code'
+        ? 'code'
+        : isViewingAgent
+          ? 'agents'
+          : 'threads';
+  const activeAgentIdAttr = isViewingAgent && selectedAgentId ? selectedAgentId : undefined;
+  const activeViewTitleAttr = settingsOpen
+    ? t('viewSettings')
+    : routinesOpen
+      ? t('viewRoutines')
+      : campaignsOpen
+        ? t('viewCampaigns')
+        : marketplaceOpen
+          ? t('viewMarketplace')
+          : isViewingAgent
+            ? agents.find((a) => a.id === selectedAgentId)?.name || t('viewAgents')
+            : workMode === 'code'
+              ? workspaces.find((w) => w.id === selectedWorkspaceId)?.displayName || t('viewCode')
+              : threads.find((tItem) => tItem.id === selectedThreadId)?.title || t('viewThreads');
+
   return (
     <div
       className="zoom-viewport"
@@ -1883,6 +1885,10 @@ export const App: React.FC = () => {
         className="app-frame app-frame--scaled"
         data-palette={palette}
         data-theme={appearance}
+        data-active-view={activeViewAttr}
+        data-work-mode={workMode}
+        data-active-agent-id={activeAgentIdAttr}
+        data-active-view-title={activeViewTitleAttr}
         style={{
           '--ui-scale': '1',
           width: '100vw',
@@ -2118,6 +2124,7 @@ export const App: React.FC = () => {
               threads={threads}
               onOpenWorkspaceStage={setActiveWorkspaceStage}
               onCloseWorkspaceStage={closeWorkspaceStage}
+              onMarkThreadRead={markThreadReadIfNeeded}
             />
           </ErrorBoundary>
 
@@ -2274,13 +2281,15 @@ export const App: React.FC = () => {
           setSettingsOpen={setSettingsOpen}
           setRoutinesOpen={setRoutinesOpen}
           setCampaignsOpen={setCampaignsOpen}
+          onMarkThreadRead={markThreadReadIfNeeded}
         />
 
         {/* Floating Argos Voice & Operations Orb */}
-        {(operatorOpen || isVoiceSessionRunning) && (
+        {(operatorOpen || isVoiceSessionRunning || companionBarOpen) && (
           <Suspense fallback={null}>
             <ZedStripHost
               workspaceId={selectedWorkspaceId}
+              companionOpen={companionBarOpen}
               call={{
                 ...zedCallState,
                 isActive: operatorOpen,
@@ -2304,9 +2313,23 @@ export const App: React.FC = () => {
               open={companionBarOpen}
               onOpenChange={setCompanionBarOpen}
               enableGlobalHotkey={false}
-              threadId={voiceSession.boundThreadId ?? selectedThreadId}
+              threadId={voiceSession.boundThreadId ?? activeDockThreadId}
+              workspaceId={selectedWorkspaceId}
               onTransferToThread={(tid) => {
-                if (tid) setSelectedThreadId(tid);
+                const boundAgentId = voiceSessionStore.getSnapshot().boundAgentId;
+                if (tid) {
+                  if (boundAgentId) {
+                    setSelectedAgentId(boundAgentId);
+                    setSelectedAgentThreadId(tid);
+                    setThreadSurface('agent');
+                  } else {
+                    setSelectedThreadId(tid);
+                    setThreadSurface('thread');
+                  }
+                  markThreadReadIfNeeded(tid);
+                } else {
+                  setThreadSurface(boundAgentId ? 'agent' : 'thread');
+                }
                 setWorkMode('chat');
                 setRoutinesOpen(false);
                 setCampaignsOpen(false);

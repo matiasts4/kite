@@ -1,8 +1,17 @@
-import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import { SelectMenu } from './SelectMenu';
 
 describe('SelectMenu overlay stacking', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetAppLocaleForTests();
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
   it('paints the open list above a fixed modal ancestor', () => {
     const host = document.createElement('div');
     host.className = 'settings-modal-backdrop';
@@ -267,5 +276,40 @@ describe('SelectMenu overlay stacking', () => {
 
     dialog.remove();
     vi.restoreAllMocks();
+  });
+
+  it('switches default searchLabel, searchPlaceholder, and emptyLabel live between en and es', () => {
+    render(
+      <SelectMenu
+        label="Engine"
+        searchable
+        value={null}
+        rows={[{ id: 'alpha', title: 'Alpha' }]}
+        onSelect={() => {}}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Engine' }));
+    const searchInput = screen.getByRole('combobox', { name: 'Search models' });
+    expect(searchInput).toHaveAttribute('placeholder', 'Search models…');
+    fireEvent.change(searchInput, { target: { value: 'zzz' } });
+    expect(screen.getByRole('status')).toHaveTextContent('No items match your search.');
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByRole('combobox', { name: 'Buscar modelos' })).toHaveAttribute(
+      'placeholder',
+      'Buscar modelos…'
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'No hay elementos que coincidan con la búsqueda.'
+    );
+
+    act(() => {
+      setAppLocale('en');
+    });
+    expect(screen.getByRole('status')).toHaveTextContent('No items match your search.');
   });
 });

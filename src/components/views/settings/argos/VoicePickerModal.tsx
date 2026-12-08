@@ -2,15 +2,26 @@ import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArgosOrb } from '../../../ArgosOrb';
 import {
+  loadOperatorConfig,
+  sanitizeArgosFigure,
+  type ArgosFigureId,
+} from '../../../../lib/operator/operatorConfig';
+import {
   VOICE_PRESETS,
   getVoicePalette,
   type VoicePreset,
 } from '../../../../lib/operator/config/voicePalettes';
+import { useMessages } from '../../../../lib/i18n';
+import {
+  VOICE_PRESET_TONE_KEY_BY_ID,
+  settingsVoiceArgosMessages,
+} from '../../../../lib/i18n/messages/settingsVoiceArgos';
 import './VoicePickerModal.css';
 
 export interface VoicePickerModalProps {
   isOpen: boolean;
   initialVoice?: string | null;
+  figure?: ArgosFigureId;
   volume?: number;
   onClose: () => void;
   onSelectVoice: (voiceName: string) => void;
@@ -105,12 +116,15 @@ const ChevronRightIcon: React.FC = () => (
 export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
   isOpen,
   initialVoice,
+  figure,
   volume = 1,
   onClose,
   onSelectVoice,
 }) => {
+  const { t } = useMessages(settingsVoiceArgosMessages);
   const titleId = useId();
   const subtitleId = useId();
+  const resolvedFigure = sanitizeArgosFigure(figure ?? loadOperatorConfig().persona?.figure);
 
   const [activeIndex, setActiveIndex] = useState<number>(() =>
     resolveInitialIndex(initialVoice)
@@ -360,6 +374,9 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
       ? 'voice-picker__identity--slide-prev'
       : '';
 
+  const activeToneKey = VOICE_PRESET_TONE_KEY_BY_ID[activePreset.id];
+  const activeToneLabel = activeToneKey ? t(activeToneKey) : activePreset.toneEs;
+
   return createPortal(
     <div
       className="voice-picker-backdrop"
@@ -381,17 +398,17 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
         <div className="voice-picker__header">
           <div className="voice-picker__heading">
             <h2 id={titleId} className="voice-picker__title">
-              Elegir voz de Argos
+              {t('voicePickerTitle')}
             </h2>
             <p id={subtitleId} className="voice-picker__subtitle">
-              Desliza con las flechas para escuchar la cadencia y color de cada perfil.
+              {t('voicePickerSubtitle')}
             </p>
           </div>
           <button
             type="button"
             className="voice-picker__close"
             onClick={handleDismiss}
-            aria-label="Cerrar selector de voz"
+            aria-label={t('voicePickerCloseAria')}
           >
             <CloseIcon />
           </button>
@@ -403,7 +420,7 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
               type="button"
               className="voice-picker__nav-btn"
               data-testid="voice-picker-prev"
-              aria-label="Voz anterior"
+              aria-label={t('voicePickerPrevAria')}
               onClick={() => selectIndex(activeIndex - 1, 'prev')}
             >
               <ChevronLeftIcon />
@@ -411,11 +428,11 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
 
             <div className="voice-picker__orb-wrap">
               <ArgosOrb
-                figure="plasma-orb"
+                figure={resolvedFigure}
                 size={140}
                 state={isPlayingPreview ? 'speaking' : 'listening'}
                 level={previewLevel}
-                ariaLabel={`Vista previa de voz ${activePreset.name}`}
+                ariaLabel={t('voicePickerOrbAria', { name: activePreset.name })}
               />
             </div>
 
@@ -423,7 +440,7 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
               type="button"
               className="voice-picker__nav-btn"
               data-testid="voice-picker-next"
-              aria-label="Siguiente voz"
+              aria-label={t('voicePickerNextAria')}
               onClick={() => selectIndex(activeIndex + 1, 'next')}
             >
               <ChevronRightIcon />
@@ -438,11 +455,11 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
               <h3 data-testid="voice-picker-name" className="voice-picker__name">
                 {activePreset.name}
               </h3>
-              <p className="voice-picker__tone">{activePreset.toneEs}</p>
+              <p className="voice-picker__tone">{activeToneLabel}</p>
             </div>
           </div>
 
-          <div className="voice-picker__dots" role="group" aria-label="Voces disponibles">
+          <div className="voice-picker__dots" role="group" aria-label={t('voicePickerDotsAria')}>
             {VOICE_PRESETS.map((preset, idx) => {
               const isSelected = idx === activeIndex;
               return (
@@ -450,7 +467,7 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
                   key={preset.id}
                   type="button"
                   data-testid={`voice-picker-dot-${preset.id}`}
-                  aria-label={`Seleccionar voz ${preset.name}`}
+                  aria-label={t('voicePickerDotAria', { name: preset.name })}
                   aria-pressed={isSelected}
                   className={[
                     'voice-picker__dot',
@@ -468,14 +485,14 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
         </div>
 
         <div className="voice-picker__footer">
-          <span className="voice-picker__hint">← / → para explorar · Enter para usar</span>
+          <span className="voice-picker__hint">{t('voicePickerHint')}</span>
           <div className="voice-picker__actions">
             <button
               type="button"
               className="secondary-button voice-picker__cancel-btn"
               onClick={handleDismiss}
             >
-              Cancelar
+              {t('cancel')}
             </button>
             <button
               type="button"
@@ -483,7 +500,7 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
               data-testid="voice-picker-use"
               onClick={handleConfirm}
             >
-              {`Usar ${activePreset.name}`}
+              {t('voicePickerUse', { name: activePreset.name })}
             </button>
           </div>
         </div>

@@ -1,4 +1,6 @@
 import React from 'react';
+import { getAppLocale, translate, type AppLocale } from '../../lib/i18n/core';
+import { sidebarNavigationMessages } from '../../lib/i18n/messages/sidebarNavigation';
 import type { ActiveSubagentSummary, Workspace, AgentProfile, ProviderSlashCommand } from '../../types';
 import type { RosterChildCandidate } from '../views/chat/threadInteraction';
 import type { ModRuntimeDataContext } from '../mods/DeclarativeModRenderer';
@@ -177,9 +179,12 @@ export interface AgentRailActivity {
   unreadCount?: number;
   needsYou?: boolean;
   needsYouCount?: number;
+  sensitiveApprovalCount?: number;
+  sensitiveModules?: string[];
   usageLimited?: boolean;
   usageLimitReason?: string;
   activeItemCount?: number;
+  pendingSuggestionsCount?: number;
   childRuns?: AgentRailChildRun[];
   atUnixMs?: number;
   line?: string;
@@ -272,10 +277,13 @@ function stripContractHeadings(text: string): string {
 export function formatAgentPurpose(
   agent: AgentProfile,
   activity?: { line?: string },
-  isInstalled: boolean = true
+  isInstalled: boolean = true,
+  locale: AppLocale = getAppLocale()
 ): string {
   const engineName = engineDisplayNames[agent.engine] || agent.engine;
-  if (!isInstalled) return `${engineName} not installed`;
+  if (!isInstalled) {
+    return translate(sidebarNavigationMessages, 'engineNotInstalled', { engine: engineName }, locale);
+  }
   const line = activity?.line?.trim() ?? '';
   if (line.length > 0 && !isNoisyActivityLine(line)) return line;
   const normalized = (agent.purpose || '').replace(/\r\n?/g, '\n').trim();
@@ -284,23 +292,45 @@ export function formatAgentPurpose(
     .map(stripContractHeadings)
     .filter(Boolean);
   const cleaned = sections[0] ?? stripContractHeadings(normalized);
-  if (cleaned.length === 0) return `Powered by ${engineName}`;
+  if (cleaned.length === 0) {
+    return translate(sidebarNavigationMessages, 'poweredByEngine', { engine: engineName }, locale);
+  }
   return cleaned.length > 120 ? `${cleaned.slice(0, 120)}…` : cleaned;
 }
 
-export function formatRelativeTime(atUnixMs: number, now: number = Date.now()): string {
+export function formatRelativeTime(
+  atUnixMs: number,
+  now: number = Date.now(),
+  locale: AppLocale = getAppLocale()
+): string {
   const diffSec = Math.max(0, Math.floor((now - atUnixMs) / 1000));
-  if (diffSec < 60) return 'now';
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h`;
-  return `${Math.floor(diffSec / 86400)}d`;
+  if (diffSec < 60) return translate(sidebarNavigationMessages, 'timeNow', undefined, locale);
+  if (diffSec < 3600) {
+    return translate(sidebarNavigationMessages, 'timeMinutes', { count: Math.floor(diffSec / 60) }, locale);
+  }
+  if (diffSec < 86400) {
+    return translate(sidebarNavigationMessages, 'timeHours', { count: Math.floor(diffSec / 3600) }, locale);
+  }
+  return translate(sidebarNavigationMessages, 'timeDays', { count: Math.floor(diffSec / 86400) }, locale);
 }
 
-export function formatThreadTrailing(thread: ChatThreadSummary, now: number = Date.now()): string {
-  if (thread.status === 'running') return 'Working';
-  if (thread.status === 'waiting') return 'Needs you';
-  if (thread.status === 'error') return 'Failed';
-  if (thread.hasContent === false) return 'Draft';
+export function formatThreadTrailing(
+  thread: ChatThreadSummary,
+  now: number = Date.now(),
+  locale: AppLocale = getAppLocale()
+): string {
+  if (thread.status === 'running') {
+    return translate(sidebarNavigationMessages, 'statusWorking', undefined, locale);
+  }
+  if (thread.status === 'waiting') {
+    return translate(sidebarNavigationMessages, 'statusNeedsYou', undefined, locale);
+  }
+  if (thread.status === 'error') {
+    return translate(sidebarNavigationMessages, 'statusFailed', undefined, locale);
+  }
+  if (thread.hasContent === false) {
+    return translate(sidebarNavigationMessages, 'statusDraft', undefined, locale);
+  }
   if (!thread.updatedAtUnixMs) return '';
-  return formatRelativeTime(thread.updatedAtUnixMs, now);
+  return formatRelativeTime(thread.updatedAtUnixMs, now, locale);
 }

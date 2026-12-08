@@ -866,6 +866,15 @@
   box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--status-running) 35%, transparent);
 }
 
+.entity-row__unread-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--status-running);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--status-running) 35%, transparent);
+}
+
 .chat-thread-row__dot.chat-thread-row__dot--warm {
   background: var(--status-idle);
   opacity: 0.45;

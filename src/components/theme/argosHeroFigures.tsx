@@ -1,5 +1,7 @@
 import React from 'react';
 import type { HeroCharacterId } from '../../lib/themeCustomizations';
+import { useMessages } from '../../lib/i18n';
+import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 import type {
   FigureMood,
   FigureReaction,
@@ -61,9 +63,18 @@ interface PackEyeGeometry {
   ry: number;
 }
 
+type ArgosAltKey =
+  | 'argosAltHoundProfile'
+  | 'argosAltPackAlpha'
+  | 'argosAltPackTracker'
+  | 'argosAltPackHunter'
+  | 'argosAltPackSentinel'
+  | 'argosAltPackArctic'
+  | 'argosAltPackWatcher';
+
 interface ArgosFigureSpec {
   src: string;
-  alt: string;
+  altKey: ArgosAltKey;
   kind:
     | 'hound-profile'
     | 'pack-alpha'
@@ -84,42 +95,42 @@ interface ArgosFigureSpec {
 const ARGOS_FIGURE_SPECS: Record<HeroCharacterId, ArgosFigureSpec> = {
   'argos-hound-profile': {
     src: '/assets/argos/argos-hound-profile.png',
-    alt: 'Argos Perfil · Sabueso Geométrico',
+    altKey: 'argosAltHoundProfile',
     kind: 'hound-profile',
   },
   'argos-pack-alpha': {
     src: '/assets/argos/argos-pack-alpha.png',
-    alt: 'Lobo Alfa · Perfil Editorial de La Manada',
+    altKey: 'argosAltPackAlpha',
     kind: 'pack-alpha',
     eye: { cx: 66.2, cy: 46.8, rx: 3.6, ry: 2.2 },
   },
   'argos-pack-tracker': {
     src: '/assets/argos/argos-pack-tracker.png',
-    alt: 'Galgo Rastreador · Perfil Editorial de La Manada',
+    altKey: 'argosAltPackTracker',
     kind: 'pack-tracker',
     eye: { cx: 65.4, cy: 32.2, rx: 3.8, ry: 2.3 },
   },
   'argos-pack-hunter': {
     src: '/assets/argos/argos-pack-hunter.png',
-    alt: 'Dóberman Cazador · Perfil Editorial de La Manada',
+    altKey: 'argosAltPackHunter',
     kind: 'pack-hunter',
     eye: { cx: 64.8, cy: 46.8, rx: 3.5, ry: 2.1 },
   },
   'argos-pack-sentinel': {
     src: '/assets/argos/argos-pack-sentinel.png',
-    alt: 'Pastor Centinela · Perfil Editorial de La Manada',
+    altKey: 'argosAltPackSentinel',
     kind: 'pack-sentinel',
     eye: { cx: 66.1, cy: 47.0, rx: 3.5, ry: 2.1 },
   },
   'argos-pack-arctic': {
     src: '/assets/argos/argos-pack-arctic.png',
-    alt: 'Lobo Ártico · Perfil Editorial de La Manada',
+    altKey: 'argosAltPackArctic',
     kind: 'pack-arctic',
     eye: { cx: 65.8, cy: 46.7, rx: 3.8, ry: 2.4 },
   },
   'argos-pack-watcher': {
     src: '/assets/argos/argos-pack-watcher.png',
-    alt: 'Lobo Vigía · Perfil Nocturno de La Manada',
+    altKey: 'argosAltPackWatcher',
     kind: 'pack-watcher',
     eye: { cx: 68.7, cy: 23.4, rx: 3.5, ry: 2.1 },
   },
@@ -397,6 +408,7 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
   reaction = 'idle',
   mood = 'idle',
 }) => {
+  const { t } = useMessages(rightDockChromeMessages);
   const flags = deriveExpressionFlags(status, voiceState, reaction, mood);
   const spec = ARGOS_FIGURE_SPECS[character] ?? ARGOS_FIGURE_SPECS['argos-hound-profile'];
   const lightColor = flags.isError
@@ -419,7 +431,7 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
 
         <div className="kite-hc__sculpture-frame">
           <img
-            alt={spec.alt}
+            alt={t(spec.altKey)}
             className="kite-hc__sculpture-img kite-hc__sentinel-finish--native"
             decoding="async"
             draggable={false}

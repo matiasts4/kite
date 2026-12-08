@@ -7,6 +7,8 @@ import {
   MessagesSquare,
   Search,
 } from 'lucide-react';
+import { useMessages } from '../../lib/i18n/react';
+import { sidebarNavigationMessages } from '../../lib/i18n/messages/sidebarNavigation';
 import type { WorkMode } from './types';
 import './sidebar-pro.css';
 
@@ -57,6 +59,8 @@ export const SidebarQuickNav: React.FC<SidebarQuickNavProps> = ({
   onOpenTemplates,
   onOpenRooms,
 }) => {
+  const { t } = useMessages(sidebarNavigationMessages);
+
   // Only Agent mode renders left quick-nav shortcuts; Thread owns its toolbar and Code tools live in Right Dock.
   if (mode !== 'agent') return null;
 
@@ -71,16 +75,16 @@ export const SidebarQuickNav: React.FC<SidebarQuickNavProps> = ({
         data-testid="sidebar-command-search"
         className="sidebar-quick-nav__search"
         onClick={() => onOpenCommandPalette?.()}
-        title={`Search commands (${shortcutLabel})`}
+        title={t('searchCommandsTitle', { shortcut: shortcutLabel })}
       >
         <Search size={13} aria-hidden="true" className="sidebar-quick-nav__search-icon" />
-        <span className="sidebar-quick-nav__search-label">Search…</span>
+        <span className="sidebar-quick-nav__search-label">{t('searchEllipsis')}</span>
         <kbd aria-hidden="true" className="sidebar-quick-nav__kbd">
           {shortcutLabel}
         </kbd>
       </button>
 
-      <nav aria-label="Agent quick navigation" className="sidebar-quick-nav__rows">
+      <nav aria-label={t('agentQuickNavAria')} className="sidebar-quick-nav__rows">
         <button
           type="button"
           className={`sidebar-quick-nav__item${
@@ -89,7 +93,7 @@ export const SidebarQuickNav: React.FC<SidebarQuickNavProps> = ({
           onClick={() => onOpenNeedsYou?.()}
         >
           <AlertCircle size={14} aria-hidden="true" className="sidebar-quick-nav__item-icon" />
-          <span className="sidebar-quick-nav__item-label">Needs You</span>
+          <span className="sidebar-quick-nav__item-label">{t('needsYou')}</span>
           {needsYouCount > 0 && (
             <span
               className="sidebar-quick-nav__badge sidebar-quick-nav__badge--amber"
@@ -102,7 +106,7 @@ export const SidebarQuickNav: React.FC<SidebarQuickNavProps> = ({
 
         <button
           type="button"
-          aria-label="Routines"
+          aria-label={t('routines')}
           aria-pressed={routinesActive}
           className={`sidebar-quick-nav__item sidebar__routines-button${
             routinesActive ? ' sidebar-quick-nav__item--active sidebar__routines-button--active' : ''
@@ -110,12 +114,12 @@ export const SidebarQuickNav: React.FC<SidebarQuickNavProps> = ({
           onClick={() => onOpenRoutines?.()}
         >
           <Clock size={14} aria-hidden="true" className="sidebar-quick-nav__item-icon" />
-          <span className="sidebar-quick-nav__item-label">Routines</span>
+          <span className="sidebar-quick-nav__item-label">{t('routines')}</span>
         </button>
 
         <button
           type="button"
-          aria-label="Campaigns"
+          aria-label={t('campaigns')}
           aria-pressed={campaignsActive}
           className={`sidebar-quick-nav__item${
             campaignsActive ? ' sidebar-quick-nav__item--active' : ''
@@ -123,7 +127,7 @@ export const SidebarQuickNav: React.FC<SidebarQuickNavProps> = ({
           onClick={() => onOpenCampaigns?.()}
         >
           <Compass size={14} aria-hidden="true" className="sidebar-quick-nav__item-icon" />
-          <span className="sidebar-quick-nav__item-label">Campaigns</span>
+          <span className="sidebar-quick-nav__item-label">{t('campaigns')}</span>
           {campaignsReadyCount > 0 && (
             <span
               className="sidebar-quick-nav__badge"
@@ -142,7 +146,7 @@ export const SidebarQuickNav: React.FC<SidebarQuickNavProps> = ({
           onClick={() => onOpenTemplates?.()}
         >
           <LayoutTemplate size={14} aria-hidden="true" className="sidebar-quick-nav__item-icon" />
-          <span className="sidebar-quick-nav__item-label">Templates</span>
+          <span className="sidebar-quick-nav__item-label">{t('templates')}</span>
         </button>
 
         <button
@@ -153,7 +157,7 @@ export const SidebarQuickNav: React.FC<SidebarQuickNavProps> = ({
           onClick={() => onOpenRooms?.()}
         >
           <MessagesSquare size={14} aria-hidden="true" className="sidebar-quick-nav__item-icon" />
-          <span className="sidebar-quick-nav__item-label">Group Rooms</span>
+          <span className="sidebar-quick-nav__item-label">{t('groupRooms')}</span>
           {groupRoomsCount > 0 && (
             <span
               className="sidebar-quick-nav__badge"

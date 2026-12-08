@@ -1,6 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import { CommandPaletteModal } from './CommandPaletteModal';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import {
   registerInstalledMod,
   resetModRegistryForTests,
@@ -265,7 +266,11 @@ describe('CommandPaletteModal', () => {
     expect(screen.queryAllByRole('option')).toHaveLength(0);
   });
 
-  it('dispatches OPEN_MARKETPLACE_EVENT when selecting Abrir Galería de Layouts y Mods', async () => {
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
+
+  it('dispatches OPEN_MARKETPLACE_EVENT when selecting Open Layouts & Mods Gallery and switches live between en and es', async () => {
     const { OPEN_MARKETPLACE_EVENT } = await import('../../lib/marketplaceNav');
     const onOpen = vi.fn();
     const onClose = vi.fn();
@@ -279,7 +284,16 @@ describe('CommandPaletteModal', () => {
         />
       );
       const input = screen.getByPlaceholderText(/Type a command/);
-      fireEvent.change(input, { target: { value: 'Abrir Galería' } });
+      fireEvent.change(input, { target: { value: 'Layouts & Mods' } });
+      expect(screen.getByRole('option', { name: /Open Layouts & Mods Gallery/i })).toBeInTheDocument();
+
+      // Switch locale live to Spanish without unmounting
+      fireEvent.change(input, { target: { value: '' } });
+      act(() => {
+        setAppLocale('es');
+      });
+      const esInput = screen.getByPlaceholderText(/Escribe un comando/);
+      fireEvent.change(esInput, { target: { value: 'Abrir Galería' } });
       fireEvent.click(screen.getByRole('option', { name: /Abrir Galería de Layouts y Mods/i }));
       expect(onOpen).toHaveBeenCalledTimes(1);
       expect(onClose).toHaveBeenCalledTimes(1);

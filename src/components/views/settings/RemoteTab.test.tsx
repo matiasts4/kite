@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import type {
   MobileUpdateStatus,
   RemoteGatewayStatus,
@@ -63,6 +64,8 @@ const INITIAL_DEVICES: RemotePairedDevice[] = [
 describe('RemoteTab', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.clear();
+    resetAppLocaleForTests();
     mockGetStatus.mockResolvedValue({ ...BASE_STATUS });
     mockListDevices.mockResolvedValue([...INITIAL_DEVICES]);
     mockConfigure.mockImplementation(async (opts) => ({
@@ -95,16 +98,20 @@ describe('RemoteTab', () => {
     }));
   });
 
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
+
   it('renders gateway status, paired devices, and enables gateway on toggle', async () => {
     const user = userEvent.setup();
     render(<RemoteTab />);
 
-    expect(await screen.findByText('Detenido')).toBeInTheDocument();
-    expect(screen.getByText(/Puerto configurado 17420/i)).toBeInTheDocument();
+    expect(await screen.findByText('Stopped')).toBeInTheDocument();
+    expect(screen.getByText(/Configured port 17420/i)).toBeInTheDocument();
     expect(screen.getByText('Pixel 9 Pro')).toBeInTheDocument();
     expect(screen.getByText('Android')).toBeInTheDocument();
 
-    const toggle = screen.getByRole('switch', { name: 'Habilitar gateway remoto' });
+    const toggle = screen.getByRole('switch', { name: 'Enable remote gateway' });
     expect(toggle).toHaveAttribute('aria-checked', 'false');
 
     await user.click(toggle);
@@ -112,7 +119,7 @@ describe('RemoteTab', () => {
     await waitFor(() => {
       expect(mockConfigure).toHaveBeenCalledWith({ enabled: true });
     });
-    expect(await screen.findByText('Activo')).toBeInTheDocument();
+    expect(await screen.findByText('Active')).toBeInTheDocument();
     expect(toggle).toHaveAttribute('aria-checked', 'true');
   });
 
@@ -126,13 +133,13 @@ describe('RemoteTab', () => {
     });
     render(<RemoteTab />);
 
-    expect(await screen.findByText(/2 clientes conectados/i)).toBeInTheDocument();
+    expect(await screen.findByText(/2 connected clients/i)).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Solo local' }));
-    const portField = screen.getByLabelText('Puerto TCP');
+    await user.click(screen.getByRole('button', { name: 'Local only' }));
+    const portField = screen.getByLabelText('TCP port');
     fireEvent.change(portField, { target: { value: '18420' } });
 
-    await user.click(screen.getByRole('button', { name: 'Guardar configuración' }));
+    await user.click(screen.getByRole('button', { name: 'Save settings' }));
 
     await waitFor(() => {
       expect(mockConfigure).toHaveBeenCalledWith({
@@ -141,12 +148,12 @@ describe('RemoteTab', () => {
         autoStart: false,
       });
     });
-    expect(await screen.findByText('Guardado')).toBeInTheDocument();
+    expect(await screen.findByText('Saved')).toBeInTheDocument();
 
     // Invalid port shows inline alert and does not call IPC
     fireEvent.change(portField, { target: { value: '80' } });
-    await user.click(screen.getByRole('button', { name: 'Guardar configuración' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(/1024 y 65535/i);
+    await user.click(screen.getByRole('button', { name: 'Save settings' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/1024 and 65535/i);
     expect(mockConfigure).toHaveBeenCalledTimes(1);
   });
 
@@ -166,39 +173,39 @@ describe('RemoteTab', () => {
     mockCreatePairing.mockResolvedValue(pairingSession);
 
     render(<RemoteTab />);
-    await screen.findByText('Detenido');
+    await screen.findByText('Stopped');
 
-    await user.click(screen.getByRole('button', { name: 'Generar código QR' }));
+    await user.click(screen.getByRole('button', { name: 'Generate QR code' }));
 
     await waitFor(() => {
       expect(mockConfigure).toHaveBeenCalledWith({ enabled: true });
     });
     expect(await screen.findByText('482910')).toBeInTheDocument();
-    const qrSvg = screen.getByRole('img', { name: /Código QR de emparejamiento/i });
+    const qrSvg = screen.getByRole('img', { name: /Remote pairing QR code/i });
     const pathEl = qrSvg.querySelector('path');
     expect(pathEl).not.toBeNull();
     expect(pathEl?.getAttribute('d')).toMatch(/^M\d+ \d+h1v1h-1z/);
 
-    expect(screen.getByText(/Expira en 04:\d\d/)).toBeInTheDocument();
+    expect(screen.getByText(/Expires in 04:\d\d/)).toBeInTheDocument();
     expect(screen.getAllByText('http://192.168.1.42:17420').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('http://100.64.0.9:17420').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('0123456789abcdef0123456789abcdef')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Copiar enlace' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Nuevo código' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Copy link' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'New code' })).toBeInTheDocument();
 
     const copyWriteSpy = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
       value: { writeText: copyWriteSpy },
     });
-    await user.click(screen.getByRole('button', { name: 'Copiar enlace' }));
+    await user.click(screen.getByRole('button', { name: 'Copy link' }));
     expect(copyWriteSpy).toHaveBeenCalledWith(pairingSession.uri);
-    expect(await screen.findByRole('button', { name: 'Enlace copiado' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Link copied' })).toBeInTheDocument();
 
     // Toggling off the gateway clears the active QR panel
-    await user.click(screen.getByRole('switch', { name: 'Habilitar gateway remoto' }));
+    await user.click(screen.getByRole('switch', { name: 'Enable remote gateway' }));
     await waitFor(() => {
-      expect(screen.queryByRole('img', { name: /Código QR de emparejamiento/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('img', { name: /Remote pairing QR code/i })).not.toBeInTheDocument();
     });
   });
 
@@ -208,7 +215,7 @@ describe('RemoteTab', () => {
 
     expect(await screen.findByText('Pixel 9 Pro')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Revocar Pixel 9 Pro' }));
+    await user.click(screen.getByRole('button', { name: 'Revoke Pixel 9 Pro' }));
 
     await waitFor(() => {
       expect(mockRevokeDevice).toHaveBeenCalledWith('dev-1');
@@ -216,7 +223,7 @@ describe('RemoteTab', () => {
     await waitFor(() => {
       expect(screen.queryByText('Pixel 9 Pro')).not.toBeInTheDocument();
     });
-    expect(screen.getByText('No hay dispositivos emparejados')).toBeInTheDocument();
+    expect(screen.getByText('No paired devices')).toBeInTheDocument();
   });
 
   it('displays visible inline error alert when IPC rejects', async () => {
@@ -229,11 +236,11 @@ describe('RemoteTab', () => {
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('Puerto 17420 ocupado por otro proceso');
 
-    await user.click(screen.getByRole('button', { name: 'Descartar' }));
+    await user.click(screen.getByRole('button', { name: 'Dismiss' }));
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 
     mockCreatePairing.mockRejectedValueOnce(new Error('El gateway remoto está deshabilitado'));
-    await user.click(screen.getByRole('button', { name: 'Generar código QR' }));
+    await user.click(screen.getByRole('button', { name: 'Generate QR code' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'El gateway remoto está deshabilitado'
     );
@@ -265,11 +272,11 @@ describe('RemoteTab', () => {
     render(<RemoteTab />);
 
     const updateSection = await screen.findByRole('region', {
-      name: 'Actualizaciones móviles (LAN)',
+      name: 'Mobile updates (LAN)',
     });
     const scoped = within(updateSection);
 
-    const badge = await scoped.findByText('Publicado');
+    const badge = await scoped.findByText('Published');
     expect(badge).toHaveAttribute('data-tone', 'running');
     expect(scoped.getByText(/v1\.4\.2 \(build 42\)/)).toBeInTheDocument();
     expect(scoped.getByText(/kite-mobile-v1\.4\.2\.apk/)).toBeInTheDocument();
@@ -288,11 +295,11 @@ describe('RemoteTab', () => {
     });
     const endpointRow = scoped.getByText('/mobile/app/latest.apk').closest('.remote-tab__url-row');
     expect(endpointRow).not.toBeNull();
-    await user.click(within(endpointRow as HTMLElement).getByRole('button', { name: 'Copiar' }));
+    await user.click(within(endpointRow as HTMLElement).getByRole('button', { name: 'Copy' }));
     expect(copyWriteSpy).toHaveBeenCalledWith('/mobile/app/latest.apk');
 
     const callsBeforeRefresh = mockGetStatus.mock.calls.length;
-    await user.click(scoped.getByRole('button', { name: 'Actualizar' }));
+    await user.click(scoped.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => {
       expect(mockGetStatus.mock.calls.length).toBeGreaterThan(callsBeforeRefresh);
     });
@@ -318,27 +325,27 @@ describe('RemoteTab', () => {
     render(<RemoteTab />);
 
     const updateSection = await screen.findByRole('region', {
-      name: 'Actualizaciones móviles (LAN)',
+      name: 'Mobile updates (LAN)',
     });
     const scoped = within(updateSection);
 
-    const badge = await scoped.findByText('Sin APK');
+    const badge = await scoped.findByText('No APK');
     expect(badge).toHaveAttribute('data-tone', 'neutral');
     expect(scoped.getByText(/npm run release:local/)).toBeInTheDocument();
     expect(scoped.getByText('C:\\Users\\PC\\.kite\\mobile-updates')).toBeInTheDocument();
     expect(scoped.queryByText('/mobile/app/latest.apk')).not.toBeInTheDocument();
   });
 
-  it('falls back to Sin APK state cleanly when mobileUpdate is omitted', async () => {
+  it('falls back to No APK state cleanly when mobileUpdate is omitted', async () => {
     render(<RemoteTab />);
 
     const updateSection = await screen.findByRole('region', {
-      name: 'Actualizaciones móviles (LAN)',
+      name: 'Mobile updates (LAN)',
     });
     const scoped = within(updateSection);
 
-    expect(await scoped.findByText('Sin APK')).toHaveAttribute('data-tone', 'neutral');
-    expect(scoped.queryByText('Carpeta del feed local')).not.toBeInTheDocument();
+    expect(await scoped.findByText('No APK')).toHaveAttribute('data-tone', 'neutral');
+    expect(scoped.queryByText('Local feed folder')).not.toBeInTheDocument();
   });
 
   it('copies feedDir via clipboard and falls back cleanly when clipboard API is unavailable', async () => {
@@ -363,7 +370,7 @@ describe('RemoteTab', () => {
     render(<RemoteTab />);
 
     const updateSection = await screen.findByRole('region', {
-      name: 'Actualizaciones móviles (LAN)',
+      name: 'Mobile updates (LAN)',
     });
     const feedDirNode = await within(updateSection).findByText(feedDir);
     const feedRow = feedDirNode.closest('.remote-tab__url-row');
@@ -375,12 +382,12 @@ describe('RemoteTab', () => {
       value: { writeText: copyWriteSpy },
     });
 
-    const copyBtn = within(feedRow as HTMLElement).getByRole('button', { name: 'Copiar' });
+    const copyBtn = within(feedRow as HTMLElement).getByRole('button', { name: 'Copy' });
     await user.click(copyBtn);
 
     expect(copyWriteSpy).toHaveBeenCalledWith(feedDir);
     expect(
-      await within(feedRow as HTMLElement).findByRole('button', { name: 'Copiado' })
+      await within(feedRow as HTMLElement).findByRole('button', { name: 'Copied' })
     ).toBeInTheDocument();
 
     // Also verify clean fallback when navigator.clipboard is unavailable
@@ -388,22 +395,22 @@ describe('RemoteTab', () => {
       configurable: true,
       value: undefined,
     });
-    fireEvent.click(within(feedRow as HTMLElement).getByRole('button', { name: 'Copiado' }));
+    fireEvent.click(within(feedRow as HTMLElement).getByRole('button', { name: 'Copied' }));
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(
-      within(feedRow as HTMLElement).getByRole('button', { name: 'Copiado' })
+      within(feedRow as HTMLElement).getByRole('button', { name: 'Copied' })
     ).toBeInTheDocument();
   });
 
-  it('shows Tailscale install guidance when CLI is missing and refreshes on Verificar', async () => {
+  it('shows Tailscale install guidance when CLI is missing and refreshes on Check', async () => {
     const user = userEvent.setup();
     render(<RemoteTab />);
 
     const tsSection = await screen.findByRole('region', {
-      name: 'Acceso externo (Tailscale)',
+      name: 'External access (Tailscale)',
     });
     const scoped = within(tsSection);
-    expect(scoped.getByText('No instalado')).toHaveAttribute('data-tone', 'warning');
+    expect(scoped.getByText('Not installed')).toHaveAttribute('data-tone', 'warning');
     expect(scoped.getByText('winget install Tailscale.Tailscale')).toBeInTheDocument();
 
     mockGetTailscaleStatus.mockResolvedValueOnce({
@@ -423,11 +430,11 @@ describe('RemoteTab', () => {
       lastError: null,
     });
 
-    await user.click(scoped.getByRole('button', { name: 'Verificar' }));
+    await user.click(scoped.getByRole('button', { name: 'Check' }));
     await waitFor(() => {
       expect(mockGetTailscaleStatus).toHaveBeenCalledWith(true);
     });
-    expect(await scoped.findByText('Sesión pendiente')).toBeInTheDocument();
+    expect(await scoped.findByText('Pending login')).toBeInTheDocument();
   });
 
   it('switches Tailscale mode to Funnel, renders approvalUrl, and saves/clears publicUrl', async () => {
@@ -472,32 +479,32 @@ describe('RemoteTab', () => {
 
     render(<RemoteTab />);
     const tsSection = await screen.findByRole('region', {
-      name: 'Acceso externo (Tailscale)',
+      name: 'External access (Tailscale)',
     });
     const scoped = within(tsSection);
 
-    expect(await scoped.findByText('VPN privada')).toBeInTheDocument();
+    expect(await scoped.findByText('Private VPN')).toBeInTheDocument();
     expect(scoped.getByText(/100\.88\.14\.9/)).toBeInTheDocument();
     expect(scoped.getByText(/desktop-kite\.tail1234\.ts\.net/)).toBeInTheDocument();
     expect(
       scoped.getByText('https://login.tailscale.com/f/funnel?node=n12345')
     ).toBeInTheDocument();
 
-    await user.click(scoped.getByRole('button', { name: 'Funnel (HTTPS público)' }));
+    await user.click(scoped.getByRole('button', { name: 'Funnel (public HTTPS)' }));
     await waitFor(() => {
       expect(mockConfigureTailscale).toHaveBeenCalledWith('funnel');
     });
-    expect(await scoped.findByText('Funnel público')).toBeInTheDocument();
+    expect(await scoped.findByText('Public Funnel')).toBeInTheDocument();
     expect(
       scoped.getByText('https://desktop-kite.tail1234.ts.net')
     ).toBeInTheDocument();
 
-    const publicUrlField = scoped.getByLabelText('URL fija externa (opcional)');
+    const publicUrlField = scoped.getByLabelText('External fixed URL (optional)');
     expect(publicUrlField).toHaveValue('https://existing.tail1234.ts.net');
     fireEvent.change(publicUrlField, {
       target: { value: 'https://custom-kite.tail1234.ts.net' },
     });
-    await user.click(scoped.getByRole('button', { name: 'Guardar URL' }));
+    await user.click(scoped.getByRole('button', { name: 'Save URL' }));
     await waitFor(() => {
       expect(mockConfigure).toHaveBeenCalledWith({
         publicUrl: 'https://custom-kite.tail1234.ts.net',
@@ -505,9 +512,31 @@ describe('RemoteTab', () => {
     });
 
     fireEvent.change(publicUrlField, { target: { value: '' } });
-    await user.click(scoped.getByRole('button', { name: 'Guardar URL' }));
+    await user.click(scoped.getByRole('button', { name: 'Save URL' }));
     await waitFor(() => {
       expect(mockConfigure).toHaveBeenCalledWith({ publicUrl: '' });
     });
+  });
+
+  it('switches RemoteTab copy live between English and Spanish', async () => {
+    render(<RemoteTab />);
+
+    expect(await screen.findByText('Remote Gateway')).toBeInTheDocument();
+    expect(screen.getByText('Stopped')).toBeInTheDocument();
+    expect(screen.getByText('Network settings')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Gateway Remoto')).toBeInTheDocument();
+    expect(screen.getByText('Detenido')).toBeInTheDocument();
+    expect(screen.getByText('Configuración de red')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('Remote Gateway')).toBeInTheDocument();
   });
 });

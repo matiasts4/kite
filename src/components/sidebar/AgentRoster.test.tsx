@@ -1,6 +1,8 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import { AgentRoster } from './AgentRoster';
+import { mergeAgentRailActivity } from './agentRailHelpers';
 import { formatAgentPurpose } from './types';
 import type { AgentProfile } from '../../types';
 
@@ -17,8 +19,13 @@ const makeAgent = (overrides: Partial<AgentProfile> = {}): AgentProfile => ({
 });
 
 describe('AgentRoster live activity indicators', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests('en');
+  });
+
   afterEach(() => {
     cleanup();
+    resetAppLocaleForTests();
   });
 
   it('displays running count and needs-you badges from railActivity', () => {
@@ -205,5 +212,183 @@ describe('AgentRoster live activity indicators', () => {
     fireEvent.click(toggleRooms);
     expect(toggleRooms).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByText('Architecture Sync')).not.toBeInTheDocument();
+  });
+
+  it('shows pendingSuggestionsCount badge and hover summary when not superseded, and preserves it in mergeAgentRailActivity', () => {
+    const agents = [
+      makeAgent({ id: 'agent-prop', name: 'Proposer' }),
+      makeAgent({ id: 'agent-wait', name: 'Waiter' }),
+      makeAgent({ id: 'agent-run', name: 'Runner' }),
+    ];
+
+    const merged = mergeAgentRailActivity(
+      { 'agent-prop': { pendingSuggestionsCount: 1 } },
+      { 'agent-prop': { pendingSuggestionsCount: 3 } },
+    );
+    expect(merged['agent-prop']?.pendingSuggestionsCount).toBe(3);
+
+    render(
+      <AgentRoster
+        agents={agents}
+        selectedAgentId={null}
+        onSelectAgent={vi.fn()}
+        onNewAgent={vi.fn()}
+        railActivity={{
+          'agent-prop': { runningCount: 0, needsYou: false, pendingSuggestionsCount: 2 },
+          'agent-wait': { runningCount: 0, needsYou: true, pendingSuggestionsCount: 4 },
+          'agent-run': { runningCount: 1, needsYou: false, pendingSuggestionsCount: 5 },
+        }}
+      />
+    );
+
+    const badges = screen.getAllByTestId('agent-roster-suggestions-badge');
+    expect(badges).toHaveLength(1);
+    expect(badges[0]).toHaveTextContent('2 new');
+    expect(screen.getByText('2 proposals')).toBeInTheDocument();
+    expect(screen.getByText('Needs you')).toBeInTheDocument();
+  });
+
+  it('prioritizes sensitive approval badges with module hover summary above passive proposals and merges them cleanly', () => {
+    const merged = mergeAgentRailActivity(
+      {
+        'agent-sec': {
+          sensitiveApprovalCount: 1,
+          sensitiveModules: ['Swarm'],
+        },
+      },
+      {
+        'agent-sec': {
+          sensitiveApprovalCount: 2,
+          sensitiveModules: ['Chat'],
+          pendingSuggestionsCount: 3,
+        },
+      },
+    );
+    expect(merged['agent-sec']?.sensitiveApprovalCount).toBe(2);
+    expect(merged['agent-sec']?.sensitiveModules).toEqual(['Swarm', 'Chat']);
+
+    const agents = [
+      makeAgent({ id: 'agent-swarm', name: 'Swarm Guard' }),
+      makeAgent({ id: 'agent-multi', name: 'Multi Guard' }),
+    ];
+
+    render(
+      <AgentRoster
+        agents={agents}
+        selectedAgentId={null}
+        onSelectAgent={vi.fn()}
+        onNewAgent={vi.fn()}
+        railActivity={{
+          'agent-swarm': {
+            runningCount: 0,
+            needsYou: true,
+            needsYouCount: 1,
+            sensitiveApprovalCount: 1,
+            sensitiveModules: ['Swarm'],
+            pendingSuggestionsCount: 4,
+          },
+          'agent-multi': {
+            runningCount: 0,
+            needsYou: true,
+            needsYouCount: 3,
+            sensitiveApprovalCount: 2,
+            sensitiveModules: ['Swarm', 'Chat'],
+          },
+        }}
+      />,
+    );
+
+    const approvalBadges = screen.getAllByTestId('agent-roster-approval-badge');
+    expect(approvalBadges).toHaveLength(2);
+    expect(approvalBadges[0]).toHaveTextContent('Approval');
+    expect(approvalBadges[0]).toHaveAttribute('title', '1 sensitive approval · Swarm');
+    expect(approvalBadges[1]).toHaveTextContent('Approval (2)');
+    expect(screen.getByText(/1 sensitive approval · Swarm/)).toBeInTheDocument();
+    expect(screen.getByText(/2 sensitive approvals · Swarm, Chat/)).toBeInTheDocument();
+    expect(screen.queryByTestId('agent-roster-suggestions-badge')).not.toBeInTheDocument();
+    expect(screen.getByText('Needs you')).toBeInTheDocument();
+  });
+
+  it('renders green unread dot alongside proposals for idle unread agents and hides it while running', () => {
+    const agents = [
+      makeAgent({ id: 'agent-unread', name: 'Product Owner' }),
+      makeAgent({ id: 'agent-running-unread', name: 'Ship Guard' }),
+    ];
+
+    render(
+      <AgentRoster
+        agents={agents}
+        selectedAgentId={null}
+        onSelectAgent={vi.fn()}
+        onNewAgent={vi.fn()}
+        railActivity={{
+          'agent-unread': {
+            runningCount: 0,
+            needsYou: false,
+            unreadCount: 2,
+            pendingSuggestionsCount: 1,
+          },
+          'agent-running-unread': {
+            runningCount: 1,
+            needsYou: false,
+            unreadCount: 3,
+          },
+        }}
+      />,
+    );
+
+    const dots = screen.getAllByTestId('agent-roster-unread-dot');
+    expect(dots).toHaveLength(1);
+    expect(dots[0]).toHaveAttribute('title', '2 unread replies');
+    expect(screen.getByTestId('agent-roster-suggestions-badge')).toHaveTextContent('1 new');
+    expect(screen.getByText(/2 unread replies/)).toBeInTheDocument();
+  });
+
+  it('switches AgentRoster labels, status badges, and hover summaries live between en and es', () => {
+    const agents = [
+      makeAgent({ id: 'a-pin', name: 'Pinned Lead', pinned: true }),
+      makeAgent({ id: 'a-wait', name: 'Waiter', pinned: false }),
+      makeAgent({ id: 'a-unread', name: 'Reader', pinned: false }),
+    ];
+
+    render(
+      <AgentRoster
+        agents={agents}
+        selectedAgentId={null}
+        onSelectAgent={vi.fn()}
+        onNewAgent={vi.fn()}
+        groupRooms={[{ id: 'r-1', name: 'Core Sync', memberAgentIds: ['a-pin'] }]}
+        onNewGroupRoom={vi.fn()}
+        railActivity={{
+          'a-wait': { runningCount: 0, needsYou: true },
+          'a-unread': { runningCount: 0, unreadCount: 2, pendingSuggestionsCount: 1 },
+        }}
+      />
+    );
+
+    expect(screen.getByText('Pinned')).toBeInTheDocument();
+    expect(screen.getByText('Agents')).toBeInTheDocument();
+    expect(screen.getByText('Needs you')).toBeInTheDocument();
+    expect(screen.getByText('Group Rooms')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-roster-unread-dot')).toHaveAttribute('title', '2 unread replies');
+    expect(screen.getByTestId('agent-roster-suggestions-badge')).toHaveTextContent('1 new');
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Fijados')).toBeInTheDocument();
+    expect(screen.getByText('Agentes')).toBeInTheDocument();
+    expect(screen.getByText('Requiere tu atención')).toBeInTheDocument();
+    expect(screen.getByText('Salas grupales')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-roster-unread-dot')).toHaveAttribute('title', '2 respuestas sin leer');
+    expect(screen.getByTestId('agent-roster-suggestions-badge')).toHaveTextContent('1 nueva');
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('Pinned')).toBeInTheDocument();
+    expect(screen.getByText('Needs you')).toBeInTheDocument();
   });
 });

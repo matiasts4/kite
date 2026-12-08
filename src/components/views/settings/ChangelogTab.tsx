@@ -12,6 +12,8 @@ import {
 import type { UpdateCheckResult } from './types';
 import { CURRENT_APP_VERSION } from '../../../hooks/useAppUpdater';
 import { getReleases, type ReleaseItem, type ReleaseNote } from '../../../lib/changelogData';
+import { useMessages } from '../../../lib/i18n';
+import { settingsCoreMessages } from '../../../lib/i18n/messages/settingsCore';
 
 export { KITE_RELEASES as RELEASES } from '../../../lib/changelogData';
 
@@ -34,6 +36,7 @@ export const ChangelogTab: React.FC<ChangelogTabProps> = ({
   onCheckUpdate,
   onUpdateAndRestart,
 }) => {
+  const { t } = useMessages(settingsCoreMessages);
   const reduceMotion = useReducedMotion();
   const releases: ReleaseNote[] = useMemo(
     () => getReleases(currentVersion, updateInfo),
@@ -78,11 +81,26 @@ export const ChangelogTab: React.FC<ChangelogTabProps> = ({
     }
   };
 
+  const getKindLabel = (kind: ReleaseItem['kind']) => {
+    switch (kind) {
+      case 'added':
+        return t('releaseKindAdded');
+      case 'changed':
+        return t('releaseKindChanged');
+      case 'fixed':
+        return t('releaseKindFixed');
+      case 'security':
+        return t('releaseKindSecurity');
+      default:
+        return kind;
+    }
+  };
+
   return (
     <>
       {/* 1. Current Version & Update Status */}
       <section className="settings-group">
-        <h2 className="settings-group__title">Estado de la versión</h2>
+        <h2 className="settings-group__title">{t('changelogVersionStatusSection')}</h2>
         <div className="ui-card">
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
@@ -93,11 +111,11 @@ export const ChangelogTab: React.FC<ChangelogTabProps> = ({
                     {updateError}
                   </span>
                 ) : updateInfo?.available ? (
-                  `Versión ${updateInfo.version} disponible para descargar e instalar.`
+                  t('changelogUpdateAvailable', { version: updateInfo.version ?? '' })
                 ) : updateChecked ? (
-                  `Kite Code v${currentVersion} está actualizado a la última versión.`
+                  t('changelogUpdateUpToDate', { version: currentVersion })
                 ) : (
-                  `Ejecutando Kite Code v${currentVersion} en runtime nativo autónomo.`
+                  t('changelogStandaloneRuntime', { version: currentVersion })
                 )}
               </p>
             </div>
@@ -116,7 +134,7 @@ export const ChangelogTab: React.FC<ChangelogTabProps> = ({
                     alignItems: 'center',
                   }}
                 >
-                  Actualizar y reiniciar
+                  {t('aboutUpdateAndRestart')}
                 </button>
               )}
               <button
@@ -136,10 +154,10 @@ export const ChangelogTab: React.FC<ChangelogTabProps> = ({
                 {isCheckingUpdate ? (
                   <>
                     <RefreshCwIcon className="animate-spin" size={13} />
-                    Buscando…
+                    {t('checkingUpdates')}
                   </>
                 ) : (
-                  'Buscar actualizaciones'
+                  t('checkForUpdates')
                 )}
               </button>
             </div>
@@ -177,7 +195,7 @@ export const ChangelogTab: React.FC<ChangelogTabProps> = ({
                   data-tone="running"
                   style={{ fontSize: '11px', padding: '1px 8px' }}
                 >
-                  Instalada
+                  {t('releaseInstalled')}
                 </span>
               )}
               {rel.isIncoming && (
@@ -189,7 +207,7 @@ export const ChangelogTab: React.FC<ChangelogTabProps> = ({
                     padding: '1px 8px',
                   }}
                 >
-                  Disponible
+                  {t('releaseAvailable')}
                 </span>
               )}
             </div>
@@ -203,7 +221,7 @@ export const ChangelogTab: React.FC<ChangelogTabProps> = ({
                   className="whats-new__item"
                   style={{ '--kind-ink': `var(${getKindColorVar(item.kind)})` } as React.CSSProperties}
                 >
-                  <span className="whats-new__tile" title={item.kind}>
+                  <span className="whats-new__tile" title={getKindLabel(item.kind)}>
                     {renderKindIcon(item.kind)}
                   </span>
                   <span className="whats-new__text">{item.description}</span>
@@ -223,7 +241,7 @@ export const ChangelogTab: React.FC<ChangelogTabProps> = ({
                 setVisibleCount((count) => Math.min(releases.length, count + revealStep))
               }
             >
-              {`Mostrar versiones anteriores (${remaining} restantes)`}
+              {t('changelogShowEarlier', { remaining })}
             </button>
           ) : null}
           {visibleCount > initialVisible ? (
@@ -232,7 +250,7 @@ export const ChangelogTab: React.FC<ChangelogTabProps> = ({
               className="settings-control ui-button"
               onClick={() => setVisibleCount(initialVisible)}
             >
-              Contraer historial
+              {t('changelogCollapseHistory')}
             </button>
           ) : null}
         </div>

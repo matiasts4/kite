@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useMessages } from '../../lib/i18n';
+import { modsSecondaryAndArgosUiMessages } from '../../lib/i18n/messages/modsSecondaryAndArgosUi';
 import './color-picker-popover.css';
 
 export interface HsvColor {
@@ -143,6 +145,7 @@ export const ColorPickerPopover: React.FC<ColorPickerPopoverProps> = ({
   id,
   className = '',
 }) => {
+  const { t } = useMessages(modsSecondaryAndArgosUiMessages);
   const safeHex = normalizeHexColor(value) ?? '#4ade80';
   const [open, setOpen] = useState(false);
   const [hsv, setHsv] = useState<HsvColor>(() => hexToHsv(safeHex));
@@ -310,7 +313,7 @@ export const ColorPickerPopover: React.FC<ColorPickerPopoverProps> = ({
     >
       <div
         ref={padRef}
-        aria-label="Saturación y brillo"
+        aria-label={t('colorSaturationBrightness')}
         className="kite-color-popover__pad"
         onPointerDown={handlePadPointerDown}
         onPointerMove={handlePadPointerMove}
@@ -332,7 +335,7 @@ export const ColorPickerPopover: React.FC<ColorPickerPopoverProps> = ({
 
       <div className="kite-color-popover__hue-row">
         <input
-          aria-label="Tono"
+          aria-label={t('colorHue')}
           className="kite-color-popover__hue"
           max={360}
           min={0}
@@ -342,14 +345,14 @@ export const ColorPickerPopover: React.FC<ColorPickerPopoverProps> = ({
         />
       </div>
 
-      <div className="kite-color-popover__swatches" role="group" aria-label="Colores rápidos">
+      <div className="kite-color-popover__swatches" role="group" aria-label={t('colorQuickPresets')}>
         {presets.map((presetHex) => {
           const normalizedPreset = normalizeHexColor(presetHex) ?? presetHex;
           const isSelected = normalizedPreset === safeHex;
           return (
             <button
               key={normalizedPreset}
-              aria-label={`Elegir ${normalizedPreset}`}
+              aria-label={t('colorPickPreset', { color: normalizedPreset })}
               aria-pressed={isSelected}
               className="kite-color-popover__swatch"
               onClick={() => {
@@ -377,7 +380,7 @@ export const ColorPickerPopover: React.FC<ColorPickerPopoverProps> = ({
           style={{ '--swatch-color': safeHex } as React.CSSProperties}
         />
         <input
-          aria-label="Código hexadecimal"
+          aria-label={t('colorHexCode')}
           className="kite-color-popover__hex-input"
           maxLength={7}
           onBlur={handleHexCommit}

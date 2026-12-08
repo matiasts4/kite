@@ -1,4 +1,6 @@
 import React, { useId, useRef } from 'react';
+import { useMessages } from '../../lib/i18n';
+import { modsSecondaryAndArgosUiMessages } from '../../lib/i18n/messages/modsSecondaryAndArgosUi';
 import './primitives.css';
 
 export type TabsSize = 'sm' | 'md';
@@ -15,7 +17,7 @@ export interface TabsProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'o
   items: TabItem[];
   value: string;
   onChange: (id: string) => void;
-  ariaLabel: string;
+  ariaLabel?: string;
   size?: TabsSize;
 }
 
@@ -28,6 +30,8 @@ export const Tabs: React.FC<TabsProps> = ({
   className = '',
   ...rest
 }) => {
+  const { t } = useMessages(modsSecondaryAndArgosUiMessages);
+  const resolvedAriaLabel = ariaLabel ?? t('tabsDefaultAriaLabel');
   const baseId = useId();
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const activeItem = items.find((item) => item.id === value);
@@ -64,7 +68,7 @@ export const Tabs: React.FC<TabsProps> = ({
 
   return (
     <div className={['kite-tabs', className].filter(Boolean).join(' ')} {...rest}>
-      <div role="tablist" aria-label={ariaLabel} className="kite-tabs__list">
+      <div role="tablist" aria-label={resolvedAriaLabel} className="kite-tabs__list">
         {items.map((item, idx) => {
           const isSelected = item.id === value;
           const tabId = `${baseId}-tab-${item.id}`;

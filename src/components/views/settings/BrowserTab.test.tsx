@@ -1,6 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { BrowserTab } from './BrowserTab';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 const ipcMocks = vi.hoisted(() => ({
   isTauriEnvironment: vi.fn(() => true),
@@ -24,6 +25,7 @@ describe('Settings BrowserTab', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    resetAppLocaleForTests();
     ipcMocks.isTauriEnvironment.mockReturnValue(true);
     ipcMocks.getBrowserPolicy.mockResolvedValue({
       ok: true,
@@ -106,7 +108,34 @@ describe('Settings BrowserTab', () => {
     fireEvent.click(screen.getByTestId('browser-clear-session-btn'));
     await waitFor(() => {
       expect(ipcMocks.clearBrowserSessionData).toHaveBeenCalledTimes(1);
-      expect(screen.getByTestId('browser-settings-notice')).toHaveTextContent('2 pestaña(s)');
+      expect(screen.getByTestId('browser-settings-notice')).toHaveTextContent('2 tab(s)');
     });
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
+
+  it('switches copy live between English and Spanish', async () => {
+    render(<BrowserTab />);
+
+    await waitFor(() => {
+      expect(ipcMocks.getBrowserPolicy).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByText('Behavior & links')).toBeInTheDocument();
+    expect(screen.getByText('Domain rules (navigation & actuation)')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Comportamiento y enlaces')).toBeInTheDocument();
+    expect(screen.getByText('Reglas de dominios (navegación y actuación)')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    expect(screen.getByText('Behavior & links')).toBeInTheDocument();
   });
 });

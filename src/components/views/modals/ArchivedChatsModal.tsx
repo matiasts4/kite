@@ -7,6 +7,8 @@ import {
 } from '../../../lib/ipc';
 import { Sheet } from '../../ui/Sheet';
 import { BrandLogo } from '../../ui/BrandLogo';
+import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { ticketsPromptsWorkspacesMessages } from '../../../lib/i18n/messages/ticketsPromptsWorkspaces';
 import './archivedChats.css';
 
 export type { ArchivedChatSummary };
@@ -113,26 +115,35 @@ const CloseIcon: React.FC<{ size?: number; className?: string }> = ({ size = 11,
   </svg>
 );
 
-function formatArchiveDate(unixMs: number): string {
+function formatArchiveDate(unixMs: number, locale: AppLocale): string {
   if (!unixMs) return '';
   const date = new Date(unixMs);
-  return date.toLocaleDateString(undefined, {
+  return date.toLocaleDateString(locale === 'es' ? 'es' : 'en-US', {
     month: 'short',
     day: 'numeric',
     year: date.getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined,
   });
 }
 
-function formatExpiry(expiresAtUnixMs: number): { text: string; isExpired: boolean } {
+function formatExpiry(expiresAtUnixMs: number, locale: AppLocale): { text: string; isExpired: boolean } {
   const diffMs = expiresAtUnixMs - Date.now();
   if (diffMs <= 0) {
-    return { text: 'Expired', isExpired: true };
+    return {
+      text: translate(ticketsPromptsWorkspacesMessages, 'archivedExpired', undefined, locale),
+      isExpired: true,
+    };
   }
   const days = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
   if (days <= 1) {
-    return { text: 'Expires today', isExpired: false };
+    return {
+      text: translate(ticketsPromptsWorkspacesMessages, 'archivedExpiresToday', undefined, locale),
+      isExpired: false,
+    };
   }
-  return { text: `Expires in ${days} days`, isExpired: false };
+  return {
+    text: translate(ticketsPromptsWorkspacesMessages, 'archivedExpiresInDays', { days }, locale),
+    isExpired: false,
+  };
 }
 
 export const ArchivedChatsModal: React.FC<ArchivedChatsModalProps> = ({
@@ -141,6 +152,7 @@ export const ArchivedChatsModal: React.FC<ArchivedChatsModalProps> = ({
   profileId = null,
   onRestored,
 }) => {
+  const { locale, t } = useMessages(ticketsPromptsWorkspacesMessages);
   const [chats, setChats] = useState<ArchivedChatSummary[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [busy, setBusy] = useState<boolean>(false);
@@ -164,7 +176,7 @@ export const ArchivedChatsModal: React.FC<ArchivedChatsModalProps> = ({
     } catch (err: unknown) {
       if (reqSeqRef.current === seq) {
         console.error('[ArchivedChatsModal] list_archived_chats error:', err);
-        setError('Archived chats could not be loaded. Try again.');
+        setError(translate(ticketsPromptsWorkspacesMessages, 'archivedLoadError'));
       }
     } finally {
       if (reqSeqRef.current === seq) {
@@ -199,7 +211,7 @@ export const ArchivedChatsModal: React.FC<ArchivedChatsModalProps> = ({
       }
     } catch (err: unknown) {
       console.error('[ArchivedChatsModal] restore error:', err);
-      setError('The chat could not be restored. It may have expired. Refresh and try again.');
+      setError(t('archivedRestoreError'));
     } finally {
       setBusy(false);
     }
@@ -216,7 +228,7 @@ export const ArchivedChatsModal: React.FC<ArchivedChatsModalProps> = ({
       window.dispatchEvent(new CustomEvent('kite:threads-changed'));
     } catch (err: unknown) {
       console.error('[ArchivedChatsModal] purge error:', err);
-      setError('The chat could not be deleted permanently. Refresh and try again.');
+      setError(t('archivedPurgeError'));
     } finally {
       setBusy(false);
     }
@@ -236,12 +248,12 @@ export const ArchivedChatsModal: React.FC<ArchivedChatsModalProps> = ({
   return (
     <Sheet
       open={isOpen}
-      title="Archived chats"
-      description="Archived conversations are retained for 30 days before being permanently removed."
+      title={t('archivedTitle')}
+      description={t('archivedDescription')}
       width={580}
       onCancel={onClose}
       secondary={{
-        label: 'Done',
+        label: t('commonDone'),
         onClick: onClose,
         disabled: busy,
       }}
@@ -257,7 +269,7 @@ export const ArchivedChatsModal: React.FC<ArchivedChatsModalProps> = ({
               onClick={() => setRefreshKey((k) => k + 1)}
             >
               <RefreshIcon size={12} />
-              <span>Retry</span>
+              <span>{t('commonRetry')}</span>
             </button>
           </div>
         )}
@@ -270,17 +282,17 @@ export const ArchivedChatsModal: React.FC<ArchivedChatsModalProps> = ({
             <input
               type="search"
               className="archived-chats__search-input"
-              placeholder="Search archived chats…"
+              placeholder={t('archivedSearchPlaceholder')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              aria-label="Search archived chats"
+              aria-label={t('archivedSearchAria')}
             />
             {searchQuery && (
               <button
                 type="button"
                 className="archived-chats__search-clear"
                 onClick={() => setSearchQuery('')}
-                aria-label="Clear search query"
+                aria-label={t('archivedClearSearchAria')}
               >
                 <CloseIcon size={10} />
               </button>
@@ -292,46 +304,48 @@ export const ArchivedChatsModal: React.FC<ArchivedChatsModalProps> = ({
             className="secondary-button archived-chats__refresh-btn"
             disabled={loading || busy}
             onClick={() => setRefreshKey((k) => k + 1)}
-            title="Refresh archived chats list"
-            aria-label="Refresh list"
+            title={t('archivedRefreshTitle')}
+            aria-label={t('archivedRefreshAria')}
           >
             <RefreshIcon size={12} />
-            <span>Refresh</span>
+            <span>{t('commonRefresh')}</span>
           </button>
 
           {chats.length > 0 && (
-            <span className="archived-chats__count-pill" aria-label={`${chats.length} archived chats`}>
-              {searchQuery ? `${filteredChats.length} of ${chats.length}` : `${chats.length} chats`}
+            <span className="archived-chats__count-pill" aria-label={t('archivedCountAria', { count: chats.length })}>
+              {searchQuery
+                ? t('archivedCountFiltered', { filtered: filteredChats.length, total: chats.length })
+                : t('archivedCountTotal', { count: chats.length })}
             </span>
           )}
         </div>
 
         {loading ? (
           <div className="archived-chats__empty" role="status">
-            <p className="archived-chats__empty-desc">Loading archived conversations…</p>
+            <p className="archived-chats__empty-desc">{t('archivedLoading')}</p>
           </div>
         ) : chats.length === 0 && !error ? (
           <div className="archived-chats__empty">
             <div className="archived-chats__empty-icon" aria-hidden="true">
               <ArchiveEmptyIcon size={20} />
             </div>
-            <h4 className="archived-chats__empty-title">No archived conversations</h4>
+            <h4 className="archived-chats__empty-title">{t('archivedEmptyTitle')}</h4>
             <p className="archived-chats__empty-desc">
-              Conversations you archive will appear here and can be restored at any time within 30 days.
+              {t('archivedEmptyDesc')}
             </p>
           </div>
         ) : filteredChats.length === 0 ? (
           <div className="archived-chats__empty">
-            <h4 className="archived-chats__empty-title">No matching conversations</h4>
+            <h4 className="archived-chats__empty-title">{t('archivedNoMatchTitle')}</h4>
             <p className="archived-chats__empty-desc">
-              No archived conversations match &ldquo;{searchQuery}&rdquo;.
+              {t('archivedNoMatchDesc', { query: searchQuery })}
             </p>
           </div>
         ) : (
-          <ul className="archived-chats__list" aria-label="Archived conversations list">
+          <ul className="archived-chats__list" aria-label={t('archivedListAria')}>
             {filteredChats.map((chat) => {
-              const expiry = formatExpiry(chat.expiresAtUnixMs);
-              const archiveDate = formatArchiveDate(chat.archivedAtUnixMs);
+              const expiry = formatExpiry(chat.expiresAtUnixMs, locale);
+              const archiveDate = formatArchiveDate(chat.archivedAtUnixMs, locale);
 
               return (
                 <li key={chat.id} className="archived-chats__item">
@@ -347,7 +361,7 @@ export const ArchivedChatsModal: React.FC<ArchivedChatsModalProps> = ({
                       </span>
                     </div>
                     <div className="archived-chats__item-meta">
-                      {archiveDate && <span>Archived {archiveDate}</span>}
+                      {archiveDate && <span>{t('archivedArchivedOn', { date: archiveDate })}</span>}
                       {archiveDate && <span className="archived-chats__item-meta-dot" aria-hidden="true">·</span>}
                       <span
                         className={`archived-chats__expiry-badge${
@@ -370,18 +384,18 @@ export const ArchivedChatsModal: React.FC<ArchivedChatsModalProps> = ({
                       type="button"
                       className="secondary-button archived-chats__restore-btn"
                       disabled={busy}
-                      aria-label={`Restore ${chat.title}`}
+                      aria-label={t('archivedRestoreAria', { title: chat.title })}
                       onClick={() => void handleRestore(chat)}
                     >
-                      Restore
+                      {t('archivedRestore')}
                     </button>
                     <button
                       type="button"
                       className="chrome-button archived-chats__delete-btn"
                       disabled={busy}
-                      aria-label={`Delete ${chat.title} permanently`}
+                      aria-label={t('archivedDeleteAria', { title: chat.title })}
                       onClick={() => setConfirmDelete(chat)}
-                      title="Delete permanently"
+                      title={t('archivedDeleteTitle')}
                     >
                       <TrashIcon size={13} />
                     </button>
@@ -393,9 +407,9 @@ export const ArchivedChatsModal: React.FC<ArchivedChatsModalProps> = ({
         )}
 
         {confirmDelete && (
-          <div className="archived-chats__confirm-box" role="alertdialog" aria-label="Confirm permanent deletion">
+          <div className="archived-chats__confirm-box" role="alertdialog" aria-label={t('archivedConfirmDialogAria')}>
             <p className="archived-chats__confirm-prompt">
-              Permanently delete &ldquo;{confirmDelete.title}&rdquo;? This conversation will be removed forever and cannot be restored.
+              {t('archivedConfirmPrompt', { title: confirmDelete.title })}
             </p>
             <div className="archived-chats__confirm-actions">
               <button
@@ -405,7 +419,7 @@ export const ArchivedChatsModal: React.FC<ArchivedChatsModalProps> = ({
                 disabled={busy}
                 onClick={() => setConfirmDelete(null)}
               >
-                Keep conversation
+                {t('archivedKeepConversation')}
               </button>
               <button
                 type="button"
@@ -423,7 +437,7 @@ export const ArchivedChatsModal: React.FC<ArchivedChatsModalProps> = ({
                 onClick={() => void handlePurge(confirmDelete)}
               >
                 <TrashIcon size={12} />
-                <span>{busy ? 'Deleting…' : 'Delete permanently'}</span>
+                <span>{busy ? t('archivedDeleting') : t('archivedDeleteTitle')}</span>
               </button>
             </div>
           </div>

@@ -2403,6 +2403,22 @@ html[data-motion='reduce'] .settings-modal-window.settings-view {
   border-color: color-mix(in srgb, var(--warning-text, #f59e0b) 28%, transparent);
 }
 
+.argos-figure-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-2, 8px);
+  width: 100%;
+}
+
+.argos-figure-state-bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1, 4px);
+}
+
 .zed-figure-preview-img {
   width: 52px;
   height: 52px;
@@ -2411,8 +2427,13 @@ html[data-motion='reduce'] .settings-modal-window.settings-view {
   transition: transform 160ms ease;
 }
 
-.zed-figure-tile:hover .zed-figure-preview-img {
-  transform: scale(1.07);
+.zed-figure-tile:hover .zed-figure-preview-img,
+.zed-figure-tile:hover .argos-emblem--thumbnail {
+  transform: scale(1.06);
+}
+
+.argos-emblem--thumbnail {
+  transition: transform 160ms ease;
 }
 
 .zed-figure-preview {
@@ -2429,83 +2450,82 @@ html[data-motion='reduce'] .settings-modal-window.settings-view {
   transform: scale(1.06);
 }
 
-.zed-figure-preview--plasma-orb {
+.zed-figure-preview--argos-emblem {
+  background: radial-gradient(
+    circle at 46% 42%,
+    color-mix(in srgb, var(--accent) 40%, rgba(16, 20, 30, 0.96)) 0%,
+    rgba(10, 13, 20, 0.98) 76%
+  );
+  border: 1px solid color-mix(in srgb, var(--accent) 44%, rgba(255, 255, 255, 0.18));
+}
+
+.zed-figure-preview--optical-aperture {
+  background: radial-gradient(
+    circle at 50% 50%,
+    var(--accent) 0%,
+    rgba(12, 16, 26, 0.96) 36%,
+    rgba(24, 29, 40, 0.98) 76%,
+    rgba(14, 17, 24, 1) 100%
+  );
+  border: 1px solid color-mix(in srgb, var(--accent) 44%, rgba(255, 255, 255, 0.22));
+}
+
+.zed-figure-preview--dot-matrix {
+  border-radius: var(--card-radius, 12px);
   background:
-    radial-gradient(circle at 32% 28%, #e0f9ff 0%, #38bdf8 42%, #0369a1 72%, #082f49 100%);
-  border: 1px solid rgba(186, 230, 253, 0.45);
-  box-shadow:
-    inset 0 2px 6px rgba(255, 255, 255, 0.45),
-    0 6px 16px -6px rgba(56, 189, 248, 0.55);
+    radial-gradient(circle, var(--accent) 22%, transparent 28%) 0 0 / 9px 9px,
+    rgba(14, 17, 24, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.16);
 }
 
-.zed-figure-preview--ferrofluid {
-  border-radius: 47% 53% 51% 49% / 50% 47% 53% 50%;
-  background:
-    radial-gradient(circle at 32% 28%, #bae6fd 0%, #38bdf8 34%, #0284c7 68%, #0c4a6e 100%);
-  border: 1px solid rgba(186, 230, 253, 0.5);
-  box-shadow:
-    inset 0 2px 8px rgba(255, 255, 255, 0.5),
-    0 6px 16px -6px rgba(56, 189, 248, 0.5);
+.zed-figure-preview--radial-scope {
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(12, 16, 24, 0.94) 52%,
+    color-mix(in srgb, var(--accent) 78%, transparent) 58%,
+    rgba(12, 16, 24, 0.96) 64%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.18);
 }
 
-.zed-figure-preview--frosted-sphere {
-  background:
-    radial-gradient(circle at 46% 42%, #f0fdff 0%, #7dd3fc 38%, #0ea5e9 78%, #0369a1 100%);
-  border: 1px solid rgba(224, 242, 254, 0.55);
-  box-shadow:
-    inset 0 1px 10px rgba(255, 255, 255, 0.55),
-    0 6px 16px -6px rgba(56, 189, 248, 0.45);
+.zed-figure-preview--particle-swarm {
+  background: radial-gradient(
+    circle at 46% 44%,
+    color-mix(in srgb, var(--accent) 85%, rgba(255, 255, 255, 0.7)) 0%,
+    color-mix(in srgb, var(--accent) 28%, transparent) 44%,
+    transparent 74%
+  );
 }
 
-.zed-figure-preview--eclipse-halo {
-  background: radial-gradient(circle at 42% 42%, #132238 0%, #070b14 66%, #02040a 100%);
-  border: 1.5px solid rgba(103, 232, 249, 0.8);
-  box-shadow:
-    3px 0 12px -1px rgba(56, 189, 248, 0.72),
-    inset -2px 0 6px rgba(103, 232, 249, 0.35);
+.zed-figure-preview--acoustic-ribbons {
+  background: linear-gradient(
+    170deg,
+    transparent 32%,
+    color-mix(in srgb, var(--accent) 85%, rgba(255, 255, 255, 0.4)) 50%,
+    transparent 68%
+  );
 }
 
-.zed-figure-preview--silk-wave {
-  background:
-    linear-gradient(172deg, transparent 34%, rgba(125, 211, 252, 0.85) 50%, transparent 66%),
-    radial-gradient(circle at 36% 28%, #1e3a5f 0%, #091322 72%, #050a14 100%);
-  border: 1px solid rgba(125, 211, 252, 0.4);
-  box-shadow:
-    inset 0 2px 6px rgba(255, 255, 255, 0.25),
-    0 6px 16px -6px rgba(56, 189, 248, 0.45);
+.zed-figure-preview--ink-flux {
+  border-radius: 44% 56% 52% 48% / 52% 45% 55% 48%;
+  background: radial-gradient(
+    circle at 38% 36%,
+    color-mix(in srgb, var(--accent) 52%, rgba(16, 22, 34, 0.96)) 0%,
+    rgba(12, 16, 26, 0.98) 78%
+  );
+  border: 1px solid color-mix(in srgb, var(--accent) 46%, transparent);
 }
 
-.zed-figure-preview--crystal-prism {
-  width: 34px;
-  height: 34px;
-  border-radius: var(--control-radius, 8px);
-  transform: rotate(45deg);
-  background:
-    linear-gradient(135deg, #e0f2fe 0%, #38bdf8 40%, #0284c7 72%, #0c4a6e 100%);
-  border: 1px solid rgba(224, 242, 254, 0.65);
-  box-shadow:
-    inset 0 2px 6px rgba(255, 255, 255, 0.5),
-    0 6px 16px -6px rgba(56, 189, 248, 0.55);
-}
-
-.zed-figure-tile:hover .zed-figure-preview--crystal-prism {
-  transform: rotate(50deg) scale(1.06);
-}
-
-.zed-figure-preview--orbital-gyro {
-  background:
-    radial-gradient(circle at 36% 32%, #bae6fd 0%, #0284c7 34%, #0c4a6e 48%, transparent 51%),
-    radial-gradient(circle, transparent 62%, rgba(103, 232, 249, 0.82) 70%, transparent 78%);
-  box-shadow: 0 6px 16px -6px rgba(56, 189, 248, 0.5);
-}
-
-.zed-figure-preview--chromatic-pearl {
-  background:
-    radial-gradient(circle at 30% 26%, #ffffff 0%, #e0f2fe 28%, #93c5fd 56%, #a5b4fc 80%, #64748b 100%);
-  border: 1px solid rgba(255, 255, 255, 0.6);
-  box-shadow:
-    inset 0 2px 6px rgba(255, 255, 255, 0.65),
-    0 6px 16px -6px rgba(147, 197, 253, 0.5);
+.zed-figure-preview--visor-monolith {
+  width: 48px;
+  height: 38px;
+  border-radius: var(--card-radius, 12px);
+  background: linear-gradient(
+    180deg,
+    rgba(28, 33, 45, 0.98) 0%,
+    rgba(16, 19, 27, 0.98) 100%
+  );
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, rgba(255, 255, 255, 0.18));
 }
 
 .customizations-inline-actions {

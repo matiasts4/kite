@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import {
   Badge,
   Button,
@@ -27,6 +28,14 @@ import {
 } from './index';
 
 describe('Core UI Primitives', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetAppLocaleForTests();
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
   it('Button handles click, disabled, and loading states', () => {
     const onClick = vi.fn();
     const { rerender } = render(
@@ -250,5 +259,44 @@ describe('Core UI Primitives', () => {
     expect(screen.getByText('Index Export')).toBeInTheDocument();
     expect(screen.getByRole('toolbar', { name: 'Index toolbar' })).toBeInTheDocument();
     expect(screen.getByText('Content')).toBeInTheDocument();
+  });
+
+  it('switches EmptyState defaults, Modal closeLabel, SearchField clearLabel, Tabs ariaLabel, and UiKitPreview live between en and es', () => {
+    render(
+      <div>
+        <EmptyState />
+        <SearchField label="Filter" value="abc" onChange={() => {}} onClear={() => {}} />
+        <Tabs
+          value="a"
+          onChange={() => {}}
+          items={[{ id: 'a', label: 'Tab A' }]}
+        />
+        <Modal open onClose={() => {}} title="Dialog">
+          Body
+        </Modal>
+        <UiKitPreview />
+      </div>
+    );
+
+    expect(screen.getByText('Nothing to show')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Clear search' })).toBeInTheDocument();
+    expect(screen.getByRole('tablist', { name: 'Tabs' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Close dialog' })).toBeInTheDocument();
+    expect(screen.getByText('Kite Core UI Primitives')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Sin elementos para mostrar')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Limpiar búsqueda' })).toBeInTheDocument();
+    expect(screen.getByRole('tablist', { name: 'Pestañas' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cerrar diálogo' })).toBeInTheDocument();
+    expect(screen.getByText('Primitivas de UI de Kite Core')).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+    expect(screen.getByText('Kite Core UI Primitives')).toBeInTheDocument();
   });
 });

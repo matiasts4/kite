@@ -1,6 +1,7 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { resetAppLocaleForTests } from '../../../lib/i18n';
 
 const { invokeSpy, defaultInvokeRef } = vi.hoisted(() => ({
   invokeSpy: vi.fn(),
@@ -35,6 +36,7 @@ const DICTATION_COMMANDS = new Set([
 describe('SettingsModal / SettingsView as Modal', () => {
   beforeEach(() => {
     localStorage.clear();
+    resetAppLocaleForTests('es');
     resetSettingsDictationCache();
     invokeSpy.mockReset();
     invokeSpy.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
@@ -43,6 +45,10 @@ describe('SettingsModal / SettingsView as Modal', () => {
       }
       return Promise.resolve(undefined);
     });
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('exports SettingsModal as an alias of SettingsView', () => {
@@ -382,5 +388,40 @@ describe('SettingsModal / SettingsView as Modal', () => {
       await screen.findByTestId('settings-layouts-mods-tab', {}, { timeout: 8000 })
     ).toBeInTheDocument();
     expect(screen.getByText('Galería de Layouts y Mods')).toBeInTheDocument();
+  });
+
+  it('switches Settings tabs, headings, close labels, and GeneralTab content live between English and Spanish', async () => {
+    const user = userEvent.setup();
+    resetAppLocaleForTests('en');
+
+    render(<SettingsModal isOpen={true} onClose={vi.fn()} initialTab="general" />);
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Close settings' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Close settings modal' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 2, name: 'General' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Keybindings' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Notifications' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Accounts & Providers' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 2, name: 'Appearance' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Check for updates' })).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('settings-language-es'));
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Configuración' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cerrar configuración' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cerrar modal de configuración' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Atajos' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Notificaciones' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cuentas y proveedores' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 2, name: 'Apariencia' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Buscar actualizaciones' })).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('settings-language-en'));
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Keybindings' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 2, name: 'Appearance' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Check for updates' })).toBeInTheDocument();
   });
 });

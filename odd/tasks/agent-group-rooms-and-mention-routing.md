@@ -1,5 +1,6 @@
 # Persistent Multi-Agent Group Rooms & `@mention` Turn Routing
 
+Status: completed
 Objective: Introduce persistent multi-agent group conversation rooms (`AgentGroupRoom`) where two or more specialist agents collaborate in shared rooms with deterministic `@mention` targeting, explicit reply audience tracking, and recursion loop guards.
 Branch: `feat/agents-platform-v4`. Do not commit on `main`.
 Delivery strategy: Wave 2 delegated subagent (`B5`) building `agent_groups.rs`, IPC wrapper, and group room UI components; followed by parent wiring into `main.rs`, `ipc/index.ts`, `AgentsView.tsx`, and `Sidebar.tsx`.
@@ -31,7 +32,7 @@ Test runner: `cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code ag
 
 - [x] **T1** (`S1`, Risk: `item 1 (new persisted group room store & mention routing loop safety)`, Route: `delegated (Wave 2 subagent B5)`): Implemented `src-tauri/src/agent_groups.rs` with room/message persistence, mention & audience router, live routed turn execution + `"kite:agent-group-updated"` events, loop protection (`turn_depth >= 3`), and Rust unit tests (`agent_groups` passed in `97/97` Cargo run).
 - [x] **T2** (`S2`, Risk: `none`, Route: `delegated (Wave 2 subagent B5)`): Created `src/lib/ipc/agentGroups.ts`, `AgentGroupChatView.tsx` (with live responding indicator & `cancelled` guard), `AgentGroupCreateModal.tsx`, `agent-groups.css`, and verified `AgentGroupChatView.test.tsx` (`5/5`).
-- [ ] **T3** (`S1, S2`, Risk: `item 3 (new IPC commands & Agents view navigation)`, Route: `inline (parent shared integration)`): Registered group commands in `main.rs`, re-exported in `src/lib/ipc/index.ts`, bridged `"kite:agent-group-updated"` in `useAppGlobalEvents.ts`, integrated `Rooms` mode / modal access in `AgentsView.tsx` & `Sidebar.tsx`, and verified Cargo (`97/97`), Vitest (`100/100`), `verify:ipc`, and `verify:design`; pending live Tier 3 `verify:gate` once Dev port `1420` is closed.
+- [x] **T3** (`S1, S2`, Risk: `item 3 (new IPC commands & Agents view navigation)`, Route: `inline (parent shared integration)`): Registered group commands in `main.rs`, re-exported in `src/lib/ipc/index.ts`, bridged `"kite:agent-group-updated"` in `useAppGlobalEvents.ts`, integrated `Rooms` mode / modal access in `AgentsView.tsx` & `Sidebar.tsx`, and passed consolidated Tier 3 `verify:gate -- --tier large --rebuild-rust --spec orchestration --spec agents-routines --spec ui-layout` (`VERDICT: PASS`, `test-results/quality-gate/2026-12-08T18-21-27-093Z/report.json`), sanitizer `[AUDIT CLEAN]`, and Independent Visual Verifiers (`thread:28d8c77d-af88-479c-873b-9935380faa3a`, `thread:0f9cf27b-a40c-4410-a7a9-4f294ebed2b4` `APPROVE`).
 
 ---
 
@@ -41,3 +42,6 @@ Test runner: `cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code ag
   > "Ok, me parece bastante bastante bien. Quiero que continúes con los ODDs. respectivos. En cuanto a el seis, sí, dejemos eso fuera por mientras. Continúa, quiero que armes utilizando sus agentes."
 - **L2 (2026-11-28 — Hardening & Unit/Static Reconciliation)**:
   - Reconciled with `odd/tasks/agents-v4-fixes-and-live-control.md` (`T4` live multi-agent room execution + `T5` event bridge). All unit/Cargo/static checks passed; `T3` remains open strictly for live Desktop CDP `verify:gate`.
+- **L3 (2026-12-08 — Consolidated Tier 3 Gate PASS & Independent Visual Verifier Closeout on `T3`)**:
+  - Verified live via consolidated Tier 3 `npm run verify:gate -- --tier large --rebuild-rust --spec orchestration --spec agents-routines --spec ui-layout` (`VERDICT: PASS`, `test-results/quality-gate/2026-12-08T18-21-27-093Z/report.json`, `consoleErrors=0, pageErrors=0`), sanitizer `[AUDIT CLEAN]`, and Independent Visual Verifiers (`thread:28d8c77d-af88-479c-873b-9935380faa3a` & `thread:0f9cf27b-a40c-4410-a7a9-4f294ebed2b4` `APPROVE`). Closed `T3 [x]` and marked `Status: completed`.
+  - **Risk:** `Risk: none (consolidated Tier 3 verification gate closeout)`.

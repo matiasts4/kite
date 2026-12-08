@@ -1,5 +1,6 @@
 # Routines Precheck Gates, One-Shot Deadlines & Proactive Look-Around Suggestions
 
+Status: completed
 Objective: Extend Kite Code Routines with zero-token deterministic precheck command gates, one-shot and deadline-bounded executions (`oneShot` / `deadlineUnixMs`), PR-watch presets, and a read-only `Look-Around` mode that populates an agent's proactive Suggestions inbox with Accept/Dismiss memory.
 Branch: `feat/agents-platform-v4`. Do not commit on `main`.
 Delivery strategy: Wave 1 delegated subagent (`B4`) on `agent_suggestions.rs`, `routines.rs`, `RoutinesView` components, and `AgentSuggestionsPanel`; followed by parent wiring into `main.rs`, `agents.rs`, `dispatch/mcp.rs`, and `AgentsView.tsx`.
@@ -39,7 +40,7 @@ Test runner: `cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code ag
 
 - [x] **T1** (`S1, S2`, Risk: `item 1 & item 4 (routine schema backwards compatibility & scheduler execution gating)`, Route: `delegated (Wave 1 subagent B4)`): Created `src-tauri/src/agent_suggestions.rs` (with snake_case/camelCase normalization and `"kite:agent-suggestions-changed"` emission), extended `src-tauri/src/routines.rs` (precheck, oneShot, deadlineUnixMs, look_around enforcement, and `autonomous_outer_wait_timeout` alignment), and verified Rust tests (`agent_suggestions` + `routines::tests` passed in `97/97` Cargo run).
 - [x] **T2** (`S3`, Risk: `none`, Route: `delegated (Wave 1 subagent B4)`): Updated `src/components/views/routines/` (`types.ts`, `RoutineEditorDrawer.tsx`, `RoutineCard.tsx`, `RoutinesView.tsx`, `RoutinesView.test.tsx`), created `src/lib/ipc/agentSuggestions.ts`, `AgentSuggestionsPanel.tsx`, `agent-suggestions.css`, `AgentSuggestionsPanel.test.tsx`, and verified Vitest (`RoutinesView.test.tsx` + `AgentSuggestionsPanel.test.tsx`: passed in `17 files / 100 tests`).
-- [ ] **T3** (`S1, S2, S3`, Risk: `item 3 (new IPC commands & MCP suggestion tool)`, Route: `inline (parent shared integration)`): Registered suggestion commands in `main.rs`, added `kite_agent_suggest` in `dispatch/mcp.rs` + docs in `dispatch/cli/docs.rs`, wired live `Suggestions` tab, `Start in chat`, and event bridge in `useAppGlobalEvents.ts` + `AgentsView.tsx`, and verified Cargo (`97/97`), Vitest (`100/100`), `verify:ipc`, and `verify:design`; pending live Tier 3 `verify:gate` once Dev port `1420` is closed.
+- [x] **T3** (`S1, S2, S3`, Risk: `item 3 (new IPC commands & MCP suggestion tool)`, Route: `inline (parent shared integration)`): Registered suggestion commands in `main.rs`, added `kite_agent_suggest` in `dispatch/mcp.rs` + docs in `dispatch/cli/docs.rs`, wired live `Suggestions` tab, `Start in chat`, and event bridge in `useAppGlobalEvents.ts` + `AgentsView.tsx`, and passed consolidated Tier 3 `verify:gate -- --tier large --rebuild-rust --spec orchestration --spec agents-routines --spec ui-layout` (`VERDICT: PASS`, `test-results/quality-gate/2026-12-08T18-21-27-093Z/report.json`), sanitizer `[AUDIT CLEAN]`, and Independent Visual Verifiers (`thread:28d8c77d-af88-479c-873b-9935380faa3a`, `thread:0f9cf27b-a40c-4410-a7a9-4f294ebed2b4` `APPROVE`).
 
 ---
 
@@ -49,3 +50,6 @@ Test runner: `cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code ag
   > "Ok, me parece bastante bastante bien. Quiero que continúes con los ODDs. respectivos. En cuanto a el seis, sí, dejemos eso fuera por mientras. Continúa, quiero que armes utilizando sus agentes."
 - **L2 (2026-11-28 — Hardening & Unit/Static Reconciliation)**:
   - Reconciled with `odd/tasks/agents-v4-fixes-and-live-control.md` (`T3` live suggestions events + Routines CTA, `T5` event bridge, `T6` `autonomous_outer_wait_timeout` alignment). All unit/Cargo/static checks passed; `T3` remains open strictly for live Desktop CDP `verify:gate`.
+- **L3 (2026-12-08 — Consolidated Tier 3 Gate PASS & Independent Visual Verifier Closeout on `T3`)**:
+  - Verified live via consolidated Tier 3 `npm run verify:gate -- --tier large --rebuild-rust --spec orchestration --spec agents-routines --spec ui-layout` (`VERDICT: PASS`, `test-results/quality-gate/2026-12-08T18-21-27-093Z/report.json`, `consoleErrors=0, pageErrors=0`), sanitizer `[AUDIT CLEAN]`, and Independent Visual Verifiers (`thread:28d8c77d-af88-479c-873b-9935380faa3a` & `thread:0f9cf27b-a40c-4410-a7a9-4f294ebed2b4` `APPROVE`). Closed `T3 [x]` and marked `Status: completed`.
+  - **Risk:** `Risk: none (consolidated Tier 3 verification gate closeout)`.

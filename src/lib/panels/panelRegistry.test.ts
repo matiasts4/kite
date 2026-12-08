@@ -23,12 +23,13 @@ describe('PanelRegistry & builtInPanels', () => {
       'quotas',
       'skills',
       'odd-tracker',
+      'project-roadmap',
       'show',
       'sidecar',
       'mcp-app',
       'mod',
     ]);
-    expect(BUILT_IN_PANELS).toHaveLength(15);
+    expect(BUILT_IN_PANELS).toHaveLength(16);
   });
 
   it('enforces a closed, frozen first-party trust boundary', () => {
@@ -91,6 +92,7 @@ describe('PanelRegistry & builtInPanels', () => {
       'quotas',
       'skills',
       'odd-tracker',
+      'project-roadmap',
       'show',
     ]);
 
@@ -190,6 +192,15 @@ describe('PanelRegistry & builtInPanels', () => {
     expect(oddTrackerDef.closable).toBe(true);
     expect(oddTrackerDef.renderIcon()).toBeTruthy();
 
+    const roadmapDef = builtInPanelRegistry.resolveTabDef({
+      id: 'project-roadmap',
+      kind: 'project-roadmap',
+    });
+    expect(roadmapDef.label).toBe('Roadmap');
+    expect(roadmapDef.tooltip).toBe('Project Roadmap & Base Memory');
+    expect(roadmapDef.closable).toBe(true);
+    expect(roadmapDef.renderIcon()).toBeTruthy();
+
     const terminalPanel = builtInPanelRegistry.getById('terminal');
     expect(terminalPanel?.allowMultiple).toBe(true);
     expect(terminalPanel?.showInNewTabMenu).toBe(true);
@@ -259,6 +270,7 @@ describe('PanelRegistry & builtInPanels', () => {
       'files',
       'tasks',
       'odd-tracker',
+      'project-roadmap',
       'agents',
       'quotas',
       'show',
@@ -285,7 +297,7 @@ describe('PanelRegistry & builtInPanels', () => {
     expect(builtInPanelRegistry.isAllowedInRegion('skills', 'bottom-drawer')).toBe(false);
 
     const bottomPanels = builtInPanelRegistry.getPanelsForRegion('bottom-drawer').map((p) => p.id);
-    expect(bottomPanels).toHaveLength(12);
+    expect(bottomPanels).toHaveLength(13);
     expect(bottomPanels).toContain('terminal');
     expect(bottomPanels).toContain('mod');
     expect(bottomPanels).not.toContain('prompts');

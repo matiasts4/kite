@@ -164,6 +164,47 @@ describe('oddTrackerData', () => {
     ).toEqual([]);
   });
 
+  it('excludes superseded and parked specs from open/completed and exposes them in archived', () => {
+    const active = makeSpec({
+      slug: 'active-spec',
+      status: 'in-progress',
+      lifecycleStatus: 'active',
+      module: 'core-engine',
+    });
+    const completed = makeSpec({
+      slug: 'done-spec',
+      status: 'completed',
+      lifecycleStatus: 'completed',
+      module: 'ui-shell',
+    });
+    const superseded = makeSpec({
+      slug: 'old-spec',
+      status: 'in-progress',
+      lifecycleStatus: 'superseded',
+      module: 'legacy-voice',
+      supersededBy: ['voice-v2'],
+    });
+    const parked = makeSpec({
+      slug: 'paused-spec',
+      status: 'pending',
+      lifecycleStatus: 'parked',
+      module: 'experiments',
+    });
+
+    const specs = [active, completed, superseded, parked];
+
+    expect(filterOddSpecs(specs, { mode: 'open' }).map((s) => s.slug)).toEqual(['active-spec']);
+    expect(filterOddSpecs(specs, { mode: 'completed' }).map((s) => s.slug)).toEqual(['done-spec']);
+    expect(filterOddSpecs(specs, { mode: 'archived' }).map((s) => s.slug)).toEqual([
+      'old-spec',
+      'paused-spec',
+    ]);
+    expect(filterOddSpecs(specs, { mode: 'all' })).toHaveLength(4);
+    expect(
+      filterOddSpecs(specs, { mode: 'archived', query: 'legacy-voice' }).map((s) => s.slug)
+    ).toEqual(['old-spec']);
+  });
+
   it('builds non-intrusive Continue prompts for a specific task or whole spec', () => {
     const spec = makeSpec();
     const taskPrompt = buildOddContinuePrompt(spec, spec.tasks[1]);

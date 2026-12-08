@@ -212,6 +212,46 @@
   font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 
+.odd-card__tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.odd-module-pill {
+  padding: 1px 6px;
+  border-radius: var(--vl-radius-xs, 4px);
+  border: 1px solid color-mix(in srgb, var(--odd-accent) 28%, var(--odd-stroke));
+  background: color-mix(in srgb, var(--odd-accent) 10%, transparent);
+  color: var(--odd-accent);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.odd-lifecycle-pill {
+  padding: 1px 7px;
+  border-radius: var(--pill-radius, 9999px);
+  border: 1px solid var(--odd-stroke);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.odd-lifecycle-pill--superseded {
+  color: var(--odd-warn);
+  background: color-mix(in srgb, var(--odd-warn) 12%, transparent);
+  border-color: color-mix(in srgb, var(--odd-warn) 36%, transparent);
+}
+
+.odd-lifecycle-pill--parked {
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  border-color: var(--odd-stroke);
+}
+
 /* Segmented T# Visual Strip */
 .odd-strip { display: flex; align-items: center; gap: 3px; width: 100%; min-width: 0; }
 .odd-strip__cell {

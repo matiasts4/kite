@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import DefaultSkillsLauncherPanel, {
   SkillsLauncherPanel,
 } from './SkillsLauncherPanel';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import { BUILT_IN_QUICK_ACTIONS } from '../../../lib/panels/skillsPanelData';
 import {
   listInstalledPlugins,
@@ -46,6 +47,7 @@ describe('SkillsLauncherPanel', () => {
   const writeTextMock = vi.fn<(text: string) => Promise<void>>();
 
   beforeEach(() => {
+    resetAppLocaleForTests('es');
     vi.clearAllMocks();
     vi.mocked(listInstalledPlugins).mockResolvedValue([]);
     writeTextMock.mockResolvedValue(undefined);
@@ -56,6 +58,7 @@ describe('SkillsLauncherPanel', () => {
   });
 
   afterEach(() => {
+    resetAppLocaleForTests();
     vi.useRealTimers();
   });
 
@@ -66,7 +69,7 @@ describe('SkillsLauncherPanel', () => {
 
     const panel = screen.getByTestId('skills-launcher-panel');
     expect(panel).toHaveAttribute('data-workspace-id', 'ws-alpha');
-    expect(screen.getByText('Skills y Acciones')).toBeInTheDocument();
+    expect(screen.getByText('Habilidades y acciones')).toBeInTheDocument();
 
     await waitFor(() => {
       expect(listInstalledPlugins).toHaveBeenCalledTimes(1);
@@ -115,7 +118,7 @@ describe('SkillsLauncherPanel', () => {
       expect(screen.getByText('Preview Audit')).toBeInTheDocument();
     });
 
-    const searchInput = screen.getByRole('searchbox', { name: 'Filtrar skills' });
+    const searchInput = screen.getByRole('searchbox', { name: 'Filtrar habilidades' });
     fireEvent.change(searchInput, { target: { value: 'kite-ctx' } });
 
     expect(screen.getAllByRole('listitem')).toHaveLength(1);
@@ -168,11 +171,11 @@ describe('SkillsLauncherPanel', () => {
       expect(listInstalledPlugins).toHaveBeenCalledTimes(1);
     });
 
-    const searchInput = screen.getByRole('searchbox', { name: 'Filtrar skills' });
+    const searchInput = screen.getByRole('searchbox', { name: 'Filtrar habilidades' });
     fireEvent.change(searchInput, { target: { value: 'non-existent-skill-xyz' } });
 
     expect(screen.getByTestId('skills-empty-state')).toBeInTheDocument();
-    expect(screen.getByText('Sin skills coincidentes')).toBeInTheDocument();
+    expect(screen.getByText('Sin habilidades coincidentes')).toBeInTheDocument();
 
     const clearButton = screen.getByRole('button', { name: 'Limpiar filtros' });
     fireEvent.click(clearButton);
@@ -249,5 +252,33 @@ describe('SkillsLauncherPanel', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 
     warnSpy.mockRestore();
+  });
+
+  it('switches live between en and es locales', async () => {
+    act(() => {
+      resetAppLocaleForTests('en');
+    });
+
+    render(<SkillsLauncherPanel workspaceId="ws-alpha" />);
+
+    await waitFor(() => {
+      expect(listInstalledPlugins).toHaveBeenCalledTimes(1);
+    });
+
+    expect(screen.getByText('Skills & Actions')).toBeInTheDocument();
+    expect(screen.getByTestId('skills-count-pill')).toHaveTextContent(
+      `${BUILT_IN_QUICK_ACTIONS.length} available`
+    );
+    expect(screen.getByRole('searchbox', { name: 'Filter skills' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Habilidades y acciones')).toBeInTheDocument();
+    expect(screen.getByTestId('skills-count-pill')).toHaveTextContent(
+      `${BUILT_IN_QUICK_ACTIONS.length} disponibles`
+    );
+    expect(screen.getByRole('searchbox', { name: 'Filtrar habilidades' })).toBeInTheDocument();
   });
 });

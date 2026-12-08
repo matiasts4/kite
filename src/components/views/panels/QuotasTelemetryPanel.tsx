@@ -14,6 +14,11 @@ import {
   PanelShell,
   PanelToolbar,
 } from '../../ui/PanelPrimitives';
+import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import {
+  browserMarketplacePanelsMessages,
+  type BrowserMarketplacePanelsMessageKey,
+} from '../../../lib/i18n/messages/browserMarketplacePanels';
 import './quotas-telemetry-panel.css';
 
 export type QuotasVisualMode = 'bars' | 'radial-gauges' | 'compact-hud';
@@ -27,24 +32,24 @@ export interface QuotasTelemetryPanelProps {
 
 interface ModeOption {
   id: QuotasVisualMode;
-  label: string;
+  labelKey: BrowserMarketplacePanelsMessageKey;
   renderIcon: () => React.ReactNode;
 }
 
 const MODE_OPTIONS: readonly ModeOption[] = [
   {
     id: 'bars',
-    label: 'Barras',
+    labelKey: 'quotasModeBars',
     renderIcon: () => <Icon icon={SlidersHorizontal} size="xs" />,
   },
   {
     id: 'radial-gauges',
-    label: 'Radial',
+    labelKey: 'quotasModeRadial',
     renderIcon: () => <Icon icon={Gauge} size="xs" />,
   },
   {
     id: 'compact-hud',
-    label: 'HUD',
+    labelKey: 'quotasModeHud',
     renderIcon: () => <Icon icon={Activity} size="xs" />,
   },
 ];
@@ -53,14 +58,14 @@ const RADIAL_RADIUS = 34;
 const RADIAL_CIRCUMFERENCE = 2 * Math.PI * RADIAL_RADIUS;
 const HUD_PIP_COUNT = 5;
 
-function formatCompactReset(resetLabel: string | null): string | null {
+function formatCompactReset(resetLabel: string | null, locale: AppLocale): string | null {
   if (!resetLabel) return null;
   const trimmed = resetLabel.trim();
   if (!trimmed) return null;
   if (/^\d{4}-\d{2}-\d{2}T/.test(trimmed)) {
     const parsed = new Date(trimmed);
     if (!Number.isNaN(parsed.getTime())) {
-      return parsed.toLocaleDateString(undefined, {
+      return parsed.toLocaleDateString(locale === 'es' ? 'es' : 'en', {
         month: 'short',
         day: 'numeric',
       });
@@ -69,14 +74,15 @@ function formatCompactReset(resetLabel: string | null): string | null {
   return trimmed;
 }
 
-function formatLastUpdated(iso: string | null): string | null {
+function formatLastUpdated(iso: string | null, locale: AppLocale): string | null {
   if (!iso) return null;
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return null;
-  return `Actualizado ${parsed.toLocaleTimeString([], {
+  const time = parsed.toLocaleTimeString(locale === 'es' ? 'es' : 'en', {
     hour: '2-digit',
     minute: '2-digit',
-  })}`;
+  });
+  return translate(browserMarketplacePanelsMessages, 'quotasUpdatedAt', { time }, locale);
 }
 
 function resolveOverallAlertTone(providers: QuotaProviderSummary[]): QuotaTone {
@@ -98,6 +104,7 @@ function litHudPips(pct: number): number {
 const BarsTelemetryView: React.FC<{ providers: QuotaProviderSummary[] }> = ({
   providers,
 }) => {
+  const { t } = useMessages(browserMarketplacePanelsMessages);
   return (
     <div className="quotas-bars" data-testid="quotas-mode-bars">
       {providers.map((provider) => {
@@ -125,7 +132,7 @@ const BarsTelemetryView: React.FC<{ providers: QuotaProviderSummary[] }> = ({
               <span
                 className={`quotas-bars__summary-pct quotas-tone-text--${toneKey}`}
               >
-                {provider.connected ? `${provider.lowestRemainingPct}%` : 'Sin conexión'}
+                {provider.connected ? `${provider.lowestRemainingPct}%` : t('quotasOffline')}
               </span>
             </div>
 
@@ -151,7 +158,7 @@ const BarsTelemetryView: React.FC<{ providers: QuotaProviderSummary[] }> = ({
                 providerLabel={provider.providerLabel}
                 windowItem={{
                   id: `${provider.providerId}:overall`,
-                  label: 'Capacidad',
+                  label: t('quotasCapacity'),
                   remainingPct: provider.lowestRemainingPct,
                   usedPct: Math.max(0, 100 - provider.lowestRemainingPct),
                   resetLabel: null,
@@ -159,9 +166,7 @@ const BarsTelemetryView: React.FC<{ providers: QuotaProviderSummary[] }> = ({
                 }}
               />
             ) : !provider.error ? (
-              <p className="quotas-bars__provider-note">
-                Sin conexión: inicia sesión para consultar las ventanas de cuota en vivo.
-              </p>
+              <p className="quotas-bars__provider-note">{t('quotasOfflineNote')}</p>
             ) : null}
           </PanelCard>
         );
@@ -174,7 +179,8 @@ const BarsWindowRow: React.FC<{
   providerLabel: string;
   windowItem: QuotaMetricWindow;
 }> = ({ providerLabel, windowItem }) => {
-  const compactReset = formatCompactReset(windowItem.resetLabel);
+  const { locale, t } = useMessages(browserMarketplacePanelsMessages);
+  const compactReset = formatCompactReset(windowItem.resetLabel, locale);
   const fillStyle = {
     '--quota-pct': `${windowItem.remainingPct}%`,
   } as React.CSSProperties;
@@ -203,7 +209,10 @@ const BarsWindowRow: React.FC<{
       <div
         className="quotas-bars__track"
         role="progressbar"
-        aria-label={`${providerLabel} ${windowItem.label}: cuota restante`}
+        aria-label={t('quotasBarAria', {
+          provider: providerLabel,
+          label: windowItem.label,
+        })}
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={windowItem.remainingPct}
@@ -225,6 +234,7 @@ const BarsWindowRow: React.FC<{
 const RadialGaugesView: React.FC<{ providers: QuotaProviderSummary[] }> = ({
   providers,
 }) => {
+  const { locale, t } = useMessages(browserMarketplacePanelsMessages);
   return (
     <div className="quotas-radial-grid" data-testid="quotas-mode-radial">
       {providers.map((provider) => {
@@ -256,8 +266,13 @@ const RadialGaugesView: React.FC<{ providers: QuotaProviderSummary[] }> = ({
               role="img"
               aria-label={
                 provider.connected
-                  ? `${provider.providerLabel}: ${pct}% restante`
-                  : `${provider.providerLabel} sin conexión`
+                  ? t('quotasDialOnlineAria', {
+                      provider: provider.providerLabel,
+                      pct,
+                    })
+                  : t('quotasDialOfflineAria', {
+                      provider: provider.providerLabel,
+                    })
               }
             >
               <svg
@@ -296,7 +311,9 @@ const RadialGaugesView: React.FC<{ providers: QuotaProviderSummary[] }> = ({
                   {provider.connected ? `${pct}%` : '—'}
                 </span>
                 <span className="quotas-radial__caption">
-                  {provider.connected ? 'restante' : 'sin conexión'}
+                  {provider.connected
+                    ? t('quotasRemainingCaption')
+                    : t('quotasOffline').toLowerCase()}
                 </span>
               </div>
             </div>
@@ -304,15 +321,22 @@ const RadialGaugesView: React.FC<{ providers: QuotaProviderSummary[] }> = ({
             {provider.windows.length > 0 && (
               <div className="quotas-radial__chips">
                 {provider.windows.map((win) => {
-                  const compactReset = formatCompactReset(win.resetLabel);
+                  const compactReset = formatCompactReset(win.resetLabel, locale);
                   return (
                     <div
                       key={win.id}
                       className="quotas-radial__chip"
                       title={
                         win.resetLabel
-                          ? `${win.label}: ${win.remainingPct}% restante (reinicio ${win.resetLabel})`
-                          : `${win.label}: ${win.remainingPct}% restante`
+                          ? t('quotasChipTitleReset', {
+                              label: win.label,
+                              pct: win.remainingPct,
+                              reset: win.resetLabel,
+                            })
+                          : t('quotasChipTitle', {
+                              label: win.label,
+                              pct: win.remainingPct,
+                            })
                       }
                     >
                       <span className="quotas-radial__chip-left">
@@ -377,12 +401,13 @@ const CompactHudView: React.FC<{
   providers: QuotaProviderSummary[];
   alertCount: number;
 }> = ({ providers, alertCount }) => {
+  const { locale, t } = useMessages(browserMarketplacePanelsMessages);
   const rows = useMemo<HudRow[]>(() => {
     const flattened: HudRow[] = [];
     for (const provider of providers) {
       if (provider.windows.length > 0) {
         for (const win of provider.windows) {
-          const compactReset = formatCompactReset(win.resetLabel);
+          const compactReset = formatCompactReset(win.resetLabel, locale);
           flattened.push({
             key: win.id,
             providerLabel: provider.providerLabel,
@@ -400,10 +425,10 @@ const CompactHudView: React.FC<{
           key: `${provider.providerId}:summary`,
           providerLabel: provider.providerLabel,
           windowLabel: hasError
-            ? provider.error ?? 'Error'
+            ? provider.error ?? t('quotasHudError')
             : provider.connected
-              ? 'General'
-              : 'Desconectado',
+              ? t('quotasHudGeneral')
+              : t('quotasHudDisconnected'),
           toneKey: hasError
             ? 'low'
             : provider.connected
@@ -420,7 +445,7 @@ const CompactHudView: React.FC<{
       }
     }
     return flattened;
-  }, [providers]);
+  }, [locale, providers, t]);
 
   return (
     <PanelCard
@@ -430,13 +455,13 @@ const CompactHudView: React.FC<{
       data-testid="quotas-mode-hud"
     >
       <div className="quotas-hud__header-row" aria-hidden="true">
-        <span>Origen</span>
-        <span>Nivel</span>
-        <span className="quotas-hud__col-right">Rest.</span>
-        <span className="quotas-hud__col-right">Reinicio</span>
+        <span>{t('quotasHudColSource')}</span>
+        <span>{t('quotasHudColLevel')}</span>
+        <span className="quotas-hud__col-right">{t('quotasHudColRemaining')}</span>
+        <span className="quotas-hud__col-right">{t('quotasHudColReset')}</span>
       </div>
 
-      <div className="quotas-hud__rows" role="list" aria-label="Filas de telemetría de cuotas">
+      <div className="quotas-hud__rows" role="list" aria-label={t('quotasHudRowsAria')}>
         {rows.map((row) => {
           const litCount = row.pct === null ? 0 : litHudPips(row.pct);
           return (
@@ -488,13 +513,20 @@ const CompactHudView: React.FC<{
 
       <div className="quotas-hud__footer">
         <span>
-          {providers.length} {providers.length === 1 ? 'proveedor' : 'proveedores'} ·{' '}
-          {rows.length} {rows.length === 1 ? 'ventana' : 'ventanas'}
+          {t(providers.length === 1 ? 'quotasProviderOne' : 'quotasProviderMany', {
+            count: providers.length,
+          })}{' '}
+          ·{' '}
+          {t(rows.length === 1 ? 'quotasWindowOne' : 'quotasWindowMany', {
+            count: rows.length,
+          })}
         </span>
         <span>
           {alertCount > 0
-            ? `${alertCount} ${alertCount === 1 ? 'alerta' : 'alertas'}`
-            : 'Normal'}
+            ? t(alertCount === 1 ? 'quotasAlertOne' : 'quotasAlertMany', {
+                count: alertCount,
+              })
+            : t('quotasNormal')}
         </span>
       </div>
     </PanelCard>
@@ -511,6 +543,7 @@ export const QuotasTelemetryPanel: React.FC<QuotasTelemetryPanelProps> = ({
   activeMode,
   onModeChange,
 }) => {
+  const { locale, t } = useMessages(browserMarketplacePanelsMessages);
   const {
     providers,
     overallLowestPct,
@@ -556,28 +589,30 @@ export const QuotasTelemetryPanel: React.FC<QuotasTelemetryPanelProps> = ({
   };
 
   const subtitle = loading
-    ? 'Actualizando cuotas en vivo…'
-    : formatLastUpdated(lastUpdatedAt) ?? 'Telemetría de proveedores en vivo';
+    ? t('quotasUpdating')
+    : formatLastUpdated(lastUpdatedAt, locale) ?? t('quotasSubtitleLive');
 
   const statusPill = useMemo(() => {
     if (alertCount > 0) {
       const alertTone = resolveOverallAlertTone(providers);
       return {
         tone: alertTone,
-        label: `${alertCount} ${alertCount === 1 ? 'alerta' : 'alertas'}`,
+        label: t(alertCount === 1 ? 'quotasAlertOne' : 'quotasAlertMany', {
+          count: alertCount,
+        }),
       };
     }
     if (overallLowestPct !== null) {
       return {
         tone: toneForRemainingPct(overallLowestPct),
-        label: `${overallLowestPct}% mín.`,
+        label: t('quotasMinPct', { pct: overallLowestPct }),
       };
     }
     return {
       tone: null,
-      label: loading ? 'Sincronizando' : 'En espera',
+      label: loading ? t('quotasSyncing') : t('quotasIdle'),
     };
-  }, [alertCount, loading, overallLowestPct, providers]);
+  }, [alertCount, loading, overallLowestPct, providers, t]);
 
   const isEmpty = providers.length === 0 && !loading;
   const isInitialLoading = providers.length === 0 && loading;
@@ -598,7 +633,7 @@ export const QuotasTelemetryPanel: React.FC<QuotasTelemetryPanelProps> = ({
             <Icon icon={Gauge} size="sm" />
           </span>
         }
-        title="Cuotas y Costo"
+        title={t('quotasTitle')}
         subtitle={subtitle}
         actions={
           <>
@@ -624,8 +659,8 @@ export const QuotasTelemetryPanel: React.FC<QuotasTelemetryPanelProps> = ({
               className="quotas-panel__refresh-btn"
               onClick={() => void refresh()}
               disabled={loading}
-              aria-label="Actualizar cuotas"
-              title="Actualizar cuotas"
+              aria-label={t('quotasRefreshAria')}
+              title={t('quotasRefreshAria')}
               data-testid="quotas-refresh-btn"
             >
               <Icon
@@ -645,12 +680,12 @@ export const QuotasTelemetryPanel: React.FC<QuotasTelemetryPanelProps> = ({
         size="sm"
         wrap={false}
         className="quotas-panel__toolbar"
-        aria-label="Controles de telemetría de cuotas"
+        aria-label={t('quotasToolbarAria')}
       >
         <div
           className="quotas-panel__mode-tabs"
           role="tablist"
-          aria-label="Estilo de visualización de cuotas"
+          aria-label={t('quotasStyleTabsAria')}
         >
           {MODE_OPTIONS.map((opt, index) => {
             const isSelected = mode === opt.id;
@@ -667,7 +702,7 @@ export const QuotasTelemetryPanel: React.FC<QuotasTelemetryPanelProps> = ({
                 onKeyDown={(e) => handleTabKeyDown(e, index)}
               >
                 {opt.renderIcon()}
-                <span>{opt.label}</span>
+                <span>{t(opt.labelKey)}</span>
               </button>
             );
           })}
@@ -696,7 +731,7 @@ export const QuotasTelemetryPanel: React.FC<QuotasTelemetryPanelProps> = ({
               disabled={loading}
               data-testid="quotas-retry-btn"
             >
-              Reintentar
+              {t('commonRetry')}
             </button>
           </div>
         )}
@@ -705,7 +740,7 @@ export const QuotasTelemetryPanel: React.FC<QuotasTelemetryPanelProps> = ({
           <div
             className="quotas-panel__skeleton-list"
             aria-busy="true"
-            aria-label="Cargando telemetría de cuotas"
+            aria-label={t('quotasLoadingAria')}
             data-testid="quotas-loading-state"
           >
             <div className="quotas-panel__skeleton-card" />
@@ -721,20 +756,15 @@ export const QuotasTelemetryPanel: React.FC<QuotasTelemetryPanelProps> = ({
             <span className="quotas-panel__empty-icon" aria-hidden="true">
               <Icon icon={Gauge} size="md" />
             </span>
-            <h3 className="quotas-panel__empty-title">
-              Sin cuotas de proveedores activas
-            </h3>
-            <p className="quotas-panel__empty-desc">
-              Conecta un proveedor de código o activa el seguimiento de cuotas en
-              Ajustes para monitorear la capacidad restante y los reinicios.
-            </p>
+            <h3 className="quotas-panel__empty-title">{t('quotasEmptyTitle')}</h3>
+            <p className="quotas-panel__empty-desc">{t('quotasEmptyDesc')}</p>
             <button
               type="button"
               className="quotas-panel__empty-btn"
               onClick={() => void refresh()}
             >
               <Icon name="refresh" size="xs" />
-              <span>Volver a comprobar</span>
+              <span>{t('quotasCheckAgain')}</span>
             </button>
           </div>
         )}

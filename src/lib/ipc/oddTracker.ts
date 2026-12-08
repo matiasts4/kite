@@ -2,6 +2,7 @@ import { invokeFlatCommand, isTauriEnvironment } from './core';
 
 export type OddSpecTier = 'public' | 'internal';
 export type OddSpecStatus = 'pending' | 'in-progress' | 'completed';
+export type OddLifecycleStatus = 'active' | 'completed' | 'superseded' | 'parked';
 
 export interface OddSpecTaskItemDto {
   id: string;
@@ -19,6 +20,11 @@ export interface OddSpecItemDto {
   tier: OddSpecTier;
   relativePath: string;
   status: OddSpecStatus;
+  lifecycleStatus?: OddLifecycleStatus;
+  module?: string | null;
+  supersedes?: string[];
+  fixes?: string[];
+  supersededBy?: string[];
   specsCount: number;
   totalTasks: number;
   completedTasks: number;
@@ -35,6 +41,8 @@ export interface OddSpecsSnapshotDto {
   openCount: number;
   inProgressCount: number;
   completedCount: number;
+  supersededCount?: number;
+  parkedCount?: number;
   totalTasks: number;
   totalCompletedTasks: number;
   totalPendingTasks: number;
@@ -52,6 +60,8 @@ export function createEmptyOddSpecsSnapshot(workspacePath = ''): OddSpecsSnapsho
     openCount: 0,
     inProgressCount: 0,
     completedCount: 0,
+    supersededCount: 0,
+    parkedCount: 0,
     totalTasks: 0,
     totalCompletedTasks: 0,
     totalPendingTasks: 0,

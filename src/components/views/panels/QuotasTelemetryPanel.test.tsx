@@ -1,8 +1,9 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 import QuotasTelemetryPanelDefault, {
   QuotasTelemetryPanel,
 } from './QuotasTelemetryPanel';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import {
   useQuotasPanelData,
   type QuotaProviderSummary,
@@ -89,7 +90,12 @@ function mockHookState(
 
 describe('QuotasTelemetryPanel', () => {
   beforeEach(() => {
+    resetAppLocaleForTests('es');
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
   });
 
   it('exports both named and default component references for React.lazy', () => {
@@ -101,7 +107,7 @@ describe('QuotasTelemetryPanel', () => {
 
     render(<QuotasTelemetryPanel workspaceId="ws-1" />);
 
-    expect(screen.getByText('Cuotas y Costo')).toBeInTheDocument();
+    expect(screen.getByText('Cuotas y costo')).toBeInTheDocument();
     expect(screen.getByTestId('quotas-mode-bars')).toBeInTheDocument();
     expect(screen.getByTestId('quotas-status-pill')).toHaveTextContent('2 alertas');
 
@@ -232,5 +238,26 @@ describe('QuotasTelemetryPanel', () => {
     const refreshBtn = screen.getByTestId('quotas-refresh-btn');
     fireEvent.click(refreshBtn);
     expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('switches live between en and es locales', () => {
+    mockHookState();
+    act(() => {
+      resetAppLocaleForTests('en');
+    });
+
+    render(<QuotasTelemetryPanel workspaceId="ws-1" />);
+
+    expect(screen.getByText('Quotas & Cost')).toBeInTheDocument();
+    expect(screen.getByTestId('quotas-status-pill')).toHaveTextContent('2 alerts');
+    expect(screen.getByRole('tab', { name: 'Bars' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Cuotas y costo')).toBeInTheDocument();
+    expect(screen.getByTestId('quotas-status-pill')).toHaveTextContent('2 alertas');
+    expect(screen.getByRole('tab', { name: 'Barras' })).toBeInTheDocument();
   });
 });

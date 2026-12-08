@@ -1851,7 +1851,26 @@ mod tests {
         ));
         let endpoint_file = base.join("mcp-hub.json");
         let home_dir = base.join("home");
-        std::fs::create_dir_all(&home_dir).unwrap();
+        let agy_cfg_path = home_dir
+            .join(".gemini")
+            .join("config")
+            .join("plugins")
+            .join("kite-dispatch")
+            .join("mcp_config.json");
+        std::fs::create_dir_all(agy_cfg_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &agy_cfg_path,
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "kite-dispatch": {
+                        "command": "kite",
+                        "args": ["dispatch", "mcp"]
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
 
         persist_hub_endpoint_and_sync_at(&endpoint_file, Some(&home_dir), 45101, "tok-rot-1")
             .unwrap();

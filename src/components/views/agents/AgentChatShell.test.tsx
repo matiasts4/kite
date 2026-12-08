@@ -465,7 +465,7 @@ describe('AgentChatSurface thread transitions', () => {
     expect(screen.getByRole('combobox', { name: /model/i })).not.toBeDisabled();
 
     // Launching Voice Mode while running opens a fresh voice thread via onNew
-    fireEvent.click(screen.getByLabelText('Iniciar sesión de voz'));
+    fireEvent.click(screen.getByLabelText('Start voice session'));
     await waitFor(() => {
       expect(onNew).toHaveBeenCalledTimes(1);
       expect(voiceSessionStore.getSnapshot().boundThreadId).toBe('agent-voice-thread-new');
@@ -1501,7 +1501,7 @@ describe('AgentChatSurface Voice Mode Parity & Bidirectional Sync (S1, S3, T8)',
     expect(await screen.findByTestId('voice-transcript-card')).toBeInTheDocument();
 
     // Start Voice Mode -> binds agent identity on voiceSessionStore & shows VoiceTeleprompterDock
-    const startBtn = screen.getByLabelText('Iniciar sesión de voz');
+    const startBtn = screen.getByLabelText('Start voice session');
     await act(async () => {
       fireEvent.click(startBtn);
       await Promise.resolve();

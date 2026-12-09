@@ -762,6 +762,27 @@ fn agent_bad_args(msg: impl Into<String>) -> (DispatchError, String) {
     (DispatchError::BadArgs, msg.into())
 }
 
+fn normalize_wake_policy(raw: &str) -> Option<String> {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "on_each" => Some("on_each".to_string()),
+        "on_all" => Some("on_all".to_string()),
+        "none" => Some("none".to_string()),
+        _ => None,
+    }
+}
+
+fn normalize_bg_task_scope(raw: &str) -> Option<String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "thread" => Some("thread".to_string()),
+        "all" => Some("all".to_string()),
+        _ => None,
+    }
+}
+
+fn clean_opt_string(opt: Option<String>) -> Option<String> {
+    opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
 fn need_agent_flag<'a>(
     items: &mut std::iter::Peekable<impl Iterator<Item = &'a str>>,
     flag_name: &str,
@@ -988,7 +1009,7 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
     }
     let domain = items
         .next()
-        .ok_or_else(|| agent_bad_args("Missing `agent` domain. Expected: thread, memory, routine, teammate, tasks, ctx, diff, browser, android, show."))?;
+        .ok_or_else(|| agent_bad_args("Missing `agent` domain. Expected: thread, memory, routine, teammate, tasks, ctx, diff, browser, android, show, bg-task."))?;
     let action = items
         .next()
         .ok_or_else(|| agent_bad_args(format!("Missing action for `agent {domain}`.")))?;
@@ -1122,6 +1143,9 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
             let mut odd_path = None;
             let mut open = false;
             let mut orchestrate = false;
+            let mut watch = None;
+            let mut wake_policy = None;
+            let mut batch_group = None;
             let mut positionals: Vec<String> = Vec::new();
             while let Some(next) = items.next() {
                 let (flag, inline_val) = parse_run::split_flag(next);
@@ -1184,6 +1208,30 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
                             orchestrate = true;
                         }
                     }
+                    "--watch" => {
+                        if let Some(val) = inline_val {
+                            watch = Some(
+                                parse_bool_flag(val)
+                                    .map_err(|_| agent_bad_args("Invalid `--watch` boolean."))?,
+                            );
+                        } else {
+                            watch = Some(true);
+                        }
+                    }
+                    "--no-watch" if inline_val.is_none() => {
+                        watch = Some(false);
+                    }
+                    "--wake-policy" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        wake_policy = Some(normalize_wake_policy(&raw).ok_or_else(|| {
+                            agent_bad_args(format!(
+                                "Invalid `--wake-policy` value `{raw}`. Allowed: on_each, on_all, none."
+                            ))
+                        })?);
+                    }
+                    "--batch-group" => {
+                        batch_group = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
                     "--approved" => {}
                     "--" if inline_val.is_none() => {
                         positionals.extend(items.by_ref().map(|p| p.to_string()));
@@ -1207,22 +1255,100 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| agent_bad_args("`agent thread launch` requires a non-empty prompt."))?;
-            let clean_opt = |opt: Option<String>| {
-                opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
-            };
             Ok(AgentCommand::ThreadLaunch {
-                title: clean_opt(title),
+                title: clean_opt_string(title),
                 prompt,
-                workspace_id: clean_opt(workspace_id),
+                workspace_id: clean_opt_string(workspace_id),
                 provider,
-                model: clean_opt(model),
-                mode: clean_opt(mode),
+                model: clean_opt_string(model),
+                mode: clean_opt_string(mode),
                 effort,
                 worktree,
-                odd_path: clean_opt(odd_path),
+                odd_path: clean_opt_string(odd_path),
                 open,
                 orchestrate,
+                watch,
+                wake_policy,
+                batch_group: clean_opt_string(batch_group),
             })
+        }
+        ("thread", "watch") => {
+            let mut thread_id = None;
+            let mut wake_policy = None;
+            let mut batch_group = None;
+            let mut label = None;
+            while let Some(next) = items.next() {
+                let (flag, inline_val) = parse_run::split_flag(next);
+                match flag {
+                    "--thread-id" | "--thread" | "--id" | "--target" => {
+                        thread_id = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--wake-policy" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        wake_policy = Some(normalize_wake_policy(&raw).ok_or_else(|| {
+                            agent_bad_args(format!(
+                                "Invalid `--wake-policy` value `{raw}`. Allowed: on_each, on_all, none."
+                            ))
+                        })?);
+                    }
+                    "--batch-group" => {
+                        batch_group = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--label" | "--title" => {
+                        label = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--approved" => {}
+                    _ if next.starts_with('-') => {
+                        return Err(agent_bad_args(format!(
+                            "Unknown flag `{next}` for `agent thread watch`."
+                        )));
+                    }
+                    other if thread_id.is_none() => thread_id = Some(other.to_string()),
+                    other => {
+                        return Err(agent_bad_args(format!(
+                            "Unexpected argument `{other}` for `agent thread watch`."
+                        )));
+                    }
+                }
+            }
+            let thread_id = thread_id
+                .map(|s| s.trim().strip_prefix("thread:").unwrap_or(s.trim()).to_string())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| agent_bad_args("`agent thread watch` requires a thread id."))?;
+            Ok(AgentCommand::ThreadWatch {
+                thread_id,
+                wake_policy,
+                batch_group: clean_opt_string(batch_group),
+                label: clean_opt_string(label),
+            })
+        }
+        ("thread", "unwatch") => {
+            let mut target = None;
+            while let Some(next) = items.next() {
+                let (flag, inline_val) = parse_run::split_flag(next);
+                match flag {
+                    "--target" | "--thread-id" | "--thread" | "--id" => {
+                        target = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--approved" => {}
+                    _ if next.starts_with('-') => {
+                        return Err(agent_bad_args(format!(
+                            "Unknown flag `{next}` for `agent thread unwatch`."
+                        )));
+                    }
+                    other if target.is_none() => target = Some(other.to_string()),
+                    other => {
+                        return Err(agent_bad_args(format!(
+                            "Unexpected argument `{other}` for `agent thread unwatch`."
+                        )));
+                    }
+                }
+            }
+            let target = target
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| agent_bad_args("`agent thread unwatch` requires a target."))?;
+            Ok(AgentCommand::ThreadUnwatch { target })
         }
         ("memory", "read") => {
             let mut target = "agent".to_string();
@@ -2038,11 +2164,26 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
         ("teammate", "send") => {
             let mut target = None;
             let mut message = None;
+            let mut watch = None;
             while let Some(next) = items.next() {
                 let (flag, inline_val) = parse_run::split_flag(next);
                 match flag {
                     "--target" | "--to" => target = Some(need_agent_flag(&mut items, flag, inline_val)?),
                     "--message" | "--body" => message = Some(need_agent_flag(&mut items, flag, inline_val)?),
+                    "--watch" => {
+                        if let Some(val) = inline_val {
+                            watch = Some(
+                                parse_bool_flag(val)
+                                    .map_err(|_| agent_bad_args("Invalid `--watch` boolean."))?,
+                            );
+                        } else {
+                            watch = Some(true);
+                        }
+                    }
+                    "--no-watch" if inline_val.is_none() => {
+                        watch = Some(false);
+                    }
+                    "--approved" => {}
                     _ if next.starts_with('-') => {
                         return Err(agent_bad_args(format!("Unknown flag `{next}` for `agent teammate send`.")));
                     }
@@ -2061,7 +2202,7 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| agent_bad_args("`agent teammate send` requires a message."))?;
-            Ok(AgentCommand::TeammateSend { target, message })
+            Ok(AgentCommand::TeammateSend { target, message, watch })
         }
         ("teammate", "delegate") => {
             let mut target = None;
@@ -3154,6 +3295,256 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
                 payload_json,
             }))
         }
+        ("bg-task" | "bg_task", "run") => {
+            let mut command = None;
+            let mut cwd = None;
+            let mut label = None;
+            let mut wake_policy = None;
+            let mut batch_group = None;
+            let mut positionals: Vec<String> = Vec::new();
+            while let Some(next) = items.next() {
+                let (flag, inline_val) = parse_run::split_flag(next);
+                match flag {
+                    "--command" | "--cmd" => {
+                        command = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--cwd" => {
+                        cwd = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--label" | "--title" => {
+                        label = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--wake-policy" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        wake_policy = Some(normalize_wake_policy(&raw).ok_or_else(|| {
+                            agent_bad_args(format!(
+                                "Invalid `--wake-policy` value `{raw}`. Allowed: on_each, on_all, none."
+                            ))
+                        })?);
+                    }
+                    "--batch-group" => {
+                        batch_group = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--approved" => {}
+                    "--" if inline_val.is_none() => {
+                        positionals.extend(items.by_ref().map(|p| p.to_string()));
+                    }
+                    _ if next.starts_with('-') => {
+                        return Err(agent_bad_args(format!(
+                            "Unknown flag `{next}` for `agent bg-task run`."
+                        )));
+                    }
+                    other => positionals.push(other.to_string()),
+                }
+            }
+            let command = command
+                .or_else(|| {
+                    if positionals.is_empty() {
+                        None
+                    } else {
+                        Some(positionals.join(" "))
+                    }
+                })
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| agent_bad_args("`agent bg-task run` requires a non-empty command."))?;
+            Ok(AgentCommand::BgTaskRun {
+                command,
+                cwd: clean_opt_string(cwd),
+                label: clean_opt_string(label),
+                wake_policy,
+                batch_group: clean_opt_string(batch_group),
+            })
+        }
+        ("bg-task" | "bg_task", "list") => {
+            let mut scope = None;
+            while let Some(next) = items.next() {
+                let (flag, inline_val) = parse_run::split_flag(next);
+                match flag {
+                    "--scope" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        scope = Some(normalize_bg_task_scope(&raw).ok_or_else(|| {
+                            agent_bad_args(format!(
+                                "Invalid `--scope` value `{raw}`. Allowed: thread, all."
+                            ))
+                        })?);
+                    }
+                    "--approved" => {}
+                    _ if next.starts_with('-') => {
+                        return Err(agent_bad_args(format!(
+                            "Unknown flag `{next}` for `agent bg-task list`."
+                        )));
+                    }
+                    other if scope.is_none() => {
+                        scope = Some(normalize_bg_task_scope(other).ok_or_else(|| {
+                            agent_bad_args(format!(
+                                "Invalid `--scope` value `{other}`. Allowed: thread, all."
+                            ))
+                        })?);
+                    }
+                    other => {
+                        return Err(agent_bad_args(format!(
+                            "Unexpected argument `{other}` for `agent bg-task list`."
+                        )));
+                    }
+                }
+            }
+            Ok(AgentCommand::BgTaskList { scope })
+        }
+        ("bg-task" | "bg_task", "read") => {
+            let mut task_id = None;
+            let mut max_chars = None;
+            while let Some(next) = items.next() {
+                let (flag, inline_val) = parse_run::split_flag(next);
+                match flag {
+                    "--task-id" | "--id" => {
+                        task_id = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--max-chars" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        let parsed = raw
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|&n| n > 0)
+                            .ok_or_else(|| agent_bad_args("Invalid `--max-chars` positive integer."))?;
+                        max_chars = Some(parsed);
+                    }
+                    "--approved" => {}
+                    _ if next.starts_with('-') => {
+                        return Err(agent_bad_args(format!(
+                            "Unknown flag `{next}` for `agent bg-task read`."
+                        )));
+                    }
+                    other if task_id.is_none() => task_id = Some(other.to_string()),
+                    other => {
+                        return Err(agent_bad_args(format!(
+                            "Unexpected argument `{other}` for `agent bg-task read`."
+                        )));
+                    }
+                }
+            }
+            let task_id = task_id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| agent_bad_args("`agent bg-task read` requires `--task-id`."))?;
+            Ok(AgentCommand::BgTaskRead { task_id, max_chars })
+        }
+        ("bg-task" | "bg_task", "stop") => {
+            let mut task_id = None;
+            let mut force = false;
+            while let Some(next) = items.next() {
+                let (flag, inline_val) = parse_run::split_flag(next);
+                match flag {
+                    "--task-id" | "--id" | "--target" => {
+                        task_id = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--force" => {
+                        if let Some(val) = inline_val {
+                            force = parse_bool_flag(val)
+                                .map_err(|_| agent_bad_args("Invalid `--force` boolean."))?;
+                        } else {
+                            force = true;
+                        }
+                    }
+                    "--no-force" if inline_val.is_none() => force = false,
+                    "--approved" => {}
+                    _ if next.starts_with('-') => {
+                        return Err(agent_bad_args(format!(
+                            "Unknown flag `{next}` for `agent bg-task stop`."
+                        )));
+                    }
+                    other if task_id.is_none() => task_id = Some(other.to_string()),
+                    other => {
+                        return Err(agent_bad_args(format!(
+                            "Unexpected argument `{other}` for `agent bg-task stop`."
+                        )));
+                    }
+                }
+            }
+            let task_id = task_id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| agent_bad_args("`agent bg-task stop` requires `--task-id`."))?;
+            Ok(AgentCommand::BgTaskStop { task_id, force })
+        }
+        ("bg-task" | "bg_task", "watch") => {
+            let mut target = None;
+            let mut label = None;
+            let mut wake_policy = None;
+            let mut batch_group = None;
+            while let Some(next) = items.next() {
+                let (flag, inline_val) = parse_run::split_flag(next);
+                match flag {
+                    "--target" | "--task-id" | "--thread-id" | "--id" => {
+                        target = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--label" | "--title" => {
+                        label = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--wake-policy" => {
+                        let raw = need_agent_flag(&mut items, flag, inline_val)?;
+                        wake_policy = Some(normalize_wake_policy(&raw).ok_or_else(|| {
+                            agent_bad_args(format!(
+                                "Invalid `--wake-policy` value `{raw}`. Allowed: on_each, on_all, none."
+                            ))
+                        })?);
+                    }
+                    "--batch-group" => {
+                        batch_group = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--approved" => {}
+                    _ if next.starts_with('-') => {
+                        return Err(agent_bad_args(format!(
+                            "Unknown flag `{next}` for `agent bg-task watch`."
+                        )));
+                    }
+                    other if target.is_none() => target = Some(other.to_string()),
+                    other => {
+                        return Err(agent_bad_args(format!(
+                            "Unexpected argument `{other}` for `agent bg-task watch`."
+                        )));
+                    }
+                }
+            }
+            let target = target
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| agent_bad_args("`agent bg-task watch` requires `--target`."))?;
+            Ok(AgentCommand::BgTaskWatch {
+                target,
+                label: clean_opt_string(label),
+                wake_policy,
+                batch_group: clean_opt_string(batch_group),
+            })
+        }
+        ("bg-task" | "bg_task", "unwatch") => {
+            let mut target = None;
+            while let Some(next) = items.next() {
+                let (flag, inline_val) = parse_run::split_flag(next);
+                match flag {
+                    "--target" | "--task-id" | "--thread-id" | "--id" => {
+                        target = Some(need_agent_flag(&mut items, flag, inline_val)?);
+                    }
+                    "--approved" => {}
+                    _ if next.starts_with('-') => {
+                        return Err(agent_bad_args(format!(
+                            "Unknown flag `{next}` for `agent bg-task unwatch`."
+                        )));
+                    }
+                    other if target.is_none() => target = Some(other.to_string()),
+                    other => {
+                        return Err(agent_bad_args(format!(
+                            "Unexpected argument `{other}` for `agent bg-task unwatch`."
+                        )));
+                    }
+                }
+            }
+            let target = target
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| agent_bad_args("`agent bg-task unwatch` requires `--target`."))?;
+            Ok(AgentCommand::BgTaskUnwatch { target })
+        }
         _ => Err(agent_bad_args(format!(
             "Unknown agent command `agent {domain} {action}`."
         ))),
@@ -3687,6 +4078,265 @@ mod swarm_parse_tests {
                 AgentCommand::Tool(AgentToolCommand::MemorySessionSummary { .. })
             ));
         }
+    }
+
+    #[test]
+    fn parses_thread_watch_unwatch_teammate_watch_and_bg_task_commands() {
+        use crate::dispatch::cli::parse_agent_args;
+        use crate::dispatch::cli::types::AgentCommand;
+
+        let launch_cmd = parse_agent_args(&owned(&[
+            "kite",
+            "dispatch",
+            "agent",
+            "thread",
+            "launch",
+            "--prompt",
+            "Run wave 2",
+            "--watch",
+            "--wake-policy",
+            "on_all",
+            "--batch-group",
+            "wave2",
+        ]))
+        .expect("thread launch with watch flags");
+        assert_eq!(
+            launch_cmd,
+            AgentCommand::ThreadLaunch {
+                title: None,
+                prompt: "Run wave 2".to_string(),
+                workspace_id: None,
+                provider: None,
+                model: None,
+                mode: None,
+                effort: None,
+                worktree: false,
+                odd_path: None,
+                open: false,
+                orchestrate: false,
+                watch: Some(true),
+                wake_policy: Some("on_all".to_string()),
+                batch_group: Some("wave2".to_string()),
+            }
+        );
+
+        let watch_cmd = parse_agent_args(&owned(&[
+            "kite",
+            "dispatch",
+            "agent",
+            "thread",
+            "watch",
+            "--thread-id",
+            "thread:th-99",
+            "--wake-policy",
+            "on_each",
+            "--batch-group",
+            "grp-a",
+            "--label",
+            "Watcher 99",
+        ]))
+        .expect("thread watch");
+        assert_eq!(
+            watch_cmd,
+            AgentCommand::ThreadWatch {
+                thread_id: "th-99".to_string(),
+                wake_policy: Some("on_each".to_string()),
+                batch_group: Some("grp-a".to_string()),
+                label: Some("Watcher 99".to_string()),
+            }
+        );
+
+        let unwatch_cmd = parse_agent_args(&owned(&[
+            "kite",
+            "dispatch",
+            "agent",
+            "thread",
+            "unwatch",
+            "--target",
+            "thread:th-99",
+        ]))
+        .expect("thread unwatch");
+        assert_eq!(
+            unwatch_cmd,
+            AgentCommand::ThreadUnwatch {
+                target: "thread:th-99".to_string(),
+            }
+        );
+
+        let tm_send = parse_agent_args(&owned(&[
+            "kite",
+            "dispatch",
+            "agent",
+            "teammate",
+            "send",
+            "--target",
+            "agent:po-1",
+            "--message",
+            "Sync status",
+            "--no-watch",
+        ]))
+        .expect("teammate send --no-watch");
+        assert_eq!(
+            tm_send,
+            AgentCommand::TeammateSend {
+                target: "agent:po-1".to_string(),
+                message: "Sync status".to_string(),
+                watch: Some(false),
+            }
+        );
+
+        let bg_run = parse_agent_args(&owned(&[
+            "kite",
+            "dispatch",
+            "agent",
+            "bg-task",
+            "run",
+            "--command",
+            "cargo test",
+            "--cwd",
+            "C:/repo",
+            "--label",
+            "Cargo tests",
+            "--wake-policy",
+            "on_all",
+            "--batch-group",
+            "ci",
+        ]))
+        .expect("bg-task run");
+        assert_eq!(
+            bg_run,
+            AgentCommand::BgTaskRun {
+                command: "cargo test".to_string(),
+                cwd: Some("C:/repo".to_string()),
+                label: Some("Cargo tests".to_string()),
+                wake_policy: Some("on_all".to_string()),
+                batch_group: Some("ci".to_string()),
+            }
+        );
+
+        let bg_list = parse_agent_args(&owned(&[
+            "kite",
+            "dispatch",
+            "agent",
+            "bg-task",
+            "list",
+            "--scope",
+            "all",
+        ]))
+        .expect("bg-task list");
+        assert_eq!(
+            bg_list,
+            AgentCommand::BgTaskList {
+                scope: Some("all".to_string()),
+            }
+        );
+
+        let bg_read = parse_agent_args(&owned(&[
+            "kite",
+            "dispatch",
+            "agent",
+            "bg-task",
+            "read",
+            "--task-id",
+            "bg-1",
+            "--max-chars",
+            "4096",
+        ]))
+        .expect("bg-task read");
+        assert_eq!(
+            bg_read,
+            AgentCommand::BgTaskRead {
+                task_id: "bg-1".to_string(),
+                max_chars: Some(4096),
+            }
+        );
+
+        let bg_stop = parse_agent_args(&owned(&[
+            "kite",
+            "dispatch",
+            "agent",
+            "bg-task",
+            "stop",
+            "--task-id",
+            "bg-1",
+            "--force",
+        ]))
+        .expect("bg-task stop");
+        assert_eq!(
+            bg_stop,
+            AgentCommand::BgTaskStop {
+                task_id: "bg-1".to_string(),
+                force: true,
+            }
+        );
+
+        let bg_watch = parse_agent_args(&owned(&[
+            "kite",
+            "dispatch",
+            "agent",
+            "bg-task",
+            "watch",
+            "--target",
+            "session:term-5",
+            "--label",
+            "Dev server",
+            "--wake-policy",
+            "none",
+            "--batch-group",
+            "bg",
+        ]))
+        .expect("bg-task watch");
+        assert_eq!(
+            bg_watch,
+            AgentCommand::BgTaskWatch {
+                target: "session:term-5".to_string(),
+                label: Some("Dev server".to_string()),
+                wake_policy: Some("none".to_string()),
+                batch_group: Some("bg".to_string()),
+            }
+        );
+
+        let bg_unwatch = parse_agent_args(&owned(&[
+            "kite",
+            "dispatch",
+            "agent",
+            "bg-task",
+            "unwatch",
+            "--target",
+            "bg-1",
+        ]))
+        .expect("bg-task unwatch");
+        assert_eq!(
+            bg_unwatch,
+            AgentCommand::BgTaskUnwatch {
+                target: "bg-1".to_string(),
+            }
+        );
+
+        assert!(parse_agent_args(&owned(&[
+            "kite",
+            "dispatch",
+            "agent",
+            "bg-task",
+            "run",
+            "--command",
+            "echo hi",
+            "--wake-policy",
+            "bogus",
+        ]))
+        .is_err());
+        assert!(parse_agent_args(&owned(&[
+            "kite",
+            "dispatch",
+            "agent",
+            "bg-task",
+            "read",
+            "--task-id",
+            "bg-1",
+            "--max-chars",
+            "0",
+        ]))
+        .is_err());
     }
 }
 

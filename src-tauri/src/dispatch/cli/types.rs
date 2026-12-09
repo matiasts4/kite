@@ -196,6 +196,18 @@ pub enum AgentCommand {
         odd_path: Option<String>,
         open: bool,
         orchestrate: bool,
+        watch: Option<bool>,
+        wake_policy: Option<String>,
+        batch_group: Option<String>,
+    },
+    ThreadWatch {
+        thread_id: String,
+        wake_policy: Option<String>,
+        batch_group: Option<String>,
+        label: Option<String>,
+    },
+    ThreadUnwatch {
+        target: String,
     },
     MemoryRead {
         target: String,
@@ -235,12 +247,40 @@ pub enum AgentCommand {
     TeammateSend {
         target: String,
         message: String,
+        watch: Option<bool>,
     },
     TeammateDelegate {
         target: String,
         task: String,
         wait: bool,
         timeout_ms: Option<u64>,
+    },
+    BgTaskRun {
+        command: String,
+        cwd: Option<String>,
+        label: Option<String>,
+        wake_policy: Option<String>,
+        batch_group: Option<String>,
+    },
+    BgTaskList {
+        scope: Option<String>,
+    },
+    BgTaskRead {
+        task_id: String,
+        max_chars: Option<usize>,
+    },
+    BgTaskStop {
+        task_id: String,
+        force: bool,
+    },
+    BgTaskWatch {
+        target: String,
+        label: Option<String>,
+        wake_policy: Option<String>,
+        batch_group: Option<String>,
+    },
+    BgTaskUnwatch {
+        target: String,
     },
     Tool(AgentToolCommand),
 }

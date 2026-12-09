@@ -341,6 +341,7 @@ pub fn notify_terminal_exit(session_id: &str, inst: &TerminalInstance, code: i64
     }
     let seq = inst.vt_engine.lock().ok().map(|vt| vt.seq()).unwrap_or(0);
     emit_terminal_activity(session_id, seq, true, Some(code));
+    crate::background_tasks::on_terminal_exited(session_id, code);
 }
 
 pub fn try_child_exit(inst: &TerminalInstance) -> Option<i64> {

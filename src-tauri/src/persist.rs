@@ -411,6 +411,29 @@ CREATE TABLE IF NOT EXISTS agent_audit_log (
 );
 CREATE INDEX IF NOT EXISTS idx_agent_audit_agent_created
     ON agent_audit_log (agent_id, created_at_unix_ms DESC);
+CREATE TABLE IF NOT EXISTS background_tasks (
+    id TEXT PRIMARY KEY,
+    owner_thread_id TEXT NOT NULL,
+    target_kind TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL,
+    outlive INTEGER NOT NULL DEFAULT 1,
+    wake_policy TEXT NOT NULL DEFAULT 'on_each',
+    batch_group TEXT,
+    command TEXT,
+    cwd TEXT,
+    exit_code INTEGER,
+    summary TEXT,
+    last_notified_status TEXT,
+    started_at_unix_ms INTEGER NOT NULL,
+    updated_at_unix_ms INTEGER NOT NULL,
+    finished_at_unix_ms INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_bg_tasks_owner_status
+    ON background_tasks (owner_thread_id, status, updated_at_unix_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_bg_tasks_target
+    ON background_tasks (target_kind, target_id);
 ";
 
 pub(crate) fn configure_sqlite_pragmas(conn: &Connection) -> Result<(), rusqlite::Error> {

@@ -177,12 +177,33 @@ impl<P: Port> Service<P> {
             match input.children {
                 None if !address.is_empty() => {
                     self.suppress_parent_notice_for(&address);
+                    if let Ok(key) = self.resolve(&address) {
+                        if let Some(parent_key) =
+                            self.endpoints.get(&key).and_then(|ep| ep.parent.clone())
+                        {
+                            if let Some(parent_ep) = self.endpoints.get_mut(&parent_key) {
+                                parent_ep.any_signal = false;
+                            }
+                        }
+                    }
                 }
                 Some(ChildrenMode::All) if !address.is_empty() => {
                     self.suppress_parent_notices_for_children(&address, false);
+                    if let Ok(parent_key) = self.resolve(&address) {
+                        if let Some(parent_ep) = self.endpoints.get_mut(&parent_key) {
+                            parent_ep.any_signal = false;
+                            parent_ep.report_arrived = false;
+                        }
+                    }
                 }
                 Some(ChildrenMode::Any) if !address.is_empty() => {
                     self.suppress_parent_notices_for_children(&address, true);
+                    if let Ok(parent_key) = self.resolve(&address) {
+                        if let Some(parent_ep) = self.endpoints.get_mut(&parent_key) {
+                            parent_ep.any_signal = false;
+                            parent_ep.report_arrived = false;
+                        }
+                    }
                 }
                 _ => {}
             }

@@ -168,6 +168,7 @@ export interface BrowserSurfaceView {
   navigationError?: BrowserNavigationError | null;
   zoomFactor?: number;
   spawnedPopups?: string[];
+  faviconUrl?: string | null;
 }
 
 export interface SubagentMeta {

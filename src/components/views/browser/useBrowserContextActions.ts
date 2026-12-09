@@ -37,6 +37,7 @@ export interface UseBrowserContextActionsOptions {
   onFocusAddress: () => void;
   onNewTab: () => void;
   onCloseActiveTab: () => void;
+  onToggleFind?: () => void;
   onFlashNotice: (message: string) => void;
 }
 
@@ -75,6 +76,7 @@ export function useBrowserContextActions({
   onFocusAddress,
   onNewTab,
   onCloseActiveTab,
+  onToggleFind,
   onFlashNotice,
 }: UseBrowserContextActionsOptions): {
   onPaneKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
@@ -195,6 +197,16 @@ export function useBrowserContextActions({
         }
         return;
       }
+      if (lower === 'f' && !event.shiftKey && activeSurface && onToggleFind) {
+        event.preventDefault();
+        onToggleFind();
+        return;
+      }
+      if (lower === 'i' && event.shiftKey && activeSurface) {
+        event.preventDefault();
+        onControl('openDevTools');
+        return;
+      }
       if (inInput) return;
 
       if (lower === 'r' && activeSurface && !busy) {
@@ -217,7 +229,7 @@ export function useBrowserContextActions({
         onControl('zoomReset');
       }
     },
-    [activeSurface, busy, onControl, onFocusAddress, onNewTab, onCloseActiveTab]
+    [activeSurface, busy, onControl, onFocusAddress, onNewTab, onCloseActiveTab, onToggleFind]
   );
 
   return { onPaneKeyDown };

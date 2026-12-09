@@ -27,17 +27,33 @@ const ipcMocks = vi.hoisted(() => ({
   controlBrowserSurface: vi.fn(),
   readBrowserSurface: vi.fn(),
   updateBrowserSurfacePresentation: vi.fn(),
+  findInBrowserSurface: vi.fn(),
+  getBrowserDiagnostics: vi.fn(),
+  clearBrowserSessionData: vi.fn(),
+  invokeCommand: vi.fn(),
   setBrowserGlobalOcclusion: vi.fn(async () => ({ ok: true, occluded: false, affected: 0 })),
   isTauriEnvironment: vi.fn(() => false),
   randomUuid: vi.fn(() => 'uuid-test-1'),
 }));
+
+const tauriListeners = vi.hoisted(() => new Map<string, Set<(event: { payload: unknown }) => void>>());
 
 vi.mock('../../lib/ipc', () => ipcMocks);
 vi.mock('../../lib/terminalLinkNav', () => ({
   openExternalLink: vi.fn(),
 }));
 vi.mock('@tauri-apps/api/event', () => ({
-  listen: vi.fn(async () => () => {}),
+  listen: vi.fn(async (eventName: string, handler: (event: { payload: unknown }) => void) => {
+    let set = tauriListeners.get(eventName);
+    if (!set) {
+      set = new Set();
+      tauriListeners.set(eventName, set);
+    }
+    set.add(handler);
+    return () => {
+      set?.delete(handler);
+    };
+  }),
 }));
 
 import { ATTACH_BROWSER_SCREENSHOT_EVENT, BrowserView } from './BrowserView';
@@ -72,8 +88,13 @@ function makeSurface(overrides: Partial<BrowserSurfaceView> = {}): BrowserSurfac
 describe('BrowserView (Multi-Tab, Agent Takeover/Resume, Dev-Server Picker & Screenshot Capture)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    tauriListeners.clear();
     resetBrowserOcclusionForTests();
+    window.localStorage?.clear();
     ipcMocks.isTauriEnvironment.mockReturnValue(false);
+    ipcMocks.findInBrowserSurface.mockResolvedValue({ ok: true, activeIndex: 1, totalMatches: 3 });
+    ipcMocks.getBrowserDiagnostics.mockResolvedValue({ ok: true, console: [], network: [] });
+    ipcMocks.clearBrowserSessionData.mockResolvedValue({ ok: true });
     ipcMocks.listBrowserSurfaces.mockResolvedValue({ surfaces: [] });
     ipcMocks.listBrowserApprovals.mockResolvedValue({ ok: true, pending: [] });
     ipcMocks.resolveBrowserApproval.mockResolvedValue({ ok: true });
@@ -708,5 +729,187 @@ describe('BrowserView (Multi-Tab, Agent Takeover/Resume, Dev-Server Picker & Scr
         'reload'
       );
     });
+  });
+
+  it('supports omnibox autocomplete suggestions and bookmark star toggle', async () => {
+    const activeTab = makeSurface({
+      surfaceId: 'tab-omni-1',
+      descriptorId: 'desc-omni-1',
+      workspaceId: 'ws-omni',
+      displayUrl: 'https://docs.example.com/guide',
+      title: 'Example Guide',
+    });
+    ipcMocks.isTauriEnvironment.mockReturnValue(true);
+    ipcMocks.listBrowserSurfaces.mockResolvedValue({ surfaces: [activeTab] });
+
+    render(<BrowserView workspaceId="ws-omni" />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-tab-tab-omni-1')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('browser-tab-tab-omni-1'));
+
+    const bookmarkBtn = await screen.findByTestId('browser-omnibox-bookmark-btn');
+    expect(bookmarkBtn).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(bookmarkBtn);
+    expect(bookmarkBtn).toHaveAttribute('aria-pressed', 'true');
+
+    const input = document.querySelector('#browser-toolbar-address-app-browser') as HTMLInputElement;
+    expect(input).not.toBeNull();
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: 'docs.example.com' } });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-omnibox-suggestions')).toBeInTheDocument();
+    });
+  });
+
+  it('toggles Find-in-Page bar with Ctrl+F, queries findInBrowserSurface, and clears on close', async () => {
+    const activeTab = makeSurface({
+      surfaceId: 'tab-find-1',
+      descriptorId: 'desc-find-1',
+      workspaceId: 'ws-find',
+      displayUrl: 'http://localhost:5173/',
+    });
+    ipcMocks.isTauriEnvironment.mockReturnValue(true);
+    ipcMocks.listBrowserSurfaces.mockResolvedValue({ surfaces: [activeTab] });
+    ipcMocks.findInBrowserSurface.mockResolvedValue({ ok: true, activeIndex: 2, totalMatches: 5 });
+
+    render(<BrowserView workspaceId="ws-find" />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-tab-tab-find-1')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('browser-tab-tab-find-1'));
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-omnibox-bookmark-btn')).toBeInTheDocument();
+    });
+
+    const pane = screen.getByTestId('app-browser-pane');
+    fireEvent.keyDown(pane, { key: 'f', ctrlKey: true });
+
+    const findInput = await screen.findByTestId('browser-find-input');
+    fireEvent.change(findInput, { target: { value: 'checkout' } });
+
+    await waitFor(() => {
+      expect(ipcMocks.findInBrowserSurface).toHaveBeenCalledWith({
+        surfaceId: 'tab-find-1',
+        query: 'checkout',
+        forward: true,
+        clear: false,
+      });
+      expect(screen.getByTestId('browser-find-count')).toHaveTextContent('2 / 5');
+    });
+
+    fireEvent.click(screen.getByTestId('browser-find-close-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('browser-find-bar')).toBeNull();
+      expect(ipcMocks.findInBrowserSurface).toHaveBeenCalledWith({
+        surfaceId: 'tab-find-1',
+        query: '',
+        forward: true,
+        clear: true,
+      });
+    });
+  });
+
+  it('opens Inspector Drawer from overflow menu, fetches diagnostics only when open, and streams browser:agent-step', async () => {
+    const activeTab = makeSurface({
+      surfaceId: 'tab-insp-1',
+      descriptorId: 'desc-insp-1',
+      workspaceId: 'ws-insp',
+    });
+    ipcMocks.isTauriEnvironment.mockReturnValue(true);
+    ipcMocks.listBrowserSurfaces.mockResolvedValue({ surfaces: [activeTab] });
+    ipcMocks.getBrowserDiagnostics.mockResolvedValue({
+      ok: true,
+      console: [{ id: 'c1', level: 'error', text: 'Uncaught ReferenceError: foo is not defined' }],
+      network: [{ id: 'n1', method: 'POST', url: 'http://localhost:5173/api/pay', status: 500, failed: true }],
+    });
+
+    render(<BrowserView workspaceId="ws-insp" />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-tab-tab-insp-1')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('browser-tab-tab-insp-1'));
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-omnibox-bookmark-btn')).toBeInTheDocument();
+    });
+
+    // Diagnostics must NOT be polled while drawer is closed
+    expect(ipcMocks.getBrowserDiagnostics).not.toHaveBeenCalled();
+
+    // Emit live agent step event
+    act(() => {
+      const listeners = tauriListeners.get('browser:agent-step');
+      listeners?.forEach((cb) =>
+        cb({
+          payload: {
+            surfaceId: 'tab-insp-1',
+            stepIndex: 1,
+            totalSteps: 3,
+            action: 'click',
+            label: 'Click Checkout',
+            status: 'ok',
+            elapsedMs: 42,
+          },
+        }),
+      );
+    });
+
+    fireEvent.click(screen.getByTestId('browser-overflow-btn'));
+    const popover = await screen.findByTestId('browser-overflow-popover');
+    fireEvent.click(popover.querySelectorAll('button[role="menuitem"]')[1]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-inspector-drawer')).toBeInTheDocument();
+      expect(ipcMocks.getBrowserDiagnostics).toHaveBeenCalledWith('tab-insp-1');
+    });
+    expect(screen.getByText('Uncaught ReferenceError: foo is not defined')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('browser-inspector-tab-steps'));
+    expect(screen.getByText('Click Checkout')).toBeInTheDocument();
+  });
+
+  it('shows Downloads badge and popover on browser:download-event and supports Viewport menu', async () => {
+    const activeTab = makeSurface({
+      surfaceId: 'tab-dl-1',
+      descriptorId: 'desc-dl-1',
+      workspaceId: 'ws-dl',
+    });
+    ipcMocks.isTauriEnvironment.mockReturnValue(true);
+    ipcMocks.listBrowserSurfaces.mockResolvedValue({ surfaces: [activeTab] });
+
+    render(<BrowserView workspaceId="ws-dl" />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-tab-tab-dl-1')).toBeInTheDocument();
+    });
+
+    expect(screen.queryByTestId('browser-downloads-btn')).toBeNull();
+
+    act(() => {
+      const listeners = tauriListeners.get('browser:download-event');
+      listeners?.forEach((cb) =>
+        cb({
+          payload: {
+            status: 'started',
+            surfaceId: 'tab-dl-1',
+            filename: 'report.pdf',
+            url: 'http://localhost:5173/report.pdf',
+          },
+        }),
+      );
+    });
+
+    const dlBtn = await screen.findByTestId('browser-downloads-btn');
+    expect(dlBtn).toHaveTextContent('1');
+    fireEvent.click(dlBtn);
+    expect(await screen.findByTestId('browser-downloads-popover')).toBeInTheDocument();
+    expect(screen.getByText('report.pdf')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('browser-viewport-menu-btn'));
+    expect(await screen.findByTestId('browser-viewport-popover')).toBeInTheDocument();
   });
 });

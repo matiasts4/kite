@@ -1,10 +1,12 @@
 /* Viewport and native-bounds math for the browser surface. */
 
-export type BrowserViewportMode = 'desktop' | 'phone' | 'tablet';
+export type BrowserViewportMode = 'desktop' | 'phone' | 'tablet' | 'custom';
 
 export interface BrowserViewport {
   mode: BrowserViewportMode;
   landscape: boolean;
+  customWidth?: number;
+  customHeight?: number;
 }
 
 export interface BrowserBounds {
@@ -29,6 +31,13 @@ function roundToTenth(value: number): number {
 
 export function getDeviceDimensions(viewport: BrowserViewport): { width: number; height: number } | null {
   if (viewport.mode === 'desktop') return null;
+  if (viewport.mode === 'custom') {
+    const rawW = viewport.customWidth ?? 393;
+    const rawH = viewport.customHeight ?? 852;
+    const width = Math.max(240, Math.min(3840, Math.round(Number.isFinite(rawW) ? rawW : 393)));
+    const height = Math.max(240, Math.min(2160, Math.round(Number.isFinite(rawH) ? rawH : 852)));
+    return viewport.landscape ? { width: height, height: width } : { width, height };
+  }
   const base = viewport.mode === 'phone' ? { width: 393, height: 852 } : { width: 820, height: 1180 };
   return viewport.landscape ? { width: base.height, height: base.width } : base;
 }
@@ -66,13 +75,26 @@ export function sameBounds(left: BrowserBounds, right: BrowserBounds): boolean {
   );
 }
 
-/**
- * Keeps native bounds inside the window: below the TitleBar, right of the Sidebar,
- * and within the viewport. Returns null when nothing visible is left.
- */
-export function clampToSafeWindowBounds(bounds: BrowserBounds): BrowserBounds | null {
-  if (typeof window === 'undefined' || typeof document === 'undefined') return bounds;
+export const BROWSER_DRAG_STATE_EVENT = 'kite:browser-drag-state';
 
+let dragChromeCacheActive = false;
+let cachedSafeChromeInsets: { safeTop: number; safeLeft: number } | null = null;
+
+export function setBrowserDragChromeCacheActive(active: boolean): void {
+  dragChromeCacheActive = active;
+  if (!active) {
+    cachedSafeChromeInsets = null;
+  }
+}
+
+export function invalidateBrowserChromeRectCache(): void {
+  cachedSafeChromeInsets = null;
+}
+
+function readSafeChromeInsets(): { safeTop: number; safeLeft: number } {
+  if (dragChromeCacheActive && cachedSafeChromeInsets !== null) {
+    return cachedSafeChromeInsets;
+  }
   const titlebar = document.querySelector<HTMLElement>('.titlebar');
   const safeTop = Math.max(
     TITLEBAR_MIN_TOP,
@@ -85,6 +107,22 @@ export function clampToSafeWindowBounds(bounds: BrowserBounds): BrowserBounds | 
     sidebarRect !== null && sidebarRect.width > 0 && sidebarRect.right > 0
       ? Math.ceil(sidebarRect.right)
       : 0;
+
+  const insets = { safeTop, safeLeft };
+  if (dragChromeCacheActive) {
+    cachedSafeChromeInsets = insets;
+  }
+  return insets;
+}
+
+/**
+ * Keeps native bounds inside the window: below the TitleBar, right of the Sidebar,
+ * and within the viewport. Returns null when nothing visible is left.
+ */
+export function clampToSafeWindowBounds(bounds: BrowserBounds): BrowserBounds | null {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return bounds;
+
+  const { safeTop, safeLeft } = readSafeChromeInsets();
 
   let { x, y, width, height } = bounds;
   if (x < safeLeft) {

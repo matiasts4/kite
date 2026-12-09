@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from 'react';
 import type { BrowserSurfaceView } from '../../../types';
 import { captureBrowserSurfaceScreenshot, isTauriEnvironment } from '../../../lib/ipc';
+import { BROWSER_DRAG_STATE_EVENT } from './browserGeometry';
 import {
   ATTACH_BROWSER_SURFACE_EVENT,
   consumePendingAttachSurface,
@@ -30,7 +31,7 @@ export interface UseBrowserAttachAndBackdropOptions {
 export interface UseBrowserAttachAndBackdropResult {
   freezeFrameSrc: string | null;
   freezeFrame: BrowserFreezeFrameEntry | null;
-  onMouseLeavePane: () => void;
+  onMouseLeavePane: (event?: ReactMouseEvent<HTMLElement>) => void;
   invalidateFreezeFrame: (surfaceId: string) => void;
 }
 
@@ -71,7 +72,18 @@ export function useBrowserAttachAndBackdrop({
   const inFlightCaptureRef = useRef<Set<string>>(new Set());
   const lastLeaveCaptureMsRef = useRef<number>(0);
   const lastAgentCaptureMsRef = useRef<number>(0);
+  const isDraggingResizeRef = useRef<boolean>(false);
   const [cacheVersion, setCacheVersion] = useState<number>(0);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onDragState = (event: Event) => {
+      const detail = (event as CustomEvent<{ dragging?: boolean }>).detail;
+      isDraggingResizeRef.current = Boolean(detail?.dragging);
+    };
+    window.addEventListener(BROWSER_DRAG_STATE_EVENT, onDragState);
+    return () => window.removeEventListener(BROWSER_DRAG_STATE_EVENT, onDragState);
+  }, []);
 
   const attachByRequest = useCallback(
     (req: AttachBrowserSurfaceRequest | null | undefined) => {
@@ -132,6 +144,7 @@ export function useBrowserAttachAndBackdrop({
 
   const captureFreezeFrame = useCallback(async (surfaceId: string) => {
     if (!isTauriEnvironment()) return;
+    if (isDraggingResizeRef.current) return;
     if (typeof captureBrowserSurfaceScreenshot !== 'function') return;
     if (inFlightCaptureRef.current.has(surfaceId)) return;
     inFlightCaptureRef.current.add(surfaceId);
@@ -228,15 +241,32 @@ export function useBrowserAttachAndBackdrop({
     }
   }, [captureFreezeFrame, effectiveOccluded, phase, viewSurfaceId]);
 
-  const onMouseLeavePane = useCallback(() => {
-    if (!isTauriEnvironment() || effectiveOccluded || phase !== 'ready' || !viewSurfaceId || viewLoading) {
-      return;
-    }
-    const now = Date.now();
-    if (now - lastLeaveCaptureMsRef.current < 750) return;
-    lastLeaveCaptureMsRef.current = now;
-    void captureFreezeFrame(viewSurfaceId);
-  }, [captureFreezeFrame, effectiveOccluded, phase, viewSurfaceId, viewLoading]);
+  const onMouseLeavePane = useCallback(
+    (event?: ReactMouseEvent<HTMLElement>) => {
+      if (
+        !isTauriEnvironment() ||
+        isDraggingResizeRef.current ||
+        effectiveOccluded ||
+        phase !== 'ready' ||
+        !viewSurfaceId ||
+        viewLoading
+      ) {
+        return;
+      }
+      // Skip screenshot capture when the pointer exits across the left border toward the resize splitter.
+      if (event && anchorRef?.current) {
+        const rect = anchorRef.current.getBoundingClientRect();
+        if (event.clientX <= rect.left + 16) {
+          return;
+        }
+      }
+      const now = Date.now();
+      if (now - lastLeaveCaptureMsRef.current < 750) return;
+      lastLeaveCaptureMsRef.current = now;
+      void captureFreezeFrame(viewSurfaceId);
+    },
+    [anchorRef, captureFreezeFrame, effectiveOccluded, phase, viewSurfaceId, viewLoading]
+  );
 
   const invalidateFreezeFrame = useCallback((surfaceId: string) => {
     if (invalidateBrowserFreezeFrame(surfaceId)) {

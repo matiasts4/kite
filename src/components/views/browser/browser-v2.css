@@ -1,11 +1,17 @@
 /* Agentic Browser v2 banners, approval workflow, responsive toolbar, and live cost telemetry */
 
 .browser-pane-host .app-browser-toolbar {
-  height: auto;
+  height: var(--vl-control-lg, 38px);
   min-height: var(--vl-control-lg, 38px);
-  padding: 5px 8px;
-  row-gap: 5px;
-  flex-wrap: wrap;
+  padding: 0 8px;
+  flex-wrap: nowrap;
+  overflow: visible;
+  min-width: 0;
+}
+
+.browser-pane-host .app-browser-toolbar .browser-omnibox {
+  flex: 1 1 120px;
+  min-width: 80px;
 }
 
 .browser-pane-host .app-browser-toolbar .browser-pane-address {

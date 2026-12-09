@@ -70,6 +70,7 @@ import {
   isTauriEnvironment,
   getCreditsBalance,
   getAuthBootstrap,
+  windowApi,
   type ChatThreadTitleUpdatedPayload,
 } from './lib/ipc';
 import { isBrowserTestLane } from './lib/browserTestLane';
@@ -183,6 +184,23 @@ export const App: React.FC = () => {
   const [hasOpenedChat, setHasOpenedChat] = useState<boolean>(
     () => workMode === 'chat' && threadSurface === 'thread'
   );
+  useEffect(() => {
+    if (!isTauriEnvironment()) return;
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        void windowApi.ready().catch((err) => {
+          console.warn('[App] app_window_ready failed:', err);
+        });
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, []);
+
   useEffect(() => {
     if (workMode === 'chat' && threadSurface === 'thread') {
       setHasOpenedChat(true);

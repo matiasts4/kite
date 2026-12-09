@@ -7,7 +7,8 @@
 //! through `kite-ctx` v3.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use kite_ctx::browser_cache::{
@@ -28,12 +29,14 @@ use sha2::{Digest, Sha256};
 
 use crate::browser;
 use crate::browser_cdp_dom::{
-    build_element_picker_script, build_host_facts_receipt, build_live_agent_cursor_script,
-    build_live_agent_lock_script, build_live_agent_persistence_script,
-    build_live_agent_shield_passthrough_script, build_som_overlay_script, compute_downscale_factor,
-    deep_query_center_script, deep_select_script, parse_key_combo, reconcile_ax_with_dom_geometry,
-    structured_extract_script, DomInteractiveRect, JsDialogState, SomBox, TabHostFacts,
-    CLEAR_WEB_STORAGE_JS, HIDE_LIVE_AGENT_OVERLAY_FOR_CAPTURE_JS,
+    build_controlled_input_fallback_script, build_element_picker_script, build_find_in_page_script,
+    build_fused_actionability_and_box_script, build_host_facts_receipt,
+    build_live_agent_cursor_script, build_live_agent_lock_script,
+    build_live_agent_persistence_script, build_live_agent_shield_passthrough_script,
+    build_som_overlay_script, compute_downscale_factor, deep_query_center_script,
+    deep_select_script, parse_actionability_result, parse_key_combo,
+    reconcile_ax_with_dom_geometry, structured_extract_script, DomInteractiveRect, JsDialogState,
+    SomBox, TabHostFacts, CLEAR_WEB_STORAGE_JS, HIDE_LIVE_AGENT_OVERLAY_FOR_CAPTURE_JS,
     REACT_SAFE_CLEAR_AND_FOCUS_JS, READ_PAGE_SELECTION_JS, READ_PERFORMANCE_TIMING_JS,
     READ_WEB_STORAGE_JS, REMOVE_ELEMENT_PICKER_JS, REMOVE_LIVE_AGENT_OVERLAY_JS,
     REMOVE_SOM_OVERLAY_JS, SCAN_INTERACTIVE_GEOMETRY_JS, SHOW_LIVE_AGENT_OVERLAY_AFTER_CAPTURE_JS,
@@ -359,8 +362,174 @@ fn auto_emulated_surfaces() -> &'static Mutex<HashSet<String>> {
     CELL.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
+#[derive(Debug, Default)]
+pub struct NavWaitState {
+    pub notify: Arc<tokio::sync::Notify>,
+    pub dom_content_loaded_seq: AtomicU64,
+    pub load_seq: AtomicU64,
+    pub spa_nav_seq: AtomicU64,
+}
+
+fn nav_wait_map() -> &'static Mutex<HashMap<String, Arc<NavWaitState>>> {
+    static CELL: OnceLock<Mutex<HashMap<String, Arc<NavWaitState>>>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn nav_wait_state(surface_id: &str) -> Arc<NavWaitState> {
+    let mut map = nav_wait_map().lock().unwrap();
+    map.entry(surface_id.to_string())
+        .or_insert_with(|| Arc::new(NavWaitState::default()))
+        .clone()
+}
+
+pub fn build_browser_agent_step_payload(
+    surface_id: &str,
+    step_index: usize,
+    total_steps: usize,
+    action: &str,
+    label: &str,
+    status: &str,
+    elapsed_ms: u64,
+    target_summary: &str,
+) -> Value {
+    json!({
+        "surfaceId": surface_id,
+        "stepIndex": step_index,
+        "totalSteps": total_steps,
+        "action": action,
+        "label": label,
+        "status": status,
+        "elapsedMs": elapsed_ms,
+        "targetSummary": target_summary,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_browser_agent_step(
+    app: Option<&tauri::AppHandle>,
+    surface_id: &str,
+    step_index: usize,
+    total_steps: usize,
+    action: &str,
+    label: &str,
+    status: &str,
+    elapsed_ms: u64,
+    target_summary: &str,
+) {
+    if let Some(handle) = app {
+        let payload = build_browser_agent_step_payload(
+            surface_id,
+            step_index,
+            total_steps,
+            action,
+            label,
+            status,
+            elapsed_ms,
+            target_summary,
+        );
+        let _ = handle.emit("browser:agent-step", payload);
+    }
+}
+
+pub fn snapshot_diagnostics(surface_id: &str) -> Value {
+    let (console, network, errors_count) = telemetry_map()
+        .lock()
+        .ok()
+        .and_then(|map| {
+            map.get(surface_id).map(|st| {
+                let console_entries: Vec<ConsoleEntry> = st.console.iter().cloned().collect();
+                let network_entries: Vec<NetworkEntry> = st.network.iter().cloned().collect();
+                let (c_err, n_err) = st.errors_only();
+                let hard_console = c_err
+                    .iter()
+                    .filter(|c| matches!(c.level.as_str(), "error" | "exception"))
+                    .count();
+                (console_entries, network_entries, hard_console + n_err.len())
+            })
+        })
+        .unwrap_or_default();
+    json!({
+        "ok": true,
+        "surfaceId": surface_id,
+        "console": console,
+        "network": network,
+        "errorsCount": errors_count,
+    })
+}
+
+#[tauri::command]
+pub fn get_browser_diagnostics(request: Option<Value>) -> Result<Value, String> {
+    let body = crate::persist::body(&request).unwrap_or(&Value::Null);
+    let surface_id = body
+        .get("surfaceId")
+        .or_else(|| body.get("surface_id"))
+        .or_else(|| body.get("tabId"))
+        .or_else(|| body.get("tab_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "surfaceId is required".to_string())?;
+    Ok(snapshot_diagnostics(surface_id))
+}
+
+#[tauri::command]
+pub async fn browser_find_in_page(
+    app: tauri::AppHandle,
+    request: Option<Value>,
+) -> Result<Value, String> {
+    let body = crate::persist::body(&request).unwrap_or(&Value::Null);
+    let surface_id = body
+        .get("surfaceId")
+        .or_else(|| body.get("surface_id"))
+        .or_else(|| body.get("tabId"))
+        .or_else(|| body.get("tab_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "surfaceId is required".to_string())?;
+    let query = body
+        .get("query")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let forward = body
+        .get("forward")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let clear = body
+        .get("clear")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let webview = browser::webview_for_surface(&app, surface_id)
+        .ok_or_else(|| format!("browser_not_found: no live webview for `{surface_id}`"))?;
+    let expr = build_find_in_page_script(&query, forward, clear);
+    let res = call_cdp(
+        &webview,
+        "Runtime.evaluate",
+        json!({ "expression": expr, "returnByValue": true }),
+        3000,
+    )
+    .await?;
+    let val = res
+        .get("result")
+        .and_then(|r| r.get("value"))
+        .cloned()
+        .unwrap_or_else(|| json!({ "ok": true, "query": query, "activeIndex": 0, "totalMatches": 0 }));
+    let active_index = val.get("activeIndex").and_then(Value::as_u64).unwrap_or(0);
+    let total_matches = val.get("totalMatches").and_then(Value::as_u64).unwrap_or(0);
+    Ok(json!({
+        "ok": true,
+        "query": if clear { "" } else { query.as_str() },
+        "activeIndex": active_index,
+        "totalMatches": total_matches,
+    }))
+}
+
 pub fn clear_surface_cdp_state(surface_id: &str) {
     if let Ok(mut map) = telemetry_map().lock() {
+        map.remove(surface_id);
+    }
+    if let Ok(mut map) = nav_wait_map().lock() {
         map.remove(surface_id);
     }
     if let Ok(mut map) = ax_index_map().lock() {
@@ -828,6 +997,165 @@ pub async fn call_cdp(
     ))
 }
 
+/// Executes a sequence of CDP calls inside ONE `webview.with_webview` Win32 STA dispatch,
+/// collapsing N main-thread hops into 1.
+#[cfg(windows)]
+pub async fn call_cdp_sequence_on_sta(
+    webview: &tauri::Webview,
+    calls: Vec<(&str, Value)>,
+    timeout_ms: u64,
+) -> Result<Vec<Result<Value, String>>, String> {
+    use tokio::sync::oneshot;
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+    use windows::core::{HSTRING, PCWSTR};
+
+    if calls.is_empty() {
+        return Ok(Vec::new());
+    }
+    let total = calls.len();
+    let prepared: Vec<(String, String)> = calls
+        .into_iter()
+        .map(|(m, p)| {
+            let pj = serde_json::to_string(&p).unwrap_or_else(|_| "{}".to_string());
+            (m.to_string(), pj)
+        })
+        .collect();
+
+    let results: Arc<Mutex<Vec<Option<Result<String, String>>>>> =
+        Arc::new(Mutex::new(vec![None; total]));
+    let remaining = Arc::new(AtomicUsize::new(total));
+    let (tx, rx) = oneshot::channel::<Vec<Result<String, String>>>();
+    let tx_cell = Arc::new(Mutex::new(Some(tx)));
+
+    let dispatch_res = webview.with_webview(move |platform_wv| {
+        let controller = platform_wv.controller();
+        let core_res = unsafe { controller.CoreWebView2() };
+        let core = match core_res {
+            Ok(c) => c,
+            Err(err) => {
+                if let Ok(mut guard) = tx_cell.lock() {
+                    if let Some(sender) = guard.take() {
+                        let _ = sender.send(
+                            (0..total)
+                                .map(|_| Err(format!("CoreWebView2 unavailable: {err}")))
+                                .collect(),
+                        );
+                    }
+                }
+                return;
+            }
+        };
+
+        for (idx, (method_name, params_json)) in prepared.into_iter().enumerate() {
+            let method_h = HSTRING::from(method_name.as_str());
+            let params_h = HSTRING::from(params_json.as_str());
+            let res_cb = results.clone();
+            let rem_cb = remaining.clone();
+            let tx_cb = tx_cell.clone();
+            let m_cb = method_name.clone();
+
+            let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+                move |hr: windows::core::Result<()>, result_str: String| {
+                    let outcome = match hr {
+                        Err(err) => Err(format!("CDP {m_cb} failed: {err}")),
+                        Ok(()) => Ok(if result_str.trim().is_empty() {
+                            "{}".to_string()
+                        } else {
+                            result_str
+                        }),
+                    };
+                    if let Ok(mut guard) = res_cb.lock() {
+                        if idx < guard.len() {
+                            guard[idx] = Some(outcome);
+                        }
+                    }
+                    if rem_cb.fetch_sub(1, Ordering::AcqRel) == 1 {
+                        if let (Ok(mut guard), Ok(mut tx_guard)) = (res_cb.lock(), tx_cb.lock()) {
+                            if let Some(sender) = tx_guard.take() {
+                                let out = guard
+                                    .iter_mut()
+                                    .map(|slot| {
+                                        slot.take().unwrap_or_else(|| {
+                                            Err("CDP sequence slot missing".to_string())
+                                        })
+                                    })
+                                    .collect();
+                                let _ = sender.send(out);
+                            }
+                        }
+                    }
+                    Ok(())
+                },
+            ));
+
+            let call_res = unsafe {
+                core.CallDevToolsProtocolMethod(
+                    PCWSTR::from_raw(method_h.as_ptr()),
+                    PCWSTR::from_raw(params_h.as_ptr()),
+                    &handler,
+                )
+            };
+            if let Err(err) = call_res {
+                if let Ok(mut guard) = results.lock() {
+                    if idx < guard.len() {
+                        guard[idx] = Some(Err(format!("CDP {method_name} invoke error: {err}")));
+                    }
+                }
+                if remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
+                    if let (Ok(mut guard), Ok(mut tx_guard)) = (results.lock(), tx_cell.lock()) {
+                        if let Some(sender) = tx_guard.take() {
+                            let out = guard
+                                .iter_mut()
+                                .map(|slot| {
+                                    slot.take().unwrap_or_else(|| {
+                                        Err("CDP sequence slot missing".to_string())
+                                    })
+                                })
+                                .collect();
+                            let _ = sender.send(out);
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    if let Err(err) = dispatch_res {
+        return Err(format!("Webview STA sequence dispatch failed: {err}"));
+    }
+
+    let raw_list = tokio::time::timeout(Duration::from_millis(timeout_ms.max(500)), rx)
+        .await
+        .map_err(|_| format!("CDP sequence timed out after {timeout_ms}ms"))?
+        .map_err(|_| "CDP sequence callback channel closed".to_string())?;
+
+    Ok(raw_list
+        .into_iter()
+        .map(|res| {
+            res.and_then(|raw| {
+                serde_json::from_str::<Value>(&raw)
+                    .map_err(|err| format!("CDP returned invalid JSON: {err}"))
+            })
+        })
+        .collect())
+}
+
+#[cfg(not(windows))]
+pub async fn call_cdp_sequence_on_sta(
+    _webview: &tauri::Webview,
+    calls: Vec<(&str, Value)>,
+    _timeout_ms: u64,
+) -> Result<Vec<Result<Value, String>>, String> {
+    Ok(calls
+        .into_iter()
+        .map(|(m, _)| {
+            Err(format!(
+                "in_process_cdp_unsupported_platform: {m} requires Windows WebView2"
+            ))
+        })
+        .collect())
+}
+
 /// Attaches CDP console & network event listeners once per surface and enables required domains.
 #[cfg(windows)]
 pub async fn ensure_telemetry_attached(surface_id: &str, webview: &tauri::Webview) -> Result<(), String> {
@@ -858,6 +1186,9 @@ pub async fn ensure_telemetry_attached(surface_id: &str, webview: &tauri::Webvie
             "Network.loadingFailed",
             "Page.javascriptDialogOpening",
             "Page.javascriptDialogClosed",
+            "Page.domContentEventFired",
+            "Page.loadEventFired",
+            "Page.navigatedWithinDocument",
         ];
 
         for evt_name in events {
@@ -909,31 +1240,23 @@ pub async fn ensure_telemetry_attached(surface_id: &str, webview: &tauri::Webvie
         return Err(format!("Failed to register CDP event receivers: {err}"));
     }
 
-    let _ = call_cdp(webview, "Runtime.enable", json!({}), 3000).await;
-    let _ = call_cdp(
+    let _ = call_cdp_sequence_on_sta(
         webview,
-        "Runtime.addBinding",
-        json!({ "name": "__kiteAgentControl" }),
+        vec![
+            ("Runtime.enable", json!({})),
+            ("Runtime.addBinding", json!({ "name": "__kiteAgentControl" })),
+            ("Runtime.addBinding", json!({ "name": "__kiteElementPicker" })),
+            (
+                "Network.enable",
+                json!({ "maxTotalBufferSize": 4_194_304, "maxResourceBufferSize": 262_144 }),
+            ),
+            ("Page.enable", json!({})),
+            ("Accessibility.enable", json!({})),
+            ("DOM.enable", json!({})),
+        ],
         3000,
     )
     .await;
-    let _ = call_cdp(
-        webview,
-        "Runtime.addBinding",
-        json!({ "name": "__kiteElementPicker" }),
-        3000,
-    )
-    .await;
-    let _ = call_cdp(
-        webview,
-        "Network.enable",
-        json!({ "maxTotalBufferSize": 4_194_304, "maxResourceBufferSize": 262_144 }),
-        3000,
-    )
-    .await;
-    let _ = call_cdp(webview, "Page.enable", json!({}), 3000).await;
-    let _ = call_cdp(webview, "Accessibility.enable", json!({}), 3000).await;
-    let _ = call_cdp(webview, "DOM.enable", json!({}), 3000).await;
     Ok(())
 }
 
@@ -948,6 +1271,28 @@ pub async fn ensure_telemetry_attached(
 /// Processes raw CDP console/network events into bounded scrubbed ring buffers, and handles
 /// authenticated in-page overlay bindings (`Runtime.bindingCalled`).
 pub fn ingest_cdp_event(surface_id: &str, event_name: &str, payload: &Value) {
+    match event_name {
+        "Page.domContentEventFired" => {
+            let nav = nav_wait_state(surface_id);
+            nav.dom_content_loaded_seq.fetch_add(1, Ordering::Release);
+            nav.notify.notify_waiters();
+            return;
+        }
+        "Page.loadEventFired" => {
+            let nav = nav_wait_state(surface_id);
+            nav.load_seq.fetch_add(1, Ordering::Release);
+            nav.notify.notify_waiters();
+            return;
+        }
+        "Page.navigatedWithinDocument" => {
+            let nav = nav_wait_state(surface_id);
+            nav.spa_nav_seq.fetch_add(1, Ordering::Release);
+            nav.notify.notify_waiters();
+            return;
+        }
+        _ => {}
+    }
+
     if event_name == "Runtime.bindingCalled" {
         let binding_name = payload.get("name").and_then(Value::as_str).unwrap_or("");
         if binding_name == "__kiteAgentControl" {
@@ -2000,12 +2345,17 @@ pub async fn wait_for_navigation_ready(
     }
     let deadline = Instant::now() + Duration::from_millis(timeout_ms.clamp(200, 30_000));
     let target_is_blank = target_url.trim().eq_ignore_ascii_case("about:blank");
+    let nav_state = nav_wait_state(surface_id);
     let mut idle_since: Option<Instant> = None;
 
     while Instant::now() < deadline {
         if browser::is_agent_takeover_requested(surface_id) {
             return false;
         }
+        // Arm the Notify future BEFORE checking document.readyState so no CDP event is missed.
+        let notified = nav_state.notify.notified();
+        tokio::pin!(notified);
+
         let eval = call_cdp(
             webview,
             "Runtime.evaluate",
@@ -2016,6 +2366,7 @@ pub async fn wait_for_navigation_ready(
             2000,
         )
         .await;
+        let mut waiting_network_idle = false;
         if let Ok(val) = eval {
             if let Some(raw) = val
                 .get("result")
@@ -2056,6 +2407,7 @@ pub async fn wait_for_navigation_ready(
                                 if start.elapsed() >= Duration::from_millis(350) {
                                     return true;
                                 }
+                                waiting_network_idle = true;
                             } else {
                                 idle_since = None;
                             }
@@ -2064,7 +2416,18 @@ pub async fn wait_for_navigation_ready(
                 }
             }
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        if waiting_network_idle {
+            let step = remaining.min(Duration::from_millis(120));
+            tokio::time::sleep(step).await;
+        } else {
+            let step = remaining.min(Duration::from_millis(1500));
+            let _ = tokio::time::timeout(step, notified).await;
+        }
     }
     false
 }
@@ -2110,6 +2473,16 @@ async fn resolve_target_box(
     step: &Value,
     prefix: &str,
 ) -> Result<(f64, f64, Option<(f64, f64, f64, f64)>), String> {
+    resolve_target_box_with_options(webview, surface_id, step, prefix, true).await
+}
+
+async fn resolve_target_box_with_options(
+    webview: &tauri::Webview,
+    surface_id: &str,
+    step: &Value,
+    prefix: &str,
+    require_enabled: bool,
+) -> Result<(f64, f64, Option<(f64, f64, f64, f64)>), String> {
     let x_key = if prefix.is_empty() { "x".to_string() } else { format!("{prefix}X") };
     let y_key = if prefix.is_empty() { "y".to_string() } else { format!("{prefix}Y") };
     if let (Some(x), Some(y)) = (
@@ -2142,40 +2515,6 @@ async fn resolve_target_box(
             .unwrap_or((None, None, None))
     };
 
-    if let Some(backend_id) = backend_node_id {
-        let _ = call_cdp(
-            webview,
-            "DOM.scrollIntoViewIfNeeded",
-            json!({ "backendNodeId": backend_id }),
-            3000,
-        )
-        .await;
-        if let Ok(box_res) = call_cdp(
-            webview,
-            "DOM.getBoxModel",
-            json!({ "backendNodeId": backend_id }),
-            3000,
-        )
-        .await
-        {
-            if let Some(quad) = box_res
-                .get("model")
-                .and_then(|m| m.get("content"))
-                .and_then(Value::as_array)
-            {
-                if quad.len() >= 8 {
-                    let x0 = quad[0].as_f64().unwrap_or(0.0);
-                    let y0 = quad[1].as_f64().unwrap_or(0.0);
-                    let x2 = quad[4].as_f64().unwrap_or(x0);
-                    let y2 = quad[5].as_f64().unwrap_or(y0);
-                    let w = (x2 - x0).abs();
-                    let h = (y2 - y0).abs();
-                    return Ok(((x0 + x2) / 2.0, (y0 + y2) / 2.0, Some((x0, y0, w, h))));
-                }
-            }
-        }
-    }
-
     let selector = step
         .get(&sel_key)
         .and_then(Value::as_str)
@@ -2183,8 +2522,8 @@ async fn resolve_target_box(
         .or(ref_css_fallback)
         .or_else(|| locator.as_ref().and_then(|l| l.css_fallback.clone()));
 
-    if let Some(sel) = selector {
-        let expr = deep_query_center_script(&sel);
+    if let Some(ref sel) = selector {
+        let expr = build_fused_actionability_and_box_script(sel, require_enabled, true);
         let res = call_cdp(
             webview,
             "Runtime.evaluate",
@@ -2192,23 +2531,73 @@ async fn resolve_target_box(
             4000,
         )
         .await?;
-        let val = res.get("result").and_then(|r| r.get("value"));
-        if let Some(obj) = val.and_then(Value::as_object) {
-            if let (Some(x), Some(y)) = (
-                obj.get("x").and_then(Value::as_f64),
-                obj.get("y").and_then(Value::as_f64),
-            ) {
-                let w = obj.get("width").and_then(Value::as_f64).unwrap_or(0.0);
-                let h = obj.get("height").and_then(Value::as_f64).unwrap_or(0.0);
-                let rbox = if w > 0.0 && h > 0.0 {
-                    Some((x - w / 2.0, y - h / 2.0, w, h))
-                } else {
-                    ref_rect
-                };
-                return Ok((x, y, rbox));
+        let val = res.get("result").and_then(|r| r.get("value")).unwrap_or(&Value::Null);
+        let actionability = parse_actionability_result(val);
+        if actionability.ok {
+            let rbox = if actionability.width > 0.0 && actionability.height > 0.0 {
+                Some((
+                    actionability.x - actionability.width / 2.0,
+                    actionability.y - actionability.height / 2.0,
+                    actionability.width,
+                    actionability.height,
+                ))
+            } else {
+                ref_rect
+            };
+            return Ok((actionability.x, actionability.y, rbox));
+        }
+        match actionability.reason.as_deref() {
+            Some("obscured_by") => {
+                return Err(format!(
+                    "obscured_by: target at ({:.0}, {:.0}) is obscured by {}",
+                    actionability.x,
+                    actionability.y,
+                    actionability.obscured_by.as_deref().unwrap_or("unknown")
+                ));
+            }
+            Some("element_disabled") => {
+                return Err("element_disabled: target element is disabled".to_string());
+            }
+            Some("not_visible") => {
+                return Err("not_visible: target element is not visible".to_string());
+            }
+            _ => {
+                if backend_node_id.is_none() {
+                    return Err(format!("Element not found for selector `{sel}`"));
+                }
             }
         }
-        return Err(format!("Element not found for selector `{sel}`"));
+    }
+
+    if let Some(backend_id) = backend_node_id {
+        if let Ok(seq) = call_cdp_sequence_on_sta(
+            webview,
+            vec![
+                ("DOM.scrollIntoViewIfNeeded", json!({ "backendNodeId": backend_id })),
+                ("DOM.getBoxModel", json!({ "backendNodeId": backend_id })),
+            ],
+            3000,
+        )
+        .await
+        {
+            if let Some(Ok(box_res)) = seq.get(1) {
+                if let Some(quad) = box_res
+                    .get("model")
+                    .and_then(|m| m.get("content"))
+                    .and_then(Value::as_array)
+                {
+                    if quad.len() >= 8 {
+                        let x0 = quad[0].as_f64().unwrap_or(0.0);
+                        let y0 = quad[1].as_f64().unwrap_or(0.0);
+                        let x2 = quad[4].as_f64().unwrap_or(x0);
+                        let y2 = quad[5].as_f64().unwrap_or(y0);
+                        let w = (x2 - x0).abs();
+                        let h = (y2 - y0).abs();
+                        return Ok(((x0 + x2) / 2.0, (y0 + y2) / 2.0, Some((x0, y0, w, h))));
+                    }
+                }
+            }
+        }
     }
 
     if let Some((rx, ry, rw, rh)) = ref_rect {
@@ -2236,27 +2625,28 @@ async fn dispatch_mouse_click_button(
     button: &str,
     click_count: u32,
 ) -> Result<(), String> {
-    call_cdp(
+    let results = call_cdp_sequence_on_sta(
         webview,
-        "Input.dispatchMouseEvent",
-        json!({ "type": "mouseMoved", "x": x, "y": y }),
+        vec![
+            (
+                "Input.dispatchMouseEvent",
+                json!({ "type": "mouseMoved", "x": x, "y": y }),
+            ),
+            (
+                "Input.dispatchMouseEvent",
+                json!({ "type": "mousePressed", "x": x, "y": y, "button": button, "clickCount": click_count }),
+            ),
+            (
+                "Input.dispatchMouseEvent",
+                json!({ "type": "mouseReleased", "x": x, "y": y, "button": button, "clickCount": click_count }),
+            ),
+        ],
         3000,
     )
     .await?;
-    call_cdp(
-        webview,
-        "Input.dispatchMouseEvent",
-        json!({ "type": "mousePressed", "x": x, "y": y, "button": button, "clickCount": click_count }),
-        3000,
-    )
-    .await?;
-    call_cdp(
-        webview,
-        "Input.dispatchMouseEvent",
-        json!({ "type": "mouseReleased", "x": x, "y": y, "button": button, "clickCount": click_count }),
-        3000,
-    )
-    .await?;
+    for res in results {
+        res?;
+    }
     Ok(())
 }
 
@@ -3650,7 +4040,8 @@ pub async fn execute_single_step_with_overlay(
             Ok(json!({ "op": op, "ok": true, "x": x, "y": y }))
         }
         "hover" => {
-            let (x, y, rect) = resolve_target_box(webview, surface_id, step, "").await?;
+            let (x, y, rect) =
+                resolve_target_box_with_options(webview, surface_id, step, "", false).await?;
             animate_agent_cursor_for_step(
                 webview,
                 surface_id,
@@ -3706,7 +4097,18 @@ pub async fn execute_single_step_with_overlay(
                 }
                 call_cdp(webview, "Input.insertText", json!({ "text": text }), 3000)
                     .await
-                    .map(|_| ())
+                    .map(|_| ())?;
+                if op == "fill" {
+                    let fallback_expr = build_controlled_input_fallback_script(text);
+                    let _ = call_cdp(
+                        webview,
+                        "Runtime.evaluate",
+                        json!({ "expression": fallback_expr, "returnByValue": true }),
+                        2000,
+                    )
+                    .await;
+                }
+                Ok(())
             })
             .await?;
             Ok(json!({ "op": op, "ok": true, "chars": text.len() }))
@@ -4368,6 +4770,33 @@ fn is_recoverable_locator_err(err: &str) -> bool {
     lower.contains("not found") || lower.contains("not resolved") || lower.contains("boxmodel")
 }
 
+/// Checks whether a live DOM element's tag/name/role signature has drifted from the
+/// captured `LocatorSpec` during a multi-step batch.
+pub fn has_locator_drifted(
+    expected_role: &str,
+    expected_name: &str,
+    live_tag: &str,
+    live_name: &str,
+    live_role: &str,
+) -> bool {
+    let exp_role = expected_role.trim().to_ascii_lowercase();
+    let exp_name = expected_name.trim().to_ascii_lowercase();
+    let l_tag = live_tag.trim().to_ascii_lowercase();
+    let l_role = live_role.trim().to_ascii_lowercase();
+    let l_name = live_name.trim().to_ascii_lowercase();
+
+    if l_tag.is_empty() {
+        return true;
+    }
+    if !exp_name.is_empty() && !l_name.is_empty() && l_name != exp_name && !l_name.contains(&exp_name) && !exp_name.contains(&l_name) {
+        return true;
+    }
+    if !exp_role.is_empty() && !l_role.is_empty() && l_role != exp_role {
+        return true;
+    }
+    false
+}
+
 /// Runs a batched multi-step action sequence in one round-trip, stopping immediately
 /// on user takeover, sensitive page transition, or unrecoverable failure.
 #[allow(clippy::too_many_arguments)]
@@ -4388,15 +4817,37 @@ pub async fn execute_batch(
     let mut captured_recipe_steps: Vec<BrowserActionStep> = Vec::with_capacity(steps.len());
     let mut healed_steps: Vec<usize> = Vec::new();
     let mut used_slots: HashSet<String> = HashSet::new();
+    let total_steps = steps.len();
 
     for (idx, step) in steps.iter().enumerate() {
+        let step_started = Instant::now();
         let label = step
             .get("op")
             .or_else(|| step.get("action"))
             .and_then(Value::as_str)
             .unwrap_or("step");
-        let banner_text = format_step_overlay_label(surface_id, label, step);
+        let base_banner = format_step_overlay_label(surface_id, label, step);
+        let banner_text = if total_steps > 1 {
+            format!("{}/{} · {}", idx + 1, total_steps, base_banner)
+        } else {
+            base_banner.clone()
+        };
+        let target_summary = resolve_step_target_display_name(surface_id, step)
+            .or_else(|| step.get("selector").and_then(Value::as_str).map(str::to_string))
+            .or_else(|| step.get("ref").and_then(Value::as_str).map(str::to_string))
+            .unwrap_or_default();
         browser::set_browser_surface_agent_state(surface_id, true, Some(&banner_text));
+        emit_browser_agent_step(
+            app,
+            surface_id,
+            idx,
+            total_steps,
+            label,
+            &banner_text,
+            "running",
+            0,
+            &target_summary,
+        );
 
         if quiet_overlay {
             let _ = call_cdp(
@@ -4413,10 +4864,62 @@ pub async fn execute_batch(
         let mut rec_step_opt =
             step_to_recipe_action(idx, surface_id, step, &mut used_slots, true);
 
+        // Mid-batch @eN drift guard on steps > 0: verify the target signature against live DOM
+        // and re-resolve via LocatorSpec if a DOM mutation shifted the ref.
+        let mut active_step = step.clone();
+        if idx > 0 {
+            let has_ref = step.get("ref").or_else(|| step.get("refId")).and_then(Value::as_str).is_some();
+            if has_ref {
+                if let Some(ref rec_step) = rec_step_opt {
+                    if let Some(ref css) = rec_step.primary_locator.css_fallback {
+                        let check_expr = build_fused_actionability_and_box_script(css, false, false);
+                        if let Ok(check_res) = call_cdp(
+                            webview,
+                            "Runtime.evaluate",
+                            json!({ "expression": check_expr, "returnByValue": true }),
+                            2000,
+                        )
+                        .await
+                        {
+                            let val = check_res.get("result").and_then(|r| r.get("value")).unwrap_or(&Value::Null);
+                            let parsed = parse_actionability_result(val);
+                            let drifted = parsed.reason.as_deref() == Some("element_not_found")
+                                || has_locator_drifted(
+                                    &rec_step.primary_locator.role,
+                                    &rec_step.primary_locator.name,
+                                    &parsed.tag,
+                                    &parsed.name,
+                                    &parsed.role,
+                                );
+                            if drifted {
+                                let _ = capture_ax_snapshot(
+                                    webview,
+                                    surface_id,
+                                    session_id,
+                                    BrowserReadMode::Diff,
+                                    false,
+                                    agent,
+                                    provider,
+                                    model,
+                                )
+                                .await;
+                                if let Some(obj) = active_step.as_object_mut() {
+                                    obj.entry("locator".to_string()).or_insert_with(|| {
+                                        serde_json::to_value(&rec_step.primary_locator).unwrap_or(Value::Null)
+                                    });
+                                }
+                                healed_steps.push(idx);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let mut step_result = execute_single_step_with_overlay(
             webview,
             surface_id,
-            step,
+            &active_step,
             Some(&banner_text),
             quiet_overlay,
             app,
@@ -4492,8 +4995,30 @@ pub async fn execute_batch(
                     }
                 }
                 results.push(json!({ "index": idx, "result": res }));
+                emit_browser_agent_step(
+                    app,
+                    surface_id,
+                    idx,
+                    total_steps,
+                    label,
+                    &banner_text,
+                    "done",
+                    step_started.elapsed().as_millis() as u64,
+                    &target_summary,
+                );
             }
             Err(err) => {
+                emit_browser_agent_step(
+                    app,
+                    surface_id,
+                    idx,
+                    total_steps,
+                    label,
+                    &banner_text,
+                    "error",
+                    step_started.elapsed().as_millis() as u64,
+                    &target_summary,
+                );
                 let _ = call_cdp(
                     webview,
                     "Runtime.evaluate",
@@ -4743,15 +5268,33 @@ pub async fn replay_recipe_on_surface(
     };
 
     for (idx, step) in resolved_steps.iter().enumerate() {
-        let replay_label = format_step_overlay_label(
+        let step_started = Instant::now();
+        let base_replay_label = format_step_overlay_label(
             surface_id,
             &step.action,
             &json!({ "locator": &step.primary_locator }),
         );
+        let replay_label = if step_count > 1 {
+            format!("{}/{} · {}", idx + 1, step_count, base_replay_label)
+        } else {
+            base_replay_label
+        };
+        let target_summary = step.primary_locator.name.clone();
         browser::set_browser_surface_agent_state(
             surface_id,
             true,
             Some(&replay_label),
+        );
+        emit_browser_agent_step(
+            app,
+            surface_id,
+            idx,
+            step_count,
+            &step.action,
+            &replay_label,
+            "running",
+            0,
+            &target_summary,
         );
         let mut candidates: Vec<&LocatorSpec> = Vec::with_capacity(1 + step.fallback_locators.len());
         candidates.push(&step.primary_locator);
@@ -4853,6 +5396,17 @@ pub async fn replay_recipe_on_surface(
         }
 
         if !step_ok {
+            emit_browser_agent_step(
+                app,
+                surface_id,
+                idx,
+                step_count,
+                &step.action,
+                &replay_label,
+                "error",
+                step_started.elapsed().as_millis() as u64,
+                &target_summary,
+            );
             browser::set_browser_surface_agent_state(surface_id, false, None);
             let quarantined = engine
                 .browser_recipes()
@@ -4884,6 +5438,17 @@ pub async fn replay_recipe_on_surface(
                 "snapshot": delta
             });
         }
+        emit_browser_agent_step(
+            app,
+            surface_id,
+            idx,
+            step_count,
+            &step.action,
+            &replay_label,
+            "done",
+            step_started.elapsed().as_millis() as u64,
+            &target_summary,
+        );
     }
 
     browser::set_browser_surface_agent_state(surface_id, false, None);
@@ -5567,7 +6132,23 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                         .and_then(Value::as_str)
                         .unwrap_or("act");
                     let banner_label = format_step_overlay_label(&sid, op_name, step);
+                    let target_summary = resolve_step_target_display_name(&sid, step)
+                        .or_else(|| step.get("selector").and_then(Value::as_str).map(str::to_string))
+                        .or_else(|| step.get("ref").and_then(Value::as_str).map(str::to_string))
+                        .unwrap_or_default();
+                    let act_started = Instant::now();
                     browser::set_browser_surface_agent_state(&sid, true, Some(&banner_label));
+                    emit_browser_agent_step(
+                        app,
+                        &sid,
+                        0,
+                        1,
+                        op_name,
+                        &banner_label,
+                        "running",
+                        0,
+                        &target_summary,
+                    );
                     if quiet_overlay {
                         let _ = call_cdp(
                             &webview,
@@ -5587,6 +6168,17 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                     )
                     .await;
                     browser::set_browser_surface_agent_state(&sid, false, None);
+                    emit_browser_agent_step(
+                        app,
+                        &sid,
+                        0,
+                        1,
+                        op_name,
+                        &banner_label,
+                        if act_res.is_ok() { "done" } else { "error" },
+                        act_started.elapsed().as_millis() as u64,
+                        &target_summary,
+                    );
                     match act_res {
                         Ok(mut res) => {
                             let origin = extract_origin(&current_url);
@@ -6966,5 +7558,89 @@ mod tests {
 
         clear_surface_cdp_state(sid);
         let _ = browser::close_surface(&json!({ "surfaceId": sid }));
+    }
+
+    #[tokio::test]
+    async fn nav_wait_state_notifies_on_cdp_page_events() {
+        let sid = "test-nav-wait-notify";
+        clear_surface_cdp_state(sid);
+        let state = nav_wait_state(sid);
+        let notified = state.notify.notified();
+        tokio::pin!(notified);
+
+        ingest_cdp_event(sid, "Page.domContentEventFired", &json!({ "timestamp": 1.0 }));
+        tokio::time::timeout(Duration::from_millis(200), notified)
+            .await
+            .expect("domContentEventFired should wake NavWaitState::notify");
+        assert_eq!(state.dom_content_loaded_seq.load(Ordering::Acquire), 1);
+
+        ingest_cdp_event(sid, "Page.loadEventFired", &json!({ "timestamp": 2.0 }));
+        ingest_cdp_event(sid, "Page.navigatedWithinDocument", &json!({ "url": "http://localhost/next" }));
+        assert_eq!(state.load_seq.load(Ordering::Acquire), 1);
+        assert_eq!(state.spa_nav_seq.load(Ordering::Acquire), 1);
+        clear_surface_cdp_state(sid);
+    }
+
+    #[test]
+    fn diagnostics_drift_guard_and_agent_step_payload_work_cleanly() {
+        let sid = "test-diag-surface";
+        clear_surface_cdp_state(sid);
+
+        ingest_cdp_event(
+            sid,
+            "Runtime.consoleAPICalled",
+            &json!({
+                "type": "error",
+                "args": [{ "value": "Uncaught TypeError: Bearer supersecret12345" }]
+            }),
+        );
+        ingest_cdp_event(
+            sid,
+            "Network.requestWillBeSent",
+            &json!({
+                "requestId": "req-1",
+                "request": { "url": "http://localhost:3000/api/login", "method": "POST" }
+            }),
+        );
+        ingest_cdp_event(
+            sid,
+            "Network.responseReceived",
+            &json!({
+                "requestId": "req-1",
+                "response": { "status": 500, "statusText": "Internal Server Error", "mimeType": "application/json", "headers": {} }
+            }),
+        );
+
+        let diag = get_browser_diagnostics(Some(json!({ "surfaceId": sid }))).unwrap();
+        assert_eq!(diag["ok"], true);
+        assert_eq!(diag["surfaceId"], sid);
+        assert_eq!(diag["errorsCount"], 2);
+        assert_eq!(diag["console"].as_array().unwrap().len(), 1);
+        assert_eq!(diag["network"].as_array().unwrap().len(), 1);
+        assert!(diag["console"][0]["text"].as_str().unwrap().contains("[REDACTED]"));
+
+        assert!(!has_locator_drifted("button", "Save", "button", "Save", "button"));
+        assert!(has_locator_drifted("button", "Save", "a", "Cancel", "link"));
+        assert!(has_locator_drifted("button", "Save", "", "", ""));
+
+        let step_evt = build_browser_agent_step_payload(
+            sid,
+            1,
+            5,
+            "fill",
+            "2/5 · Typing in \"Email\"",
+            "running",
+            12,
+            "Email",
+        );
+        assert_eq!(step_evt["surfaceId"], sid);
+        assert_eq!(step_evt["stepIndex"], 1);
+        assert_eq!(step_evt["totalSteps"], 5);
+        assert_eq!(step_evt["action"], "fill");
+        assert_eq!(step_evt["status"], "running");
+        assert_eq!(step_evt["elapsedMs"], 12);
+        assert_eq!(step_evt["targetSummary"], "Email");
+
+        clear_surface_cdp_state(sid);
     }
 }

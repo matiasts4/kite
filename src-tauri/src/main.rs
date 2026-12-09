@@ -107,6 +107,7 @@ use agent_templates::*;
 use agents::*;
 use agent_mind::*;
 use browser::*;
+use browser_cdp::{browser_find_in_page, get_browser_diagnostics};
 use chat::*;
 use chat_commands::*;
 use chat_commands::rewind_thread_transcript;
@@ -511,7 +512,10 @@ fn main() {
 
     // The installed and dev builds share one connection registry. Whichever
     // opens first imports the per-install vaults and account profiles once.
-    crate::connections::ensure_shared_registry();
+    let startup_t0 = std::time::Instant::now();
+    std::thread::spawn(|| {
+        crate::connections::ensure_shared_registry();
+    });
 
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default();
@@ -551,16 +555,27 @@ fn main() {
         )
         .setup(move |app| {
             let _ = APP_HANDLE.set(app.handle().clone());
-            log_trace("Setup hook running");
-            crate::notifications::init_os_notifications();
+            log_trace(&format!(
+                "Setup hook running (setup_start: {}ms)",
+                startup_t0.elapsed().as_millis()
+            ));
             if let Some(w) = app.get_webview_window("main") {
                 if let Some(panel) = ondemand_panel.as_deref() {
                     let _ = w.set_title(&format!("Kite Code — {}", panel));
                 } else if cfg!(debug_assertions) {
                     let _ = w.set_title("Kite Code (Dev)");
                 }
-                crate::window::present_main_window(&w, true);
+                crate::window::set_webview_default_background_color(&w, 0x14, 0x14, 0x14, 0xFF);
             }
+            let reveal_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(550));
+                if let Some(w) = reveal_handle.get_webview_window("main") {
+                    if crate::window::reveal_main_window_once(&w) {
+                        log_trace("Main window revealed via 550ms safety fallback");
+                    }
+                }
+            });
             #[cfg(debug_assertions)]
             reload_main_when_vite_is_up(app.handle().clone());
             if !cfg!(debug_assertions) {
@@ -570,12 +585,17 @@ fn main() {
             std::thread::spawn(|| {
                 let _ = crate::persist::initial_state();
             });
-            crate::chat::session::global_process_governor().set_heavy_limit(
-                crate::native_agent::load_runtime_resource_settings().max_heavy_processes,
-            );
+            std::thread::spawn(|| {
+                crate::chat::session::global_process_governor().set_heavy_limit(
+                    crate::native_agent::load_runtime_resource_settings().max_heavy_processes,
+                );
+            });
             crate::chat::persistent::start_idle_reaper();
             crate::routines::start_routine_scheduler();
-            crate::agent_campaigns::reconcile_interrupted_campaigns();
+            std::thread::spawn(|| {
+                crate::notifications::init_os_notifications();
+                crate::agent_campaigns::reconcile_interrupted_campaigns();
+            });
             std::thread::spawn(|| {
                 crate::dispatch_wire::start_gui_background();
             });
@@ -593,14 +613,21 @@ fn main() {
                 }
             });
             crate::system_metrics::init_benchmark_from_env();
-            crate::window::init_companion_global_shortcut(app.handle().clone());
-            crate::remote::start_remote_gateway_if_enabled();
+            let shortcut_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                crate::window::init_companion_global_shortcut(shortcut_handle);
+                crate::remote::start_remote_gateway_if_enabled();
+            });
             crate::plugin_runtime::init_plugin_runtime_background();
             let windows = app.webview_windows();
             log_trace(&format!("Windows count in setup: {}", windows.len()));
             for (label, w) in &windows {
                 log_trace(&format!("Window label: {}, is_visible: {:?}", label, w.is_visible()));
             }
+            log_trace(&format!(
+                "Setup hook finished (setup_done: {}ms)",
+                startup_t0.elapsed().as_millis()
+            ));
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -651,6 +678,7 @@ fn main() {
             app_window_close,
             app_window_is_maximized,
             app_window_minimize,
+            app_window_ready,
             app_window_start_dragging,
             app_window_toggle_maximize,
             register_companion_global_shortcut,
@@ -685,6 +713,10 @@ fn main() {
             cancel_dictation,
             cancel_transcript_search,
             close_browser_surface,
+            resize_browser_surface_bounds,
+            set_browser_drag_passthrough,
+            browser_find_in_page,
+            get_browser_diagnostics,
             list_browser_surfaces,
             takeover_browser_surface,
             resume_browser_surface,

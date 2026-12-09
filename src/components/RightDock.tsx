@@ -1,7 +1,11 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import type { PendingBrowserApproval } from '../types';
-import { listBrowserApprovals } from '../lib/ipc/browser';
+import { listBrowserApprovals, setBrowserDragPassthrough } from '../lib/ipc/browser';
+import {
+  BROWSER_DRAG_STATE_EVENT,
+  setBrowserDragChromeCacheActive,
+} from './views/browser/browserGeometry';
 import { isViewportCollapsedOrHidden, readStableViewportWidth } from '../lib/viewportGuard';
 import {
   getAndroidQaState,
@@ -622,7 +626,6 @@ const RightDockInner: React.FC<RightDockProps> = ({
   const effectiveLayoutIdRef = useRef(effectiveLayoutId);
   effectiveLayoutIdRef.current = effectiveLayoutId;
 
-  const [draggingWidth, setDraggingWidth] = useState<number | null>(null);
   const effectiveSeedRatioPct = seededDockRatioPct ?? layoutStructure.proportions.dockRatioPct;
   const effectiveResizeWidthPx = layoutResizeWidthPx ?? layoutStructure.resizeOverrides.sideDockWidthPx;
   const storedPanelWidth = (() => {
@@ -639,10 +642,12 @@ const RightDockInner: React.FC<RightDockProps> = ({
     }
     return resolveScopedDockWidth(scopeState, viewportWidth);
   })();
-  const effectivePanelWidth = draggingWidth ?? storedPanelWidth;
+  const effectivePanelWidth = storedPanelWidth;
   const [dragging, setDragging] = useState(false);
   const widthRef = useRef(effectivePanelWidth);
-  widthRef.current = effectivePanelWidth;
+  if (!dragging) {
+    widthRef.current = effectivePanelWidth;
+  }
   const pageContainerRef = useRef<HTMLDivElement | null>(null);
   const [draggingSplitRatio, setDraggingSplitRatio] = useState<number | null>(null);
   const [draggingSplit, setDraggingSplit] = useState(false);
@@ -653,7 +658,6 @@ const RightDockInner: React.FC<RightDockProps> = ({
   const [highlightedMenuId, setHighlightedMenuId] = useState<string | null>(null);
 
   useEffect(() => {
-    setDraggingWidth(null);
     setDragging(false);
     setIsNewTabMenuOpen(false);
   }, [effectiveScopeKey]);
@@ -2050,26 +2054,70 @@ const RightDockInner: React.FC<RightDockProps> = ({
     if (typeof gripEl.setPointerCapture === 'function') {
       try {
         gripEl.setPointerCapture(event.pointerId);
-      } catch (_) {}
+      } catch (err) {
+        console.warn('[RightDock] setPointerCapture failed:', err);
+      }
     }
     const startX = event.clientX;
     const startWidth = widthRef.current;
     const dragScopeKey = effectiveScopeKeyRef.current;
+    let dragRafId: number | null = null;
+
+    const applyDomWidth = (px: number) => {
+      const asideEl = asideRef.current;
+      if (asideEl) {
+        asideEl.style.setProperty('--app-browser-width', `${px}px`);
+        asideEl.style.width = `${px}px`;
+        asideEl.style.minWidth = `${px}px`;
+      }
+      gripEl.setAttribute('aria-valuenow', String(px));
+    };
+
+    setBrowserDragChromeCacheActive(true);
+    window.dispatchEvent(
+      new CustomEvent(BROWSER_DRAG_STATE_EVENT, { detail: { dragging: true } })
+    );
+    void setBrowserDragPassthrough(true).catch((err) => {
+      console.warn('[RightDock] Failed to enable browser drag passthrough:', err);
+    });
     setDragging(true);
-    setDraggingWidth(startWidth);
+
     const onMove = (ev: PointerEvent) => {
       const next = computeResponsiveDockWidth(startWidth - (ev.clientX - startX), window.innerWidth);
-      setDraggingWidth(next);
+      if (next === widthRef.current) return;
       widthRef.current = next;
+      if (typeof requestAnimationFrame === 'function') {
+        if (dragRafId === null) {
+          dragRafId = requestAnimationFrame(() => {
+            dragRafId = null;
+            applyDomWidth(widthRef.current);
+          });
+        }
+      } else {
+        applyDomWidth(next);
+      }
     };
     const onUp = () => {
+      if (dragRafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(dragRafId);
+        dragRafId = null;
+      }
       setDragging(false);
-      setDraggingWidth(null);
+      setBrowserDragChromeCacheActive(false);
+      window.dispatchEvent(
+        new CustomEvent(BROWSER_DRAG_STATE_EVENT, { detail: { dragging: false } })
+      );
+      void setBrowserDragPassthrough(false).catch((err) => {
+        console.warn('[RightDock] Failed to disable browser drag passthrough:', err);
+      });
       if (typeof gripEl.hasPointerCapture === 'function' && gripEl.hasPointerCapture(event.pointerId)) {
         try {
           gripEl.releasePointerCapture(event.pointerId);
-        } catch (_) {}
+        } catch (err) {
+          console.warn('[RightDock] releasePointerCapture failed:', err);
+        }
       }
+      prevSettledWidthRef.current = widthRef.current;
       setDockScopeWidth(dragScopeKey, widthRef.current, window.innerWidth);
       if (effectiveLayoutIdRef.current !== 'default') {
         setLayoutResizeOverride(effectiveLayoutIdRef.current, {
@@ -2111,6 +2159,13 @@ const RightDockInner: React.FC<RightDockProps> = ({
     const startY = event.clientY;
     const startRatio = splitRatioRef.current;
     const dragScopeKey = effectiveScopeKeyRef.current;
+    setBrowserDragChromeCacheActive(true);
+    window.dispatchEvent(
+      new CustomEvent(BROWSER_DRAG_STATE_EVENT, { detail: { dragging: true } })
+    );
+    void setBrowserDragPassthrough(true).catch((err) => {
+      console.warn('[RightDock] Failed to enable split drag passthrough:', err);
+    });
     setDraggingSplit(true);
     setDraggingSplitRatio(startRatio);
     const onMove = (ev: PointerEvent) => {
@@ -2126,6 +2181,13 @@ const RightDockInner: React.FC<RightDockProps> = ({
     const onUp = () => {
       setDraggingSplit(false);
       setDraggingSplitRatio(null);
+      setBrowserDragChromeCacheActive(false);
+      window.dispatchEvent(
+        new CustomEvent(BROWSER_DRAG_STATE_EVENT, { detail: { dragging: false } })
+      );
+      void setBrowserDragPassthrough(false).catch((err) => {
+        console.warn('[RightDock] Failed to disable split drag passthrough:', err);
+      });
       if (
         typeof dividerEl.hasPointerCapture === 'function' &&
         dividerEl.hasPointerCapture(event.pointerId)
@@ -2369,6 +2431,15 @@ const RightDockInner: React.FC<RightDockProps> = ({
     onModAction: resolvedModAction,
     mcpAppNotConfiguredText: t('mcpAppNotConfigured'),
   });
+
+  useLayoutEffect(() => {
+    if (dragging || isFullScreen || isEntering || isClosing) return;
+    const asideEl = asideRef.current;
+    if (!asideEl) return;
+    asideEl.style.setProperty('--app-browser-width', `${renderedPanelWidth}px`);
+    asideEl.style.width = `${renderedPanelWidth}px`;
+    asideEl.style.minWidth = `${renderedPanelWidth}px`;
+  }, [dragging, isFullScreen, isEntering, isClosing, renderedPanelWidth]);
 
   const asideInlineStyle: React.CSSProperties | undefined = isFullScreen
     ? undefined

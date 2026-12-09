@@ -136,6 +136,88 @@ export async function updateBrowserSurfacePresentation(
   });
 }
 
+export async function resizeBrowserSurfaceBounds(
+  surfaceId: string,
+  descriptorId: string,
+  bounds: BrowserBoundsInput
+): Promise<{ ok: boolean }> {
+  return invokeCommand<{ ok: boolean }>('resize_browser_surface_bounds', {
+    supportedSchemaVersion: 1,
+    target: { surfaceId, descriptorId },
+    bounds,
+  });
+}
+
+export async function setBrowserDragPassthrough(
+  enabled: boolean
+): Promise<{ ok: boolean; enabled: boolean; affected: number }> {
+  if (!isTauriEnvironment()) {
+    return { ok: true, enabled, affected: 0 };
+  }
+  return invokeCommand<{ ok: boolean; enabled: boolean; affected: number }>(
+    'set_browser_drag_passthrough',
+    {
+      supportedSchemaVersion: 1,
+      enabled,
+    }
+  );
+}
+
+export interface BrowserFindInPageResult {
+  ok: boolean;
+  query: string;
+  activeIndex: number;
+  totalMatches: number;
+  error?: string;
+}
+
+export async function findInBrowserSurface(params: {
+  surfaceId: string;
+  query: string;
+  forward?: boolean;
+  clear?: boolean;
+}): Promise<BrowserFindInPageResult> {
+  return invokeCommand<BrowserFindInPageResult>('browser_find_in_page', {
+    supportedSchemaVersion: 1,
+    surfaceId: params.surfaceId,
+    query: params.query,
+    forward: params.forward ?? true,
+    clear: params.clear ?? false,
+  });
+}
+
+export interface BrowserDiagnosticsResponse {
+  ok: boolean;
+  surfaceId: string;
+  console: Array<{
+    level: string;
+    text: string;
+    url?: string;
+    line?: number;
+    tsMs?: number;
+  }>;
+  network: Array<{
+    method: string;
+    url: string;
+    status?: number;
+    resourceType?: string;
+    durationMs?: number;
+    failed?: boolean;
+    errorText?: string;
+    tsMs?: number;
+  }>;
+  errorsCount: number;
+}
+
+export async function getBrowserDiagnostics(
+  surfaceId: string
+): Promise<BrowserDiagnosticsResponse> {
+  return invokeCommand<BrowserDiagnosticsResponse>('get_browser_diagnostics', {
+    supportedSchemaVersion: 1,
+    surfaceId,
+  });
+}
+
 export interface DiscoveredBrowserServer {
   url: string;
   host?: string;

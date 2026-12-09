@@ -1240,7 +1240,9 @@ fn agent_command_tool_meta(cmd: &cli::AgentCommand) -> (String, &'static str) {
         cli::AgentCommand::ThreadList { .. }
         | cli::AgentCommand::ThreadSearch { .. }
         | cli::AgentCommand::ThreadRead { .. }
-        | cli::AgentCommand::ThreadLaunch { .. } => ("kite_thread".to_string(), "thread"),
+        | cli::AgentCommand::ThreadLaunch { .. }
+        | cli::AgentCommand::ThreadWatch { .. }
+        | cli::AgentCommand::ThreadUnwatch { .. } => ("kite_thread".to_string(), "thread"),
         cli::AgentCommand::MemoryRead { .. }
         | cli::AgentCommand::MemoryAdd { .. }
         | cli::AgentCommand::MemorySearch { .. } => ("kite_memory".to_string(), "memory"),
@@ -1251,6 +1253,12 @@ fn agent_command_tool_meta(cmd: &cli::AgentCommand) -> (String, &'static str) {
         cli::AgentCommand::TeammateList
         | cli::AgentCommand::TeammateSend { .. }
         | cli::AgentCommand::TeammateDelegate { .. } => ("kite_teammate".to_string(), "teammate"),
+        cli::AgentCommand::BgTaskRun { .. } => ("kite_bg_task".to_string(), "shell"),
+        cli::AgentCommand::BgTaskList { .. }
+        | cli::AgentCommand::BgTaskRead { .. }
+        | cli::AgentCommand::BgTaskStop { .. }
+        | cli::AgentCommand::BgTaskWatch { .. }
+        | cli::AgentCommand::BgTaskUnwatch { .. } => ("kite_bg_task".to_string(), "thread"),
         cli::AgentCommand::Tool(tool_cmd) => {
             let family = cli::tool_family_for_command(tool_cmd);
             (format!("kite_{family}"), family)
@@ -1272,6 +1280,12 @@ fn describe_agent_command(cmd: &cli::AgentCommand) -> String {
             title.as_deref().unwrap_or("(auto)").chars().take(60).collect::<String>(),
             odd_path.as_deref().unwrap_or("-")
         ),
+        cli::AgentCommand::ThreadWatch { thread_id, .. } => {
+            format!("kite_thread.watch thread={thread_id}")
+        }
+        cli::AgentCommand::ThreadUnwatch { target } => {
+            format!("kite_thread.unwatch target={target}")
+        }
         cli::AgentCommand::MemoryRead { target, .. } => format!("kite_memory.read target={target}"),
         cli::AgentCommand::MemoryAdd { target, .. } => format!("kite_memory.add target={target}"),
         cli::AgentCommand::MemorySearch { target, query, .. } => format!(
@@ -1294,6 +1308,25 @@ fn describe_agent_command(cmd: &cli::AgentCommand) -> String {
         }
         cli::AgentCommand::TeammateDelegate { target, .. } => {
             format!("kite_teammate.delegate target={target}")
+        }
+        cli::AgentCommand::BgTaskRun { label, command, .. } => {
+            let preview: String = label.as_deref().unwrap_or(command).chars().take(60).collect();
+            format!("kite_bg_task.run {preview}")
+        }
+        cli::AgentCommand::BgTaskList { scope } => {
+            format!("kite_bg_task.list scope={}", scope.as_deref().unwrap_or("thread"))
+        }
+        cli::AgentCommand::BgTaskRead { task_id, .. } => {
+            format!("kite_bg_task.read task={task_id}")
+        }
+        cli::AgentCommand::BgTaskStop { task_id, .. } => {
+            format!("kite_bg_task.stop task={task_id}")
+        }
+        cli::AgentCommand::BgTaskWatch { target, .. } => {
+            format!("kite_bg_task.watch target={target}")
+        }
+        cli::AgentCommand::BgTaskUnwatch { target } => {
+            format!("kite_bg_task.unwatch target={target}")
         }
         cli::AgentCommand::Tool(_) => "kite_tool".to_string(),
     }
@@ -1330,12 +1363,44 @@ fn execute_agent_command(
         cli::AgentCommand::ThreadList { .. }
         | cli::AgentCommand::ThreadSearch { .. }
         | cli::AgentCommand::ThreadRead { .. }
-        | cli::AgentCommand::ThreadLaunch { .. } => {
+        | cli::AgentCommand::ThreadLaunch { .. }
+        | cli::AgentCommand::ThreadWatch { .. }
+        | cli::AgentCommand::ThreadUnwatch { .. } => {
             if crate::plugins::is_plugin_disabled(&perms.disabled_plugins, "kite-thread")
                 || crate::plugins::is_plugin_disabled(&perms.disabled_plugins, "thread")
                 || crate::plugins::is_plugin_disabled(&perms.disabled_plugins, "kite_thread")
             {
                 Some("Permission denied: thread tool pack is disabled for this agent.".to_string())
+            } else {
+                None
+            }
+        }
+        cli::AgentCommand::BgTaskRun { .. } => {
+            if crate::plugins::is_plugin_disabled(&perms.disabled_plugins, "bg-task")
+                || crate::plugins::is_plugin_disabled(&perms.disabled_plugins, "kite-bg-task")
+                || crate::plugins::is_plugin_disabled(&perms.disabled_plugins, "kite_bg_task")
+                || crate::plugins::is_plugin_disabled(&perms.disabled_plugins, "kite-thread")
+                || crate::plugins::is_plugin_disabled(&perms.disabled_plugins, "thread")
+                || crate::plugins::is_plugin_disabled(&perms.disabled_plugins, "shell")
+                || crate::plugins::is_plugin_disabled(&perms.disabled_plugins, "kite-shell")
+            {
+                Some("Permission denied: background task execution is disabled for this agent.".to_string())
+            } else {
+                None
+            }
+        }
+        cli::AgentCommand::BgTaskList { .. }
+        | cli::AgentCommand::BgTaskRead { .. }
+        | cli::AgentCommand::BgTaskStop { .. }
+        | cli::AgentCommand::BgTaskWatch { .. }
+        | cli::AgentCommand::BgTaskUnwatch { .. } => {
+            if crate::plugins::is_plugin_disabled(&perms.disabled_plugins, "bg-task")
+                || crate::plugins::is_plugin_disabled(&perms.disabled_plugins, "kite-bg-task")
+                || crate::plugins::is_plugin_disabled(&perms.disabled_plugins, "kite_bg_task")
+                || crate::plugins::is_plugin_disabled(&perms.disabled_plugins, "kite-thread")
+                || crate::plugins::is_plugin_disabled(&perms.disabled_plugins, "thread")
+            {
+                Some("Permission denied: background task tool pack is disabled for this agent.".to_string())
             } else {
                 None
             }
@@ -1649,6 +1714,9 @@ fn execute_agent_command_inner(
             odd_path,
             open,
             orchestrate,
+            watch,
+            wake_policy,
+            batch_group,
         } => {
             if let Err(msg) = guard_thread_launch_subagent_misuse(
                 request,
@@ -1789,6 +1857,32 @@ fn execute_agent_command_inner(
             }
             let run_id = turn_res.get("runId").cloned().unwrap_or(Value::Null);
 
+            let caller_tid = request_thread_id(request);
+            let should_watch = watch.unwrap_or_else(|| caller_tid.is_some());
+            let mut watched_flag = false;
+            let mut watch_task_id: Option<String> = None;
+            let mut effective_wake_policy: Option<String> = None;
+            if should_watch {
+                if let Some(owner_tid) = caller_tid {
+                    if let Ok(mut svc) = super::protocol::service().lock() {
+                        let _ = svc.attach(Family::Thread, &tid, None, None, true);
+                    }
+                    if let Ok(rec) = crate::background_tasks::register_watch(
+                        owner_tid,
+                        "thread",
+                        &tid,
+                        &safe_title,
+                        true,
+                        wake_policy.as_deref(),
+                        batch_group.as_deref(),
+                    ) {
+                        watched_flag = true;
+                        watch_task_id = Some(rec.id);
+                        effective_wake_policy = Some(rec.wake_policy);
+                    }
+                }
+            }
+
             let event_payload = json!({
                 "threadId": tid,
                 "workspaceId": resolved_workspace_id,
@@ -1802,7 +1896,7 @@ fn execute_agent_command_inner(
             }
             crate::core_daemon::broadcast_daemon_ui_event("chat:thread-created", event_payload);
 
-            agent_ok_envelope(json!({
+            let mut launch_result = json!({
                 "schema": "kite.thread-launch/v1",
                 "threadId": tid,
                 "runId": run_id,
@@ -1811,7 +1905,78 @@ fn execute_agent_command_inner(
                 "worktreePath": wt_path_opt,
                 "open": *open,
                 "status": "running",
-            }))
+                "watched": watched_flag,
+            });
+            if let Some(obj) = launch_result.as_object_mut() {
+                if let Some(task_id) = watch_task_id {
+                    obj.insert("taskId".to_string(), json!(task_id));
+                }
+                if let Some(policy) = effective_wake_policy {
+                    obj.insert("wakePolicy".to_string(), json!(policy));
+                }
+                if watched_flag {
+                    obj.insert(
+                        "reactiveHint".to_string(),
+                        json!("Watched in background. End your turn to wake automatically on completion, error, or approval block."),
+                    );
+                }
+            }
+            agent_ok_envelope(launch_result)
+        }
+        cli::AgentCommand::ThreadWatch {
+            thread_id,
+            wake_policy,
+            batch_group,
+            label,
+        } => {
+            let Some(owner_tid) = request_thread_id(request) else {
+                return agent_error_envelope(
+                    id,
+                    "thread watch requires an active caller thread context (from='thread:<id>').",
+                );
+            };
+            let clean_tid = thread_id
+                .trim()
+                .strip_prefix("thread:")
+                .unwrap_or(thread_id.trim())
+                .trim();
+            if clean_tid.is_empty() {
+                return agent_error_envelope(id, "thread watch requires a valid thread_id.");
+            }
+            let target_title = resolve_thread_title_for_watch(clean_tid);
+            let Some(found_title) = target_title else {
+                return agent_error_envelope(id, format!("Thread '{clean_tid}' not found."));
+            };
+            let watch_title = label
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&found_title);
+            if let Ok(mut svc) = super::protocol::service().lock() {
+                let _ = svc.attach(Family::Thread, clean_tid, None, None, true);
+            }
+            match crate::background_tasks::register_watch(
+                owner_tid,
+                "thread",
+                clean_tid,
+                watch_title,
+                true,
+                wake_policy.as_deref(),
+                batch_group.as_deref(),
+            ) {
+                Ok(rec) => agent_ok_envelope(json!({
+                    "watched": true,
+                    "task": rec,
+                    "reactiveHint": "Watched in background. End your turn to wake automatically on completion, error, or approval block.",
+                })),
+                Err(err) => agent_error_envelope(id, err),
+            }
+        }
+        cli::AgentCommand::ThreadUnwatch { target } => {
+            match crate::background_tasks::unwatch_task(target, request_thread_id(request)) {
+                Ok(unwatched) => agent_ok_envelope(json!({ "unwatched": unwatched })),
+                Err(err) => agent_error_envelope(id, err),
+            }
         }
         cli::AgentCommand::MemoryRead { target, agent_id } => {
             let Some(aid) = agent_id.as_deref().or(perms.agent_id.as_deref()) else {
@@ -2070,9 +2235,14 @@ fn execute_agent_command_inner(
                 .collect();
             agent_ok_envelope(json!({ "teammates": list }))
         }
-        cli::AgentCommand::TeammateSend { target, message } => {
-            let recipient_id = if let Some(profile) = resolve_teammate_profile(target) {
-                profile.id
+        cli::AgentCommand::TeammateSend {
+            target,
+            message,
+            watch,
+        } => {
+            let matched_profile = resolve_teammate_profile(target);
+            let recipient_id = if let Some(ref profile) = matched_profile {
+                profile.id.clone()
             } else if let Some(stripped) = target.strip_prefix("agent:") {
                 let s = stripped.trim();
                 if s.is_empty() {
@@ -2089,8 +2259,47 @@ fn execute_agent_command_inner(
                 .or(perms.agent_id.as_deref())
                 .unwrap_or("agent");
             let res = send_agent(&recipient_id, message, "agent", sender, Some(id.to_string()));
-            if res.get("delivered").and_then(Value::as_bool) == Some(true) {
-                agent_ok_envelope(res)
+            let delivered = res.get("delivered").and_then(Value::as_bool) == Some(true);
+            let queued = res.get("status").and_then(Value::as_str) == Some("queued")
+                && res.get("error").is_none_or(Value::is_null);
+            if delivered || queued {
+                let mut out = res;
+                let caller_tid = request_thread_id(request);
+                let should_watch = watch.unwrap_or_else(|| caller_tid.is_some());
+                if should_watch {
+                    if let Some(owner_tid) = caller_tid {
+                        let target_tid = out
+                            .pointer("/receipt/address")
+                            .and_then(Value::as_str)
+                            .and_then(|a| a.strip_prefix("thread:"))
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .or_else(|| super::protocol::resolve_or_wake_thread_for_profile(&recipient_id));
+                        if let Some(tid) = target_tid {
+                            let teammate_title = matched_profile
+                                .as_ref()
+                                .map(|p| p.name.clone())
+                                .filter(|n| !n.trim().is_empty())
+                                .unwrap_or_else(|| format!("Teammate {target}"));
+                            if let Ok(rec) = crate::background_tasks::register_watch(
+                                owner_tid,
+                                "teammate",
+                                &tid,
+                                &teammate_title,
+                                true,
+                                None,
+                                None,
+                            ) {
+                                if let Some(obj) = out.as_object_mut() {
+                                    obj.insert("watched".to_string(), json!(true));
+                                    obj.insert("taskId".to_string(), json!(rec.id));
+                                }
+                            }
+                        }
+                    }
+                }
+                agent_ok_envelope(out)
             } else {
                 let err = res
                     .get("error")
@@ -2143,8 +2352,180 @@ fn execute_agent_command_inner(
             let exit = crate::dispatch::types::exit_code(&receipt);
             json!({ "exit": exit, "receipt": receipt })
         }
+        cli::AgentCommand::BgTaskRun {
+            command,
+            cwd,
+            label,
+            wake_policy,
+            batch_group,
+        } => {
+            let owner_tid = request_thread_id(request)
+                .map(str::to_string)
+                .or_else(|| (caller_of(request) == Caller::Human).then(|| "global".to_string()));
+            let Some(owner) = owner_tid else {
+                return agent_error_envelope(
+                    id,
+                    "bg-task run requires an active caller thread context (from='thread:<id>').",
+                );
+            };
+            let explicit_cwd = cwd.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            if let Some(dir) = explicit_cwd {
+                if crate::dispatch::cli_wire::is_plugin_config_directory(Path::new(dir)) {
+                    return agent_error_envelope(
+                        id,
+                        "bg-task cwd cannot point to a plugin configuration directory.",
+                    );
+                }
+            }
+            let effective_cwd = explicit_cwd
+                .map(str::to_string)
+                .or_else(|| {
+                    resolve_launch_workspace(None, request)
+                        .1
+                        .map(|p| p.to_string_lossy().to_string())
+                })
+                .unwrap_or_else(|| ".".to_string());
+            match crate::background_tasks::spawn_background_process(
+                &owner,
+                command,
+                &effective_cwd,
+                label.as_deref(),
+                wake_policy.as_deref(),
+                batch_group.as_deref(),
+            ) {
+                Ok(rec) => agent_ok_envelope(json!({
+                    "task": rec,
+                    "watched": true,
+                    "reactiveHint": "Running in background. End your turn to wake automatically when this process exits.",
+                })),
+                Err(err) => agent_error_envelope(id, err),
+            }
+        }
+        cli::AgentCommand::BgTaskList { scope } => {
+            let scope_all = scope
+                .as_deref()
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("all"));
+            if scope_all {
+                agent_ok_envelope(crate::background_tasks::list_all_tasks(50))
+            } else if let Some(owner_tid) = request_thread_id(request) {
+                agent_ok_envelope(crate::background_tasks::list_tasks_for_owner(owner_tid, true))
+            } else {
+                agent_ok_envelope(crate::background_tasks::list_all_tasks(50))
+            }
+        }
+        cli::AgentCommand::BgTaskRead { task_id, max_chars } => {
+            match crate::background_tasks::read_task_detail(
+                task_id,
+                request_thread_id(request),
+                max_chars.unwrap_or(8000),
+            ) {
+                Ok(val) => agent_ok_envelope(val),
+                Err(err) => agent_error_envelope(id, err),
+            }
+        }
+        cli::AgentCommand::BgTaskStop { task_id, force } => {
+            match crate::background_tasks::stop_task(task_id, request_thread_id(request), *force) {
+                Ok(val) => agent_ok_envelope(val),
+                Err(err) => agent_error_envelope(id, err),
+            }
+        }
+        cli::AgentCommand::BgTaskWatch {
+            target,
+            label,
+            wake_policy,
+            batch_group,
+        } => {
+            let Some(owner_tid) = request_thread_id(request) else {
+                return agent_error_envelope(
+                    id,
+                    "bg-task watch requires an active caller thread context (from='thread:<id>').",
+                );
+            };
+            let trimmed = target.trim();
+            let (kind, target_id, default_title) = if let Some(sid) = trimmed.strip_prefix("session:") {
+                let clean = sid.trim();
+                ("terminal", clean.to_string(), format!("Terminal {clean}"))
+            } else if let Some(sub_id) = trimmed.strip_prefix("subagent:") {
+                let clean = sub_id.trim();
+                ("subagent", clean.to_string(), format!("Subagent {clean}"))
+            } else if let Some(agent_ref) = trimmed.strip_prefix("agent:") {
+                let clean = agent_ref.trim();
+                let Some(profile) = resolve_teammate_profile(clean) else {
+                    return agent_error_envelope(id, format!("Unknown teammate '{target}'."));
+                };
+                let Some(tid) = super::protocol::resolve_or_wake_thread_for_profile(&profile.id) else {
+                    return agent_error_envelope(id, format!("No thread found for teammate '{target}'."));
+                };
+                ("teammate", tid, profile.name)
+            } else {
+                let clean_tid = trimmed.strip_prefix("thread:").unwrap_or(trimmed).trim();
+                if let Some(title) = resolve_thread_title_for_watch(clean_tid) {
+                    if let Ok(mut svc) = super::protocol::service().lock() {
+                        let _ = svc.attach(Family::Thread, clean_tid, None, None, true);
+                    }
+                    ("thread", clean_tid.to_string(), title)
+                } else if crate::terminal::has_local_terminal_instance(clean_tid) {
+                    ("terminal", clean_tid.to_string(), format!("Terminal {clean_tid}"))
+                } else {
+                    return agent_error_envelope(id, format!("Watch target '{target}' not found."));
+                }
+            };
+            if target_id.is_empty() {
+                return agent_error_envelope(id, "bg-task watch requires a non-empty target.");
+            }
+            let effective_title = label
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&default_title);
+            match crate::background_tasks::register_watch(
+                owner_tid,
+                kind,
+                &target_id,
+                effective_title,
+                true,
+                wake_policy.as_deref(),
+                batch_group.as_deref(),
+            ) {
+                Ok(rec) => agent_ok_envelope(json!({
+                    "watched": true,
+                    "task": rec,
+                    "reactiveHint": "Watched in background. End your turn to wake automatically on completion, error, or approval block.",
+                })),
+                Err(err) => agent_error_envelope(id, err),
+            }
+        }
+        cli::AgentCommand::BgTaskUnwatch { target } => {
+            match crate::background_tasks::unwatch_task(target, request_thread_id(request)) {
+                Ok(unwatched) => agent_ok_envelope(json!({ "unwatched": unwatched })),
+                Err(err) => agent_error_envelope(id, err),
+            }
+        }
         cli::AgentCommand::Tool(_) => unreachable!("AgentCommand::Tool handled above"),
     }
+}
+
+fn resolve_thread_title_for_watch(thread_id: &str) -> Option<String> {
+    if let Some(title) = read_thread_with(thread_id, |t| {
+        Some(
+            t.get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Watched Thread")
+                .to_string(),
+        )
+    }) {
+        return Some(title);
+    }
+    crate::persist::find_thread_direct(thread_id).map(|t| {
+        t.get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Watched Thread")
+            .to_string()
+    })
 }
 
 fn build_correlation_query_from_argv(
@@ -2169,8 +2550,18 @@ fn build_correlation_query_from_argv(
                 }
                 cli::AgentCommand::ThreadList { .. }
                 | cli::AgentCommand::ThreadRead { .. }
-                | cli::AgentCommand::ThreadLaunch { .. } => {
+                | cli::AgentCommand::ThreadLaunch { .. }
+                | cli::AgentCommand::ThreadWatch { .. }
+                | cli::AgentCommand::ThreadUnwatch { .. } => {
                     query.expected_tools.push("kite_thread".to_string());
+                }
+                cli::AgentCommand::BgTaskRun { .. }
+                | cli::AgentCommand::BgTaskList { .. }
+                | cli::AgentCommand::BgTaskRead { .. }
+                | cli::AgentCommand::BgTaskStop { .. }
+                | cli::AgentCommand::BgTaskWatch { .. }
+                | cli::AgentCommand::BgTaskUnwatch { .. } => {
+                    query.expected_tools.push("kite_bg_task".to_string());
                 }
                 cli::AgentCommand::MemoryRead { .. }
                 | cli::AgentCommand::MemoryAdd { .. }
@@ -3121,6 +3512,7 @@ mod tests {
                 effort: Some("low".into()),
             }),
             override_policy: OverridePolicy::Allow,
+            default_access_mode: None,
         };
         let req = json!({ "from": "thread:coord-tier-test", "threadMode": true });
 

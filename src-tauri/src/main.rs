@@ -74,6 +74,7 @@ pub mod template_catalog;
 pub mod agent_maintenance;
 pub mod dispatch;
 pub mod dispatch_wire;
+pub mod background_tasks;
 pub mod subagent_settings;
 pub use kite_cli_core::core_wire;
 pub mod core_daemon;
@@ -595,6 +596,7 @@ fn main() {
             std::thread::spawn(|| {
                 crate::notifications::init_os_notifications();
                 crate::agent_campaigns::reconcile_interrupted_campaigns();
+                crate::background_tasks::reconcile_on_startup();
             });
             std::thread::spawn(|| {
                 crate::dispatch_wire::start_gui_background();
@@ -759,6 +761,10 @@ fn main() {
             chat_open_native_swarm_conversation,
             send_subagent_message,
             stop_subagent_run,
+            list_thread_background_tasks,
+            stop_background_task,
+            unwatch_background_task,
+            clear_completed_background_tasks,
             swarm_post_from_ui,
             swarm_switch_worker_model,
             swarm_kill_worker_from_ui,

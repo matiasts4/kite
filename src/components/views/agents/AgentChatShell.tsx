@@ -17,6 +17,7 @@ import { AgentProactiveBriefing } from './AgentProactiveBriefing';
 import { ChatItemRow, ChatWorkGroup, groupTranscriptRows, liveActivityRowIndex } from '../chat/ChatItemRow';
 import { dedupeSubagentRuns, SubagentGroupRow } from '../chat/SubagentActivityCard';
 import { TurnActivityStatus } from '../chat/TurnActivityStatus';
+import { BackgroundTasksPill } from '../chat/BackgroundTasksPill';
 import { QueuedRunsControl, type QueuedRunRow } from '../chat/QueuedRunsControl';
 import { ChatComposer } from '../chat/ChatComposer';
 import { ConsultativeDraftCard } from '../chat/ConsultativeDraftCard';
@@ -1837,6 +1838,11 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
           >
             {session && <SessionLifecycleBar projection={session} />}
             {failureBanner}
+
+            <BackgroundTasksPill
+              threadId={effectiveThreadId}
+              subagentRuns={activeThread?.subagentRuns}
+            />
 
             <QueuedRunsControl
               rows={queuedRuns}

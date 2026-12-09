@@ -520,14 +520,14 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "kite_thread",
-            "description": "List, search, or read Kite threads, or launch a separate user-requested top-level conversation. NEVER use action='launch' for subtasks, parallel ODD tasks, reviews, or as a fallback when kite_subagent_run fails (use kite_subagent_run or kite_swarm for all subtasks).",
+            "description": "List, search, or read Kite threads, launch a separate user-requested top-level conversation, or watch/unwatch a thread for reactive completion wakeups. NEVER use action='launch' for subtasks, parallel ODD tasks, reviews, or as a fallback when kite_subagent_run fails (use kite_subagent_run or kite_swarm for all subtasks).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["list", "search", "read", "launch"],
-                        "description": "Thread service operation ('launch' creates a visible top-level sidebar thread on the workspace main model and is reserved strictly for explicit user requests for a separate conversation)."
+                        "enum": ["list", "search", "read", "launch", "watch", "unwatch"],
+                        "description": "Thread service operation ('launch' creates a visible top-level sidebar thread on the workspace main model and is reserved strictly for explicit user requests for a separate conversation; 'watch'/'unwatch' manage reactive completion wakeups)."
                     },
                     "query": {
                         "type": "string",
@@ -535,7 +535,11 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "thread_id": {
                         "type": "string",
-                        "description": "Target thread ID (for action='read')."
+                        "description": "Target thread ID (for action='read', 'watch', or 'unwatch')."
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "Target thread ID or watch task ID (for action='unwatch', or fallback for 'watch')."
                     },
                     "title": {
                         "type": "string",
@@ -580,6 +584,24 @@ pub fn tool_definitions() -> Vec<Value> {
                     "orchestrate": {
                         "type": "boolean",
                         "description": "Prepend orchestrator kickoff framing referencing odd_path and subagent/swarm tools (for action='launch')."
+                    },
+                    "watch": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Register a reactive background watch so this thread wakes when the launched thread settles, errors, or needs approval (defaults to true when launching in background from a thread)."
+                    },
+                    "wake_policy": {
+                        "type": "string",
+                        "enum": ["on_each", "on_all", "none"],
+                        "description": "Reactive wakeup delivery policy ('on_each', 'on_all', or 'none') for action='launch' or 'watch'."
+                    },
+                    "batch_group": {
+                        "type": "string",
+                        "description": "Optional batch group key used when wake_policy='on_all' waits for sibling watches to settle."
+                    },
+                    "label": {
+                        "type": "string",
+                        "description": "Optional short display label for the watched thread (for action='watch')."
                     },
                     "agent_id": {
                         "type": "string",
@@ -894,6 +916,10 @@ pub fn tool_definitions() -> Vec<Value> {
                     "message": {
                         "type": "string",
                         "description": "Direct message body (for action='send')."
+                    },
+                    "watch": {
+                        "type": "boolean",
+                        "description": "Register a reactive background watch for the recipient teammate's thread (for action='send'; defaults to true for thread-context callers)."
                     },
                     "task": {
                         "type": "string",
@@ -1251,6 +1277,64 @@ pub fn tool_definitions() -> Vec<Value> {
                     "fresh": { "type": "boolean", "description": "Bypass shared workspace tool cache and re-run commands fresh." }
                 },
                 "required": ["commands"]
+            }
+        }),
+        json!({
+            "name": "kite_bg_task",
+            "description": "Run a hidden background shell process or watch/list/read/stop background tasks (threads, subagents, teammates, terminals, processes). Watched tasks wake this thread reactively on completion, error, or approval block — end your turn rather than polling.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["run", "list", "read", "stop", "watch", "unwatch"],
+                        "description": "Background task operation."
+                    },
+                    "command": {
+                        "type": "string",
+                        "description": "Shell command to run in a hidden background process (required for action='run')."
+                    },
+                    "cwd": {
+                        "type": "string",
+                        "description": "Optional working directory for action='run'."
+                    },
+                    "label": {
+                        "type": "string",
+                        "description": "Optional display label for the background task or watch (for action='run' or 'watch')."
+                    },
+                    "task_id": {
+                        "type": "string",
+                        "description": "Background task ID (required for action='read' or 'stop')."
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "Target task ID, thread address, or terminal session address to watch or unwatch (required for action='watch' or 'unwatch')."
+                    },
+                    "wake_policy": {
+                        "type": "string",
+                        "enum": ["on_each", "on_all", "none"],
+                        "description": "Reactive wakeup delivery policy ('on_each', 'on_all', or 'none') for action='run' or 'watch'."
+                    },
+                    "batch_group": {
+                        "type": "string",
+                        "description": "Optional batch group key used when wake_policy='on_all' waits for sibling tasks to settle."
+                    },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["thread", "all"],
+                        "description": "Listing scope for action='list' ('thread' for tasks owned by this thread, or 'all')."
+                    },
+                    "max_chars": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Maximum tail output characters to return for action='read'."
+                    },
+                    "force": {
+                        "type": "boolean",
+                        "description": "Force-terminate the process tree (for action='stop')."
+                    }
+                },
+                "required": ["action"]
             }
         }),
     ]
@@ -1875,7 +1959,7 @@ impl ToolPermissions {
             "kite_android" => "android",
             "kite_show" => "show",
             "kite_memory" => "memory",
-            "kite_thread" => "thread",
+            "kite_thread" | "kite_bg_task" => "thread",
             "kite_routine" | "kite_agent_suggest" | "kite_campaign" => "routine",
             "kite_teammate" => "teammate",
             "kite_subagent_run"
@@ -1945,6 +2029,12 @@ impl ToolPermissions {
         }
         let pack_disabled = match canon.as_str() {
             "kite_thread" => self.is_plugin_disabled("thread") || self.is_plugin_disabled("kite-thread"),
+            "kite_bg_task" => {
+                self.is_plugin_disabled("bg-task")
+                    || self.is_plugin_disabled("kite-bg-task")
+                    || self.is_plugin_disabled("thread")
+                    || self.is_plugin_disabled("kite-thread")
+            }
             "kite_memory" => {
                 self.is_plugin_disabled("memory")
                     || self.is_plugin_disabled("kite-memory")
@@ -2097,6 +2187,11 @@ impl ToolPermissions {
                     let norm_pk = kite_ctx::normalize_project_slug(pk);
                     validate_mcp_project_key_against_places(self, &norm_pk, cwd_opt)?;
                 }
+            }
+        }
+        if canon == "kite_bg_task" {
+            if let Some(cwd) = args.get("cwd").and_then(Value::as_str) {
+                self.validate_path_against_places(cwd)?;
             }
         }
         if matches!(
@@ -5482,14 +5577,286 @@ fn call_tool_with_permissions_and_context_impl<'a>(
                     if args.get("orchestrate").and_then(Value::as_bool) == Some(true) {
                         argv.push("--orchestrate".to_string());
                     }
+                    if let Some(watch) = args.get("watch").and_then(Value::as_bool) {
+                        argv.push(if watch { "--watch" } else { "--no-watch" }.to_string());
+                    }
+                    if let Some(wake_policy) = args
+                        .get("wake_policy")
+                        .or_else(|| args.get("wakePolicy"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        argv.push("--wake-policy".to_string());
+                        argv.push(wake_policy.to_string());
+                    }
+                    if let Some(batch_group) = args
+                        .get("batch_group")
+                        .or_else(|| args.get("batchGroup"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        argv.push("--batch-group".to_string());
+                        argv.push(batch_group.to_string());
+                    }
+                    let (code, out) = runner(&argv);
+                    tool_result(extract_text_from_cli_output(&out), code != 0)
+                }
+                "watch" => {
+                    let thread_id = args
+                        .get("thread_id")
+                        .or_else(|| args.get("threadId"))
+                        .or_else(|| args.get("target"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if thread_id.is_empty() {
+                        return tool_result("kite_thread action='watch' requires non-empty 'thread_id'.", true);
+                    }
+                    argv.push("watch".to_string());
+                    argv.push("--thread-id".to_string());
+                    argv.push(thread_id.to_string());
+                    if let Some(wake_policy) = args
+                        .get("wake_policy")
+                        .or_else(|| args.get("wakePolicy"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        argv.push("--wake-policy".to_string());
+                        argv.push(wake_policy.to_string());
+                    }
+                    if let Some(batch_group) = args
+                        .get("batch_group")
+                        .or_else(|| args.get("batchGroup"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        argv.push("--batch-group".to_string());
+                        argv.push(batch_group.to_string());
+                    }
+                    if let Some(label) = args
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        argv.push("--label".to_string());
+                        argv.push(label.to_string());
+                    }
+                    let (code, out) = runner(&argv);
+                    tool_result(extract_text_from_cli_output(&out), code != 0)
+                }
+                "unwatch" => {
+                    let target = args
+                        .get("target")
+                        .or_else(|| args.get("thread_id"))
+                        .or_else(|| args.get("threadId"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if target.is_empty() {
+                        return tool_result("kite_thread action='unwatch' requires non-empty 'target' or 'thread_id'.", true);
+                    }
+                    argv.push("unwatch".to_string());
+                    argv.push("--target".to_string());
+                    argv.push(target.to_string());
                     let (code, out) = runner(&argv);
                     tool_result(extract_text_from_cli_output(&out), code != 0)
                 }
                 other => tool_result(
-                    format!("Unknown kite_thread action '{other}'. Expected: list, search, read, launch."),
+                    format!("Unknown kite_thread action '{other}'. Expected: list, search, read, launch, watch, unwatch."),
                     true,
                 ),
             }
+        }
+        "kite_bg_task" => {
+            let action = args
+                .get("action")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let mut argv = vec![
+                "kite".to_string(),
+                "dispatch".to_string(),
+                "agent".to_string(),
+                "bg-task".to_string(),
+            ];
+            match action {
+                "run" => {
+                    let command = args
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if command.is_empty() {
+                        return tool_result("kite_bg_task action='run' requires non-empty 'command'.", true);
+                    }
+                    argv.push("run".to_string());
+                    argv.push("--command".to_string());
+                    argv.push(command.to_string());
+                    if let Some(cwd) = args
+                        .get("cwd")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        argv.push("--cwd".to_string());
+                        argv.push(cwd.to_string());
+                    }
+                    if let Some(label) = args
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        argv.push("--label".to_string());
+                        argv.push(label.to_string());
+                    }
+                    if let Some(wake_policy) = args
+                        .get("wake_policy")
+                        .or_else(|| args.get("wakePolicy"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        argv.push("--wake-policy".to_string());
+                        argv.push(wake_policy.to_string());
+                    }
+                    if let Some(batch_group) = args
+                        .get("batch_group")
+                        .or_else(|| args.get("batchGroup"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        argv.push("--batch-group".to_string());
+                        argv.push(batch_group.to_string());
+                    }
+                }
+                "list" => {
+                    argv.push("list".to_string());
+                    if let Some(scope) = args
+                        .get("scope")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        argv.push("--scope".to_string());
+                        argv.push(scope.to_string());
+                    }
+                }
+                "read" => {
+                    let task_id = args
+                        .get("task_id")
+                        .or_else(|| args.get("taskId"))
+                        .or_else(|| args.get("target"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if task_id.is_empty() {
+                        return tool_result("kite_bg_task action='read' requires non-empty 'task_id'.", true);
+                    }
+                    argv.push("read".to_string());
+                    argv.push("--task-id".to_string());
+                    argv.push(task_id.to_string());
+                    if let Some(max_chars) = args
+                        .get("max_chars")
+                        .or_else(|| args.get("maxChars"))
+                        .and_then(Value::as_u64)
+                    {
+                        argv.push("--max-chars".to_string());
+                        argv.push(max_chars.to_string());
+                    }
+                }
+                "stop" => {
+                    let task_id = args
+                        .get("task_id")
+                        .or_else(|| args.get("taskId"))
+                        .or_else(|| args.get("target"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if task_id.is_empty() {
+                        return tool_result("kite_bg_task action='stop' requires non-empty 'task_id'.", true);
+                    }
+                    argv.push("stop".to_string());
+                    argv.push("--task-id".to_string());
+                    argv.push(task_id.to_string());
+                    if args.get("force").and_then(Value::as_bool) == Some(true) {
+                        argv.push("--force".to_string());
+                    }
+                }
+                "watch" => {
+                    let target = args
+                        .get("target")
+                        .or_else(|| args.get("task_id"))
+                        .or_else(|| args.get("taskId"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if target.is_empty() {
+                        return tool_result("kite_bg_task action='watch' requires non-empty 'target'.", true);
+                    }
+                    argv.push("watch".to_string());
+                    argv.push("--target".to_string());
+                    argv.push(target.to_string());
+                    if let Some(label) = args
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        argv.push("--label".to_string());
+                        argv.push(label.to_string());
+                    }
+                    if let Some(wake_policy) = args
+                        .get("wake_policy")
+                        .or_else(|| args.get("wakePolicy"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        argv.push("--wake-policy".to_string());
+                        argv.push(wake_policy.to_string());
+                    }
+                    if let Some(batch_group) = args
+                        .get("batch_group")
+                        .or_else(|| args.get("batchGroup"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        argv.push("--batch-group".to_string());
+                        argv.push(batch_group.to_string());
+                    }
+                }
+                "unwatch" => {
+                    let target = args
+                        .get("target")
+                        .or_else(|| args.get("task_id"))
+                        .or_else(|| args.get("taskId"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if target.is_empty() {
+                        return tool_result("kite_bg_task action='unwatch' requires non-empty 'target'.", true);
+                    }
+                    argv.push("unwatch".to_string());
+                    argv.push("--target".to_string());
+                    argv.push(target.to_string());
+                }
+                other => {
+                    return tool_result(
+                        format!("Unknown kite_bg_task action '{other}'. Expected: run, list, read, stop, watch, unwatch."),
+                        true,
+                    );
+                }
+            }
+            let (code, out) = runner(&argv);
+            tool_result(extract_text_from_cli_output(&out), code != 0)
         }
         "kite_memory" => {
             let action = args
@@ -5939,6 +6306,9 @@ fn call_tool_with_permissions_and_context_impl<'a>(
                     argv.push(target.to_string());
                     argv.push("--message".to_string());
                     argv.push(message.to_string());
+                    if let Some(watch) = args.get("watch").and_then(Value::as_bool) {
+                        argv.push(if watch { "--watch" } else { "--no-watch" }.to_string());
+                    }
                     let (code, out) = runner(&argv);
                     tool_result(extract_text_from_cli_output(&out), code != 0)
                 }
@@ -8039,7 +8409,7 @@ mod tests {
         });
         let resp = handle_jsonrpc_message(&req, &|_| (0, String::new())).expect("response");
         let tools = resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 23);
         let names: Vec<&str> = tools
             .iter()
             .filter_map(|t| t.get("name").and_then(Value::as_str))
@@ -8069,6 +8439,7 @@ mod tests {
                 "kite_outline",
                 "kite_read_slices",
                 "kite_run_checks",
+                "kite_bg_task",
             ]
         );
         for tool in tools {
@@ -11308,5 +11679,279 @@ mod tests {
             std::env::set_var("KITE_SUBAGENT_ROLE", v);
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn kite_thread_watch_teammate_watch_and_kite_bg_task_schemas_and_argv() {
+        let defs = tool_definitions();
+
+        // 1. kite_thread schema exposes watch/unwatch + watch options while retaining subtask prohibition.
+        let thread_def = defs.iter().find(|t| t["name"] == "kite_thread").unwrap();
+        let thread_actions = thread_def["inputSchema"]["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap();
+        for act in ["list", "search", "read", "launch", "watch", "unwatch"] {
+            assert!(
+                thread_actions.iter().any(|v| v == act),
+                "kite_thread missing action `{act}`"
+            );
+        }
+        for prop in ["watch", "wake_policy", "batch_group", "label", "target"] {
+            assert!(
+                thread_def["inputSchema"]["properties"].get(prop).is_some(),
+                "kite_thread schema missing `{prop}`"
+            );
+        }
+
+        // 2. kite_teammate schema exposes optional watch flag.
+        let tm_def = defs.iter().find(|t| t["name"] == "kite_teammate").unwrap();
+        assert!(tm_def["inputSchema"]["properties"].get("watch").is_some());
+
+        // 3. kite_bg_task schema exposes all 6 actions and expected properties.
+        let bg_def = defs.iter().find(|t| t["name"] == "kite_bg_task").unwrap();
+        let bg_actions = bg_def["inputSchema"]["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap();
+        for act in ["run", "list", "read", "stop", "watch", "unwatch"] {
+            assert!(
+                bg_actions.iter().any(|v| v == act),
+                "kite_bg_task missing action `{act}`"
+            );
+        }
+        for prop in [
+            "action",
+            "command",
+            "cwd",
+            "label",
+            "task_id",
+            "target",
+            "wake_policy",
+            "batch_group",
+            "scope",
+            "max_chars",
+            "force",
+        ] {
+            assert!(
+                bg_def["inputSchema"]["properties"].get(prop).is_some(),
+                "kite_bg_task schema missing `{prop}`"
+            );
+        }
+
+        // 4. Permissions & pack disabling for kite_bg_task
+        assert_eq!(ToolPermissions::tool_family_for_name("kite_bg_task"), "thread");
+        for disabled_pack in ["bg-task", "kite-bg-task", "thread"] {
+            let perms = ToolPermissions {
+                disabled_plugins: vec![disabled_pack.to_string()],
+                ..ToolPermissions::default()
+            };
+            assert!(
+                perms.is_tool_allowed("kite_bg_task").is_err(),
+                "kite_bg_task should be blocked when {disabled_pack} is disabled"
+            );
+        }
+
+        let allowed_root = std::env::temp_dir().join(format!(
+            "kite-mcp-bgtask-places-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&allowed_root).unwrap();
+        let places_perms = ToolPermissions {
+            authorized_roots: vec![allowed_root.clone()],
+            ..ToolPermissions::default()
+        };
+        assert!(places_perms
+            .check_call_permissions(
+                "kite_bg_task",
+                &json!({ "action": "run", "command": "echo hi", "cwd": "../outside" })
+            )
+            .is_err());
+        assert!(places_perms
+            .check_call_permissions(
+                "kite_bg_task",
+                &json!({ "action": "run", "command": "echo hi", "cwd": allowed_root.to_string_lossy().to_string() })
+            )
+            .is_ok());
+
+        // 5. Argv forwarding for kite_thread, kite_teammate, and kite_bg_task
+        let recorded: RefCell<Vec<Vec<String>>> = RefCell::new(Vec::new());
+        let runner = |argv: &[String]| -> (i32, String) {
+            recorded.borrow_mut().push(argv.to_vec());
+            (0, r#"{"ok":true,"textOut":"ok"}"#.to_string())
+        };
+
+        assert_eq!(
+            call_tool_with(
+                "kite_thread",
+                &json!({
+                    "action": "launch",
+                    "prompt": "Audit wave",
+                    "watch": false,
+                    "wake_policy": "on_all",
+                    "batch_group": "wave2"
+                }),
+                &runner
+            )["isError"],
+            false
+        );
+        assert_eq!(
+            call_tool_with(
+                "kite_thread",
+                &json!({
+                    "action": "watch",
+                    "thread_id": "th-77",
+                    "wake_policy": "on_each",
+                    "batch_group": "g1",
+                    "label": "Thread 77"
+                }),
+                &runner
+            )["isError"],
+            false
+        );
+        assert_eq!(
+            call_tool_with(
+                "kite_thread",
+                &json!({ "action": "unwatch", "target": "th-77" }),
+                &runner
+            )["isError"],
+            false
+        );
+        assert_eq!(
+            call_tool_with(
+                "kite_teammate",
+                &json!({
+                    "action": "send",
+                    "target": "agent:po-1",
+                    "message": "Ping",
+                    "watch": false
+                }),
+                &runner
+            )["isError"],
+            false
+        );
+        assert_eq!(
+            call_tool_with(
+                "kite_bg_task",
+                &json!({
+                    "action": "run",
+                    "command": "npm test",
+                    "cwd": allowed_root.to_string_lossy().to_string(),
+                    "label": "Tests",
+                    "wake_policy": "on_all",
+                    "batch_group": "ci"
+                }),
+                &runner
+            )["isError"],
+            false
+        );
+        assert_eq!(
+            call_tool_with(
+                "kite_bg_task",
+                &json!({ "action": "list", "scope": "all" }),
+                &runner
+            )["isError"],
+            false
+        );
+        assert_eq!(
+            call_tool_with(
+                "kite_bg_task",
+                &json!({ "action": "read", "task_id": "bg-1", "max_chars": 2048 }),
+                &runner
+            )["isError"],
+            false
+        );
+        assert_eq!(
+            call_tool_with(
+                "kite_bg_task",
+                &json!({ "action": "stop", "task_id": "bg-1", "force": true }),
+                &runner
+            )["isError"],
+            false
+        );
+        assert_eq!(
+            call_tool_with(
+                "kite_bg_task",
+                &json!({
+                    "action": "watch",
+                    "target": "session:term-9",
+                    "label": "Server",
+                    "wake_policy": "none",
+                    "batch_group": "srv"
+                }),
+                &runner
+            )["isError"],
+            false
+        );
+        assert_eq!(
+            call_tool_with(
+                "kite_bg_task",
+                &json!({ "action": "unwatch", "target": "bg-1" }),
+                &runner
+            )["isError"],
+            false
+        );
+
+        let calls = recorded.borrow();
+        assert_eq!(calls.len(), 10);
+        assert!(calls[0].contains(&"--no-watch".to_string()));
+        assert!(calls[0].windows(2).any(|w| w == ["--wake-policy", "on_all"]));
+        assert!(calls[0].windows(2).any(|w| w == ["--batch-group", "wave2"]));
+        assert_eq!(
+            calls[1],
+            vec![
+                "kite", "dispatch", "agent", "thread", "watch", "--thread-id", "th-77",
+                "--wake-policy", "on_each", "--batch-group", "g1", "--label", "Thread 77"
+            ]
+        );
+        assert_eq!(
+            calls[2],
+            vec!["kite", "dispatch", "agent", "thread", "unwatch", "--target", "th-77"]
+        );
+        assert_eq!(
+            calls[3],
+            vec![
+                "kite", "dispatch", "agent", "teammate", "send", "--target", "agent:po-1",
+                "--message", "Ping", "--no-watch"
+            ]
+        );
+        assert_eq!(calls[4][0..6], ["kite", "dispatch", "agent", "bg-task", "run", "--command"]);
+        assert!(calls[4].windows(2).any(|w| w == ["--wake-policy", "on_all"]));
+        assert!(calls[4].windows(2).any(|w| w == ["--batch-group", "ci"]));
+        assert_eq!(
+            calls[5],
+            vec!["kite", "dispatch", "agent", "bg-task", "list", "--scope", "all"]
+        );
+        assert_eq!(
+            calls[6],
+            vec![
+                "kite", "dispatch", "agent", "bg-task", "read", "--task-id", "bg-1",
+                "--max-chars", "2048"
+            ]
+        );
+        assert_eq!(
+            calls[7],
+            vec!["kite", "dispatch", "agent", "bg-task", "stop", "--task-id", "bg-1", "--force"]
+        );
+        assert_eq!(
+            calls[8],
+            vec![
+                "kite", "dispatch", "agent", "bg-task", "watch", "--target", "session:term-9",
+                "--label", "Server", "--wake-policy", "none", "--batch-group", "srv"
+            ]
+        );
+        assert_eq!(
+            calls[9],
+            vec!["kite", "dispatch", "agent", "bg-task", "unwatch", "--target", "bg-1"]
+        );
+
+        assert_eq!(
+            call_tool_with("kite_bg_task", &json!({ "action": "run" }), &runner)["isError"],
+            true
+        );
+        assert_eq!(
+            call_tool_with("kite_thread", &json!({ "action": "watch" }), &runner)["isError"],
+            true
+        );
+
+        let _ = std::fs::remove_dir_all(&allowed_root);
     }
 }

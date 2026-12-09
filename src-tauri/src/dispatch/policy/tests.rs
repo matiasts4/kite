@@ -1205,3 +1205,127 @@ fn thread_mode_run_and_send_allow_prompts_up_to_thread_body_limit_while_terminal
     assert_eq!(send_term_too_big.status, ReceiptStatus::Rejected);
     assert_eq!(send_term_too_big.error.as_deref(), Some("body_too_large"));
 }
+
+#[test]
+fn children_wait_any_clears_stale_signals_across_multi_wave_children() {
+    let mut svc = service();
+    svc.attach(Family::Thread, "p-wave", None, None, false)
+        .unwrap();
+    svc.publish_pane("thread:p-wave", "working", 1, 1_000, None, None)
+        .unwrap();
+
+    // Wave 1: child 1 runs and settles Done (sets parent.any_signal = true).
+    svc.attach(Family::Thread, "c-wave-1", None, Some("thread:p-wave"), false)
+        .unwrap();
+    svc.publish_pane("thread:c-wave-1", "working", 1, 1_100, None, None)
+        .unwrap();
+    svc.publish_pane("thread:c-wave-1", "done", 2, 1_200, Some("wave 1 done"), None)
+        .unwrap();
+
+    let wait_wave_1 = svc.wait(WaitInput {
+        id: "w-wave-1".into(),
+        address: Some("thread:p-wave".into()),
+        until: vec![PresenceState::Done],
+        children: Some(ChildrenMode::Any),
+        timeout_ms: 1_000,
+        started_ms: 1_200,
+        now_ms: 1_250,
+    });
+    assert_eq!(wait_wave_1.status, ReceiptStatus::Settled);
+
+    // Wave 2: c-wave-1 stays live in Done; new child c-wave-2 starts Working.
+    // Subsequent wait(children="any") must return Queued, not prematurely Settled.
+    svc.attach(Family::Thread, "c-wave-2", None, Some("thread:p-wave"), false)
+        .unwrap();
+    svc.publish_pane("thread:c-wave-2", "working", 1, 1_300, None, None)
+        .unwrap();
+
+    let wait_wave_2_pending = svc.wait(WaitInput {
+        id: "w-wave-2-pending".into(),
+        address: Some("thread:p-wave".into()),
+        until: vec![PresenceState::Done],
+        children: Some(ChildrenMode::Any),
+        timeout_ms: 1_000,
+        started_ms: 1_350,
+        now_ms: 1_400,
+    });
+    assert_eq!(
+        wait_wave_2_pending.status,
+        ReceiptStatus::Queued,
+        "stale any_signal or already-waited c-wave-1 must not satisfy wave-2 wait while c-wave-2 is working"
+    );
+
+    // Once c-wave-2 finishes, wait(children="any") resolves Settled.
+    svc.publish_pane("thread:c-wave-2", "done", 2, 1_500, Some("wave 2 done"), None)
+        .unwrap();
+    let wait_wave_2_done = svc.wait(WaitInput {
+        id: "w-wave-2-done".into(),
+        address: Some("thread:p-wave".into()),
+        until: vec![PresenceState::Done],
+        children: Some(ChildrenMode::Any),
+        timeout_ms: 1_000,
+        started_ms: 1_350,
+        now_ms: 1_550,
+    });
+    assert_eq!(wait_wave_2_done.status, ReceiptStatus::Settled);
+
+    // Wave 3: report_arrived from c-wave-3 settles one wait(children="any"),
+    // and is cleared so a subsequent wait while c-wave-4 is still Working returns Queued.
+    svc.attach(Family::Thread, "c-wave-3", None, Some("thread:p-wave"), false)
+        .unwrap();
+    svc.attach(Family::Thread, "c-wave-4", None, Some("thread:p-wave"), false)
+        .unwrap();
+    svc.publish_pane("thread:c-wave-3", "working", 1, 1_600, None, None)
+        .unwrap();
+    svc.publish_pane("thread:c-wave-4", "working", 1, 1_610, None, None)
+        .unwrap();
+
+    let rep = svc.report(
+        "rep-wave-3",
+        Some("thread:c-wave-3"),
+        None,
+        "interim report",
+        Caller::Agent,
+        1_650,
+    );
+    assert_eq!(rep.status, ReceiptStatus::Queued);
+
+    let wait_wave_3_report = svc.wait(WaitInput {
+        id: "w-wave-3-report".into(),
+        address: Some("thread:p-wave".into()),
+        until: vec![PresenceState::Done],
+        children: Some(ChildrenMode::Any),
+        timeout_ms: 1_000,
+        started_ms: 1_650,
+        now_ms: 1_700,
+    });
+    assert_eq!(wait_wave_3_report.status, ReceiptStatus::Settled);
+
+    let wait_wave_3_pending = svc.wait(WaitInput {
+        id: "w-wave-3-pending".into(),
+        address: Some("thread:p-wave".into()),
+        until: vec![PresenceState::Done],
+        children: Some(ChildrenMode::Any),
+        timeout_ms: 1_000,
+        started_ms: 1_750,
+        now_ms: 1_800,
+    });
+    assert_eq!(
+        wait_wave_3_pending.status,
+        ReceiptStatus::Queued,
+        "stale report_arrived must be cleared after wait(children=\"any\") resolves"
+    );
+
+    svc.publish_pane("thread:c-wave-4", "done", 2, 1_900, Some("wave 3 done"), None)
+        .unwrap();
+    let wait_wave_3_done = svc.wait(WaitInput {
+        id: "w-wave-3-done".into(),
+        address: Some("thread:p-wave".into()),
+        until: vec![PresenceState::Done],
+        children: Some(ChildrenMode::Any),
+        timeout_ms: 1_000,
+        started_ms: 1_750,
+        now_ms: 1_950,
+    });
+    assert_eq!(wait_wave_3_done.status, ReceiptStatus::Settled);
+}

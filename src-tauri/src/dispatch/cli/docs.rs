@@ -190,11 +190,12 @@ Cross-provider swarm (`kite dispatch swarm`):
 - Quota failover: swap a stalled or rate-limited worker's provider/model while keeping its conversation history intact via `kite dispatch swarm model --name <role> --provider <provider> --model <new_model>`.
 - Native Antigravity `/swarm` precedence: when the user explicitly invokes `/swarm` on an Antigravity thread (loading Antigravity's native `swarm` skill), use Antigravity's native `swarm`, `post_message`, `read_board`, and `swarm_wait` tools exclusively for that swarm instead of `kite_swarm`; continue using `kite_swarm` and `kite_subagent_run` for cross-provider swarms and non-`/swarm` orchestration.
 
-Agent service tools (`kite agent` / `kite dispatch agent` or MCP `kite_thread`, `kite_memory`, `kite_agent_items`, `kite_agent_suggest`, `kite_campaign`, `kite_routine`, `kite_teammate`, `kite_tasks`, `kite_ctx`, `kite_diff`):
+Agent service tools (`kite agent` / `kite dispatch agent` or MCP `kite_thread`, `kite_memory`, `kite_agent_items`, `kite_agent_suggest`, `kite_campaign`, `kite_routine`, `kite_teammate`, `kite_tasks`, `kite_ctx`, `kite_diff`, `kite_bg_task`):
 - `kite agent thread list [--workspace-id <id>] [--agent-id <id>] [--cursor <n>] [--limit <n>]`
 - `kite agent thread search --query \"<text>\" [--workspace-id <id>] [--agent-id <id>] [--cursor <n>] [--limit <n>]`
 - `kite agent thread read --thread-id <id> [--cursor <n>] [--limit <n>]`
-- `kite agent thread launch --prompt \"<task>\" [--title \"<title>\"] [--workspace <id|path>] [--provider <p>] [--model <m>] [--mode <m>] [--effort <e>] [--worktree] [--odd <path>] [--open] [--orchestrate]` (ONLY when the user explicitly requests opening a separate top-level conversation — NEVER for subtasks, parallel ODD tasks, reviews, or fallback when subagents fail; use `kite_subagent_run` / `kite dispatch run --via thread` or `kite_swarm` for all subtasks)
+- `kite agent thread launch --prompt \"<task>\" [--title \"<title>\"] [--workspace <id|path>] [--provider <p>] [--model <m>] [--mode <m>] [--effort <e>] [--worktree] [--odd <path>] [--open] [--orchestrate] [--watch|--no-watch] [--wake-policy on_each|on_all|none] [--batch-group <key>]` (ONLY when the user explicitly requests opening a separate top-level conversation — NEVER for subtasks, parallel ODD tasks, reviews, or fallback when subagents fail; use `kite_subagent_run` / `kite dispatch run --via thread` or `kite_swarm` for all subtasks)
+- `kite agent thread watch --thread-id <id> [--wake-policy on_each|on_all|none] [--batch-group <key>] [--label \"<text>\"]` & `kite agent thread unwatch --target <id>` (`kite_thread` watch/unwatch; reactive completion wakeup)
 - `kite agent memory read [--target agent|user|project] [--agent-id <id>] [--project-key <key>]` (`kite_memory`; also `kite agent memory <save-observation|search-project|get-observation|project-context|relate|pin|review-queue|mark-reviewed|session-summary> [--project-key <key>] ...`)
 - `kite agent memory add --text \"<fact>\" [--target agent|user|project] [--agent-id <id>] [--project-key <key>]`
 - `kite agent memory search --query \"<text>\" [--target agent|user|project] [--agent-id <id>] [--project-key <key>] [--limit <n>]`
@@ -206,8 +207,9 @@ Agent service tools (`kite agent` / `kite dispatch agent` or MCP `kite_thread`, 
 - `kite agent routine toggle --routine-id <id> --enabled <true|false>` (requires `allowAgentScheduling`)
 - `kite agent routine run --routine-id <id>` (requires `allowAgentScheduling`)
 - `kite agent teammate list` (requires `allowAgentMessaging`)
-- `kite agent teammate send --target <agent_id|name> --message \"<text>\"` (requires `allowAgentMessaging`)
+- `kite agent teammate send --target <agent_id|name> --message \"<text>\" [--watch|--no-watch]` (requires `allowAgentMessaging`)
 - `kite agent teammate delegate --target <agent_id|name> --task \"<task>\" [--wait] [--timeout-ms <ms>]` (requires `allowAgentMessaging`)
+- `kite agent bg-task <run|list|read|stop|watch|unwatch> [--command \"<cmd>\"] [--cwd <dir>] [--label \"<text>\"] [--task-id <id>] [--target <id>] [--wake-policy on_each|on_all|none] [--batch-group <key>] [--scope thread|all] [--max-chars <n>] [--force]` (`kite_bg_task`; hidden background shell processes & reactive watches wake this thread on settle, error, or approval block)
 - `kite agent tasks <list|get|create|update|move_state> [--project <id>] [--odd-path <path>] ...` (`kite_tasks`)
 - `kite agent ctx <read_compact|search|share_put|share_get|ccr_retrieve> ...` (`kite_ctx`; standardize cross-agent handoffs with `share_put`/`share_get` keys and `<<ccr:HASH>>` refs alongside `kite_batch_search`, `kite_outline`, `kite_read_slices`, and `kite_run_checks`)
 - `kite agent diff <status|file_diff> [--path <file>] [--workspace-id <id>] [--staged]` (`kite_diff`)
@@ -391,7 +393,7 @@ When `KITE_DISPATCH=1` (`KITE_ADDRESS=thread:<id>`), use Kite (`RightDock`):
   - `kite_subagent_read` (`target:\"thread:<id>\"`, `last:true`)
   - `kite_swarm` (`action: title|add|post|read|wait|status|model|kill|channel|view|merge|analytics`, `members`, `fork`, `wait_for`/`until`; extensible Pack roles)
   - Native `/swarm`: on Antigravity `/swarm`, use `swarm`/`post_message`/`read_board`/`swarm_wait` instead of `kite_swarm`.
-  - Services: `kite_thread`, `kite_memory`, `kite_agent_items`, `kite_agent_suggest`, `kite_campaign`, `kite_routine`, `kite_teammate`, `kite_tasks`, `kite_ctx`, `kite_diff`, `kite_browser`, `kite_android`, `kite_show` (RightDock Show)
+  - Services: `kite_thread`, `kite_memory`, `kite_agent_items`, `kite_agent_suggest`, `kite_campaign`, `kite_routine`, `kite_teammate`, `kite_tasks`, `kite_ctx`, `kite_diff`, `kite_bg_task`, `kite_browser`, `kite_android`, `kite_show` (RightDock Show)
   - Handoffs: `kite_ctx` `share_put`/`share_get` + `<<ccr:HASH>>`.
 - CLI:
   - `kite dispatch run --via thread --role \"<Role>\" --workspace inherit --wait \"<task>\"` (`--task`/`--count`)

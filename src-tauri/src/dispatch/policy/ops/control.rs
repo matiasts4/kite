@@ -317,14 +317,23 @@ impl<P: Port> Service<P> {
             Some(ChildrenMode::Any) => {
                 let parent = key.ok_or(DispatchError::UnknownAddress)?;
                 let parent_ep = self.endpoints.get(&parent).ok_or(DispatchError::UnknownAddress)?;
-                if parent_ep.report_arrived || parent_ep.any_signal {
+                if parent_ep.report_arrived {
                     return Ok(true);
                 }
-                Ok(self.endpoints.values().any(|ep| {
-                    ep.live
-                        && ep.parent.as_deref() == Some(parent.as_str())
-                        && is_settled_child_state(endpoint_wait_state(ep))
-                }))
+                let mut has_working_child = false;
+                for ep in self.endpoints.values() {
+                    if !ep.live || ep.parent.as_deref() != Some(parent.as_str()) {
+                        continue;
+                    }
+                    let state = endpoint_wait_state(ep);
+                    if !ep.suppress_parent_notice && is_settled_child_state(state) {
+                        return Ok(true);
+                    }
+                    if matches!(state, PresenceState::Working | PresenceState::Unknown) {
+                        has_working_child = true;
+                    }
+                }
+                Ok(parent_ep.any_signal && !has_working_child)
             }
         }
     }

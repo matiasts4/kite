@@ -20,3 +20,4 @@ export * from './agentGroups';
 export * from './agentCampaigns';
 export * from './workspaceMods';
 export * from './voiceContext';
+export * from './backgroundTasks';

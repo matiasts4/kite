@@ -985,6 +985,7 @@ fn subagent_settings_resolves_workspace_role_defaults_and_enforces_stack_overrid
         default_orchestrator: None,
         browser_delegation: None,
         override_policy: OverridePolicy::Ask,
+        default_access_mode: None,
     };
 
     let req = json!({
@@ -1829,6 +1830,7 @@ fn profile_first_role_resolution_prefers_agent_profile_over_markdown_and_falls_b
         default_orchestrator: None,
         browser_delegation: None,
         override_policy: OverridePolicy::Allow,
+        default_access_mode: None,
     };
     let req = json!({
         "from": "thread:main-1",
@@ -2014,6 +2016,7 @@ fn agent_profile_resolution_canonicalizes_all_seven_engines_and_fails_over_on_qu
         default_orchestrator: None,
         browser_delegation: None,
         override_policy: OverridePolicy::Allow,
+        default_access_mode: None,
     };
     let req = json!({ "from": "thread:main-1" });
     for (idx, (_raw, expected_canon)) in cases.iter().enumerate() {
@@ -2067,6 +2070,7 @@ fn agent_profile_resolution_canonicalizes_all_seven_engines_and_fails_over_on_qu
         default_orchestrator: None,
         browser_delegation: None,
         override_policy: OverridePolicy::Strict,
+        default_access_mode: None,
     };
 
     let run_parsed = parse_args(&[
@@ -2755,6 +2759,9 @@ fn thread_launch_parses_and_creates_top_level_thread_with_worktree_orchestrate_a
             odd_path: Some("odd/tasks/v3.md".to_string()),
             open: true,
             orchestrate: true,
+            watch: None,
+            wake_policy: None,
+            batch_group: None,
         }
     );
 
@@ -2783,6 +2790,9 @@ fn thread_launch_parses_and_creates_top_level_thread_with_worktree_orchestrate_a
             odd_path: None,
             open: false,
             orchestrate: false,
+            watch: None,
+            wake_policy: None,
+            batch_group: None,
         }
     );
 
@@ -3510,6 +3520,270 @@ fn multiplexed_swarm_call_never_falls_back_to_inherited_session_address() {
         !created_stray,
         "must NEVER create a bogus swarm thread for an inherited terminal session"
     );
+}
+
+#[test]
+fn thread_launch_from_caller_registers_outlive_watch_and_supports_watch_unwatch() {
+    use crate::persist::{threads, workspaces, paths, Workspace};
+
+    let unique = uuid::Uuid::new_v4().simple().to_string();
+    let owner_tid = format!("wire-watch-owner-{unique}");
+    let manual_target_tid = format!("wire-watch-manual-{unique}");
+    let ws_id = format!("ws-wire-watch-{unique}");
+    let repo_dir = std::env::temp_dir().join(format!("kite-watch-repo-{unique}"));
+    let _ = std::fs::create_dir_all(&repo_dir);
+
+    {
+        workspaces().lock().unwrap().push(Workspace {
+            id: ws_id.clone(),
+            display_name: "Watch Wire Repo".to_string(),
+            created_at_unix_ms: 1_000,
+            last_opened_at_unix_ms: 1_000,
+            pinned: false,
+            available: true,
+        });
+        paths()
+            .lock()
+            .unwrap()
+            .insert(ws_id.clone(), repo_dir.to_string_lossy().to_string());
+        let mut list = threads().lock().unwrap();
+        list.push(crate::chat::threads::blank_thread(
+            &owner_tid,
+            None,
+            "Owner Thread",
+            "antigravity",
+            Some(&ws_id),
+        ));
+        list.push(crate::chat::threads::blank_thread(
+            &manual_target_tid,
+            None,
+            "Manual Watch Target",
+            "antigravity",
+            Some(&ws_id),
+        ));
+    }
+
+    let launch_res = execute_argv_envelope(&json!({
+        "id": format!("launch-watch-{unique}"),
+        "from": format!("thread:{owner_tid}"),
+        "argv": [
+            "kite",
+            "agent",
+            "thread",
+            "launch",
+            "--title",
+            "Watched Child Wave",
+            "--workspace-id",
+            ws_id.as_str(),
+            "--wake-policy",
+            "on_all",
+            "--batch-group",
+            "wave-wire",
+            "--prompt",
+            "Execute watched launch."
+        ]
+    }));
+    assert_eq!(launch_res["exit"], json!(0), "watched thread launch failed: {launch_res:?}");
+    let result = &launch_res["result"];
+    assert_eq!(result["watched"], json!(true));
+    assert_eq!(result["wakePolicy"], json!("on_all"));
+    let launched_tid = result["threadId"].as_str().expect("launched threadId").to_string();
+    assert!(result["taskId"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(result["reactiveHint"].as_str().is_some_and(|s| s.contains("Watched in background")));
+
+    let manual_watch = execute_argv_envelope(&json!({
+        "id": format!("manual-watch-{unique}"),
+        "from": format!("thread:{owner_tid}"),
+        "argv": [
+            "kite",
+            "agent",
+            "thread",
+            "watch",
+            "--thread-id",
+            manual_target_tid.as_str(),
+            "--wake-policy",
+            "on_each",
+            "--label",
+            "Custom Manual Watch"
+        ]
+    }));
+    assert_eq!(manual_watch["exit"], json!(0), "thread watch failed: {manual_watch:?}");
+    assert_eq!(manual_watch["result"]["watched"], json!(true));
+    assert_eq!(manual_watch["result"]["task"]["outlive"], json!(true));
+    assert_eq!(manual_watch["result"]["task"]["title"], json!("Custom Manual Watch"));
+
+    let listed = execute_argv_envelope(&json!({
+        "id": format!("bg-list-watches-{unique}"),
+        "from": format!("thread:{owner_tid}"),
+        "argv": ["kite", "agent", "bg-task", "list"]
+    }));
+    assert_eq!(listed["exit"], json!(0), "bg-task list failed: {listed:?}");
+    let tasks = listed["result"]["tasks"].as_array().expect("tasks array");
+    assert!(tasks.iter().any(|t| t["targetId"] == launched_tid && t["targetKind"] == "thread"));
+    assert!(tasks.iter().any(|t| t["targetId"] == manual_target_tid && t["title"] == "Custom Manual Watch"));
+
+    let unwatch_res = execute_argv_envelope(&json!({
+        "id": format!("manual-unwatch-{unique}"),
+        "from": format!("thread:{owner_tid}"),
+        "argv": [
+            "kite",
+            "agent",
+            "thread",
+            "unwatch",
+            "--target",
+            manual_target_tid.as_str()
+        ]
+    }));
+    assert_eq!(unwatch_res["exit"], json!(0), "thread unwatch failed: {unwatch_res:?}");
+    assert_eq!(unwatch_res["result"]["unwatched"], json!(true));
+
+    let _ = crate::background_tasks::unwatch_task(&launched_tid, Some(&owner_tid));
+    let _ = crate::background_tasks::clear_completed_tasks(&owner_tid);
+    crate::chat::cancel_turn(&launched_tid);
+    crate::chat::threads::remove_thread(&launched_tid);
+    crate::chat::threads::remove_thread(&manual_target_tid);
+    crate::chat::threads::remove_thread(&owner_tid);
+    workspaces().lock().unwrap().retain(|w| w.id != ws_id);
+    paths().lock().unwrap().remove(&ws_id);
+    let _ = std::fs::remove_dir_all(&repo_dir);
+}
+
+#[test]
+fn bg_task_run_list_read_stop_and_shell_policy_guard() {
+    use crate::agents::{save_agent_autonomy_config, AgentAutonomyConfig};
+    use crate::persist::{agents, db_connection, threads, AgentProfile};
+
+    let unique = uuid::Uuid::new_v4().simple().to_string();
+    let owner_tid = format!("bg-owner-{unique}");
+    let denied_agent_id = format!("bg-denied-{unique}");
+    let allowed_agent_id = format!("bg-allowed-{unique}");
+    let tmp_dir = std::env::temp_dir().join(format!("kite-bgtask-wire-{unique}"));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+
+    {
+        threads().lock().unwrap().push(crate::chat::threads::blank_thread(
+            &owner_tid,
+            None,
+            "BG Process Owner",
+            "antigravity",
+            None,
+        ));
+        let mut list = agents().lock().unwrap();
+        for (aid, mode) in [(&denied_agent_id, "supervised"), (&allowed_agent_id, "fullAccess")] {
+            list.push(AgentProfile {
+                id: aid.clone(),
+                name: format!("BG {aid}"),
+                engine: "antigravity".to_string(),
+                purpose: "BG test".to_string(),
+                brief: "BG test".to_string(),
+                avatar: None,
+                created_at_unix_ms: 1_000,
+                pinned: false,
+                order: 0,
+                memory_budget: Some(1000),
+                reflection_mode: None,
+                allow_agent_scheduling: Some(true),
+                allow_agent_messaging: Some(true),
+                default_mode: Some(mode.to_string()),
+                default_plan: None,
+                default_model: None,
+                default_provider_options: Vec::new(),
+                place_display_names: Vec::new(),
+                disabled_plugin_ids: Vec::new(),
+                proactive_posture: None,
+            });
+        }
+    }
+
+    let mut denied_cfg = AgentAutonomyConfig::default();
+    denied_cfg.tool_policies.insert("shell".into(), "deny".into());
+    save_agent_autonomy_config(&denied_agent_id, &denied_cfg).unwrap();
+
+    // 1. Agent with shell: deny must be blocked from bg-task run
+    let denied_res = execute_argv_envelope(&json!({
+        "id": format!("bg-deny-{unique}"),
+        "agentId": &denied_agent_id,
+        "from": format!("thread:{owner_tid}"),
+        "argv": [
+            "kite", "agent", "bg-task", "run",
+            "--command", "echo should-not-run",
+            "--cwd", tmp_dir.to_string_lossy().to_string()
+        ]
+    }));
+    assert_eq!(denied_res["exit"], json!(1), "shell=deny must block bg-task run: {denied_res:?}");
+
+    // 2. Agent with fullAccess can launch, read, and stop a background process
+    let long_cmd = if cfg!(windows) {
+        "Write-Output 'bg-wire-running'; Start-Sleep -Seconds 20"
+    } else {
+        "echo bg-wire-running; sleep 20"
+    };
+    let run_res = execute_argv_envelope(&json!({
+        "id": format!("bg-run-{unique}"),
+        "agentId": &allowed_agent_id,
+        "from": format!("thread:{owner_tid}"),
+        "argv": [
+            "kite", "agent", "bg-task", "run",
+            "--command", long_cmd,
+            "--cwd", tmp_dir.to_string_lossy().to_string(),
+            "--label", "Wire Long Task"
+        ]
+    }));
+    assert_eq!(run_res["exit"], json!(0), "bg-task run failed: {run_res:?}");
+    let task_id = run_res["result"]["task"]["id"]
+        .as_str()
+        .expect("task id")
+        .to_string();
+    assert_eq!(run_res["result"]["watched"], json!(true));
+
+    let list_res = execute_argv_envelope(&json!({
+        "id": format!("bg-list-{unique}"),
+        "agentId": &allowed_agent_id,
+        "from": format!("thread:{owner_tid}"),
+        "argv": ["kite", "agent", "bg-task", "list"]
+    }));
+    assert_eq!(list_res["exit"], json!(0));
+    assert!(list_res["result"]["tasks"]
+        .as_array()
+        .is_some_and(|arr| arr.iter().any(|t| t["id"] == task_id && t["title"] == "Wire Long Task")));
+
+    let read_res = execute_argv_envelope(&json!({
+        "id": format!("bg-read-{unique}"),
+        "agentId": &allowed_agent_id,
+        "from": format!("thread:{owner_tid}"),
+        "argv": ["kite", "agent", "bg-task", "read", "--task-id", task_id.as_str()]
+    }));
+    assert_eq!(read_res["exit"], json!(0));
+    assert_eq!(read_res["result"]["task"]["id"], json!(task_id));
+
+    let stop_res = execute_argv_envelope(&json!({
+        "id": format!("bg-stop-{unique}"),
+        "agentId": &allowed_agent_id,
+        "from": format!("thread:{owner_tid}"),
+        "argv": ["kite", "agent", "bg-task", "stop", "--task-id", task_id.as_str()]
+    }));
+    assert_eq!(stop_res["exit"], json!(0), "bg-task stop failed: {stop_res:?}");
+    assert_eq!(stop_res["result"]["stopped"], json!(true));
+
+    let _ = crate::background_tasks::clear_completed_tasks(&owner_tid);
+    crate::chat::threads::remove_thread(&owner_tid);
+    if let Ok(conn) = db_connection().lock() {
+        let _ = conn.execute(
+            "DELETE FROM agent_audit_log WHERE agent_id IN (?1, ?2)",
+            rusqlite::params![denied_agent_id, allowed_agent_id],
+        );
+        let _ = conn.execute(
+            "DELETE FROM agent_autonomy_config WHERE agent_id = ?1",
+            rusqlite::params![denied_agent_id],
+        );
+    }
+    let _ = std::fs::remove_dir_all(crate::agent_mind::get_agent_home_dir(&denied_agent_id));
+    let _ = std::fs::remove_dir_all(crate::agent_mind::get_agent_home_dir(&allowed_agent_id));
+    agents()
+        .lock()
+        .unwrap()
+        .retain(|a| a.id != denied_agent_id && a.id != allowed_agent_id);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 

@@ -1314,6 +1314,7 @@ fn parse_agent_service_tool_commands_across_all_domains() {
         AgentCommand::TeammateSend {
             target: "agent:1234".to_string(),
             message: "Review PR".to_string(),
+            watch: None,
         }
     );
 }

@@ -349,6 +349,7 @@ pub fn handle_stream_json_value(
                         None
                     }
                 };
+                crate::background_tasks::on_thread_state_changed(thread_id);
                 let meta = crate::notifications::resolve_notification_context(
                     Some(thread_id),
                     profile_id.as_deref(),
@@ -724,6 +725,7 @@ pub fn open_headless_permission(thread_id: &str, run_id: &str, permission: &str)
             None
         }
     };
+    crate::background_tasks::on_thread_state_changed(thread_id);
     let meta = crate::notifications::resolve_notification_context(
         Some(thread_id),
         profile_id.as_deref(),

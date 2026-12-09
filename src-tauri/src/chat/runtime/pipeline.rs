@@ -575,6 +575,7 @@ pub fn request_host_tool_approval(
             clean_aid
         }
     };
+    crate::background_tasks::on_thread_state_changed(tid);
 
     let meta = crate::notifications::resolve_notification_context(
         Some(tid),
@@ -2132,6 +2133,7 @@ pub fn project_approval_with_meta(
             None
         }
     };
+    crate::background_tasks::on_thread_state_changed(tid);
 
     let meta = crate::notifications::resolve_notification_context(
         Some(tid),

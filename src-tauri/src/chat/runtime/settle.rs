@@ -905,6 +905,7 @@ pub fn finish_run_with_options(
         crate::chat::swarm::on_worker_turn_settled(&thread_id, ok && !stopped);
         crate::chat::swarm::cleanup_settled_wait_channel(&thread_id);
         crate::dispatch_wire::on_thread_settled(&thread_id);
+        crate::background_tasks::on_thread_state_changed(&thread_id);
         if !waiting_for_permission {
             super::pipeline::clear_acp_approval_wire(&thread_id);
             if let Ok(mut manager) = crate::chat::runtime::session_manager().lock() {

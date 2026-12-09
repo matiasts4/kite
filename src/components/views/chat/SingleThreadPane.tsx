@@ -65,6 +65,7 @@ import { ChatItemRow, ChatWorkGroup, groupTranscriptRows, liveActivityRowIndex }
 import { dedupeSubagentRuns, SubagentGroupRow } from './SubagentActivityCard';
 import { matchSubagentRun } from './subagentRunHelpers';
 import { filterTranscriptForVisibility, readToolVisibility, TOOL_VISIBILITY_EVENT, type ToolVisibilityMode } from './toolVisibility';
+import { BackgroundTasksPill } from './BackgroundTasksPill';
 import { QueuedRunsControl, type QueuedRunRow } from './QueuedRunsControl';
 import { SideChatPane } from './SideChatPane';
 import { TurnActivityStatus } from './TurnActivityStatus';
@@ -1788,6 +1789,11 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
               />
             ) : null}
             {failureBanner}
+
+            <BackgroundTasksPill
+              threadId={thread.id}
+              subagentRuns={thread.subagentRuns}
+            />
 
             <QueuedRunsControl
               rows={queuedRuns}

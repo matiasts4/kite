@@ -1,6 +1,7 @@
 use serde_json::Value;
 
 mod attachments_cmd;
+mod background_tasks_cmd;
 mod subagents_ui;
 mod threads_cmd;
 mod turns_cmd;
@@ -388,6 +389,40 @@ pub async fn stop_subagent_run(request: Option<Value>) -> Value {
     tauri::async_runtime::spawn_blocking(move || subagents_ui::stop_subagent_run(request))
         .await
         .unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }))
+}
+
+#[tauri::command]
+pub async fn list_thread_background_tasks(request: Option<Value>) -> Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        background_tasks_cmd::list_thread_background_tasks(request)
+    })
+    .await
+    .unwrap_or_else(|e| serde_json::json!({ "tasks": [], "activeCount": 0, "waitingCount": 0, "error": e.to_string() }))
+}
+
+#[tauri::command]
+pub async fn stop_background_task(request: Option<Value>) -> Value {
+    tauri::async_runtime::spawn_blocking(move || background_tasks_cmd::stop_background_task(request))
+        .await
+        .unwrap_or_else(|e| serde_json::json!({ "ok": false, "error": e.to_string() }))
+}
+
+#[tauri::command]
+pub async fn unwatch_background_task(request: Option<Value>) -> Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        background_tasks_cmd::unwatch_background_task(request)
+    })
+    .await
+    .unwrap_or_else(|e| serde_json::json!({ "ok": false, "error": e.to_string() }))
+}
+
+#[tauri::command]
+pub async fn clear_completed_background_tasks(request: Option<Value>) -> Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        background_tasks_cmd::clear_completed_background_tasks(request)
+    })
+    .await
+    .unwrap_or_else(|e| serde_json::json!({ "ok": false, "error": e.to_string() }))
 }
 
 #[tauri::command]

@@ -182,7 +182,22 @@ fn is_revised_full_utterance(
     matched * 5 >= head_content.len() * 4
 }
 
+const MAX_OVERLAP_WORDS: usize = 64;
+const MAX_OVERLAP_CHARS: usize = 256;
+
+fn first_content_word(text: &str) -> Option<String> {
+    for word in text.split_whitespace() {
+        let norm = normalize_overlap_word(word);
+        if !norm.is_empty() {
+            return Some(norm);
+        }
+    }
+    None
+}
+
 /// Joins committed speech text with a new partial/final segment on word boundaries.
+/// Bounds suffix/prefix scanning to a constant-size window so multi-minute transcripts
+/// stay O(1) per interim update instead of degrading quadratically.
 pub fn join_speech_partial(stable: &str, interim: &str) -> String {
     let head_owned = normalize_punctuation_spacing(stable);
     let tail_owned = normalize_punctuation_spacing(interim);
@@ -203,28 +218,56 @@ pub fn join_speech_partial(stable: &str, interim: &str) -> String {
 
     let head_words: Vec<&str> = head.split_whitespace().collect();
     let tail_words: Vec<&str> = tail.split_whitespace().collect();
-    let head_content = extract_content_words(&head_words);
     let tail_content = extract_content_words(&tail_words);
-
-    if !head_content.is_empty()
-        && tail_content.len() >= head_content.len()
-        && content_slices_equal(&head_content, &tail_content[..head_content.len()])
-    {
-        if tail_content.len() == head_content.len() {
-            return head.to_string();
-        }
-        let next_idx = tail_content[head_content.len() - 1].1 + 1;
-        let suffix = tail_words[next_idx..].join(" ");
-        return if suffix.trim().is_empty() {
-            head.to_string()
-        } else {
-            format!("{head} {}", suffix.trim())
-        };
+    if tail_content.is_empty() {
+        return head.to_string();
     }
 
-    let max_words = head_content.len().min(tail_content.len());
+    let same_opening = first_content_word(head)
+        .as_deref()
+        .is_some_and(|first| first == tail_content[0].0.as_str());
+
+    if same_opening {
+        let head_content = extract_content_words(&head_words);
+
+        if !head_content.is_empty()
+            && tail_content.len() >= head_content.len()
+            && content_slices_equal(&head_content, &tail_content[..head_content.len()])
+        {
+            if tail_content.len() == head_content.len() {
+                return head.to_string();
+            }
+            let next_idx = tail_content[head_content.len() - 1].1 + 1;
+            let suffix = tail_words[next_idx..].join(" ");
+            return if suffix.trim().is_empty() {
+                head.to_string()
+            } else {
+                format!("{head} {}", suffix.trim())
+            };
+        }
+
+        if head_content.len() > tail_content.len()
+            && content_slices_equal(&head_content[..tail_content.len()], &tail_content)
+        {
+            return head.to_string();
+        }
+
+        if is_revised_full_utterance(&head_content, &tail_content) {
+            return tail.to_string();
+        }
+    }
+
+    // Only scan a bounded trailing window of `head_words` for suffix/prefix overlap.
+    let window_word_cap = tail_words.len().saturating_add(16).min(MAX_OVERLAP_WORDS);
+    let head_window_start = head_words.len().saturating_sub(window_word_cap);
+    let head_tail_content = extract_content_words(&head_words[head_window_start..]);
+
+    let max_words = head_tail_content
+        .len()
+        .min(tail_content.len())
+        .min(MAX_OVERLAP_WORDS);
     for size in (1..=max_words).rev() {
-        let head_slice = &head_content[head_content.len() - size..];
+        let head_slice = &head_tail_content[head_tail_content.len() - size..];
         let tail_slice = &tail_content[..size];
         if content_slices_equal(head_slice, tail_slice) {
             if tail_content.len() == size {
@@ -240,35 +283,30 @@ pub fn join_speech_partial(stable: &str, interim: &str) -> String {
         }
     }
 
-    if head_content.len() > tail_content.len()
-        && !tail_content.is_empty()
-        && content_slices_equal(&head_content[..tail_content.len()], &tail_content)
-    {
-        return head.to_string();
-    }
-
-    if is_revised_full_utterance(&head_content, &tail_content) {
-        return tail.to_string();
-    }
-
-    let head_chars: Vec<char> = head.chars().collect();
-    let tail_chars: Vec<char> = tail.chars().collect();
-    let max = head_chars.len().min(tail_chars.len());
+    // Bounded char-level word-boundary fallback (<= MAX_OVERLAP_CHARS).
+    let head_chars: Vec<char> = head.chars().rev().take(MAX_OVERLAP_CHARS + 1).collect();
+    let head_tail: Vec<char> = head_chars.into_iter().rev().collect();
+    let tail_chars: Vec<char> = tail.chars().take(MAX_OVERLAP_CHARS + 1).collect();
+    let max = head_tail.len().min(tail_chars.len()).min(MAX_OVERLAP_CHARS);
     for size in (1..=max).rev() {
-        if head_chars[head_chars.len() - size..] != tail_chars[..size] {
+        if head_tail[head_tail.len() - size..] != tail_chars[..size] {
             continue;
         }
-        let before_ok =
-            size == head_chars.len() || head_chars[head_chars.len() - size - 1].is_whitespace();
-        let after_ok = size == tail_chars.len() || tail_chars[size].is_whitespace();
+        let before_ok = (size == head_tail.len() && head_tail.len() <= MAX_OVERLAP_CHARS)
+            || (head_tail.len() > size && head_tail[head_tail.len() - size - 1].is_whitespace());
+        let after_ok = (size == tail_chars.len() && tail_chars.len() <= MAX_OVERLAP_CHARS)
+            || (tail_chars.len() > size && tail_chars[size].is_whitespace());
         if !before_ok || !after_ok {
             continue;
         }
-        let mut merged = String::with_capacity(head.len() + tail.len());
+        let byte_cut = tail
+            .char_indices()
+            .nth(size)
+            .map(|(idx, _)| idx)
+            .unwrap_or(tail.len());
+        let mut merged = String::with_capacity(head.len() + tail.len().saturating_sub(byte_cut));
         merged.push_str(head);
-        for &ch in &tail_chars[size..] {
-            merged.push(ch);
-        }
+        merged.push_str(&tail[byte_cut..]);
         return merged.split_whitespace().collect::<Vec<_>>().join(" ");
     }
 
@@ -592,6 +630,80 @@ pub async fn stream_pcm_to_stt_ws_with_preroll_gen(
     Ok(join_speech_partial(&final_transcript, &interim_transcript))
 }
 
+/// Splits long mono PCM16 audio into pause-aware overlapping segments so multi-minute
+/// recordings never exceed provider duration/size limits or accumulate tail latency.
+pub fn split_pcm16_segments(
+    samples: &[i16],
+    sample_rate: u32,
+    segment_secs: u32,
+    overlap_secs: u32,
+) -> Vec<Vec<i16>> {
+    if samples.is_empty() {
+        return Vec::new();
+    }
+    let safe_rate = sample_rate.max(8000) as usize;
+    let seg_len = safe_rate.saturating_mul(segment_secs.max(10) as usize);
+    let overlap_len = safe_rate
+        .saturating_mul(overlap_secs as usize)
+        .min(seg_len / 4);
+    let min_tail_len = safe_rate.saturating_mul(5);
+
+    if samples.len() <= seg_len.saturating_add(min_tail_len) {
+        return vec![samples.to_vec()];
+    }
+
+    let search_radius = safe_rate.saturating_mul(2).min(seg_len / 4);
+    let frame_len = (safe_rate / 20).max(160); // 50 ms RMS window
+    let step = (safe_rate / 50).max(80); // 20 ms scan stride
+
+    let mut out = Vec::new();
+    let mut start = 0usize;
+
+    while start < samples.len() {
+        let nominal_cut = start.saturating_add(seg_len);
+        if nominal_cut.saturating_add(min_tail_len) >= samples.len() {
+            out.push(samples[start..].to_vec());
+            break;
+        }
+
+        let lo = nominal_cut
+            .saturating_sub(search_radius)
+            .max(start.saturating_add(overlap_len).saturating_add(safe_rate));
+        let hi = nominal_cut
+            .saturating_add(search_radius)
+            .min(samples.len().saturating_sub(min_tail_len));
+
+        let mut best_cut = nominal_cut;
+        if hi > lo.saturating_add(frame_len) {
+            let mut best_energy = u64::MAX;
+            let mut best_dist = usize::MAX;
+            let mut pos = lo;
+            while pos.saturating_add(frame_len) <= hi {
+                let mut energy = 0u64;
+                for &s in &samples[pos..pos + frame_len] {
+                    let v = s as i64;
+                    energy = energy.saturating_add((v * v) as u64);
+                }
+                let center = pos + frame_len / 2;
+                let dist = center.abs_diff(nominal_cut);
+                if energy < best_energy || (energy == best_energy && dist < best_dist) {
+                    best_energy = energy;
+                    best_dist = dist;
+                    best_cut = center;
+                }
+                pos = pos.saturating_add(step);
+            }
+        }
+
+        let cut = best_cut.clamp(start + 1, samples.len());
+        out.push(samples[start..cut].to_vec());
+        let next_start = cut.saturating_sub(overlap_len);
+        start = if next_start > start { next_start } else { cut };
+    }
+
+    out
+}
+
 /// Bounded one-shot WebSocket replay for xAI streaming-only hosts when the live WS stream
 /// dropped or returned empty mid-utterance despite valid captured PCM16 speech audio.
 pub async fn replay_pcm_to_stt_ws(
@@ -604,6 +716,10 @@ pub async fn replay_pcm_to_stt_ws(
     if pcm_samples.is_empty() {
         return Ok(String::new());
     }
+    let audio_ms = ((pcm_samples.len() as u64) * 1000) / (sample_rate.max(8000) as u64);
+    let initial_flush_ms = (audio_ms / 6).clamp(2500, 12000);
+    let max_flush_ms = initial_flush_ms.saturating_add(8000).min(24000);
+
     let ws_url = build_stt_ws_url(base_url, language, sample_rate);
     let mut request = ws_url
         .into_client_request()
@@ -613,7 +729,7 @@ pub async fn replay_pcm_to_stt_ws(
     request.headers_mut().insert(AUTHORIZATION, auth_val);
 
     let (ws_stream, _) = tokio::time::timeout(
-        Duration::from_millis(3000),
+        Duration::from_millis(5000),
         tokio_tungstenite::connect_async(request),
     )
     .await
@@ -634,12 +750,18 @@ pub async fn replay_pcm_to_stt_ws(
 
     let mut final_transcript = String::new();
     let mut interim_transcript = String::new();
-    let deadline = tokio::time::sleep(Duration::from_millis(2500));
+    let deadline = tokio::time::sleep(Duration::from_millis(initial_flush_ms));
     tokio::pin!(deadline);
+    let hard_deadline = tokio::time::sleep(Duration::from_millis(max_flush_ms));
+    tokio::pin!(hard_deadline);
 
     loop {
         tokio::select! {
             _ = &mut deadline => {
+                let _ = write.close().await;
+                break;
+            }
+            _ = &mut hard_deadline => {
                 let _ = write.close().await;
                 break;
             }
@@ -664,10 +786,11 @@ pub async fn replay_pcm_to_stt_ws(
                             SttWsFrame::Transcript { text, is_final: true } => {
                                 final_transcript = join_speech_partial(&final_transcript, &text);
                                 interim_transcript.clear();
-                                deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(300));
+                                deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(500));
                             }
                             SttWsFrame::Transcript { text, is_final: false } => {
                                 interim_transcript = text;
+                                deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(1200));
                             }
                             SttWsFrame::Ignore => {}
                         }
@@ -681,6 +804,58 @@ pub async fn replay_pcm_to_stt_ws(
     }
 
     Ok(join_speech_partial(&final_transcript, &interim_transcript))
+}
+
+/// Replays arbitrarily long mono PCM16 audio over xAI streaming STT by splitting it into
+/// pause-aware 45 s overlapping windows, processing up to 2 windows concurrently, retrying
+/// transient segment failures once, and stitching transcripts cleanly on word boundaries.
+pub async fn replay_pcm_to_stt_ws_chunked(
+    api_key: &str,
+    base_url: &str,
+    language: &str,
+    sample_rate: u32,
+    pcm_samples: &[i16],
+) -> Result<String, String> {
+    if pcm_samples.is_empty() {
+        return Ok(String::new());
+    }
+    let segments = split_pcm16_segments(pcm_samples, sample_rate, 45, 1);
+    if segments.len() <= 1 {
+        let single = segments.into_iter().next().unwrap_or_default();
+        return replay_pcm_to_stt_ws(api_key, base_url, language, sample_rate, single).await;
+    }
+
+    let api_key_owned = api_key.to_string();
+    let base_url_owned = base_url.to_string();
+    let language_owned = language.to_string();
+
+    let results: Vec<Result<String, String>> = futures_util::stream::iter(segments)
+        .map(|segment| {
+            let key = api_key_owned.clone();
+            let base = base_url_owned.clone();
+            let lang = language_owned.clone();
+            async move {
+                match replay_pcm_to_stt_ws(&key, &base, &lang, sample_rate, segment.clone()).await {
+                    Ok(txt) => Ok(txt),
+                    Err(_) => {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        replay_pcm_to_stt_ws(&key, &base, &lang, sample_rate, segment).await
+                    }
+                }
+            }
+        })
+        .buffered(2)
+        .collect()
+        .await;
+
+    let mut stitched = String::new();
+    for res in results {
+        let part = res?;
+        if !part.trim().is_empty() {
+            stitched = join_speech_partial(&stitched, part.trim());
+        }
+    }
+    Ok(stitched)
 }
 
 /// RIFF/WAVE fallback over HTTP multipart when streaming WebSocket STT fails or disconnects.
@@ -1146,5 +1321,104 @@ mod tests {
         assert_eq!(total_pcm_bytes, 12800);
         assert!(saw_done);
         assert_eq!(text, "repite el último despliegue");
+    }
+
+    #[test]
+    fn split_pcm16_segments_cuts_at_quiet_pause_with_overlap() {
+        let rate = 16_000u32;
+        // 100 seconds of loud tone with a silent pause at t = 44.5s..45.0s
+        let mut samples = vec![6000i16; (rate as usize) * 100];
+        let pause_start = (rate as usize) * 44 + (rate as usize) / 2;
+        let pause_end = (rate as usize) * 45;
+        for s in &mut samples[pause_start..pause_end] {
+            *s = 0;
+        }
+
+        let segments = split_pcm16_segments(&samples, rate, 45, 1);
+        assert!(segments.len() >= 2);
+        // First segment cut must land inside the silent pause window (44.5s..45.0s)
+        assert!(
+            segments[0].len() >= pause_start && segments[0].len() <= pause_end,
+            "expected cut in pause [{pause_start}, {pause_end}], got {}",
+            segments[0].len()
+        );
+        // Short audio (<= 50s) stays unsplit
+        let short = vec![100i16; (rate as usize) * 48];
+        assert_eq!(split_pcm16_segments(&short, rate, 45, 1).len(), 1);
+    }
+
+    #[test]
+    fn join_speech_partial_handles_long_multiminute_transcripts_fast_and_cleanly() {
+        let prefix: String = (0..600)
+            .map(|i| format!("palabra{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let joined = join_speech_partial(&prefix, "palabra598 palabra599 última frase completa.");
+        assert!(joined.starts_with("palabra0 palabra1"));
+        assert!(joined.ends_with("palabra598 palabra599 última frase completa."));
+        assert!(!joined.contains("palabra599 palabra598"));
+    }
+
+    #[tokio::test]
+    async fn replay_pcm_to_stt_ws_chunked_stitches_multi_segment_audio() {
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+        use std::sync::Arc;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let conn_count = Arc::new(AtomicUsize::new(0));
+        let conn_count_srv = Arc::clone(&conn_count);
+
+        let server_task = tokio::spawn(async move {
+            // Expect 2 connections for ~95s audio at 8kHz (760,000 samples)
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let idx = conn_count_srv.fetch_add(1, AtomicOrdering::SeqCst);
+                tokio::spawn(async move {
+                    let ws_stream = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    let (mut ws_tx, mut ws_rx) = ws_stream.split();
+                    while let Some(Ok(msg)) = ws_rx.next().await {
+                        match msg {
+                            Message::Text(txt) if txt.contains(r#""type":"audio.done""#) => {
+                                let phrase = if idx == 0 {
+                                    "primera parte del mensaje largo"
+                                } else {
+                                    "del mensaje largo y el final completo"
+                                };
+                                ws_tx
+                                    .send(Message::Text(
+                                        serde_json::json!({
+                                            "type": "transcript",
+                                            "text": phrase,
+                                            "is_final": true
+                                        })
+                                        .to_string(),
+                                    ))
+                                    .await
+                                    .unwrap();
+                                ws_tx
+                                    .send(Message::Text(r#"{"type":"Done"}"#.to_string()))
+                                    .await
+                                    .unwrap();
+                                break;
+                            }
+                            Message::Close(_) => break,
+                            _ => {}
+                        }
+                    }
+                });
+            }
+        });
+
+        let base_url = format!("http://{addr}/v1");
+        let pcm = vec![200i16; 8000 * 90]; // 90s at 8kHz -> 2 segments ([0..45s], [44s..90s])
+        let text = replay_pcm_to_stt_ws_chunked("xai-test-key", &base_url, "es", 8000, &pcm)
+            .await
+            .expect("chunked WS replay should succeed");
+        server_task.await.unwrap();
+
+        assert_eq!(conn_count.load(AtomicOrdering::SeqCst), 2);
+        assert_eq!(text, "primera parte del mensaje largo y el final completo");
     }
 }

@@ -104,6 +104,12 @@ export async function run(ctx) {
   await assertDialogClean(page, resourceDialog, 'SystemResourcePopover CPU (1366x840)');
   await captureArtifactScreenshot(page, artifactsDir, '03-resource-cpu-1366x840');
 
+  const diskTab = resourceDialog.getByRole('tab', { name: 'Disk' });
+  await assertVisibleAndClickableRect(diskTab, 'Resource Monitor Disk tab');
+  await diskTab.click();
+  await assertDialogClean(page, resourceDialog, 'SystemResourcePopover Disk (1366x840)');
+  await captureArtifactScreenshot(page, artifactsDir, '03a-resource-disk-1366x840');
+
   const contextTab = resourceDialog.getByRole('tab', { name: 'Context' });
   await assertVisibleAndClickableRect(contextTab, 'Resource Monitor Context tab');
   await contextTab.click();

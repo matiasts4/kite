@@ -1,5 +1,6 @@
 # Agent Home (`SOUL.md`, `MEMORY.md`, `memory/<topic>.md`) & Turn Memory Sync
 
+Status: completed
 Objective: Give every Kite Code agent an inspectable, file-backed workspace home (`SOUL.md`, `MEMORY.md`, `memory/<topic>.md`, `agent.json`, generated `AGENTS.md` + `CLAUDE.md`) with deterministic SHA-256 turn-to-turn diff sync, explicit fact forgetting, and a structured first-run onboarding contract.
 Branch: `feat/agents-platform-v4`. Do not commit on `main`.
 Delivery strategy: Wave 1 delegated subagent (`B1`) on disjoint `agent_mind` + `agentHome` surface, followed by parent `main.rs` / `dispatch/mcp.rs` / `ipc/index.ts` wiring and full Rust + Vitest + Tier 3 CDP E2E verification.
@@ -38,7 +39,7 @@ Test runner: `cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code ag
 
 - [x] **T1** (`S1, S2`, Risk: `item 1 (persisted agent home markdown format alongside legacy memory.txt)`, Route: `delegated (Wave 1 subagent B1)`): Implemented `src-tauri/src/agent_mind/home.rs`, integrated into `mod.rs`, `memory.rs`, `service.rs`, wired turn-settled SHA-256 snapshot recording in `chat/runtime/settle.rs`, and verified with `cargo test agent_mind settle::tests` (included in `97/97` pass).
 - [x] **T2** (`S3`, Risk: `none`, Route: `delegated (Wave 1 subagent B1)`): Created `src/lib/ipc/agentHome.ts` and `src/components/views/agents/agent-home.css`, extended `src/components/views/agents/types.ts`, updated `AgentMemoryTab.tsx`, and verified `AgentMemoryTab.test.tsx` + `tsc --noEmit` (`0` errors).
-- [ ] **T3** (`S1, S2`, Risk: `item 3 (new IPC commands & MCP memory actions)`, Route: `inline (parent shared integration)`): Registered all 8 commands in `src-tauri/src/main.rs`, extended `kite_memory` in `src-tauri/src/dispatch/mcp.rs`, re-exported in `src/lib/ipc/index.ts`, and verified `verify:ipc` (`PASS`), `verify:design` (`0/0`), `cargo test` (`97/97`), and Vitest (`17 files / 100 tests`); pending live Tier 3 `verify:gate` once Dev port `1420` is closed.
+- [x] **T3** (`S1, S2`, Risk: `item 3 (new IPC commands & MCP memory actions)`, Route: `inline (parent shared integration)`): Registered all 8 commands in `src-tauri/src/main.rs`, extended `kite_memory` in `src-tauri/src/dispatch/mcp.rs`, re-exported in `src/lib/ipc/index.ts`, and passed consolidated Tier 3 `verify:gate -- --tier large --rebuild-rust --spec orchestration --spec agents-routines --spec ui-layout` (`VERDICT: PASS`, `test-results/quality-gate/2026-12-08T18-21-27-093Z/report.json`), sanitizer `[AUDIT CLEAN]`, and Independent Visual Verifiers (`thread:28d8c77d-af88-479c-873b-9935380faa3a`, `thread:0f9cf27b-a40c-4410-a7a9-4f294ebed2b4` `APPROVE`).
 
 ---
 
@@ -48,3 +49,6 @@ Test runner: `cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code ag
   > "Ok, me parece bastante bastante bien. Quiero que continúes con los ODDs. respectivos. En cuanto a el seis, sí, dejemos eso fuera por mientras. Continúa, quiero que armes utilizando sus agentes."
 - **L2 (2026-11-28 — Hardening & Unit/Static Reconciliation)**:
   - Reconciled with `odd/tasks/agents-v4-fixes-and-live-control.md` (`T4` Turn Memory Sync snapshot in `settle.rs`, `T5` live `kite:agent-turn-settled` bridge). All Cargo (`97/97`), Vitest (`100/100`), `tsc`, `verify:ipc`, `verify:design`, and sanitizer checks passed; `T3` remains open strictly for live Desktop CDP `verify:gate`.
+- **L3 (2026-12-08 — Consolidated Tier 3 Gate PASS & Independent Visual Verifier Closeout on `T3`)**:
+  - Verified live via consolidated Tier 3 `npm run verify:gate -- --tier large --rebuild-rust --spec orchestration --spec agents-routines --spec ui-layout` (`VERDICT: PASS`, `test-results/quality-gate/2026-12-08T18-21-27-093Z/report.json`, `consoleErrors=0, pageErrors=0`), sanitizer `[AUDIT CLEAN]`, and Independent Visual Verifiers (`thread:28d8c77d-af88-479c-873b-9935380faa3a` & `thread:0f9cf27b-a40c-4410-a7a9-4f294ebed2b4` `APPROVE`). Closed `T3 [x]` and marked `Status: completed`.
+  - **Risk:** `Risk: none (consolidated Tier 3 verification gate closeout)`.

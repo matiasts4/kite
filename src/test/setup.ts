@@ -89,6 +89,16 @@ try {
   });
 } catch {}
 
+if (typeof window === 'undefined' && typeof globalThis.navigator !== 'undefined') {
+  try {
+    Object.defineProperty(globalThis.navigator, 'language', {
+      value: 'en-US',
+      writable: true,
+      configurable: true,
+    });
+  } catch {}
+}
+
 afterEach(() => {
   resetAppLocaleForTests();
 });

@@ -14,6 +14,18 @@ function resolveFsAllowRoots(): string[] {
   } catch {
     // node_modules may not exist yet during config inspection
   }
+  let dir = path.dirname(cwd);
+  while (true) {
+    const nm = path.join(dir, 'node_modules');
+    if (fs.existsSync(nm)) {
+      roots.add(nm);
+      roots.add(dir);
+      break;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
   return [...roots];
 }
 

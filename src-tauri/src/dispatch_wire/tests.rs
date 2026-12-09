@@ -3004,7 +3004,7 @@ fn agent_audit_log_records_thread_memory_routine_teammate_dispatch_and_policy_de
     let teammate_asked = execute_argv_envelope(&json!({
         "id": "aud-teammate-1",
         "agentId": &restricted_id,
-        "argv": ["kite", "agent", "teammate", "list"]
+        "argv": ["kite", "agent", "teammate", "send", "--to", "orion", "--message", "ping"]
     }));
     assert_eq!(teammate_asked["exit"], 1);
 

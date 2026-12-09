@@ -8,6 +8,14 @@ export type PackArchetypeId =
   | 'scout'
   | 'watcher';
 
+export type PackPixelState =
+  | 'working'
+  | 'waiting'
+  | 'needs_you'
+  | 'done'
+  | 'issue'
+  | 'retired';
+
 export type PackPoseId =
   | 'prowl-working'
   | 'alpha-guard'
@@ -230,6 +238,31 @@ export function normalizePackState(
     return 'working';
   }
   return 'resting';
+}
+
+export function resolvePackPixelState(
+  state?: string | null,
+  failureKind?: string | null,
+  isStalled?: boolean,
+): PackPixelState {
+  const st = norm(state);
+  if (st === 'killed' || st === 'retired') return 'retired';
+  if (st === 'needs_you' || st === 'needs-you' || st === 'needs') return 'needs_you';
+  if (
+    Boolean(failureKind && failureKind.trim()) ||
+    Boolean(isStalled) ||
+    st === 'error' ||
+    st === 'failed' ||
+    st === 'issue' ||
+    st === 'alert'
+  ) {
+    return 'issue';
+  }
+  if (st === 'done' || st === 'completed' || st === 'complete') return 'done';
+  if (st === 'working' || st === 'running' || st === 'inprogress' || st === 'active') {
+    return 'working';
+  }
+  return 'waiting';
 }
 
 export function resolvePackPose(input: ResolvePackPoseInput): PackPoseMeta {

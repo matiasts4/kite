@@ -4,6 +4,7 @@ import {
   PACK_POSES,
   resolvePackArchetype,
   resolvePackCharacter,
+  resolvePackPixelState,
   resolvePackPose,
   resolvePackRigGait,
 } from './packCharacters';
@@ -58,5 +59,20 @@ describe('packCharacters', () => {
     expect(resolvePackRigGait({ name: 'hunter', state: 'waiting' })).toBeNull();
     expect(resolvePackRigGait({ name: 'hunter', state: 'working', failureKind: 'error' })).toBeNull();
     expect(resolvePackCharacter({ name: 'sentinel' }).spanishName).toBe('Pastor Centinela');
+  });
+
+  it('resolves all 6 pixel states with clear precedence', () => {
+    expect(resolvePackPixelState('working')).toBe('working');
+    expect(resolvePackPixelState('running')).toBe('working');
+    expect(resolvePackPixelState('waiting_on')).toBe('waiting');
+    expect(resolvePackPixelState('parked')).toBe('waiting');
+    expect(resolvePackPixelState('needs_you')).toBe('needs_you');
+    expect(resolvePackPixelState('done')).toBe('done');
+    expect(resolvePackPixelState('completed')).toBe('done');
+    expect(resolvePackPixelState('error')).toBe('issue');
+    expect(resolvePackPixelState('working', 'quota')).toBe('issue');
+    expect(resolvePackPixelState('waiting', null, true)).toBe('issue');
+    expect(resolvePackPixelState('killed')).toBe('retired');
+    expect(resolvePackPixelState('retired', 'error', true)).toBe('retired');
   });
 });

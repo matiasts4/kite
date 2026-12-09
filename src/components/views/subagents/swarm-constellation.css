@@ -138,6 +138,11 @@
   transition: opacity 0.14s ease;
 }
 
+.swarm-constellation__portrait--pixel {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
 .swarm-graph-svg-node--killed .swarm-constellation__glow,
 .swarm-graph-svg-node--killed .swarm-constellation__portrait {
   opacity: 0.48;

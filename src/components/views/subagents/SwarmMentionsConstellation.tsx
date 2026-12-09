@@ -1,5 +1,12 @@
 import React, { useId, useMemo, useState } from 'react';
-import { PACK_CHARACTERS, resolvePackCharacter } from '../../../lib/packCharacters';
+import {
+  resolvePackCharacter,
+  resolvePackPixelState,
+} from '../../../lib/packCharacters';
+import {
+  getPackPixelSpriteDataUri,
+  mapKiteArchetypeToPixel,
+} from '../../../lib/pack/packPixelPack';
 import { useMessages } from '../../../lib/i18n';
 import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import type { SubagentRun, SwarmMember } from '../../../types';
@@ -244,7 +251,7 @@ export const SwarmMentionsConstellation: React.FC<SwarmMentionsConstellationProp
   onInspectWorker,
 }) => {
   const { locale, t } = useMessages(subagentsCampaignsMessages);
-  const uid = useId().replace(/:/g, '');
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const markerDefaultId = `${uid}-arrow-default`;
   const markerActiveId = `${uid}-arrow-active`;
   const markerStallId = `${uid}-arrow-stall`;
@@ -414,13 +421,20 @@ export const SwarmMentionsConstellation: React.FC<SwarmMentionsConstellationProp
               className="swarm-constellation__glow"
             />
             <image
-              href={PACK_CHARACTERS.alpha.bustSrc}
+              href={getPackPixelSpriteDataUri(
+                'coordinator',
+                visibleMembers.some((m) => (m.state ?? '').trim().toLowerCase() === 'working')
+                  ? 'working'
+                  : 'waiting',
+              )}
               x={layout.coordNode.cx - COORD_HALF}
               y={layout.coordNode.cy - COORD_HALF - 4}
               width={COORD_HALF * 2}
               height={COORD_HALF * 2}
               preserveAspectRatio="xMidYMid meet"
-              className="swarm-constellation__portrait"
+              data-pack-render="pixel"
+              data-pack-pixel-archetype="coordinator"
+              className="swarm-constellation__portrait swarm-constellation__portrait--pixel"
             />
             <rect
               x={layout.coordNode.cx - 66}
@@ -543,13 +557,19 @@ export const SwarmMentionsConstellation: React.FC<SwarmMentionsConstellationProp
                   className="swarm-constellation__glow"
                 />
                 <image
-                  href={packChar.bustSrc}
+                  href={getPackPixelSpriteDataUri(
+                    mapKiteArchetypeToPixel(packChar.id),
+                    resolvePackPixelState(member.state, member.failureKind, hasStall),
+                  )}
                   x={node.cx - WORKER_HALF}
                   y={node.cy - WORKER_HALF - 4}
                   width={WORKER_HALF * 2}
                   height={WORKER_HALF * 2}
                   preserveAspectRatio="xMidYMid meet"
-                  className="swarm-constellation__portrait"
+                  data-pack-render="pixel"
+                  data-pack-pixel-archetype={mapKiteArchetypeToPixel(packChar.id)}
+                  data-pack-pixel-state={resolvePackPixelState(member.state, member.failureKind, hasStall)}
+                  className="swarm-constellation__portrait swarm-constellation__portrait--pixel"
                 />
                 <rect x={node.cx - 64} y={node.cy + WORKER_HALF - 6} width={128} height={32} rx={8} className="swarm-constellation__plate" />
                 <rect

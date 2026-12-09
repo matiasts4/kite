@@ -218,7 +218,8 @@ function packIdentityProps(living: SwarmLivingMember) {
   if (living.status === 'working') state = 'working';
   else if (living.status === 'done') state = 'done';
   else if (living.status === 'retired') state = 'killed';
-  else if (living.status === 'issue' || living.status === 'needs_you') state = 'alert';
+  else if (living.status === 'needs_you') state = 'needs_you';
+  else if (living.status === 'issue') state = 'issue';
 
   return {
     name: living.rawName,
@@ -226,7 +227,8 @@ function packIdentityProps(living: SwarmLivingMember) {
     systemRole: living.member.systemRole,
     isCoordinator: living.isCoordinator,
     state,
-    isStalled: living.status === 'issue' || living.status === 'needs_you',
+    failureKind: living.member.failureKind,
+    isStalled: living.status === 'issue',
   };
 }
 
@@ -247,7 +249,7 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
   onInspectWorker,
 }) => {
   const { locale, t } = useMessages(subagentsCampaignsMessages);
-  const uid = useId().replace(/:/g, '');
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const waitMarkerId = `${uid}-wait-arrow`;
   const beamId = `${uid}-latest-beam`;
 
@@ -383,8 +385,6 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
 
   const lod: 'full' | 'mid' | 'tiny' = zoom < 0.65 ? 'tiny' : zoom < 0.95 ? 'mid' : 'full';
   const selectedCell = useMemo(() => layout.cells.find((c) => c.id === selectedCellId) ?? null, [layout.cells, selectedCellId]);
-  const coordPos = layout.posByMember.get('coordinator');
-  const beamTargetX = model.latestBeam?.to[0] ? layout.posByMember.get(model.latestBeam.to[0])?.x : undefined;
   const hasActivePackPulse = model.activeWorkers.length > 0 || Boolean(model.latestBeam);
   const labelPillWidth = (text: string) => Math.max(58, Math.min(144, text.length * 6.2 + 16));
 
@@ -736,9 +736,6 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
               const charMeta = PACK_CHARACTERS[living.archetype];
               const useFigure = lod !== 'tiny' && !crowded;
               const idProps = packIdentityProps(living);
-              const faceLeft = living.isCoordinator
-                ? Boolean(coordPos && typeof beamTargetX === 'number' && beamTargetX < coordPos.x - 24)
-                : Boolean(coordPos && x > coordPos.x + 24);
               const showMicroBubble =
                 lod === 'full' &&
                 !crowded &&
@@ -761,11 +758,15 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
                   }}
                 >
                   {useFigure ? (
-                    <span className={`swarm-territory__wolf-wrap${faceLeft ? ' swarm-territory__wolf-wrap--flip-x' : ''}`}>
+                    <span className="swarm-territory__wolf-wrap">
                       <PackPoseFigure
                         {...idProps}
                         variant="floating"
-                        animated={living.status === 'working'}
+                        animated={
+                          living.status === 'working' ||
+                          living.status === 'needs_you' ||
+                          living.status === 'issue'
+                        }
                         size="stage"
                         rigSize={living.isCoordinator ? ALPHA_RIG_SIZE : WORKER_RIG_SIZE}
                       />

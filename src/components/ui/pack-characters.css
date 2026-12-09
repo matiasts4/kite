@@ -1,4 +1,4 @@
-/* La Manada (The Pack) — Shared Avatar, Pose Stage & Archetype Tone Primitives */
+/* La Manada (The Pack) — Pixel Pack Avatar, Pedestal Stage & Archetype Tone Primitives */
 
 .pack-tone--alpha {
   --pack-tone: var(--accent);
@@ -24,7 +24,7 @@
   --pack-tone: var(--danger-ink);
 }
 
-/* Framed Set A Bust Medallion */
+/* Framed Pixel Pack Medallion */
 .pack-avatar-wrap {
   display: inline-flex;
   align-items: center;
@@ -39,49 +39,63 @@
   justify-content: center;
   flex-shrink: 0;
   border-radius: var(--control-radius);
-  background: color-mix(in srgb, var(--pack-tone, var(--accent)) 14%, var(--background));
-  border: 1px solid color-mix(in srgb, var(--pack-tone, var(--accent)) 32%, var(--block-stroke));
+  background: radial-gradient(
+    circle at 50% 35%,
+    color-mix(in srgb, var(--pack-tone, var(--accent)) 18%, var(--pane)) 0%,
+    color-mix(in srgb, var(--background) 92%, var(--pane)) 100%
+  );
+  border: 1px solid color-mix(in srgb, var(--pack-tone, var(--accent)) 34%, var(--block-stroke));
   overflow: hidden;
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 6%, transparent);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 7%, transparent);
 }
 
 .pack-avatar--xs {
   width: 18px;
   height: 18px;
+  padding: 1px;
   border-radius: var(--vl-radius-sm);
 }
 
 .pack-avatar--sm {
   width: 24px;
   height: 24px;
+  padding: 2px;
   border-radius: var(--vl-radius-sm);
 }
 
 .pack-avatar--md {
   width: 32px;
   height: 32px;
+  padding: 2px;
   border-radius: var(--control-radius);
 }
 
 .pack-avatar--lg {
   width: 40px;
   height: 40px;
+  padding: 3px;
   border-radius: var(--control-radius);
 }
 
 .pack-avatar--hero {
   width: 52px;
   height: 52px;
+  padding: 4px;
   border-radius: var(--card-radius);
 }
 
 .pack-avatar__img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   display: block;
   user-select: none;
   pointer-events: none;
+}
+
+.pack-avatar__img--pixel {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
 }
 
 .pack-avatar--state-working {
@@ -89,13 +103,23 @@
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--status-running) 26%, transparent);
 }
 
+.pack-avatar--pixel-done {
+  border-color: color-mix(in srgb, var(--status-running) 48%, var(--block-stroke));
+}
+
+.pack-avatar--pixel-needs_you {
+  border-color: color-mix(in srgb, var(--status-waiting, var(--accent)) 72%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--status-waiting, var(--accent)) 28%, transparent);
+}
+
 .pack-avatar--state-alert {
   border-color: color-mix(in srgb, var(--danger-ink) 68%, transparent);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--danger-ink) 28%, transparent);
 }
 
-.pack-avatar--state-killed {
-  opacity: 0.56;
+.pack-avatar--state-killed,
+.pack-avatar--pixel-retired {
+  opacity: 0.54;
   filter: grayscale(0.75);
 }
 
@@ -134,7 +158,7 @@
   white-space: nowrap;
 }
 
-/* Full-body Set B Pose & Live 60 FPS PackRigCanvas Stage */
+/* Pixel Pack Pedestal Stage */
 .pack-pose-stage {
   position: relative;
   display: inline-flex;
@@ -166,22 +190,22 @@
   );
   border: 1px solid color-mix(in srgb, var(--pack-tone, var(--accent)) 22%, var(--block-stroke));
   overflow: hidden;
-  padding: 3px;
+  padding: 4px;
 }
 
 .pack-pose-stage--sm {
-  width: 60px;
+  width: 56px;
   min-height: 52px;
 }
 
 .pack-pose-stage--md {
-  width: 82px;
-  min-height: 70px;
+  width: 72px;
+  min-height: 68px;
 }
 
 .pack-pose-stage--stage {
-  width: 108px;
-  min-height: 92px;
+  width: 88px;
+  min-height: 84px;
 }
 
 .pack-pose-stage--framed.pack-pose-stage--stage {
@@ -197,55 +221,69 @@
   );
 }
 
-.pack-pose-stage--floating.pack-pose-stage--alert .pack-pose-stage__ground {
-  background: color-mix(in srgb, var(--danger-ink) 42%, transparent);
-}
-
-.pack-pose-stage--killed {
-  opacity: 0.55;
-  filter: grayscale(0.8);
+.pack-pose-stage--killed,
+.pack-pose-stage--pixel-retired {
+  opacity: 0.54;
+  filter: saturate(0.25);
 }
 
 .pack-pose-stage__media {
   position: relative;
   display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  width: var(--pack-stage-size, 64px);
+  height: var(--pack-stage-size, 64px);
+  pointer-events: none;
+  user-select: none;
+}
+
+.pack-pose-stage__pedestal {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  transform: translateX(-50%);
+  display: block;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.pack-pose-stage__sprite-wrap {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 100%;
+  width: var(--pack-sprite-size, 48px);
+  height: var(--pack-sprite-size, 48px);
+  margin-bottom: calc(var(--pack-stage-size, 64px) * 0.14);
+  will-change: transform;
 }
 
-.pack-pose-stage__img {
+.pack-pose-stage__pixel-svg {
   display: block;
-  width: 100%;
-  height: auto;
-  max-height: 92px;
-  object-fit: contain;
-  user-select: none;
-  pointer-events: none;
+  shape-rendering: crispEdges;
+  overflow: visible;
 }
 
-.pack-pose-stage--sm .pack-pose-stage__img {
-  max-height: 54px;
+.pack-pose-stage__sprite-wrap--working {
+  animation: pack-pixel-bob 1.05s steps(2, end) infinite;
 }
 
-.pack-pose-stage--md .pack-pose-stage__img {
-  max-height: 74px;
+.pack-pose-stage__sprite-wrap--alert {
+  animation: pack-pixel-alert-hop 0.78s steps(2, end) infinite;
 }
 
-.pack-pose-stage__canvas {
-  display: block;
-  margin: -6px auto -10px;
-  pointer-events: none;
+.pack-pedestal__glow--pulse {
+  animation: pack-pedestal-pulse 2.4s ease-in-out infinite;
 }
 
-.pack-pose-stage__ground {
-  width: 58%;
-  height: 4px;
-  border-radius: var(--pill-radius);
-  background: color-mix(in srgb, var(--pack-tone, var(--accent)) 22%, transparent);
-  filter: blur(3px);
-  margin-top: -2px;
-  pointer-events: none;
+.pack-pixel__eyes--blink {
+  animation: pack-eye-blink 4.2s steps(1, end) infinite;
+}
+
+.pack-pixel__badge--pulse {
+  animation: pack-badge-pulse 1.2s ease-in-out infinite;
 }
 
 .pack-pose-stage__caption {
@@ -289,14 +327,76 @@
   }
 }
 
+@keyframes pack-pixel-bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}
+
+@keyframes pack-pixel-alert-hop {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-3px);
+  }
+}
+
+@keyframes pack-pedestal-pulse {
+  0%,
+  100% {
+    opacity: 0.75;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes pack-eye-blink {
+  0%,
+  92%,
+  100% {
+    opacity: 1;
+  }
+  95%,
+  97% {
+    opacity: 0.18;
+  }
+}
+
+@keyframes pack-badge-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.62;
+  }
+}
+
 html[data-window-state='minimized'] .pack-shimmer-text,
-html[data-window-state='minimized'] .pack-avatar__dot--working {
+html[data-window-state='minimized'] .pack-avatar__dot--working,
+html[data-window-state='minimized'] .pack-pose-stage__sprite-wrap--working,
+html[data-window-state='minimized'] .pack-pose-stage__sprite-wrap--alert,
+html[data-window-state='minimized'] .pack-pedestal__glow--pulse,
+html[data-window-state='minimized'] .pack-pixel__eyes--blink,
+html[data-window-state='minimized'] .pack-pixel__badge--pulse {
   animation-play-state: paused !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .pack-shimmer-text,
-  .pack-avatar__dot--working {
+  .pack-avatar__dot--working,
+  .pack-pose-stage__sprite-wrap--working,
+  .pack-pose-stage__sprite-wrap--alert,
+  .pack-pedestal__glow--pulse,
+  .pack-pixel__eyes--blink,
+  .pack-pixel__badge--pulse {
     animation: none;
   }
 }

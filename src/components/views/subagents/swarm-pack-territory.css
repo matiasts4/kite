@@ -529,24 +529,10 @@ html[data-window-state='minimized'] .swarm-territory__beam-dot {
   min-height: 0;
 }
 
-.swarm-territory__token .pack-pose-stage--stage .pack-pose-stage__img {
-  width: 118px;
-  max-height: 118px;
-}
-
-.swarm-territory__token--coordinator .pack-pose-stage--stage .pack-pose-stage__img {
-  width: 132px;
-  max-height: 132px;
-}
-
 .swarm-territory__wolf-wrap {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-}
-
-.swarm-territory__wolf-wrap--flip-x {
-  transform: scaleX(-1);
 }
 
 .swarm-territory__micro-bubble {

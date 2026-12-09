@@ -195,9 +195,10 @@ function buildSandboxedViewHtml(rawHtml: string): string {
 }
 
 function memberPoseState(living: SwarmLivingMember): string {
-  if (living.status === 'issue') return 'error';
+  if (living.status === 'issue') return 'issue';
   if (living.status === 'needs_you') return 'needs_you';
   if (living.status === 'working') return 'working';
+  if (living.status === 'done') return 'done';
   if (living.status === 'waiting_on') return 'waiting_on';
   if (living.status === 'retired') return 'killed';
   return living.member.state ?? 'waiting';
@@ -570,7 +571,7 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
       <div className="swarm-pack-formation__alpha">
         <PackPoseFigure
           isCoordinator
-          state={model.coordinator.status === 'working' ? 'working' : 'waiting'}
+          state={model.coordinator.status === 'working' ? 'working' : model.isFinished ? 'done' : 'waiting'}
           variant="floating"
           animated={model.coordinator.status === 'working'}
           size="md"
@@ -626,7 +627,11 @@ export const SwarmOverviewTab: React.FC<SwarmOverviewTabProps> = ({
                       state={memberPoseState(living)}
                       failureKind={living.member.failureKind}
                       variant="floating"
-                      animated={living.status === 'working'}
+                      animated={
+                        living.status === 'working' ||
+                        living.status === 'needs_you' ||
+                        living.status === 'issue'
+                      }
                       size="sm"
                       rigSize={48}
                     />

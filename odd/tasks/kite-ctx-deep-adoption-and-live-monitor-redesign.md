@@ -62,3 +62,6 @@ Does not change protected zones (`TitleBar.tsx` mode switcher), `browser_cdp.rs`
   - Tier 3 `npm run verify:gate -- --tier large --rebuild-rust --spec topbar-popovers --spec agents-routines` (`test-results/quality-gate/2026-12-08T22-43-49-472Z/report.json`): **PASS** (2/2 CDP specs passed).
   - Independent Visual Verifier (fresh read-only `sentinel`, 29/29 PNGs at `1366x840` & `960x680` + both `process-logs.txt`): **APPROVE** (0 defects).
   - Final Risk: `Risk: item 3 (shared kite-ctx engine/store & context_monitor contracts) & item 4 (async spawn_blocking + debounced event emission)`.
+- **L3 (2026-12-09 — Post-Merge `browser_cdp.rs` Shared Engine Closure)**:
+  - Migrated all 15 remaining `ContextEngine::open_default()` call sites in `src-tauri/src/browser_cdp.rs` to `crate::context_monitor::shared_context_engine()` so browser snapshot/telemetry/recipe operations share the pooled engine and trigger live `kite:context-monitor-updated` refreshes.
+  - Added RED -> GREEN unit test `browser_cdp::tests::browser_cdp_uses_shared_context_engine_and_triggers_live_monitor` (`cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code browser_cdp::`: `16 passed; 0 failed`).

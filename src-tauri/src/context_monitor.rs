@@ -403,6 +403,11 @@ pub(crate) fn ctx_db_env_lock() -> &'static std::sync::Mutex<()> {
 }
 
 #[cfg(test)]
+pub(crate) fn context_monitor_emit_count() -> u64 {
+    DEBOUNCE_EMIT_COUNT.load(Ordering::SeqCst)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use kite_ctx::LedgerEventInput;

@@ -38,7 +38,6 @@ import {
   SettingsTabId,
   SettingsTabConfig,
   TelemetryPrefs,
-  TelemetryIdentity,
   UpdateCheckResult,
   DictationAvailability,
   DictationDeviceList,
@@ -74,8 +73,6 @@ const tabLoaders = {
   'layouts-mods': () => import('./settings/LayoutsModsTab').then((m) => ({ default: m.LayoutsModsTab })),
   voice: () => import('./settings/VoiceTab').then((m) => ({ default: m.VoiceTab })),
   keybindings: () => import('./settings/KeybindingsTab').then((m) => ({ default: m.KeybindingsTab })),
-  about: () => import('./settings/AboutTab').then((m) => ({ default: m.AboutTab })),
-  telemetry: () => import('./settings/TelemetryTab').then((m) => ({ default: m.TelemetryTab })),
   changelog: () => import('./settings/ChangelogTab').then((m) => ({ default: m.ChangelogTab })),
   quotas: () => import('./settings/QuotasTab').then((m) => ({ default: m.QuotasTab })),
   zed: () => import('./settings/ZedTab').then((m) => ({ default: m.ZedTab })),
@@ -96,8 +93,6 @@ const AppearanceTab = lazy(tabLoaders.appearance);
 const LayoutsModsTab = lazy(tabLoaders['layouts-mods']);
 const VoiceTab = lazy(tabLoaders.voice);
 const KeybindingsTab = lazy(tabLoaders.keybindings);
-const AboutTab = lazy(tabLoaders.about);
-const TelemetryTab = lazy(tabLoaders.telemetry);
 const ChangelogTab = lazy(tabLoaders.changelog);
 const QuotasTab = lazy(tabLoaders.quotas);
 const ZedTab = lazy(tabLoaders.zed);
@@ -340,7 +335,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   isOpen,
   onClose,
   onBack,
-  onOpenWhatsNew,
   mode: propMode,
   appearanceMode: propAppearanceMode,
   palette: propPalette,
@@ -430,11 +424,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     diagnostics: readDiagnosticsEnabled(),
     analytics: false,
   }));
-  const [telemetryIdentity] = useState<TelemetryIdentity | null>({
-    revision: 1,
-    ready: true,
-    id: 'local-offline-session',
-  });
 
   // Unified Update Hook (synchronized with Sidebar and Tauri event bus)
   const {
@@ -1067,22 +1056,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 {activeTab === 'keybindings' && <KeybindingsTab />}
 
-                {activeTab === 'about' && (
-                  <AboutTab
-                    currentVersion={appVersion}
-                    isCheckingUpdate={isCheckingUpdate}
-                    onCheckUpdate={handleCheckUpdate}
-                    onUpdateAndRestart={handleUpdateAndRestart}
-                    onOpenWhatsNew={onOpenWhatsNew}
-                    onToggleTelemetry={handleToggleTelemetry}
-                    telemetryIdentity={telemetryIdentity}
-                    telemetryPrefs={telemetryPrefs}
-                    updateChecked={updateChecked}
-                    updateError={updateError}
-                    updateInfo={updateInfo}
-                  />
-                )}
-
                 {activeTab === 'changelog' && (
                   <ChangelogTab
                     currentVersion={appVersion}
@@ -1092,14 +1065,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     updateChecked={updateChecked}
                     updateError={updateError}
                     updateInfo={updateInfo}
-                  />
-                )}
-
-                {activeTab === 'telemetry' && (
-                  <TelemetryTab
-                    onToggleTelemetry={handleToggleTelemetry}
-                    telemetryIdentity={telemetryIdentity}
-                    telemetryPrefs={telemetryPrefs}
                   />
                 )}
 

@@ -2,3 +2,11 @@ node_modules/
 out/
 .remotion/
 *.log
+
+# Generated media artifacts (rebuilt via npm run sync-assets / capture / audio)
+# Keep public/captures/manifest.json tracked for static TypeScript imports.
+public/audio/
+public/brand/
+public/captures/*
+!public/captures/manifest.json
+

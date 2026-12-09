@@ -3089,7 +3089,7 @@ fn compress_browser_value_payload(
     if serialized.len() <= 1500 {
         return (val, None);
     }
-    let Ok(engine) = ContextEngine::open_default() else {
+    let Ok(engine) = crate::context_monitor::shared_context_engine() else {
         return (val, None);
     };
     let raw_tokens = estimate_tokens(&serialized);
@@ -3263,7 +3263,7 @@ fn record_telemetry_compression(
     raw_tokens: usize,
     delivered_tokens: usize,
 ) {
-    if let Ok(engine) = ContextEngine::open_default() {
+    if let Ok(engine) = crate::context_monitor::shared_context_engine() {
         if raw_tokens > 0 && delivered_tokens < raw_tokens {
             let _ = engine.ledger().record(&LedgerEventInput {
                 session_id: session_id.to_string(),
@@ -3309,7 +3309,7 @@ fn format_telemetry_action_response(
     let raw_tokens = estimate_tokens(raw_entries_json);
     let lean_json = serde_json::to_string(&lean_payload).unwrap_or_default();
     let lean_tokens = estimate_tokens(&lean_json);
-    let engine_opt = ContextEngine::open_default().ok();
+    let engine_opt = crate::context_monitor::shared_context_engine().ok();
 
     let raw_ccr_hash = if raw_entries_json.len() >= 512 && lean_json.len() < raw_entries_json.len() {
         engine_opt.as_ref().and_then(|eng| {
@@ -3472,7 +3472,7 @@ pub async fn capture_ax_snapshot_with_options(
             map.insert(surface_id.to_string(), index);
         }
         let raw_tokens = estimate_tokens(&raw_text);
-        let engine_opt = ContextEngine::open_default().ok();
+        let engine_opt = crate::context_monitor::shared_context_engine().ok();
         let ccr_hash = engine_opt.as_ref().and_then(|eng| {
             let preview: String = raw_text.chars().take(240).collect();
             eng.ccr()
@@ -3560,7 +3560,7 @@ pub async fn capture_ax_snapshot_with_options(
         map.insert(surface_id.to_string(), index);
     }
 
-    if let Ok(engine) = ContextEngine::open_default() {
+    if let Ok(engine) = crate::context_monitor::shared_context_engine() {
         let input = BrowserSnapshotInput {
             session_id: session_id.to_string(),
             tab_id: surface_id.to_string(),
@@ -3860,7 +3860,7 @@ pub async fn capture_screenshot_with_options(
 
     if opts.record_cost {
         if let Some(prev_turn) = duplicate_turn {
-            if let Ok(engine) = ContextEngine::open_default() {
+            if let Ok(engine) = crate::context_monitor::shared_context_engine() {
                 let shot_tokens = engine
                     .browser_cost()
                     .resolve_pricing_for_model(opts.model)
@@ -3908,7 +3908,7 @@ pub async fn capture_screenshot_with_options(
             }));
         }
 
-        if let Ok(engine) = ContextEngine::open_default() {
+        if let Ok(engine) = crate::context_monitor::shared_context_engine() {
             let _ = engine.browser_cost().record_op(&BrowserCostOpInput {
                 session_id: session_id.to_string(),
                 thread_id: None,
@@ -5108,7 +5108,7 @@ pub async fn execute_batch(
     };
 
     let current_url = browser::surface_url_of(surface_id).unwrap_or_default();
-    if let Ok(engine) = ContextEngine::open_default() {
+    if let Ok(engine) = crate::context_monitor::shared_context_engine() {
         let _ = engine.browser_cost().record_op(&BrowserCostOpInput {
             session_id: session_id.to_string(),
             thread_id: None,
@@ -5151,7 +5151,7 @@ pub async fn replay_recipe_on_surface(
     model: &str,
     app: Option<&tauri::AppHandle>,
 ) -> Value {
-    let Ok(engine) = ContextEngine::open_default() else {
+    let Ok(engine) = crate::context_monitor::shared_context_engine() else {
         return json!({ "ok": false, "error": "kite-ctx store unavailable for recipe replay" });
     };
 
@@ -5499,7 +5499,7 @@ pub fn save_recipe_for_surface(
     route_pattern: Option<&str>,
     steps: Vec<BrowserActionStep>,
 ) -> Value {
-    let Ok(engine) = ContextEngine::open_default() else {
+    let Ok(engine) = crate::context_monitor::shared_context_engine() else {
         return json!({ "ok": false, "error": "kite-ctx store unavailable" });
     };
     let (url, structure_hash, landmark_keys) = {
@@ -5616,13 +5616,13 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
             let open_urls = browser::all_open_surface_urls();
             let servers: Vec<DiscoveredServer> =
                 browser_discovery::discover_local_servers(&extra_ports, &snippets, &open_urls);
-            let engine_opt = ContextEngine::open_default().ok();
+            let engine_opt = crate::context_monitor::shared_context_engine().ok();
             let enriched_servers: Vec<Value> = servers
                 .into_iter()
                 .map(|srv| {
                     let origin = extract_origin(&srv.url);
                     let mut obj = serde_json::to_value(&srv).unwrap_or_else(|_| json!({}));
-                    if let (Some(map), Some(ref eng)) = (obj.as_object_mut(), engine_opt.as_ref()) {
+                    if let (Some(map), Some(eng)) = (obj.as_object_mut(), engine_opt.as_deref()) {
                         let known_routes = read_origin_atlas(eng, &origin)
                             .and_then(|v| v.get("routes").cloned())
                             .unwrap_or_else(|| json!([]));
@@ -5865,7 +5865,7 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                     };
                     let origin = extract_origin(&effective_url);
                     let route = canonicalize_route(&effective_url);
-                    let engine_opt = ContextEngine::open_default().ok();
+                    let engine_opt = crate::context_monitor::shared_context_engine().ok();
                     let available_recipes = engine_opt
                         .as_ref()
                         .and_then(|engine| {
@@ -5876,7 +5876,7 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                         })
                         .unwrap_or_default();
                     let origin_atlas = engine_opt
-                        .as_ref()
+                        .as_deref()
                         .and_then(|engine| read_origin_atlas(engine, &origin));
                     let snapshot = if include_snapshot {
                         let mode_raw = request
@@ -5936,7 +5936,7 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                 return json!({ "ok": false, "error": "surfaceId / tab_id is required" });
             };
             clear_surface_cdp_state(&sid);
-            if let Ok(engine) = ContextEngine::open_default() {
+            if let Ok(engine) = crate::context_monitor::shared_context_engine() {
                 let _ = engine.browser_cache().invalidate_tab(session_id, &sid);
             }
             if let Some(app_handle) = app {
@@ -6054,7 +6054,7 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                 return json!({ "ok": false, "error": "surfaceId / tab_id is required" });
             };
             let current_url = browser::surface_url_of(&sid).unwrap_or_default();
-            let cost_summary = ContextEngine::open_default()
+            let cost_summary = crate::context_monitor::shared_context_engine()
                 .ok()
                 .and_then(|e| e.browser_cost().summary(Some(session_id), 10).ok());
             json!({
@@ -6204,7 +6204,7 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                                 }
                             }
                             if !extract_compressed {
-                                if let Ok(engine) = ContextEngine::open_default() {
+                                if let Ok(engine) = crate::context_monitor::shared_context_engine() {
                                     let _ = engine.browser_cost().record_op(&BrowserCostOpInput {
                                         session_id: session_id.to_string(),
                                         thread_id: thread_id.map(str::to_string),
@@ -7642,5 +7642,82 @@ mod tests {
         assert_eq!(step_evt["targetSummary"], "Email");
 
         clear_surface_cdp_state(sid);
+    }
+
+    #[test]
+    fn browser_cdp_uses_shared_context_engine_and_triggers_live_monitor() {
+        let _guard = crate::context_monitor::ctx_db_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!(
+            "kite_browser_cdp_shared_ctx_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("browser_shared_ctx.db");
+        let prev = std::env::var(kite_ctx::ENV_DB_PATH).ok();
+        std::env::set_var(kite_ctx::ENV_DB_PATH, &db);
+
+        let before_emits = crate::context_monitor::context_monitor_emit_count();
+        record_telemetry_compression(
+            "console",
+            "sess-shared-1",
+            Some("thr-shared-1"),
+            "browser",
+            "google",
+            "gemini-2.5-flash",
+            "http://localhost:5173",
+            2400,
+            300,
+        );
+
+        let shared = crate::context_monitor::shared_context_engine().unwrap();
+        let summary = shared
+            .browser_cost()
+            .summary(Some("sess-shared-1"), 5)
+            .unwrap();
+        assert_eq!(summary.session.raw_tokens, 2400);
+        assert_eq!(summary.session.delivered_tokens, 300);
+
+        let saved_recipe = save_recipe_for_surface(
+            "surf-shared-1",
+            "submit checkout form",
+            Some("/checkout"),
+            vec![BrowserActionStep {
+                step_index: 0,
+                action: "click".to_string(),
+                primary_locator: LocatorSpec {
+                    role: "button".to_string(),
+                    name: "Submit".to_string(),
+                    landmark: Some("main".to_string()),
+                    stable_key: None,
+                    css_fallback: Some("#submit".to_string()),
+                },
+                fallback_locators: Vec::new(),
+                value_or_param: None,
+                param_slot: None,
+                default_value: None,
+                expected_landmark_hash: None,
+            }],
+        );
+        assert_eq!(saved_recipe["ok"], true);
+
+        std::thread::sleep(Duration::from_millis(650));
+        let after_emits = crate::context_monitor::context_monitor_emit_count();
+        assert!(
+            after_emits > before_emits,
+            "browser_cdp must route writes through shared_context_engine so live monitor hook fires (before={before_emits}, after={after_emits})"
+        );
+
+        if let Some(val) = prev {
+            std::env::set_var(kite_ctx::ENV_DB_PATH, val);
+        } else {
+            std::env::remove_var(kite_ctx::ENV_DB_PATH);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

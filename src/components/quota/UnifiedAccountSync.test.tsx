@@ -370,6 +370,7 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
     expect(within(popoverDialog).queryByText('personal@kite.local')).not.toBeInTheDocument();
     expect(within(quotasWrap).getAllByText('work@kite.local').length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText('work@kite.local').length).toBeGreaterThanOrEqual(3);
+    expect(popoverDialog.textContent).not.toMatch(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u);
   });
 
   it('never flips Activa optimistically, handles CONFIRM_BUSY_TERMINALS & failure cleanly', async () => {

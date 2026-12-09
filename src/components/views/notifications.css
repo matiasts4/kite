@@ -4,20 +4,20 @@
    Design System Variables & Fallbacks (Kite Dark)
    ------------------------------------------------------------------------- */
 :root {
-  --notif-bg: var(--glass-nested-bg, var(--pane, #141414));
+  --notif-bg: var(--glass-nested-bg, var(--pane));
   --notif-card-bg: var(--glass-elevated-bg, var(--block-fill, rgba(255, 255, 255, 0.04)));
   --notif-card-border: var(--glass-card-border, var(--block-stroke, rgba(255, 255, 255, 0.08)));
   --notif-hover: var(--hover-fill, rgba(255, 255, 255, 0.05));
   --notif-active: var(--selected-fill, rgba(255, 255, 255, 0.1));
   --notif-separator: var(--separator, rgba(255, 255, 255, 0.08));
-  --notif-accent: var(--accent, #5c8fff);
-  --notif-accent-fill: var(--accent-fill, #2a62ea);
-  --notif-text-primary: var(--text-primary, #fafafa);
-  --notif-text-secondary: var(--text-secondary, #a1a1a1);
-  --notif-text-faint: var(--text-faint, #6e6e6e);
-  --notif-warning: var(--warning, #fbbf24);
-  --notif-success: var(--status-running, #4ade80);
-  --notif-danger: var(--status-failed, #ff6568);
+  --notif-accent: var(--accent);
+  --notif-accent-fill: var(--accent-fill, var(--accent));
+  --notif-text-primary: var(--text-primary);
+  --notif-text-secondary: var(--text-secondary);
+  --notif-text-faint: var(--text-faint, var(--text-secondary));
+  --notif-warning: var(--warning, var(--warning-text));
+  --notif-success: var(--status-running);
+  --notif-danger: var(--status-failed);
   --notif-radius-card: var(--card-radius, 12px);
   --notif-radius-row: var(--control-radius, 8px);
   --notif-radius-chip: var(--vl-radius-sm, 6px);
@@ -56,6 +56,9 @@ html[data-theme='light'] .notification-center {
 }
 
 .notification-center--popover {
+  position: fixed;
+  transform-origin: top right;
+  z-index: 10001;
   box-sizing: border-box;
 }
 
@@ -479,7 +482,7 @@ html[data-theme='light'] .notification-center {
   flex-direction: column;
   height: 100%;
   width: 100%;
-  background: var(--glass-nested-bg, var(--pane, #141414));
+  background: var(--glass-nested-bg, var(--pane));
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   color: var(--notif-text-primary);
@@ -643,10 +646,10 @@ html[data-theme='light'] .notification-center {
 .notif-attention-panel {
   background: linear-gradient(
     135deg,
-    color-mix(in srgb, var(--accent-fill, #2a62ea) 14%, var(--glass-elevated-bg, var(--composer))) 0%,
+    color-mix(in srgb, var(--notif-accent-fill) 14%, var(--glass-elevated-bg, var(--composer))) 0%,
     var(--glass-elevated-bg, var(--composer)) 100%
   );
-  border: 1px solid color-mix(in srgb, var(--accent, #5c8fff) 30%, var(--glass-border, var(--notif-card-border)));
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--glass-border, var(--notif-card-border)));
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   border-radius: var(--notif-radius-card);
@@ -710,7 +713,7 @@ html[data-theme='light'] .notification-center {
 }
 
 .notif-modal-dialog {
-  background: var(--glass-modal-bg, var(--glass-overlay-bg, var(--pane, #161b22)));
+  background: var(--glass-modal-bg, var(--glass-overlay-bg, var(--pane)));
   -webkit-backdrop-filter: var(--glass-overlay-blur);
   backdrop-filter: var(--glass-overlay-blur);
   border: 1px solid var(--glass-border, var(--block-stroke, rgba(255, 255, 255, 0.14)));
@@ -757,7 +760,7 @@ html[data-theme='light'] .notification-center {
   flex-direction: column;
   height: 100%;
   width: 100%;
-  background: var(--glass-nested-bg, var(--pane, #141414));
+  background: var(--glass-nested-bg, var(--pane));
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   color: var(--notif-text-primary);
@@ -877,7 +880,7 @@ html[data-theme='light'] .notification-center {
   width: 40px;
   height: 22px;
   cursor: pointer;
-  background: var(--switch-track-off, var(--vl-surface-canvas, #2a2a2e));
+  background: var(--switch-track-off, var(--vl-surface-canvas));
   border-radius: var(--pill-radius, 9999px);
   border: 1px solid var(--vl-stroke-strong, var(--notif-card-border));
   transition: background-color 200ms ease, border-color 200ms ease;
@@ -885,8 +888,8 @@ html[data-theme='light'] .notification-center {
 }
 
 .routine-switch-custom[aria-checked="true"] {
-  background: var(--accent-fill, #2a62ea);
-  border-color: color-mix(in srgb, var(--accent, #5c8fff) 55%, transparent);
+  background: var(--notif-accent-fill);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 .routine-switch-custom__knob {
@@ -896,7 +899,7 @@ html[data-theme='light'] .notification-center {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: var(--accent-on-fill, #ffffff);
+  background: var(--accent-on-fill, var(--vl-primary-ink));
   transition: transform 200ms ease;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
 }
@@ -966,29 +969,13 @@ html[data-theme='light'] .notification-center {
   color: var(--notif-text-secondary);
 }
 
-.notification-confirm-card__select {
-  height: var(--control-row, 28px);
-  padding: 0 8px;
-  border-radius: var(--control-radius, 8px);
-  border: 1px solid var(--vl-stroke);
-  background: var(--glass-field-bg, var(--vl-surface-canvas));
-  box-shadow: var(--vl-inset-field);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  color: var(--notif-text-primary);
-  font-size: 11.5px;
-  font-family: inherit;
+.notification-confirm-card__select-menu {
   width: 100%;
 }
 
-.notification-confirm-card__select:focus-visible {
-  outline: 2px solid var(--vl-focus, var(--notif-accent));
-  outline-offset: 2px;
-}
-
-.notification-confirm-card__select option {
-  background-color: var(--menu-plate, var(--pane));
-  color: var(--text-primary);
+.notification-confirm-card__select-menu .select-menu__trigger {
+  width: 100%;
+  justify-content: space-between;
 }
 
 .notification-confirm-card__checkbox {

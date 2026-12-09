@@ -107,7 +107,7 @@ export const ChangelogTab: React.FC<ChangelogTabProps> = ({
               <h3 className="settings-row__title">Kite Code v{currentVersion}</h3>
               <p>
                 {updateError ? (
-                  <span style={{ color: 'var(--danger-ink, var(--status-failed, #ef4444))' }}>
+                  <span className="settings-changelog__error">
                     {updateError}
                   </span>
                 ) : updateInfo?.available ? (
@@ -119,37 +119,21 @@ export const ChangelogTab: React.FC<ChangelogTabProps> = ({
                 )}
               </p>
             </div>
-            <div className="settings-row__control" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <div className="settings-row__control">
               {updateInfo?.available && onUpdateAndRestart && (
                 <button
-                  className="primary-button"
+                  className="primary-button settings-changelog__action settings-changelog__action--primary"
                   onClick={onUpdateAndRestart}
                   type="button"
-                  style={{
-                    height: 'var(--vl-control-md, 32px)',
-                    padding: '0 12px',
-                    fontSize: '12px',
-                    fontWeight: 600,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                  }}
                 >
                   {t('aboutUpdateAndRestart')}
                 </button>
               )}
               <button
-                className="secondary-button"
+                className="secondary-button settings-changelog__action"
                 disabled={isCheckingUpdate}
                 onClick={onCheckUpdate}
                 type="button"
-                style={{
-                  height: 'var(--vl-control-md, 32px)',
-                  padding: '0 12px',
-                  fontSize: '12px',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                }}
               >
                 {isCheckingUpdate ? (
                   <>
@@ -175,38 +159,24 @@ export const ChangelogTab: React.FC<ChangelogTabProps> = ({
           animate={{ opacity: 1 }}
           transition={reduceMotion ? tweens.instant : tweens.fade}
         >
-          <div
-            className="settings-changelog__heading"
-            style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span style={{ fontWeight: 700, fontSize: '13px' }}>v{rel.version}</span>
+          <div className="settings-changelog__heading settings-changelog__heading--split">
+            <div className="settings-changelog__heading-group">
+              <span className="settings-changelog__version">v{rel.version}</span>
               {rel.title && (
-                <span style={{ color: 'var(--text-secondary)', fontSize: '12px', fontWeight: 500 }}>
+                <span className="settings-changelog__title">
                   — {rel.title}
                 </span>
               )}
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div className="settings-changelog__heading-group">
               {rel.date && <span className="settings-changelog__date">{rel.date}</span>}
               {rel.isCurrent && (
-                <span
-                  className="settings-badge"
-                  data-tone="running"
-                  style={{ fontSize: '11px', padding: '1px 8px' }}
-                >
+                <span className="settings-badge" data-tone="running">
                   {t('releaseInstalled')}
                 </span>
               )}
               {rel.isIncoming && (
-                <span
-                  className="settings-badge"
-                  data-tone="accent"
-                  style={{
-                    fontSize: '11px',
-                    padding: '1px 8px',
-                  }}
-                >
+                <span className="settings-badge" data-tone="accent">
                   {t('releaseAvailable')}
                 </span>
               )}

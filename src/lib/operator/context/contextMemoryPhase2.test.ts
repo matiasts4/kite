@@ -17,6 +17,16 @@ import {
   resetEpisodicMemoryCacheForTests,
 } from './episodicMemory';
 import { buildOperatorSystemPrompt } from '../planner/prompt';
+import {
+  findSubagentFindingInWorkingContext,
+  formatWorkingContextForPrompt,
+  getSessionWorkingContext,
+  GLOBAL_WORKING_CONTEXT_SCOPE,
+  MAX_ACTIONABLE_DIGEST_CHARS,
+  resetWorkingContextForTests,
+  resolveWorkingContextScopeKey,
+  upsertSubagentFinding,
+} from './workingContext';
 import { saveZedMemoryNotes, saveOperatorConfig, DEFAULT_OPERATOR_CONFIG } from '../operatorConfig';
 import { consultChats, type ChatIndexEntry } from '../chatIndex';
 import { executeNarrateAction } from '../executor/actions/narrate';
@@ -27,6 +37,7 @@ describe('SETH Voice Mode — Phase 2 (Workspace Isolation, Unified Inspection, 
     localStorage.clear();
     resetWorkspaceSnapshotCacheForTests();
     resetEpisodicMemoryCacheForTests();
+    resetWorkingContextForTests();
     vi.restoreAllMocks();
   });
 
@@ -274,5 +285,53 @@ describe('SETH Voice Mode — Phase 2 (Workspace Isolation, Unified Inspection, 
       'ctx_project_pulse',
       expect.objectContaining({ workspaceId: 'ws-alpha', maxTokens: 200 })
     );
+  });
+
+  it('S3: clamps actionableDigest <= 450 chars, preserves existing digest/ccrHash, formats prompt, and resolves companion/global scope keys', () => {
+    expect(resolveWorkingContextScopeKey('thr-1', 'ws-1')).toBe('thr-1');
+    expect(resolveWorkingContextScopeKey('', 'ws-1')).toBe('companion:ws-1');
+    expect(resolveWorkingContextScopeKey(null, null)).toBe(GLOBAL_WORKING_CONTEXT_SCOPE);
+
+    const longDigest = `Error TS2322 in src/lib/operator/voice/zedVoice.ts: ${'detail '.repeat(80)}`;
+    upsertSubagentFinding('companion:ws-1', {
+      subagentId: 'sub-long-1',
+      role: 'Explorer',
+      status: 'completed',
+      mode: 'explore',
+      taskSummary: 'Audit voice reconnect',
+      findingsSummary: 'Se encontró un error de tipos en el módulo de voz.',
+      actionableDigest: longDigest,
+      ccrHash: '<<ccr:deadbeef>>',
+      updatedAt: 1000,
+    });
+
+    const wc = getSessionWorkingContext('companion:ws-1');
+    expect(wc.findings).toHaveLength(1);
+    expect(wc.findings[0].actionableDigest!.length).toBeLessThanOrEqual(MAX_ACTIONABLE_DIGEST_CHARS);
+    expect(wc.findings[0].ccrHash).toBe('deadbeef');
+
+    // Empty overwrites must preserve existing actionableDigest and ccrHash
+    upsertSubagentFinding('companion:ws-1', {
+      subagentId: 'sub-long-1',
+      role: 'Explorer',
+      status: 'completed',
+      taskSummary: 'Audit voice reconnect',
+      actionableDigest: '   ',
+      ccrHash: '',
+      updatedAt: 2000,
+    });
+    const updated = getSessionWorkingContext('companion:ws-1').findings[0];
+    expect(updated.actionableDigest).toContain('zedVoice.ts');
+    expect(updated.ccrHash).toBe('deadbeef');
+
+    // Global/companion fallback lookup without boundThreadId
+    const found = findSubagentFindingInWorkingContext(null, 'sub-long-1', 'ws-1');
+    expect(found?.subagentId).toBe('sub-long-1');
+
+    // Prompt rendering includes actionableDigest + <<ccr:HASH>> within MAX_PROMPT_CHARS
+    const promptBlock = formatWorkingContextForPrompt(getSessionWorkingContext('companion:ws-1'));
+    expect(promptBlock).toContain('zedVoice.ts');
+    expect(promptBlock).toContain('<<ccr:deadbeef>>');
+    expect(promptBlock.length).toBeLessThanOrEqual(1250);
   });
 });

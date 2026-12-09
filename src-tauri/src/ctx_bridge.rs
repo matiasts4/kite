@@ -1605,6 +1605,147 @@ pub async fn project_memory_import_db(
     .map_err(|err| format!("ctx_bridge task join error: {err}"))?
 }
 
+fn confine_line_range_spec(root: &std::path::Path, spec: &str) -> Result<String, String> {
+    let trimmed = spec.trim();
+    let Some((raw_path, range_part)) = trimmed.rsplit_once(':') else {
+        return Err(format!("invalid lineRange '{spec}' (expected path:start-end)"));
+    };
+    let range_trimmed = range_part.trim();
+    if range_trimmed.is_empty()
+        || !range_trimmed
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '-' | ','))
+    {
+        return Err(format!("invalid lineRange '{spec}' (expected path:start-end)"));
+    }
+    let confined = resolve_confined_path(root, Some(raw_path))?;
+    Ok(format!("{}:{}", confined.to_string_lossy(), range_trimmed))
+}
+
+pub(crate) fn outline_slices_with_engine(
+    engine: &ContextEngine,
+    workspace_root: &std::path::Path,
+    paths: Option<Vec<String>>,
+    slices: Option<Vec<Value>>,
+    line_ranges: Option<Vec<String>>,
+    max_bytes: Option<usize>,
+    fresh: Option<bool>,
+) -> Result<Value, String> {
+    use kite_ctx::tools::outline_slices::{
+        execute_outline, execute_read_slices, FileSliceSpec, OutlineRequest, ReadSlicesRequest,
+    };
+
+    let canon_root = std::fs::canonicalize(workspace_root)
+        .map_err(|e| format!("Raíz de workspace inválida: {e}"))?;
+    let cwd = Some(canon_root.to_string_lossy().into_owned());
+
+    let mut confined_paths = Vec::new();
+    for raw_path in paths.unwrap_or_default() {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let confined = resolve_confined_path(&canon_root, Some(trimmed))?;
+        confined_paths.push(confined.to_string_lossy().into_owned());
+    }
+
+    let mut confined_slices = Vec::new();
+    for raw_slice in slices.unwrap_or_default() {
+        let mut spec: FileSliceSpec = serde_json::from_value(raw_slice)
+            .map_err(|e| format!("invalid slice spec: {e}"))?;
+        let confined = resolve_confined_path(&canon_root, Some(&spec.path))?;
+        spec.path = confined.to_string_lossy().into_owned();
+        confined_slices.push(spec);
+    }
+
+    let mut confined_line_ranges = Vec::new();
+    for raw_range in line_ranges.unwrap_or_default() {
+        let trimmed = raw_range.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        confined_line_ranges.push(confine_line_range_spec(&canon_root, trimmed)?);
+    }
+
+    if confined_paths.is_empty() && confined_slices.is_empty() && confined_line_ranges.is_empty() {
+        return Err("At least one path, slice, or lineRange is required".to_string());
+    }
+
+    let response = if confined_slices.is_empty() && confined_line_ranges.is_empty() {
+        execute_outline(
+            Some(engine),
+            &OutlineRequest {
+                cwd,
+                paths: confined_paths,
+                max_bytes,
+                fresh,
+                session_id: Some(DEFAULT_VOICE_SESSION_ID.to_string()),
+                agent: Some(DEFAULT_VOICE_AGENT.to_string()),
+                provider: Some(DEFAULT_VOICE_PROVIDER.to_string()),
+                model: Some(DEFAULT_VOICE_MODEL.to_string()),
+                skip_read_cache_dedup: false,
+            },
+        )
+    } else {
+        execute_read_slices(
+            Some(engine),
+            &ReadSlicesRequest {
+                cwd,
+                outlines: if confined_paths.is_empty() {
+                    None
+                } else {
+                    Some(confined_paths)
+                },
+                slices: if confined_slices.is_empty() {
+                    None
+                } else {
+                    Some(confined_slices)
+                },
+                line_ranges: if confined_line_ranges.is_empty() {
+                    None
+                } else {
+                    Some(confined_line_ranges)
+                },
+                max_bytes,
+                fresh,
+                session_id: Some(DEFAULT_VOICE_SESSION_ID.to_string()),
+                agent: Some(DEFAULT_VOICE_AGENT.to_string()),
+                provider: Some(DEFAULT_VOICE_PROVIDER.to_string()),
+                model: Some(DEFAULT_VOICE_MODEL.to_string()),
+                skip_read_cache_dedup: false,
+            },
+        )
+    };
+
+    Ok(json!({
+        "text": response.text,
+        "filesProcessed": response.files_processed,
+        "cacheHits": response.cache_hits,
+        "diffDeltas": response.diff_deltas,
+        "rawBytes": response.raw_bytes,
+        "deliveredBytes": response.delivered_bytes,
+        "elapsedMs": response.elapsed_ms,
+    }))
+}
+
+#[tauri::command]
+pub async fn ctx_outline_slices(
+    paths: Option<Vec<String>>,
+    slices: Option<Vec<Value>>,
+    line_ranges: Option<Vec<String>>,
+    max_bytes: Option<usize>,
+    workspace_id: Option<String>,
+    fresh: Option<bool>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let engine = open_engine()?;
+        let root = resolve_workspace_root_dir(workspace_id.as_deref())?;
+        outline_slices_with_engine(&engine, &root, paths, slices, line_ranges, max_bytes, fresh)
+    })
+    .await
+    .map_err(|err| format!("ctx_bridge task join error: {err}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2269,5 +2410,77 @@ mod tests {
                 assert!(err.contains("symlink"), "unexpected error: {err}");
             }
         }
+    }
+
+    #[test]
+    fn outline_slices_batches_outlines_and_slices_and_rejects_traversal() {
+        let engine = ContextEngine::open_in_memory().unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "kite_ctx_outline_test_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("src/a.rs"),
+            "pub struct Alpha {\n    pub id: u32,\n}\n\npub fn run_alpha() -> u32 {\n    42\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("src/b.rs"),
+            "line1\nline2\nline3\nline4\nline5\n",
+        )
+        .unwrap();
+
+        let outline_res = outline_slices_with_engine(
+            &engine,
+            &root,
+            Some(vec!["src/a.rs".to_string()]),
+            None,
+            None,
+            None,
+            Some(true),
+        )
+        .unwrap();
+        assert_eq!(outline_res["filesProcessed"], 1);
+        assert!(outline_res["text"].as_str().unwrap().contains("Alpha"));
+
+        let slice_res = outline_slices_with_engine(
+            &engine,
+            &root,
+            Some(vec!["src/a.rs".to_string()]),
+            Some(vec![json!({ "path": "src/b.rs", "ranges": [[2, 4]] })]),
+            Some(vec!["src/b.rs:1-2".to_string()]),
+            None,
+            Some(true),
+        )
+        .unwrap();
+        assert!(slice_res["filesProcessed"].as_u64().unwrap() >= 2);
+        let text = slice_res["text"].as_str().unwrap();
+        assert!(text.contains("Alpha"));
+        assert!(text.contains("line2"));
+
+        let traversal_path = outline_slices_with_engine(
+            &engine,
+            &root,
+            Some(vec!["../outside.rs".to_string()]),
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(traversal_path.is_err());
+
+        let traversal_range = outline_slices_with_engine(
+            &engine,
+            &root,
+            None,
+            None,
+            Some(vec!["../outside.rs:1-5".to_string()]),
+            None,
+            None,
+        );
+        assert!(traversal_range.is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -135,6 +135,7 @@ function findAmbiguousTerminalMatches(
 }
 
 const CONSULTATIVE_ACTION_TYPES = new Set([
+  'inspect_thread',
   'peek_changes',
   'peek_runs',
   'peek_agents',

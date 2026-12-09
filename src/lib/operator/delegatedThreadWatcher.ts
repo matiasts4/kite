@@ -8,10 +8,13 @@
 
 import * as ipc from '../ipc';
 import { listChatSummaries, loadChatThread } from '../ipc';
-import { ctxClient } from './context/ctxClient';
 import { recordDelegation } from './context/episodicMemory';
-import { upsertSubagentFinding } from './context/workingContext';
 import {
+  resolveWorkingContextScopeKey,
+  upsertSubagentFinding,
+} from './context/workingContext';
+import {
+  persistDualActionableFinding,
   readThreadFinalOutput,
   summarizeSubagentFindingsForVoice,
 } from './subagentReturnWatcher';
@@ -315,17 +318,19 @@ export function trackDelegatedThread(meta: TrackedDelegatedThreadMeta): void {
   }
   persistTrackedToStorage();
 
-  if (normalized.parentThreadId) {
-    upsertSubagentFinding(normalized.parentThreadId, {
-      subagentId: id,
-      role: resolveDisplayName(normalized),
-      provider: normalized.provider,
-      mode: normalized.oddMode ? 'odd' : 'execute',
-      status: 'running',
-      taskSummary: normalized.task || `${normalized.kind === 'agent' ? 'Agente' : 'Hilo'} ${resolveDisplayName(normalized)}`,
-      updatedAt: now,
-    });
-  }
+  const workingScopeKey = resolveWorkingContextScopeKey(
+    normalized.parentThreadId,
+    normalized.workspaceId
+  );
+  upsertSubagentFinding(workingScopeKey, {
+    subagentId: id,
+    role: resolveDisplayName(normalized),
+    provider: normalized.provider,
+    mode: normalized.oddMode ? 'odd' : 'execute',
+    status: 'running',
+    taskSummary: normalized.task || `${normalized.kind === 'agent' ? 'Agente' : 'Hilo'} ${resolveDisplayName(normalized)}`,
+    updatedAt: now,
+  });
 
   ensureFallbackPoll();
 }
@@ -412,33 +417,23 @@ export async function handleDelegatedThreadSettlementEvent(
       stopFallbackPollIfIdle();
     }
 
-    // 1. Store full output in local CCR & SharedContextStore for follow-up voice turns
-    const ccrHash = ctxClient.ccrStoreLocal(rawOutput || findingsSummary || speech);
-    void ctxClient
-      .sharePut(
-        `finding:${threadId}`,
-        `${findingsSummary || speech} <<ccr:${ccrHash}>>`,
-        {
-          scope: tracked.workspaceId ? 'project' : 'session',
-          scopeId: tracked.workspaceId || parentThreadId || 'argos-voice',
-          agent: displayName,
-        }
-      )
-      .catch(() => {});
-
-    // 2. Update live session Working Context so Argos remembers what the thread concluded
-    if (parentThreadId) {
-      upsertSubagentFinding(parentThreadId, {
-        subagentId: threadId,
-        role: displayName,
-        provider: tracked.provider,
-        mode: tracked.oddMode ? 'odd' : 'execute',
-        status,
-        taskSummary: tracked.task || `${tracked.kind === 'agent' ? 'Agente' : 'Hilo'} ${displayName}`,
-        findingsSummary: findingsSummary || speech,
-        updatedAt: now,
-      });
-    }
+    // 1 & 2. Dual persistence: full output in CCR + sharePut('finding:<id>') and actionable digest in WorkingContext
+    const taskSummary =
+      tracked.task || `${tracked.kind === 'agent' ? 'Agente' : 'Hilo'} ${displayName}`;
+    const { ccrHash, actionableDigest } = persistDualActionableFinding({
+      targetId: threadId,
+      role: displayName,
+      status,
+      taskSummary,
+      rawOutput,
+      findingsSummary,
+      speech,
+      provider: tracked.provider,
+      mode: tracked.oddMode ? 'odd' : 'execute',
+      workspaceId: tracked.workspaceId,
+      parentThreadId: parentThreadId || undefined,
+      now,
+    });
 
     // 3. Update workspace-scoped episodic DelegationLedger
     if (tracked.workspaceId) {
@@ -447,7 +442,7 @@ export async function handleDelegatedThreadSettlementEvent(
         name: displayName,
         provider: tracked.provider,
         resourceId: threadId,
-        taskSummary: tracked.task || `${tracked.kind === 'agent' ? 'Agente' : 'Hilo'} ${displayName}`,
+        taskSummary,
         status: status === 'waiting' ? 'waiting' : status === 'failed' ? 'failed' : 'completed',
         outcomeSummary: findingsSummary || speech,
         updatedAt: now,
@@ -492,6 +487,8 @@ export async function handleDelegatedThreadSettlementEvent(
               ...(tracked.provider ? { provider: tracked.provider } : {}),
               ...(tracked.oddMode ? { oddMode: true } : {}),
               parentThreadId,
+              actionableDigest,
+              ccrHash,
             },
           },
         ],

@@ -25,6 +25,7 @@ export const TOOL_SUITE_DEFINITIONS: Record<ToolSuiteId, readonly string[]> = {
   inspect: [
     'peek_work_status',
     'search_threads',
+    'inspect_thread',
     'peek_changes',
     'peek_runs',
     'peek_agents',
@@ -59,7 +60,7 @@ export const TOOL_SUITE_DEFINITIONS: Record<ToolSuiteId, readonly string[]> = {
 };
 
 const INSPECT_RE =
-  /\b(?:revisa|inspecciona|mira|ver|checa|check|diff|cambios|git|archivos?|archivo|c[oó]digo|runs?|ejecuci[oó]n|qu[eé]\s+pas[oó]|(?:c[oó]mo|qu[eé]\s+tal)\s+van?\s+(?:los\s+|las\s+|el\s+|la\s+)?(?:agentes?|subagentes?|hilos?|threads?|triads?|tareas?|terminales?|runs?|trabajo)|trabajando|corriendo|respondi[oó]|dijo|termin[oó]|esperando|pendiente|busca(?:r)?|encuentra|hallazgo|finding|ayer|anoche|recuerda|acuerdas|memoria|conversaci[oó]n|hilos?|threads?|triads?|estado)\b/i;
+  /\b(?:revisa|inspecciona|mira|ver|checa|check|diff|cambios|git|archivos?|archivo|c[oó]digo|runs?|ejecuci[oó]n|qu[eé]\s+pas[oó]|por\s+qu[eé]\s+fall[oó]|fall[oó]|error|(?:c[oó]mo|qu[eé]\s+tal)\s+van?\s+(?:los\s+|las\s+|el\s+|la\s+)?(?:agentes?|subagentes?|hilos?|threads?|triads?|tareas?|terminales?|runs?|trabajo)|trabajando|corriendo|respondi[oó]|dijo|termin[oó]|esperando|pendiente|busca(?:r)?|encuentra|hallazgo|finding|ayer|anoche|recuerda|acuerdas|memoria|conversaci[oó]n|hilos?|threads?|triads?|estado)\b/i;
 
 const ORCHESTRATION_RE =
   /\b(?:subagente|subagentes|swarm|enjambre|hilo|hilos|thread|threads|agente|agentes|delega|delegar|lanza|lanzar|prop[oó]n|propuesta|confirma|confirmar|cancela|cancelar|refina|odd|handoff|p[aá]sale|audita|auditar|refactor|implementa|construye|arregla|sugerencias?|aprueba|aprobar|descarta(?:r)?|acepta(?:r)?|responde(?:r)?|campa[nñ]as?|needs\s*you)\b/i;

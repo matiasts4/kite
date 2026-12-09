@@ -62,6 +62,41 @@ struct RemoteGatewayRuntime {
 }
 
 static RUNTIME: OnceLock<Arc<RemoteGatewayRuntime>> = OnceLock::new();
+static APP_LOCALE_IS_ES: AtomicBool = AtomicBool::new(false);
+
+pub fn normalize_app_locale(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "es" => Ok("es"),
+        "en" => Ok("en"),
+        _ => Err(format!("Unsupported locale '{raw}'. Expected 'es' or 'en'.")),
+    }
+}
+
+pub fn current_app_locale() -> String {
+    if APP_LOCALE_IS_ES.load(Ordering::Relaxed) {
+        "es".to_string()
+    } else {
+        "en".to_string()
+    }
+}
+
+pub(crate) fn update_app_locale_state(locale: &str) -> Result<(String, bool), String> {
+    let normalized = normalize_app_locale(locale)?;
+    let next_is_es = normalized == "es";
+    let prev_is_es = APP_LOCALE_IS_ES.swap(next_is_es, Ordering::SeqCst);
+    Ok((normalized.to_string(), prev_is_es != next_is_es))
+}
+
+pub fn set_app_locale(locale: &str, source: &str) -> Result<String, String> {
+    let (normalized, changed) = update_app_locale_state(locale)?;
+    if changed {
+        publish_remote_event(
+            "system.locale_changed",
+            json!({ "locale": normalized, "source": source }),
+        );
+    }
+    Ok(normalized)
+}
 
 fn runtime() -> &'static Arc<RemoteGatewayRuntime> {
     RUNTIME.get_or_init(|| {
@@ -110,6 +145,7 @@ fn ensure_realtime_event_bridge(rt: &RemoteGatewayRuntime) {
         ("kite:agent-campaigns-changed", "campaign.updated"),
         ("kite:agent-suggestions-changed", "agent.suggestions_updated"),
         ("kite:agent-items-changed", "agent.items_updated"),
+        ("voice:proactive-event", "voice.proactive_event"),
     ] {
         let bus = Arc::clone(&rt.events);
         let _id = app.listen(tauri_event, move |ev| {
@@ -459,4 +495,27 @@ pub async fn remote_argos_turn_reply(request_id: String, payload: Value) -> Resu
         return Err("requestId is required.".to_string());
     }
     Ok(runtime().events.resolve_argos_turn(id, payload))
+}
+
+#[tauri::command]
+pub async fn remote_set_app_locale(locale: String) -> Result<String, String> {
+    set_app_locale(&locale, "desktop")
+}
+
+#[tauri::command]
+pub async fn remote_publish_proactive_event(payload: Value) -> Result<bool, String> {
+    runtime().events.publish("voice.proactive_event", payload);
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn remote_proactive_resolve_reply(
+    request_id: String,
+    payload: Value,
+) -> Result<bool, String> {
+    let id = request_id.trim();
+    if id.is_empty() {
+        return Err("requestId is required.".to_string());
+    }
+    Ok(runtime().events.resolve_proactive_resolve(id, payload))
 }

@@ -33,6 +33,7 @@ import {
   type ConfirmProposalAction,
   type DraftStepInput,
   type Engine,
+  type InspectThreadAction,
   type OperatorContractAction,
   type PeekAgentsAction,
   type PeekChangesAction,
@@ -72,6 +73,7 @@ export const PEEK_ACTION_TYPES = new Set([
   'peek_agents',
   'peek_work_status',
   'search_threads',
+  'inspect_thread',
   'peek_files',
   'peek_search',
   'read_finding',
@@ -579,24 +581,354 @@ export async function executeSearchThreadsAction(
   };
 }
 
+export async function executeInspectThreadAction(
+  action: InspectThreadAction,
+  actionIdx: number = 0,
+  context?: TurnContext
+): Promise<ActionReceipt> {
+  let targetThreadId = action.threadId?.trim() || '';
+  const query = action.query?.trim() || '';
+
+  if (!targetThreadId && query) {
+    const searchRes = await searchWorkspaceThreads({
+      query,
+      workspaceId: context?.workspaceId,
+      allWorkspaces: Boolean(action.allWorkspaces),
+      includePreview: true,
+      limit: 5,
+    });
+    if (searchRes.matches.length === 0) {
+      const msg = `No encontré ningún hilo que coincida con "${query}".`;
+      return {
+        actionIdx,
+        type: 'inspect_thread',
+        ok: false,
+        summaryEs: msg,
+        spokenSummaryEs: msg,
+        data: { query, matches: [] },
+      };
+    }
+    const exactMatch = searchRes.matches.find(
+      (m) => m.title.trim().toLowerCase() === query.toLowerCase()
+    );
+    if (searchRes.matches.length > 1 && !exactMatch) {
+      const candidateTitles = searchRes.matches
+        .slice(0, 3)
+        .map((m) => m.title)
+        .join(', ');
+      const msg = `Encontré varios hilos posibles: ${candidateTitles}. Decime cuál querés que revise.`;
+      return {
+        actionIdx,
+        type: 'inspect_thread',
+        ok: true,
+        summaryEs: msg,
+        spokenSummaryEs: msg,
+        data: {
+          query,
+          ambiguous: true,
+          candidates: searchRes.matches.map((m) => ({
+            title: m.title,
+            status: m.status,
+            provider: m.provider,
+          })),
+        },
+      };
+    }
+    targetThreadId = (exactMatch ?? searchRes.matches[0]).id;
+  }
+
+  if (!targetThreadId) {
+    const msg = 'Decime qué hilo querés que revise.';
+    return {
+      actionIdx,
+      type: 'inspect_thread',
+      ok: false,
+      summaryEs: 'Falta threadId o query para inspeccionar el hilo.',
+      spokenSummaryEs: msg,
+    };
+  }
+
+  const maxTurns = Math.max(1, Math.min(12, action.maxTurns ?? 4));
+  const includeTools = action.includeTools !== false;
+  const includeSubagents = action.includeSubagents !== false;
+
+  let compact: ipc.CompactThreadInspection | null = null;
+  if (hasTauriRuntime() && typeof ipc.inspectChatThreadCompact === 'function') {
+    const { value, timedOut } = await withPeekTimeout<ipc.CompactThreadInspection | null>(
+      ipc.inspectChatThreadCompact({
+        threadId: targetThreadId,
+        maxTurns,
+        includeTools,
+        includeSubagents,
+      }),
+      PEEK_TIMEOUT_MS,
+      null
+    );
+    if (timedOut) {
+      const msg = 'La inspección profunda del hilo excedió el tiempo de espera.';
+      return {
+        actionIdx,
+        type: 'inspect_thread',
+        ok: true,
+        summaryEs: msg,
+        spokenSummaryEs: msg,
+        data: { threadId: targetThreadId, timedOut: true },
+      };
+    }
+    if (value && value.ok) {
+      compact = value;
+    }
+  }
+
+  if (!compact) {
+    // Fallback for Vitest / non-Tauri or when compact IPC is unavailable
+    let loadedThread: Awaited<ReturnType<typeof ipc.loadChatThread>> | null = null;
+    if (typeof ipc.loadChatThread === 'function') {
+      loadedThread = await ipc.loadChatThread(targetThreadId).catch(() => null);
+    }
+    const catalogEntry = !loadedThread
+      ? ((await fetchLiveChatCatalog().catch(() => ({ entries: [] }))).entries || []).find(
+          (t) => t.id === targetThreadId
+        ) ?? null
+      : null;
+    const contextThread = !loadedThread && !catalogEntry
+      ? context?.activeThreads?.find((t) => t.id === targetThreadId) ?? null
+      : null;
+    const source = (loadedThread ?? catalogEntry ?? contextThread) as Record<string, unknown> | null;
+    if (source) {
+      const items = Array.isArray(source.items) ? (source.items as Array<Record<string, unknown>>) : [];
+      const recentTurns = items
+        .filter((it) => {
+          const role = String(it.kind ?? it.role ?? '');
+          return (role === 'user' || role === 'assistant') && !it.internalDispatch && typeof it.text === 'string' && it.text.trim();
+        })
+        .slice(-maxTurns)
+        .map((it) => ({
+          role: String(it.kind ?? it.role ?? 'assistant'),
+          text: String(it.text ?? '').slice(0, 600),
+        }));
+      const failedTools = includeTools
+        ? items
+            .filter((it) => {
+              const kind = String(it.kind ?? '');
+              const st = String(it.status ?? '');
+              return kind === 'error' || st === 'failed' || st === 'error' || Boolean(it.error);
+            })
+            .slice(-8)
+            .map((it) => ({
+              name: String(it.toolName ?? it.name ?? it.title ?? 'tool'),
+              summary: String(it.summary ?? it.title ?? it.text ?? '').slice(0, 240),
+              error: String(it.error ?? it.errorMessage ?? it.text ?? '').slice(0, 320),
+            }))
+        : [];
+      const activeTools = includeTools
+        ? items
+            .filter((it) => {
+              const st = String(it.status ?? '');
+              return st === 'running' || st === 'pending' || st === 'waiting' || st === 'streaming';
+            })
+            .slice(-8)
+            .map((it) => ({
+              name: String(it.toolName ?? it.name ?? it.title ?? 'tool'),
+              status: String(it.status ?? 'running'),
+              summary: String(it.summary ?? it.title ?? it.text ?? '').slice(0, 240),
+            }))
+        : [];
+      const rawRuns = Array.isArray(source.subagentRuns) ? (source.subagentRuns as Array<Record<string, unknown>>) : [];
+      const subagentRuns = includeSubagents
+        ? rawRuns.slice(-12).map((r) => ({
+            id: String(r.subagentId ?? r.id ?? ''),
+            role: String(r.role ?? 'subagent'),
+            status: String(r.status ?? 'unknown'),
+            summary: String(r.summary ?? r.findingsSummary ?? r.prompt ?? '').slice(0, 240),
+            ...(typeof r.changedFilesCount === 'number' ? { changedFilesCount: r.changedFilesCount } : {}),
+          }))
+        : [];
+      const title = String(source.title ?? 'Chat');
+      const status = String(source.status ?? 'idle');
+      const pendingApproval = (source.pendingApproval as Record<string, unknown> | null) ?? null;
+      const pendingUserInput = (source.pendingUserInput as Record<string, unknown> | null) ?? null;
+      const needsYou = Boolean(pendingApproval || pendingUserInput || status === 'pendingApproval' || status === 'waiting');
+      compact = {
+        ok: true,
+        threadId: targetThreadId,
+        title,
+        status,
+        provider: String(source.provider ?? 'antigravity'),
+        model: typeof source.model === 'string' ? source.model : null,
+        workspaceId: typeof source.workspaceId === 'string' ? source.workspaceId : (context?.workspaceId ?? null),
+        pendingApproval,
+        pendingUserInput,
+        needsYou,
+        totalItems: items.length,
+        recentTurns,
+        failedTools,
+        activeTools,
+        subagentRuns,
+        fullDigest: `Thread: ${title} (status: ${status})\nRecent turns: ${recentTurns.map((t) => `[${t.role}] ${t.text}`).join('\n')}`,
+      };
+    }
+  }
+
+  if (!compact || !compact.ok) {
+    const msg = 'No pude cargar el detalle de ese hilo.';
+    return {
+      actionIdx,
+      type: 'inspect_thread',
+      ok: false,
+      summaryEs: compact?.error || msg,
+      spokenSummaryEs: msg,
+      data: { threadId: targetThreadId },
+    };
+  }
+
+  const title = compact.title || 'este hilo';
+  const status = compact.status || 'idle';
+  const digestText =
+    compact.fullDigest ||
+    `Thread: ${title} (${status})`;
+  const ccrHash = await ctxClient.ccrStoreLocal(digestText);
+  const shareKey = `finding:${targetThreadId}`;
+  const effectiveWorkspaceId = compact.workspaceId || context?.workspaceId;
+  if (effectiveWorkspaceId) {
+    await ctxClient.sharePut(shareKey, digestText, {
+      scope: 'project',
+      scopeId: effectiveWorkspaceId,
+    });
+  }
+  await ctxClient.sharePut(shareKey, digestText, { scope: 'session' });
+
+  const failedCount = compact.failedTools?.length ?? 0;
+  const activeCount = compact.activeTools?.length ?? 0;
+  const statusParts: string[] = [`El hilo "${title}" está en estado ${status}`];
+  if (compact.needsYou || compact.pendingApproval) {
+    statusParts.push('esperando tu aprobación o respuesta');
+  } else if (failedCount > 0) {
+    statusParts.push(`con falla en ${compact.failedTools![0].name}`);
+  } else if (activeCount > 0) {
+    statusParts.push(`con ${activeCount} ${activeCount === 1 ? 'herramienta activa' : 'herramientas activas'}`);
+  }
+  const spokenSummaryEs = `${statusParts.join(', ')}.`;
+
+  return {
+    actionIdx,
+    type: 'inspect_thread',
+    ok: true,
+    summaryEs: spokenSummaryEs,
+    spokenSummaryEs,
+    data: {
+      ...compact,
+      threadId: targetThreadId,
+      ccrHash,
+      shareKey,
+    },
+  };
+}
+
 export async function executePeekFilesAction(
   action: PeekFilesAction,
   actionIdx: number = 0,
   context?: TurnContext
 ): Promise<ActionReceipt> {
   const mode = action.mode || 'signatures';
-  const { value: compact, timedOut } = await withPeekTimeout(
-    ctxClient.readCompact(action.path, {
-      mode,
-      startLine: action.startLine,
-      endLine: action.endLine,
+  const rawPaths = [
+    ...(action.paths ?? []),
+    ...(action.path ? [action.path] : []),
+  ]
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const uniquePaths = Array.from(new Set(rawPaths));
+  const ranges = (action.ranges ?? []).map((r) => r.trim()).filter(Boolean);
+
+  if (uniquePaths.length === 0 && ranges.length === 0) {
+    const msg = 'Falta la ruta del archivo para inspeccionar.';
+    return {
+      actionIdx,
+      type: 'peek_files',
+      ok: false,
+      summaryEs: msg,
+      spokenSummaryEs: msg,
+    };
+  }
+
+  const primaryPath = uniquePaths[0] ?? ranges[0].split(':')[0] ?? 'archivo';
+  const fileLabel = uniquePaths.length > 1
+    ? `${uniquePaths.length} archivos`
+    : basenameOf(primaryPath);
+
+  const useSingleFull =
+    mode === 'full' && uniquePaths.length === 1 && ranges.length === 0 && !action.startLine;
+
+  if (useSingleFull) {
+    const { value: compact, timedOut } = await withPeekTimeout(
+      ctxClient.readCompact(primaryPath, {
+        mode: 'full',
+        startLine: action.startLine,
+        endLine: action.endLine,
+        workspaceId: context?.workspaceId,
+      }),
+      PEEK_TIMEOUT_MS,
+      { path: primaryPath, mode: 'full', content: '', source: 'fallback' as const }
+    );
+
+    if (timedOut) {
+      const msg = `La lectura rápida de ${fileLabel} excedió el presupuesto de tiempo.`;
+      return {
+        actionIdx,
+        type: 'peek_files',
+        ok: true,
+        summaryEs: msg,
+        spokenSummaryEs: msg,
+        data: { path: primaryPath, mode, content: '', timedOut: true },
+      };
+    }
+
+    const hasContent = Boolean(compact.content && compact.content.trim().length > 0);
+    const summaryEs = hasContent
+      ? `Inspeccioné ${fileLabel} en modo ${mode} (${compact.content.length} caracteres).`
+      : `No encontré contenido compacto disponible para ${fileLabel}.`;
+    const spokenSummaryEs = hasContent
+      ? `Ya revisé ${fileLabel} en modo ${mode}.`
+      : `No pude leer detalles de ${fileLabel} en este entorno.`;
+
+    return {
+      actionIdx,
+      type: 'peek_files',
+      ok: true,
+      summaryEs,
+      spokenSummaryEs,
+      data: compact,
+    };
+  }
+
+  const slices =
+    mode === 'lines' && uniquePaths.length > 0 && action.startLine
+      ? uniquePaths.map((p) => ({
+          path: p,
+          ranges: [[action.startLine!, action.endLine ?? action.startLine! + 60] as [number, number]],
+        }))
+      : undefined;
+
+  const { value: batched, timedOut } = await withPeekTimeout(
+    ctxClient.outlineSlices({
+      paths: slices ? undefined : uniquePaths,
+      slices,
+      lineRanges: ranges.length > 0 ? ranges : undefined,
       workspaceId: context?.workspaceId,
     }),
     PEEK_TIMEOUT_MS,
-    { path: action.path, mode, content: '', source: 'fallback' as const }
+    {
+      text: '',
+      filesProcessed: 0,
+      cacheHits: 0,
+      diffDeltas: 0,
+      rawBytes: 0,
+      deliveredBytes: 0,
+      elapsedMs: 0,
+      source: 'fallback' as const,
+    }
   );
 
-  const fileLabel = basenameOf(action.path);
   if (timedOut) {
     const msg = `La lectura rápida de ${fileLabel} excedió el presupuesto de tiempo.`;
     return {
@@ -605,13 +937,13 @@ export async function executePeekFilesAction(
       ok: true,
       summaryEs: msg,
       spokenSummaryEs: msg,
-      data: { path: action.path, mode, content: '', timedOut: true },
+      data: { path: primaryPath, paths: uniquePaths, mode, content: '', timedOut: true },
     };
   }
 
-  const hasContent = Boolean(compact.content && compact.content.trim().length > 0);
+  const hasContent = Boolean(batched.text && batched.text.trim().length > 0);
   const summaryEs = hasContent
-    ? `Inspeccioné ${fileLabel} en modo ${mode} (${compact.content.length} caracteres).`
+    ? `Inspeccioné ${fileLabel} en modo ${mode} (${batched.text.length} caracteres).`
     : `No encontré contenido compacto disponible para ${fileLabel}.`;
   const spokenSummaryEs = hasContent
     ? `Ya revisé ${fileLabel} en modo ${mode}.`
@@ -623,7 +955,16 @@ export async function executePeekFilesAction(
     ok: true,
     summaryEs,
     spokenSummaryEs,
-    data: compact,
+    data: {
+      path: primaryPath,
+      paths: uniquePaths,
+      mode,
+      content: batched.text,
+      filesProcessed: batched.filesProcessed,
+      cacheHits: batched.cacheHits,
+      diffDeltas: batched.diffDeltas,
+      source: batched.source,
+    },
   };
 }
 

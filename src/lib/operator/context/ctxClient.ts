@@ -80,6 +80,31 @@ export interface CtxReadCompactResult {
   source: 'tauri' | 'fallback';
 }
 
+export interface CtxOutlineSliceSpec {
+  path: string;
+  ranges: Array<[number, number]>;
+}
+
+export interface CtxOutlineSlicesOptions {
+  paths?: string[];
+  slices?: CtxOutlineSliceSpec[];
+  lineRanges?: string[];
+  maxBytes?: number;
+  workspaceId?: string;
+  fresh?: boolean;
+}
+
+export interface CtxOutlineSlicesResult {
+  text: string;
+  filesProcessed: number;
+  cacheHits: number;
+  diffDeltas: number;
+  rawBytes: number;
+  deliveredBytes: number;
+  elapsedMs: number;
+  source: 'tauri' | 'fallback';
+}
+
 export type CtxShareScope = 'session' | 'project' | 'global';
 
 export interface CtxSharePutOptions {
@@ -505,6 +530,105 @@ export class CtxClient {
       path: cleanPath,
       mode,
       content: localContent,
+      source: 'fallback',
+    };
+  }
+
+  public async outlineSlices(
+    opts: CtxOutlineSlicesOptions = {}
+  ): Promise<CtxOutlineSlicesResult> {
+    const cleanPaths = (opts.paths ?? []).map((p) => p.trim()).filter(Boolean);
+    const cleanSlices = (opts.slices ?? []).filter((s) => s.path?.trim() && s.ranges?.length);
+    const cleanLineRanges = (opts.lineRanges ?? []).map((r) => r.trim()).filter(Boolean);
+
+    if (
+      hasTauriRuntime() &&
+      (cleanPaths.length > 0 || cleanSlices.length > 0 || cleanLineRanges.length > 0)
+    ) {
+      try {
+        const res = await invokeCtxFlat<Partial<CtxOutlineSlicesResult> | null>('ctx_outline_slices', {
+          ...(cleanPaths.length > 0 ? { paths: cleanPaths } : {}),
+          ...(cleanSlices.length > 0 ? { slices: cleanSlices } : {}),
+          ...(cleanLineRanges.length > 0 ? { lineRanges: cleanLineRanges } : {}),
+          ...(typeof opts.maxBytes === 'number' ? { maxBytes: opts.maxBytes } : {}),
+          ...(opts.workspaceId ? { workspaceId: opts.workspaceId } : {}),
+          ...(typeof opts.fresh === 'boolean' ? { fresh: opts.fresh } : {}),
+        });
+        if (res && typeof res.text === 'string') {
+          return {
+            text: res.text,
+            filesProcessed: typeof res.filesProcessed === 'number' ? res.filesProcessed : cleanPaths.length + cleanSlices.length,
+            cacheHits: typeof res.cacheHits === 'number' ? res.cacheHits : 0,
+            diffDeltas: typeof res.diffDeltas === 'number' ? res.diffDeltas : 0,
+            rawBytes: typeof res.rawBytes === 'number' ? res.rawBytes : res.text.length,
+            deliveredBytes: typeof res.deliveredBytes === 'number' ? res.deliveredBytes : res.text.length,
+            elapsedMs: typeof res.elapsedMs === 'number' ? res.elapsedMs : 0,
+            source: 'tauri',
+          };
+        }
+      } catch {
+        // Fall back to readCompact / local fallback store
+      }
+    }
+
+    const sections: string[] = [];
+    const seenFiles = new Set<string>();
+
+    for (const p of cleanPaths) {
+      const normalized = p.replace(/\\/g, '/');
+      seenFiles.add(normalized);
+      const res = await this.readCompact(p, { mode: 'signatures', workspaceId: opts.workspaceId });
+      if (res.content) {
+        sections.push(`=== ${p} ===\n${res.content}`);
+      }
+    }
+
+    for (const spec of cleanSlices) {
+      const normalized = spec.path.replace(/\\/g, '/');
+      seenFiles.add(normalized);
+      for (const [startLine, endLine] of spec.ranges) {
+        const res = await this.readCompact(spec.path, {
+          mode: 'lines',
+          startLine,
+          endLine,
+          workspaceId: opts.workspaceId,
+        });
+        if (res.content) {
+          sections.push(`=== ${spec.path}:${startLine}-${endLine} ===\n${res.content}`);
+        }
+      }
+    }
+
+    for (const lr of cleanLineRanges) {
+      const lastColon = lr.lastIndexOf(':');
+      if (lastColon <= 0) continue;
+      const rawPath = lr.slice(0, lastColon).trim();
+      const rangeSpec = lr.slice(lastColon + 1).trim();
+      const [startStr, endStr] = rangeSpec.split(',')[0]?.split('-') ?? [];
+      const startLine = Number(startStr);
+      const endLine = Number(endStr);
+      if (!rawPath || !Number.isFinite(startLine) || !Number.isFinite(endLine)) continue;
+      seenFiles.add(rawPath.replace(/\\/g, '/'));
+      const res = await this.readCompact(rawPath, {
+        mode: 'lines',
+        startLine,
+        endLine,
+        workspaceId: opts.workspaceId,
+      });
+      if (res.content) {
+        sections.push(`=== ${rawPath}:${startLine}-${endLine} ===\n${res.content}`);
+      }
+    }
+
+    const text = sections.join('\n\n');
+    return {
+      text,
+      filesProcessed: seenFiles.size,
+      cacheHits: 0,
+      diffDeltas: 0,
+      rawBytes: text.length,
+      deliveredBytes: text.length,
+      elapsedMs: 0,
       source: 'fallback',
     };
   }

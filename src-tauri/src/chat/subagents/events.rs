@@ -960,7 +960,7 @@ pub(super) fn summarize_changed_files(items: &[Value]) -> Option<Value> {
     summarize_changed_files_from_items_and_runs(items, &[])
 }
 
-pub(super) fn summarize_changed_files_from_items_and_runs(
+pub(crate) fn summarize_changed_files_from_items_and_runs(
     items: &[Value],
     nested_runs: &[Value],
 ) -> Option<Value> {

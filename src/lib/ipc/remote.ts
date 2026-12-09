@@ -208,3 +208,36 @@ export async function replyRemoteArgosTurn(
     payload,
   });
 }
+
+/**
+ * Mirrors the active Desktop UI locale ('es' | 'en') to the Rust remote gateway state.
+ */
+export async function setRemoteAppLocale(locale: 'es' | 'en'): Promise<string> {
+  return invokeFlatCommand<string>('remote_set_app_locale', { locale });
+}
+
+/**
+ * Publishes a proactive Argos voice event to connected remote clients (`voice.proactive_event`).
+ */
+export async function publishRemoteProactiveEvent(
+  payload: Record<string, unknown>
+): Promise<boolean> {
+  return invokeFlatCommand<boolean>('remote_publish_proactive_event', { payload });
+}
+
+/**
+ * Sends the Desktop proactive-resolve outcome back to the pending remote RPC request.
+ */
+export async function replyRemoteProactiveResolve(
+  requestId: string,
+  payload: Record<string, unknown>
+): Promise<boolean> {
+  const trimmed = requestId.trim();
+  if (!trimmed) {
+    throw new Error('[IPC] replyRemoteProactiveResolve requires a non-empty requestId.');
+  }
+  return invokeFlatCommand<boolean>('remote_proactive_resolve_reply', {
+    requestId: trimmed,
+    payload,
+  });
+}

@@ -73,4 +73,10 @@ describe('toolSuites — Dynamic Intent Tool Pruning (S2/T2)', () => {
     expect(res.suites).toContain('tasks_routines');
     expect(res.tools.map((t) => t.function.name)).toContain('manage_tasks');
   });
+
+  it('includes inspect_thread in inspect suite for thread diagnosis queries', () => {
+    const res = classifyIntentSuites('qué pasó con el hilo de auth y por qué falló');
+    expect(res.suites).toContain('inspect');
+    expect(res.tools.map((t) => t.function.name)).toContain('inspect_thread');
+  });
 });

@@ -1,10 +1,11 @@
 use crate::remote::auth::now_unix_ms;
 use crate::remote::events::RemoteEventBus;
 use crate::remote::rpc::{blocking, opt_str, req_str, RpcContext, RpcError};
+use crate::voice_audio::capture::decode_wav_to_pcm16_mono;
 use crate::voice_audio::resampler::encode_pcm16_wav;
 use crate::voice_audio::stt_ws::{
     build_stt_ws_url, is_xai_streaming_stt_base_url, join_speech_partial, parse_stt_ws_frame,
-    SttWsFrame,
+    replay_pcm_to_stt_ws_chunked, split_pcm16_segments, SttWsFrame,
 };
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -23,14 +24,26 @@ use uuid::Uuid;
 
 const MAX_AUDIO_BYTES: usize = 15 * 1024 * 1024;
 const MAX_AUDIO_B64_LEN: usize = ((MAX_AUDIO_BYTES / 3) + 2) * 4;
+const MAX_STREAM_PCM_BYTES: usize = 32 * 1024 * 1024;
 const MAX_ACTIVE_STT_SESSIONS: usize = 4;
 const STT_SESSION_TTL: Duration = Duration::from_secs(120);
-const STT_SESSION_MAX_LIFETIME: Duration = Duration::from_secs(300);
+const STT_SESSION_MAX_LIFETIME: Duration = Duration::from_secs(1800);
 const STT_REAPER_INTERVAL: Duration = Duration::from_secs(15);
 const STT_WS_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
-const STT_WS_CHANNEL_CAPACITY: usize = 128;
+const STT_WS_CHANNEL_CAPACITY: usize = 512;
 const STT_MIN_FALLBACK_PCM_BYTES: usize = 1600;
-const STT_STOP_AWAIT_TIMEOUT_MS: u64 = 1800;
+const STT_STOP_AWAIT_TIMEOUT_MS: u64 = 7000;
+const STT_WS_SEGMENT_SOFT_LIMIT: Duration = Duration::from_secs(90);
+const STT_WS_SEGMENT_HARD_LIMIT: Duration = Duration::from_secs(120);
+const STT_WS_FLUSH_TIMEOUT_MS: u64 = 3500;
+const STT_WS_ROLLOVER_FLUSH_MS: u64 = 2500;
+const STT_WS_FLUSH_AFTER_FINAL_MS: u64 = 450;
+const STT_WS_FLUSH_MAX_MS: u64 = 6000;
+const STT_WS_OUT_FRAME_BYTES: usize = 6400; // 200 ms @ 16 kHz mono PCM16
+const STT_WS_MAX_RECONNECTS: usize = 6;
+const STT_WS_UNFINALIZED_CAP_BYTES: usize = 2 * 1024 * 1024;
+const STT_PARTIAL_EMIT_MIN_INTERVAL: Duration = Duration::from_millis(150);
+const STT_CLOUD_HTTP_TIMEOUT_SECS: u64 = 45;
 const ARGOS_TIMEOUT_SECS: u64 = 45;
 const DEFAULT_GROK_BASE_URL: &str = "https://api.x.ai/v1";
 const DEFAULT_GROK_MODEL: &str = "grok-voice-transcribe-2.0";
@@ -429,6 +442,29 @@ pub async fn handle_voice(ctx: &RpcContext, method: &str, params: Value) -> Resu
     }
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct SttSharedProgress {
+    pub(crate) committed_text: String,
+    pub(crate) interim_text: String,
+    pub(crate) committed_pcm_offset: usize,
+    pub(crate) first_gap_offset: Option<usize>,
+    pub(crate) degraded: bool,
+}
+
+impl SttSharedProgress {
+    fn snapshot_text(&self) -> String {
+        join_speech_partial(&self.committed_text, &self.interim_text)
+    }
+
+    fn record_gap(&mut self, offset: usize) {
+        self.degraded = true;
+        self.first_gap_offset = Some(match self.first_gap_offset {
+            Some(prev) => prev.min(offset),
+            None => offset,
+        });
+    }
+}
+
 pub(crate) struct SttLiveSession {
     created_at: Instant,
     last_activity: Instant,
@@ -438,6 +474,8 @@ pub(crate) struct SttLiveSession {
     sample_rate: u32,
     use_grok_ws: bool,
     pcm_buffer: Vec<u8>,
+    pcm_base_offset: usize,
+    progress: Arc<Mutex<SttSharedProgress>>,
     frame_tx: Option<mpsc::Sender<Vec<u8>>>,
     stop_tx: Option<watch::Sender<bool>>,
     ws_task: Option<tokio::task::JoinHandle<Result<String, String>>>,
@@ -455,6 +493,8 @@ impl SttLiveSession {
             sample_rate: 16000,
             use_grok_ws: false,
             pcm_buffer: Vec::new(),
+            pcm_base_offset: 0,
+            progress: Arc::new(Mutex::new(SttSharedProgress::default())),
             frame_tx: None,
             stop_tx: None,
             ws_task: None,
@@ -567,6 +607,7 @@ async fn handle_stt_start(ctx: &RpcContext, params: Value) -> Result<Value, RpcE
         && grok_key.is_some()
         && is_xai_streaming_stt_base_url(&settings.grok_base_url);
 
+    let progress = Arc::new(Mutex::new(SttSharedProgress::default()));
     let (frame_tx, stop_tx, ws_task) = if let Some(key) = grok_key.filter(|_| use_grok_ws) {
         let (tx, rx) = mpsc::channel::<Vec<u8>>(STT_WS_CHANNEL_CAPACITY);
         let (s_tx, s_rx) = watch::channel(false);
@@ -574,8 +615,22 @@ async fn handle_stt_start(ctx: &RpcContext, params: Value) -> Result<Value, RpcE
         let sid = session_id.clone();
         let base_url = settings.grok_base_url.clone();
         let ws_lang = lang.clone();
+        let shared = Arc::clone(&progress);
         let handle = tokio::spawn(async move {
-            run_grok_stt_ws_stream(events, sid, key, base_url, ws_lang, sample_rate, rx, s_rx).await
+            run_grok_stt_ws_stream_managed(
+                events,
+                sid,
+                key,
+                base_url,
+                ws_lang,
+                sample_rate,
+                rx,
+                s_rx,
+                shared,
+                STT_WS_SEGMENT_SOFT_LIMIT,
+                STT_WS_SEGMENT_HARD_LIMIT,
+            )
+            .await
         });
         (Some(tx), Some(s_tx), Some(handle))
     } else {
@@ -592,6 +647,8 @@ async fn handle_stt_start(ctx: &RpcContext, params: Value) -> Result<Value, RpcE
         sample_rate,
         use_grok_ws,
         pcm_buffer: Vec::new(),
+        pcm_base_offset: 0,
+        progress,
         frame_tx,
         stop_tx,
         ws_task,
@@ -647,7 +704,10 @@ async fn handle_stt_chunk(params: Value) -> Result<Value, RpcError> {
 
     let now = Instant::now();
     let mut expired_session: Option<SttLiveSession> = None;
-    let tx_res: Result<Option<mpsc::Sender<Vec<u8>>>, RpcError> = {
+    let mut deferred_send: Option<(mpsc::Sender<Vec<u8>>, Vec<u8>, Arc<Mutex<SttSharedProgress>>, usize)> = None;
+    let mut streaming_alive = false;
+
+    let res: Result<(), RpcError> = {
         let mut map = stt_live_sessions().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(sess) = map.get(&session_id) {
             if is_stt_session_expired(sess, now) {
@@ -658,15 +718,61 @@ async fn handle_stt_chunk(params: Value) -> Result<Value, RpcError> {
                 ))
             } else {
                 let sess = map.get_mut(&session_id).expect("session checked");
-                if sess.pcm_buffer.len().saturating_add(bytes.len()) > MAX_AUDIO_BYTES {
+
+                // Compact already-finalized head audio when a long streaming session exceeds 32 MiB.
+                if sess.pcm_buffer.len().saturating_add(bytes.len()) > MAX_STREAM_PCM_BYTES {
+                    let overlap_bytes = (sess.sample_rate as usize) * 4; // keep 2s safety overlap
+                    let safe_committed = {
+                        let p = sess.progress.lock().unwrap_or_else(|e| e.into_inner());
+                        let bound = match p.first_gap_offset {
+                            Some(gap) => p.committed_pcm_offset.min(gap),
+                            None => p.committed_pcm_offset,
+                        };
+                        bound.saturating_sub(overlap_bytes)
+                    };
+                    if safe_committed > sess.pcm_base_offset {
+                        let mut drain_len = (safe_committed - sess.pcm_base_offset)
+                            .min(sess.pcm_buffer.len());
+                        drain_len -= drain_len % 2;
+                        if drain_len > 0 {
+                            sess.pcm_buffer.drain(..drain_len);
+                            sess.pcm_base_offset = sess.pcm_base_offset.saturating_add(drain_len);
+                        }
+                    }
+                }
+
+                if sess.pcm_buffer.len().saturating_add(bytes.len()) > MAX_STREAM_PCM_BYTES {
                     Err(RpcError::new(
                         "payload_too_large",
-                        "Streaming audio buffer exceeds maximum 15 MiB limit.",
+                        "Streaming audio buffer exceeds maximum 32 MiB limit.",
                     ))
                 } else {
                     sess.last_activity = now;
+                    let chunk_start_offset = sess.pcm_base_offset.saturating_add(sess.pcm_buffer.len());
                     sess.pcm_buffer.extend_from_slice(&bytes);
-                    Ok(sess.frame_tx.clone())
+
+                    if let Some(ref tx) = sess.frame_tx {
+                        match tx.try_send(bytes) {
+                            Ok(()) => {
+                                streaming_alive = true;
+                            }
+                            Err(mpsc::error::TrySendError::Full(returned)) => {
+                                streaming_alive = true;
+                                deferred_send = Some((
+                                    tx.clone(),
+                                    returned,
+                                    Arc::clone(&sess.progress),
+                                    chunk_start_offset,
+                                ));
+                            }
+                            Err(mpsc::error::TrySendError::Closed(_)) => {
+                                streaming_alive = false;
+                                let mut p = sess.progress.lock().unwrap_or_else(|e| e.into_inner());
+                                p.record_gap(chunk_start_offset);
+                            }
+                        }
+                    }
+                    Ok(())
                 }
             }
         } else {
@@ -679,13 +785,28 @@ async fn handle_stt_chunk(params: Value) -> Result<Value, RpcError> {
     if let Some(old) = expired_session {
         abort_live_session(old);
     }
-    let tx_opt = tx_res?;
+    res?;
 
-    if let Some(tx) = tx_opt {
-        let _ = tx.try_send(bytes);
+    if let Some((tx, returned, progress, chunk_start_offset)) = deferred_send {
+        match tokio::time::timeout(Duration::from_secs(2), tx.send(returned)).await {
+            Ok(Ok(())) => {
+                streaming_alive = true;
+            }
+            _ => {
+                streaming_alive = false;
+                let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+                p.record_gap(chunk_start_offset);
+            }
+        }
     }
 
-    Ok(json!({ "ok": true }))
+    Ok(json!({ "ok": true, "streamingAlive": streaming_alive }))
+}
+
+fn pcm_bytes_to_i16(pcm: &[u8]) -> Vec<i16> {
+    pcm.chunks_exact(2)
+        .map(|c| i16::from_le_bytes([c[0], c[1]]))
+        .collect()
 }
 
 async fn handle_stt_stop(params: Value) -> Result<Value, RpcError> {
@@ -730,6 +851,8 @@ async fn handle_stt_stop(params: Value) -> Result<Value, RpcError> {
         let _ = tx.send(true);
     }
 
+    let mut ws_completed_cleanly = false;
+    let mut ws_returned_text = String::new();
     if let Some(mut task) = sess.ws_task.take() {
         match tokio::time::timeout(
             Duration::from_millis(STT_STOP_AWAIT_TIMEOUT_MS),
@@ -738,24 +861,8 @@ async fn handle_stt_stop(params: Value) -> Result<Value, RpcError> {
         .await
         {
             Ok(Ok(Ok(ws_text))) => {
-                let trimmed = ws_text.trim().to_string();
-                if !trimmed.is_empty() {
-                    let elapsed_ms = sess.created_at.elapsed().as_millis() as u64;
-                    let mut out = json!({
-                        "text": trimmed,
-                        "backend": "grok_stt",
-                        "durationMs": elapsed_ms,
-                    });
-                    apply_stage_latency(
-                        &mut out,
-                        &StageLatencyBreakdown {
-                            stt_ms: Some(elapsed_ms),
-                            total_ms: Some(elapsed_ms),
-                            ..Default::default()
-                        },
-                    );
-                    return Ok(out);
-                }
+                ws_completed_cleanly = true;
+                ws_returned_text = ws_text.trim().to_string();
             }
             Ok(Ok(Err(err))) => {
                 eprintln!("[remote::voice] streaming Grok WS STT failed: {err}");
@@ -766,56 +873,145 @@ async fn handle_stt_stop(params: Value) -> Result<Value, RpcError> {
             Err(_) => {
                 task.abort();
                 eprintln!(
-                    "[remote::voice] streaming Grok WS STT stop timed out after {STT_STOP_AWAIT_TIMEOUT_MS}ms"
+                    "[remote::voice] streaming Grok WS STT stop timed out after {STT_STOP_AWAIT_TIMEOUT_MS}ms; preserving committed prefix for tail replay"
                 );
             }
         }
     }
     drop(stop_tx);
 
-    if sess.pcm_buffer.len() >= STT_MIN_FALLBACK_PCM_BYTES {
-        let pcm = std::mem::take(&mut sess.pcm_buffer);
-        let rate = sess.sample_rate;
-        let wav_b64 = blocking(move || {
-            let samples: Vec<i16> = pcm
-                .chunks_exact(2)
-                .map(|c| i16::from_le_bytes([c[0], c[1]]))
-                .collect();
-            let wav_bytes = encode_pcm16_wav(&samples, rate);
-            BASE64.encode(wav_bytes)
-        })
-        .await?;
-        let lang_opt = (!sess.language.is_empty()).then_some(sess.language.as_str());
-        let (text, backend, fallback_stt_ms) = transcribe_audio_base64(
-            &wav_b64,
-            Some("audio/wav"),
-            lang_opt,
-            Some(sess.provider.as_str()),
+    let (shared_committed, shared_snapshot, committed_offset, first_gap_offset, degraded) = {
+        let p = sess.progress.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            p.committed_text.trim().to_string(),
+            p.snapshot_text().trim().to_string(),
+            p.committed_pcm_offset,
+            p.first_gap_offset,
+            p.degraded,
         )
-        .await?;
-        let total_ms = sess.created_at.elapsed().as_millis() as u64;
+    };
+
+    let total_stream_bytes = sess.pcm_base_offset.saturating_add(sess.pcm_buffer.len());
+    let best_stream_text = if !ws_returned_text.is_empty() {
+        ws_returned_text
+    } else {
+        shared_snapshot
+    };
+    let effective_committed_offset = match first_gap_offset {
+        Some(gap) => committed_offset.min(gap),
+        None => committed_offset,
+    };
+    let uncommitted_tail_bytes = total_stream_bytes.saturating_sub(effective_committed_offset);
+
+    if ws_completed_cleanly
+        && !degraded
+        && !best_stream_text.is_empty()
+        && uncommitted_tail_bytes < STT_MIN_FALLBACK_PCM_BYTES
+    {
+        let elapsed_ms = sess.created_at.elapsed().as_millis() as u64;
         let mut out = json!({
-            "text": text.trim(),
-            "backend": backend,
-            "durationMs": total_ms,
+            "text": best_stream_text,
+            "backend": "grok_stt",
+            "durationMs": elapsed_ms,
         });
-        if sess.use_grok_ws {
-            out["sttFallback"] = json!(true);
-        }
         apply_stage_latency(
             &mut out,
             &StageLatencyBreakdown {
-                stt_ms: Some(fallback_stt_ms),
-                total_ms: Some(total_ms),
+                stt_ms: Some(elapsed_ms),
+                total_ms: Some(elapsed_ms),
                 ..Default::default()
             },
         );
         return Ok(out);
     }
 
+    // Surgical tail-only (or full-buffer) recovery when streaming dropped, timed out, or had a gap.
+    if sess.pcm_buffer.len() >= STT_MIN_FALLBACK_PCM_BYTES {
+        let overlap_bytes = ((sess.sample_rate as usize) * 2).min(64_000); // 1s seam overlap
+        let replay_abs_start = if !shared_committed.is_empty() && effective_committed_offset > 0 {
+            effective_committed_offset
+                .saturating_sub(overlap_bytes)
+                .max(sess.pcm_base_offset)
+        } else {
+            sess.pcm_base_offset
+        };
+        let mut rel_start = replay_abs_start.saturating_sub(sess.pcm_base_offset);
+        rel_start -= rel_start % 2;
+
+        let tail_slice = if rel_start < sess.pcm_buffer.len() {
+            &sess.pcm_buffer[rel_start..]
+        } else {
+            &[]
+        };
+
+        if tail_slice.len() >= STT_MIN_FALLBACK_PCM_BYTES {
+            let tail_pcm = pcm_bytes_to_i16(tail_slice);
+            let rate = sess.sample_rate;
+            let lang_opt = (!sess.language.is_empty()).then_some(sess.language.as_str());
+            let fallback_started = Instant::now();
+            match transcribe_pcm16_samples(tail_pcm, rate, lang_opt, Some(sess.provider.as_str()))
+                .await
+            {
+                Ok((tail_text, backend)) => {
+                    let merged = if !shared_committed.is_empty() && replay_abs_start > sess.pcm_base_offset {
+                        join_speech_partial(&shared_committed, tail_text.trim())
+                    } else if !best_stream_text.is_empty() && tail_text.trim().is_empty() {
+                        best_stream_text.clone()
+                    } else {
+                        tail_text.trim().to_string()
+                    };
+                    let fallback_stt_ms = fallback_started.elapsed().as_millis() as u64;
+                    let total_ms = sess.created_at.elapsed().as_millis() as u64;
+                    let mut out = json!({
+                        "text": merged.trim(),
+                        "backend": backend,
+                        "durationMs": total_ms,
+                    });
+                    if sess.use_grok_ws {
+                        out["sttFallback"] = json!(true);
+                    }
+                    apply_stage_latency(
+                        &mut out,
+                        &StageLatencyBreakdown {
+                            stt_ms: Some(fallback_stt_ms),
+                            total_ms: Some(total_ms),
+                            ..Default::default()
+                        },
+                    );
+                    return Ok(out);
+                }
+                Err(err) => {
+                    if !best_stream_text.is_empty() {
+                        eprintln!(
+                            "[remote::voice] tail fallback failed ({}), returning preserved streamed transcript",
+                            err.message
+                        );
+                        let total_ms = sess.created_at.elapsed().as_millis() as u64;
+                        let mut out = json!({
+                            "text": best_stream_text,
+                            "backend": "grok_stt",
+                            "durationMs": total_ms,
+                            "sttPartialRecovery": true,
+                        });
+                        apply_stage_latency(
+                            &mut out,
+                            &StageLatencyBreakdown {
+                                stt_ms: Some(total_ms),
+                                total_ms: Some(total_ms),
+                                ..Default::default()
+                            },
+                        );
+                        return Ok(out);
+                    }
+                    return Err(err);
+                }
+            }
+        }
+    }
+
     let elapsed_ms = sess.created_at.elapsed().as_millis() as u64;
     let mut out = json!({
-        "text": "",
+        "text": best_stream_text,
         "backend": if sess.use_grok_ws { "grok_stt" } else { "offline_stt" },
         "durationMs": elapsed_ms,
     });
@@ -843,22 +1039,69 @@ fn publish_stt_partial(events: &RemoteEventBus, session_id: &str, text: &str, is
     }
 }
 
+async fn send_pcm_sliced<S>(write: &mut S, pcm: &[u8]) -> Result<(), String>
+where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    for slice in pcm.chunks(STT_WS_OUT_FRAME_BYTES) {
+        if !slice.is_empty()
+            && write
+                .send(Message::Binary(slice.to_vec()))
+                .await
+                .is_err()
+        {
+            return Err("STT WebSocket send interrupted".to_string());
+        }
+    }
+    Ok(())
+}
+
 async fn drain_and_send_audio_done<S>(
     frame_rx: &mut mpsc::Receiver<Vec<u8>>,
     write: &mut S,
+    sent_pcm_bytes: &mut usize,
+    unfinalized_pcm: &mut Vec<u8>,
 ) -> Result<(), String>
 where
     S: futures_util::Sink<Message> + Unpin,
 {
     while let Ok(pcm) = frame_rx.try_recv() {
-        if !pcm.is_empty() && write.send(Message::Binary(pcm)).await.is_err() {
-            return Err("STT WebSocket send interrupted".to_string());
+        if !pcm.is_empty() {
+            append_bounded_unfinalized(unfinalized_pcm, &pcm);
+            send_pcm_sliced(write, &pcm).await?;
+            *sent_pcm_bytes = sent_pcm_bytes.saturating_add(pcm.len());
         }
     }
     let _ = write
         .send(Message::Text(r#"{"type":"audio.done"}"#.to_string()))
         .await;
     Ok(())
+}
+
+fn append_bounded_unfinalized(buf: &mut Vec<u8>, chunk: &[u8]) {
+    if chunk.len() >= STT_WS_UNFINALIZED_CAP_BYTES {
+        buf.clear();
+        let mut tail_start = chunk.len() - STT_WS_UNFINALIZED_CAP_BYTES;
+        tail_start += tail_start % 2;
+        buf.extend_from_slice(&chunk[tail_start..]);
+        return;
+    }
+    if buf.len().saturating_add(chunk.len()) > STT_WS_UNFINALIZED_CAP_BYTES {
+        let mut drop_len = buf
+            .len()
+            .saturating_add(chunk.len())
+            .saturating_sub(STT_WS_UNFINALIZED_CAP_BYTES);
+        drop_len += drop_len % 2;
+        let clamped = drop_len.min(buf.len());
+        buf.drain(..clamped);
+    }
+    buf.extend_from_slice(chunk);
+}
+
+enum SegmentOutcome {
+    Finished,
+    Rollover,
+    UnexpectedClose(String),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -869,131 +1112,430 @@ pub(crate) async fn run_grok_stt_ws_stream(
     base_url: String,
     language: String,
     sample_rate: u32,
-    mut frame_rx: mpsc::Receiver<Vec<u8>>,
-    mut stop_rx: watch::Receiver<bool>,
+    frame_rx: mpsc::Receiver<Vec<u8>>,
+    stop_rx: watch::Receiver<bool>,
 ) -> Result<String, String> {
-    let ws_url = build_stt_ws_url(&base_url, &language, sample_rate);
-    let mut request = ws_url
-        .into_client_request()
-        .map_err(|e| format!("Invalid STT WebSocket URL: {e}"))?;
-    let auth_val = HeaderValue::from_str(&format!("Bearer {}", api_key.trim()))
-        .map_err(|e| format!("Invalid STT credential header: {e}"))?;
-    request.headers_mut().insert(AUTHORIZATION, auth_val);
-
-    let (ws_stream, _) = tokio::time::timeout(
-        Duration::from_secs(5),
-        tokio_tungstenite::connect_async(request),
+    let progress = Arc::new(Mutex::new(SttSharedProgress::default()));
+    run_grok_stt_ws_stream_managed(
+        events,
+        session_id,
+        api_key,
+        base_url,
+        language,
+        sample_rate,
+        frame_rx,
+        stop_rx,
+        progress,
+        STT_WS_SEGMENT_SOFT_LIMIT,
+        STT_WS_SEGMENT_HARD_LIMIT,
     )
     .await
-    .map_err(|_| "STT WebSocket connect timeout".to_string())?
-    .map_err(|e| format!("STT WebSocket handshake failed: {e}"))?;
+}
 
-    let (mut write, mut read) = ws_stream.split();
-    let mut final_transcript = String::new();
-    let mut interim_transcript = String::new();
-    let mut flushing = false;
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_grok_stt_ws_stream_managed(
+    events: Arc<RemoteEventBus>,
+    session_id: String,
+    api_key: String,
+    base_url: String,
+    language: String,
+    sample_rate: u32,
+    mut frame_rx: mpsc::Receiver<Vec<u8>>,
+    mut stop_rx: watch::Receiver<bool>,
+    progress: Arc<Mutex<SttSharedProgress>>,
+    segment_soft_limit: Duration,
+    segment_hard_limit: Duration,
+) -> Result<String, String> {
+    let ws_url = build_stt_ws_url(&base_url, &language, sample_rate);
+    let mut committed_transcript = String::new();
+    let mut unfinalized_pcm: Vec<u8> = Vec::new();
+    let mut sent_pcm_bytes: usize = 0;
     let mut rx_closed = false;
-    let flush_sleep = tokio::time::sleep(Duration::from_secs(3600));
-    tokio::pin!(flush_sleep);
-    let idle_sleep = tokio::time::sleep(STT_WS_IDLE_TIMEOUT);
-    tokio::pin!(idle_sleep);
-
-    if *stop_rx.borrow_and_update() {
-        drain_and_send_audio_done(&mut frame_rx, &mut write).await?;
-        flushing = true;
-        rx_closed = true;
-        flush_sleep
-            .as_mut()
-            .reset(tokio::time::Instant::now() + Duration::from_millis(1100));
-    }
+    let mut consecutive_failures: usize = 0;
+    let mut last_partial_emit_at: Option<Instant> = None;
+    let mut last_partial_emitted = String::new();
 
     loop {
-        tokio::select! {
-            changed = stop_rx.changed(), if !flushing => {
-                if changed.is_err() || *stop_rx.borrow_and_update() {
-                    drain_and_send_audio_done(&mut frame_rx, &mut write).await?;
+        let mut request = ws_url
+            .clone()
+            .into_client_request()
+            .map_err(|e| format!("Invalid STT WebSocket URL: {e}"))?;
+        let auth_val = HeaderValue::from_str(&format!("Bearer {}", api_key.trim()))
+            .map_err(|e| format!("Invalid STT credential header: {e}"))?;
+        request.headers_mut().insert(AUTHORIZATION, auth_val);
+
+        let connect_res = tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio_tungstenite::connect_async(request),
+        )
+        .await;
+
+        let ws_stream = match connect_res {
+            Ok(Ok((stream, _))) => stream,
+            Ok(Err(e)) => {
+                consecutive_failures += 1;
+                if consecutive_failures >= STT_WS_MAX_RECONNECTS || *stop_rx.borrow() {
+                    let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+                    p.degraded = true;
+                    return Err(format!("STT WebSocket handshake failed: {e}"));
+                }
+                tokio::time::sleep(Duration::from_millis((200 * consecutive_failures as u64).min(1000))).await;
+                continue;
+            }
+            Err(_) => {
+                consecutive_failures += 1;
+                if consecutive_failures >= STT_WS_MAX_RECONNECTS || *stop_rx.borrow() {
+                    let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+                    p.degraded = true;
+                    return Err("STT WebSocket connect timeout".to_string());
+                }
+                tokio::time::sleep(Duration::from_millis((200 * consecutive_failures as u64).min(1000))).await;
+                continue;
+            }
+        };
+
+        let (mut write, mut read) = ws_stream.split();
+        let segment_started_at = Instant::now();
+        let mut interim_transcript = String::new();
+        let mut flushing = false;
+        let mut rollover_flush = false;
+        let mut segment_received_any_frame = false;
+
+        // Replay unfinalized audio carried over from an unexpected mid-stream disconnect.
+        if !unfinalized_pcm.is_empty() {
+            if let Err(err) = send_pcm_sliced(&mut write, &unfinalized_pcm).await {
+                consecutive_failures += 1;
+                if consecutive_failures >= STT_WS_MAX_RECONNECTS || *stop_rx.borrow() {
+                    let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+                    p.degraded = true;
+                    return Err(err);
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                continue;
+            }
+        }
+
+        let flush_sleep = tokio::time::sleep(Duration::from_secs(3600));
+        tokio::pin!(flush_sleep);
+        let flush_hard_sleep = tokio::time::sleep(Duration::from_secs(3600));
+        tokio::pin!(flush_hard_sleep);
+        let idle_sleep = tokio::time::sleep(STT_WS_IDLE_TIMEOUT);
+        tokio::pin!(idle_sleep);
+        let hard_segment_sleep = tokio::time::sleep(segment_hard_limit);
+        tokio::pin!(hard_segment_sleep);
+
+        if *stop_rx.borrow_and_update() {
+            if let Err(err) = drain_and_send_audio_done(
+                &mut frame_rx,
+                &mut write,
+                &mut sent_pcm_bytes,
+                &mut unfinalized_pcm,
+            )
+            .await
+            {
+                let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+                p.degraded = true;
+                return Err(err);
+            }
+            flushing = true;
+            rx_closed = true;
+            let now = tokio::time::Instant::now();
+            flush_sleep
+                .as_mut()
+                .reset(now + Duration::from_millis(STT_WS_FLUSH_TIMEOUT_MS));
+            flush_hard_sleep
+                .as_mut()
+                .reset(now + Duration::from_millis(STT_WS_FLUSH_MAX_MS));
+        }
+
+        let outcome = loop {
+            tokio::select! {
+                changed = stop_rx.changed(), if !flushing => {
+                    if changed.is_err() || *stop_rx.borrow_and_update() {
+                        if let Err(err) = drain_and_send_audio_done(
+                            &mut frame_rx,
+                            &mut write,
+                            &mut sent_pcm_bytes,
+                            &mut unfinalized_pcm,
+                        ).await {
+                            break SegmentOutcome::UnexpectedClose(err);
+                        }
+                        flushing = true;
+                        rollover_flush = false;
+                        rx_closed = true;
+                        let now = tokio::time::Instant::now();
+                        flush_sleep
+                            .as_mut()
+                            .reset(now + Duration::from_millis(STT_WS_FLUSH_TIMEOUT_MS));
+                        flush_hard_sleep
+                            .as_mut()
+                            .reset(now + Duration::from_millis(STT_WS_FLUSH_MAX_MS));
+                    }
+                }
+                _ = &mut hard_segment_sleep, if !flushing => {
+                    // Proactive segment rollover before upstream single-stream duration limits or lag build up.
+                    let _ = write
+                        .send(Message::Text(r#"{"type":"audio.done"}"#.to_string()))
+                        .await;
                     flushing = true;
-                    rx_closed = true;
+                    rollover_flush = true;
+                    let now = tokio::time::Instant::now();
                     flush_sleep
                         .as_mut()
-                        .reset(tokio::time::Instant::now() + Duration::from_millis(1100));
+                        .reset(now + Duration::from_millis(STT_WS_ROLLOVER_FLUSH_MS));
+                    flush_hard_sleep
+                        .as_mut()
+                        .reset(now + Duration::from_millis(STT_WS_FLUSH_MAX_MS));
                 }
-            }
-            _ = &mut flush_sleep, if flushing => {
-                let _ = write.close().await;
-                break;
-            }
-            _ = &mut idle_sleep, if !flushing => {
-                let _ = write.close().await;
-                return Err("STT WebSocket idle timeout".to_string());
-            }
-            maybe_pcm = frame_rx.recv(), if !flushing && !rx_closed => {
-                match maybe_pcm {
-                    Some(pcm) => {
-                        idle_sleep
-                            .as_mut()
-                            .reset(tokio::time::Instant::now() + STT_WS_IDLE_TIMEOUT);
-                        if !pcm.is_empty() && write.send(Message::Binary(pcm)).await.is_err() {
-                            return Err("STT WebSocket send interrupted".to_string());
+                _ = &mut flush_sleep, if flushing => {
+                    let _ = write.close().await;
+                    break if rollover_flush {
+                        SegmentOutcome::Rollover
+                    } else {
+                        SegmentOutcome::Finished
+                    };
+                }
+                _ = &mut flush_hard_sleep, if flushing => {
+                    let _ = write.close().await;
+                    break if rollover_flush {
+                        SegmentOutcome::Rollover
+                    } else {
+                        SegmentOutcome::Finished
+                    };
+                }
+                _ = &mut idle_sleep, if !flushing => {
+                    let _ = write.close().await;
+                    break SegmentOutcome::UnexpectedClose("STT WebSocket idle timeout".to_string());
+                }
+                maybe_pcm = frame_rx.recv(), if !flushing && !rx_closed => {
+                    match maybe_pcm {
+                        Some(pcm) => {
+                            idle_sleep
+                                .as_mut()
+                                .reset(tokio::time::Instant::now() + STT_WS_IDLE_TIMEOUT);
+                            if !pcm.is_empty() {
+                                append_bounded_unfinalized(&mut unfinalized_pcm, &pcm);
+                                if let Err(err) = send_pcm_sliced(&mut write, &pcm).await {
+                                    break SegmentOutcome::UnexpectedClose(err);
+                                }
+                                sent_pcm_bytes = sent_pcm_bytes.saturating_add(pcm.len());
+                            }
+                        }
+                        None => {
+                            rx_closed = true;
+                            if *stop_rx.borrow() {
+                                let _ = write
+                                    .send(Message::Text(r#"{"type":"audio.done"}"#.to_string()))
+                                    .await;
+                                flushing = true;
+                                rollover_flush = false;
+                                let now = tokio::time::Instant::now();
+                                flush_sleep
+                                    .as_mut()
+                                    .reset(now + Duration::from_millis(STT_WS_FLUSH_TIMEOUT_MS));
+                                flush_hard_sleep
+                                    .as_mut()
+                                    .reset(now + Duration::from_millis(STT_WS_FLUSH_MAX_MS));
+                            }
                         }
                     }
-                    None => {
-                        rx_closed = true;
+                }
+                incoming = read.next() => {
+                    match incoming {
+                        Some(Ok(Message::Text(txt))) => {
+                            segment_received_any_frame = true;
+                            consecutive_failures = 0;
+                            idle_sleep
+                                .as_mut()
+                                .reset(tokio::time::Instant::now() + STT_WS_IDLE_TIMEOUT);
+                            match parse_stt_ws_frame(&txt) {
+                                SttWsFrame::Error(err_msg) => {
+                                    let _ = write.close().await;
+                                    break SegmentOutcome::UnexpectedClose(err_msg);
+                                }
+                                SttWsFrame::Done { text } => {
+                                    let had_new_text = text.is_some() || !interim_transcript.is_empty();
+                                    if let Some(t) = text {
+                                        committed_transcript = join_speech_partial(&committed_transcript, &t);
+                                    } else if !interim_transcript.is_empty() {
+                                        committed_transcript = join_speech_partial(&committed_transcript, &interim_transcript);
+                                    }
+                                    interim_transcript.clear();
+                                    unfinalized_pcm.clear();
+                                    {
+                                        let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+                                        p.committed_text = committed_transcript.clone();
+                                        p.interim_text.clear();
+                                        p.committed_pcm_offset = sent_pcm_bytes;
+                                    }
+                                    if had_new_text {
+                                        last_partial_emitted = committed_transcript.clone();
+                                        last_partial_emit_at = Some(Instant::now());
+                                        publish_stt_partial(&events, &session_id, &committed_transcript, true);
+                                    }
+                                    let _ = write.close().await;
+                                    if rollover_flush {
+                                        break SegmentOutcome::Rollover;
+                                    } else if flushing || rx_closed || *stop_rx.borrow() {
+                                        break SegmentOutcome::Finished;
+                                    } else {
+                                        // Upstream closed this segment proactively (e.g. max utterance duration);
+                                        // seamlessly continue streaming on a fresh segment!
+                                        break SegmentOutcome::Rollover;
+                                    }
+                                }
+                                SttWsFrame::Transcript { text, is_final: true } => {
+                                    committed_transcript = join_speech_partial(&committed_transcript, &text);
+                                    interim_transcript.clear();
+                                    unfinalized_pcm.clear();
+                                    {
+                                        let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+                                        p.committed_text = committed_transcript.clone();
+                                        p.interim_text.clear();
+                                        p.committed_pcm_offset = sent_pcm_bytes;
+                                    }
+                                    last_partial_emitted = committed_transcript.clone();
+                                    last_partial_emit_at = Some(Instant::now());
+                                    publish_stt_partial(&events, &session_id, &committed_transcript, true);
+                                    if flushing {
+                                        flush_sleep
+                                            .as_mut()
+                                            .reset(tokio::time::Instant::now() + Duration::from_millis(STT_WS_FLUSH_AFTER_FINAL_MS));
+                                    } else if segment_started_at.elapsed() >= segment_soft_limit {
+                                        // Natural sentence pause past soft limit -> graceful zero-cut rollover.
+                                        let _ = write
+                                            .send(Message::Text(r#"{"type":"audio.done"}"#.to_string()))
+                                            .await;
+                                        flushing = true;
+                                        rollover_flush = true;
+                                        let now = tokio::time::Instant::now();
+                                        flush_sleep
+                                            .as_mut()
+                                            .reset(now + Duration::from_millis(STT_WS_ROLLOVER_FLUSH_MS));
+                                        flush_hard_sleep
+                                            .as_mut()
+                                            .reset(now + Duration::from_millis(STT_WS_FLUSH_MAX_MS));
+                                    }
+                                }
+                                SttWsFrame::Transcript { text, is_final: false } => {
+                                    interim_transcript = text;
+                                    let combined = join_speech_partial(&committed_transcript, &interim_transcript);
+                                    {
+                                        let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+                                        p.interim_text = interim_transcript.clone();
+                                    }
+                                    let now = Instant::now();
+                                    let should_emit = combined != last_partial_emitted
+                                        && last_partial_emit_at
+                                            .map(|t| now.saturating_duration_since(t) >= STT_PARTIAL_EMIT_MIN_INTERVAL)
+                                            .unwrap_or(true);
+                                    if should_emit {
+                                        last_partial_emitted = combined.clone();
+                                        last_partial_emit_at = Some(now);
+                                        publish_stt_partial(&events, &session_id, &combined, false);
+                                    }
+                                    if flushing {
+                                        flush_sleep
+                                            .as_mut()
+                                            .reset(tokio::time::Instant::now() + Duration::from_millis(1200));
+                                    }
+                                }
+                                SttWsFrame::Ignore => {}
+                            }
+                        }
+                        Some(Ok(Message::Close(_))) | None => {
+                            if flushing {
+                                break if rollover_flush {
+                                    SegmentOutcome::Rollover
+                                } else {
+                                    SegmentOutcome::Finished
+                                };
+                            }
+                            // Upstream closed BEFORE stop was requested -> reconnect transparently!
+                            break SegmentOutcome::UnexpectedClose(
+                                "STT WebSocket closed unexpectedly before stop".to_string(),
+                            );
+                        }
+                        Some(Err(err)) => {
+                            break SegmentOutcome::UnexpectedClose(format!(
+                                "STT WebSocket read failed: {err}"
+                            ));
+                        }
+                        _ => {}
                     }
                 }
             }
-            incoming = read.next() => {
-                match incoming {
-                    Some(Ok(Message::Text(txt))) => {
-                        idle_sleep
-                            .as_mut()
-                            .reset(tokio::time::Instant::now() + STT_WS_IDLE_TIMEOUT);
-                        match parse_stt_ws_frame(&txt) {
-                            SttWsFrame::Error(err_msg) => {
-                                let _ = write.close().await;
-                                return Err(err_msg);
-                            }
-                            SttWsFrame::Done { text } => {
-                                let had_new_text = text.is_some() || !interim_transcript.is_empty();
-                                if let Some(t) = text {
-                                    final_transcript = join_speech_partial(&final_transcript, &t);
-                                } else if !interim_transcript.is_empty() {
-                                    final_transcript = join_speech_partial(&final_transcript, &interim_transcript);
-                                }
-                                interim_transcript.clear();
-                                if had_new_text {
-                                    publish_stt_partial(&events, &session_id, &final_transcript, true);
-                                }
-                                let _ = write.close().await;
-                                break;
-                            }
-                            SttWsFrame::Transcript { text, is_final: true } => {
-                                final_transcript = join_speech_partial(&final_transcript, &text);
-                                interim_transcript.clear();
-                                publish_stt_partial(&events, &session_id, &final_transcript, true);
-                                if flushing {
-                                    flush_sleep
-                                        .as_mut()
-                                        .reset(tokio::time::Instant::now() + Duration::from_millis(250));
-                                }
-                            }
-                            SttWsFrame::Transcript { text, is_final: false } => {
-                                interim_transcript = text;
-                                let combined = join_speech_partial(&final_transcript, &interim_transcript);
-                                publish_stt_partial(&events, &session_id, &combined, false);
-                            }
-                            SttWsFrame::Ignore => {}
-                        }
-                    }
-                    Some(Ok(Message::Close(_))) | None => break,
-                    Some(Err(err)) => return Err(format!("STT WebSocket read failed: {err}")),
-                    _ => {}
+        };
+
+        match outcome {
+            SegmentOutcome::Finished => {
+                if !interim_transcript.is_empty() {
+                    committed_transcript =
+                        join_speech_partial(&committed_transcript, &interim_transcript);
+                    interim_transcript.clear();
                 }
+                {
+                    let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+                    p.committed_text = committed_transcript.clone();
+                    p.interim_text.clear();
+                    p.committed_pcm_offset = sent_pcm_bytes;
+                }
+                return Ok(committed_transcript);
+            }
+            SegmentOutcome::Rollover => {
+                if !interim_transcript.is_empty() {
+                    committed_transcript =
+                        join_speech_partial(&committed_transcript, &interim_transcript);
+                    interim_transcript.clear();
+                    unfinalized_pcm.clear();
+                    let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+                    p.committed_text = committed_transcript.clone();
+                    p.interim_text.clear();
+                    p.committed_pcm_offset = sent_pcm_bytes;
+                }
+                consecutive_failures = 0;
+                // If user stopped during rollover and no further PCM is queued, finish immediately.
+                if (*stop_rx.borrow() || rx_closed) && frame_rx.is_empty() {
+                    return Ok(committed_transcript);
+                }
+                continue;
+            }
+            SegmentOutcome::UnexpectedClose(reason) => {
+                // If we have no unfinalized PCM to replay, salvage any interim text before reconnecting.
+                if unfinalized_pcm.is_empty() && !interim_transcript.is_empty() {
+                    committed_transcript =
+                        join_speech_partial(&committed_transcript, &interim_transcript);
+                    interim_transcript.clear();
+                    let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+                    p.committed_text = committed_transcript.clone();
+                    p.interim_text.clear();
+                    p.committed_pcm_offset = sent_pcm_bytes;
+                }
+
+                if *stop_rx.borrow() && frame_rx.is_empty() && unfinalized_pcm.is_empty() {
+                    return Ok(committed_transcript);
+                }
+
+                if segment_received_any_frame {
+                    consecutive_failures = 1;
+                } else {
+                    consecutive_failures += 1;
+                }
+
+                if consecutive_failures >= STT_WS_MAX_RECONNECTS {
+                    let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+                    p.degraded = true;
+                    return Err(reason);
+                }
+                eprintln!(
+                    "[remote::voice] upstream STT WS dropped mid-session ({reason}); reconnecting segment (attempt {consecutive_failures}/{STT_WS_MAX_RECONNECTS}, replay={}B)",
+                    unfinalized_pcm.len()
+                );
+                tokio::time::sleep(Duration::from_millis((200 * consecutive_failures as u64).min(1000))).await;
+                continue;
             }
         }
     }
-
-    Ok(join_speech_partial(&final_transcript, &interim_transcript))
 }
 
 fn resample_pcm16_le(bytes: &[u8], src_rate: u32, dst_rate: u32) -> Vec<u8> {
@@ -1444,6 +1986,200 @@ async fn transcribe_openai_stt(
     Ok(extract_stt_transcript(&body))
 }
 
+async fn transcribe_grok_stt_chunked(
+    client: &reqwest::Client,
+    api_key: &str,
+    settings: &DesktopVoiceSettings,
+    bytes: &[u8],
+    ext: &str,
+    safe_mime: &str,
+    lang: &str,
+) -> Result<String, RpcError> {
+    if bytes.len() > 44 && bytes.starts_with(b"RIFF") {
+        if let Ok(pcm16) = decode_wav_to_pcm16_mono(bytes, 16_000) {
+            let segments = split_pcm16_segments(&pcm16, 16_000, 45, 1);
+            if segments.len() > 1 {
+                let mut stitched = String::new();
+                let seg_wavs: Vec<Vec<u8>> = segments
+                    .into_iter()
+                    .map(|seg| encode_pcm16_wav(&seg, 16_000))
+                    .collect();
+                let results: Vec<Result<String, RpcError>> = futures_util::stream::iter(seg_wavs)
+                    .map(|wav| async move {
+                        transcribe_grok_stt(client, api_key, settings, &wav, "wav", "audio/wav", lang).await
+                    })
+                    .buffered(2)
+                    .collect()
+                    .await;
+                for res in results {
+                    let part = res?;
+                    if !part.trim().is_empty() {
+                        stitched = join_speech_partial(&stitched, part.trim());
+                    }
+                }
+                return Ok(stitched);
+            }
+        }
+    }
+    transcribe_grok_stt(client, api_key, settings, bytes, ext, safe_mime, lang).await
+}
+
+async fn transcribe_openai_stt_chunked(
+    client: &reqwest::Client,
+    api_key: &str,
+    bytes: &[u8],
+    ext: &str,
+    safe_mime: &str,
+    lang: &str,
+) -> Result<String, RpcError> {
+    if bytes.len() > 44 && bytes.starts_with(b"RIFF") {
+        if let Ok(pcm16) = decode_wav_to_pcm16_mono(bytes, 16_000) {
+            let segments = split_pcm16_segments(&pcm16, 16_000, 45, 1);
+            if segments.len() > 1 {
+                let mut stitched = String::new();
+                let seg_wavs: Vec<Vec<u8>> = segments
+                    .into_iter()
+                    .map(|seg| encode_pcm16_wav(&seg, 16_000))
+                    .collect();
+                let results: Vec<Result<String, RpcError>> = futures_util::stream::iter(seg_wavs)
+                    .map(|wav| async move {
+                        transcribe_openai_stt(client, api_key, &wav, "wav", "audio/wav", lang).await
+                    })
+                    .buffered(2)
+                    .collect()
+                    .await;
+                for res in results {
+                    let part = res?;
+                    if !part.trim().is_empty() {
+                        stitched = join_speech_partial(&stitched, part.trim());
+                    }
+                }
+                return Ok(stitched);
+            }
+        }
+    }
+    transcribe_openai_stt(client, api_key, bytes, ext, safe_mime, lang).await
+}
+
+async fn transcribe_pcm16_samples(
+    pcm_samples: Vec<i16>,
+    sample_rate: u32,
+    language: Option<&str>,
+    stt_provider: Option<&str>,
+) -> Result<(String, &'static str), RpcError> {
+    let provider = normalize_stt_provider(stt_provider)?;
+    let lang = language.unwrap_or("").trim().to_string();
+
+    let (settings, grok_key, openai_key) = blocking(|| {
+        (
+            DesktopVoiceSettings::load(),
+            resolve_grok_stt_key(),
+            resolve_openai_stt_key(),
+        )
+    })
+    .await?;
+
+    let build_client = || {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(STT_CLOUD_HTTP_TIMEOUT_SECS))
+            .build()
+            .map_err(|e| RpcError::internal(format!("HTTP client error: {e}")))
+    };
+
+    let mut last_cloud_err: Option<RpcError> = None;
+
+    if provider == "grok" || provider == "auto" {
+        if let Some(ref key) = grok_key {
+            if is_xai_streaming_stt_base_url(&settings.grok_base_url) {
+                match replay_pcm_to_stt_ws_chunked(
+                    key,
+                    &settings.grok_base_url,
+                    &lang,
+                    sample_rate,
+                    &pcm_samples,
+                )
+                .await
+                {
+                    Ok(text) => return Ok((text, "grok_stt")),
+                    Err(err) => {
+                        let rpc_err = RpcError::new("stt_failed", format!("Grok WS STT replay failed: {err}"));
+                        if provider == "grok" {
+                            return Err(rpc_err);
+                        }
+                        last_cloud_err = Some(rpc_err);
+                    }
+                }
+            } else {
+                let pcm_for_wav = pcm_samples.clone();
+                let wav_bytes = blocking(move || encode_pcm16_wav(&pcm_for_wav, sample_rate)).await?;
+                let client = build_client()?;
+                match transcribe_grok_stt_chunked(&client, key, &settings, &wav_bytes, "wav", "audio/wav", &lang).await {
+                    Ok(text) => return Ok((text, "grok_stt")),
+                    Err(err) if provider == "grok" => return Err(err),
+                    Err(err) => last_cloud_err = Some(err),
+                }
+            }
+        } else if provider == "grok" {
+            return Err(RpcError::new(
+                "stt_unavailable",
+                "Grok STT key is not configured.",
+            ));
+        }
+    }
+
+    let wav_bytes = blocking(move || encode_pcm16_wav(&pcm_samples, sample_rate)).await?;
+
+    if provider == "openai" || provider == "auto" {
+        if let Some(ref key) = openai_key {
+            let client = build_client()?;
+            match transcribe_openai_stt_chunked(&client, key, &wav_bytes, "wav", "audio/wav", &lang).await {
+                Ok(text) => return Ok((text, "openai_stt")),
+                Err(err) if provider == "openai" => return Err(err),
+                Err(err) => last_cloud_err = Some(err),
+            }
+        } else if provider == "openai" {
+            return Err(RpcError::new(
+                "stt_unavailable",
+                "OpenAI STT key is not configured.",
+            ));
+        }
+    }
+
+    let preferred_offline = settings
+        .offline_stt_engine
+        .clone()
+        .filter(|e| !e.eq_ignore_ascii_case("auto"));
+    let offline = blocking(move || {
+        let engines = crate::voice_audio::offline_stt::probe_local_engines(None, None);
+        if !engines.iter().any(|e| e.available) {
+            return Err(
+                "No cloud STT key (xAI/OpenAI) configured and no offline Whisper/Parakeet engine ready."
+                    .to_string(),
+            );
+        }
+        crate::voice_audio::offline_stt::transcribe_wav_offline(
+            &wav_bytes,
+            preferred_offline.as_deref(),
+            None,
+            None,
+            &lang,
+        )
+    })
+    .await?;
+
+    match offline {
+        Ok(text) => Ok((text, "offline_stt")),
+        Err(err) => {
+            if provider == "auto" {
+                if let Some(cloud_err) = last_cloud_err {
+                    return Err(cloud_err);
+                }
+            }
+            Err(RpcError::new("stt_unavailable", err))
+        }
+    }
+}
+
 async fn transcribe_audio_base64(
     raw_b64: &str,
     mime_type: Option<&str>,
@@ -1467,7 +2203,7 @@ async fn transcribe_audio_base64(
 
     let build_client = || {
         reqwest::Client::builder()
-            .timeout(Duration::from_secs(25))
+            .timeout(Duration::from_secs(STT_CLOUD_HTTP_TIMEOUT_SECS))
             .build()
             .map_err(|e| RpcError::internal(format!("HTTP client error: {e}")))
     };
@@ -1476,11 +2212,75 @@ async fn transcribe_audio_base64(
 
     if provider == "grok" || provider == "auto" {
         if let Some(ref key) = grok_key {
-            let client = build_client()?;
-            match transcribe_grok_stt(&client, key, &settings, &bytes, ext, safe_mime, &lang).await {
-                Ok(text) => return Ok((text, "grok_stt", started.elapsed().as_millis() as u64)),
-                Err(err) if provider == "grok" => return Err(err),
-                Err(err) => last_cloud_err = Some(err),
+            if is_xai_streaming_stt_base_url(&settings.grok_base_url) {
+                // xAI /v1/stt is WebSocket-only (HTTP REST returns 404). Replay decoded PCM16
+                // in pause-aware 45 s overlapping windows directly over WSS.
+                let pcm_for_ws = if bytes.len() > 44 && bytes.starts_with(b"RIFF") {
+                    let wav_clone = bytes.clone();
+                    blocking(move || decode_wav_to_pcm16_mono(&wav_clone, 16_000)).await?
+                } else {
+                    let raw_clone = bytes.clone();
+                    let ext_owned = ext.to_string();
+                    blocking(move || {
+                        let wav = transcode_audio_to_wav_ffmpeg(&raw_clone, &ext_owned)?;
+                        decode_wav_to_pcm16_mono(&wav, 16_000)
+                    })
+                    .await?
+                };
+                match pcm_for_ws {
+                    Ok(pcm16) => {
+                        match replay_pcm_to_stt_ws_chunked(
+                            key,
+                            &settings.grok_base_url,
+                            &lang,
+                            16_000,
+                            &pcm16,
+                        )
+                        .await
+                        {
+                            Ok(text) => {
+                                return Ok((text, "grok_stt", started.elapsed().as_millis() as u64))
+                            }
+                            Err(err) => {
+                                let rpc_err = RpcError::new(
+                                    "stt_failed",
+                                    format!("Grok WS STT replay failed: {err}"),
+                                );
+                                if provider == "grok" {
+                                    return Err(rpc_err);
+                                }
+                                last_cloud_err = Some(rpc_err);
+                            }
+                        }
+                    }
+                    Err(decode_err) => {
+                        // Fall back to HTTP multipart only when local PCM decode/ffmpeg is unavailable.
+                        let client = build_client()?;
+                        match transcribe_grok_stt_chunked(
+                            &client, key, &settings, &bytes, ext, safe_mime, &lang,
+                        )
+                        .await
+                        {
+                            Ok(text) => {
+                                return Ok((text, "grok_stt", started.elapsed().as_millis() as u64))
+                            }
+                            Err(http_err) if provider == "grok" => {
+                                return Err(RpcError::new(
+                                    "stt_failed",
+                                    format!("{} ({decode_err})", http_err.message),
+                                ));
+                            }
+                            Err(http_err) => last_cloud_err = Some(http_err),
+                        }
+                    }
+                }
+            } else {
+                let client = build_client()?;
+                match transcribe_grok_stt_chunked(&client, key, &settings, &bytes, ext, safe_mime, &lang).await {
+                    Ok(text) => return Ok((text, "grok_stt", started.elapsed().as_millis() as u64)),
+                    Err(err) if provider == "grok" => return Err(err),
+                    Err(err) => last_cloud_err = Some(err),
+                }
             }
         } else if provider == "grok" {
             return Err(RpcError::new(
@@ -1493,7 +2293,7 @@ async fn transcribe_audio_base64(
     if provider == "openai" || provider == "auto" {
         if let Some(ref key) = openai_key {
             let client = build_client()?;
-            match transcribe_openai_stt(&client, key, &bytes, ext, safe_mime, &lang).await {
+            match transcribe_openai_stt_chunked(&client, key, &bytes, ext, safe_mime, &lang).await {
                 Ok(text) => return Ok((text, "openai_stt", started.elapsed().as_millis() as u64)),
                 Err(err) if provider == "openai" => return Err(err),
                 Err(err) => last_cloud_err = Some(err),
@@ -1740,8 +2540,11 @@ mod tests {
         let now = Instant::now();
         let mut map = HashMap::new();
         let mut trickled = SttLiveSession::dummy_for_test(now - Duration::from_secs(5));
-        trickled.created_at = now - Duration::from_secs(305);
+        trickled.created_at = now - STT_SESSION_MAX_LIFETIME - Duration::from_secs(5);
         map.insert("long-lived".to_string(), trickled);
+        let mut three_min = SttLiveSession::dummy_for_test(now - Duration::from_secs(5));
+        three_min.created_at = now - Duration::from_secs(210);
+        map.insert("three-min".to_string(), three_min);
         map.insert(
             "fresh".to_string(),
             SttLiveSession::dummy_for_test(now - Duration::from_secs(5)),
@@ -1750,7 +2553,217 @@ mod tests {
         let evicted = prune_stt_sessions(&mut map, now);
         assert_eq!(evicted.len(), 1);
         assert!(!map.contains_key("long-lived"));
+        assert!(map.contains_key("three-min"));
         assert!(map.contains_key("fresh"));
+    }
+
+    #[tokio::test]
+    async fn grok_ws_stream_reconnects_after_unexpected_mid_stream_close_and_replays_unfinalized_audio() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let conns = Arc::new(AtomicUsize::new(0));
+        let conns_srv = Arc::clone(&conns);
+
+        let server_task = tokio::spawn(async move {
+            // Connection 1: transcribes first part, receives unfinalized audio, then abruptly closes.
+            let (stream1, _) = listener.accept().await.unwrap();
+            conns_srv.fetch_add(1, Ordering::SeqCst);
+            let ws1 = tokio_tungstenite::accept_async(stream1).await.unwrap();
+            let (mut tx1, mut rx1) = ws1.split();
+            let mut conn1_bytes = 0usize;
+            if let Some(Ok(Message::Binary(b))) = rx1.next().await {
+                conn1_bytes += b.len();
+            }
+            tx1.send(Message::Text(
+                r#"{"type":"transcript","text":"primera parte","is_final":true}"#.to_string(),
+            ))
+            .await
+            .unwrap();
+            if let Some(Ok(Message::Binary(b))) = rx1.next().await {
+                conn1_bytes += b.len();
+            }
+            // Drop without Done (simulates upstream ~2-3 min connection drop mid-utterance)
+            let _ = tx1.close().await;
+
+            // Connection 2: receives replayed unfinalized audio + trailing audio + audio.done.
+            let (stream2, _) = listener.accept().await.unwrap();
+            conns_srv.fetch_add(1, Ordering::SeqCst);
+            let ws2 = tokio_tungstenite::accept_async(stream2).await.unwrap();
+            let (mut tx2, mut rx2) = ws2.split();
+            let mut conn2_bytes = 0usize;
+            while let Some(Ok(msg)) = rx2.next().await {
+                match msg {
+                    Message::Binary(b) => conn2_bytes += b.len(),
+                    Message::Text(t) if t.contains(r#""type":"audio.done""#) => {
+                        tx2.send(Message::Text(
+                            r#"{"type":"transcript","text":"segunda parte y final","is_final":true}"#
+                                .to_string(),
+                        ))
+                        .await
+                        .unwrap();
+                        tx2.send(Message::Text(r#"{"type":"Done"}"#.to_string()))
+                            .await
+                            .unwrap();
+                        break;
+                    }
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+            (conn1_bytes, conn2_bytes)
+        });
+
+        let events = RemoteEventBus::new();
+        let (frame_tx, frame_rx) = mpsc::channel::<Vec<u8>>(32);
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let progress = Arc::new(Mutex::new(SttSharedProgress::default()));
+        let base_url = format!("http://{addr}/v1");
+
+        let task = tokio::spawn(run_grok_stt_ws_stream_managed(
+            Arc::clone(&events),
+            "sess-reconnect-1".to_string(),
+            "xai-test-key".to_string(),
+            base_url,
+            "es".to_string(),
+            16_000,
+            frame_rx,
+            stop_rx,
+            Arc::clone(&progress),
+            Duration::from_secs(90),
+            Duration::from_secs(120),
+        ));
+
+        // Chunk 1 -> finalized on conn 1
+        frame_tx.send(vec![1u8; 400]).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        // Chunk 2 -> sent on conn 1 right before abrupt drop -> must be replayed on conn 2!
+        frame_tx.send(vec![2u8; 600]).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        // Chunk 3 -> arrives after reconnect on conn 2
+        frame_tx.send(vec![3u8; 500]).await.unwrap();
+        drop(frame_tx);
+        stop_tx.send(true).unwrap();
+
+        let final_text = tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("stream task finishes")
+            .unwrap()
+            .expect("reconnect succeeds");
+        let (conn1_bytes, conn2_bytes) = tokio::time::timeout(Duration::from_secs(5), server_task)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(conns.load(Ordering::SeqCst), 2);
+        assert_eq!(conn1_bytes, 1000);
+        // Conn 2 MUST receive replayed chunk 2 (600B) + chunk 3 (500B) = 1100B!
+        assert_eq!(conn2_bytes, 1100);
+        assert_eq!(final_text, "primera parte segunda parte y final");
+        let snap = progress.lock().unwrap();
+        assert_eq!(snap.committed_pcm_offset, 1500);
+        assert!(!snap.degraded);
+    }
+
+    #[tokio::test]
+    async fn grok_ws_stream_rolls_over_proactively_past_soft_limit_without_losing_audio() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let conns = Arc::new(AtomicUsize::new(0));
+        let conns_srv = Arc::clone(&conns);
+        let (conn1_tx, conn1_rx) = tokio::sync::oneshot::channel::<()>();
+        let (conn2_tx, conn2_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let server_task = tokio::spawn(async move {
+            let mut conn_notifiers = [Some(conn1_tx), Some(conn2_tx)];
+            for idx in 0..2 {
+                let (stream, _) = listener.accept().await.unwrap();
+                conns_srv.fetch_add(1, Ordering::SeqCst);
+                let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                if let Some(tx) = conn_notifiers[idx].take() {
+                    let _ = tx.send(());
+                }
+                let (mut tx, mut rx) = ws.split();
+                let mut sent_first_final = false;
+                while let Some(Ok(msg)) = rx.next().await {
+                    match msg {
+                        Message::Binary(_) if !sent_first_final => {
+                            sent_first_final = true;
+                            let text = if idx == 0 { "segmento uno" } else { "segmento dos" };
+                            tx.send(Message::Text(
+                                json!({ "type": "transcript", "text": text, "is_final": true })
+                                    .to_string(),
+                            ))
+                            .await
+                            .unwrap();
+                        }
+                        Message::Text(t) if t.contains(r#""type":"audio.done""#) => {
+                            tx.send(Message::Text(r#"{"type":"Done"}"#.to_string()))
+                                .await
+                                .unwrap();
+                            break;
+                        }
+                        Message::Close(_) => break,
+                        _ => {}
+                    }
+                }
+            }
+        });
+
+        let events = RemoteEventBus::new();
+        let (frame_tx, frame_rx) = mpsc::channel::<Vec<u8>>(32);
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let progress = Arc::new(Mutex::new(SttSharedProgress::default()));
+        let base_url = format!("http://{addr}/v1");
+
+        let task = tokio::spawn(run_grok_stt_ws_stream_managed(
+            Arc::clone(&events),
+            "sess-rollover-1".to_string(),
+            "xai-test-key".to_string(),
+            base_url,
+            "es".to_string(),
+            16_000,
+            frame_rx,
+            stop_rx,
+            Arc::clone(&progress),
+            Duration::from_millis(200),
+            Duration::from_secs(5),
+        ));
+
+        tokio::time::timeout(Duration::from_secs(2), conn1_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        // Ensure connection 1 exceeds its soft limit before is_final triggers graceful rollover.
+        tokio::time::sleep(Duration::from_millis(230)).await;
+        frame_tx.send(vec![7u8; 400]).await.unwrap();
+
+        // Wait deterministically for connection 2 to open after rollover.
+        tokio::time::timeout(Duration::from_secs(2), conn2_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        frame_tx.send(vec![8u8; 400]).await.unwrap();
+        drop(frame_tx);
+        stop_tx.send(true).unwrap();
+
+        let text = tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), server_task)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(conns.load(Ordering::SeqCst), 2);
+        assert_eq!(text, "segmento uno segmento dos");
     }
 
     #[tokio::test]

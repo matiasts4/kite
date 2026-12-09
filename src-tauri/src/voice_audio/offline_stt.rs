@@ -200,6 +200,76 @@ where
     result.map(|txt| txt.trim().to_string())
 }
 
+pub fn estimate_wav_duration_secs(wav_bytes: &[u8]) -> f64 {
+    if wav_bytes.len() <= 44 || &wav_bytes[0..4] != b"RIFF" || &wav_bytes[8..12] != b"WAVE" {
+        return wav_bytes.len().saturating_sub(44) as f64 / 32_000.0;
+    }
+    let mut offset = 12usize;
+    let mut byte_rate = 0u32;
+    let mut data_bytes = 0usize;
+    while offset + 8 <= wav_bytes.len() {
+        let id = &wav_bytes[offset..offset + 4];
+        let len = u32::from_le_bytes([
+            wav_bytes[offset + 4],
+            wav_bytes[offset + 5],
+            wav_bytes[offset + 6],
+            wav_bytes[offset + 7],
+        ]) as usize;
+        let data_start = offset + 8;
+        let data_end = data_start.saturating_add(len).min(wav_bytes.len());
+        if id == b"fmt " && data_end.saturating_sub(data_start) >= 16 {
+            byte_rate = u32::from_le_bytes([
+                wav_bytes[data_start + 8],
+                wav_bytes[data_start + 9],
+                wav_bytes[data_start + 10],
+                wav_bytes[data_start + 11],
+            ]);
+        } else if id == b"data" {
+            data_bytes = data_end.saturating_sub(data_start);
+            break;
+        }
+        let next = data_start.saturating_add(len).saturating_add(len % 2);
+        if next <= offset {
+            break;
+        }
+        offset = next;
+    }
+    if byte_rate > 0 && data_bytes > 0 {
+        data_bytes as f64 / byte_rate as f64
+    } else {
+        wav_bytes.len().saturating_sub(44) as f64 / 32_000.0
+    }
+}
+
+pub fn offline_stt_timeout_for_duration(duration_secs: f64) -> Duration {
+    let safe_secs = if duration_secs.is_finite() && duration_secs > 0.0 {
+        duration_secs
+    } else {
+        10.0
+    };
+    let budget = (safe_secs * 2.0 + 20.0).clamp(25.0, 180.0);
+    Duration::from_secs_f64(budget)
+}
+
+fn run_offline_stt_single(
+    wav_bytes: &[u8],
+    engine_id: &str,
+    bin: &str,
+    model: &str,
+    language: &str,
+) -> Result<String, String> {
+    let timeout = offline_stt_timeout_for_duration(estimate_wav_duration_secs(wav_bytes));
+    transcribe_wav_offline_with_runner(wav_bytes, engine_id, bin, model, language, |prog, args| {
+        let out = crate::hidden_exec::run(prog, args, timeout)
+            .map_err(|e| format!("Error ejecutando STT offline: {e}"))?;
+        if !out.success() {
+            let err_txt = String::from_utf8_lossy(&out.stderr);
+            return Err(format!("STT offline falló: {}", err_txt.trim()));
+        }
+        Ok(out.stdout_lossy())
+    })
+}
+
 pub fn transcribe_wav_offline(
     wav_bytes: &[u8],
     preferred_engine: Option<&str>,
@@ -223,15 +293,25 @@ pub fn transcribe_wav_offline(
         .as_deref()
         .ok_or_else(|| "Falta ruta del modelo STT local.".to_string())?;
 
-    transcribe_wav_offline_with_runner(wav_bytes, &selected.id, bin, model, language, |prog, args| {
-        let out = crate::hidden_exec::run(prog, args, Duration::from_secs(20))
-            .map_err(|e| format!("Error ejecutando STT offline: {e}"))?;
-        if !out.success() {
-            let err_txt = String::from_utf8_lossy(&out.stderr);
-            return Err(format!("STT offline falló: {}", err_txt.trim()));
+    let duration_secs = estimate_wav_duration_secs(wav_bytes);
+    if duration_secs > 50.0 {
+        if let Ok(pcm16) = crate::voice_audio::capture::decode_wav_to_pcm16_mono(wav_bytes, 16_000) {
+            let segments = crate::voice_audio::stt_ws::split_pcm16_segments(&pcm16, 16_000, 45, 1);
+            if segments.len() > 1 {
+                let mut combined = String::new();
+                for seg in segments {
+                    let seg_wav = crate::voice_audio::resampler::encode_pcm16_wav(&seg, 16_000);
+                    let part = run_offline_stt_single(&seg_wav, &selected.id, bin, model, language)?;
+                    if !part.trim().is_empty() {
+                        combined = crate::voice_audio::stt_ws::join_speech_partial(&combined, part.trim());
+                    }
+                }
+                return Ok(combined);
+            }
         }
-        Ok(out.stdout_lossy())
-    })
+    }
+
+    run_offline_stt_single(wav_bytes, &selected.id, bin, model, language)
 }
 
 #[cfg(test)]
@@ -276,5 +356,16 @@ mod tests {
 
         assert_eq!(out, "hola kite");
         assert!(!captured_wav_path.unwrap().exists());
+    }
+
+    #[test]
+    fn estimates_wav_duration_and_scales_offline_timeout_for_long_clips() {
+        let samples = vec![0i16; 16_000 * 180]; // 3 minutes at 16 kHz mono
+        let wav = crate::voice_audio::resampler::encode_pcm16_wav(&samples, 16_000);
+        let dur = estimate_wav_duration_secs(&wav);
+        assert!((dur - 180.0).abs() < 0.05, "expected ~180s, got {dur}");
+        assert_eq!(offline_stt_timeout_for_duration(2.0), Duration::from_secs(25));
+        assert_eq!(offline_stt_timeout_for_duration(45.0), Duration::from_secs(110));
+        assert_eq!(offline_stt_timeout_for_duration(180.0), Duration::from_secs(180));
     }
 }

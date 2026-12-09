@@ -1,7 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { resetAppLocaleForTests } from '../../../lib/i18n';
 import { effortBarHeights, resolveEffortGlyph } from './effortGlyph';
 
 describe('resolveEffortGlyph', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests('en');
+  });
+
+  afterEach(() => {
+    resetAppLocaleForTests();
+  });
+
   it('fills rising bars up to the selected ordinary level', () => {
     const glyph = resolveEffortGlyph(['low', 'medium', 'high', 'max'], 'medium');
     expect(glyph.disabled).toBe(false);

@@ -3000,7 +3000,7 @@ fn agent_audit_log_records_thread_memory_routine_teammate_dispatch_and_policy_de
     }));
     assert_eq!(routine_denied["exit"], 1);
 
-    // 4. teammate -> policy ask without active interactive thread session -> denied
+    // 4. teammate (mutating) -> policy ask without active interactive thread session -> denied
     let teammate_asked = execute_argv_envelope(&json!({
         "id": "aud-teammate-1",
         "agentId": &restricted_id,

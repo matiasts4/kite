@@ -43,6 +43,7 @@ import {
   liveActivityRowIndex,
   liveThoughtLine,
   reasoningPreviewRemainder,
+  resolveWorkItemAnswerMeta,
   sanitizeAssistantProtocolText,
   userMessageFolds,
   visibleAssistantText,
@@ -365,6 +366,39 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
   // User row: no "You" or timestamp header
   if (item.kind === 'user') {
     if (isInternalDispatchItem(item)) return null;
+    const workItemAnswer = resolveWorkItemAnswerMeta(item);
+    if (workItemAnswer) {
+      return (
+        <motion.article
+          className="chat-turn chat-turn--work-item-answer"
+          data-testid="chat-work-item-answer-chip"
+          data-message-id={item.id}
+          data-work-item-id={workItemAnswer.itemId || undefined}
+          initial={enter ? { opacity: 0, y: 4 } : false}
+          animate={{ opacity: 1, y: 0 }}
+          transition={tweens.reveal}
+        >
+          <div className="chat-work-item-answer-chip">
+            <span className="chat-work-item-answer-chip__icon" aria-hidden="true">
+              <CheckIcon size={12} />
+            </span>
+            <span className="chat-work-item-answer-chip__eyebrow">
+              {t('workItemDecisionRecorded')}
+            </span>
+            {workItemAnswer.title && (
+              <span className="chat-work-item-answer-chip__title">
+                {workItemAnswer.title}
+              </span>
+            )}
+            {workItemAnswer.decisionLabel && (
+              <span className="chat-work-item-answer-chip__decision">
+                {workItemAnswer.decisionLabel}
+              </span>
+            )}
+          </div>
+        </motion.article>
+      );
+    }
     const isLong = userMessageFolds(displayedUserText);
     const cleanUserTextForActions = parsedSwarmCommand
       ? `${parsedSwarmCommand.command} ${parsedSwarmCommand.goal}`.trim()
@@ -843,6 +877,16 @@ function areChatItemsVisuallyEqual(prev: ChatItemWithMcpApp, next: ChatItemWithM
     }
   }
   if (prev.swarmMeta !== next.swarmMeta) return false;
+  if (prev.workItemAnswer !== next.workItemAnswer) {
+    if (!prev.workItemAnswer || !next.workItemAnswer) return false;
+    if (
+      prev.workItemAnswer.itemId !== next.workItemAnswer.itemId ||
+      prev.workItemAnswer.title !== next.workItemAnswer.title ||
+      prev.workItemAnswer.decisionLabel !== next.workItemAnswer.decisionLabel
+    ) {
+      return false;
+    }
+  }
   if (prev.mcpApp !== next.mcpApp) {
     if (!prev.mcpApp || !next.mcpApp) return false;
     if (

@@ -66,6 +66,18 @@ function formatBriefingError(err: unknown, t: TranslateFn): string {
   return t('errorUnexpected');
 }
 
+function formatUpdatedAt(ts: number, t: TranslateFn): string {
+  if (!ts) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return t('suggestionsUpdatedJustNow');
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return t('suggestionsUpdatedMinutesAgo', { count: diffMin });
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return t('suggestionsUpdatedHoursAgo', { count: diffHr });
+  const diffDays = Math.floor(diffHr / 24);
+  return t('suggestionsUpdatedDaysAgo', { count: diffDays });
+}
+
 export const AgentProactiveBriefing: React.FC<AgentProactiveBriefingProps> = ({
   agentId,
   agentName,
@@ -104,7 +116,11 @@ export const AgentProactiveBriefing: React.FC<AgentProactiveBriefingProps> = ({
           ? suggestionsRes.suggestions
               .filter((s) => s.status === 'pending')
               .slice()
-              .sort((a, b) => (b.createdAtUnixMs ?? 0) - (a.createdAtUnixMs ?? 0))
+              .sort(
+                (a, b) =>
+                  (b.updatedAtUnixMs ?? b.createdAtUnixMs ?? 0) -
+                  (a.updatedAtUnixMs ?? a.createdAtUnixMs ?? 0),
+              )
           : [];
         setNeedsYouItems(nextItems);
         setSuggestions(nextSuggestions);
@@ -532,6 +548,15 @@ export const AgentProactiveBriefing: React.FC<AgentProactiveBriefingProps> = ({
                       <span className="agent-proactive-card__eyebrow">
                         {t('suggestionsProposalBadge')}
                       </span>
+                      {suggestion.updatedAtUnixMs &&
+                      suggestion.updatedAtUnixMs > suggestion.createdAtUnixMs ? (
+                        <span
+                          className="agent-proactive-card__eyebrow"
+                          data-testid={`briefing-suggestion-updated-${suggestion.id}`}
+                        >
+                          · {formatUpdatedAt(suggestion.updatedAtUnixMs, t)}
+                        </span>
+                      ) : null}
                     </span>
                     <div className="agent-proactive-card__head-links">
                       <button

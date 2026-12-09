@@ -733,15 +733,151 @@ pub(super) fn is_coordinator_busy(coord_tid: &str) -> bool {
         })
 }
 
-pub(super) fn format_posts(posts: &[&SwarmBoardPost]) -> String {
+pub(super) fn swarm_context_engine() -> Option<Arc<kite_ctx::ContextEngine>> {
+    if cfg!(test) && std::env::var_os(kite_ctx::ENV_DB_PATH).is_none() {
+        static TEST_FALLBACK: OnceLock<Option<Arc<kite_ctx::ContextEngine>>> = OnceLock::new();
+        TEST_FALLBACK
+            .get_or_init(|| kite_ctx::ContextEngine::open_in_memory().ok().map(Arc::new))
+            .clone()
+    } else {
+        crate::context_monitor::shared_context_engine().ok()
+    }
+}
+
+fn store_ccr_and_marker(
+    engine: Option<&kite_ctx::ContextEngine>,
+    original: &str,
+    strategy: &str,
+) -> Option<String> {
+    let eng = engine?;
+    let trimmed = original.trim();
+    if trimmed.is_empty() || kite_ctx::CcrStore::is_bare_marker(trimmed) {
+        return None;
+    }
+    eng.ccr()
+        .put(original, "", strategy, "runtime:swarm_board")
+        .ok()
+        .map(|hash| format!("<<ccr:{hash}>>"))
+}
+
+fn budget_single_post_text(
+    text: &str,
+    max_post_bytes: usize,
+    engine: Option<&kite_ctx::ContextEngine>,
+) -> (String, bool) {
+    let trimmed = text.trim();
+    let looks_json = (trimmed.starts_with('{') && trimmed.ends_with('}'))
+        || (trimmed.starts_with('[') && trimmed.ends_with(']'));
+
+    let mut candidate = if looks_json && text.len() > 512 {
+        if let Some(eng) = engine {
+            match kite_ctx::SmartCrusher::default().crush(text, Some(eng.ccr())) {
+                Ok(crushed) if crushed.output.len() < text.len() => crushed.output,
+                _ => text.to_string(),
+            }
+        } else {
+            text.to_string()
+        }
+    } else {
+        text.to_string()
+    };
+
+    let mut changed = candidate.len() < text.len();
+    if candidate.len() > max_post_bytes {
+        let lower = text.to_ascii_lowercase();
+        let head_ratio = if lower.contains("error")
+            || lower.contains("[blocked]")
+            || lower.contains("[stall]")
+            || lower.contains("failed")
+        {
+            kite_ctx::FAILURE_HEAD_RATIO
+        } else {
+            kite_ctx::GENERAL_HEAD_RATIO
+        };
+        let marker = if candidate.contains("<<ccr:") {
+            None
+        } else {
+            store_ccr_and_marker(engine, text, "head_tail")
+        };
+        candidate = kite_ctx::truncate_utf8_head_tail(
+            &candidate,
+            max_post_bytes,
+            head_ratio,
+            marker.as_deref(),
+        );
+        changed = true;
+    }
+
+    (candidate, changed)
+}
+
+pub(super) fn format_posts_with_engine(
+    posts: &[&SwarmBoardPost],
+    max_total_bytes: usize,
+    engine: Option<&kite_ctx::ContextEngine>,
+) -> String {
     if posts.is_empty() {
         return "(no matching swarm board posts)".to_string();
     }
-    posts
+
+    let raw_joined = posts
         .iter()
         .map(|p| format!("#{} [#{}] @{}: {}", p.seq, p.channel, p.author, p.text))
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n");
+
+    let per_post_cap = max_total_bytes.saturating_sub(256).max(512);
+    let mut any_changed = false;
+    let lines: Vec<String> = posts
+        .iter()
+        .map(|p| {
+            let (budgeted_text, changed) = budget_single_post_text(&p.text, per_post_cap, engine);
+            if changed {
+                any_changed = true;
+            }
+            format!("#{} [#{}] @{}: {}", p.seq, p.channel, p.author, budgeted_text)
+        })
+        .collect();
+
+    let mut joined = lines.join("\n");
+    if joined.len() > max_total_bytes {
+        let marker = store_ccr_and_marker(engine, &raw_joined, "head_tail");
+        joined = kite_ctx::truncate_utf8_head_tail(
+            &joined,
+            max_total_bytes,
+            kite_ctx::GENERAL_HEAD_RATIO,
+            marker.as_deref(),
+        );
+        any_changed = true;
+    }
+
+    if any_changed {
+        if let Some(eng) = engine {
+            let raw_tokens = kite_ctx::estimate_tokens(&raw_joined).max(1);
+            let compressed_tokens = kite_ctx::estimate_tokens(&joined).max(1);
+            if compressed_tokens < raw_tokens {
+                let _ = eng.ledger().record(&kite_ctx::LedgerEventInput {
+                    session_id: "swarm".to_string(),
+                    agent: "swarm".to_string(),
+                    provider: "local".to_string(),
+                    model: "default".to_string(),
+                    category: "runtime".to_string(),
+                    command_or_tool: "runtime:swarm_board".to_string(),
+                    raw_tokens,
+                    compressed_tokens,
+                    cache_hit: false,
+                    overhead_ms: 0,
+                });
+            }
+        }
+    }
+
+    joined
+}
+
+pub(super) fn format_posts(posts: &[&SwarmBoardPost]) -> String {
+    let engine = swarm_context_engine();
+    format_posts_with_engine(posts, kite_ctx::DEFAULT_INLINE_MAX_BYTES, engine.as_deref())
 }
 
 pub(super) fn format_status(state: &SwarmState) -> String {
@@ -853,18 +989,7 @@ pub(super) fn build_worker_wakeup_prompt(title: &str, member: &SwarmMember, post
 }
 
 pub(super) fn build_coordinator_wakeup_prompt(state: &SwarmState, posts: &[SwarmBoardPost]) -> String {
-    let preview_posts: Vec<SwarmBoardPost> = posts
-        .iter()
-        .map(|p| SwarmBoardPost {
-            seq: p.seq,
-            author: p.author.clone(),
-            channel: p.channel.clone(),
-            text: truncate_utf8_preview(&p.text, 4000),
-            mentions: p.mentions.clone(),
-            created_at_unix_ms: p.created_at_unix_ms,
-        })
-        .collect();
-    let refs: Vec<&SwarmBoardPost> = preview_posts.iter().collect();
+    let refs: Vec<&SwarmBoardPost> = posts.iter().collect();
     let formatted = format_posts(&refs);
     let max_seq = posts.iter().map(|p| p.seq).max().unwrap_or(state.last_coordinator_wake_seq);
     format!(

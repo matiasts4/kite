@@ -1609,4 +1609,65 @@ describe('ChatItemRow smooth streaming reveal', () => {
     expect(screen.getByText('Ejecutó 1 comando')).toBeInTheDocument();
     expect(screen.getByText('Trabajó durante 2.5s')).toBeInTheDocument();
   });
+
+  it('renders structured workItemAnswer as a localized synthetic event chip without user bubble or edit/rewind controls', () => {
+    const onEdit = vi.fn();
+    const item = mockItem({
+      id: 'wi-1',
+      kind: 'user',
+      text: 'Decision recorded: Deploy to staging — Approve',
+      workItemAnswer: {
+        itemId: 'item-42',
+        title: 'Deploy to staging',
+        decisionLabel: 'Approve',
+      },
+    });
+
+    render(<ChatItemRow item={item} onEditUserMessage={onEdit} />);
+
+    const chip = screen.getByTestId('chat-work-item-answer-chip');
+    expect(chip).toBeInTheDocument();
+    expect(chip).toHaveAttribute('data-work-item-id', 'item-42');
+    expect(chip).not.toHaveClass('chat-user-row--bubble');
+    expect(screen.getByText('Decision recorded')).toBeInTheDocument();
+    expect(screen.getByText('Deploy to staging')).toBeInTheDocument();
+    expect(screen.getByText('Approve')).toBeInTheDocument();
+    expect(screen.queryByTitle('Edit from here')).not.toBeInTheDocument();
+    expect(screen.queryByTitle('Copy message')).not.toBeInTheDocument();
+
+    try {
+      act(() => {
+        setAppLocale('es');
+      });
+      expect(screen.getByText('Decisión registrada')).toBeInTheDocument();
+    } finally {
+      resetAppLocaleForTests('en');
+    }
+  });
+
+  it('renders legacy raw [Work Item Answered] user items as a clean synthetic event chip', () => {
+    const legacyText = [
+      '[Work Item Answered] Merge feature branch',
+      'Work item ID: item-99',
+      'Selected option: Merge now',
+      'Decision / Reply: Merge now',
+    ].join('\n');
+
+    render(
+      <ChatItemRow
+        item={mockItem({ id: 'wi-legacy', kind: 'user', text: legacyText })}
+        onEditUserMessage={vi.fn()}
+      />,
+    );
+
+    const chip = screen.getByTestId('chat-work-item-answer-chip');
+    expect(chip).toBeInTheDocument();
+    expect(chip).toHaveAttribute('data-work-item-id', 'item-99');
+    expect(chip).not.toHaveClass('chat-user-row--bubble');
+    expect(screen.getByText('Decision recorded')).toBeInTheDocument();
+    expect(screen.getByText('Merge feature branch')).toBeInTheDocument();
+    expect(screen.getByText('Merge now')).toBeInTheDocument();
+    expect(screen.queryByText(/\[Work Item Answered\]/)).not.toBeInTheDocument();
+    expect(screen.queryByTitle('Edit from here')).not.toBeInTheDocument();
+  });
 });

@@ -241,7 +241,6 @@ pub fn build_workspace_snapshot(workspace_dir: &Path, opts: &SnapshotOptions) ->
     }
 
     let oversized_rules = detect_oversized_workspace_rule_files(workspace_dir);
-    let scan_deadline = started + Duration::from_millis(opts.scan_timeout_ms.max(20));
 
     let name = workspace_dir
         .file_name()
@@ -254,6 +253,10 @@ pub fn build_workspace_snapshot(workspace_dir: &Path, opts: &SnapshotOptions) ->
     if let Some(git_summary) = collect_git_snapshot(workspace_dir, opts.git_timeout_ms) {
         lines.extend(git_summary);
     }
+
+    // Start the directory-scan circuit breaker after git completes so a slow git spawn
+    // never starves layout, scripts, and active ODD discovery.
+    let scan_deadline = Instant::now() + Duration::from_millis(opts.scan_timeout_ms.max(20));
 
     // 2. Two-level directory layout (bounded by 250 ms circuit breaker)
     let layout = collect_two_level_layout(workspace_dir, scan_deadline);

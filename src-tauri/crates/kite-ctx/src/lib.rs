@@ -32,6 +32,7 @@ pub mod tokens;
 pub mod tools;
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -206,6 +207,11 @@ impl ContextEngine {
 
     pub fn store(&self) -> &ContextStore {
         &self.store
+    }
+
+    /// Register (or clear) a thread-safe callback invoked after savings/cost mutations commit.
+    pub fn set_on_savings_hook(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
+        self.store.set_on_savings_hook(hook);
     }
 
     pub fn ccr(&self) -> &CcrStore {

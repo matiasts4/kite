@@ -8,6 +8,7 @@ import {
 } from '../../../lib/operator/runLedger';
 import { useMessages } from '../../../lib/i18n';
 import { settingsRuntimeMessages } from '../../../lib/i18n/messages/settingsRuntime';
+import { ModelPricingSection } from './ModelPricingSection';
 
 interface TelemetryTabProps {
   telemetryPrefs: TelemetryPrefs;
@@ -611,6 +612,8 @@ export const TelemetryTab: React.FC<TelemetryTabProps> = ({
           {t('telemetryHistoryNote')}
         </p>
       </section>
+
+      <ModelPricingSection />
     </div>
   );
 };

@@ -163,7 +163,9 @@ impl SavingsLedger {
                 ],
             )?;
             Ok(())
-        })
+        })?;
+        self.store.notify_savings_recorded();
+        Ok(())
     }
 
     pub fn reset(&self) -> Result<()> {
@@ -171,7 +173,9 @@ impl SavingsLedger {
             conn.execute("DELETE FROM ledger_events", [])?;
             conn.execute("DELETE FROM browser_cost_runs", [])?;
             Ok(())
-        })
+        })?;
+        self.store.notify_savings_recorded();
+        Ok(())
     }
 
     /// Build a complete telemetry snapshot across lifetime and active session.
@@ -911,5 +915,38 @@ mod tests {
             );
         }
         assert_eq!(snap.lifetime.ccr_retrieve_calls, 0);
+    }
+
+    #[test]
+    fn invokes_post_record_hook_on_record_and_reset() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let engine = crate::ContextEngine::open_in_memory().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+        engine.set_on_savings_hook(Some(Arc::new(move || {
+            hits_clone.fetch_add(1, Ordering::SeqCst);
+        })));
+
+        engine
+            .ledger()
+            .record(&LedgerEventInput {
+                session_id: "s-hook".to_string(),
+                agent: "Orion".to_string(),
+                provider: "google".to_string(),
+                model: "gemini-2.5-pro".to_string(),
+                category: "exec".to_string(),
+                command_or_tool: "cargo test".to_string(),
+                raw_tokens: 1000,
+                compressed_tokens: 100,
+                cache_hit: false,
+                overhead_ms: 1,
+            })
+            .unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        engine.ledger().reset().unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
     }
 }

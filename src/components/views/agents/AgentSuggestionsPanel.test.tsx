@@ -258,4 +258,106 @@ describe('AgentSuggestionsPanel (S3)', () => {
 
     expect(screen.getByRole('heading', { name: 'Suggestions' })).toBeInTheDocument();
   });
+
+  it('reflects live agent edits with localized updated timestamp and removes resolved/deleted suggestions without polluting dismissedTitles', async () => {
+    const now = Date.now();
+    let currentSuggestions = [
+      {
+        id: 'sug-1',
+        agentId: 'agent-1',
+        title: 'Initial suggestion title',
+        why: 'Initial rationale.',
+        ask: 'Run initial check.',
+        status: 'pending',
+        createdAtUnixMs: now - 300_000,
+        updatedAtUnixMs: null as number | null,
+        decidedAtUnixMs: null,
+      },
+      {
+        id: 'sug-2',
+        agentId: 'agent-1',
+        title: 'Newer created suggestion',
+        why: 'Created more recently.',
+        ask: 'Run newer check.',
+        status: 'pending',
+        createdAtUnixMs: now - 180_000,
+        updatedAtUnixMs: null as number | null,
+        decidedAtUnixMs: null,
+      },
+    ];
+    const dismissedTitles = ['Old dismissed suggestion'];
+
+    mockInvokeCommand.mockImplementation(async (cmd: string) => {
+      if (cmd === 'list_agent_suggestions') {
+        return {
+          agentId: 'agent-1',
+          suggestions: currentSuggestions,
+          dismissedTitles,
+          pendingCount: currentSuggestions.length,
+        };
+      }
+      return null;
+    });
+
+    render(<AgentSuggestionsPanel agentId="agent-1" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Initial suggestion title')).toBeInTheDocument();
+      expect(screen.getByText('Newer created suggestion')).toBeInTheDocument();
+    });
+
+    // Agent updates sug-1 with a newer updatedAtUnixMs (2m ago) -> should sort first and show updated badge
+    currentSuggestions = [
+      {
+        ...currentSuggestions[0],
+        title: 'Edited suggestion title',
+        why: 'Updated rationale from agent.',
+        updatedAtUnixMs: now - 120_000,
+      },
+      currentSuggestions[1],
+    ];
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('kite:agent-suggestions-changed', { detail: { agentId: 'agent-1' } }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('Edited suggestion title')).toBeInTheDocument();
+      expect(screen.getByText('Updated rationale from agent.')).toBeInTheDocument();
+      expect(screen.getByTestId('suggestion-updated-sug-1')).toHaveTextContent('Updated 2m ago');
+    });
+
+    const headings = screen.getAllByRole('heading', { level: 3 });
+    expect(headings[0]).toHaveTextContent('Edited suggestion title');
+    expect(headings[1]).toHaveTextContent('Newer created suggestion');
+
+    // Bilingual ES/EN check for updated timestamp
+    act(() => {
+      setAppLocale('es');
+    });
+    expect(screen.getByTestId('suggestion-updated-sug-1')).toHaveTextContent(
+      'Actualizada hace 2 min',
+    );
+    act(() => {
+      setAppLocale('en');
+    });
+
+    // Agent resolves/deletes sug-1 -> disappears live without incrementing dismissedTitles
+    currentSuggestions = [currentSuggestions[1]];
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('kite:agent-suggestions-changed', { detail: { agentId: 'agent-1' } }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText('Edited suggestion title')).not.toBeInTheDocument();
+      expect(screen.getByText('Newer created suggestion')).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: /Clear dismissed memory/i })).toHaveTextContent(
+      'Clear dismissed memory (1)',
+    );
+  });
 });

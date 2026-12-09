@@ -528,6 +528,13 @@ pub fn get_subagent_settings(request: Option<Value>) -> Value {
 pub fn save_subagent_settings(request: Option<Value>) -> Value {
     let req = body(&request);
     let workspace_path = resolve_workspace_path_from_req(req);
+    let apply_existing = req
+        .and_then(|r| {
+            r.get("applyAccessModeToExisting")
+                .or_else(|| r.get("apply_access_mode_to_existing"))
+        })
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let raw_settings = req
         .and_then(|r| r.get("settings").cloned())
         .or_else(|| req.cloned())
@@ -539,6 +546,19 @@ pub fn save_subagent_settings(request: Option<Value>) -> Value {
         };
     match crate::subagent_settings::save_subagent_settings(parsed) {
         Ok(settings) => {
+            let applied_counts = if apply_existing {
+                let (agents_updated, routines_updated, threads_updated) =
+                    crate::agents::apply_global_access_mode_to_existing(
+                        settings.effective_default_access_mode(),
+                    );
+                Some(json!({
+                    "agentsUpdated": agents_updated,
+                    "routinesUpdated": routines_updated,
+                    "threadsUpdated": threads_updated,
+                }))
+            } else {
+                None
+            };
             crate::chat::models::invalidate_thread_providers_cache();
             let _ = crate::dispatch::cli::install_dispatch_skill();
             let discovery =
@@ -551,13 +571,17 @@ pub fn save_subagent_settings(request: Option<Value>) -> Value {
                 .cloned()
                 .unwrap_or_else(|| json!([]));
             let roles = crate::subagent_settings::list_roles(workspace_path.as_deref());
-            json!({
+            let mut response = json!({
                 "ok": true,
                 "settings": settings,
                 "providers": providers,
                 "roles": roles,
                 "workspacePath": workspace_path.as_ref().map(|p| p.to_string_lossy().to_string()),
-            })
+            });
+            if let Some(counts) = applied_counts {
+                response["appliedCounts"] = counts;
+            }
+            response
         }
         Err(err) => json!({ "error": err }),
     }

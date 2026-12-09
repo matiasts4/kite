@@ -215,14 +215,14 @@ export const routinesPluginsNotificationsEs: { readonly [K in keyof typeof routi
     editorPromptPlaceholder:
       'Examina el repositorio en busca de cambios sin confirmar, ejecuta las pruebas, verifica los endpoints de la API y envíame un resumen ejecutivo.',
     editorPromptHint:
-      'Las ejecuciones se iniciarán en modo solo lectura para auditar e informar hallazgos de forma segura sin efectos secundarios no deseados.',
+      'Las ejecuciones usarán el modo de permisos elegido (Acceso completo por defecto) manteniendo los resguardos estrictos de seguridad.',
     editorModeLabel: 'Modo de rutina',
     editorModeStandard: 'Estándar',
-    editorModeLookAround: 'Look-Around (Solo lectura)',
+    editorModeLookAround: 'Look-Around',
     editorModeWatchPr: 'Vigilar PR',
     editorModeSafeBg: 'Segundo plano seguro',
     editorLookAroundHint:
-      'Ejecuta revisiones de solo lectura y escribe los hallazgos no descartados en la bandeja de Sugerencias del agente.',
+      'Ejecuta revisiones en el modo de permisos elegido y escribe los hallazgos no descartados en la bandeja de Sugerencias del agente.',
     editorWatchPrDefaultName: 'Estado de PR en seguimiento',
     editorIsolationLabel: 'Modo de aislamiento',
     editorIsolationWorktree: 'Worktree aislado',

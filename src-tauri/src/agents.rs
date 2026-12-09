@@ -838,6 +838,13 @@ fn push_agent_with_options(
     } else {
         options.default_plan.map(|_| false)
     };
+    let resolved_default_mode = options
+        .default_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| Some(crate::subagent_settings::global_default_access_mode()));
     let profile = {
         let mut state = agents().lock().unwrap();
         let next_order = state.len() as i32;
@@ -855,7 +862,7 @@ fn push_agent_with_options(
             reflection_mode: options.reflection_mode.clone(),
             allow_agent_scheduling: options.allow_agent_scheduling,
             allow_agent_messaging: options.allow_agent_messaging,
-            default_mode: options.default_mode.clone(),
+            default_mode: resolved_default_mode.clone(),
             default_plan,
             default_model: options.default_model.clone(),
             default_provider_options: options.default_provider_options.clone(),
@@ -902,7 +909,7 @@ fn push_agent_with_options(
         "createdAtUnixMs": now,
         "pinned": false,
         "order": profile.order,
-        "defaultMode": options.default_mode,
+        "defaultMode": resolved_default_mode,
         "defaultModel": options.default_model,
         "defaultProviderOptions": options.default_provider_options,
         "placeDisplayNames": options.place_display_names,
@@ -977,7 +984,30 @@ pub fn update_agent_profile(request: Option<Value>) -> Value {
     let reflection_mode = req.and_then(|r| r.get("reflectionMode")).and_then(|v| v.as_str()).map(|s| s.to_string());
     let allow_agent_scheduling = req.and_then(|r| r.get("allowAgentScheduling")).and_then(|v| v.as_bool());
     let allow_agent_messaging = req.and_then(|r| r.get("allowAgentMessaging")).and_then(|v| v.as_bool());
-    let default_mode = req.and_then(|r| r.get("defaultMode")).and_then(|v| v.as_str()).map(|s| s.to_string());
+    let has_default_mode_key = req
+        .and_then(|r| r.as_object())
+        .is_some_and(|o| o.contains_key("defaultMode"));
+    let default_mode = req.and_then(|r| r.get("defaultMode")).and_then(|v| {
+        if v.is_null() {
+            None
+        } else {
+            v.as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| {
+                    crate::subagent_settings::normalize_access_mode(s)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| s.to_string())
+                })
+        }
+    });
+    let sync_routines = req
+        .and_then(|r| {
+            r.get("syncRoutines")
+                .or_else(|| r.get("sync_routines"))
+        })
+        .and_then(parse_optional_bool)
+        .unwrap_or(true);
     let default_plan = req.and_then(|r| r.get("defaultPlan")).and_then(|v| {
         if let Some(b) = v.as_bool() {
             Some(b)
@@ -1064,8 +1094,8 @@ pub fn update_agent_profile(request: Option<Value>) -> Value {
         if let Some(msg) = allow_agent_messaging {
             agent.allow_agent_messaging = Some(msg);
         }
-        let default_mode_changed = default_mode.is_some();
-        if default_mode.is_some() {
+        let default_mode_changed = has_default_mode_key;
+        if has_default_mode_key {
             agent.default_mode = default_mode;
         }
         if default_plan.is_some() {
@@ -1096,31 +1126,39 @@ pub fn update_agent_profile(request: Option<Value>) -> Value {
 
         let cloned = agent.clone();
         drop(items);
-        if let Some(ref new_mode) = cloned.default_mode {
-            let clean_mode = new_mode.trim();
-            if !clean_mode.is_empty() && default_mode_changed {
-                if let Ok(mut list) = threads().lock() {
-                    for thread in list.iter_mut() {
-                        if thread.get("profileId").and_then(Value::as_str) != Some(agent_id) {
-                            continue;
-                        }
-                        let tid = thread
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .trim();
-                        let is_running = !tid.is_empty() && crate::chat::is_turn_running(tid);
-                        let status_running = thread
-                            .get("status")
-                            .and_then(Value::as_str)
-                            .is_some_and(|s| matches!(s, "running" | "streaming"));
-                        if !is_running && !status_running {
-                            if let Some(obj) = thread.as_object_mut() {
-                                obj.insert("mode".to_string(), Value::String(clean_mode.to_string()));
-                            }
+        if default_mode_changed {
+            let effective_mode = cloned
+                .default_mode
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(crate::subagent_settings::global_default_access_mode);
+            if let Ok(mut list) = threads().lock() {
+                for thread in list.iter_mut() {
+                    if thread.get("profileId").and_then(Value::as_str) != Some(agent_id) {
+                        continue;
+                    }
+                    let tid = thread
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let is_running = !tid.is_empty() && crate::chat::is_turn_running(tid);
+                    let status_running = thread
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| matches!(s, "running" | "streaming"));
+                    if !is_running && !status_running {
+                        if let Some(obj) = thread.as_object_mut() {
+                            obj.insert("mode".to_string(), Value::String(effective_mode.clone()));
                         }
                     }
                 }
+            }
+            if sync_routines {
+                let routine_mode = crate::routines::routine_permission_for_agent_mode(&effective_mode);
+                let _ = crate::routines::sync_agent_routines_permission_mode(agent_id, routine_mode);
             }
         }
         let mind_root = crate::agent_mind::agents_root();
@@ -1162,6 +1200,75 @@ pub fn update_agent_profile(request: Option<Value>) -> Value {
     }
     drop(items);
     agent_profile_json(agent_id)
+}
+
+/// Applies the global default access mode across all persisted agents, routines, and idle
+/// agent/routine threads, returning `(agents_updated, routines_updated, threads_updated)`.
+pub fn apply_global_access_mode_to_existing(access_mode: &str) -> (usize, usize, usize) {
+    let target_mode = crate::subagent_settings::normalize_access_mode(access_mode)
+        .unwrap_or(crate::subagent_settings::DEFAULT_GLOBAL_ACCESS_MODE);
+
+    let mut agents_updated = 0usize;
+    if let Ok(mut list) = agents().lock() {
+        for agent in list.iter_mut() {
+            let current = agent
+                .default_mode
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if current != Some(target_mode) {
+                agent.default_mode = Some(target_mode.to_string());
+                agents_updated += 1;
+            }
+        }
+    }
+
+    let mut threads_updated = 0usize;
+    if let Ok(mut list) = threads().lock() {
+        for thread in list.iter_mut() {
+            let is_agent_or_routine = thread
+                .get("profileId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty())
+                || thread
+                    .get("routineId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty());
+            if !is_agent_or_routine {
+                continue;
+            }
+            let tid = thread
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let is_running = !tid.is_empty() && crate::chat::is_turn_running(tid);
+            let status_running = thread
+                .get("status")
+                .and_then(Value::as_str)
+                .is_some_and(|s| matches!(s, "running" | "streaming"));
+            if is_running || status_running {
+                continue;
+            }
+            let current = thread.get("mode").and_then(Value::as_str).unwrap_or("");
+            if current != target_mode {
+                if let Some(obj) = thread.as_object_mut() {
+                    obj.insert("mode".to_string(), Value::String(target_mode.to_string()));
+                    threads_updated += 1;
+                }
+            }
+        }
+    }
+
+    let routine_mode = crate::routines::routine_permission_for_agent_mode(target_mode);
+    let routines_updated = crate::routines::sync_all_routines_permission_mode(routine_mode);
+
+    if agents_updated > 0 || threads_updated > 0 {
+        persist();
+    }
+    (agents_updated, routines_updated, threads_updated)
 }
 
 #[tauri::command]
@@ -3684,6 +3791,82 @@ mod tests {
         threads().lock().unwrap().retain(|t| {
             t.get("profileId").and_then(Value::as_str) != Some(aid.as_str())
         });
+        agents().lock().unwrap().retain(|a| a.id != aid);
+        let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&aid));
+    }
+
+    #[test]
+    fn create_agent_defaults_to_full_access_and_syncs_routines_and_global_apply() {
+        let created = create_agent(Some(json!({
+            "name": "Default Full Access Agent",
+            "engine": "antigravity",
+            "brief": "Checks defaultMode and routine sync"
+        })));
+        let aid = created["id"].as_str().unwrap().to_string();
+        assert_eq!(created["defaultMode"], "fullAccess");
+
+        let rid = format!("r-sync-{}", Uuid::new_v4().simple());
+        {
+            let mut rlist = crate::persist::routines().lock().unwrap();
+            rlist.push(json!({
+                "id": rid,
+                "agentId": aid,
+                "name": "Sync Check Routine",
+                "prompt": "Check repo",
+                "routineMode": "look_around",
+                "permissionMode": "fullAccess",
+                "enabled": false
+            }));
+        }
+
+        // Updating agent to readOnly syncs its routine to readOnly too.
+        let ro_updated = update_agent_profile(Some(json!({
+            "agentId": aid,
+            "defaultMode": "readOnly"
+        })));
+        assert_eq!(ro_updated["defaultMode"], "readOnly");
+        {
+            let rlist = crate::persist::routines().lock().unwrap();
+            let r = rlist.iter().find(|r| r["id"] == rid).unwrap();
+            assert_eq!(r["permissionMode"], "readOnly");
+        }
+
+        // Passing explicit null ("Automatic") resets defaultMode to None and propagates global fullAccess.
+        let reset = update_agent_profile(Some(json!({
+            "agentId": aid,
+            "defaultMode": Value::Null
+        })));
+        assert_eq!(reset["defaultMode"], Value::Null);
+        {
+            let rlist = crate::persist::routines().lock().unwrap();
+            let r = rlist.iter().find(|r| r["id"] == rid).unwrap();
+            assert_eq!(r["permissionMode"], "fullAccess");
+        }
+
+        // apply_global_access_mode_to_existing applies across agents, routines, and idle threads.
+        let idle_tid = format!("thr-global-{}", Uuid::new_v4().simple());
+        {
+            let mut tlist = threads().lock().unwrap();
+            tlist.push(json!({
+                "id": idle_tid,
+                "profileId": aid,
+                "mode": "readOnly",
+                "status": "idle"
+            }));
+        }
+        let (ag_cnt, rt_cnt, th_cnt) = apply_global_access_mode_to_existing("fullAccess");
+        assert!(ag_cnt >= 1);
+        assert!(th_cnt >= 1);
+        let _ = rt_cnt;
+        assert_eq!(agent_profile_json(&aid)["defaultMode"], "fullAccess");
+        {
+            let tlist = threads().lock().unwrap();
+            let t = tlist.iter().find(|t| t["id"] == idle_tid).unwrap();
+            assert_eq!(t["mode"], "fullAccess");
+        }
+
+        threads().lock().unwrap().retain(|t| t["id"] != idle_tid);
+        crate::persist::routines().lock().unwrap().retain(|r| r["id"] != rid);
         agents().lock().unwrap().retain(|a| a.id != aid);
         let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&aid));
     }

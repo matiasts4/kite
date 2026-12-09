@@ -235,6 +235,11 @@ pub fn is_read_only_tool_name(tool_name: &str) -> bool {
             | "kite_agent_items"
             | "kite_agent_suggest"
             | "codegraph_explore"
+            | "mem_current_project"
+            | "mem_context"
+            | "mem_search"
+            | "mem_get_observation"
+            | "mem_list_projects"
     )
 }
 
@@ -375,15 +380,19 @@ pub(crate) fn should_veto_sensitive_action(
         || ev.matched_modules.iter().any(|m| {
             m.eq_ignore_ascii_case("Protected Shell")
                 || m.eq_ignore_ascii_case("Sensitive Paths")
-                || m.eq_ignore_ascii_case("Core Runtime & Security")
-                || m.eq_ignore_ascii_case("Swarm")
         });
-    if is_hard_protected || has_routine_id {
+    if is_hard_protected {
         true
     } else if is_attended_full_or_approved {
         false
+    } else if has_routine_id {
+        true
     } else {
-        is_autonomous_or_routine || ev.is_built_in_locked
+        let is_strict_zone = ev.matched_modules.iter().any(|m| {
+            m.eq_ignore_ascii_case("Core Runtime & Security")
+                || m.eq_ignore_ascii_case("Swarm")
+        });
+        is_strict_zone || is_autonomous_or_routine || ev.is_built_in_locked
     }
 }
 
@@ -2042,8 +2051,7 @@ pub fn project_approval_with_meta(
         session_auto,
         thread_routine_id.as_deref(),
     );
-    let is_attended_full_or_approved =
-        thread_routine_id.is_none() && (effective_mode == "fullAccess" || session_auto);
+    let is_attended_full_or_approved = effective_mode == "fullAccess" || session_auto;
     let sensitive_veto = sensitive_eval.as_ref().is_some_and(|ev| {
         should_veto_sensitive_action(
             ev,
@@ -2620,8 +2628,9 @@ mod tests {
         assert!(auto_write_after_grant);
         clear_session_auto_approved(&tid);
 
-        // 5. Sensitive veto preserves Protected Shell / Sensitive Paths / dangerous commands / routines,
-        // while allowing attended fullAccess or proposal-approved feature edits outside those zones.
+        // 5. Sensitive veto ALWAYS enforces Protected Shell, Sensitive Paths, and dangerous commands,
+        // while allowing fullAccess / proposal-approved threads (including fullAccess routines)
+        // outside those hard-protected zones.
         let routine_edit_eval = crate::sensitive_guard::SensitiveEvaluation {
             severity: "medium".to_string(),
             matched_modules: vec!["Chat".to_string()],
@@ -2637,8 +2646,30 @@ mod tests {
             false,
             true
         ));
+        assert!(!should_veto_sensitive_action(
+            &routine_edit_eval,
+            true,
+            true,
+            true
+        ));
         assert!(should_veto_sensitive_action(
             &routine_edit_eval,
+            true,
+            true,
+            false
+        ));
+
+        let sensitive_paths_eval = crate::sensitive_guard::SensitiveEvaluation {
+            severity: "high".to_string(),
+            matched_modules: vec!["Sensitive Paths".to_string()],
+            matched_paths: vec![".env.local".to_string()],
+            matches: vec![],
+            reason: "sensitive paths".to_string(),
+            is_built_in_locked: true,
+            is_dangerous_command: false,
+        };
+        assert!(should_veto_sensitive_action(
+            &sensitive_paths_eval,
             true,
             true,
             true

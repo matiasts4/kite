@@ -1016,6 +1016,7 @@ pub fn set_agent_linked_skill_refs(agent_id: &str, refs: &[String]) -> Result<()
 }
 
 const LEGACY_BLOAT_COMPACTED_KEY: &str = "legacy_bloat_compacted_v1";
+const AGENTS_ROUTINES_FULL_ACCESS_MIGRATED_KEY: &str = "agents_routines_full_access_migrated_v1";
 const DISPATCH_AUDIT_RETENTION_ROWS: i64 = 2_000;
 const VACUUM_FREELIST_THRESHOLD_BYTES: i64 = 8 * 1024 * 1024;
 
@@ -1248,6 +1249,171 @@ pub fn migrate_compact_legacy_sqlite(conn: &mut Connection) -> Result<bool, rusq
     migrate_compact_legacy_sqlite_with_attachments_dir(conn, &attachments_dir)
 }
 
+/// One-time idempotent migration that upgrades persisted agents, routines, idle agent/routine
+/// threads, and stalled `waiting_approval` routine runs from legacy `readOnly`/`acceptEdits`/`auto`
+/// defaults to `fullAccess`, guarded by `app_state` so subsequent user overrides stick.
+pub(crate) fn migrate_agents_routines_full_access_v1(
+    conn: &mut Connection,
+) -> Result<bool, rusqlite::Error> {
+    let already_migrated = conn
+        .query_row(
+            "SELECT value FROM app_state WHERE key = ?1",
+            params![AGENTS_ROUTINES_FULL_ACCESS_MIGRATED_KEY],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+        .is_some_and(|v| v == "1");
+    if already_migrated {
+        return Ok(false);
+    }
+
+    let mut routine_updates: Vec<(String, String)> = Vec::new();
+    {
+        let mut stmt = conn.prepare("SELECT id, data FROM routines")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let raw: String = row.get(1)?;
+            let Ok(mut rec) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            let Some(obj) = rec.as_object_mut() else {
+                continue;
+            };
+            let current_mode = obj
+                .get("permissionMode")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let needs_mode_upgrade = current_mode.is_empty()
+                || current_mode.eq_ignore_ascii_case("readOnly")
+                || current_mode.eq_ignore_ascii_case("read-only")
+                || current_mode.eq_ignore_ascii_case("read_only")
+                || current_mode.eq_ignore_ascii_case("auto");
+            let mut changed = false;
+            if needs_mode_upgrade {
+                obj.insert("permissionMode".to_string(), json!("fullAccess"));
+                changed = true;
+            }
+            if obj
+                .get("lastRunStatus")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s == "waiting_approval")
+            {
+                obj.insert("lastRunStatus".to_string(), Value::Null);
+                obj.insert("pendingApprovalItemId".to_string(), Value::Null);
+                changed = true;
+            }
+            if changed {
+                if let Ok(serialized) = serde_json::to_string(&rec) {
+                    routine_updates.push((id, serialized));
+                }
+            }
+        }
+    }
+
+    let mut thread_updates: Vec<(String, String)> = Vec::new();
+    {
+        let mut stmt = conn.prepare("SELECT id, data FROM threads")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let raw: String = row.get(1)?;
+            let Ok(mut thread) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            let Some(obj) = thread.as_object_mut() else {
+                continue;
+            };
+            let is_agent_or_routine = obj
+                .get("profileId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty())
+                || obj
+                    .get("routineId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty());
+            if !is_agent_or_routine {
+                continue;
+            }
+            let status = obj.get("status").and_then(Value::as_str).unwrap_or("");
+            if matches!(status, "running" | "streaming") {
+                continue;
+            }
+            let mode = obj.get("mode").and_then(Value::as_str).map(str::trim).unwrap_or("");
+            let needs_mode_upgrade = mode.is_empty()
+                || matches!(
+                    mode.to_ascii_lowercase().as_str(),
+                    "default"
+                        | "supervised"
+                        | "readonly"
+                        | "read-only"
+                        | "read_only"
+                        | "acceptedits"
+                        | "accept-edits"
+                        | "accept_edits"
+                        | "auto"
+                        | "plan"
+                );
+            if needs_mode_upgrade {
+                obj.insert("mode".to_string(), json!("fullAccess"));
+                if let Ok(serialized) = serde_json::to_string(&thread) {
+                    thread_updates.push((id, serialized));
+                }
+            }
+        }
+    }
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+
+    let tx = conn.transaction()?;
+    tx.execute(
+        "UPDATE agents
+         SET default_mode = 'fullAccess'
+         WHERE default_mode IS NULL
+            OR TRIM(default_mode) = ''
+            OR LOWER(TRIM(default_mode)) IN (
+                'readonly', 'read-only', 'read_only',
+                'acceptedits', 'accept-edits', 'accept_edits',
+                'supervised', 'default', 'plan'
+            )",
+        [],
+    )?;
+    if !routine_updates.is_empty() {
+        let mut stmt = tx.prepare("UPDATE routines SET data = ?2 WHERE id = ?1")?;
+        for (id, serialized) in &routine_updates {
+            stmt.execute(params![id, serialized])?;
+        }
+    }
+    if !thread_updates.is_empty() {
+        let mut stmt = tx.prepare("UPDATE threads SET data = ?2 WHERE id = ?1")?;
+        for (id, serialized) in &thread_updates {
+            stmt.execute(params![id, serialized])?;
+        }
+    }
+    tx.execute(
+        "UPDATE routine_runs
+         SET status = 'canceled',
+             finished_at_unix_ms = ?1,
+             error = COALESCE(NULLIF(TRIM(error), ''), 'Reset after upgrading agent/routine permissions to fullAccess')
+         WHERE status = 'waiting_approval' AND finished_at_unix_ms IS NULL",
+        params![now_ms],
+    )?;
+    tx.execute(
+        "INSERT INTO app_state (key, value) VALUES (?1, '1')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![AGENTS_ROUTINES_FULL_ACCESS_MIGRATED_KEY],
+    )?;
+    tx.commit()?;
+
+    Ok(true)
+}
+
 fn load_or_migrate_sqlite() -> DiskState {
     let mut conn_guard = db_connection().lock().unwrap();
 
@@ -1276,10 +1442,14 @@ fn load_or_migrate_sqlite() -> DiskState {
         save_disk_to_sqlite(&initial_state);
         if initial_state.threads.is_empty() {
             app_state_set(LEGACY_BLOAT_COMPACTED_KEY, "1");
+            app_state_set(AGENTS_ROUTINES_FULL_ACCESS_MIGRATED_KEY, "1");
         } else {
             if let Ok(mut cg) = db_connection().lock() {
                 if let Err(error) = migrate_compact_legacy_sqlite(&mut cg) {
                     log_trace(&format!("Legacy SQLite compaction failed: {error}"));
+                }
+                if let Err(error) = migrate_agents_routines_full_access_v1(&mut cg) {
+                    log_trace(&format!("Agent/routine fullAccess migration failed: {error}"));
                 }
             }
             initial_state.threads = initial_state
@@ -1293,6 +1463,9 @@ fn load_or_migrate_sqlite() -> DiskState {
 
     if let Err(error) = migrate_compact_legacy_sqlite(&mut conn_guard) {
         log_trace(&format!("Legacy SQLite compaction failed: {error}"));
+    }
+    if let Err(error) = migrate_agents_routines_full_access_v1(&mut conn_guard) {
+        log_trace(&format!("Agent/routine fullAccess migration failed: {error}"));
     }
 
     let conn = &*conn_guard;

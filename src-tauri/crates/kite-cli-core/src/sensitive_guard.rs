@@ -739,6 +739,215 @@ fn tokenize_shell_segment(segment: &str) -> Vec<String> {
     tokens
 }
 
+fn split_pipeline_stages(segment: &str) -> Vec<String> {
+    let mut stages = Vec::new();
+    let mut current = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut paren_depth: usize = 0;
+    let mut brace_depth: usize = 0;
+    let chars: Vec<char> = segment.chars().collect();
+    let mut i = 0;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            current.push(ch);
+            i += 1;
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            current.push(ch);
+            i += 1;
+            continue;
+        }
+        if !in_single && !in_double {
+            match ch {
+                '(' => paren_depth += 1,
+                ')' => paren_depth = paren_depth.saturating_sub(1),
+                '{' => brace_depth += 1,
+                '}' => brace_depth = brace_depth.saturating_sub(1),
+                '|' if paren_depth == 0 && brace_depth == 0 => {
+                    if chars.get(i + 1) == Some(&'|') {
+                        current.push_str("||");
+                        i += 2;
+                        continue;
+                    }
+                    let stage = current.trim().to_string();
+                    if !stage.is_empty() {
+                        stages.push(stage);
+                    }
+                    current.clear();
+                    i += 1;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        current.push(ch);
+        i += 1;
+    }
+
+    let tail = current.trim().to_string();
+    if !tail.is_empty() {
+        stages.push(tail);
+    }
+    stages
+}
+
+fn unwrap_subexpression_wrapper(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    // Handle trailing property/method suffix like `(Get-Content path | Measure-Object -Line).Lines`.
+    let candidate = if let Some(last_close) = trimmed.rfind(')') {
+        let after = trimmed[last_close + 1..].trim();
+        let valid_member = after.is_empty()
+            || (after.starts_with('.')
+                && after.len() > 1
+                && after[1..]
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_'));
+        if valid_member {
+            &trimmed[..=last_close]
+        } else {
+            return None;
+        }
+    } else {
+        return None;
+    };
+
+    let (open_len, close_len) = if candidate.starts_with("$(") && candidate.ends_with(')') {
+        (2usize, 1usize)
+    } else if candidate.starts_with("@(") && candidate.ends_with(')') {
+        (2usize, 1usize)
+    } else if candidate.starts_with('(') && candidate.ends_with(')') {
+        (1usize, 1usize)
+    } else {
+        return None;
+    };
+
+    // Confirm the opening `(` actually matches the final `)`.
+    let inner_with_open = &candidate[open_len - 1..];
+    let mut depth = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let bytes: Vec<(usize, char)> = inner_with_open.char_indices().collect();
+    for (idx, (_, ch)) in bytes.iter().enumerate() {
+        if *ch == '\'' && !in_double {
+            in_single = !in_single;
+        } else if *ch == '"' && !in_single {
+            in_double = !in_double;
+        } else if !in_single && !in_double {
+            if *ch == '(' {
+                depth += 1;
+            } else if *ch == ')' {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    if idx + 1 == bytes.len() {
+                        return Some(
+                            candidate[open_len..candidate.len() - close_len].trim(),
+                        );
+                    }
+                    return None;
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_balanced_groups(segment: &str, open: char, close: char) -> Vec<String> {
+    let mut groups = Vec::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut depth = 0usize;
+    let mut start: Option<usize> = None;
+
+    for (idx, ch) in segment.char_indices() {
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            continue;
+        }
+        if in_single || in_double {
+            continue;
+        }
+        if ch == open {
+            if depth == 0 {
+                start = Some(idx + ch.len_utf8());
+            }
+            depth += 1;
+        } else if ch == close && depth > 0 {
+            depth -= 1;
+            if depth == 0 {
+                if let Some(s) = start.take() {
+                    let body = segment[s..idx].trim();
+                    if !body.is_empty() {
+                        groups.push(body.to_string());
+                    }
+                }
+            }
+        }
+    }
+    groups
+}
+
+fn contains_mutating_shell_cmdlet(segment: &str) -> bool {
+    let tokens = tokenize_shell_segment(segment);
+    let mut i = 0usize;
+    while i < tokens.len() {
+        let lower = tokens[i]
+            .trim_matches(|c| matches!(c, '(' | ')' | '{' | '}' | '"' | '\'' | ';'))
+            .to_ascii_lowercase();
+        let base = lower.rsplit('/').next().unwrap_or(&lower);
+        let base = base.rsplit('\\').next().unwrap_or(base);
+        let at_command_head = i == 0
+            || tokens
+                .get(i.saturating_sub(1))
+                .is_some_and(|prev| matches!(prev.as_str(), "|" | "||" | "&&" | ";" | "{" | "("));
+        if at_command_head
+            && matches!(
+                base,
+                "tee"
+                    | "set-content"
+                    | "add-content"
+                    | "out-file"
+                    | "remove-item"
+                    | "clear-content"
+                    | "new-item"
+                    | "move-item"
+                    | "copy-item"
+                    | "rename-item"
+                    | "set-item"
+                    | "rm"
+                    | "mv"
+                    | "cp"
+                    | "mkdir"
+                    | "rmdir"
+                    | "touch"
+                    | "del"
+                    | "erase"
+                    | "ri"
+                    | "ni"
+                    | "mi"
+                    | "cpi"
+                    | "rni"
+                    | "clc"
+                    | "sc"
+                    | "ac"
+            )
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 fn has_shell_write_operator(segment: &str) -> bool {
     let mut in_single = false;
     let mut in_double = false;
@@ -763,14 +972,27 @@ fn has_shell_write_operator(segment: &str) -> bool {
         || lower.contains("set-content")
         || lower.contains("add-content")
         || lower.contains("out-file")
+        || contains_mutating_shell_cmdlet(segment)
+}
+
+fn normalize_cmd_basename(raw: &str) -> String {
+    let lower = raw
+        .trim_matches(|c| matches!(c, '"' | '\''))
+        .to_ascii_lowercase();
+    let base = lower.rsplit(&['/', '\\'][..]).next().unwrap_or(&lower);
+    base.to_string()
 }
 
 fn detect_dangerous_command(tokens: &[String]) -> Option<(&'static str, &'static str)> {
+    let tokens = if tokens.len() > 1 && matches!(tokens[0].as_str(), "&" | ".") {
+        &tokens[1..]
+    } else {
+        tokens
+    };
     if tokens.is_empty() {
         return None;
     }
-    let cmd = tokens[0].to_ascii_lowercase();
-    let base_cmd = cmd.rsplit('/').next().unwrap_or(&cmd);
+    let base_cmd = normalize_cmd_basename(&tokens[0]);
 
     if base_cmd == "git" || base_cmd == "git.exe" {
         let mut idx = 1usize;
@@ -854,12 +1076,324 @@ fn detect_dangerous_command(tokens: &[String]) -> Option<(&'static str, &'static
     None
 }
 
-fn is_read_only_shell_segment(segment: &str, tokens: &[String]) -> bool {
-    if tokens.is_empty() || has_shell_write_operator(segment) {
+fn extract_double_quoted_subexpressions(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let chars: Vec<char> = raw.chars().collect();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut i = 0usize;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            i += 1;
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            i += 1;
+            continue;
+        }
+        if in_double && ch == '$' && chars.get(i + 1) == Some(&'(') {
+            let mut j = i + 2;
+            let mut depth = 1usize;
+            let mut inner_single = false;
+            let mut inner_double = false;
+            let mut body = String::new();
+            while j < chars.len() && depth > 0 {
+                let c = chars[j];
+                if c == '\'' && !inner_double {
+                    inner_single = !inner_single;
+                } else if c == '"' && !inner_single {
+                    inner_double = !inner_double;
+                } else if !inner_single && !inner_double {
+                    if c == '(' {
+                        depth += 1;
+                    } else if c == ')' {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                }
+                body.push(c);
+                j += 1;
+            }
+            if depth == 0 {
+                let trimmed = body.trim();
+                if !trimmed.is_empty() {
+                    out.push(trimmed.to_string());
+                }
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn is_pure_powershell_var_expr(expr: &str) -> bool {
+    let trimmed = expr.trim();
+    let Some(rest) = trimmed.strip_prefix('$') else {
+        return false;
+    };
+    if rest.is_empty()
+        || rest.chars().any(|c| {
+            c.is_whitespace() || matches!(c, ';' | '|' | '&' | '>' | '<' | '$' | '\'' | '"')
+        })
+    {
+        return false;
+    }
+    let mut segments = rest.split('.');
+    let Some(root) = segments.next() else {
+        return false;
+    };
+    if root.is_empty()
+        || !root
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+    {
+        return false;
+    }
+    for seg in segments {
+        let ident = seg.strip_suffix("()").unwrap_or(seg);
+        if ident.is_empty() || !ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_safe_powershell_comparison_stmt(stmt: &str) -> bool {
+    let tokens = tokenize_shell_segment(stmt);
+    if tokens.is_empty() || !tokens[0].starts_with('$') || !is_pure_powershell_var_expr(&tokens[0]) {
+        return false;
+    }
+    if !extract_double_quoted_subexpressions(stmt).is_empty()
+        || contains_mutating_shell_cmdlet(stmt)
+        || has_shell_write_operator(stmt)
+    {
+        return false;
+    }
+    // Only allow pure property checks / comparisons like `$_.Name -notlike '*.test.*'`.
+    tokens.iter().skip(1).all(|tok| {
+        let lower = tok.to_ascii_lowercase();
+        tok.starts_with('-')
+            || is_pure_powershell_var_expr(tok)
+            || !tok.contains('$')
+                && !tok.contains('(')
+                && !tok.contains(';')
+                && !tok.contains('&')
+                && lower != "iex"
+    })
+}
+
+fn detect_dangerous_in_segment_tree(segment: &str, depth: u8) -> Option<(&'static str, &'static str)> {
+    if depth > 4 {
+        return None;
+    }
+    let trimmed = segment.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(inner) = unwrap_subexpression_wrapper(trimmed) {
+        if let Some(hit) = detect_dangerous_in_segment_tree(inner, depth + 1) {
+            return Some(hit);
+        }
+    }
+    for comp in split_compound_commands(trimmed) {
+        for stage in split_pipeline_stages(&comp) {
+            let tokens = tokenize_shell_segment(&stage);
+            if let Some(hit) = detect_dangerous_command(&tokens) {
+                return Some(hit);
+            }
+            for sub in extract_balanced_groups(&stage, '(', ')') {
+                if let Some(hit) = detect_dangerous_in_segment_tree(&sub, depth + 1) {
+                    return Some(hit);
+                }
+            }
+            for sub in extract_double_quoted_subexpressions(&stage) {
+                if let Some(hit) = detect_dangerous_in_segment_tree(&sub, depth + 1) {
+                    return Some(hit);
+                }
+            }
+            for block in extract_balanced_groups(&stage, '{', '}') {
+                for inner_seg in split_compound_commands(&block) {
+                    if let Some(hit) = detect_dangerous_in_segment_tree(&inner_seg, depth + 1) {
+                        return Some(hit);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn references_env_secret(segment: &str, tokens: &[String]) -> bool {
+    let check_raw = |raw: &str| -> bool {
+        let cleaned = raw
+            .trim_matches(|c| matches!(c, '"' | '\'' | '(' | ')' | '{' | '}' | ';' | '<'))
+            .replace('\\', "/");
+        if cleaned.is_empty() {
+            return false;
+        }
+        cleaned
+            .split(|c| matches!(c, ',' | ';' | ' ' | '=' | ':' | '<'))
+            .any(|part| {
+                let norm = part.trim_start_matches("./");
+                let base = norm.rsplit('/').next().unwrap_or(norm).to_ascii_lowercase();
+                base == ".env" || base.starts_with(".env.")
+            })
+    };
+    tokens.iter().any(|t| check_raw(t))
+        || tokenize_shell_segment(segment).iter().any(|t| check_raw(t))
+}
+
+fn is_readonly_node_audit_check(tokens: &[String]) -> bool {
+    if tokens.len() < 3 {
         return false;
     }
     let cmd = tokens[0].to_ascii_lowercase();
     let base = cmd.rsplit('/').next().unwrap_or(&cmd);
+    let base = base.rsplit('\\').next().unwrap_or(base);
+    if !matches!(base, "node" | "node.exe") {
+        return false;
+    }
+    let script = tokens[1]
+        .trim_matches(|c| c == '"' || c == '\'')
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    if script != ".kite/sanitizer/audit-references.mjs"
+        && !script.ends_with("/.kite/sanitizer/audit-references.mjs")
+    {
+        return false;
+    }
+    let mut has_check = false;
+    for arg in tokens.iter().skip(2) {
+        let lower = arg.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "--fix" | "--write" | "-e" | "--eval" | "-p" | "--print"
+        ) {
+            return false;
+        }
+        if lower == "--check" {
+            has_check = true;
+        }
+    }
+    has_check
+}
+
+fn is_safe_powershell_script_block(block: &str, depth: u8) -> bool {
+    if depth > 4 || has_shell_write_operator(block) {
+        return false;
+    }
+    if detect_dangerous_in_segment_tree(block, depth + 1).is_some() {
+        return false;
+    }
+    // Reject explicit PowerShell call operator `& ...` inside script blocks.
+    let block_tokens = tokenize_shell_segment(block);
+    if block_tokens.iter().any(|t| t == "&") {
+        return false;
+    }
+    for sub in split_compound_commands(block) {
+        let trimmed = sub.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let tokens = tokenize_shell_segment(trimmed);
+        if references_env_secret(trimmed, &tokens) || contains_mutating_shell_cmdlet(trimmed) {
+            return false;
+        }
+        for dq_sub in extract_double_quoted_subexpressions(trimmed) {
+            let dq_tokens = tokenize_shell_segment(&dq_sub);
+            if !(is_pure_powershell_var_expr(&dq_sub)
+                || is_read_only_shell_segment_inner(&dq_sub, &dq_tokens, depth + 1))
+            {
+                return false;
+            }
+        }
+        for paren_sub in extract_balanced_groups(trimmed, '(', ')') {
+            let paren_tokens = tokenize_shell_segment(&paren_sub);
+            if !(is_pure_powershell_var_expr(&paren_sub)
+                || is_read_only_shell_segment_inner(&paren_sub, &paren_tokens, depth + 1))
+            {
+                return false;
+            }
+        }
+        let first = tokens.first().map(|s| s.as_str()).unwrap_or("");
+        if first.starts_with('$') {
+            if is_pure_powershell_var_expr(trimmed) || is_safe_powershell_comparison_stmt(trimmed) {
+                continue;
+            }
+            return false;
+        }
+        if (trimmed.starts_with('"') || trimmed.starts_with('\''))
+            && !trimmed.contains(';')
+            && !trimmed.contains('|')
+        {
+            // Double-quoted interpolation was already verified via `extract_double_quoted_subexpressions`.
+            continue;
+        }
+        if !is_read_only_shell_segment_inner(trimmed, &tokens, depth + 1) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_single_read_only_stage(stage: &str, depth: u8) -> bool {
+    if depth > 4 || has_shell_write_operator(stage) {
+        return false;
+    }
+    let tokens = tokenize_shell_segment(stage);
+    if tokens.is_empty() || references_env_secret(stage, &tokens) {
+        return false;
+    }
+    if tokens.iter().any(|t| t == "&") {
+        return false;
+    }
+    if detect_dangerous_command(&tokens).is_some() {
+        return false;
+    }
+
+    for sub in extract_balanced_groups(stage, '(', ')') {
+        let sub_tokens = tokenize_shell_segment(&sub);
+        if !(is_pure_powershell_var_expr(&sub)
+            || is_read_only_shell_segment_inner(&sub, &sub_tokens, depth + 1))
+        {
+            return false;
+        }
+    }
+    for sub in extract_double_quoted_subexpressions(stage) {
+        let sub_tokens = tokenize_shell_segment(&sub);
+        if !(is_pure_powershell_var_expr(&sub)
+            || is_read_only_shell_segment_inner(&sub, &sub_tokens, depth + 1))
+        {
+            return false;
+        }
+    }
+
+    let cmd = tokens[0].to_ascii_lowercase();
+    let base = cmd.rsplit('/').next().unwrap_or(&cmd);
+    let base = base.rsplit('\\').next().unwrap_or(base);
+
+    if matches!(
+        base,
+        "where-object" | "where" | "foreach-object" | "%" | "?"
+    ) {
+        let blocks = extract_balanced_groups(stage, '{', '}');
+        return !blocks.is_empty()
+            && blocks
+                .iter()
+                .all(|b| is_safe_powershell_script_block(b, depth + 1));
+    }
+
+    if is_readonly_node_audit_check(&tokens) {
+        return true;
+    }
 
     if base == "git" || base == "git.exe" {
         let mut idx = 1usize;
@@ -898,19 +1432,81 @@ fn is_read_only_shell_segment(segment: &str, tokens: &[String]) -> bool {
             | "wc"
             | "pwd"
             | "echo"
+            | "printf"
+            | "type"
+            | "stat"
+            | "file"
+            | "which"
+            | "tree"
             | "test-path"
             | "get-content"
+            | "gc"
             | "get-childitem"
+            | "gci"
+            | "get-item"
+            | "get-location"
+            | "get-date"
+            | "resolve-path"
+            | "split-path"
+            | "join-path"
             | "select-string"
+            | "sls"
+            | "select-object"
+            | "select"
+            | "measure-object"
+            | "measure"
+            | "sort-object"
+            | "sort"
+            | "group-object"
+            | "group"
+            | "format-table"
+            | "format-list"
+            | "out-string"
+            | "write-host"
+            | "write-output"
     )
+}
+
+fn is_read_only_shell_segment_inner(segment: &str, tokens: &[String], depth: u8) -> bool {
+    if depth > 4
+        || tokens.is_empty()
+        || has_shell_write_operator(segment)
+        || references_env_secret(segment, tokens)
+    {
+        return false;
+    }
+    if detect_dangerous_in_segment_tree(segment, depth).is_some() {
+        return false;
+    }
+    let trimmed = segment.trim();
+    let compounds = split_compound_commands(trimmed);
+    if compounds.len() > 1 {
+        return compounds.iter().all(|comp| {
+            let comp_tokens = tokenize_shell_segment(comp);
+            is_read_only_shell_segment_inner(comp, &comp_tokens, depth + 1)
+        });
+    }
+    if let Some(inner) = unwrap_subexpression_wrapper(trimmed) {
+        let inner_tokens = tokenize_shell_segment(inner);
+        return is_read_only_shell_segment_inner(inner, &inner_tokens, depth + 1);
+    }
+    let stages = split_pipeline_stages(trimmed);
+    !stages.is_empty()
+        && stages
+            .iter()
+            .all(|stage| is_single_read_only_stage(stage, depth + 1))
+}
+
+fn is_read_only_shell_segment(segment: &str, tokens: &[String]) -> bool {
+    is_read_only_shell_segment_inner(segment, tokens, 0)
 }
 
 fn extract_redirection_and_arg_paths(segment: &str, tokens: &[String]) -> Vec<String> {
     let mut paths = Vec::new();
-    for token in tokens.iter().skip(1) {
-        let clean = token.trim_matches(|c| c == '"' || c == '\'');
+    let push_if_path_like = |raw: &str, out: &mut Vec<String>| {
+        let clean = raw.trim_matches(|c| matches!(c, '"' | '\'' | '(' | ')' | '{' | '}' | ';' | '<'));
         if clean.is_empty() || clean.starts_with('-') {
-            continue;
+            return;
         }
         if clean.contains('/')
             || clean.contains('\\')
@@ -919,10 +1515,34 @@ fn extract_redirection_and_arg_paths(segment: &str, tokens: &[String]) -> Vec<St
             || clean.ends_with(".rs")
             || clean.ends_with(".ts")
             || clean.ends_with(".tsx")
+            || clean.ends_with(".js")
+            || clean.ends_with(".mjs")
             || clean.ends_with(".json")
         {
-            paths.push(clean.to_string());
+            out.push(clean.to_string());
         }
+    };
+    for token in tokens.iter().skip(1) {
+        push_if_path_like(token, &mut paths);
+        for part in token.split(|c| {
+            matches!(
+                c,
+                '(' | ')' | '{' | '}' | '[' | ']' | ',' | ';' | '\'' | '"' | '=' | ':' | '<' | '`' | ' '
+            )
+        }) {
+            push_if_path_like(part, &mut paths);
+        }
+    }
+    // Also scan sub-tokens across the raw segment so inline `$(...)`, `-Path=.env`, `<.env`,
+    // or `node -e "...TitleBar.tsx..."` script strings surface any referenced sensitive path.
+    for part in segment.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '(' | ')' | '{' | '}' | '[' | ']' | ',' | ';' | '\'' | '"' | '=' | ':' | '<' | '`'
+            )
+    }) {
+        push_if_path_like(part, &mut paths);
     }
     // Also catch `>path` or `>>path` without spaces after `>`.
     for raw in segment.split_whitespace() {
@@ -963,7 +1583,7 @@ pub fn evaluate_sensitive_action(
     if let Some(ref cmd_text) = resolved_cmd {
         for segment in split_compound_commands(cmd_text) {
             let tokens = tokenize_shell_segment(&segment);
-            if let Some((rule, reason)) = detect_dangerous_command(&tokens) {
+            if let Some((rule, reason)) = detect_dangerous_in_segment_tree(&segment, 0) {
                 is_dangerous_command = true;
                 push_match(
                     &mut matches,
@@ -1197,6 +1817,185 @@ mod tests {
             &[],
         )
         .is_none());
+
+        assert!(evaluate_sensitive_action(
+            "run_command",
+            None,
+            Some("(Get-Content src-tauri\\src\\chat\\acp_engine\\pool.rs | Measure-Object -Line).Lines"),
+            &json!({}),
+            None,
+            &[],
+        )
+        .is_none());
+
+        assert!(evaluate_sensitive_action(
+            "run_command",
+            None,
+            Some("Write-Host \"=== Compare ===\"; Select-String -Path (Get-ChildItem -Path src\\components -Recurse -Include *.ts,*.tsx | Where-Object { $_.Name -notlike '*.test.*' }) -Pattern 'invoke' | ForEach-Object { \"$($_.Filename):$($_.LineNumber)\" }"),
+            &json!({}),
+            None,
+            &[],
+        )
+        .is_none());
+
+        assert!(evaluate_sensitive_action(
+            "run_command",
+            None,
+            Some("git status --short; echo \"=== AUDIT ===\"; node .kite/sanitizer/audit-references.mjs --check"),
+            &json!({}),
+            None,
+            &[],
+        )
+        .is_none());
+
+        // Reading .env* MUST still trigger Sensitive Paths even via read-only cmdlets/subexpressions.
+        let env_cat = evaluate_sensitive_action(
+            "run_command",
+            None,
+            Some("(Get-Content .env.local | Measure-Object -Line).Lines"),
+            &json!({}),
+            None,
+            &[],
+        )
+        .expect(".env.local must remain protected even under Get-Content subexpression");
+        assert!(env_cat.matched_modules.contains(&"Sensitive Paths".to_string()));
+
+        // Mutating sanitizer or TitleBar writes MUST still trigger guards.
+        let sanitizer_fix = evaluate_sensitive_action(
+            "run_command",
+            None,
+            Some("node .kite/sanitizer/audit-references.mjs --fix"),
+            &json!({}),
+            None,
+            &[],
+        )
+        .expect("mutating sanitizer call must trigger");
+        assert!(sanitizer_fix.matched_modules.contains(&"Sensitive Paths".to_string()));
+
+        let titlebar_pipe = evaluate_sensitive_action(
+            "run_command",
+            None,
+            Some("Get-Content src/components/Foo.tsx | Set-Content src/components/TitleBar.tsx"),
+            &json!({}),
+            None,
+            &[],
+        )
+        .expect("piped Set-Content to TitleBar.tsx must trigger Protected Shell");
+        assert!(titlebar_pipe.matched_modules.contains(&"Protected Shell".to_string()));
+
+        let piped_push = evaluate_sensitive_action(
+            "run_command",
+            None,
+            Some("echo ok | git push origin main"),
+            &json!({}),
+            None,
+            &[],
+        )
+        .expect("piped git push must still trigger Dangerous Commands");
+        assert!(piped_push.is_dangerous_command);
+
+        let subexpr_titlebar = evaluate_sensitive_action(
+            "run_command",
+            None,
+            Some("echo (node -e \"require('fs').writeFileSync('src/components/TitleBar.tsx','x')\")"),
+            &json!({}),
+            None,
+            &[],
+        )
+        .expect("parenthesized node -e targeting TitleBar.tsx must trigger Protected Shell");
+        assert!(subexpr_titlebar.matched_modules.contains(&"Protected Shell".to_string()));
+
+        let dq_subexpr_titlebar = evaluate_sensitive_action(
+            "run_command",
+            None,
+            Some("Write-Host \"$(node -e \"fs.writeFileSync('src/components/TitleBar.tsx','x')\")\""),
+            &json!({}),
+            None,
+            &[],
+        )
+        .expect("double-quoted $(...) targeting TitleBar.tsx must trigger Protected Shell");
+        assert!(dq_subexpr_titlebar.matched_modules.contains(&"Protected Shell".to_string()));
+
+        let foreach_subexpr_titlebar = evaluate_sensitive_action(
+            "run_command",
+            None,
+            Some("Get-ChildItem . | ForEach-Object { $(node -e \"fs.writeFileSync('src/components/TitleBar.tsx','x')\") }"),
+            &json!({}),
+            None,
+            &[],
+        )
+        .expect("ForEach-Object scriptblock $(...) targeting TitleBar.tsx must trigger Protected Shell");
+        assert!(foreach_subexpr_titlebar.matched_modules.contains(&"Protected Shell".to_string()));
+
+        let dq_subexpr_push = evaluate_sensitive_action(
+            "run_command",
+            None,
+            Some("Write-Host \"$(git push origin main)\""),
+            &json!({}),
+            None,
+            &[],
+        )
+        .expect("double-quoted $(git push ...) must trigger Dangerous Commands");
+        assert!(dq_subexpr_push.is_dangerous_command);
+
+        // Compound bypasses inside double-quoted `$(...)` must all fail closed.
+        let dq_compound_push = evaluate_sensitive_action(
+            "run_command",
+            None,
+            Some("Write-Host \"$(echo ok; git push origin main)\""),
+            &json!({}),
+            None,
+            &[],
+        )
+        .expect("compound git push inside $(...) must trigger Dangerous Commands");
+        assert!(dq_compound_push.is_dangerous_command);
+
+        let dq_compound_fix = evaluate_sensitive_action(
+            "run_command",
+            None,
+            Some("Write-Host \"$(echo ok; node .kite/sanitizer/audit-references.mjs --fix)\""),
+            &json!({}),
+            None,
+            &[],
+        )
+        .expect("compound mutating sanitizer inside $(...) must trigger Sensitive Paths");
+        assert!(dq_compound_fix.matched_modules.contains(&"Sensitive Paths".to_string()));
+
+        // Flag-attached / redirected .env reads must remain blocked under Sensitive Paths.
+        for env_cmd in [
+            "cat <.env",
+            "Get-Content -Path=.env",
+            "Get-Content -LiteralPath:.env.local",
+        ] {
+            let env_hit = evaluate_sensitive_action(
+                "run_command",
+                None,
+                Some(env_cmd),
+                &json!({}),
+                None,
+                &[],
+            )
+            .unwrap_or_else(|| panic!("{env_cmd} must trigger Sensitive Paths"));
+            assert!(env_hit.matched_modules.contains(&"Sensitive Paths".to_string()));
+        }
+
+        // Windows backslash paths to git.exe (direct, quoted, and via `&`) must still trigger dangerous command detection.
+        for win_cmd in [
+            "C:\\Git\\cmd\\git.exe push origin main",
+            "\"C:\\Program Files\\Git\\cmd\\git.exe\" push origin main",
+            "& \"C:\\Program Files\\Git\\cmd\\git.exe\" push origin main",
+        ] {
+            let win_git_push = evaluate_sensitive_action(
+                "run_command",
+                None,
+                Some(win_cmd),
+                &json!({}),
+                None,
+                &[],
+            )
+            .unwrap_or_else(|| panic!("Windows backslash git.exe path must trigger Dangerous Commands: {win_cmd}"));
+            assert!(win_git_push.is_dangerous_command);
+        }
     }
 
     #[test]

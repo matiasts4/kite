@@ -91,6 +91,17 @@ function fromDatetimeLocalValue(raw: string): number | null {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
+function routinePermissionFromAgentMode(mode?: string | null): RoutinePermissionMode {
+  const norm = (mode || '').trim().toLowerCase();
+  if (norm === 'readonly' || norm === 'read-only' || norm === 'read_only' || norm === 'plan') {
+    return 'readOnly';
+  }
+  if (norm === 'acceptedits' || norm === 'accept-edits' || norm === 'accept_edits' || norm === 'auto') {
+    return 'auto';
+  }
+  return 'fullAccess';
+}
+
 export const CRON_PRESETS = [
   { id: 'cron-15m', label: 'Every 15m (UTC)', expr: '*/15 * * * *' },
   { id: 'cron-weekdays-9', label: 'Weekdays 09:00 UTC', expr: '0 9 * * 1-5' },
@@ -138,7 +149,7 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
   const [prompt, setPrompt] = useState('');
   const [agentId, setAgentId] = useState('');
   const [triggerType, setTriggerType] = useState<RoutineTriggerType>('schedule');
-  const [permissionMode, setPermissionMode] = useState<RoutinePermissionMode>('readOnly');
+  const [permissionMode, setPermissionMode] = useState<RoutinePermissionMode>('fullAccess');
   const [presetId, setPresetId] = useState('every-hour');
   const [customCadenceKind, setCustomCadenceKind] = useState<'preset' | 'custom-interval' | 'custom-clock' | 'custom-cron'>('preset');
   const [cronExpr, setCronExpr] = useState('0 9 * * 1-5');
@@ -228,7 +239,10 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
       );
       setSensitiveApprovalPolicy(editingRoutine.sensitiveApprovalPolicy ?? 'inherit_strict');
       setCustomSkillInput('');
-      setPermissionMode(initialMode === 'look_around' ? 'readOnly' : (editingRoutine.permissionMode || 'readOnly'));
+      const matchedAgent = agents.find((a) => a.id === editingRoutine.agentId) || agents[0];
+      setPermissionMode(
+        editingRoutine.permissionMode || routinePermissionFromAgentMode(matchedAgent?.defaultMode),
+      );
       setPrecheckCommand(editingRoutine.precheckCommand || '');
       setPrecheckExpect(editingRoutine.precheckExpect === 'nonzero' ? 'nonzero' : 'zero');
       setOneShot(Boolean(editingRoutine.oneShot));
@@ -284,7 +298,7 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
       setPrompt('');
       setAgentId(agents[0]?.id || '');
       setTriggerType('schedule');
-      setPermissionMode('readOnly');
+      setPermissionMode(routinePermissionFromAgentMode(agents[0]?.defaultMode));
       setPresetId('every-hour');
       setCustomCadenceKind('preset');
       setCronExpr('0 9 * * 1-5');
@@ -524,7 +538,7 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
         agentId: agentId || selectedAgent?.id,
         cadence: resolvedCadence,
         triggerType,
-        permissionMode: routineMode === 'look_around' ? 'readOnly' : permissionMode,
+        permissionMode,
         maxRetries,
         outputActions,
         notifyTeammateId: outputActions.includes('notify_teammate') && notifyTeammateId.trim()
@@ -564,9 +578,7 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
 
   const handleSelectRoutineMode = (nextMode: RoutineMode) => {
     setRoutineMode(nextMode);
-    if (nextMode === 'look_around') {
-      setPermissionMode('readOnly');
-    } else if (nextMode === 'watch_pr') {
+    if (nextMode === 'watch_pr') {
       if (!name.trim()) {
         setName(t('editorWatchPrDefaultName'));
       }
@@ -1135,13 +1147,12 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
                     { id: 'fullAccess', label: t('editorPermissionFullAccess') },
                   ] as const
                 ).map((m) => {
-                  const active = (routineMode === 'look_around' ? 'readOnly' : permissionMode) === m.id;
-                  const lockedByLookAround = routineMode === 'look_around' && m.id !== 'readOnly';
+                  const active = permissionMode === m.id;
                   return (
                     <button
                       key={m.id}
                       type="button"
-                      disabled={busy || lockedByLookAround}
+                      disabled={busy}
                       onClick={() => setPermissionMode(m.id)}
                       style={{
                         height: 'var(--vl-control-md)',
@@ -1156,7 +1167,7 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
                         color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
                         fontSize: '12px',
                         fontWeight: active ? 600 : 400,
-                        cursor: lockedByLookAround ? 'not-allowed' : 'pointer',
+                        cursor: 'pointer',
                       }}
                     >
                       {m.label}

@@ -1088,6 +1088,7 @@ mod tests {
             default_orchestrator: None,
             browser_delegation: None,
             override_policy: OverridePolicy::Ask,
+            default_access_mode: None,
         };
 
         let discovery = json!({

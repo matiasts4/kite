@@ -755,6 +755,7 @@ fn compose_manual_and_skill_reflect_configured_stack_and_roles() {
         default_orchestrator: None,
         browser_delegation: None,
         override_policy: OverridePolicy::Ask,
+        default_access_mode: None,
     };
     let roles = vec![SubagentRoleRecord {
         slug: "reviewer".to_string(),

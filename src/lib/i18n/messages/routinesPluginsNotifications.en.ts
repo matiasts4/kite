@@ -208,14 +208,14 @@ export const routinesPluginsNotificationsEn = {
     editorPromptPlaceholder:
       'Examine the repository for uncommitted changes, check test suites, verify API endpoints, and notify me with an executive summary.',
     editorPromptHint:
-      'Runs will be triggered in readOnly mode to safely audit and report findings without unwanted side effects.',
+      'Runs use the selected permission mode (Full access by default) while preserving hard safety guards.',
     editorModeLabel: 'Routine Mode',
     editorModeStandard: 'Standard',
-    editorModeLookAround: 'Look Around (Read-Only)',
+    editorModeLookAround: 'Look Around',
     editorModeWatchPr: 'Watch PR',
     editorModeSafeBg: 'Safe Background',
     editorLookAroundHint:
-      'Runs read-only sweeps and writes non-dismissed findings to the agent Suggestions inbox.',
+      'Runs workspace sweeps in the selected permission mode and writes non-dismissed findings to the agent Suggestions inbox.',
     editorWatchPrDefaultName: 'Watch PR Status',
     editorIsolationLabel: 'Isolation Mode',
     editorIsolationWorktree: 'Isolated Worktree',

@@ -103,3 +103,69 @@ describe('browserSurfaceRegistry per-thread isolation', () => {
     expect(closeSpyB).not.toHaveBeenCalled();
   });
 });
+
+describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometry', () => {
+  it('routes live visible bounds changes through resizeBounds without notifying React listeners', async () => {
+    const { BrowserSurfaceSession } = await import('./browserSurfaceSession');
+    const { getDeviceDimensions } = await import('./browserGeometry');
+
+    expect(getDeviceDimensions({ mode: 'custom', landscape: false, customWidth: 512, customHeight: 768 })).toEqual({
+      width: 512,
+      height: 768,
+    });
+    expect(getDeviceDimensions({ mode: 'custom', landscape: true, customWidth: 512, customHeight: 768 })).toEqual({
+      width: 768,
+      height: 512,
+    });
+
+    const initialView = makeSurface({ surfaceId: 'surf-fast', descriptorId: 'desc-fast', revision: 1 });
+    let width = 600;
+    const present = vi.fn(async () => ({ ...initialView, revision: 2 }));
+    const resizeBounds = vi.fn(async () => ({ ok: true }));
+    const session = new BrowserSurfaceSession(
+      { workspaceId: 'ws-1', paneId: 'pane-1', descriptorId: 'desc-fast', ownerThreadId: null },
+      {
+        create: vi.fn(async () => initialView),
+        navigate: vi.fn(async () => initialView),
+        control: vi.fn(async () => initialView),
+        read: vi.fn(async () => initialView),
+        present,
+        resizeBounds,
+        close: vi.fn(async () => ({ closed: true })),
+      },
+      () => ({ x: 400, y: 80, width, height: 700 }),
+      () => true
+    );
+
+    const el = {} as Element;
+    session.setAnchor(el, true);
+    await session.attachSurface(initialView);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(present).toHaveBeenCalledTimes(1);
+    expect(resizeBounds).not.toHaveBeenCalled();
+
+    const listener = vi.fn();
+    session.subscribe(listener);
+
+    width = 720;
+    session.refreshPresentation();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(resizeBounds).toHaveBeenCalledTimes(1);
+    expect(resizeBounds).toHaveBeenCalledWith(
+      expect.objectContaining({
+        bounds: expect.objectContaining({ width: 720 }),
+      })
+    );
+    expect(present).toHaveBeenCalledTimes(1);
+    // Zero listener notifications -> zero React re-renders during drag resize.
+    expect(listener).not.toHaveBeenCalled();
+
+    // Hiding surface still falls back to present(visible: false).
+    await session.setOccluded(true);
+    expect(present).toHaveBeenCalledTimes(2);
+  });
+});

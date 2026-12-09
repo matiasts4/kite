@@ -8,6 +8,7 @@ import {
   createBrowserSurface,
   navigateBrowserSurface,
   readBrowserSurface,
+  resizeBrowserSurfaceBounds,
   updateBrowserSurfacePresentation,
 } from '../../../lib/ipc';
 import type { BrowserSurfaceApi } from './browserSurfaceSession';
@@ -28,5 +29,7 @@ export const browserSurfaceApi: BrowserSurfaceApi = {
   read: ({ target }) => readBrowserSurface(target.surfaceId, target.descriptorId),
   present: ({ target, bounds, visible }) =>
     updateBrowserSurfacePresentation(target.surfaceId, target.descriptorId, bounds, visible),
+  resizeBounds: ({ target, bounds }) =>
+    resizeBrowserSurfaceBounds(target.surfaceId, target.descriptorId, bounds),
   close: async ({ target }) => closeBrowserSurface(target.surfaceId, target.descriptorId),
 };

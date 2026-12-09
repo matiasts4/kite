@@ -235,6 +235,394 @@ pub const REACT_SAFE_CLEAR_AND_FOCUS_JS: &str = r#"(() => {
   return true;
 })()"#;
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionabilityResult {
+    pub ok: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub obscured_by: Option<String>,
+    #[serde(default)]
+    pub x: f64,
+    #[serde(default)]
+    pub y: f64,
+    #[serde(default)]
+    pub width: f64,
+    #[serde(default)]
+    pub height: f64,
+    #[serde(default)]
+    pub tag: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub disabled: bool,
+}
+
+/// Parses the JSON payload returned by `build_fused_actionability_and_box_script`.
+pub fn parse_actionability_result(val: &Value) -> ActionabilityResult {
+    match val {
+        Value::Object(_) => serde_json::from_value::<ActionabilityResult>(val.clone())
+            .unwrap_or_else(|_| ActionabilityResult {
+                ok: false,
+                reason: Some("invalid_actionability_payload".to_string()),
+                ..Default::default()
+            }),
+        Value::String(raw) => serde_json::from_str::<ActionabilityResult>(raw)
+            .unwrap_or_else(|_| ActionabilityResult {
+                ok: false,
+                reason: Some("invalid_actionability_payload".to_string()),
+                ..Default::default()
+            }),
+        Value::Null => ActionabilityResult {
+            ok: false,
+            reason: Some("element_not_found".to_string()),
+            ..Default::default()
+        },
+        _ => ActionabilityResult {
+            ok: false,
+            reason: Some("invalid_actionability_payload".to_string()),
+            ..Default::default()
+        },
+    }
+}
+
+/// Fused single-`Runtime.evaluate` script that:
+/// 1. Temporarily suspends `#kite-input-shield` / `#kite-stop-pill` pointer-events (when `suspend_shield` is true)
+/// 2. Resolves `selector_or_backend_hint` across main document, open Shadow DOM roots, and same-origin iframes
+/// 3. Validates visibility (`display`, `visibility`, non-zero bounding rect) and enabled state (`require_enabled`)
+/// 4. Scrolls target into center and runs `document.elementFromPoint(cx, cy)` hit-testing (with 1 offset-scroll retry)
+/// 5. Returns `{ ok, reason?, obscuredBy?, x, y, width, height, tag, name, role, disabled }`.
+pub fn build_fused_actionability_and_box_script(
+    selector_or_backend_hint: &str,
+    require_enabled: bool,
+    suspend_shield: bool,
+) -> String {
+    let sel_json =
+        serde_json::to_string(selector_or_backend_hint).unwrap_or_else(|_| "\"\"".to_string());
+    let req_enabled = if require_enabled { "true" } else { "false" };
+    let sus_shield = if suspend_shield { "true" } else { "false" };
+    format!(
+        r#"(() => {{
+  const sel = {sel_json};
+  const requireEnabled = {req_enabled};
+  const suspendShield = {sus_shield};
+  const overlayHost = document.getElementById('kite-agent-activity-overlay');
+  const overlaySr = overlayHost && overlayHost.shadowRoot ? overlayHost.shadowRoot : null;
+  const shieldEl = overlaySr ? overlaySr.getElementById('kite-input-shield') : null;
+  const pillEl = overlaySr ? overlaySr.getElementById('kite-stop-pill') : null;
+  const prevShieldPe = shieldEl ? shieldEl.style.pointerEvents : '';
+  const prevPillPe = pillEl ? pillEl.style.pointerEvents : '';
+  if (suspendShield) {{
+    if (shieldEl) shieldEl.style.pointerEvents = 'none';
+    if (pillEl) pillEl.style.pointerEvents = 'none';
+  }}
+  try {{
+    if (!sel) return {{ ok: false, reason: 'element_not_found' }};
+    const findDeep = (root, ox, oy, depth) => {{
+      if (!root || depth > 8) return null;
+      try {{
+        const direct = root.querySelector(sel);
+        if (direct) return {{ el: direct, doc: root.ownerDocument || document, ox, oy }};
+      }} catch (_e) {{}}
+      const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+      for (let i = 0; i < all.length; i++) {{
+        const node = all[i];
+        if (node.id === 'kite-agent-activity-overlay' || node.id === 'kite-som-overlay') continue;
+        if (node.shadowRoot) {{
+          const inShadow = findDeep(node.shadowRoot, ox, oy, depth + 1);
+          if (inShadow) return inShadow;
+        }}
+        if (node.tagName === 'IFRAME') {{
+          try {{
+            const doc = node.contentDocument;
+            if (doc) {{
+              const fr = node.getBoundingClientRect();
+              const inFrame = findDeep(doc, ox + fr.left, oy + fr.top, depth + 1);
+              if (inFrame) return inFrame;
+            }}
+          }} catch (_crossOrigin) {{}}
+        }}
+      }}
+      return null;
+    }};
+
+    const hit = findDeep(document, 0, 0, 0);
+    if (!hit || !hit.el) return {{ ok: false, reason: 'element_not_found' }};
+    const el = hit.el;
+    const tag = (el.tagName || '').toLowerCase();
+    const role = (el.getAttribute && (el.getAttribute('role') || '')) || '';
+    const name = (
+      (el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title')))
+      || (el.innerText || el.textContent || '')
+    ).trim().slice(0, 80);
+
+    const cs = window.getComputedStyle(el);
+    if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) {{
+      return {{ ok: false, reason: 'not_visible', tag, name, role, disabled: false }};
+    }}
+
+    const isDisabled = !!(
+      el.disabled === true
+      || (el.hasAttribute && el.hasAttribute('disabled'))
+      || (el.getAttribute && el.getAttribute('aria-disabled') === 'true')
+    );
+    if (requireEnabled && isDisabled) {{
+      const dr = el.getBoundingClientRect();
+      return {{
+        ok: false,
+        reason: 'element_disabled',
+        x: hit.ox + dr.left + dr.width / 2,
+        y: hit.oy + dr.top + dr.height / 2,
+        width: dr.width,
+        height: dr.height,
+        tag,
+        name,
+        role,
+        disabled: true
+      }};
+    }}
+
+    try {{ el.scrollIntoView({{ block: 'center', inline: 'center', behavior: 'instant' }}); }} catch (_e) {{}}
+    let r = el.getBoundingClientRect();
+    if (!r || r.width <= 0 || r.height <= 0) {{
+      return {{ ok: false, reason: 'not_visible', tag, name, role, disabled: isDisabled }};
+    }}
+
+    const isHitTarget = (target, ptEl) => {{
+      if (!ptEl) return false;
+      if (ptEl === target || target.contains(ptEl) || ptEl.contains(target)) return true;
+      const rootNode = target.getRootNode ? target.getRootNode() : null;
+      if (rootNode && rootNode.host && (ptEl === rootNode.host || rootNode.host.contains(ptEl))) return true;
+      if (ptEl.tagName === 'LABEL' && target.id && ptEl.htmlFor === target.id) return true;
+      return false;
+    }};
+
+    const describeEl = (node) => {{
+      if (!node) return 'unknown';
+      const t = (node.tagName || 'node').toLowerCase();
+      const id = node.id ? ('#' + node.id) : '';
+      const cls = typeof node.className === 'string' && node.className.trim()
+        ? ('.' + node.className.trim().split(/\s+/).slice(0, 2).join('.'))
+        : '';
+      return t + id + cls;
+    }};
+
+    let cx = hit.ox + r.left + r.width / 2;
+    let cy = hit.oy + r.top + r.height / 2;
+    let topHit = document.elementFromPoint(cx, cy);
+    if (!isHitTarget(el, topHit)) {{
+      try {{ window.scrollBy(0, -80); }} catch (_e) {{}}
+      r = el.getBoundingClientRect();
+      cx = hit.ox + r.left + r.width / 2;
+      cy = hit.oy + r.top + r.height / 2;
+      topHit = document.elementFromPoint(cx, cy);
+      if (!isHitTarget(el, topHit)) {{
+        return {{
+          ok: false,
+          reason: 'obscured_by',
+          obscuredBy: describeEl(topHit),
+          x: cx,
+          y: cy,
+          width: r.width,
+          height: r.height,
+          tag,
+          name,
+          role,
+          disabled: isDisabled
+        }};
+      }}
+    }}
+
+    return {{
+      ok: true,
+      x: cx,
+      y: cy,
+      width: r.width,
+      height: r.height,
+      tag,
+      name,
+      role,
+      disabled: isDisabled
+    }};
+  }} finally {{
+    if (suspendShield) {{
+      if (shieldEl) shieldEl.style.pointerEvents = prevShieldPe;
+      if (pillEl) pillEl.style.pointerEvents = prevPillPe;
+    }}
+  }}
+}})()"#
+    )
+}
+
+/// Universal controlled-input `fill` fallback for React/Vue/Svelte inputs when `Input.insertText`
+/// did not update `.value` or `textContent`.
+pub fn build_controlled_input_fallback_script(value: &str) -> String {
+    let val_json = serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        r#"(() => {{
+  const expected = {val_json};
+  let el = document.activeElement;
+  while (el && el.shadowRoot && el.shadowRoot.activeElement) {{
+    el = el.shadowRoot.activeElement;
+  }}
+  if (!el) return {{ updated: false, fallbackUsed: false }};
+  if (el.isContentEditable) {{
+    if ((el.textContent || '') === expected) {{
+      return {{ updated: true, fallbackUsed: false, valueLength: expected.length }};
+    }}
+    el.textContent = expected;
+    try {{
+      el.dispatchEvent(new InputEvent('input', {{ bubbles: true, cancelable: true, data: expected, inputType: 'insertText' }}));
+    }} catch (_e) {{
+      el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    }}
+    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+    return {{ updated: true, fallbackUsed: true, valueLength: expected.length }};
+  }}
+  if ('value' in el) {{
+    if (el.value === expected) {{
+      return {{ updated: true, fallbackUsed: false, valueLength: expected.length }};
+    }}
+    const proto = el.tagName === 'TEXTAREA'
+      ? window.HTMLTextAreaElement?.prototype
+      : window.HTMLInputElement?.prototype;
+    const descriptor = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
+    if (descriptor && typeof descriptor.set === 'function') {{
+      descriptor.set.call(el, expected);
+    }} else {{
+      el.value = expected;
+    }}
+    try {{
+      el.dispatchEvent(new InputEvent('input', {{ bubbles: true, cancelable: true, data: expected, inputType: 'insertText' }}));
+    }} catch (_e) {{
+      el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    }}
+    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+    return {{ updated: true, fallbackUsed: true, valueLength: String(el.value || '').length }};
+  }}
+  return {{ updated: false, fallbackUsed: false }};
+}})()"#
+    )
+}
+
+/// Self-cleaning JS Range + CSS Custom Highlight (`CSS.highlights`) find-in-page script
+/// with `window.find` fallback. Returns `{ ok: true, query, activeIndex, totalMatches }`.
+pub fn build_find_in_page_script(query: &str, forward: bool, clear: bool) -> String {
+    let q_json = serde_json::to_string(query).unwrap_or_else(|_| "\"\"".to_string());
+    let fwd = if forward { "true" } else { "false" };
+    let clr = if clear { "true" } else { "false" };
+    format!(
+        r#"(() => {{
+  const query = {q_json};
+  const forward = {fwd};
+  const clearOnly = {clr};
+
+  const cleanup = () => {{
+    try {{
+      if (window.CSS && CSS.highlights) {{
+        CSS.highlights.delete('kite-find-match');
+        CSS.highlights.delete('kite-find-active');
+      }}
+      const styleEl = document.getElementById('kite-find-style');
+      if (styleEl) styleEl.remove();
+    }} catch (_e) {{}}
+    window.__kiteFindState = null;
+  }};
+
+  if (clearOnly || !query) {{
+    cleanup();
+    return {{ ok: true, query: '', activeIndex: 0, totalMatches: 0 }};
+  }}
+
+  const ensureStyle = () => {{
+    if (document.getElementById('kite-find-style')) return;
+    const style = document.createElement('style');
+    style.id = 'kite-find-style';
+    style.textContent = `
+      ::highlight(kite-find-match) {{ background-color: rgba(250, 204, 21, 0.35); color: inherit; }}
+      ::highlight(kite-find-active) {{ background-color: rgba(249, 115, 22, 0.72); color: #ffffff; }}
+    `;
+    (document.head || document.documentElement).appendChild(style);
+  }};
+
+  const lowerQ = query.toLowerCase();
+  const prev = window.__kiteFindState;
+  const ranges = [];
+  if (document.body) {{
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {{
+      acceptNode: (node) => {{
+        const p = node.parentElement;
+        if (!p) return NodeFilter.FILTER_REJECT;
+        const t = p.tagName;
+        if (t === 'SCRIPT' || t === 'STYLE' || t === 'NOSCRIPT') return NodeFilter.FILTER_REJECT;
+        if (p.closest('#kite-agent-activity-overlay, #kite-element-picker-overlay')) return NodeFilter.FILTER_REJECT;
+        return node.nodeValue && node.nodeValue.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+      }}
+    }});
+    let cur;
+    while ((cur = walker.nextNode())) {{
+      const txt = cur.nodeValue.toLowerCase();
+      let from = 0;
+      while (true) {{
+        const idx = txt.indexOf(lowerQ, from);
+        if (idx === -1) break;
+        const r = document.createRange();
+        r.setStart(cur, idx);
+        r.setEnd(cur, idx + query.length);
+        ranges.push(r);
+        from = idx + Math.max(1, query.length);
+        if (ranges.length >= 1000) break;
+      }}
+      if (ranges.length >= 1000) break;
+    }}
+  }}
+
+  const total = ranges.length;
+  if (total === 0) {{
+    cleanup();
+    if (typeof window.find === 'function') {{
+      const found = window.find(query, false, !forward, true, false, false, false);
+      if (found) {{
+        return {{ ok: true, query, activeIndex: 1, totalMatches: 1 }};
+      }}
+    }}
+    return {{ ok: true, query, activeIndex: 0, totalMatches: 0 }};
+  }}
+
+  let nextIdx = 0;
+  if (prev && prev.query === query && prev.total === total && typeof prev.index === 'number') {{
+    nextIdx = forward ? (prev.index + 1) % total : (prev.index - 1 + total) % total;
+  }} else {{
+    nextIdx = forward ? 0 : total - 1;
+  }}
+
+  window.__kiteFindState = {{ query, total, index: nextIdx }};
+  const activeRange = ranges[nextIdx];
+
+  if (window.CSS && CSS.highlights && typeof Highlight === 'function') {{
+    ensureStyle();
+    const otherRanges = ranges.filter((_, i) => i !== nextIdx);
+    CSS.highlights.set('kite-find-match', new Highlight(...otherRanges));
+    CSS.highlights.set('kite-find-active', new Highlight(activeRange));
+  }} else if (typeof window.find === 'function') {{
+    window.find(query, false, !forward, true, false, false, false);
+  }}
+
+  try {{
+    const targetEl = activeRange.startContainer && activeRange.startContainer.parentElement;
+    if (targetEl && typeof targetEl.scrollIntoView === 'function') {{
+      targetEl.scrollIntoView({{ block: 'center', inline: 'nearest', behavior: 'instant' }});
+    }}
+  }} catch (_e) {{}}
+
+  return {{ ok: true, query, activeIndex: nextIdx + 1, totalMatches: total }};
+}})()"#
+    )
+}
+
 /// Deep selector `select` script supporting option matching by `value` OR visible option text.
 pub fn deep_select_script(selector: &str, value: &str) -> String {
     let sel_j = serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".to_string());
@@ -1766,5 +2154,68 @@ mod tests {
         assert!(READ_PAGE_SELECTION_JS.contains("getSelection"));
         assert!(READ_WEB_STORAGE_JS.contains("localStorage"));
         assert!(READ_PERFORMANCE_TIMING_JS.contains("domContentLoadedEventEnd"));
+    }
+
+    #[test]
+    fn parses_actionability_results_and_builds_fused_script() {
+        let ok_res = parse_actionability_result(&json!({
+            "ok": true,
+            "x": 120.5,
+            "y": 240.0,
+            "width": 88.0,
+            "height": 32.0,
+            "tag": "button",
+            "name": "Submit",
+            "role": "button",
+            "disabled": false
+        }));
+        assert!(ok_res.ok);
+        assert_eq!(ok_res.x, 120.5);
+        assert_eq!(ok_res.tag, "button");
+        assert!(!ok_res.disabled);
+
+        let obscured = parse_actionability_result(&Value::String(
+            r#"{"ok":false,"reason":"obscured_by","obscuredBy":"div#modal.backdrop","x":50,"y":60}"#.to_string(),
+        ));
+        assert!(!obscured.ok);
+        assert_eq!(obscured.reason.as_deref(), Some("obscured_by"));
+        assert_eq!(obscured.obscured_by.as_deref(), Some("div#modal.backdrop"));
+
+        let missing = parse_actionability_result(&Value::Null);
+        assert!(!missing.ok);
+        assert_eq!(missing.reason.as_deref(), Some("element_not_found"));
+
+        let script = build_fused_actionability_and_box_script("#save-btn", true, true);
+        assert!(script.contains("kite-input-shield"));
+        assert!(script.contains("kite-stop-pill"));
+        assert!(script.contains("shadowRoot"));
+        assert!(script.contains("elementFromPoint"));
+        assert!(script.contains("scrollIntoView"));
+        assert!(script.contains("obscured_by"));
+        assert!(script.contains("element_disabled"));
+        assert!(script.contains("aria-disabled"));
+    }
+
+    #[test]
+    fn builds_controlled_input_fallback_and_find_in_page_scripts() {
+        let fill_js = build_controlled_input_fallback_script("hello@kite.dev");
+        assert!(fill_js.contains("HTMLInputElement"));
+        assert!(fill_js.contains("HTMLTextAreaElement"));
+        assert!(fill_js.contains("getOwnPropertyDescriptor"));
+        assert!(fill_js.contains("InputEvent"));
+        assert!(fill_js.contains("new Event('change'"));
+        assert!(fill_js.contains("hello@kite.dev"));
+
+        let find_js = build_find_in_page_script("submit", true, false);
+        assert!(find_js.contains("CSS.highlights"));
+        assert!(find_js.contains("kite-find-match"));
+        assert!(find_js.contains("kite-find-active"));
+        assert!(find_js.contains("window.find"));
+        assert!(find_js.contains("scrollIntoView"));
+        assert!(find_js.contains("totalMatches"));
+
+        let clear_js = build_find_in_page_script("", true, true);
+        assert!(clear_js.contains("const clearOnly = true"));
+        assert!(clear_js.contains("cleanup()"));
     }
 }

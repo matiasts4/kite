@@ -42,6 +42,10 @@ export interface BrowserSurfaceApi {
     bounds: BrowserBoundsInput;
     visible: boolean;
   }): Promise<BrowserSurfaceView>;
+  resizeBounds?(input: {
+    target: BrowserTargetRef;
+    bounds: BrowserBoundsInput;
+  }): Promise<{ ok: boolean }>;
   close(input: { target: BrowserTargetRef }): Promise<{ closed: boolean }>;
 }
 
@@ -432,8 +436,22 @@ export class BrowserSurfaceSession {
   setViewport = (viewport: BrowserViewport): void => {
     if (this.disposed || this.closing !== null) return;
     const current = this.state.viewport;
-    if (current.mode === viewport.mode && current.landscape === viewport.landscape) return;
-    this.update({ viewport: { mode: viewport.mode, landscape: viewport.landscape } });
+    if (
+      current.mode === viewport.mode &&
+      current.landscape === viewport.landscape &&
+      current.customWidth === viewport.customWidth &&
+      current.customHeight === viewport.customHeight
+    ) {
+      return;
+    }
+    this.update({
+      viewport: {
+        mode: viewport.mode,
+        landscape: viewport.landscape,
+        ...(viewport.customWidth !== undefined ? { customWidth: viewport.customWidth } : {}),
+        ...(viewport.customHeight !== undefined ? { customHeight: viewport.customHeight } : {}),
+      },
+    });
     this.refreshPresentation();
   };
 
@@ -549,18 +567,41 @@ export class BrowserSurfaceSession {
       if (this.disposed || request.generation !== this.generation) continue;
       this.presentationInFlight = request;
       try {
-        const next = await this.api.present({
-          target: request.target,
-          bounds: request.bounds,
-          visible: request.visible,
-        });
-        if (
-          !this.disposed &&
-          request.generation === this.generation &&
-          this.state.view?.surfaceId === next.surfaceId
-        ) {
-          this.lastAppliedPresentation = request;
-          this.commitView(next, false);
+        const canFastResize =
+          request.visible &&
+          typeof this.api.resizeBounds === 'function' &&
+          this.lastAppliedPresentation !== null &&
+          this.lastAppliedPresentation.visible &&
+          this.lastAppliedPresentation.generation === request.generation &&
+          this.lastAppliedPresentation.target.surfaceId === request.target.surfaceId &&
+          this.lastAppliedPresentation.target.descriptorId === request.target.descriptorId;
+
+        if (canFastResize && this.api.resizeBounds) {
+          await this.api.resizeBounds({
+            target: request.target,
+            bounds: request.bounds,
+          });
+          if (
+            !this.disposed &&
+            request.generation === this.generation &&
+            this.state.view?.surfaceId === request.target.surfaceId
+          ) {
+            this.lastAppliedPresentation = request;
+          }
+        } else {
+          const next = await this.api.present({
+            target: request.target,
+            bounds: request.bounds,
+            visible: request.visible,
+          });
+          if (
+            !this.disposed &&
+            request.generation === this.generation &&
+            this.state.view?.surfaceId === next.surfaceId
+          ) {
+            this.lastAppliedPresentation = request;
+            this.commitView(next, false);
+          }
         }
       } catch (error) {
         if (!this.disposed && request.generation === this.generation) {

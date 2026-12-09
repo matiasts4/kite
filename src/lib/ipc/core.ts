@@ -51,7 +51,9 @@ export const windowControls = {
   close: () => invokeCommand<void>('app_window_close'),
   startDragging: () => invokeCommand<void>('app_window_start_dragging'),
   isMaximized: () => invokeCommand<boolean>('app_window_is_maximized'),
+  ready: () => invokeCommand<void>('app_window_ready'),
 };
+export const windowApi = windowControls;
 
 // Bootstrap
 export async function getBootstrap(): Promise<BootstrapResponse> {

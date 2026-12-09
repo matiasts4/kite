@@ -24,6 +24,17 @@ const OFFSCREEN: (f64, f64, f64, f64) = (-10000.0, -10000.0, 1.0, 1.0);
 
 static GLOBAL_BROWSER_OCCLUDED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+static BROWSER_DRAG_PASSTHROUGH: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn is_browser_drag_passthrough_enabled() -> bool {
+    BROWSER_DRAG_PASSTHROUGH.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_browser_drag_passthrough_flag(enabled: bool) -> bool {
+    BROWSER_DRAG_PASSTHROUGH.store(enabled, std::sync::atomic::Ordering::Relaxed);
+    enabled
+}
 
 fn app_handle_slot() -> &'static Mutex<Option<tauri::AppHandle>> {
     static CELL: std::sync::OnceLock<Mutex<Option<tauri::AppHandle>>> = std::sync::OnceLock::new();
@@ -142,6 +153,9 @@ pub struct SurfaceRecord {
     pub applied_size: Option<(f64, f64)>,
     pub memory_low: bool,
     pub memory_trim_gen: u64,
+    pub bounds_seq: u64,
+    pub favicon_url: Option<String>,
+    pub dark_background: bool,
 }
 
 pub fn surfaces() -> &'static Mutex<HashMap<String, SurfaceRecord>> {
@@ -243,7 +257,8 @@ pub fn surface_view(record: &SurfaceRecord) -> Value {
         })),
         "navigationError": record.navigation_error,
         "zoomFactor": record.zoom_factor,
-        "spawnedPopups": record.spawned_popups
+        "spawnedPopups": record.spawned_popups,
+        "faviconUrl": record.favicon_url
     })
 }
 
@@ -549,6 +564,10 @@ pub fn open_surface(request: &Value) -> Result<SurfacePlacement, String> {
         .get("isolated")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let dark_background = request
+        .get("darkMode")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     let record = SurfaceRecord {
         surface_id: surface_id.clone(),
         descriptor_id,
@@ -583,6 +602,9 @@ pub fn open_surface(request: &Value) -> Result<SurfacePlacement, String> {
         applied_size: None,
         memory_low: false,
         memory_trim_gen: 0,
+        bounds_seq: 0,
+        favicon_url: None,
+        dark_background,
     };
     let placement = placement_of(&record);
     surfaces().lock().unwrap().insert(surface_id, record);
@@ -623,6 +645,34 @@ pub fn present_surface(request: &Value) -> Result<SurfacePlacement, String> {
     record.height = height;
     record.revision = record.revision.saturating_add(1);
     Ok(placement_of(record))
+}
+
+/// Fast-path geometry update for live splitter/container resize.
+/// Updates `x/y/width/height` and increments `bounds_seq` without bumping
+/// `record.revision` or triggering full presentation serialization.
+pub fn update_surface_bounds_fast(
+    request: &Value,
+) -> Result<(String, String, f64, f64, f64, f64, bool, u64), String> {
+    let (surface_id, descriptor_id) = target_ids(request)?;
+    let (x, y, width, height) = read_bounds(request.get("bounds"))?;
+    let mut map = surfaces().lock().unwrap();
+    let record = existing_record_mut(&mut map, &surface_id, &descriptor_id)?;
+    record.x = x;
+    record.y = y;
+    record.width = width;
+    record.height = height;
+    record.bounds_seq = record.bounds_seq.saturating_add(1);
+    let can_show = record.visible && record.navigation_error.is_none();
+    Ok((
+        record.surface_id.clone(),
+        record.label.clone(),
+        x,
+        y,
+        width,
+        height,
+        can_show,
+        record.bounds_seq,
+    ))
 }
 
 pub fn control_surface(request: &Value) -> Result<(SurfacePlacement, String, bool), String> {
@@ -1028,6 +1078,19 @@ fn apply_webview_bounds(
     width: f64,
     height: f64,
 ) {
+    apply_webview_bounds_coalesced(app, surface_id, webview, x, y, width, height, None);
+}
+
+fn apply_webview_bounds_coalesced(
+    app: Option<&tauri::AppHandle>,
+    surface_id: &str,
+    webview: &tauri::Webview,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    expected_seq: Option<u64>,
+) {
     let (needs_move, needs_resize) = {
         let mut map = surfaces().lock().unwrap();
         match map.get_mut(surface_id) {
@@ -1069,9 +1132,22 @@ fn apply_webview_bounds(
             right: right.max(left + 1),
             bottom: bottom.max(top + 1),
         };
+        let sid_owned = surface_id.to_string();
         if webview
             .with_webview(move |platform_wv| {
-                let _ = unsafe { platform_wv.controller().SetBounds(rect) };
+                if let Some(seq) = expected_seq {
+                    let stale = surfaces()
+                        .lock()
+                        .ok()
+                        .and_then(|map| map.get(&sid_owned).map(|r| r.bounds_seq != seq))
+                        .unwrap_or(false);
+                    if stale {
+                        return;
+                    }
+                }
+                let controller = platform_wv.controller();
+                let _ = unsafe { controller.SetBounds(rect) };
+                let _ = unsafe { controller.NotifyParentWindowPositionChanged() };
             })
             .is_ok()
         {
@@ -1079,7 +1155,7 @@ fn apply_webview_bounds(
         }
     }
 
-    let _ = app;
+    let _ = (app, expected_seq);
     if needs_move {
         let _ = webview.set_position(tauri::LogicalPosition::new(x, y));
     }
@@ -1265,6 +1341,31 @@ async fn handle_child_new_window_request(
     }
 }
 
+pub fn update_surface_favicon(
+    app: Option<&tauri::AppHandle>,
+    surface_id: &str,
+    url: Option<String>,
+) {
+    let normalized = url
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty() && u.len() <= MAX_URL_LENGTH);
+    let view = {
+        let mut map = surfaces().lock().unwrap();
+        let Some(record) = map.get_mut(surface_id) else {
+            return;
+        };
+        if record.favicon_url == normalized {
+            return;
+        }
+        record.favicon_url = normalized;
+        record.revision = record.revision.saturating_add(1);
+        surface_view(record)
+    };
+    if let Some(handle) = app.cloned().or_else(cached_app_handle) {
+        let _ = handle.emit("browser:surface-updated", view);
+    }
+}
+
 #[cfg(windows)]
 fn configure_child_webview_native(
     app: &tauri::AppHandle,
@@ -1272,23 +1373,49 @@ fn configure_child_webview_native(
     webview: &tauri::Webview,
 ) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        COREWEBVIEW2_WEB_ERROR_STATUS, ICoreWebView2_4,
+        COREWEBVIEW2_COLOR, COREWEBVIEW2_WEB_ERROR_STATUS, ICoreWebView2Controller2,
+        ICoreWebView2_15, ICoreWebView2_4,
     };
     use webview2_com::{
-        DownloadStartingEventHandler, NavigationCompletedEventHandler,
+        DownloadStartingEventHandler, FaviconChangedEventHandler, NavigationCompletedEventHandler,
         NewWindowRequestedEventHandler,
     };
     use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR};
 
+    let dark_background = surfaces()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(surface_id).map(|r| r.dark_background))
+        .unwrap_or(true);
     let app_for_nav = app.clone();
     let sid_for_nav = surface_id.to_string();
     let app_for_popup = app.clone();
     let sid_for_popup = surface_id.to_string();
     let app_for_dl = app.clone();
     let sid_for_dl = surface_id.to_string();
+    let app_for_fav = app.clone();
+    let sid_for_fav = surface_id.to_string();
 
     let _ = webview.with_webview(move |platform_wv| {
         let controller = platform_wv.controller();
+        if let Ok(controller2) = controller.cast::<ICoreWebView2Controller2>() {
+            let bg = if dark_background {
+                COREWEBVIEW2_COLOR {
+                    A: 255,
+                    R: 0x14,
+                    G: 0x14,
+                    B: 0x14,
+                }
+            } else {
+                COREWEBVIEW2_COLOR {
+                    A: 255,
+                    R: 0xfa,
+                    G: 0xfa,
+                    B: 0xfa,
+                }
+            };
+            let _ = unsafe { controller2.SetDefaultBackgroundColor(bg) };
+        }
         let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
             return;
         };
@@ -1524,6 +1651,55 @@ fn configure_child_webview_native(
             let mut dl_token: i64 = 0;
             let _ = unsafe { core4.add_DownloadStarting(&dl_handler, &mut dl_token) };
         }
+
+        // 5. Capture page favicon updates via ICoreWebView2_15::add_FaviconChanged.
+        if let Ok(core15) = core.cast::<ICoreWebView2_15>() {
+            let mut fav_pwstr = PWSTR::null();
+            if unsafe { core15.FaviconUri(&mut fav_pwstr) }.is_ok() && !fav_pwstr.is_null() {
+                let initial_fav = unsafe { fav_pwstr.to_string() }.unwrap_or_default();
+                unsafe {
+                    windows::Win32::System::Com::CoTaskMemFree(Some(
+                        fav_pwstr.as_ptr() as *const core::ffi::c_void,
+                    ));
+                }
+                if !initial_fav.trim().is_empty() {
+                    let app_clone = app_for_fav.clone();
+                    let sid_clone = sid_for_fav.clone();
+                    tauri::async_runtime::spawn(async move {
+                        update_surface_favicon(Some(&app_clone), &sid_clone, Some(initial_fav));
+                    });
+                }
+            }
+            let fav_handler = FaviconChangedEventHandler::create(Box::new(move |wv, _args| {
+                let mut next_fav = String::new();
+                if let Some(core_wv) = wv {
+                    if let Ok(c15) = core_wv.cast::<ICoreWebView2_15>() {
+                        let mut pwstr = PWSTR::null();
+                        if unsafe { c15.FaviconUri(&mut pwstr) }.is_ok() && !pwstr.is_null() {
+                            next_fav = unsafe { pwstr.to_string() }.unwrap_or_default();
+                            unsafe {
+                                windows::Win32::System::Com::CoTaskMemFree(Some(
+                                    pwstr.as_ptr() as *const core::ffi::c_void,
+                                ));
+                            }
+                        }
+                    }
+                }
+                let app_clone = app_for_fav.clone();
+                let sid_clone = sid_for_fav.clone();
+                let fav_opt = if next_fav.trim().is_empty() {
+                    None
+                } else {
+                    Some(next_fav)
+                };
+                tauri::async_runtime::spawn(async move {
+                    update_surface_favicon(Some(&app_clone), &sid_clone, fav_opt);
+                });
+                Ok(())
+            }));
+            let mut fav_token: i64 = 0;
+            let _ = unsafe { core15.add_FaviconChanged(&fav_handler, &mut fav_token) };
+        }
     });
 }
 
@@ -1720,6 +1896,31 @@ pub async fn update_browser_surface_presentation(
         None => {}
     }
     Ok(placement.view)
+}
+
+#[tauri::command]
+pub async fn resize_browser_surface_bounds(
+    app: tauri::AppHandle,
+    request: Option<Value>,
+) -> Result<Value, String> {
+    let req = body(&request).ok_or_else(|| ERR_INVALID.to_string())?;
+    let (sid, label, x, y, width, height, can_show, expected_bounds_seq) =
+        update_surface_bounds_fast(req)?;
+    if can_show && !is_browser_globally_occluded() {
+        if let Some(webview) = app.get_webview(&label) {
+            apply_webview_bounds_coalesced(
+                Some(&app),
+                &sid,
+                &webview,
+                x,
+                y,
+                width.max(1.0),
+                height.max(1.0),
+                Some(expected_bounds_seq),
+            );
+        }
+    }
+    Ok(json!({ "ok": true }))
 }
 
 #[tauri::command]
@@ -2372,6 +2573,187 @@ pub fn set_browser_global_occlusion(
     Ok(json!({
         "ok": true,
         "occluded": occluded,
+        "affected": affected
+    }))
+}
+
+#[cfg(windows)]
+mod win32_passthrough {
+    use std::sync::{Mutex, OnceLock};
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+
+    pub type EnumChildProc = unsafe extern "system" fn(HWND, LPARAM) -> BOOL;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        pub fn EnumChildWindows(
+            hwnd_parent: HWND,
+            lp_enum_func: Option<EnumChildProc>,
+            l_param: LPARAM,
+        ) -> BOOL;
+        pub fn EnableWindow(hwnd: HWND, b_enable: BOOL) -> BOOL;
+        pub fn IsWindow(hwnd: HWND) -> BOOL;
+        pub fn GetWindowRect(hwnd: HWND, lp_rect: *mut RECT) -> BOOL;
+        pub fn ScreenToClient(hwnd: HWND, lp_point: *mut POINT) -> BOOL;
+    }
+
+    fn disabled_hwnds() -> &'static Mutex<Vec<isize>> {
+        static CELL: OnceLock<Mutex<Vec<isize>>> = OnceLock::new();
+        CELL.get_or_init(|| Mutex::new(Vec::new()))
+    }
+
+    pub fn record_disabled_hwnd(hwnd: HWND) {
+        let raw = hwnd.0 as isize;
+        if raw == 0 {
+            return;
+        }
+        if let Ok(mut list) = disabled_hwnds().lock() {
+            if !list.contains(&raw) {
+                list.push(raw);
+            }
+        }
+    }
+
+    pub fn reenable_all_recorded_hwnds() -> usize {
+        let pending: Vec<isize> = disabled_hwnds()
+            .lock()
+            .map(|mut list| std::mem::take(&mut *list))
+            .unwrap_or_default();
+        let mut restored = 0usize;
+        for raw in pending {
+            let hwnd = HWND(raw as *mut core::ffi::c_void);
+            if !hwnd.0.is_null() && unsafe { IsWindow(hwnd) }.as_bool() {
+                unsafe {
+                    let _ = EnableWindow(hwnd, BOOL(1));
+                }
+                restored += 1;
+            }
+        }
+        restored
+    }
+
+    pub struct ChildMatchContext {
+        pub parent_hwnd: HWND,
+        pub target_rect: RECT,
+        pub enable: bool,
+        pub matched: usize,
+    }
+
+    pub unsafe extern "system" fn enum_child_toggle_proc(
+        child_hwnd: HWND,
+        l_param: LPARAM,
+    ) -> BOOL {
+        if child_hwnd.0.is_null() {
+            return BOOL(1);
+        }
+        let ctx = unsafe { &mut *(l_param.0 as *mut ChildMatchContext) };
+        if child_hwnd == ctx.parent_hwnd {
+            return BOOL(1);
+        }
+        let mut wr = RECT::default();
+        if !unsafe { GetWindowRect(child_hwnd, &mut wr) }.as_bool() {
+            return BOOL(1);
+        }
+        let mut tl = POINT {
+            x: wr.left,
+            y: wr.top,
+        };
+        let mut br = POINT {
+            x: wr.right,
+            y: wr.bottom,
+        };
+        if !unsafe { ScreenToClient(ctx.parent_hwnd, &mut tl) }.as_bool()
+            || !unsafe { ScreenToClient(ctx.parent_hwnd, &mut br) }.as_bool()
+        {
+            return BOOL(1);
+        }
+        let matches_bounds = (tl.x - ctx.target_rect.left).abs() <= 2
+            && (tl.y - ctx.target_rect.top).abs() <= 2
+            && (br.x - ctx.target_rect.right).abs() <= 2
+            && (br.y - ctx.target_rect.bottom).abs() <= 2;
+        if matches_bounds {
+            unsafe {
+                let _ = EnableWindow(child_hwnd, BOOL::from(ctx.enable));
+            }
+            if !ctx.enable {
+                record_disabled_hwnd(child_hwnd);
+            }
+            ctx.matched += 1;
+        }
+        BOOL(1)
+    }
+}
+
+#[tauri::command]
+pub fn set_browser_drag_passthrough(
+    app: tauri::AppHandle,
+    request: Option<Value>,
+) -> Result<Value, String> {
+    let enabled = body(&request)
+        .and_then(|req| req.get("enabled").and_then(Value::as_bool))
+        .unwrap_or(false);
+    set_browser_drag_passthrough_flag(enabled);
+
+    let mut affected = 0usize;
+    #[cfg(windows)]
+    {
+        if !enabled {
+            affected += win32_passthrough::reenable_all_recorded_hwnds();
+        }
+        let labels: Vec<String> = {
+            let map = surfaces().lock().unwrap();
+            map.values()
+                .filter(|record| !enabled || record.visible)
+                .map(|record| record.label.clone())
+                .collect()
+        };
+        for label in labels {
+            if let Some(webview) = app.get_webview(&label) {
+                let enable_child = !enabled;
+                if webview
+                    .with_webview(move |platform_wv| {
+                        let controller = platform_wv.controller();
+                        let mut parent_hwnd = windows::Win32::Foundation::HWND::default();
+                        let mut target_rect = windows::Win32::Foundation::RECT::default();
+                        if unsafe { controller.ParentWindow(&mut parent_hwnd) }.is_err()
+                            || parent_hwnd.0.is_null()
+                            || unsafe { controller.Bounds(&mut target_rect) }.is_err()
+                        {
+                            return;
+                        }
+                        let mut ctx = win32_passthrough::ChildMatchContext {
+                            parent_hwnd,
+                            target_rect,
+                            enable: enable_child,
+                            matched: 0,
+                        };
+                        let l_param = windows::Win32::Foundation::LPARAM(
+                            &mut ctx as *mut win32_passthrough::ChildMatchContext as isize,
+                        );
+                        unsafe {
+                            let _ = win32_passthrough::EnumChildWindows(
+                                parent_hwnd,
+                                Some(win32_passthrough::enum_child_toggle_proc),
+                                l_param,
+                            );
+                        }
+                    })
+                    .is_ok()
+                {
+                    affected += 1;
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+    }
+
+    Ok(json!({
+        "ok": true,
+        "enabled": enabled,
         "affected": affected
     }))
 }
@@ -3391,5 +3773,79 @@ mod tests {
 
         surfaces().lock().unwrap().remove(&popup.surface_id);
         surfaces().lock().unwrap().remove(sid);
+    }
+
+    #[test]
+    fn fast_bounds_resize_updates_geometry_and_bounds_seq_without_bumping_revision() {
+        let _guard = browser_test_lock();
+        let sid = "test-fast-resize";
+        let initial = open_surface(&json!({
+            "surfaceId": sid,
+            "descriptorId": "desc-fast-resize",
+            "url": "https://example.com/resize",
+            "visible": true,
+            "bounds": bounds()
+        }))
+        .unwrap();
+        let initial_rev = initial.view["revision"].as_i64().unwrap();
+
+        let (out_sid, _label, x, y, w, h, can_show, seq1) = update_surface_bounds_fast(&json!({
+            "target": target(sid, "desc-fast-resize"),
+            "bounds": { "x": 120.0, "y": 40.0, "width": 640.0, "height": 480.0 }
+        }))
+        .unwrap();
+        assert_eq!(out_sid, sid);
+        assert_eq!((x, y, w, h), (120.0, 40.0, 640.0, 480.0));
+        assert!(can_show);
+        assert_eq!(seq1, 1);
+
+        let (_, _, _, _, _, _, _, seq2) = update_surface_bounds_fast(&json!({
+            "target": target(sid, "desc-fast-resize"),
+            "bounds": { "x": 140.0, "y": 40.0, "width": 620.0, "height": 480.0 }
+        }))
+        .unwrap();
+        assert_eq!(seq2, 2);
+
+        let map = surfaces().lock().unwrap();
+        let rec = map.get(sid).unwrap();
+        assert_eq!(rec.revision, initial_rev);
+        assert_eq!(rec.bounds_seq, 2);
+        assert_eq!((rec.x, rec.y, rec.width, rec.height), (140.0, 40.0, 620.0, 480.0));
+        drop(map);
+        surfaces().lock().unwrap().remove(sid);
+    }
+
+    #[test]
+    fn favicon_url_serializes_in_surface_view_and_updates_revision() {
+        let _guard = browser_test_lock();
+        let sid = "test-favicon-view";
+        let initial = open_surface(&json!({
+            "surfaceId": sid,
+            "descriptorId": "desc-favicon",
+            "url": "https://example.com/",
+            "visible": true,
+            "bounds": bounds()
+        }))
+        .unwrap();
+        assert!(initial.view["faviconUrl"].is_null());
+
+        update_surface_favicon(None, sid, Some("https://example.com/favicon.ico".into()));
+        let map = surfaces().lock().unwrap();
+        let view = surface_view(map.get(sid).unwrap());
+        assert_eq!(view["faviconUrl"], "https://example.com/favicon.ico");
+        assert_eq!(view["revision"], 2);
+        drop(map);
+        surfaces().lock().unwrap().remove(sid);
+    }
+
+    #[test]
+    fn drag_passthrough_flag_toggles_cleanly() {
+        let _guard = browser_test_lock();
+        set_browser_drag_passthrough_flag(false);
+        assert!(!is_browser_drag_passthrough_enabled());
+        set_browser_drag_passthrough_flag(true);
+        assert!(is_browser_drag_passthrough_enabled());
+        set_browser_drag_passthrough_flag(false);
+        assert!(!is_browser_drag_passthrough_enabled());
     }
 }

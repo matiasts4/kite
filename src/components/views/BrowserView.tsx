@@ -2,8 +2,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExtern
 import { listen } from '@tauri-apps/api/event';
 import type { BrowserSurfaceView } from '../../types';
 import type { BrowserControlAction, DiscoveredBrowserServer } from '../../lib/ipc';
+import * as ipc from '../../lib/ipc';
 import {
   captureBrowserSurfaceScreenshot,
+  clearBrowserSessionData,
   closeBrowserSurface,
   discoverBrowserServers,
   isTauriEnvironment,
@@ -17,27 +19,14 @@ import {
   ArrowRightIcon,
   CameraIcon,
   CodeIcon,
-  EarthIcon,
-  ExternalLinkIcon,
   HandIcon,
-  LockKeyholeIcon,
-  MonitorIcon,
   PlayIcon,
   QuoteIcon,
-  RotateCcwIcon,
-  RotateCwIcon,
   ServerIcon,
   ShieldAlertIcon,
-  SmartphoneIcon,
   SquareMousePointerIcon,
-  TabletIcon,
-  TriangleAlertIcon,
   WifiOffIcon,
 } from './browser/browserIcons';
-import {
-  BROWSER_ADDRESS_MAX_LENGTH,
-  browserAddressLabel,
-} from './browser/browserAddress';
 import { fitDeviceBounds, getDeviceDimensions } from './browser/browserGeometry';
 import {
   getBrowserSurfaceSession,
@@ -54,12 +43,33 @@ import { BrowserCostStrip } from './browser/BrowserCostStrip';
 import { BrowserNavigationError } from './browser/BrowserNavigationError';
 import { BrowserServersPopover } from './browser/BrowserServersPopover';
 import { BrowserStartScreen } from './browser/BrowserStartScreen';
+import { BrowserOmnibox } from './browser/BrowserOmnibox';
+import { BrowserFindBar } from './browser/BrowserFindBar';
+import {
+  BrowserInspectorDrawer,
+  type BrowserAgentStepEntry,
+  type BrowserConsoleEntry,
+  type BrowserInspectorTab,
+  type BrowserNetworkEntry,
+} from './browser/BrowserInspectorDrawer';
+import {
+  BrowserDownloadsMenu,
+  BrowserOverflowMenu,
+  BrowserViewportMenu,
+  type BrowserDownloadItem,
+} from './browser/BrowserToolbarMenus';
+import {
+  isBrowserBookmarked,
+  recordBrowserVisit,
+  toggleBrowserBookmark,
+} from './browser/browserHistoryStore';
 import { useBrowserApprovalsAndCost } from './browser/useBrowserApprovalsAndCost';
 import { useIsBrowserOccluded } from '../../lib/browserOcclusion';
 import { useMessages } from '../../lib/i18n';
 import { browserMarketplacePanelsMessages } from '../../lib/i18n/messages/browserMarketplacePanels';
 import './browser.css';
 import './browser/browser-v2.css';
+import './browser/browser-pro.css';
 
 export const ATTACH_BROWSER_SCREENSHOT_EVENT = 'kite:attach-browser-screenshot';
 
@@ -86,6 +96,53 @@ function transportOf(displayUrl: string): 'secure' | 'local' | 'insecure' {
   } catch {
     return 'insecure';
   }
+}
+
+const MAX_AGENT_STEPS_PER_SURFACE = 50;
+const MAX_DOWNLOAD_ITEMS = 30;
+const DIAGNOSTICS_POLL_INTERVAL_MS = 2000;
+
+interface FindInPageResponse {
+  ok?: boolean;
+  activeIndex?: number;
+  totalMatches?: number;
+}
+
+interface DiagnosticsResponse {
+  ok?: boolean;
+  console?: Array<Partial<BrowserConsoleEntry>>;
+  network?: Array<Partial<BrowserNetworkEntry>>;
+}
+
+async function callFindInBrowserSurface(params: {
+  surfaceId: string;
+  query: string;
+  forward?: boolean;
+  clear?: boolean;
+}): Promise<FindInPageResponse> {
+  const fn = (ipc as Record<string, unknown>).findInBrowserSurface as
+    | ((input: typeof params) => Promise<FindInPageResponse>)
+    | undefined;
+  if (typeof fn === 'function') {
+    return fn(params);
+  }
+  return ipc.invokeCommand<FindInPageResponse>('browser_find_in_page', {
+    supportedSchemaVersion: 1,
+    ...params,
+  });
+}
+
+async function callGetBrowserDiagnostics(surfaceId: string): Promise<DiagnosticsResponse> {
+  const fn = (ipc as Record<string, unknown>).getBrowserDiagnostics as
+    | ((id: string) => Promise<DiagnosticsResponse>)
+    | undefined;
+  if (typeof fn === 'function') {
+    return fn(surfaceId);
+  }
+  return ipc.invokeCommand<DiagnosticsResponse>('get_browser_diagnostics', {
+    supportedSchemaVersion: 1,
+    surfaceId,
+  });
 }
 
 function upsertSurfaceList(
@@ -125,7 +182,26 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   const [capturingScreenshot, setCapturingScreenshot] = useState<boolean>(false);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState<boolean>(false);
+  const [bookmarkVersion, setBookmarkVersion] = useState<number>(0);
+  const [customViewport, setCustomViewport] = useState<{ width: number; height: number } | null>(null);
+  const [anchorBox, setAnchorBox] = useState<{ width: number; height: number } | null>(null);
+  const [findOpen, setFindOpen] = useState<boolean>(false);
+  const [findQuery, setFindQuery] = useState<string>('');
+  const [findMatch, setFindMatch] = useState<{ activeIndex: number; totalMatches: number }>({
+    activeIndex: 0,
+    totalMatches: 0,
+  });
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(false);
+  const [inspectorTab, setInspectorTab] = useState<BrowserInspectorTab>('console');
+  const [consoleEntries, setConsoleEntries] = useState<BrowserConsoleEntry[]>([]);
+  const [networkEntries, setNetworkEntries] = useState<BrowserNetworkEntry[]>([]);
+  const [agentStepsBySurface, setAgentStepsBySurface] = useState<
+    Record<string, BrowserAgentStepEntry[]>
+  >({});
+  const [downloads, setDownloads] = useState<BrowserDownloadItem[]>([]);
   const anchorRef = useRef<HTMLDivElement>(null);
+  const addressInputRef = useRef<HTMLInputElement>(null);
+  const lastRecordedVisitRef = useRef<string>('');
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const designMode = view?.designMode ?? false;
@@ -312,6 +388,14 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   }, [session, localOccluded]);
 
   // Keep native WebView2 presentation strictly synchronized whenever the anchor element or window resizes.
+  // Only measure anchorBox state when in responsive device preview mode; desktop mode triggers zero React state updates.
+  const isDeviceMode = viewport.mode !== 'desktop' || customViewport !== null;
+  useEffect(() => {
+    if (!isDeviceMode) {
+      setAnchorBox(null);
+    }
+  }, [isDeviceMode]);
+
   useEffect(() => {
     const element = anchorRef.current;
     if (!element) return;
@@ -321,8 +405,25 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
       if (rafId !== null) cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(() => {
         session.refreshPresentation();
+        if (isDeviceMode) {
+          const rect = element.getBoundingClientRect();
+          setAnchorBox((prev) =>
+            prev && prev.width === rect.width && prev.height === rect.height
+              ? prev
+              : { width: rect.width, height: rect.height },
+          );
+        }
       });
     };
+
+    if (isDeviceMode) {
+      const rect = element.getBoundingClientRect();
+      setAnchorBox((prev) =>
+        prev && prev.width === rect.width && prev.height === rect.height
+          ? prev
+          : { width: rect.width, height: rect.height },
+      );
+    }
 
     const observer = new ResizeObserver(update);
     observer.observe(element);
@@ -333,7 +434,148 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
       observer.disconnect();
       window.removeEventListener('resize', update);
     };
-  }, [session]);
+  }, [session, isDeviceMode]);
+
+  // Record visited URLs into persisted history once a page finishes loading.
+  useEffect(() => {
+    if (!view || view.loading || !view.displayUrl || view.displayUrl === 'about:blank') return;
+    const visitKey = `${view.surfaceId}|${view.displayUrl}|${view.title ?? ''}`;
+    if (lastRecordedVisitRef.current === visitKey) return;
+    lastRecordedVisitRef.current = visitKey;
+    const faviconUrl = (view as BrowserSurfaceView & { faviconUrl?: string | null }).faviconUrl;
+    recordBrowserVisit(view.displayUrl, view.title, faviconUrl ?? undefined);
+  }, [view]);
+
+  // Subscribe to download events and live agent step telemetry.
+  useEffect(() => {
+    if (!isTauriEnvironment()) return undefined;
+    let active = true;
+    const unlisteners: Array<() => void> = [];
+
+    const register = (promise: Promise<() => void>, label: string) => {
+      promise
+        .then((unlisten) => {
+          if (active) unlisteners.push(unlisten);
+          else unlisten();
+        })
+        .catch((err) => {
+          console.warn(`[BrowserView] Failed to subscribe to ${label}:`, err);
+        });
+    };
+
+    register(
+      listen<{
+        status?: string;
+        surfaceId?: string;
+        url?: string;
+        filename?: string;
+        reason?: string;
+      }>('browser:download-event', (event) => {
+        if (!active || !event.payload) return;
+        const payload = event.payload;
+        const filename = payload.filename || 'download';
+        const url = payload.url || '';
+        const status = payload.status || 'started';
+        const id = `${payload.surfaceId ?? 'global'}:${filename}:${url}`;
+        setDownloads((prev) => {
+          const filtered = prev.filter((item) => item.id !== id);
+          return [
+            { id, filename, url, status, reason: payload.reason },
+            ...filtered,
+          ].slice(0, MAX_DOWNLOAD_ITEMS);
+        });
+      }),
+      'browser:download-event',
+    );
+
+    register(
+      listen<{
+        surfaceId?: string;
+        stepIndex?: number;
+        totalSteps?: number;
+        action?: string;
+        label?: string;
+        status?: string;
+        elapsedMs?: number;
+      }>('browser:agent-step', (event) => {
+        if (!active || !event.payload?.surfaceId) return;
+        const p = event.payload;
+        const sid = p.surfaceId!;
+        const stepIndex = p.stepIndex ?? 0;
+        const action = p.action ?? 'step';
+        const entry: BrowserAgentStepEntry = {
+          id: `${sid}:${stepIndex}:${action}`,
+          stepIndex,
+          totalSteps: p.totalSteps,
+          action,
+          label: p.label ?? action,
+          status: p.status ?? 'running',
+          elapsedMs: p.elapsedMs,
+        };
+        setAgentStepsBySurface((prev) => {
+          const existing = prev[sid] ?? [];
+          const idx = existing.findIndex((item) => item.id === entry.id);
+          const next =
+            idx >= 0
+              ? [...existing.slice(0, idx), entry, ...existing.slice(idx + 1)]
+              : [...existing, entry].slice(-MAX_AGENT_STEPS_PER_SURFACE);
+          return { ...prev, [sid]: next };
+        });
+      }),
+      'browser:agent-step',
+    );
+
+    return () => {
+      active = false;
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
+    };
+  }, []);
+
+  const fetchDiagnostics = useCallback(async (surfaceId: string) => {
+    try {
+      const res = await callGetBrowserDiagnostics(surfaceId);
+      if (Array.isArray(res?.console)) {
+        setConsoleEntries(
+          res.console.map((entry, idx) => ({
+            id: entry.id ?? `console-${idx}-${entry.timestampMs ?? 0}`,
+            level: entry.level ?? 'log',
+            text: entry.text ?? '',
+            source: entry.source,
+            timestampMs: entry.timestampMs,
+          })),
+        );
+      }
+      if (Array.isArray(res?.network)) {
+        setNetworkEntries(
+          res.network.map((entry, idx) => ({
+            id: entry.id ?? `net-${idx}-${entry.timestampMs ?? 0}`,
+            method: entry.method ?? 'GET',
+            url: entry.url ?? '',
+            status: entry.status ?? null,
+            durationMs: entry.durationMs ?? null,
+            failed: entry.failed,
+            errorText: entry.errorText,
+            timestampMs: entry.timestampMs,
+          })),
+        );
+      }
+    } catch (err) {
+      console.warn('[BrowserView] Failed to fetch browser diagnostics:', err);
+    }
+  }, []);
+
+  // Poll diagnostics ONLY while the Inspector Drawer is open for an active surface.
+  const activeSurfaceId = view?.surfaceId ?? null;
+  useEffect(() => {
+    if (!inspectorOpen || !activeSurfaceId) return undefined;
+    void fetchDiagnostics(activeSurfaceId);
+    const timer = setInterval(() => {
+      void fetchDiagnostics(activeSurfaceId);
+    }, DIAGNOSTICS_POLL_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [inspectorOpen, activeSurfaceId, fetchDiagnostics]);
 
   // Mirror the live surface address into the bar, unless the user is editing it.
   useEffect(() => {
@@ -343,19 +585,22 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   // Autofocus the address input when entering edit mode.
   useEffect(() => {
     if (isEditingAddress) {
-      const input = document.querySelector<HTMLInputElement>('#browser-toolbar-address-app-browser');
-      input?.focus();
-      input?.select();
+      addressInputRef.current?.focus();
+      addressInputRef.current?.select();
     }
   }, [isEditingAddress]);
 
-  const anchorRect = anchorRef.current ? anchorRef.current.getBoundingClientRect() : null;
   const deviceDim = getDeviceDimensions(viewport);
   const localFittedBounds =
-    anchorRect && deviceDim
-      ? fitDeviceBounds({ x: 0, y: 0, width: anchorRect.width, height: anchorRect.height }, viewport)
+    anchorBox && deviceDim
+      ? fitDeviceBounds({ x: 0, y: 0, width: anchorBox.width, height: anchorBox.height }, viewport)
       : null;
   const showDevicePreview = deviceDim !== null && view !== null && phase === 'ready';
+
+  const isBookmarked = useMemo(
+    () => (view?.displayUrl ? isBrowserBookmarked(workspaceId, view.displayUrl) : false),
+    [workspaceId, view?.displayUrl, bookmarkVersion],
+  );
 
   const currentSecurity = view?.transportSecurity ?? (addressInput ? transportOf(addressInput) : null);
   const isAgentControlled = Boolean(
@@ -469,6 +714,101 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
     }
   };
 
+  const handleToggleBookmark = useCallback(() => {
+    if (!view?.displayUrl || view.displayUrl === 'about:blank') return;
+    toggleBrowserBookmark(workspaceId, view.displayUrl, view.title);
+    setBookmarkVersion((prev) => prev + 1);
+  }, [workspaceId, view?.displayUrl, view?.title]);
+
+  const runFindInPage = useCallback(
+    async (query: string, forward: boolean, clear: boolean) => {
+      if (!view?.surfaceId) return;
+      try {
+        const res = await callFindInBrowserSurface({
+          surfaceId: view.surfaceId,
+          query,
+          forward,
+          clear,
+        });
+        setFindMatch({
+          activeIndex: res.activeIndex ?? 0,
+          totalMatches: res.totalMatches ?? 0,
+        });
+      } catch (err) {
+        console.warn('[BrowserView] Find in page failed:', err);
+      }
+    },
+    [view?.surfaceId],
+  );
+
+  const handleCloseFind = useCallback(() => {
+    setFindOpen(false);
+    setFindMatch({ activeIndex: 0, totalMatches: 0 });
+    if (view?.surfaceId) {
+      void runFindInPage('', true, true);
+    }
+  }, [view?.surfaceId, runFindInPage]);
+
+  const handleToggleFind = useCallback(() => {
+    setFindOpen((prev) => {
+      if (prev) {
+        setFindMatch({ activeIndex: 0, totalMatches: 0 });
+        if (view?.surfaceId) {
+          void runFindInPage('', true, true);
+        }
+        return false;
+      }
+      return true;
+    });
+  }, [view?.surfaceId, runFindInPage]);
+
+  const handleClearSession = useCallback(async () => {
+    try {
+      const res = await clearBrowserSessionData();
+      if (res?.ok === false) {
+        flashNotice(res.error || 'Failed to clear browser session data.');
+        return;
+      }
+      flashNotice('Cleared browser session data.');
+    } catch (err) {
+      console.warn('[BrowserView] Failed to clear browser session data:', err);
+      flashNotice('Failed to clear browser session data.');
+    }
+  }, [flashNotice]);
+
+  const handleReloadTab = (surface: BrowserSurfaceView): void => {
+    if (view?.surfaceId === surface.surfaceId) {
+      control('reload');
+      return;
+    }
+    void session.attachSurface(surface).then(() => control('reload'));
+  };
+
+  const handleDuplicateTab = (surface: BrowserSurfaceView): void => {
+    if (surface.displayUrl && surface.displayUrl !== 'about:blank') {
+      void session.detachToBlank().then(() => session.openAddress(surface.displayUrl));
+    } else {
+      handleNewTab();
+    }
+  };
+
+  const handleCloseOtherTabs = (surface: BrowserSurfaceView): void => {
+    const others = surfaces.filter((item) => item.surfaceId !== surface.surfaceId);
+    for (const other of others) {
+      void handleCloseTab(other);
+    }
+  };
+
+  const handleCopyTabUrl = (surface: BrowserSurfaceView): void => {
+    if (!surface.displayUrl || typeof navigator === 'undefined' || !navigator.clipboard) return;
+    navigator.clipboard
+      .writeText(surface.displayUrl)
+      .then(() => flashNotice('Copied URL to clipboard.'))
+      .catch((err) => {
+        console.warn('[BrowserView] Failed to copy tab URL:', err);
+      });
+  };
+
   const { onPaneKeyDown } = useBrowserContextActions({
     activeSurface: view,
     busy,
@@ -478,17 +818,19 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
     onCloseActiveTab: () => {
       if (view) void handleCloseTab(view);
     },
+    onToggleFind: handleToggleFind,
     onFlashNotice: flashNotice,
   });
 
   const zoomFactor = view?.zoomFactor ?? 1;
   const showZoomPill = Boolean(view && Math.abs(zoomFactor - 1) > 0.01);
+  const activeAgentSteps = view?.surfaceId ? agentStepsBySurface[view.surfaceId] ?? [] : [];
 
   return (
     <div
       className="browser-pane-host"
       data-testid="app-browser-pane"
-      onMouseLeave={onMouseLeavePane}
+      onMouseLeave={(e) => onMouseLeavePane(e as never)}
       onKeyDown={onPaneKeyDown}
     >
       {/* Multi-tab strip showing user tabs and parallel agent tabs */}
@@ -498,6 +840,10 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
         onSelectTab={handleSelectTab}
         onCloseTab={(surface) => void handleCloseTab(surface)}
         onNewTab={handleNewTab}
+        onReloadTab={handleReloadTab}
+        onDuplicateTab={handleDuplicateTab}
+        onCloseOtherTabs={handleCloseOtherTabs}
+        onCopyTabUrl={handleCopyTabUrl}
       />
 
       {/* Browser Controls Toolbar */}
@@ -529,94 +875,38 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
           </button>
         </span>
 
-        {/* URL Address Bar with SSL Lock badge and Reload button */}
-        <div className={`browser-pane-address${isEditingAddress ? ' browser-pane-address--editing' : ''}`}>
-          {currentSecurity === 'secure' ? (
-            <span
-              aria-label={t('browserSecureConn')}
-              className="browser-pane-security browser-pane-security--secure"
-              role="img"
-              title={t('browserSecureConn')}
-            >
-              <LockKeyholeIcon size={11} />
-            </span>
-          ) : currentSecurity === 'local' ? (
-            <span
-              aria-label={t('browserLocalConn')}
-              className="browser-pane-security browser-pane-security--local"
-              role="img"
-              title={t('browserLocalConn')}
-            >
-              <EarthIcon size={11} />
-            </span>
-          ) : currentSecurity === 'insecure' ? (
-            <span
-              aria-label={t('browserNotSecure')}
-              className="browser-pane-security browser-pane-security--insecure"
-              role="img"
-              title={t('browserNotSecureTitle')}
-            >
-              <TriangleAlertIcon size={11} />
-              <span aria-hidden="true">{t('browserNotSecure')}</span>
-            </span>
-          ) : (
-            <span className="browser-pane-security">
-              <EarthIcon size={11} />
-            </span>
-          )}
-
-          {isEditingAddress ? (
-            <input
-              aria-label={t('browserAddressAria')}
-              id="browser-toolbar-address-app-browser"
-              maxLength={BROWSER_ADDRESS_MAX_LENGTH}
-              onChange={(e) => setAddressInput(e.target.value)}
-              onBlur={() => {
-                setIsEditingAddress(false);
-                setAddressInput(view?.displayUrl || '');
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  openAddress(addressInput);
-                } else if (e.key === 'Escape') {
-                  e.preventDefault();
-                  setIsEditingAddress(false);
-                  setAddressInput(view?.displayUrl || '');
-                }
-              }}
-              placeholder={t('browserAddressPlaceholder')}
-              spellCheck={false}
-              value={addressInput}
-            />
-          ) : (
-            <button
-              aria-label={t('browserAddressAria')}
-              className="browser-pane-address__label"
-              onClick={() => {
-                setIsEditingAddress(true);
-                setAddressInput(view?.displayUrl || '');
-              }}
-              title={view?.displayUrl || t('browserAddressClickTitle')}
-              type="button"
-            >
-              {view ? browserAddressLabel(view.displayUrl) : t('browserAddressPlaceholder')}
-            </button>
-          )}
-
-          <button
-            aria-label={view?.loading ? t('browserPageLoading') : t('browserReloadPage')}
-            disabled={!view || busy || view.loading}
-            onClick={() => control('reload')}
-            title={view?.loading ? t('browserPageLoading') : t('browserReload')}
-            type="button"
-          >
-            <RotateCcwIcon size={12} className={view?.loading ? 'browser-pane-address__loading' : ''} />
-          </button>
-          <span aria-live="polite" className="sr-only">
-            {error ?? (view?.loading ? t('browserPageLoadingSr') : '')}
-          </span>
-        </div>
+        {/* Pro Omnibox with Security Badge, Autocomplete, Bookmark Star, Reload/Stop & Progress */}
+        <BrowserOmnibox
+          addressInput={addressInput}
+          displayUrl={view?.displayUrl ?? ''}
+          transportSecurity={currentSecurity ?? 'local'}
+          loading={Boolean(view?.loading)}
+          busy={busy}
+          workspaceId={workspaceId}
+          servers={discoveredServers}
+          isBookmarked={isBookmarked}
+          inputRef={addressInputRef}
+          onChangeAddress={setAddressInput}
+          onFocusAddress={() => {
+            setIsEditingAddress(true);
+            setAddressInput(view?.displayUrl || '');
+          }}
+          onBlurAddress={() => {
+            setIsEditingAddress(false);
+            setAddressInput(view?.displayUrl || '');
+          }}
+          onSubmitAddress={openAddress}
+          onCancelEdit={() => {
+            setIsEditingAddress(false);
+            setAddressInput(view?.displayUrl || '');
+          }}
+          onToggleBookmark={handleToggleBookmark}
+          onReload={() => control('reload')}
+          onStop={() => control('stop')}
+        />
+        <span aria-live="polite" className="sr-only">
+          {error ?? (view?.loading ? t('browserPageLoadingSr') : '')}
+        </span>
 
         {/* Local Dev Servers quick-picker */}
         <button
@@ -762,71 +1052,58 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
           <CodeIcon size={12} />
         </button>
 
-        {/* Open in external browser */}
-        <button
-          aria-label={t('browserExternalOpen')}
-          className="browser-external-open"
-          data-variant="toolbar"
-          disabled={!view?.displayUrl && !addressInput}
-          onClick={() => {
+        {/* Compact Responsive Viewport Popover */}
+        <BrowserViewportMenu
+          viewport={viewport}
+          customDimensions={customViewport}
+          onSelectViewport={(next) => {
+            setCustomViewport(null);
+            session.setViewport(next);
+            if (next.mode === 'desktop' && view?.emulatedViewport) {
+              control('resetViewport');
+            }
+          }}
+          onSelectCustomSize={(width, height) => {
+            setCustomViewport({ width, height });
+            session.setViewport({
+              mode: width < 768 ? 'phone' : 'tablet',
+              landscape: width > height,
+              customWidth: width,
+              customHeight: height,
+            } as never);
+          }}
+          onResetEmulatedViewport={() => {
+            setCustomViewport(null);
+            if (view?.emulatedViewport) {
+              control('resetViewport');
+            }
+          }}
+        />
+
+        {/* Active Downloads Popover */}
+        <BrowserDownloadsMenu
+          downloads={downloads}
+          onClearDownloads={() => setDownloads([])}
+        />
+
+        {/* Overflow Menu: Find in Page, Inspector Drawer, Zoom, Open External, Clear Session */}
+        <BrowserOverflowMenu
+          zoomPct={Math.round(zoomFactor * 100)}
+          inspectorOpen={inspectorOpen}
+          canOpenExternal={Boolean(view?.displayUrl || addressInput)}
+          onOpenFind={() => setFindOpen(true)}
+          onToggleInspector={() => setInspectorOpen((prev) => !prev)}
+          onZoomIn={() => control('zoomIn')}
+          onZoomOut={() => control('zoomOut')}
+          onZoomReset={() => control('zoomReset')}
+          onOpenExternal={() => {
             const currentUrl = view?.displayUrl || addressInput;
             if (currentUrl) {
               openExternalLink(currentUrl);
             }
           }}
-          title={t('browserExternalOpen')}
-          type="button"
-        >
-          <ExternalLinkIcon size={12} />
-        </button>
-
-        {/* Device Viewport Toolbar (Responsive preview: Desktop, Phone, Tablet, Rotate) */}
-        <fieldset className="browser-device-toolbar" aria-label={t('browserResponsivePreviewAria')}>
-          <button
-            aria-label={t('browserDesktopPreviewAria')}
-            aria-pressed={viewport.mode === 'desktop'}
-            onClick={() => {
-              session.setViewport({ mode: 'desktop', landscape: false });
-              if (view?.emulatedViewport) {
-                control('resetViewport');
-              }
-            }}
-            title={t('browserDesktopViewportTitle')}
-            type="button"
-          >
-            <MonitorIcon size={12} />
-            <span>{t('browserDesktopLabel')}</span>
-          </button>
-          <button
-            aria-label={t('browserPhonePreviewAria')}
-            aria-pressed={viewport.mode === 'phone'}
-            onClick={() => session.setViewport({ mode: 'phone', landscape: viewport.landscape })}
-            title={t('browserPhoneViewportTitle')}
-            type="button"
-          >
-            <SmartphoneIcon size={12} />
-            <span>{t('browserPhoneLabel')}</span>
-          </button>
-          <button
-            aria-label={t('browserTabletPreviewAria')}
-            aria-pressed={viewport.mode === 'tablet'}
-            onClick={() => session.setViewport({ mode: 'tablet', landscape: viewport.landscape })}
-            title={t('browserTabletViewportTitle')}
-            type="button"
-          >
-            <TabletIcon size={12} />
-            <span>{t('browserTabletLabel')}</span>
-          </button>
-          <button
-            aria-label={t('browserRotatePreviewAria')}
-            disabled={viewport.mode === 'desktop'}
-            onClick={() => session.setViewport({ mode: viewport.mode, landscape: !viewport.landscape })}
-            title={viewport.landscape ? t('browserRotateToPortrait') : t('browserRotateToLandscape')}
-            type="button"
-          >
-            <RotateCwIcon size={12} />
-          </button>
-        </fieldset>
+          onClearSession={() => void handleClearSession()}
+        />
       </div>
 
       {/* Transient status feedback banner */}
@@ -859,6 +1136,30 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
           onSelect={openAddress}
         />
       )}
+
+      {/* Find-in-Page Bar */}
+      <BrowserFindBar
+        open={findOpen}
+        query={findQuery}
+        activeIndex={findMatch.activeIndex}
+        totalMatches={findMatch.totalMatches}
+        onChangeQuery={(nextQuery) => {
+          setFindQuery(nextQuery);
+          if (!nextQuery.trim()) {
+            setFindMatch({ activeIndex: 0, totalMatches: 0 });
+            void runFindInPage('', true, true);
+          } else {
+            void runFindInPage(nextQuery, true, false);
+          }
+        }}
+        onNext={() => {
+          if (findQuery.trim()) void runFindInPage(findQuery, true, false);
+        }}
+        onPrev={() => {
+          if (findQuery.trim()) void runFindInPage(findQuery, false, false);
+        }}
+        onClose={handleCloseFind}
+      />
 
       {/* Main Page Area */}
       <div
@@ -997,6 +1298,28 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Collapsible Pro Inspector Drawer (Console, Network, Live Agent Steps) */}
+      <BrowserInspectorDrawer
+        open={inspectorOpen}
+        activeTab={inspectorTab}
+        consoleEntries={consoleEntries}
+        networkEntries={networkEntries}
+        agentSteps={activeAgentSteps}
+        onChangeTab={setInspectorTab}
+        onRefresh={() => {
+          if (view?.surfaceId) void fetchDiagnostics(view.surfaceId);
+        }}
+        onClear={(tab) => {
+          if (tab === 'console') setConsoleEntries([]);
+          else if (tab === 'network') setNetworkEntries([]);
+          else if (view?.surfaceId) {
+            const sid = view.surfaceId;
+            setAgentStepsBySurface((prev) => ({ ...prev, [sid]: [] }));
+          }
+        }}
+        onClose={() => setInspectorOpen(false)}
+      />
     </div>
   );
 };

@@ -1,6 +1,63 @@
 use crate::logger::log_trace;
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
+
+static MAIN_WINDOW_REVEALED: AtomicBool = AtomicBool::new(false);
+
+fn try_claim_reveal(flag: &AtomicBool) -> bool {
+    !flag.swap(true, Ordering::AcqRel)
+}
+
+/// Reveals and focuses the main window at most once during startup.
+/// Returns `true` on the first reveal and `false` on subsequent calls.
+pub fn reveal_main_window_once(window: &tauri::WebviewWindow) -> bool {
+    if try_claim_reveal(&MAIN_WINDOW_REVEALED) {
+        present_main_window(window, true);
+        true
+    } else {
+        false
+    }
+}
+
+/// Sets the WebView2 default background color so unpainted regions during
+/// maximized startup or resize never flash white on Windows.
+#[cfg(windows)]
+pub fn set_webview_default_background_color(
+    window: &tauri::WebviewWindow,
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2Controller2, COREWEBVIEW2_COLOR,
+    };
+    use windows::core::Interface;
+
+    let _ = window.with_webview(move |platform_wv| {
+        let controller = platform_wv.controller();
+        if let Ok(controller2) = controller.cast::<ICoreWebView2Controller2>() {
+            let color = COREWEBVIEW2_COLOR {
+                A: a,
+                R: r,
+                G: g,
+                B: b,
+            };
+            let _ = unsafe { controller2.SetDefaultBackgroundColor(color) };
+        }
+    });
+}
+
+#[cfg(not(windows))]
+pub fn set_webview_default_background_color(
+    _window: &tauri::WebviewWindow,
+    _r: u8,
+    _g: u8,
+    _b: u8,
+    _a: u8,
+) {
+}
 
 /// Reveals and focuses the main window without unmaximizing an already-visible
 /// maximized window on Windows (`unminimize` runs only when actually minimized).
@@ -10,10 +67,10 @@ pub fn present_main_window(window: &tauri::WebviewWindow, ensure_maximized: bool
     if window.is_minimized().unwrap_or(false) {
         let _ = window.unminimize();
     }
-    let _ = window.show();
     if ensure_maximized && !window.is_maximized().unwrap_or(false) {
         let _ = window.maximize();
     }
+    let _ = window.show();
     let _ = window.set_focus();
 }
 
@@ -54,6 +111,15 @@ pub fn app_window_start_dragging(window: tauri::Window) {
 #[tauri::command]
 pub fn app_window_is_maximized(window: tauri::Window) -> bool {
     window.is_maximized().unwrap_or(false)
+}
+
+#[tauri::command]
+pub fn app_window_ready(window: tauri::WebviewWindow) {
+    let revealed = reveal_main_window_once(&window);
+    log_trace(&format!(
+        "Invoked: app_window_ready() -> revealed={}",
+        revealed
+    ));
 }
 
 // ---------------------------------------------------------------------------
@@ -521,13 +587,34 @@ mod tests {
         assert_eq!(main_window.height, 900.0);
         assert!(main_window.center);
         assert!(
+            !main_window.visible,
+            "main window must start hidden (visible=false) until first paint to avoid white flash"
+        );
+        assert!(
             main_window.maximized,
             "main window must launch maximized by default so cold launches and post-update restarts open expanded"
+        );
+        let bg = main_window
+            .background_color
+            .as_ref()
+            .expect("main window must configure a dark backgroundColor");
+        assert_eq!(
+            (bg.0, bg.1, bg.2, bg.3),
+            (0x14, 0x14, 0x14, 0xff),
+            "main window backgroundColor must match #141414"
         );
 
         if cfg!(debug_assertions) {
             assert_eq!(config.product_name.as_deref(), Some("Kite Code (Dev)"));
             assert_eq!(config.identifier, "dev.kite.code.dev");
         }
+    }
+
+    #[test]
+    fn reveal_claim_is_idempotent() {
+        let flag = AtomicBool::new(false);
+        assert!(try_claim_reveal(&flag));
+        assert!(!try_claim_reveal(&flag));
+        assert!(!try_claim_reveal(&flag));
     }
 }

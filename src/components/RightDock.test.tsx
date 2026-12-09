@@ -1335,5 +1335,56 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
       setViewport(prevInnerWidth, prevInnerHeight);
     }
   });
+
+  it('dispatches kite:browser-drag-state, updates aside width via rAF without width glide on release, and toggles setBrowserDragPassthrough on splitter drag', async () => {
+    const browserIpc = await import('../lib/ipc/browser');
+    const passthroughSpy = vi
+      .spyOn(browserIpc, 'setBrowserDragPassthrough')
+      .mockResolvedValue({ ok: true, enabled: true, affected: 1 });
+
+    const dragStates: boolean[] = [];
+    const onDragState = (ev: Event) => {
+      dragStates.push(Boolean((ev as CustomEvent<{ dragging?: boolean }>).detail?.dragging));
+    };
+    window.addEventListener('kite:browser-drag-state', onDragState);
+
+    const prevInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { value: 1366, configurable: true, writable: true });
+
+    try {
+      render(
+        <RightDock
+          visible={true}
+          onClose={vi.fn()}
+          workspaceId="ws-drag"
+          scopeKey="code"
+        />
+      );
+
+      const aside = screen.getByTestId('app-browser-sidebar');
+      const grip = screen.getByLabelText('Resize side panel');
+
+      fireEvent.pointerDown(grip, { button: 0, clientX: 820, pointerId: 3 });
+      expect(passthroughSpy).toHaveBeenCalledWith(true);
+      expect(dragStates).toEqual([true]);
+
+      fireEvent.pointerMove(window, { clientX: 770 });
+      await waitFor(() => expect(aside.style.width).toBe('490px'));
+
+      fireEvent.pointerUp(window);
+      expect(passthroughSpy).toHaveBeenLastCalledWith(false);
+      expect(dragStates).toEqual([true, false]);
+      expect(aside).toHaveStyle({ width: '490px' });
+      expect(aside).not.toHaveClass('app-browser-sidebar--width-gliding');
+    } finally {
+      window.removeEventListener('kite:browser-drag-state', onDragState);
+      passthroughSpy.mockRestore();
+      Object.defineProperty(window, 'innerWidth', {
+        value: prevInnerWidth,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
 });
 

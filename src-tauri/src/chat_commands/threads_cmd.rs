@@ -669,6 +669,325 @@ pub fn reorder_agent_chat_tabs(request: Option<Value>) -> Value {
     Value::Null
 }
 
+fn truncate_utf8_chars(input: &str, max_bytes: usize) -> String {
+    let trimmed = input.trim();
+    if trimmed.len() <= max_bytes {
+        return trimmed.to_string();
+    }
+    let mut end = max_bytes.saturating_sub(3);
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &trimmed[..end])
+}
+
+pub fn inspect_chat_thread_compact(request: Option<Value>) -> Value {
+    let req = body(&request);
+    let Some(thread_id) = request_thread_id(&request) else {
+        return json!({
+            "ok": false,
+            "error": "threadId is required"
+        });
+    };
+    let max_turns = req
+        .and_then(|r| r.get("maxTurns"))
+        .and_then(Value::as_u64)
+        .unwrap_or(4)
+        .clamp(1, 12) as usize;
+    let include_tools = req
+        .and_then(|r| r.get("includeTools"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let include_subagents = req
+        .and_then(|r| r.get("includeSubagents"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    crate::persist::hydrate_thread(&thread_id);
+    let exists = threads()
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|t| t.get("id").and_then(Value::as_str) == Some(thread_id.as_str()));
+    if !exists {
+        return json!({
+            "ok": false,
+            "threadId": thread_id,
+            "error": "thread not found"
+        });
+    }
+
+    let thread =
+        crate::chat::subagents::project_thread_for_ipc(load_thread(&thread_id, None, "Chat Thread"));
+    let title = thread
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Chat");
+    let status = thread
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("idle");
+    let provider = thread
+        .get("provider")
+        .and_then(Value::as_str)
+        .unwrap_or("antigravity");
+    let model = thread.get("model").cloned().unwrap_or(Value::Null);
+    let workspace_id = thread.get("workspaceId").cloned().unwrap_or(Value::Null);
+    let pending_approval = thread.get("pendingApproval").cloned().unwrap_or(Value::Null);
+    let pending_user_input = thread.get("pendingUserInput").cloned().unwrap_or(Value::Null);
+    let needs_you = !pending_approval.is_null()
+        || !pending_user_input.is_null()
+        || matches!(status, "pendingApproval" | "waiting");
+
+    let items = thread
+        .get("items")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let total_items = items.len();
+
+    let mut turns: Vec<Value> = items
+        .iter()
+        .filter_map(|item| {
+            if item
+                .get("internalDispatch")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                return None;
+            }
+            let kind = item
+                .get("kind")
+                .or_else(|| item.get("role"))
+                .and_then(Value::as_str)?;
+            if !matches!(kind, "user" | "assistant") {
+                return None;
+            }
+            let text = item.get("text").and_then(Value::as_str)?.trim();
+            if text.is_empty() {
+                return None;
+            }
+            let mut obj = serde_json::Map::new();
+            obj.insert("role".into(), json!(kind));
+            obj.insert("text".into(), json!(truncate_utf8_chars(text, 600)));
+            if let Some(ts) = item
+                .get("timestamp")
+                .or_else(|| item.get("createdAtUnixMs"))
+                .or_else(|| item.get("updatedAtUnixMs"))
+                .filter(|v| !v.is_null())
+            {
+                obj.insert("timestamp".into(), ts.clone());
+            }
+            Some(Value::Object(obj))
+        })
+        .collect();
+    if turns.len() > max_turns {
+        turns = turns.split_off(turns.len() - max_turns);
+    }
+
+    let mut failed_tools: Vec<Value> = Vec::new();
+    let mut active_tools: Vec<Value> = Vec::new();
+    if include_tools {
+        for item in items {
+            let kind = item
+                .get("kind")
+                .or_else(|| item.get("role"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let has_tool_name = item.get("toolName").and_then(Value::as_str).is_some();
+            if !matches!(kind, "tool" | "command" | "error") && !has_tool_name {
+                continue;
+            }
+            let name = item
+                .get("toolName")
+                .or_else(|| item.get("name"))
+                .or_else(|| item.get("title"))
+                .or_else(|| item.get("toolKind"))
+                .and_then(Value::as_str)
+                .unwrap_or(if kind == "error" { "error" } else { "tool" });
+            let item_status = item.get("status").and_then(Value::as_str).unwrap_or("");
+            let summary = item
+                .get("summary")
+                .or_else(|| item.get("title"))
+                .or_else(|| item.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let err_str = item
+                .get("error")
+                .or_else(|| item.get("errorMessage"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let is_failed = kind == "error"
+                || matches!(item_status, "failed" | "error")
+                || !err_str.trim().is_empty();
+            let is_active = !is_failed
+                && (matches!(item_status, "running" | "pending" | "waiting" | "streaming")
+                    || item
+                        .get("streaming")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false));
+            if is_failed {
+                let err_val = if err_str.trim().is_empty() {
+                    summary
+                } else {
+                    err_str
+                };
+                failed_tools.push(json!({
+                    "name": name,
+                    "summary": truncate_utf8_chars(summary, 240),
+                    "error": truncate_utf8_chars(err_val, 320),
+                }));
+            } else if is_active {
+                active_tools.push(json!({
+                    "name": name,
+                    "status": if item_status.is_empty() { "running" } else { item_status },
+                    "summary": truncate_utf8_chars(summary, 240),
+                }));
+            }
+        }
+        if failed_tools.len() > 8 {
+            failed_tools = failed_tools.split_off(failed_tools.len() - 8);
+        }
+        if active_tools.len() > 8 {
+            active_tools = active_tools.split_off(active_tools.len() - 8);
+        }
+    }
+
+    let mut subagent_runs: Vec<Value> = Vec::new();
+    if include_subagents {
+        if let Some(runs) = thread.get("subagentRuns").and_then(Value::as_array) {
+            for run in runs {
+                let id = run
+                    .get("subagentId")
+                    .or_else(|| run.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let role = run
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .unwrap_or("subagent");
+                let run_status = run
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                let summary = run
+                    .get("summary")
+                    .or_else(|| run.get("findingsSummary"))
+                    .or_else(|| run.get("prompt"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let changed_files_count = run
+                    .get("changedFilesCount")
+                    .and_then(Value::as_u64)
+                    .or_else(|| {
+                        run.get("changedFiles")
+                            .and_then(Value::as_array)
+                            .map(|a| a.len() as u64)
+                    });
+                let mut entry = serde_json::Map::new();
+                entry.insert("id".into(), json!(id));
+                entry.insert("role".into(), json!(role));
+                entry.insert("status".into(), json!(run_status));
+                entry.insert("summary".into(), json!(truncate_utf8_chars(summary, 240)));
+                if let Some(count) = changed_files_count {
+                    entry.insert("changedFilesCount".into(), json!(count));
+                }
+                subagent_runs.push(Value::Object(entry));
+            }
+            if subagent_runs.len() > 12 {
+                subagent_runs = subagent_runs.split_off(subagent_runs.len() - 12);
+            }
+        }
+    }
+
+    let mut digest_lines = Vec::new();
+    digest_lines.push(format!(
+        "Thread: {title} (status: {status}, provider: {provider}, model: {}, workspace: {}, items: {total_items})",
+        model.as_str().unwrap_or("default"),
+        workspace_id.as_str().unwrap_or("none")
+    ));
+    if !pending_approval.is_null() {
+        let appr_title = pending_approval
+            .get("title")
+            .or_else(|| pending_approval.get("toolName"))
+            .and_then(Value::as_str)
+            .unwrap_or("pending approval");
+        digest_lines.push(format!("Pending Approval: {appr_title}"));
+    }
+    if !pending_user_input.is_null() {
+        let prompt = pending_user_input
+            .get("question")
+            .or_else(|| pending_user_input.get("title"))
+            .and_then(Value::as_str)
+            .unwrap_or("pending user input");
+        digest_lines.push(format!("Pending User Input: {prompt}"));
+    }
+    if !failed_tools.is_empty() {
+        digest_lines.push("Failed Tools:".to_string());
+        for ft in &failed_tools {
+            digest_lines.push(format!(
+                "- {}: {}",
+                ft.get("name").and_then(Value::as_str).unwrap_or("tool"),
+                ft.get("error").and_then(Value::as_str).unwrap_or("")
+            ));
+        }
+    }
+    if !active_tools.is_empty() {
+        digest_lines.push("Active Tools:".to_string());
+        for at in &active_tools {
+            digest_lines.push(format!(
+                "- {} [{}]: {}",
+                at.get("name").and_then(Value::as_str).unwrap_or("tool"),
+                at.get("status").and_then(Value::as_str).unwrap_or("running"),
+                at.get("summary").and_then(Value::as_str).unwrap_or("")
+            ));
+        }
+    }
+    if !subagent_runs.is_empty() {
+        digest_lines.push("Subagent Runs:".to_string());
+        for sr in &subagent_runs {
+            digest_lines.push(format!(
+                "- {} [{}]: {}",
+                sr.get("role").and_then(Value::as_str).unwrap_or("subagent"),
+                sr.get("status").and_then(Value::as_str).unwrap_or("unknown"),
+                sr.get("summary").and_then(Value::as_str).unwrap_or("")
+            ));
+        }
+    }
+    if !turns.is_empty() {
+        digest_lines.push("Recent Turns:".to_string());
+        for turn in &turns {
+            digest_lines.push(format!(
+                "[{}] {}",
+                turn.get("role").and_then(Value::as_str).unwrap_or("turn"),
+                turn.get("text").and_then(Value::as_str).unwrap_or("")
+            ));
+        }
+    }
+    let full_digest = truncate_utf8_chars(&digest_lines.join("\n"), 16_000);
+
+    json!({
+        "ok": true,
+        "threadId": thread_id,
+        "title": title,
+        "status": status,
+        "provider": provider,
+        "model": model,
+        "workspaceId": workspace_id,
+        "pendingApproval": pending_approval,
+        "pendingUserInput": pending_user_input,
+        "needsYou": needs_you,
+        "totalItems": total_items,
+        "recentTurns": turns,
+        "failedTools": failed_tools,
+        "activeTools": active_tools,
+        "subagentRuns": subagent_runs,
+        "fullDigest": full_digest,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1276,5 +1595,73 @@ mod tests {
             id != tid_hydrated && id != tid_stub && id != tid_already_read_stub
         });
         persist();
+    }
+
+    #[test]
+    fn inspect_chat_thread_compact_projects_bounded_diagnostics_and_handles_missing_thread() {
+        let missing = inspect_chat_thread_compact(Some(json!({
+            "threadId": format!("missing-{}", Uuid::new_v4().simple())
+        })));
+        assert_eq!(missing["ok"], json!(false));
+
+        let tid = format!("inspect-{}", Uuid::new_v4().simple());
+        {
+            let mut all = threads().lock().unwrap();
+            all.push(json!({
+                "id": tid,
+                "title": "Auth Refactor Thread",
+                "status": "pendingApproval",
+                "provider": "claude",
+                "model": "claude-sonnet-4",
+                "workspaceId": "ws-auth",
+                "pendingApproval": { "id": "apr-1", "title": "Run cargo test" },
+                "items": [
+                    { "id": "u1", "kind": "user", "text": "Turn 1 user" },
+                    { "id": "a1", "kind": "assistant", "text": "Turn 1 assistant" },
+                    { "id": "u2", "kind": "user", "text": "Turn 2 user" },
+                    { "id": "a2", "kind": "assistant", "text": "Turn 2 assistant" },
+                    { "id": "u-int", "kind": "user", "text": "Hidden wakeup", "internalDispatch": true },
+                    { "id": "t-fail", "kind": "tool", "toolName": "run_command", "status": "failed", "summary": "cargo test", "error": "exit code 101" },
+                    { "id": "t-act", "kind": "tool", "toolName": "read_file", "status": "running", "summary": "Reading auth.rs" }
+                ],
+                "subagentRuns": [
+                    { "subagentId": "sub-1", "role": "tracker", "status": "completed", "summary": "Mapped auth symbols", "changedFilesCount": 2 }
+                ]
+            }));
+        }
+
+        let compact = inspect_chat_thread_compact(Some(json!({
+            "threadId": tid,
+            "maxTurns": 2,
+            "includeTools": true,
+            "includeSubagents": true
+        })));
+        assert_eq!(compact["ok"], json!(true));
+        assert_eq!(compact["title"], json!("Auth Refactor Thread"));
+        assert_eq!(compact["needsYou"], json!(true));
+        assert_eq!(compact["totalItems"], json!(7));
+        let turns = compact["recentTurns"].as_array().unwrap();
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0]["text"], json!("Turn 2 user"));
+        assert_eq!(turns[1]["text"], json!("Turn 2 assistant"));
+        assert_eq!(compact["failedTools"].as_array().unwrap().len(), 1);
+        assert_eq!(compact["failedTools"][0]["name"], json!("run_command"));
+        assert_eq!(compact["failedTools"][0]["error"], json!("exit code 101"));
+        assert_eq!(compact["activeTools"].as_array().unwrap().len(), 1);
+        assert_eq!(compact["activeTools"][0]["name"], json!("read_file"));
+        assert_eq!(compact["subagentRuns"].as_array().unwrap().len(), 1);
+        assert_eq!(compact["subagentRuns"][0]["changedFilesCount"], json!(2));
+        assert!(compact["fullDigest"].as_str().unwrap().contains("Pending Approval: Run cargo test"));
+
+        let no_tools_no_subs = inspect_chat_thread_compact(Some(json!({
+            "threadId": tid,
+            "includeTools": false,
+            "includeSubagents": false
+        })));
+        assert_eq!(no_tools_no_subs["failedTools"].as_array().unwrap().len(), 0);
+        assert_eq!(no_tools_no_subs["activeTools"].as_array().unwrap().len(), 0);
+        assert_eq!(no_tools_no_subs["subagentRuns"].as_array().unwrap().len(), 0);
+
+        threads().lock().unwrap().retain(|t| t.get("id").and_then(Value::as_str) != Some(tid.as_str()));
     }
 }

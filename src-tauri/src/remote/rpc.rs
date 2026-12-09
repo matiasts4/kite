@@ -120,6 +120,11 @@ pub async fn dispatch_method(ctx: &RpcContext, method: &str, params: Value) -> R
         handle_campaigns(method, params).await
     } else if method.starts_with("voice.") {
         handle_voice(ctx, method, params).await
+    } else if method.starts_with("context.")
+        || method.starts_with("roadmap.")
+        || method.starts_with("project_memory.")
+    {
+        handle_context_roadmap_memory(method, params).await
     } else if method.starts_with("preview.") {
         crate::remote::preview_proxy::handle_preview_rpc(ctx, method, params).await
     } else if method == "mobile.update.check" || method.starts_with("mobile.") {
@@ -152,6 +157,20 @@ async fn handle_system_workspace(ctx: &RpcContext, method: &str, params: Value) 
             let mut live_runs = crate::chat_commands::list_live_chat_runs(None).await;
             live_runs.retain(|r| !is_child_subagent_entry(r));
             blocking(move || build_bootstrap_payload(live_runs)).await
+        }
+        "system.set_locale" => {
+            let raw_locale = req_str(&params, "locale")?;
+            let (normalized, _changed) = crate::remote::update_app_locale_state(&raw_locale)
+                .map_err(RpcError::invalid_params)?;
+            if let Some(app) = crate::get_app_handle() {
+                use tauri::Emitter;
+                let _ = app.emit("remote:locale-changed", json!({ "locale": normalized }));
+            }
+            ctx.events.publish(
+                "system.locale_changed",
+                json!({ "locale": normalized, "source": "remote" }),
+            );
+            Ok(json!({ "ok": true, "locale": normalized }))
         }
         "workspace.list" => Ok(json!({ "workspaces": blocking(crate::persist::list_workspaces_snapshot).await? })),
         "workspace.branches" => { let _ = req_str(&params, "workspaceId")?; git_err(crate::git::list_workspace_branches(Some(params)).await) }
@@ -203,6 +222,7 @@ fn build_bootstrap_payload(live_runs: Vec<Value>) -> Value {
 
     let mut payload = json!({
         "protocol": "kite-remote/v1",
+        "locale": crate::remote::current_app_locale(),
         "hostName": host_name(),
         "appVersion": env!("CARGO_PKG_VERSION"),
         "candidateUrls": crate::remote::current_candidate_urls(),
@@ -225,6 +245,9 @@ fn build_bootstrap_payload(live_runs: Vec<Value>) -> Value {
             "elevenLabsModel": voice_settings.elevenlabs_model,
             "sttProviders": ["auto", "grok", "openai", "offline"],
             "ttsProviders": ["auto", "elevenlabs", "device"],
+            "sttStreaming": true,
+            "voiceModeV2": true,
+            "proactiveRadar": true,
         }
     });
     if let Some(mobile_update) = crate::remote::mobile_update::latest_manifest_wire_json() {
@@ -452,6 +475,14 @@ async fn handle_thread(ctx: &RpcContext, method: &str, params: Value) -> Result<
             let tid = req_str(&params, "threadId")?;
             let subscribe_req = params.get("subscribe").and_then(Value::as_bool).unwrap_or(false);
             let known_revision = params.get("knownRevision").filter(|v| !v.is_null());
+            let tail_items = params
+                .get("tailItems")
+                .and_then(Value::as_u64)
+                .filter(|&n| n > 0)
+                .map(|n| n as usize);
+            let include_subagent_files = params
+                .get("includeSubagentFiles")
+                .and_then(Value::as_bool);
             let tid_c = tid.clone();
             let (running, cursor) = blocking(move || {
                 (crate::chat::is_turn_running(&tid_c), active_run_cursor(&tid_c))
@@ -473,7 +504,27 @@ async fn handle_thread(ctx: &RpcContext, method: &str, params: Value) -> Result<
                     }));
                 }
             }
-            Ok(thread)
+            Ok(apply_thread_load_projections(
+                thread,
+                tail_items,
+                include_subagent_files,
+            ))
+        }
+        "thread.mark_read" => {
+            let tid = req_str(&params, "threadId")?;
+            let res = crate::chat_commands::mark_chat_thread_read(Some(json!({ "threadId": tid }))).await;
+            let tid_c = tid.clone();
+            let summary = blocking(move || crate::remote::events::thread_summary_snapshot(&tid_c)).await?;
+            if let Some(ref s) = summary {
+                ctx.events.publish_thread_summary_updated(&tid, s.clone());
+            }
+            Ok(json!({
+                "ok": true,
+                "threadId": tid,
+                "unread": false,
+                "changed": res.get("changed").and_then(Value::as_bool).unwrap_or(false),
+                "summary": summary.unwrap_or(Value::Null),
+            }))
         }
         "thread.create" => {
             let kind = opt_str(&params, "kind").unwrap_or_else(|| if opt_str(&params, "agentId").is_some() { "agent" } else { "general" }.into());
@@ -525,6 +576,10 @@ async fn handle_thread(ctx: &RpcContext, method: &str, params: Value) -> Result<
                 if let Some(aid) = opt_str(&req_payload, "approvalId") { req_payload["requestId"] = json!(aid); }
             }
             let updated = crate::chat_commands::respond_chat_approval(Some(req_payload)).await;
+            let tid_c = tid.clone();
+            if let Some(summary) = blocking(move || crate::remote::events::thread_summary_snapshot(&tid_c)).await? {
+                ctx.events.publish_thread_summary_updated(&tid, summary);
+            }
             ctx.events.ensure_thread_watcher(tid);
             project_thread(updated).await
         }
@@ -559,6 +614,47 @@ async fn handle_thread(ctx: &RpcContext, method: &str, params: Value) -> Result<
         }
         _ => Err(RpcError::new("method_not_found", format!("Unknown method '{method}'."))),
     }
+}
+
+fn apply_thread_load_projections(
+    mut thread: Value,
+    tail_items: Option<usize>,
+    include_subagent_files: Option<bool>,
+) -> Value {
+    let Some(obj) = thread.as_object_mut() else {
+        return thread;
+    };
+    let total_items = obj
+        .get("items")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let mut truncated = false;
+    if let Some(tail) = tail_items.filter(|&n| n > 0) {
+        if total_items > tail {
+            if let Some(items) = obj.get_mut("items").and_then(Value::as_array_mut) {
+                let start = total_items - tail;
+                *items = items.split_off(start);
+                truncated = true;
+            }
+        }
+    }
+    obj.insert("truncated".to_string(), json!(truncated));
+    obj.insert("totalItems".to_string(), json!(total_items));
+
+    if include_subagent_files == Some(false) {
+        if let Some(runs) = obj.get_mut("subagentRuns").and_then(Value::as_array_mut) {
+            for run in runs {
+                if let Some(summary_obj) = run
+                    .get_mut("changedFilesSummary")
+                    .and_then(Value::as_object_mut)
+                {
+                    summary_obj.remove("files");
+                }
+            }
+        }
+    }
+
+    thread
 }
 
 pub fn normalize_subagent_snapshot_runs(mut snap: Value, filter_tid: Option<&str>) -> Value {
@@ -738,5 +834,208 @@ async fn handle_provider(method: &str, params: Value) -> Result<Value, RpcError>
             Ok(crate::chat_commands::list_chat_provider_models(Some(params)).await)
         }
         _ => Err(RpcError::new("method_not_found", format!("Unknown method '{method}'."))),
+    }
+}
+
+fn ensure_cwd_within_registered_workspaces(canon: &std::path::Path) -> Result<(), RpcError> {
+    let registered_roots: Vec<std::path::PathBuf> = crate::persist::all_workspace_paths()
+        .into_values()
+        .filter_map(|p| std::fs::canonicalize(p).ok())
+        .collect();
+    if registered_roots.iter().any(|root| canon.starts_with(root)) {
+        return Ok(());
+    }
+    Err(RpcError::invalid_params(format!(
+        "cwd '{}' is outside registered workspaces.",
+        canon.display()
+    )))
+}
+
+fn resolve_rpc_workspace_root(
+    workspace_id: Option<&str>,
+    cwd: Option<&str>,
+) -> Result<std::path::PathBuf, RpcError> {
+    if let Some(ws_id) = workspace_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let ws_root = crate::ctx_bridge::resolve_workspace_root_dir(Some(ws_id))
+            .map_err(RpcError::invalid_params)?;
+        if let Some(raw_cwd) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+            return crate::ctx_bridge::resolve_confined_path(&ws_root, Some(raw_cwd))
+                .map_err(RpcError::invalid_params);
+        }
+        return Ok(ws_root);
+    }
+    if let Some(raw_cwd) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        let canon = std::fs::canonicalize(raw_cwd)
+            .map_err(|e| RpcError::invalid_params(format!("Invalid cwd '{raw_cwd}': {e}")))?;
+        if !canon.is_dir() {
+            return Err(RpcError::invalid_params(format!(
+                "cwd '{raw_cwd}' is not a directory."
+            )));
+        }
+        ensure_cwd_within_registered_workspaces(&canon)?;
+        return Ok(canon);
+    }
+    crate::ctx_bridge::resolve_workspace_root_dir(None).map_err(RpcError::invalid_params)
+}
+
+fn resolve_optional_memory_cwd(
+    workspace_id: Option<&str>,
+    cwd: Option<String>,
+) -> Result<Option<String>, RpcError> {
+    if cwd.as_deref().map(str::trim).is_some_and(|s| !s.is_empty())
+        || workspace_id.map(str::trim).is_some_and(|s| !s.is_empty())
+    {
+        let root = resolve_rpc_workspace_root(workspace_id, cwd.as_deref())?;
+        return Ok(Some(root.to_string_lossy().to_string()));
+    }
+    Ok(None)
+}
+
+async fn handle_context_roadmap_memory(method: &str, params: Value) -> Result<Value, RpcError> {
+    match method {
+        "context.summary" => {
+            let ws_id = opt_str(&params, "workspaceId");
+            let max_tokens = params
+                .get("maxTokens")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize);
+            blocking(move || {
+                let engine = crate::context_monitor::shared_context_engine()
+                    .map_err(RpcError::internal)?;
+                let pulse = match ws_id.as_deref() {
+                    Some(id) => {
+                        let root = crate::ctx_bridge::resolve_workspace_root_dir(Some(id))
+                            .map_err(RpcError::invalid_params)?;
+                        crate::ctx_bridge::project_pulse_in_root(&engine, &root, id, max_tokens)
+                            .map_err(RpcError::internal)?
+                    }
+                    None => match crate::ctx_bridge::resolve_workspace_root_dir(None) {
+                        Ok(root) => crate::ctx_bridge::project_pulse_in_root(
+                            &engine,
+                            &root,
+                            "global",
+                            max_tokens,
+                        )
+                        .unwrap_or(Value::Null),
+                        Err(_) => Value::Null,
+                    },
+                };
+                let snap = engine
+                    .ledger()
+                    .snapshot(None)
+                    .map_err(|e| RpcError::internal(e.to_string()))?;
+                let ledger = json!({
+                    "totalRequests": snap.lifetime.requests,
+                    "totalTokensSaved": snap.lifetime.tokens_saved,
+                    "rawTokens": snap.lifetime.raw_tokens,
+                    "compressedTokens": snap.lifetime.compressed_tokens,
+                    "savingsPercent": snap.lifetime.savings_percent,
+                    "cacheHits": snap.lifetime.cache_hits,
+                    "cacheHitRate": snap.lifetime.cache_hit_rate,
+                    "estimatedUsdSaved": snap.lifetime.estimated_usd_saved,
+                    "activeCcrCount": snap.ccr_entries,
+                    "activeToolCacheCount": snap.tool_cache_entries,
+                    "sharedEntries": snap.shared_entries,
+                    "readRecords": snap.read_records,
+                    "savedTokens30d": snap.quota_preservation.saved_tokens_30d,
+                    "proEquivalentPct": snap.quota_preservation.pro_equivalent_pct,
+                    "tier5xPct": snap.quota_preservation.tier_5x_pct,
+                    "tier20xPct": snap.quota_preservation.tier_20x_pct,
+                });
+                Ok(json!({
+                    "workspaceId": ws_id,
+                    "pulse": pulse,
+                    "ledger": ledger,
+                }))
+            })
+            .await?
+        }
+        "roadmap.snapshot" => {
+            let ws_id = opt_str(&params, "workspaceId");
+            let cwd = opt_str(&params, "cwd");
+            let include_odds = params
+                .get("includeOdds")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            blocking(move || {
+                let root = resolve_rpc_workspace_root(ws_id.as_deref(), cwd.as_deref())?;
+                let snap = crate::roadmap::scan_project_roadmap_at(&root);
+                let mut val =
+                    serde_json::to_value(&snap).map_err(|e| RpcError::internal(e.to_string()))?;
+                if !include_odds {
+                    if let Some(modules) = val.get_mut("modules").and_then(Value::as_array_mut) {
+                        for module in modules {
+                            if let Some(obj) = module.as_object_mut() {
+                                obj.insert("linkedOdds".to_string(), Value::Array(Vec::new()));
+                            }
+                        }
+                    }
+                }
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("includeOdds".to_string(), json!(include_odds));
+                }
+                Ok(val)
+            })
+            .await?
+        }
+        "project_memory.context" => {
+            let ws_id = opt_str(&params, "workspaceId");
+            let cwd = opt_str(&params, "cwd");
+            let project_key = opt_str(&params, "projectKey");
+            let max_chars = params
+                .get("maxChars")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(2000)
+                .clamp(1, 16_000);
+            blocking(move || {
+                let effective_cwd = resolve_optional_memory_cwd(ws_id.as_deref(), cwd)?;
+                let engine = crate::context_monitor::shared_context_engine()
+                    .map_err(RpcError::internal)?;
+                crate::ctx_bridge::project_memory_context_with_engine(
+                    &engine,
+                    effective_cwd,
+                    project_key,
+                    Some(max_chars),
+                )
+                .map_err(RpcError::internal)
+            })
+            .await?
+        }
+        "project_memory.search" => {
+            let ws_id = opt_str(&params, "workspaceId");
+            let cwd = opt_str(&params, "cwd");
+            let project_key = opt_str(&params, "projectKey");
+            let query = opt_str(&params, "query");
+            let obs_type = opt_str(&params, "obsType");
+            let status = opt_str(&params, "status");
+            let include_superseded = params.get("includeSuperseded").and_then(Value::as_bool);
+            let limit = params
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| (n as usize).clamp(1, 50))
+                .unwrap_or(20);
+            blocking(move || {
+                let effective_cwd = resolve_optional_memory_cwd(ws_id.as_deref(), cwd)?;
+                let engine = crate::context_monitor::shared_context_engine()
+                    .map_err(RpcError::internal)?;
+                crate::ctx_bridge::project_memory_search_with_engine(
+                    &engine,
+                    effective_cwd,
+                    project_key,
+                    query,
+                    obs_type,
+                    status,
+                    include_superseded,
+                    Some(limit),
+                )
+                .map_err(RpcError::internal)
+            })
+            .await?
+        }
+        _ => Err(RpcError::new(
+            "method_not_found",
+            format!("Unknown method '{method}'."),
+        )),
     }
 }

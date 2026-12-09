@@ -345,6 +345,7 @@ pub async fn handle_voice(ctx: &RpcContext, method: &str, params: Value) -> Resu
         "voice.stt.stop" => handle_stt_stop(params).await,
         "voice.tts" => handle_voice_tts(params).await,
         "voice.argos.turn" => handle_argos_turn(ctx, params).await,
+        "voice.proactive.resolve" => handle_proactive_resolve(ctx, params).await,
         "voice.realtime.start" => {
             if crate::voice_realtime::is_realtime_busy_for_remote() {
                 return Ok(json!({
@@ -353,18 +354,35 @@ pub async fn handle_voice(ctx: &RpcContext, method: &str, params: Value) -> Resu
                     "status": crate::voice_realtime::voice_realtime_status().await,
                 }));
             }
+            let tools = params
+                .get("tools")
+                .and_then(Value::as_array)
+                .cloned();
+            let language = opt_str(&params, "language");
+            let turn_detection = params.get("turnDetection");
+            let prefix_padding_ms = turn_detection
+                .and_then(|td| td.get("prefixPaddingMs").or_else(|| td.get("prefix_padding_ms")))
+                .or_else(|| params.get("prefixPaddingMs").or_else(|| params.get("prefix_padding_ms")))
+                .and_then(Value::as_u64)
+                .map(|v| v as u32);
+            let silence_duration_ms = turn_detection
+                .and_then(|td| td.get("silenceDurationMs").or_else(|| td.get("silence_duration_ms")))
+                .or_else(|| params.get("silenceDurationMs").or_else(|| params.get("silence_duration_ms")))
+                .and_then(Value::as_u64)
+                .map(|v| v as u32);
             let res = crate::voice_realtime::voice_realtime_connect(
                 None,
                 opt_str(&params, "voice"),
                 opt_str(&params, "instructions"),
-                None,
-                None,
-                None,
+                tools,
+                prefix_padding_ms,
+                silence_duration_ms,
                 None,
                 opt_str(&params, "provider"),
                 None,
                 None,
                 Some(false),
+                language,
             )
             .await;
             let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(false);
@@ -437,6 +455,45 @@ pub async fn handle_voice(ctx: &RpcContext, method: &str, params: Value) -> Resu
             }
             let _ = crate::voice_realtime::voice_realtime_disconnect().await;
             Ok(json!({ "ok": true }))
+        }
+        "voice.realtime.tool_result" => {
+            if crate::voice_realtime::is_realtime_desktop_active() {
+                return Ok(json!({
+                    "ok": false,
+                    "error": "desktop_voice_session_active",
+                }));
+            }
+            let call_id = req_str(&params, "callId")?;
+            let output_json = opt_str(&params, "outputJson")
+                .or_else(|| {
+                    params.get("output").and_then(|v| match v {
+                        Value::String(s) => Some(s.clone()),
+                        Value::Null => None,
+                        other => Some(other.to_string()),
+                    })
+                })
+                .ok_or_else(|| RpcError::invalid_params("outputJson or output is required."))?;
+            let tool_name = opt_str(&params, "toolName");
+            let res = crate::voice_realtime::voice_realtime_submit_tool_result(
+                call_id,
+                output_json,
+                tool_name,
+            )
+            .await;
+            Ok(res)
+        }
+        "voice.realtime.send_text" => {
+            if crate::voice_realtime::is_realtime_desktop_active() {
+                return Ok(json!({
+                    "ok": false,
+                    "error": "desktop_voice_session_active",
+                }));
+            }
+            let text = req_str(&params, "text")?;
+            let role = opt_str(&params, "role");
+            let respond = params.get("respond").and_then(Value::as_bool);
+            let res = crate::voice_realtime::voice_realtime_send_text(text, role, respond).await;
+            Ok(res)
         }
         _ => Err(RpcError::new("method_not_found", format!("Unknown method '{method}'."))),
     }
@@ -1647,6 +1704,137 @@ async fn handle_voice_tts(params: Value) -> Result<Value, RpcError> {
     Ok(out)
 }
 
+struct PendingProactiveResolveGuard {
+    events: Arc<RemoteEventBus>,
+    request_id: String,
+    completed: bool,
+}
+
+impl Drop for PendingProactiveResolveGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.events.cancel_proactive_resolve(&self.request_id);
+        }
+    }
+}
+
+async fn handle_proactive_resolve(ctx: &RpcContext, params: Value) -> Result<Value, RpcError> {
+    let operation = req_str(&params, "operation")?;
+    if operation == "accept_campaign_slice" {
+        return Err(RpcError::invalid_params(
+            "accept_campaign_slice is not permitted via voice.proactive.resolve.",
+        ));
+    }
+    if !matches!(
+        operation.as_str(),
+        "answer_needs_you"
+            | "accept_suggestion"
+            | "dismiss_suggestion"
+            | "approve_campaign_proposal"
+    ) {
+        return Err(RpcError::invalid_params(format!(
+            "Unsupported proactive resolve operation '{operation}'."
+        )));
+    }
+    if operation == "approve_campaign_proposal"
+        && params.get("confirmed").and_then(Value::as_bool) != Some(true)
+    {
+        return Err(RpcError::invalid_params(
+            "approve_campaign_proposal requires confirmed: true.",
+        ));
+    }
+
+    if let Some(app) = crate::get_app_handle() {
+        let request_id = Uuid::new_v4().to_string();
+        let rx = ctx.events.register_proactive_resolve(request_id.clone());
+        let mut guard = PendingProactiveResolveGuard {
+            events: Arc::clone(&ctx.events),
+            request_id: request_id.clone(),
+            completed: false,
+        };
+        let mut action = params.clone();
+        if let Some(obj) = action.as_object_mut() {
+            obj.entry("type")
+                .or_insert_with(|| json!("resolve_proactive_item"));
+        }
+        let req_payload = json!({
+            "requestId": request_id,
+            "action": action,
+        });
+        if let Err(err) = app.emit("remote:proactive-resolve-request", &req_payload) {
+            guard.completed = true;
+            return Err(RpcError::internal(format!(
+                "Failed dispatching proactive resolve request: {err}"
+            )));
+        }
+        let reply_val =
+            match tokio::time::timeout(Duration::from_secs(ARGOS_TIMEOUT_SECS), rx).await {
+                Ok(Ok(val)) => val,
+                Ok(Err(_)) => {
+                    guard.completed = true;
+                    return Err(RpcError::internal(
+                        "Desktop proactive resolve reply channel closed.",
+                    ));
+                }
+                Err(_) => {
+                    guard.completed = true;
+                    return Err(RpcError::new(
+                        "proactive_resolve_timeout",
+                        "Desktop proactive resolve timed out.",
+                    ));
+                }
+            };
+        guard.completed = true;
+        return Ok(reply_val);
+    }
+
+    match operation.as_str() {
+        "answer_needs_you" => {
+            let _ = req_str(&params, "itemId")?;
+            if opt_str(&params, "answer").is_none() && opt_str(&params, "optionId").is_none() {
+                return Err(RpcError::invalid_params(
+                    "answer or optionId is required for answer_needs_you.",
+                ));
+            }
+            blocking(move || {
+                crate::agent_items::answer_agent_work_item(Some(params))
+                    .map_err(|e| RpcError::new("agent_error", e))
+            })
+            .await?
+        }
+        "accept_suggestion" => {
+            let _ = req_str(&params, "suggestionId")?;
+            blocking(move || {
+                crate::agent_suggestions::accept_agent_suggestion(Some(params))
+                    .map_err(|e| RpcError::new("agent_error", e))
+            })
+            .await?
+        }
+        "dismiss_suggestion" => {
+            let _ = req_str(&params, "suggestionId")?;
+            blocking(move || {
+                crate::agent_suggestions::dismiss_agent_suggestion(Some(params))
+                    .map_err(|e| RpcError::new("agent_error", e))
+            })
+            .await?
+        }
+        "approve_campaign_proposal" => {
+            let _ = req_str(&params, "sliceId")?;
+            if params.get("confirmed").and_then(Value::as_bool) != Some(true) {
+                return Err(RpcError::invalid_params(
+                    "approve_campaign_proposal requires confirmed: true.",
+                ));
+            }
+            blocking(move || {
+                crate::agent_campaigns::approve_campaign_proposal(Some(params))
+                    .map_err(|e| RpcError::new("campaign_error", e))
+            })
+            .await?
+        }
+        _ => unreachable!(),
+    }
+}
+
 async fn handle_argos_turn(ctx: &RpcContext, params: Value) -> Result<Value, RpcError> {
     let stt_provider = opt_str(&params, "sttProvider");
     let _ = normalize_stt_provider(stt_provider.as_deref())?;
@@ -1696,6 +1884,9 @@ async fn handle_argos_turn(ctx: &RpcContext, params: Value) -> Result<Value, Rpc
         "language": language,
         "requestTts": request_tts,
     });
+    if let Some(mode) = opt_str(&params, "mode") {
+        req_payload["mode"] = json!(mode);
+    }
     if let Some(ms) = stt_ms {
         req_payload["sttMs"] = json!(ms);
     }

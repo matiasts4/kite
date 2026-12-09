@@ -21,6 +21,11 @@ vi.mock('../../../ipc', () => ({
   listAgentProfiles: vi.fn(),
   listRoutines: vi.fn(),
   getThreadSwarmState: vi.fn(),
+  listChatSummaries: vi.fn(),
+  listAgentChatSummaries: vi.fn(),
+  searchChatThreads: vi.fn(),
+  inspectChatThreadCompact: vi.fn(),
+  loadChatThread: vi.fn(),
 }));
 
 describe('S1 / T1 — Upgraded peek_changes, peek_agents, peek_search & read_finding', () => {
@@ -292,5 +297,87 @@ describe('S1 / T1 — Upgraded peek_changes, peek_agents, peek_search & read_fin
     );
     expect(betaRead.ok).toBe(true);
     expect((betaRead.data as any).content).toBe('Secreto de Beta');
+  });
+
+  it('executeInspectThreadAction resolves by query, stores CCR + sharePut finding, and emits voice-safe summary', async () => {
+    const { executeInspectThreadAction, executePeekFilesAction } = await import('./peekWorkspace');
+
+    const rawUuid = '99999999-8888-4777-8666-555555555555';
+    vi.mocked(ipc.listChatSummaries).mockResolvedValueOnce([
+      {
+        id: rawUuid,
+        title: 'Webhook Signature Fix',
+        status: 'pendingApproval',
+        provider: 'claude',
+        workspaceId: 'ws-kite',
+      } as any,
+    ]);
+    vi.mocked(ipc.searchChatThreads).mockResolvedValueOnce({
+      query: 'Webhook Signature Fix',
+      matches: [
+        {
+          threadId: rawUuid,
+          title: 'Webhook Signature Fix',
+          status: 'pendingApproval',
+          provider: 'claude',
+          workspaceId: 'ws-kite',
+          score: 100,
+        } as any,
+      ],
+    });
+    vi.mocked(ipc.inspectChatThreadCompact).mockResolvedValueOnce({
+      ok: true,
+      threadId: rawUuid,
+      title: 'Webhook Signature Fix',
+      status: 'pendingApproval',
+      provider: 'claude',
+      model: 'claude-sonnet-4',
+      workspaceId: 'ws-kite',
+      pendingApproval: { title: 'Approve run_command' },
+      pendingUserInput: null,
+      needsYou: true,
+      totalItems: 2,
+      recentTurns: [{ role: 'user', text: 'Why did webhook fail?' }],
+      failedTools: [{ name: 'run_command', summary: 'cargo test', error: 'exit 1' }],
+      activeTools: [],
+      subagentRuns: [],
+      fullDigest: 'Thread: Webhook Signature Fix (pendingApproval)\nFailed Tools:\n- run_command: exit 1',
+    });
+
+    const receipt = await executeInspectThreadAction(
+      { type: 'inspect_thread', query: 'Webhook Signature Fix' },
+      0,
+      { workspaceId: 'ws-kite' }
+    );
+
+    expect(receipt.ok).toBe(true);
+    expect(receipt.spokenSummaryEs).toContain('Webhook Signature Fix');
+    expect(receipt.spokenSummaryEs).not.toContain(rawUuid);
+    const data = receipt.data as Record<string, any>;
+    expect(data.ccrHash).toBeTruthy();
+    expect(data.shareKey).toBe(`finding:${rawUuid}`);
+    const shared = await ctxClient.shareGet(`finding:${rawUuid}`, { scope: 'project', scopeId: 'ws-kite' });
+    expect(shared).toContain('Webhook Signature Fix');
+
+    const outlineSpy = vi.spyOn(ctxClient, 'outlineSlices').mockResolvedValueOnce({
+      text: '=== src/a.ts ===\nexport function a() {}',
+      filesProcessed: 2,
+      cacheHits: 1,
+      diffDeltas: 0,
+      rawBytes: 120,
+      deliveredBytes: 38,
+      elapsedMs: 4,
+      source: 'fallback',
+    });
+
+    const peekReceipt = await executePeekFilesAction(
+      { type: 'peek_files', paths: ['src/a.ts', 'src/b.ts'], mode: 'signatures' },
+      0,
+      { workspaceId: 'ws-kite' }
+    );
+    expect(peekReceipt.ok).toBe(true);
+    expect(outlineSpy).toHaveBeenCalledTimes(1);
+    expect((peekReceipt.data as any).filesProcessed).toBe(2);
+    outlineSpy.mockRestore();
   });
 });

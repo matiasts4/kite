@@ -71,4 +71,31 @@ describe('Proposal targetKind normalization (S1)', () => {
       ).toThrow();
     }
   });
+
+  it('validates inspect_thread and batched peek_files schemas with flat native tool definitions', async () => {
+    const { OPERATOR_NATIVE_TOOLS } = await import('./contract');
+
+    const inspectParsed = ActionSchema.parse({
+      type: 'inspect_thread',
+      query: 'auth refactor',
+      maxTurns: 6,
+      includeTools: true,
+      includeSubagents: true,
+    });
+    expect(inspectParsed.type).toBe('inspect_thread');
+
+    const peekBatched = ActionSchema.parse({
+      type: 'peek_files',
+      paths: ['src/a.ts', 'src/b.ts'],
+      ranges: ['src/a.ts:1-20'],
+      mode: 'signatures',
+    });
+    expect(peekBatched.type).toBe('peek_files');
+
+    const inspectTool = OPERATOR_NATIVE_TOOLS.find((t) => t.function.name === 'inspect_thread');
+    expect(inspectTool).toBeDefined();
+    for (const prop of Object.values((inspectTool!.function.parameters as any).properties)) {
+      expect(Array.isArray((prop as any).type)).toBe(false);
+    }
+  });
 });

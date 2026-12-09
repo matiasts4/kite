@@ -140,4 +140,43 @@ describe('reactEnvelope — Structured ReAct Observation Formatting', () => {
     expect(batch).toContain('Explorer');
     expect(batch).toContain('[Observación peek_runs]');
   });
+
+  it('formats inspect_thread within <=450 tokens, preserves failure/approval/CCR pointer, and strips raw UUIDs/paths', () => {
+    const env = formatReactObservation({
+      actionIdx: 0,
+      type: 'inspect_thread',
+      ok: true,
+      summaryEs: 'El hilo "Auth Refactor" está en estado pendingApproval, esperando tu aprobación.',
+      data: {
+        threadId: '123e4567-e89b-12d3-a456-426614174000',
+        title: 'Auth Refactor',
+        status: 'pendingApproval',
+        needsYou: true,
+        provider: 'claude',
+        model: 'claude-sonnet-4',
+        workspaceId: 'ws-kite',
+        pendingApproval: { title: 'Run cargo test on C:\\Users\\PC\\repo\\src\\auth.rs' },
+        failedTools: [
+          {
+            name: 'run_command',
+            error: 'Failed in /Users/dev/project/src/auth/token.ts for 123e4567-e89b-12d3-a456-426614174000',
+          },
+        ],
+        recentTurns: [
+          { role: 'user', text: 'Fix login ' + 'x'.repeat(2500) },
+          { role: 'assistant', text: 'Running cargo test' },
+        ],
+        ccrHash: 'deadbeef1234',
+      },
+    });
+
+    expect(env.estimatedTokens).toBeLessThanOrEqual(REACT_OBSERVATION_MAX_TOKENS);
+    expect(env.text).toContain('<<ccr:deadbeef1234>>');
+    expect(env.text).toContain('Auth Refactor');
+    expect(env.text).toContain('needs_you');
+    expect(env.text).toContain('run_command');
+    expect(env.text).not.toContain('123e4567-e89b-12d3-a456-426614174000');
+    expect(env.text).not.toContain('C:\\Users\\PC\\repo\\src\\');
+    expect(env.text).not.toContain('/Users/dev/project/src/auth/');
+  });
 });

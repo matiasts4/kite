@@ -467,6 +467,29 @@ pub fn build_session_update_event(
     prefix_padding_ms: u32,
     silence_duration_ms: u32,
 ) -> Value {
+    build_session_update_event_with_language(
+        voice,
+        instructions,
+        tools,
+        prefix_padding_ms,
+        silence_duration_ms,
+        "es",
+    )
+}
+
+pub fn build_session_update_event_with_language(
+    voice: &str,
+    instructions: &str,
+    tools: &[Value],
+    prefix_padding_ms: u32,
+    silence_duration_ms: u32,
+    language: &str,
+) -> Value {
+    let lang = if language.trim().is_empty() {
+        "es"
+    } else {
+        language.trim()
+    };
     json!({
         "type": "session.update",
         "session": {
@@ -477,7 +500,7 @@ pub fn build_session_update_event(
             "output_audio_format": "pcm16",
             "sample_rate": REALTIME_SAMPLE_RATE,
             "input_audio_transcription": {
-                "language_hint": "es"
+                "language_hint": lang
             },
             "turn_detection": {
                 "type": "server_vad",
@@ -497,11 +520,34 @@ pub fn build_openai_session_update_event(
     prefix_padding_ms: u32,
     silence_duration_ms: u32,
 ) -> Value {
+    build_openai_session_update_event_with_language(
+        voice,
+        instructions,
+        tools,
+        prefix_padding_ms,
+        silence_duration_ms,
+        "es",
+    )
+}
+
+pub fn build_openai_session_update_event_with_language(
+    voice: &str,
+    instructions: &str,
+    tools: &[Value],
+    prefix_padding_ms: u32,
+    silence_duration_ms: u32,
+    language: &str,
+) -> Value {
     let clean_voice = voice.trim();
     let resolved_voice = if clean_voice.is_empty() {
         "alloy"
     } else {
         clean_voice
+    };
+    let lang = if language.trim().is_empty() {
+        "es"
+    } else {
+        language.trim()
     };
     let normalized_tools = normalize_flat_realtime_tools(tools);
     json!({
@@ -513,7 +559,8 @@ pub fn build_openai_session_update_event(
             "input_audio_format": "pcm16",
             "output_audio_format": "pcm16",
             "input_audio_transcription": {
-                "model": "gpt-4o-mini-transcribe"
+                "model": "gpt-4o-mini-transcribe",
+                "language": lang
             },
             "turn_detection": {
                 "type": "server_vad",
@@ -532,6 +579,16 @@ pub fn build_elevenlabs_session_update_event(
     instructions: &str,
     tools: &[Value],
 ) -> Value {
+    build_elevenlabs_session_update_event_with_language(model, voice, instructions, tools, "es")
+}
+
+pub fn build_elevenlabs_session_update_event_with_language(
+    model: &str,
+    voice: &str,
+    instructions: &str,
+    tools: &[Value],
+    language: &str,
+) -> Value {
     let clean_model = model.trim();
     let resolved_model = if clean_model.is_empty() {
         DEFAULT_ELEVENLABS_REALTIME_MODEL
@@ -543,6 +600,11 @@ pub fn build_elevenlabs_session_update_event(
         DEFAULT_ELEVENLABS_REALTIME_VOICE
     } else {
         clean_voice
+    };
+    let lang = if language.trim().is_empty() {
+        "es"
+    } else {
+        language.trim()
     };
     let normalized_tools = normalize_flat_realtime_tools(tools);
     json!({
@@ -559,7 +621,7 @@ pub fn build_elevenlabs_session_update_event(
                         "rate": REALTIME_SAMPLE_RATE
                     },
                     "transcription": {
-                        "language": "es"
+                        "language": lang
                     },
                     "turn_detection": {
                         "type": "semantic_vad",
@@ -1307,6 +1369,7 @@ pub async fn voice_realtime_connect(
     api_key: Option<String>,
     model: Option<String>,
     capture_local_mic: Option<bool>,
+    language: Option<String>,
 ) -> Value {
     let should_capture_local = capture_local_mic.unwrap_or(true);
     let _connecting_guard = RealtimeConnectGuard::acquire(should_capture_local);
@@ -1420,6 +1483,12 @@ pub async fn voice_realtime_connect(
         raw_voice
     };
 
+    let resolved_language = language
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("es");
+
     let initial_setup = match provider_kind {
         RealtimeProviderKind::GeminiLive => build_gemini_live_setup_event(
             model.as_deref().unwrap_or(DEFAULT_GEMINI_LIVE_MODEL),
@@ -1429,25 +1498,28 @@ pub async fn voice_realtime_connect(
             prefix_padding_ms.unwrap_or(300),
             silence_duration_ms.unwrap_or(500),
         ),
-        RealtimeProviderKind::OpenAi => build_openai_session_update_event(
+        RealtimeProviderKind::OpenAi => build_openai_session_update_event_with_language(
             resolved_voice,
             instructions.as_deref().unwrap_or(""),
             tools.as_deref().unwrap_or(&[]),
             prefix_padding_ms.unwrap_or(300),
             silence_duration_ms.unwrap_or(500),
+            resolved_language,
         ),
-        RealtimeProviderKind::ElevenLabs => build_elevenlabs_session_update_event(
+        RealtimeProviderKind::ElevenLabs => build_elevenlabs_session_update_event_with_language(
             model.as_deref().unwrap_or(DEFAULT_ELEVENLABS_REALTIME_MODEL),
             resolved_voice,
             instructions.as_deref().unwrap_or(""),
             tools.as_deref().unwrap_or(&[]),
+            resolved_language,
         ),
-        RealtimeProviderKind::Xai => build_session_update_event(
+        RealtimeProviderKind::Xai => build_session_update_event_with_language(
             resolved_voice,
             instructions.as_deref().unwrap_or(""),
             tools.as_deref().unwrap_or(&[]),
             prefix_padding_ms.unwrap_or(300),
             silence_duration_ms.unwrap_or(500),
+            resolved_language,
         ),
     };
     let _ = outbound_tx.send(initial_setup.to_string());
@@ -2552,6 +2624,13 @@ mod tests {
             custom_ev["session"]["audio"]["output"]["voice"],
             "customVoiceId"
         );
+
+        let xai_en = build_session_update_event_with_language("Ara", "Be brief.", &[], 200, 400, "en");
+        assert_eq!(xai_en["session"]["input_audio_transcription"]["language_hint"], "en");
+        let oai_en = build_openai_session_update_event_with_language("alloy", "Be brief.", &[], 200, 400, "en");
+        assert_eq!(oai_en["session"]["input_audio_transcription"]["language"], "en");
+        let el_en = build_elevenlabs_session_update_event_with_language("", "", "Be brief.", &[], "en");
+        assert_eq!(el_en["session"]["audio"]["input"]["transcription"]["language"], "en");
 
         let audio_ev = build_provider_audio_input_event(
             RealtimeProviderKind::ElevenLabs,

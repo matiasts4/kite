@@ -180,6 +180,7 @@ Supports live local web preview over LAN and Tailscale without exposing the sess
   ```json
   {
     "protocol": "kite-remote/v1",
+    "locale": "en",
     "hostName": "string",
     "appVersion": "string",
     "candidateUrls": ["http://192.168.1.42:17420", "https://desktop.tailnet.ts.net"],
@@ -193,10 +194,18 @@ Supports live local web preview over LAN and Tailscale without exposing the sess
       "offlineSttReady": false,
       "elevenLabsTtsConfigured": false,
       "realtimeConfigured": false,
-      "realtimeProviders": ["xai", "openai", "gemini_live"]
+      "realtimeProviders": ["xai", "openai", "gemini_live", "elevenlabs"],
+      "sttStreaming": true,
+      "voiceModeV2": true,
+      "proactiveRadar": true
     }
   }
   ```
+- **`system.set_locale`** `{ "locale": "es" | "en" }` -> `{ "ok": true, "locale": "es" | "en" }` (updates Rust mirrored locale state, emits Desktop `remote:locale-changed`, and publishes WS `system.locale_changed`)
+- **`context.summary`** `{ "workspaceId"?: string, "maxTokens"?: number }` -> `{ "workspaceId": string | null, "pulse": ProjectPulse | null, "ledger": { "totalRequests": number, "totalTokensSaved": number, "rawTokens": number, "compressedTokens": number, "savingsPercent": number, "cacheHits": number, "cacheHitRate": number, "estimatedUsdSaved": number, "activeCcrCount": number, "activeToolCacheCount": number, "sharedEntries": number, "readRecords": number, "savedTokens30d": number, "proEquivalentPct": number, "tier5xPct": number, "tier20xPct": number } }` (lightweight SQLite ledger totals + workspace pulse; never invokes host scans)
+- **`roadmap.snapshot`** `{ "workspaceId"?: string, "cwd"?: string, "includeOdds"?: boolean }` -> `ProjectRoadmapSnapshotDto` + `"includeOdds": boolean` (when `includeOdds` is omitted or `false`, `modules[*].linkedOdds` is returned empty `[]` while keeping all module/ODD counts and progress stats)
+- **`project_memory.context`** `{ "workspaceId"?: string, "cwd"?: string, "projectKey"?: string, "maxChars"?: number }` -> `{ "projectKey": string, "markdown": string, "entryCount": number, "needsReviewCount": number, "charCount": number, "stats": ProjectMemoryStats }` (`maxChars` defaults to `2000`, capped at `16000`)
+- **`project_memory.search`** `{ "workspaceId"?: string, "cwd"?: string, "projectKey"?: string, "query"?: string, "obsType"?: string, "status"?: string, "includeSuperseded"?: boolean, "limit"?: number }` -> `{ "projectKey": string, "count": number, "observations": [Observation], "stats": ProjectMemoryStats }` (`limit` clamped `1..50`)
 - **`workspace.list`** `{}` -> `{ "workspaces": [Workspace] }`
 - **`workspace.branches`** `{ "workspaceId": string }` -> `{ "current": string | null, "branches": string[] }`
 - **`workspace.changes`** `{ "workspaceId": string }` -> `WorkspaceChanges`
@@ -208,8 +217,9 @@ Supports live local web preview over LAN and Tailscale without exposing the sess
 ### Threads & Approvals
 - **`thread.list`** `{ "workspaceId"?: string, "agentId"?: string, "allAgents"?: boolean, "includeArchived"?: boolean }` -> `{ "summaries": [ThreadSummary], "liveRuns": [LiveChatRun] }`
   - When `allAgents: true` (and `agentId` is omitted), returns all agent profile threads and their live runs in a single RPC call without N+1 per-agent fan-out.
-  - Each `ThreadSummary` includes `revision` (`string | number | null`) and `itemCount` (`number`) so remote clients can detect transcript changes without reloading full payloads.
-- **`thread.load`** `{ "threadId": string, "agentId"?: string, "subscribe"?: boolean, "knownRevision"?: string | number }` -> Full projected `ExtendedChatThread` JSON, OR `{ "notModified": true, "threadId": string, "revision": string | number }` when `knownRevision` matches the thread's current revision (auto-subscribes caller to live updates if active or when `subscribe: true` in both cases).
+  - Each `ThreadSummary` includes `revision` (`string | number | null`), `itemCount` (`number`), and `changedFilesSummary` (`SubagentChangedFilesSummary | null`, aggregated across `items` and `subagentRuns`) so remote clients can detect transcript changes and review diffs without reloading full payloads.
+- **`thread.load`** `{ "threadId": string, "agentId"?: string, "subscribe"?: boolean, "knownRevision"?: string | number, "tailItems"?: number, "includeSubagentFiles"?: boolean }` -> Full projected `ExtendedChatThread` JSON (with additive `"truncated": boolean` and `"totalItems": number`), OR `{ "notModified": true, "threadId": string, "revision": string | number }` when `knownRevision` matches the thread's current revision (auto-subscribes caller to live updates if active or when `subscribe: true` in both cases). When `tailItems > 0` and `totalItems > tailItems`, `items` is sliced to the last `tailItems` entries and `"truncated": true`. When `includeSubagentFiles: false`, per-file arrays inside `subagentRuns[*].changedFilesSummary.files` are stripped while keeping counts.
+- **`thread.mark_read`** `{ "threadId": string }` -> `{ "ok": true, "threadId": string, "unread": false, "changed": boolean, "summary": ThreadSummary | null }` (marks thread & matching notifications read and emits `thread.summary_updated`)
 - **`thread.create`** `{ "kind": "general" | "agent", "workspaceId"?: string, "provider"?: string, "agentId"?: string, "model"?: string, "mode"?: string, "plan"?: boolean }` -> Created `ExtendedChatThread` JSON
 - **`thread.send`** `{ "threadId": string, "prompt"?: string, "attachments"?: StagedAttachmentPayload[], "attachmentIds"?: string[], "agentId"?: string, "provider"?: string, "model"?: string, "mode"?: string, "plan"?: boolean, "clientMessageId"?: string }` -> Starts turn via `start_chat_turn` / `start_agent_chat_turn`, auto-subscribes caller to `threadId`, returns `{ "schemaVersion": 1, "runId": string, "thread": ExtendedChatThread, "clientMessageId"?: string }`. `prompt` may be empty (`""`) when `attachments` or `attachmentIds` is non-empty; staged attachments appear on the resulting user `ChatItem.attachments`.
 - **`thread.cancel`** `{ "threadId": string, "agentId"?: string }` -> `{ "ok": true, "threadId": string }`
@@ -248,7 +258,7 @@ Supports live local web preview over LAN and Tailscale without exposing the sess
 ### Voice Dictation, Argos Voice Mode & Realtime Audio
 - **`voice.transcribe`** `{ "audioBase64": string, "mimeType"?: string, "language"?: string }` -> `{ "text": string, "backend": "cloud_stt" | "offline_stt", "durationMs": number }`
   - Max decoded audio size: `15 MiB`.
-- **`voice.argos.turn`** `{ "transcript"?: string, "audioBase64"?: string, "mimeType"?: string, "language"?: string, "workspaceId"?: string, "history"?: Array<{ "role": "user"|"assistant", "content": string }>, "requestTts"?: boolean }` ->
+- **`voice.argos.turn`** `{ "transcript"?: string, "audioBase64"?: string, "mimeType"?: string, "language"?: string, "mode"?: string, "workspaceId"?: string, "history"?: Array<{ "role": "user"|"assistant", "content": string }>, "requestTts"?: boolean }` ->
   ```json
   {
     "turnId": "string",
@@ -262,9 +272,12 @@ Supports live local web preview over LAN and Tailscale without exposing the sess
     "ttsMimeType": "audio/mpeg"
   }
   ```
-- **`voice.realtime.start`** `{ "provider"?: "xai" | "openai" | "gemini_live", "voice"?: string, "workspaceId"?: string, "instructions"?: string }` -> `{ "ok": boolean, "status": RealtimeStatus, "error"?: string }`
+- **`voice.proactive.resolve`** `{ "operation": "answer_needs_you" | "accept_suggestion" | "dismiss_suggestion" | "approve_campaign_proposal", "itemId"?: string, "suggestionId"?: string, "sliceId"?: string, "answer"?: string, "optionId"?: string, "confirmed"?: boolean, "query"?: string }` -> `{ "ok": boolean, "receipt"?: ActionReceipt, ... }` (`accept_campaign_slice` is strictly forbidden)
+- **`voice.realtime.start`** `{ "provider"?: "xai" | "openai" | "gemini_live" | "elevenlabs", "voice"?: string, "workspaceId"?: string, "instructions"?: string, "tools"?: [object], "language"?: string, "turnDetection"?: { "prefixPaddingMs"?: number, "silenceDurationMs"?: number } }` -> `{ "ok": boolean, "status": RealtimeStatus, "error"?: string }`
 - **`voice.realtime.audio`** `{ "pcm16Base64": string, "sampleRate": number }` -> `{ "ok": boolean }`
 - **`voice.realtime.truncate`** `{ "itemId": string, "audioEndMs": number }` -> `{ "ok": boolean }`
+- **`voice.realtime.tool_result`** `{ "callId": string, "outputJson"?: string, "output"?: any, "toolName"?: string }` -> `{ "ok": boolean, "callId"?: string, "error"?: string }`
+- **`voice.realtime.send_text`** `{ "text": string, "role"?: "user" | "system" | "proactive", "respond"?: boolean }` -> `{ "ok": boolean, "provider"?: string, "sentEvents"?: number, "error"?: string }`
 - **`voice.realtime.stop`** `{}` -> `{ "ok": boolean }`
 
 ### Local Web Preview
@@ -305,3 +318,7 @@ Supports live local web preview over LAN and Tailscale without exposing the sess
 - **`campaign.quota_alert`**: `{ "campaignId": string, "level": "warning" | "paused", "deltaPercent": number }`
 - **`agent.suggestions_updated`**: `{ "agentId": string, "pendingCount": number }` (bridged from `kite:agent-suggestions-changed`)
 - **`agent.items_updated`**: `{ "agentId": string, ... }` (bridged from `kite:agent-items-changed`)
+- **`system.locale_changed`**: `{ "locale": "es" | "en", "source": "desktop" | "remote" }`
+- **`context.updated`**: `{ "workspaceId"?: string, "threadId"?: string, "reason"?: string }` (throttled per workspace/global scope)
+- **`thread.summary_updated`**: `{ "threadId": string, "summary": ThreadSummary }`
+- **`voice.proactive_event`**: `{ "turnId": string, "threadId": string, "reply": string, "receipts": [ActionReceipt], "strategy"?: string, "overallSuccess"?: boolean, "createdAt"?: number, "completedAt"?: number }`

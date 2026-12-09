@@ -158,10 +158,22 @@ export const SearchThreadsActionSchema = z.object({
 
 export const PeekFilesActionSchema = z.object({
   type: z.literal('peek_files'),
-  path: z.string().min(1),
+  path: z.string().min(1).optional(),
+  paths: z.array(z.string().min(1)).max(12).optional(),
+  ranges: z.array(z.string().min(1)).max(20).optional(),
   mode: z.enum(['signatures', 'map', 'lines', 'full']).default('signatures'),
   startLine: z.number().int().min(1).optional(),
   endLine: z.number().int().min(1).optional(),
+});
+
+export const InspectThreadActionSchema = z.object({
+  type: z.literal('inspect_thread'),
+  threadId: z.string().min(1).optional(),
+  query: z.string().min(1).optional(),
+  allWorkspaces: z.boolean().optional(),
+  maxTurns: z.number().int().min(1).max(12).optional(),
+  includeTools: z.boolean().optional(),
+  includeSubagents: z.boolean().optional(),
 });
 
 export const PeekSearchActionSchema = z.object({
@@ -443,6 +455,7 @@ export const ActionSchema = z.discriminatedUnion('type', [
   PeekAgentsActionSchema,
   PeekWorkStatusActionSchema,
   SearchThreadsActionSchema,
+  InspectThreadActionSchema,
   PeekFilesActionSchema,
   PeekSearchActionSchema,
   ReadFindingActionSchema,
@@ -479,6 +492,7 @@ export type PeekRunsAction = z.infer<typeof PeekRunsActionSchema>;
 export type PeekAgentsAction = z.infer<typeof PeekAgentsActionSchema>;
 export type PeekWorkStatusAction = z.infer<typeof PeekWorkStatusActionSchema>;
 export type SearchThreadsAction = z.infer<typeof SearchThreadsActionSchema>;
+export type InspectThreadAction = z.infer<typeof InspectThreadActionSchema>;
 export type PeekFilesAction = z.infer<typeof PeekFilesActionSchema>;
 export type PeekSearchAction = z.infer<typeof PeekSearchActionSchema>;
 export type ReadFindingAction = z.infer<typeof ReadFindingActionSchema>;
@@ -960,17 +974,38 @@ export const OPERATOR_NATIVE_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'inspect_thread',
+      description:
+        'Read-only deep bounded thread diagnosis (<450ms). Resolves by threadId or query, returning status, provider/model, pendingApproval/needsYou, recent turns, failed/active tools, subagentRuns summary, and <<ccr:HASH>> for read_finding.',
+      parameters: {
+        type: 'object',
+        properties: {
+          threadId: { type: 'string' },
+          query: { type: 'string' },
+          allWorkspaces: { type: 'boolean', default: false },
+          maxTurns: { type: 'integer', minimum: 1, maximum: 12, default: 4 },
+          includeTools: { type: 'boolean', default: true },
+          includeSubagents: { type: 'boolean', default: true },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'peek_files',
-      description: 'Read-only fast compact file inspection (<450ms) via kite-ctx in signatures, map, lines, or full mode.',
+      description:
+        'Read-only fast compact file inspection (<450ms) via kite-ctx in signatures, map, lines, or full mode. Supports single path or batched paths/ranges.',
       parameters: {
         type: 'object',
         properties: {
           path: { type: 'string' },
+          paths: { type: 'array', items: { type: 'string' } },
+          ranges: { type: 'array', items: { type: 'string' } },
           mode: { type: 'string', enum: ['signatures', 'map', 'lines', 'full'], default: 'signatures' },
           startLine: { type: 'integer', minimum: 1 },
           endLine: { type: 'integer', minimum: 1 },
         },
-        required: ['path'],
       },
     },
   },

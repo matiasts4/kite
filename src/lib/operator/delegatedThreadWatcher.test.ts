@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as ipc from '../ipc';
-import { getSessionWorkingContext, resetWorkingContextForTests } from './context/workingContext';
+import { ctxClient } from './context/ctxClient';
+import {
+  getSessionWorkingContext,
+  GLOBAL_WORKING_CONTEXT_SCOPE,
+  MAX_ACTIONABLE_DIGEST_CHARS,
+  resetWorkingContextForTests,
+} from './context/workingContext';
 import {
   composeDelegatedThreadReturnSpeech,
   handleDelegatedThreadSettlementEvent,
@@ -33,6 +39,7 @@ vi.mock('../ipc', async () => {
 describe('S5 / T8 — Voice-Coupled Delegated Thread & Agent Return Watcher', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    ctxClient.resetForTests();
     resetDelegatedThreadWatcherForTests();
     resetWorkingContextForTests();
     voiceTurnArbitrator.transition('idle');
@@ -293,5 +300,95 @@ describe('S5 / T8 — Voice-Coupled Delegated Thread & Agent Return Watcher', ()
     });
     expect(handled).toBe(false);
     expect(isDelegatedThreadTracked('stopped-thread-1')).toBe(false);
+  });
+
+  it('S3: persists dual CCR + project/session sharePut + WorkingContext actionableDigest <= 450 and supports global/Companion-bar scope without boundThreadId', async () => {
+    const spoken: string[] = [];
+    // Active voice session with NO boundThreadId (Companion bar / global scope)
+    voiceSessionStore.startSession(null, 'orb');
+    voiceTurnArbitrator.transition('listening');
+
+    const rawThreadReply = [
+      '## Resultado',
+      'Se detectó un deadlock en `src-tauri/src/chat_commands/threads_cmd.rs` dentro de `inspect_chat_thread_compact`.',
+      'Siguiente paso: liberar el lock antes de invocar `load_thread_snapshot`.',
+    ].join('\n');
+
+    const stop = startDelegatedThreadWatcher({
+      speak: (text) => {
+        spoken.push(text);
+      },
+      isVoiceSessionOpen: () => true,
+      readOutput: async () => rawThreadReply,
+      now: () => 400_000,
+    });
+
+    trackDelegatedThread({
+      threadId: 'companion-thread-1',
+      kind: 'thread',
+      title: 'Diagnóstico lock',
+      provider: 'claude',
+      oddMode: false,
+      task: 'Investigar deadlock en chat_commands',
+      workspaceId: 'ws-comp',
+      dispatchedAt: 395_000,
+    });
+
+    trackDelegatedThread({
+      threadId: 'global-agent-1',
+      kind: 'agent',
+      agentName: 'Sentinel',
+      task: 'Revisión global',
+      dispatchedAt: 396_000,
+    });
+
+    const settledCompanion = await handleDelegatedThreadSettlementEvent({
+      kind: 'threadSettled',
+      threadId: 'companion-thread-1',
+      status: 'idle',
+      ok: true,
+      isSubagent: false,
+    });
+    expect(settledCompanion).toBe(true);
+    expect(spoken).toHaveLength(1);
+
+    const wcCompanion = getSessionWorkingContext('companion:ws-comp');
+    const finding = wcCompanion.findings.find((f) => f.subagentId === 'companion-thread-1');
+    expect(finding).toBeTruthy();
+    expect(finding?.findingsSummary).toBeTruthy();
+    expect(finding?.actionableDigest).toBeTruthy();
+    expect(finding!.actionableDigest!.length).toBeLessThanOrEqual(MAX_ACTIONABLE_DIGEST_CHARS);
+    expect(finding?.actionableDigest).toContain('threads_cmd.rs');
+    expect(finding?.actionableDigest).toContain('inspect_chat_thread_compact');
+    expect(finding?.ccrHash).toMatch(/^[0-9a-f]{8}$/);
+
+    const ccrFull = await ctxClient.ccrRetrieve(finding!.ccrHash!);
+    expect(ccrFull).toContain('Investigar deadlock en chat_commands');
+    expect(ccrFull).toContain('load_thread_snapshot');
+
+    const projectShare = await ctxClient.shareGet('finding:companion-thread-1', {
+      scope: 'project',
+      scopeId: 'ws-comp',
+    });
+    expect(projectShare).toContain(`<<ccr:${finding!.ccrHash}>>`);
+
+    const sessionShare = await ctxClient.shareGet('finding:companion-thread-1', {
+      scope: 'session',
+    });
+    expect(sessionShare).toContain(`<<ccr:${finding!.ccrHash}>>`);
+
+    const settledGlobal = await handleDelegatedThreadSettlementEvent({
+      kind: 'threadSettled',
+      threadId: 'global-agent-1',
+      status: 'waiting',
+      waitingForPermission: true,
+      isSubagent: false,
+    });
+    expect(settledGlobal).toBe(true);
+
+    const wcGlobal = getSessionWorkingContext(GLOBAL_WORKING_CONTEXT_SCOPE);
+    expect(wcGlobal.findings.some((f) => f.subagentId === 'global-agent-1' && f.status === 'waiting')).toBe(true);
+
+    stop();
   });
 });

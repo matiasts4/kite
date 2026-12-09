@@ -15,6 +15,7 @@ import {
   resolveNotificationModule,
 } from '../../lib/notifications/presentation';
 import { CheckCheckIcon, ChevronRightIcon } from '../titlebar/TopbarPopoverIcons';
+import { SelectMenu } from '../ui/SelectMenu';
 import '../titlebar/topbar-popovers.css';
 import './notifications.css';
 
@@ -527,28 +528,20 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
 
           <div className="notification-confirm-card__controls">
             {models.length > 0 ? (
-              <label className="notification-confirm-card__field" onClick={stopBubble}>
+              <div className="notification-confirm-card__field" onClick={stopBubble}>
                 <span>{t('notifTargetModelLabel')}</span>
-                {/* kite-design-ok: native select required by AutoSwitchConfirmCard model picker test contract */}
-                <select
-                  aria-label={t('notifTargetModelLabel')}
-                  className="notification-confirm-card__select"
+                <SelectMenu
+                  label={t('notifTargetModelLabel')}
                   value={selectedModel}
+                  rows={models.map((modelId) => ({
+                    id: modelId,
+                    title: `${modelId}${confirm.suggestedFallbackModel === modelId ? t('notifSuggestedSuffix') : ''}`,
+                  }))}
+                  onSelect={(id) => setSelectedModel(id)}
                   disabled={submitting || closingProcesses}
-                  onClick={stopBubble}
-                  onChange={(e) => {
-                    e.stopPropagation();
-                    setSelectedModel(e.target.value);
-                  }}
-                >
-                  {models.map((modelId) => (
-                    <option key={modelId} value={modelId}>
-                      {modelId}
-                      {confirm.suggestedFallbackModel === modelId ? t('notifSuggestedSuffix') : ''}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  className="notification-confirm-card__select-menu"
+                />
+              </div>
             ) : null}
 
             {confirm.threadId ? (

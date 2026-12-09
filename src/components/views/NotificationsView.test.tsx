@@ -152,11 +152,12 @@ describe('NotificationsView Component', () => {
     expect(screen.getByText(/Personal/i)).toBeInTheDocument();
     expect(screen.getByText(/Free/i)).toBeInTheDocument();
 
-    const modelSelect = screen.getByLabelText(/Target model/i) as HTMLSelectElement;
-    expect(modelSelect.value).toBe('gemini-2.5-flash');
+    const modelSelect = screen.getByRole('combobox', { name: /Target model/i });
+    expect(modelSelect).toHaveTextContent('gemini-2.5-flash');
 
-    await user.selectOptions(modelSelect, 'gemini-2.5-pro');
-    expect(modelSelect.value).toBe('gemini-2.5-pro');
+    await user.click(modelSelect);
+    await user.click(screen.getByRole('option', { name: /gemini-2\.5-pro/i }));
+    expect(modelSelect).toHaveTextContent('gemini-2.5-pro');
 
     const autoResumeToggle = screen.getByRole('checkbox', { name: /Auto-resume turn/i });
     expect(autoResumeToggle).toBeChecked();
@@ -542,6 +543,8 @@ describe('NotificationsView Component', () => {
       expect(setWorkMode).toHaveBeenCalledWith('code');
       expect(focusEvents).toHaveLength(1);
       expect(focusEvents[0].detail).toEqual({ sessionId: 'term-9', workspaceId: 'ws-alpha' });
+      const dialog = screen.getByRole('dialog', { name: /Notifications/i });
+      expect(dialog.textContent).not.toMatch(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u);
     } finally {
       window.removeEventListener('kite:focus-terminal-session', onFocusTerm);
       host.remove();

@@ -10,6 +10,17 @@ interface LayoutQualityChecksModule {
     entries: unknown[];
     pairs: unknown[];
   };
+  assertPreviewCoverage: (input: {
+    templates?: unknown[];
+    mods?: unknown[];
+    packagedPreviews?: {
+      layouts?: Record<string, { previewImages?: Record<string, string>; previewImageSha256?: string }>;
+      mods?: Record<string, { previewImages?: Record<string, string>; previewImageSha256?: string }>;
+    };
+    builtinLayoutIds?: string[];
+    builtinModIds?: string[];
+    strictPreviews?: boolean;
+  }) => void;
   computeLayoutStructuralSignature: (manifest: unknown) => Record<string, string>;
   computeStructuralDistance: (
     sigA: Record<string, string>,
@@ -47,6 +58,7 @@ const { fileURLToPath } = (await import(/* @vite-ignore */ urlSpecifier)) as {
 };
 const {
   assertDistinctLayoutCatalog,
+  assertPreviewCoverage,
   computeLayoutStructuralSignature,
   computeStructuralDistance,
 } = (await import(/* @vite-ignore */ checksSpecifier)) as LayoutQualityChecksModule;
@@ -155,5 +167,41 @@ describe('Layout & Mods Quality Bar', () => {
     for (const choice of columnsOption?.choices ?? []) {
       expect(choice.patch).toEqual({});
     }
+  });
+
+  it('requires all 5 built-in mods including project-roadmap in assertPreviewCoverage', () => {
+    const validSha = 'a'.repeat(64);
+    const basePreviews = {
+      layouts: {
+        default: { previewImages: { default: 'previews/layouts/default.webp' }, previewImageSha256: validSha },
+      },
+      mods: {
+        show: { previewImages: { default: 'previews/mods/show.webp' }, previewImageSha256: validSha },
+        'odd-tracker': { previewImages: { default: 'previews/mods/odd-tracker.webp' }, previewImageSha256: validSha },
+        quotas: { previewImages: { default: 'previews/mods/quotas.webp' }, previewImageSha256: validSha },
+        skills: { previewImages: { default: 'previews/mods/skills.webp' }, previewImageSha256: validSha },
+      },
+    };
+
+    expect(() =>
+      assertPreviewCoverage({ templates: [], mods: [], packagedPreviews: basePreviews })
+    ).toThrow(/mod 'project-roadmap' is missing/);
+
+    expect(() =>
+      assertPreviewCoverage({
+        templates: [],
+        mods: [],
+        packagedPreviews: {
+          ...basePreviews,
+          mods: {
+            ...basePreviews.mods,
+            'project-roadmap': {
+              previewImages: { default: 'previews/mods/project-roadmap.webp' },
+              previewImageSha256: validSha,
+            },
+          },
+        },
+      })
+    ).not.toThrow();
   });
 });

@@ -831,6 +831,118 @@ describe('GalleryQuickPreviewModal', () => {
     });
   });
 
+  it('renders project-roadmap real spotlight/context previews, region tabs, and interactive fallback cleanly', async () => {
+    const user = userEvent.setup();
+    const projectRoadmapItem: ModQuickPreviewItem = {
+      kind: 'mod',
+      id: 'project-roadmap',
+      name: 'Project Roadmap',
+      version: '1.0.0',
+      description: 'Mapa maestro de módulos, límite WIP, progreso de ODDs y Memoria Base FTS5.',
+      category: 'workflow',
+      runtimeKind: 'declarative',
+      iconName: 'layers',
+      allowedRegions: ['right-dock', 'sidebar', 'status-bar'],
+      allowedSlots: ['right-dock', 'bottom-drawer', 'sidebar.mod-dock', 'status-bar'],
+      defaultRegion: 'right-dock',
+      dataSlices: ['oddSpecs', 'tasks'],
+      sizeLabel: '0 B extra',
+      isOfficial: true,
+      isInstalled: true,
+      isEnabled: false,
+      hasUpdate: false,
+      previewImageUrl: 'https://templates.kitecode.dev/v1/previews/mods/project-roadmap.webp',
+      previewImages: {
+        default: 'https://templates.kitecode.dev/v1/previews/mods/project-roadmap.webp',
+        sidebar: 'https://templates.kitecode.dev/v1/previews/mods/project-roadmap--sidebar.webp',
+        'status-bar': 'https://templates.kitecode.dev/v1/previews/mods/project-roadmap--status-bar.webp',
+        context: 'https://templates.kitecode.dev/v1/previews/mods/project-roadmap--context.webp',
+      },
+    };
+
+    galleryPreviewMocks.readGalleryPreviewImage.mockImplementation(async (params: { variant?: string }) => {
+      if (params.variant === 'right-dock') {
+        return {
+          dataUrl: 'data:image/webp;base64,ROADMAP_DOCK',
+          mimeType: 'image/webp',
+          bytes: 2048,
+          source: 'cache',
+          variant: 'right-dock',
+        };
+      }
+      if (params.variant === 'context') {
+        return {
+          dataUrl: 'data:image/webp;base64,ROADMAP_CONTEXT',
+          mimeType: 'image/webp',
+          bytes: 4096,
+          source: 'cache',
+          variant: 'context',
+        };
+      }
+      if (params.variant === 'sidebar') {
+        return {
+          dataUrl: 'data:image/webp;base64,ROADMAP_SIDEBAR',
+          mimeType: 'image/webp',
+          bytes: 1800,
+          source: 'cache',
+          variant: 'sidebar',
+        };
+      }
+      return null;
+    });
+
+    render(
+      <GalleryQuickPreviewModal
+        activeIndex={0}
+        activeTemplate={DEFAULT_KITE_TEMPLATE}
+        busyPackId={null}
+        isOpen={true}
+        items={[projectRoadmapItem]}
+        onClose={vi.fn()}
+        onSelectIndex={vi.fn()}
+        onToggleMod={vi.fn()}
+      />
+    );
+
+    const stage = screen.getByTestId('gallery-mod-preview-stage');
+    const img = await within(stage).findByTestId('mod-real-preview-img');
+    expect(img).toHaveAttribute('src', 'data:image/webp;base64,ROADMAP_DOCK');
+    expect(galleryPreviewMocks.readGalleryPreviewImage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'mod',
+        id: 'project-roadmap',
+        variant: 'right-dock',
+        previewUrl: 'https://templates.kitecode.dev/v1/previews/mods/project-roadmap.webp',
+      })
+    );
+
+    await user.click(within(stage).getByTestId('mod-preview-frame-context'));
+    await waitFor(() => {
+      expect(within(stage).getByTestId('mod-real-preview-img')).toHaveAttribute(
+        'src',
+        'data:image/webp;base64,ROADMAP_CONTEXT'
+      );
+    });
+
+    await user.click(within(stage).getByTestId('gallery-mod-region-sidebar'));
+    await waitFor(() => {
+      expect(within(stage).getByTestId('mod-real-preview-img')).toHaveAttribute(
+        'src',
+        'data:image/webp;base64,ROADMAP_SIDEBAR'
+      );
+    });
+
+    // Switch to interactive view and verify project-roadmap Dock/StatusBar fallback content
+    await user.click(within(stage).getByTestId('mod-preview-view-interactive'));
+    expect(stage).toHaveTextContent('Roadmap · WIP 2/2 módulos');
+
+    await user.click(within(stage).getByTestId('gallery-mod-region-right-dock'));
+    expect(stage).toHaveTextContent('Context Engine & QA');
+
+    await user.click(within(stage).getByTestId('gallery-mod-region-status-bar'));
+    expect(stage).toHaveTextContent('Roadmap: 4/9 módulos · WIP 2/2');
+  });
+
   it('switches GalleryQuickPreviewModal, stage, and inspector copy live between en and es', () => {
     resetAppLocaleForTests();
     render(

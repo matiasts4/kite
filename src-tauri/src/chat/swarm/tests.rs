@@ -3114,4 +3114,187 @@ fn wait_swarm_async_with_options_cwd_finds_workspace_swarm_without_hydrated_thre
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+fn extract_first_ccr_hash(text: &str) -> Option<String> {
+    let start = text.find("<<ccr:")? + "<<ccr:".len();
+    let rest = &text[start..];
+    let end = rest.find(">>")?;
+    Some(rest[..end].to_string())
+}
+
+#[test]
+fn swarm_posts_preserve_short_and_budget_oversized_with_ccr_across_format_wait_read_and_wakeups() {
+    let _guard = crate::context_monitor::ctx_db_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = std::env::temp_dir().join(format!(
+        "kite-swarm-ctx-budget-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let db = tmp.join("swarm_ctx.db");
+    let prev_db = std::env::var(kite_ctx::ENV_DB_PATH).ok();
+    std::env::set_var(kite_ctx::ENV_DB_PATH, &db);
+
+    // 1. Short posts pass through untouched.
+    let short_post = SwarmBoardPost {
+        seq: 1,
+        author: "worker-1".to_string(),
+        channel: "main".to_string(),
+        text: "@coordinator [done] short update".to_string(),
+        mentions: vec!["@coordinator".to_string()],
+        created_at_unix_ms: 1000,
+    };
+    let formatted_short = super::state::format_posts(&[&short_post]);
+    assert_eq!(
+        formatted_short,
+        "#1 [#main] @worker-1: @coordinator [done] short update"
+    );
+
+    // 2. Oversized post (> DEFAULT_INLINE_MAX_BYTES) spills to CCR and avoids raw 4000-char truncation.
+    let unique_mid = "MID_MARKER_SWARM_9981";
+    let unique_tail = "TAIL_MARKER_SWARM_4421";
+    let huge_text = format!(
+        "@coordinator [done] head_info {}\n{}\n{}",
+        "A".repeat(4500),
+        unique_mid,
+        format!("{}\n{}", "B".repeat(5500), unique_tail)
+    );
+    let huge_post = SwarmBoardPost {
+        seq: 2,
+        author: "worker-1".to_string(),
+        channel: "main".to_string(),
+        text: huge_text.clone(),
+        mentions: vec!["@coordinator".to_string()],
+        created_at_unix_ms: 2000,
+    };
+    let formatted_huge = super::state::format_posts(&[&huge_post]);
+    assert!(
+        formatted_huge.len() <= kite_ctx::DEFAULT_INLINE_MAX_BYTES,
+        "formatted post should stay within budget, got {} bytes",
+        formatted_huge.len()
+    );
+    assert!(
+        !formatted_huge.contains("… [truncated]"),
+        "must not use legacy raw 4000-char truncation"
+    );
+    assert!(
+        formatted_huge.contains(unique_tail),
+        "head-tail folding must preserve tail marker"
+    );
+    let hash = extract_first_ccr_hash(&formatted_huge)
+        .expect("oversized post must emit <<ccr:HASH>> marker");
+    let eng = crate::context_monitor::shared_context_engine().unwrap();
+    let retrieved = eng
+        .ccr()
+        .retrieve(&hash)
+        .expect("CCR entry should be retrievable by hash");
+    assert!(retrieved.original_text.contains(unique_mid));
+    assert!(retrieved.original_text.contains(unique_tail));
+
+    // 3. Large JSON post is crushed via SmartCrusher + CCR.
+    let json_items: Vec<Value> = (0..120)
+        .map(|i| {
+            json!({
+                "id": i,
+                "status": "ok",
+                "message": format!("diagnostic payload item {i} with repeated structure"),
+            })
+        })
+        .collect();
+    let large_json = serde_json::to_string_pretty(&json_items).unwrap();
+    let json_post = SwarmBoardPost {
+        seq: 3,
+        author: "worker-2".to_string(),
+        channel: "main".to_string(),
+        text: large_json.clone(),
+        mentions: vec!["@coordinator".to_string()],
+        created_at_unix_ms: 3000,
+    };
+    let formatted_json = super::state::format_posts(&[&json_post]);
+    assert!(formatted_json.len() < large_json.len());
+    assert!(formatted_json.contains("<<ccr:"));
+
+    // 4. Coordinator and Worker wakeup prompts use budgeted formatting (no raw 4000-char clip).
+    let state: SwarmState = serde_json::from_value(json!({
+        "swarmId": "swarm_budget_test",
+        "title": "Budget Test",
+        "engine": "kite",
+        "members": [{
+            "name": "worker-1",
+            "role": "hunter",
+            "systemRole": "worker",
+            "childThreadId": "t-w1",
+            "state": "waiting",
+            "channels": ["main"],
+            "lastReadSeq": 0,
+            "pendingWake": false,
+            "lastPostedSeq": 0
+        }],
+        "posts": [short_post, huge_post],
+        "channels": [{ "name": "main" }],
+        "lastCoordinatorWakeSeq": 0
+    }))
+    .unwrap();
+    let coord_wake = super::state::build_coordinator_wakeup_prompt(&state, &[huge_post.clone()]);
+    assert!(coord_wake.contains("<<ccr:"));
+    assert!(coord_wake.contains(unique_tail));
+    assert!(!coord_wake.contains("… [truncated]"));
+
+    let worker_wake = super::state::build_worker_wakeup_prompt(
+        &state.title,
+        &state.members[0],
+        &[huge_post.clone()],
+    );
+    assert!(worker_wake.contains("<<ccr:"));
+    assert!(worker_wake.contains(unique_tail));
+
+    // 5. Wait and Read on disk swarm use budgeted formatting and preserve CCR retrieval.
+    let swarms_dir = tmp.join(".kite").join("chat").join("swarms");
+    std::fs::create_dir_all(&swarms_dir).unwrap();
+    let coord_tid = format!("coord-read-ctx-{}", uuid::Uuid::new_v4().simple());
+    let swarm_json = swarms_dir.join(format!("swarm_{coord_tid}.json"));
+    std::fs::write(&swarm_json, serde_json::to_string_pretty(&state).unwrap()).unwrap();
+    let cwd_str = tmp.to_string_lossy().to_string();
+    let addr = format!("thread:{coord_tid}");
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let wait_out = rt
+        .block_on(super::wait::wait_swarm_async_with_options_cwd(
+            &addr,
+            0,
+            true,
+            1_000,
+            &[],
+            Some("all_settled"),
+            None,
+            Some(&cwd_str),
+        ))
+        .expect("wait should succeed");
+    assert!(wait_out.contains("<<ccr:"));
+    assert!(!wait_out.contains("… [truncated]"));
+
+    let read_out = super::actions::execute_swarm_action(
+        &crate::dispatch::cli::SwarmCommand::Read {
+            since: 0,
+            channel: None,
+        },
+        &addr,
+        Some(&cwd_str),
+        None,
+    )
+    .expect("read should succeed");
+    assert!(read_out.contains("<<ccr:"));
+    assert!(!read_out.contains("… [truncated]"));
+
+    if let Some(val) = prev_db {
+        std::env::set_var(kite_ctx::ENV_DB_PATH, val);
+    } else {
+        std::env::remove_var(kite_ctx::ENV_DB_PATH);
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 

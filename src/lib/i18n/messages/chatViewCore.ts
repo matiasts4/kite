@@ -167,6 +167,7 @@ export const chatViewCoreMessages = defineMessages({
     expandReasoningTitle: 'Expand full reasoning',
     thinking: 'Thinking',
     thought: 'Thought',
+    workItemDecisionRecorded: 'Decision recorded',
 
     // ChatPlanPanel
     planStatusReady: 'Ready for review',
@@ -559,6 +560,7 @@ export const chatViewCoreMessages = defineMessages({
     expandReasoningTitle: 'Expandir razonamiento completo',
     thinking: 'Pensando',
     thought: 'Razonamiento',
+    workItemDecisionRecorded: 'Decisión registrada',
 
     // ChatPlanPanel
     planStatusReady: 'Listo para revisar',

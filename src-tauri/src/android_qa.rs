@@ -804,7 +804,8 @@ async fn capture_android_snapshot(
         model: model.to_string(),
     };
 
-    let engine = ContextEngine::open_default().map_err(|e| format!("kite-ctx open failed: {e}"))?;
+    let engine = crate::context_monitor::shared_context_engine()
+        .map_err(|e| format!("kite-ctx open failed: {e}"))?;
     let out: AndroidSnapshotOutput =
         ingest_android_layout(&engine, &req).map_err(|e| format!("Layout compression failed: {e}"))?;
 
@@ -1820,7 +1821,7 @@ async fn execute_android_batch(
 }
 
 fn save_android_recipe(serial: &str, intent: &str, steps: Vec<BrowserActionStep>) -> Value {
-    let Ok(engine) = ContextEngine::open_default() else {
+    let Ok(engine) = crate::context_monitor::shared_context_engine() else {
         return json!({ "ok": false, "error": "kite-ctx store unavailable" });
     };
     let (pkg, act, struct_hash, landmark_keys) = sessions_map()
@@ -1886,7 +1887,7 @@ async fn replay_android_recipe(
     provider: &str,
     model: &str,
 ) -> Value {
-    let Ok(engine) = ContextEngine::open_default() else {
+    let Ok(engine) = crate::context_monitor::shared_context_engine() else {
         return json!({ "ok": false, "error": "kite-ctx store unavailable" });
     };
     let (mut pkg, mut act, mut struct_hash, mut landmark_keys) = sessions_map()
@@ -2159,7 +2160,7 @@ pub async fn execute_android_action(app: Option<&tauri::AppHandle>, request: &Va
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            let (app_atlas, recipe_count) = ContextEngine::open_default()
+            let (app_atlas, recipe_count) = crate::context_monitor::shared_context_engine()
                 .ok()
                 .map(|eng| {
                     if let Some(pkg) = pkg_hint {
@@ -2650,7 +2651,7 @@ pub async fn execute_android_action(app: Option<&tauri::AppHandle>, request: &Va
                 let org = format!("android://{pkg_eff}");
                 let route_url =
                     canonicalize_route(&format!("android://{pkg_eff}/{}", sess.last_activity));
-                let (recipes, atlas) = ContextEngine::open_default()
+                let (recipes, atlas) = crate::context_monitor::shared_context_engine()
                     .ok()
                     .map(|eng| {
                         let matching = eng
@@ -2938,7 +2939,7 @@ pub async fn execute_android_action(app: Option<&tauri::AppHandle>, request: &Va
                 (is_dup, origin, sess.host_facts())
             };
 
-            if let Ok(eng) = ContextEngine::open_default() {
+            if let Ok(eng) = crate::context_monitor::shared_context_engine() {
                 let shot_tokens = eng
                     .browser_cost()
                     .resolve_pricing_for_model(model)
@@ -3061,7 +3062,7 @@ pub async fn execute_android_action(app: Option<&tauri::AppHandle>, request: &Va
                 (org, sess.host_facts())
             };
 
-            let (delivered, ccr_hash) = if let Ok(eng) = ContextEngine::open_default() {
+            let (delivered, ccr_hash) = if let Ok(eng) = crate::context_monitor::shared_context_engine() {
                 if let Ok(crushed) = SmartCrusher::default().crush(&scrubbed, Some(eng.ccr())) {
                     let comp_tok = crushed.compressed_tokens.max(1);
                     let _ = eng.ledger().record(&LedgerEventInput {
@@ -3428,7 +3429,7 @@ pub async fn execute_android_action(app: Option<&tauri::AppHandle>, request: &Va
             if matches!(action.as_str(), "takeover" | "resume") {
                 emit_android_session_updated(app, Some(&serial));
             }
-            let cost_summary = ContextEngine::open_default()
+            let cost_summary = crate::context_monitor::shared_context_engine()
                 .ok()
                 .and_then(|eng| {
                     eng.browser_cost()

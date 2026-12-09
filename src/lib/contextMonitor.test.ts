@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  combineQaCostSummaries,
   formatContextFeatureLabel,
   formatUsdCompact,
   parseContextMonitorEnvelope,
@@ -340,6 +341,121 @@ describe('parseContextMonitorEnvelope', () => {
       isTauriSpy.mockRestore();
       invokeSpy.mockRestore();
     }
+  });
+
+  it('parses android_cost and combines Browser + Android QA metrics cleanly', () => {
+    const withBoth = {
+      ...fixture,
+      browser_cost: {
+        lifetime: {
+          runs: 1,
+          action_count: 5,
+          raw_tokens: 20000,
+          delivered_tokens: 4000,
+          tokens_saved: 16000,
+          baseline_usd: 0.10,
+          actual_usd: 0.02,
+          saved_usd: 0.08,
+          ax_diffs: 2,
+          ax_stubs: 1,
+          recipe_replays: 1,
+          screenshot_dedup_hits: 1,
+        },
+        session: {
+          runs: 1,
+          action_count: 5,
+          raw_tokens: 20000,
+          delivered_tokens: 4000,
+          tokens_saved: 16000,
+          baseline_usd: 0.10,
+          actual_usd: 0.02,
+          saved_usd: 0.08,
+        },
+        recent_runs: [
+          {
+            session_id: 'browser-1',
+            agent: 'browser-agent',
+            model: 'gemini-3-flash',
+            last_origin: 'http://localhost:5173',
+            action_count: 5,
+            raw_tokens: 20000,
+            delivered_tokens: 4000,
+            tokens_saved: 16000,
+            baseline_usd: 0.10,
+            actual_usd: 0.02,
+            saved_usd: 0.08,
+            updated_at: 100,
+          },
+        ],
+      },
+      android_cost: {
+        lifetime: {
+          runs: 2,
+          action_count: 10,
+          raw_tokens: 30000,
+          delivered_tokens: 6000,
+          tokens_saved: 24000,
+          baseline_usd: 0.20,
+          actual_usd: 0.04,
+          saved_usd: 0.16,
+          ax_diffs: 3,
+          ax_stubs: 2,
+          recipe_replays: 2,
+          screenshot_dedup_hits: 3,
+        },
+        session: {
+          runs: 1,
+          action_count: 4,
+          raw_tokens: 10000,
+          delivered_tokens: 2000,
+          tokens_saved: 8000,
+          baseline_usd: 0.05,
+          actual_usd: 0.01,
+          saved_usd: 0.04,
+        },
+        recent_runs: [
+          {
+            session_id: 'android-1',
+            agent: 'android-agent',
+            model: 'gemini-3-flash',
+            last_origin: 'emulator-5554',
+            action_count: 10,
+            raw_tokens: 30000,
+            delivered_tokens: 6000,
+            tokens_saved: 24000,
+            baseline_usd: 0.20,
+            actual_usd: 0.04,
+            saved_usd: 0.16,
+            updated_at: 250,
+          },
+        ],
+      },
+    };
+
+    const parsed = parseContextMonitorEnvelope(withBoth);
+    expect(parsed.status).toBe('online');
+    if (parsed.status !== 'online') return;
+
+    expect(parsed.view.androidCost).toBeDefined();
+    expect(parsed.view.androidCost?.lifetime.runs).toBe(2);
+    expect(parsed.view.androidCost?.lifetime.actualUsd).toBeCloseTo(0.04);
+
+    const combined = combineQaCostSummaries(parsed.view.browserCost, parsed.view.androidCost);
+    expect(combined.lifetime.runs).toBe(3);
+    expect(combined.lifetime.actionCount).toBe(15);
+    expect(combined.lifetime.tokensSaved).toBe(40000);
+    expect(combined.lifetime.savingsPercent).toBeCloseTo(80);
+    expect(combined.lifetime.actualUsd).toBeCloseTo(0.06);
+    expect(combined.lifetime.baselineUsd).toBeCloseTo(0.30);
+    expect(combined.lifetime.savedUsd).toBeCloseTo(0.24);
+    expect(combined.lifetime.costReductionPct).toBeCloseTo(80);
+    expect(combined.lifetime.axDiffs).toBe(5);
+    expect(combined.lifetime.axStubs).toBe(3);
+    expect(combined.lifetime.recipeReplays).toBe(3);
+    expect(combined.lifetime.screenshotDedupHits).toBe(4);
+    expect(combined.session.actualUsd).toBeCloseTo(0.03);
+    expect(combined.session.savedUsd).toBeCloseTo(0.12);
+    expect(combined.recentRuns.map((r) => r.sessionId)).toEqual(['android-1', 'browser-1']);
   });
 
   it('returns offline state when payload is missing or unsuccessful', () => {

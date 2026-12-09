@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -19,7 +19,12 @@ import { OverviewTab } from './tabs/OverviewTab';
 import { CpuTab } from './tabs/CpuTab';
 import { DiskTab } from './tabs/DiskTab';
 import { ContextTab } from './tabs/ContextTab';
-import { loadContextMonitor } from '../../lib/contextMonitor';
+import {
+  loadContextMonitor,
+  refreshContextMonitor,
+  resetContextMonitorStats,
+  type ContextMonitorState,
+} from '../../lib/contextMonitor';
 import { getRuntimeTransportMetrics, type RuntimeTransportMetrics } from '../../lib/ipc/chat';
 import {
   ArrowRightIcon,
@@ -73,30 +78,91 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
   const hasWorkspaces = Boolean(snapshot?.runtime.workspaces && snapshot.runtime.workspaces.length > 0);
   const [procViewMode, setProcViewMode] = useState<'projects' | 'terminals' | 'flat'>(hasWorkspaces ? 'projects' : 'flat');
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({});
-  const [contextSummary, setContextSummary] = useState<{
-    tokensSaved: number;
-    savingsPercent: number;
-    requests: number;
-    wastedTurn0Tokens?: number;
-  } | null>(null);
+  const [contextState, setContextState] = useState<ContextMonitorState | { status: 'loading' }>({
+    status: 'loading',
+  });
+  const [contextUpdatedAt, setContextUpdatedAt] = useState<number | null>(null);
   const [transportMetrics, setTransportMetrics] = useState<RuntimeTransportMetrics | null>(null);
+
+  const fetchSharedContext = useCallback(async () => {
+    try {
+      const res = await loadContextMonitor();
+      setContextState(res);
+      setContextUpdatedAt(Date.now());
+      return res;
+    } catch (err) {
+      console.warn('[SystemResourcePopover] Failed to load context monitor:', err);
+      return { status: 'offline' as const, message: 'Context engine has no recorded activity yet.' };
+    }
+  }, []);
+
+  const handleRefreshContext = useCallback(async () => {
+    try {
+      const res = await refreshContextMonitor();
+      setContextState(res);
+      setContextUpdatedAt(Date.now());
+      return res;
+    } catch (err) {
+      console.warn('[SystemResourcePopover] Failed to refresh context monitor:', err);
+      return { status: 'offline' as const, message: 'Context engine has no recorded activity yet.' };
+    }
+  }, []);
+
+  const handleResetContext = useCallback(async () => {
+    try {
+      const ok = await resetContextMonitorStats();
+      if (ok) {
+        await fetchSharedContext();
+      }
+      return ok;
+    } catch (err) {
+      console.warn('[SystemResourcePopover] Failed to reset context monitor:', err);
+      return false;
+    }
+  }, [fetchSharedContext]);
 
   useEffect(() => {
     let active = true;
-    void loadContextMonitor().then((res) => {
-      if (active && res.status === 'online') {
-        setContextSummary({
-          tokensSaved: res.view.lifetime.tokensSaved,
-          savingsPercent: res.view.lifetime.savingsPercent,
-          requests: res.view.lifetime.requests,
-          wastedTurn0Tokens: res.view.audit.wastedTokens,
+    const runFetch = () => {
+      void loadContextMonitor()
+        .then((res) => {
+          if (active) {
+            setContextState(res);
+            setContextUpdatedAt(Date.now());
+          }
+        })
+        .catch((err) => {
+          console.warn('[SystemResourcePopover] Failed to load context monitor:', err);
         });
-      }
-    });
+    };
+
+    runFetch();
+    const onLiveUpdate = () => {
+      if (active) runFetch();
+    };
+    window.addEventListener('kite:context-monitor-updated', onLiveUpdate);
+
+    const fallbackMs = prefs.refreshIntervalMs;
+    const timer = fallbackMs > 0 ? window.setInterval(runFetch, fallbackMs) : null;
+
     return () => {
       active = false;
+      window.removeEventListener('kite:context-monitor-updated', onLiveUpdate);
+      if (timer !== null) {
+        window.clearInterval(timer);
+      }
     };
-  }, [activeTab]);
+  }, [prefs.refreshIntervalMs]);
+
+  const contextSummary = useMemo(() => {
+    if (contextState.status !== 'online') return null;
+    return {
+      tokensSaved: contextState.view.lifetime.tokensSaved,
+      savingsPercent: contextState.view.lifetime.savingsPercent,
+      requests: contextState.view.lifetime.requests,
+      wastedTurn0Tokens: contextState.view.audit.wastedTokens,
+    };
+  }, [contextState]);
 
   useEffect(() => {
     if (activeTab !== 'overview') {
@@ -538,7 +604,15 @@ export const SystemResourcePopover: React.FC<SystemResourcePopoverProps> = ({
         )}
 
         {/* CONTEXT ENGINE TELEMETRY TAB */}
-        {activeTab === 'context' && <ContextTab />}
+        {activeTab === 'context' && (
+          <ContextTab
+            externalState={contextState}
+            lastUpdatedAt={contextUpdatedAt}
+            onRefresh={handleRefreshContext}
+            onReset={handleResetContext}
+            intervalMs={prefs.refreshIntervalMs}
+          />
+        )}
       </div>
 
       {/* Footer Controls: Update Frequency & Badge Display Mode */}

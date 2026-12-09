@@ -308,7 +308,7 @@ impl BrowserCostStore {
         };
         let now = now_unix_secs();
 
-        self.store.with_conn(|conn| {
+        let row = self.store.with_conn(|conn| {
             let pricing = resolve_pricing_with_conn(conn, &model)?;
             let raw_tokens = if input.is_screenshot {
                 input.raw_tokens.max(pricing.image_tokens_per_shot)
@@ -387,7 +387,9 @@ impl BrowserCostStore {
             let pricing_rows = list_pricing_with_conn(conn)?;
             recompute_run_usd(&mut row, &pricing_rows);
             Ok(row)
-        })
+        })?;
+        self.store.notify_savings_recorded();
+        Ok(row)
     }
 
     /// Build a live + historical browser cost summary, dynamically priced with current `model_pricing` rows.
@@ -420,7 +422,9 @@ impl BrowserCostStore {
         self.store.with_conn(|conn| {
             conn.execute("DELETE FROM browser_cost_runs", [])?;
             Ok(())
-        })
+        })?;
+        self.store.notify_savings_recorded();
+        Ok(())
     }
 }
 
@@ -887,5 +891,36 @@ mod tests {
         let composite = resolve_pricing_from_rows(&custom_rows, "gpt-4o-mini-2025");
         assert_eq!(composite.model_pattern, "gpt-4o-mini");
         assert_eq!(composite.input_usd_per_1m, 0.15);
+    }
+
+    #[test]
+    fn invokes_post_record_hook_on_record_op() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let engine = crate::ContextEngine::open_in_memory().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+        engine.set_on_savings_hook(Some(Arc::new(move || {
+            hits_clone.fetch_add(1, Ordering::SeqCst);
+        })));
+
+        engine
+            .browser_cost()
+            .record_op(&BrowserCostOpInput {
+                session_id: "bc-hook".to_string(),
+                agent: "browser".to_string(),
+                provider: "google".to_string(),
+                model: "gemini-2.5-flash".to_string(),
+                origin: "http://localhost:5173".to_string(),
+                op_kind: "snapshot".to_string(),
+                raw_tokens: 1000,
+                delivered_tokens: 200,
+                is_ax_diff: true,
+                ..Default::default()
+            })
+            .unwrap();
+
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 }

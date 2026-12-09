@@ -100,7 +100,8 @@ const online = parseContextMonitorEnvelope({
 });
 
 describe('ContextTab', () => {
-  it('renders lifetime net/gross savings, engine health grid, Turn-0 audit, and quota preservation', async () => {
+  it('renders compact 3-block layout with Hero, Engine Health 2x2, actionable badges, and segmented tabs', async () => {
+    const user = userEvent.setup();
     const load = vi.fn().mockResolvedValue(online);
     render(<ContextTab load={load} intervalMs={0} />);
 
@@ -111,6 +112,7 @@ describe('ContextTab', () => {
       screen.getByText(`Gross ${formatTokenCount(40000)} − CCR ${formatTokenCount(2000)}`)
     ).toBeInTheDocument();
 
+    expect(screen.getByTestId('ctx-live-indicator')).toHaveTextContent(/Live/i);
     expect(screen.getByText(/Engine Health/i)).toBeInTheDocument();
     expect(screen.getByText('Real Cache')).toBeInTheDocument();
     expect(screen.getByText('KV Prefix Hits')).toBeInTheDocument();
@@ -118,29 +120,76 @@ describe('ContextTab', () => {
     expect(screen.getByText('Tool Cache')).toBeInTheDocument();
     expect(screen.getByText('2 sessions')).toBeInTheDocument();
     expect(screen.getByText('3 queries')).toBeInTheDocument();
+    expect(screen.getByText(/kite-ctx v0.2.0/i)).toBeInTheDocument();
 
-    expect(screen.getByText('Turn-0 Audit')).toBeInTheDocument();
-    expect(screen.getByText('kite ctx audit --fix')).toBeInTheDocument();
+    // Default segmented tab is Session
+    expect(screen.getByTestId('ctx-panel-session')).toBeInTheDocument();
+    expect(screen.getByText(/Read · Signatures/i)).toBeInTheDocument();
 
+    // Switch to Models & Agents
+    await user.click(screen.getByRole('tab', { name: 'Models & Agents' }));
+    expect(screen.getByTestId('ctx-panel-models')).toBeInTheDocument();
     expect(screen.getByText('Orion')).toBeInTheDocument();
     expect(screen.getByText('gemini-2.5-pro')).toBeInTheDocument();
-    expect(screen.getByText(/By Feature/i)).toBeInTheDocument();
-    expect(screen.getByText(/Read · Signatures/i)).toBeInTheDocument();
+
+    // Switch to Audits & QA
+    await user.click(screen.getByRole('tab', { name: 'Audits & QA' }));
+    expect(screen.getByTestId('ctx-panel-audits')).toBeInTheDocument();
+    expect(screen.getByText('Turn-0 Audit')).toBeInTheDocument();
+    expect(screen.getByText('kite ctx audit --fix')).toBeInTheDocument();
     expect(screen.getByText(/Interception Audit/i)).toBeInTheDocument();
     expect(screen.getByText(/↳ cargo test/i)).toBeInTheDocument();
-    expect(screen.getByText(/kite-ctx v0.2.0/i)).toBeInTheDocument();
     expect(load).toHaveBeenCalled();
   });
 
-  it('renders Empirical Session Health card with multimodal >=180k guidance', async () => {
-    if (online.status !== 'online') {
-      throw new Error('Expected online fixture');
-    }
+  it('caps lists at 4 rows and toggles Show all / Show less', async () => {
+    const user = userEvent.setup();
+    if (online.status !== 'online') throw new Error('Expected online fixture');
+
+    const manyFeatures = Array.from({ length: 6 }, (_, i) => ({
+      feature: `exec:tool-${i + 1}`,
+      category: 'exec',
+      requests: i + 1,
+      raw_tokens: 1000,
+      compressed_tokens: 200,
+      rawTokens: 1000,
+      compressedTokens: 200,
+      tokensSaved: 800,
+      savingsPercent: 80,
+      cacheHits: 0,
+      avgOverheadMs: 1,
+    }));
+
+    const withMany = {
+      status: 'online' as const,
+      view: {
+        ...online.view,
+        features: manyFeatures,
+      },
+    };
+
+    render(<ContextTab load={vi.fn().mockResolvedValue(withMany)} intervalMs={0} />);
+
+    expect(await screen.findByText('CLI Filter · tool-1')).toBeInTheDocument();
+    expect(screen.getByText('CLI Filter · tool-4')).toBeInTheDocument();
+    expect(screen.queryByText('CLI Filter · tool-5')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Show all (6)' }));
+    expect(screen.getByText('CLI Filter · tool-5')).toBeInTheDocument();
+    expect(screen.getByText('CLI Filter · tool-6')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Show less' }));
+    expect(screen.queryByText('CLI Filter · tool-5')).not.toBeInTheDocument();
+  });
+
+  it('clicking an actionable badge jumps directly to Audits & QA', async () => {
+    const user = userEvent.setup();
+    if (online.status !== 'online') throw new Error('Expected online fixture');
+
     const withBench = {
       status: 'online' as const,
       view: {
         ...online.view,
-        lifetime: { ...online.view.lifetime, weightedUsdSaved: 0.03 },
         benchmark: {
           sessions: 15,
           llmTurns: 881,
@@ -161,15 +210,125 @@ describe('ContextTab', () => {
         },
       },
     };
+
     render(<ContextTab load={vi.fn().mockResolvedValue(withBench)} intervalMs={0} />);
-    expect(await screen.findByText(/Empirical Session Health \(15 recent\)/i)).toBeInTheDocument();
+    const mediaBadge = await screen.findByTestId('ctx-badge-media180k');
+    expect(screen.getByTestId('ctx-badge-turn0')).toBeInTheDocument();
+    expect(screen.getByTestId('ctx-badge-missed')).toBeInTheDocument();
+
+    await user.click(mediaBadge);
+
+    expect(screen.getByTestId('ctx-panel-audits')).toBeInTheDocument();
+    expect(screen.getByText(/Empirical Session Health \(15 recent\)/i)).toBeInTheDocument();
     expect(screen.getByText(formatPercent(82.6))).toBeInTheDocument();
-    expect(screen.getByText('4.23')).toBeInTheDocument();
     expect(screen.getByText('454 turns')).toBeInTheDocument();
     expect(screen.getByText('kite ctx benchmark')).toBeInTheDocument();
   });
 
-  it('refreshes metrics with onRefresh when Refresh is clicked and supports reset', async () => {
+  it('renders combined Browser + Android QA economics in Audits & QA without an editable pricing form', async () => {
+    const user = userEvent.setup();
+    if (online.status !== 'online') throw new Error('Expected online fixture');
+
+    const withQa = {
+      status: 'online' as const,
+      view: {
+        ...online.view,
+        browserCost: {
+          lifetime: {
+            runs: 1,
+            actionCount: 5,
+            rawTokens: 20000,
+            deliveredTokens: 3000,
+            tokensSaved: 17000,
+            savingsPercent: 85,
+            screenshotCount: 1,
+            screenshotDedupHits: 1,
+            recipeReplays: 2,
+            axStubs: 1,
+            axDiffs: 1,
+            chromeStrips: 2,
+            baselineUsd: 0.08,
+            actualUsd: 0.01,
+            savedUsd: 0.07,
+            costReductionPct: 87.5,
+          },
+          session: {
+            runs: 1,
+            actionCount: 5,
+            rawTokens: 20000,
+            deliveredTokens: 3000,
+            tokensSaved: 17000,
+            savingsPercent: 85,
+            screenshotCount: 1,
+            screenshotDedupHits: 1,
+            recipeReplays: 2,
+            axStubs: 1,
+            axDiffs: 1,
+            chromeStrips: 2,
+            baselineUsd: 0.08,
+            actualUsd: 0.01,
+            savedUsd: 0.07,
+            costReductionPct: 87.5,
+          },
+          recentRuns: [],
+          pricing: [],
+        },
+        androidCost: {
+          lifetime: {
+            runs: 1,
+            actionCount: 4,
+            rawTokens: 12000,
+            deliveredTokens: 1500,
+            tokensSaved: 10500,
+            savingsPercent: 87.5,
+            screenshotCount: 1,
+            screenshotDedupHits: 2,
+            recipeReplays: 1,
+            axStubs: 1,
+            axDiffs: 1,
+            chromeStrips: 0,
+            baselineUsd: 0.04,
+            actualUsd: 0.005,
+            savedUsd: 0.035,
+            costReductionPct: 87.5,
+          },
+          session: {
+            runs: 1,
+            actionCount: 4,
+            rawTokens: 12000,
+            deliveredTokens: 1500,
+            tokensSaved: 10500,
+            savingsPercent: 87.5,
+            screenshotCount: 1,
+            screenshotDedupHits: 2,
+            recipeReplays: 1,
+            axStubs: 1,
+            axDiffs: 1,
+            chromeStrips: 0,
+            baselineUsd: 0.04,
+            actualUsd: 0.005,
+            savedUsd: 0.035,
+            costReductionPct: 87.5,
+          },
+          recentRuns: [],
+          pricing: [],
+        },
+      },
+    };
+
+    render(<ContextTab load={vi.fn().mockResolvedValue(withQa)} intervalMs={0} />);
+    await user.click(await screen.findByRole('tab', { name: 'Audits & QA' }));
+
+    expect(screen.getByTestId('ctx-browser-economics')).toBeInTheDocument();
+    expect(screen.getByText(/9 ops · 2 diffs · 2 stubs · 3 replays · 3 dedups/)).toBeInTheDocument();
+    expect(screen.getByTestId('ctx-qa-surface-split')).toHaveTextContent(
+      'Browser $0.01 · Android $0.0050'
+    );
+    expect(screen.queryByTestId('ctx-model-pricing')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('settings-model-pricing')).not.toBeInTheDocument();
+  });
+
+  it('refreshes live when kite:context-monitor-updated fires and supports Refresh/Reset', async () => {
     const user = userEvent.setup();
     const load = vi
       .fn()
@@ -181,143 +340,31 @@ describe('ContextTab', () => {
     render(<ContextTab load={load} onRefresh={onRefresh} onReset={onReset} intervalMs={0} />);
     expect(await screen.findByText('No records.')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+    act(() => {
+      window.dispatchEvent(new CustomEvent('kite:context-monitor-updated', { detail: { reason: 'ledger' } }));
+    });
     expect(await screen.findByText(/Net Savings/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
     expect(onRefresh).toHaveBeenCalledTimes(1);
 
     await user.click(screen.getByRole('button', { name: 'Reset' }));
     expect(onReset).toHaveBeenCalledTimes(1);
-    expect(load).toHaveBeenCalledTimes(2);
-  });
-
-  it('renders Browser Economics and saves Model Pricing configuration', async () => {
-    const user = userEvent.setup();
-    if (online.status !== 'online') {
-      throw new Error('Expected online fixture');
-    }
-    const withBrowserEconomics = {
-      status: 'online' as const,
-      view: {
-        ...online.view,
-        browserCost: {
-          lifetime: {
-            runs: 2,
-            actionCount: 9,
-            rawTokens: 32000,
-            deliveredTokens: 4200,
-            tokensSaved: 27800,
-            savingsPercent: 86.9,
-            screenshotCount: 2,
-            screenshotDedupHits: 1,
-            recipeReplays: 3,
-            axStubs: 2,
-            axDiffs: 2,
-            chromeStrips: 4,
-            baselineUsd: 0.125,
-            actualUsd: 0.015,
-            savedUsd: 0.11,
-            costReductionPct: 88.0,
-          },
-          session: {
-            runs: 1,
-            actionCount: 4,
-            rawTokens: 12000,
-            deliveredTokens: 1500,
-            tokensSaved: 10500,
-            savingsPercent: 87.5,
-            screenshotCount: 1,
-            screenshotDedupHits: 1,
-            recipeReplays: 1,
-            axStubs: 1,
-            axDiffs: 1,
-            chromeStrips: 2,
-            baselineUsd: 0.045,
-            actualUsd: 0.005,
-            savedUsd: 0.04,
-            costReductionPct: 88.9,
-          },
-          recentRuns: [
-            {
-              sessionId: 'sess-e2e-1',
-              agent: 'browser-agent',
-              provider: 'antigravity',
-              model: 'gemini-3-flash',
-              lastOrigin: 'http://127.0.0.1:4173',
-              actionCount: 4,
-              rawTokens: 12000,
-              deliveredTokens: 1500,
-              tokensSaved: 10500,
-              screenshotCount: 1,
-              screenshotDedupHits: 1,
-              recipeReplays: 1,
-              axStubs: 1,
-              axDiffs: 1,
-              chromeStrips: 2,
-              baselineUsd: 0.045,
-              actualUsd: 0.005,
-              savedUsd: 0.04,
-              costReductionPct: 88.9,
-              startedAt: 100,
-              updatedAt: 200,
-            },
-          ],
-          pricing: [
-            {
-              modelPattern: 'flash',
-              inputUsdPer1m: 0.3,
-              cachedInputUsdPer1m: 0.03,
-              outputUsdPer1m: 1.2,
-              imageTokensPerShot: 800,
-              updatedAt: 100,
-            },
-          ],
-        },
-      },
-    };
-    const load = vi.fn().mockResolvedValue(withBrowserEconomics);
-    const onRefresh = vi.fn().mockResolvedValue(withBrowserEconomics);
-    const onSaveModelPricing = vi.fn().mockResolvedValue({ ok: true });
-
-    render(
-      <ContextTab
-        load={load}
-        onRefresh={onRefresh}
-        onSaveModelPricing={onSaveModelPricing}
-        intervalMs={0}
-      />
-    );
-
-    expect(await screen.findByTestId('ctx-browser-economics')).toBeInTheDocument();
-    expect(screen.getByText(/9 ops · 2 diffs · 2 stubs · 3 replays · 1 dedups/)).toBeInTheDocument();
-    expect(screen.getByTestId('ctx-model-pricing')).toBeInTheDocument();
-
-    await user.click(screen.getByTestId('ctx-pricing-preset-flash'));
-    const inputUsdEl = screen.getByTestId('ctx-pricing-input-usd') as HTMLInputElement;
-    await user.clear(inputUsdEl);
-    await user.type(inputUsdEl, '0.25');
-
-    await user.click(screen.getByTestId('ctx-save-pricing-btn'));
-
-    expect(onSaveModelPricing).toHaveBeenCalledWith({
-      modelPattern: 'flash',
-      inputUsdPer1m: 0.25,
-      cachedInputUsdPer1m: 0.03,
-      outputUsdPer1m: 1.2,
-      imageTokensPerShot: 800,
-    });
-    expect(onRefresh).toHaveBeenCalledTimes(1);
-    expect(await screen.findByText(/Saved pricing for "flash"./)).toBeInTheDocument();
+    expect(load).toHaveBeenCalledTimes(3);
   });
 
   it('switches ContextTab and BrowserEconomicsSection labels live between English and Spanish', async () => {
     resetAppLocaleForTests('en');
+    const user = userEvent.setup();
     try {
       const load = vi.fn().mockResolvedValue(online);
       render(<ContextTab load={load} intervalMs={0} />);
 
       expect(await screen.findByText('Net Savings')).toBeInTheDocument();
       expect(screen.getByText('Engine Health')).toBeInTheDocument();
-      expect(screen.getByText('Browser Economics')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('tab', { name: 'Audits & QA' }));
+      expect(screen.getByText('Browser & Android QA Economics')).toBeInTheDocument();
 
       act(() => {
         setAppLocale('es');
@@ -325,7 +372,7 @@ describe('ContextTab', () => {
 
       expect(screen.getByText('Ahorro neto')).toBeInTheDocument();
       expect(screen.getByText('Salud del motor')).toBeInTheDocument();
-      expect(screen.getByText('Economía del navegador')).toBeInTheDocument();
+      expect(screen.getByText('Economía de QA (Navegador y Android)')).toBeInTheDocument();
     } finally {
       resetAppLocaleForTests();
     }

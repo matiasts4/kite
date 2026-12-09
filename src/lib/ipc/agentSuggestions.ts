@@ -1,6 +1,6 @@
 import { invokeCommand } from './core';
 
-export type AgentSuggestionStatus = 'pending' | 'accepted' | 'dismissed';
+export type AgentSuggestionStatus = 'pending' | 'accepted' | 'dismissed' | 'resolved';
 
 export interface AgentSuggestion {
   id: string;
@@ -13,6 +13,7 @@ export interface AgentSuggestion {
   sourceRoutineId?: string | null;
   status: AgentSuggestionStatus | string;
   createdAtUnixMs: number;
+  updatedAtUnixMs?: number | null;
   decidedAtUnixMs?: number | null;
 }
 
@@ -57,6 +58,33 @@ export interface ClearDismissedSuggestionsResponse {
   cleared: boolean;
   clearedCount: number;
   dismissedTitles: string[];
+  pendingCount: number;
+}
+
+export interface UpdateAgentSuggestionParams {
+  agentId: string;
+  suggestionId: string;
+  title?: string;
+  why?: string;
+  ask?: string;
+  link?: string | null;
+}
+
+export interface UpdateAgentSuggestionResponse {
+  updated: boolean;
+  suggestion: AgentSuggestion;
+  pendingCount: number;
+}
+
+export interface ResolveAgentSuggestionResponse {
+  resolved: boolean;
+  suggestion: AgentSuggestion;
+  pendingCount: number;
+}
+
+export interface DeleteAgentSuggestionResponse {
+  deleted: boolean;
+  suggestionId: string;
   pendingCount: number;
 }
 
@@ -109,5 +137,38 @@ export async function clearDismissedSuggestions(
 ): Promise<ClearDismissedSuggestionsResponse> {
   return invokeCommand<ClearDismissedSuggestionsResponse>('clear_dismissed_suggestions', {
     agentId,
+  });
+}
+
+export async function updateAgentSuggestion(
+  params: UpdateAgentSuggestionParams,
+): Promise<UpdateAgentSuggestionResponse> {
+  return invokeCommand<UpdateAgentSuggestionResponse>('update_agent_suggestion', {
+    agentId: params.agentId,
+    suggestionId: params.suggestionId,
+    ...(params.title !== undefined ? { title: params.title } : {}),
+    ...(params.why !== undefined ? { why: params.why } : {}),
+    ...(params.ask !== undefined ? { ask: params.ask } : {}),
+    ...(params.link !== undefined ? { link: params.link } : {}),
+  });
+}
+
+export async function resolveAgentSuggestion(
+  agentId: string,
+  suggestionId: string,
+): Promise<ResolveAgentSuggestionResponse> {
+  return invokeCommand<ResolveAgentSuggestionResponse>('resolve_agent_suggestion', {
+    agentId,
+    suggestionId,
+  });
+}
+
+export async function deleteAgentSuggestion(
+  agentId: string,
+  suggestionId: string,
+): Promise<DeleteAgentSuggestionResponse> {
+  return invokeCommand<DeleteAgentSuggestionResponse>('delete_agent_suggestion', {
+    agentId,
+    suggestionId,
   });
 }

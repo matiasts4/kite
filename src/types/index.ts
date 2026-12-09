@@ -450,6 +450,12 @@ export interface ChatThread {
   updatedAtUnixMs: number;
 }
 
+export interface WorkItemAnswerMeta {
+  itemId: string;
+  title: string;
+  decisionLabel: string;
+}
+
 export interface ChatItem {
   id: string;
   kind: 'user' | 'assistant' | 'reasoning' | 'tool' | 'command' | 'error' | 'note' | 'quotaHandoff';
@@ -477,6 +483,7 @@ export interface ChatItem {
   inputSource?: 'voice' | 'text';
   delegatedThreadId?: string | null;
   delegatedMode?: 'chat' | 'agents';
+  workItemAnswer?: WorkItemAnswerMeta | null;
 }
 
 export interface NotificationRecord {

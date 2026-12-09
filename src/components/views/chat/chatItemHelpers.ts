@@ -1,4 +1,4 @@
-import type { ChatItem, SwarmMeta } from '../../../types';
+import type { ChatItem, SwarmMeta, WorkItemAnswerMeta } from '../../../types';
 import { liveThoughtLine } from './activityPresentation';
 import {
   dedupeSubagentItems,
@@ -28,6 +28,52 @@ export function isInternalDispatchPromptText(rawText: string | null | undefined)
 export function isInternalDispatchItem(item: ChatItem | null | undefined): boolean {
   if (!item || item.kind !== 'user') return false;
   return Boolean(item.internalDispatch) || isInternalDispatchPromptText(item.text);
+}
+
+const WORK_ITEM_ANSWERED_PREFIX = '[Work Item Answered]';
+
+/** Extracts structured work-item decision metadata from structured items or legacy [Work Item Answered] text. */
+export function resolveWorkItemAnswerMeta(
+  item: ChatItem | null | undefined,
+): WorkItemAnswerMeta | null {
+  if (!item || item.kind !== 'user') return null;
+  if (item.workItemAnswer) {
+    const title = (item.workItemAnswer.title ?? '').trim();
+    const decisionLabel = (item.workItemAnswer.decisionLabel ?? '').trim();
+    if (title.length > 0 || decisionLabel.length > 0) {
+      return {
+        itemId: (item.workItemAnswer.itemId ?? '').trim(),
+        title,
+        decisionLabel,
+      };
+    }
+  }
+  const normalized = (item.text ?? '').replace(/\r\n/g, '\n').trim();
+  if (!normalized.startsWith(WORK_ITEM_ANSWERED_PREFIX)) {
+    return null;
+  }
+  const lines = normalized.split('\n');
+  const title = lines[0].slice(WORK_ITEM_ANSWERED_PREFIX.length).trim();
+  let itemId = '';
+  let decisionLabel = '';
+  for (let i = 1; i < lines.length; i += 1) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    if (line.startsWith('Work item ID:')) {
+      itemId = line.slice('Work item ID:'.length).trim();
+    } else if (line.startsWith('Decision / Reply:')) {
+      decisionLabel = line.slice('Decision / Reply:'.length).trim();
+    } else if (line.startsWith('Selected option:') && !decisionLabel) {
+      decisionLabel = line.slice('Selected option:'.length).trim();
+    }
+  }
+  if (!title && !decisionLabel) return null;
+  return { itemId, title, decisionLabel };
+}
+
+/** Returns true when a ChatItem represents a synthetic work-item decision event rather than a user prompt. */
+export function isWorkItemAnswerItem(item: ChatItem | null | undefined): boolean {
+  return resolveWorkItemAnswerMeta(item) !== null;
 }
 
 export const QUIET_TURN_NOTE_TEXT =

@@ -150,6 +150,7 @@ export interface ContextMonitorView {
   toolCacheEntries: number;
   quotaPreservation: QuotaPreservationView;
   browserCost?: BrowserCostSummaryView;
+  androidCost?: BrowserCostSummaryView;
 }
 
 export function formatContextCategoryLabel(category: string): string {
@@ -268,6 +269,62 @@ export function emptyBrowserCostSummary(): BrowserCostSummaryView {
     session: parseBrowserCostTotals(null),
     recentRuns: [],
     pricing: [],
+  };
+}
+
+function combineQaCostTotals(
+  a: BrowserCostTotalsView,
+  b: BrowserCostTotalsView
+): BrowserCostTotalsView {
+  const rawTokens = a.rawTokens + b.rawTokens;
+  const deliveredTokens = a.deliveredTokens + b.deliveredTokens;
+  const tokensSaved = a.tokensSaved + b.tokensSaved;
+  const baselineUsd = a.baselineUsd + b.baselineUsd;
+  const actualUsd = a.actualUsd + b.actualUsd;
+  const savedUsd = a.savedUsd + b.savedUsd;
+  const savingsPercent = rawTokens > 0 ? (tokensSaved / rawTokens) * 100 : 0;
+  const costReductionPct = baselineUsd > 0 ? (savedUsd / baselineUsd) * 100 : 0;
+
+  return {
+    runs: a.runs + b.runs,
+    actionCount: a.actionCount + b.actionCount,
+    rawTokens,
+    deliveredTokens,
+    tokensSaved,
+    savingsPercent,
+    screenshotCount: a.screenshotCount + b.screenshotCount,
+    screenshotDedupHits: a.screenshotDedupHits + b.screenshotDedupHits,
+    recipeReplays: a.recipeReplays + b.recipeReplays,
+    axStubs: a.axStubs + b.axStubs,
+    axDiffs: a.axDiffs + b.axDiffs,
+    chromeStrips: a.chromeStrips + b.chromeStrips,
+    baselineUsd,
+    actualUsd,
+    savedUsd,
+    costReductionPct,
+  };
+}
+
+export function combineQaCostSummaries(
+  browserCost?: BrowserCostSummaryView,
+  androidCost?: BrowserCostSummaryView
+): BrowserCostSummaryView {
+  if (!browserCost && !androidCost) return emptyBrowserCostSummary();
+  if (browserCost && !androidCost) return browserCost;
+  if (!browserCost && androidCost) return androidCost;
+
+  const b = browserCost!;
+  const a = androidCost!;
+  const recentRuns = [...b.recentRuns, ...a.recentRuns].sort(
+    (left, right) => right.updatedAt - left.updatedAt
+  );
+  const pricing = b.pricing.length > 0 ? b.pricing : a.pricing;
+
+  return {
+    lifetime: combineQaCostTotals(b.lifetime, a.lifetime),
+    session: combineQaCostTotals(b.session, a.session),
+    recentRuns,
+    pricing,
   };
 }
 
@@ -557,6 +614,10 @@ export function parseContextMonitorEnvelope(payload: unknown): ContextMonitorSta
         tier20xPct: num(quotaRaw?.tier_20x_pct),
       },
       browserCost: parseBrowserCostSummary(root.browser_cost ?? root.browserCost),
+      androidCost:
+        root.android_cost != null || root.androidCost != null
+          ? parseBrowserCostSummary(root.android_cost ?? root.androidCost)
+          : undefined,
     },
   };
 }

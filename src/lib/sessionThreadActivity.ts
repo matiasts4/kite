@@ -1,6 +1,14 @@
 export const SESSION_THREAD_TOUCHED_EVENT = 'kite:session-thread-touched';
 
-let sessionStartedAtMs = Date.now();
+// Anchor to performance.timeOrigin so lazy-loading this module (e.g. when opening
+// RightDock after starting a thread) still uses the true app-boot timestamp.
+let sessionStartedAtMs =
+  typeof performance !== 'undefined' &&
+  typeof performance.timeOrigin === 'number' &&
+  Number.isFinite(performance.timeOrigin) &&
+  performance.timeOrigin > 0
+    ? Math.floor(performance.timeOrigin)
+    : Date.now();
 const sessionThreadIds = new Set<string>();
 const listeners = new Set<() => void>();
 let windowListenerAttached = false;

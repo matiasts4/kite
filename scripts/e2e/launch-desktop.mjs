@@ -81,9 +81,12 @@ async function waitUntil(fn, timeoutMs, intervalMs, timeoutMessage) {
 export function resolveDesktopBinary() {
   const configured = process.env.KITE_E2E_BIN;
   const exeName = process.platform === 'win32' ? 'kite-code.exe' : 'kite-code';
+  const cargoTargetDir = (process.env.CARGO_TARGET_DIR || '').trim();
   const candidate = configured
     ? path.resolve(REPO_ROOT, configured)
-    : path.join(REPO_ROOT, 'src-tauri', 'target', 'debug', exeName);
+    : cargoTargetDir
+      ? path.join(cargoTargetDir, 'debug', exeName)
+      : path.join(REPO_ROOT, 'src-tauri', 'target', 'debug', exeName);
 
   if (!fs.existsSync(candidate)) {
     throw new Error(
@@ -99,7 +102,21 @@ async function ensureViteDevServer(logs) {
     return { viteChild: null, viteOwned: false };
   }
 
-  const viteEntry = path.join(REPO_ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
+  const localViteEntry = path.join(REPO_ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
+  let viteEntry = localViteEntry;
+  if (!fs.existsSync(viteEntry)) {
+    let dir = path.dirname(REPO_ROOT);
+    while (true) {
+      const candidate = path.join(dir, 'node_modules', 'vite', 'bin', 'vite.js');
+      if (fs.existsSync(candidate)) {
+        viteEntry = candidate;
+        break;
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
   if (!fs.existsSync(viteEntry)) {
     throw new Error(`Vite CLI not found at ${viteEntry}. Run npm install first.`);
   }

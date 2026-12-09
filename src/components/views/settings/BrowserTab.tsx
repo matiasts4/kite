@@ -15,6 +15,7 @@ import {
 import { useMessages } from '../../../lib/i18n';
 import { settingsRuntimeMessages } from '../../../lib/i18n/messages/settingsRuntime';
 import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
+import { ModelPricingSection } from './ModelPricingSection';
 import './browser-settings.css';
 
 const DEFAULT_POLICY: BrowserActuationPolicy = {
@@ -502,6 +503,9 @@ export const BrowserTab: React.FC = () => {
           </div>
         </div>
       </section>
+
+      {/* 6. Model pricing rates (Browser & Android QA economics) */}
+      <ModelPricingSection />
     </div>
   );
 };

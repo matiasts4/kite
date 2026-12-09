@@ -316,7 +316,18 @@ describe('SystemResourceBadge & SystemResourcePopover', () => {
     });
 
     await user.click(screen.getByTestId('system-resource-badge'));
-    await user.click(await screen.findByRole('tab', { name: 'RAM' }, { timeout: 5000 }));
+    const dialog = await screen.findByRole('dialog', {
+      name: /system and application resource monitor/i,
+    });
+    expect(dialog.textContent).not.toMatch(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u);
+
+    await user.click(screen.getByRole('tab', { name: 'CPU' }));
+    expect(dialog.textContent).not.toMatch(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u);
+
+    await user.click(screen.getByRole('tab', { name: 'Disk' }));
+    expect(dialog.textContent).not.toMatch(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u);
+
+    await user.click(screen.getByRole('tab', { name: 'RAM' }));
 
     // Verifies workspace grouping is shown by default when workspaces exist
     expect(screen.getByText('kite-core')).toBeInTheDocument();
@@ -332,10 +343,7 @@ describe('SystemResourceBadge & SystemResourcePopover', () => {
     await user.click(screen.getByRole('button', { name: /Full List/i }));
     expect(screen.getByText('PID 6200')).toBeInTheDocument();
 
-    // Native SVG iconography only — zero emojis across RAM tab views
-    const dialog = screen.getByRole('dialog', {
-      name: /system and application resource monitor/i,
-    });
+    // Native SVG iconography only — zero emojis across Overview, CPU, Disk, and RAM tab views
     expect(dialog.textContent).not.toMatch(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u);
     expect(dialog.querySelector('.tm-alloc-bar')).not.toBeNull();
   });

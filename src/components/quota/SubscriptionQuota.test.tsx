@@ -360,6 +360,8 @@ describe('Subscription Quota UI', () => {
     expect(ipc.listSavedAccountsFull).toHaveBeenCalledWith('antigravity');
     expect((await screen.findAllByText('personal@kite.local')).length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText('stale@kite.local')).toBeNull();
+    const quotaDialog = screen.getByRole('dialog', { name: /AI subscription quotas/i });
+    expect(quotaDialog.textContent).not.toMatch(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u);
 
     // Expanding switcher lets the user save directly in 1 click instead of navigating to Settings
     await user.click(screen.getByRole('button', { name: /^switch account$/i }));

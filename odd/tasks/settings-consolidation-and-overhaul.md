@@ -78,9 +78,10 @@ En múltiples pestañas se utilizan etiquetas HTML nativas `<select>` con estilo
 - **Privacidad y Diagnósticos**: Conectar el interruptor de diagnósticos locales a persistencia real (`localStorage.getItem('kite.diagnostics_enabled')` y evento `kite:diagnostics-preference-changed`) o suprimirlo si no existe backend que lo consuma.
 - **Pestaña Agents & Models**: Suprimir la pestaña zombi `models` / `agents` del menú de Settings. La configuración profunda de agentes (nombre, avatar, instrucciones, esfuerzo, plugins) reside en `AgentsView` / `AgentSettingsTab`. Las cuotas y modelos de inferencia se unifican en la pestaña de Proveedores y Cuentas.
 - **Pestañas Placeholder**:
-  - Ocultar la pestaña `remote` hasta que exista la implementación en v0.2.
+  - `RemoteTab` (`src/components/views/settings/RemoteTab.tsx`) ya cuenta con implementación real en producción y permanece activa en la navegación.
   - Eliminar el disparador de `import` con `alert()` de navegador.
   - Retirar la tarjeta de Discord Rich Presence de `GeneralTab` mientras no haya daemon IPC asociado.
+  - Retirar las pestañas huérfanas `AboutTab` y `TelemetryTab` (y sus loaders/renders muertos en `SettingsView.tsx`), redirigiendo `about` -> `changelog` y `telemetry` -> `general` en `kiteLegacyIds.ts`, y eliminar la fecha fija `'2026.10.14'` de `settingsCore.ts`.
 - **Migración de Claves de Almacenamiento**:
   - Migrar todas las claves con prefijo legacy a `kite.*` (`kite.palette`, `kite.theme`, `kite.settingsTab`, `kite.terminalShell`, `kite.showPaneContext`), manteniendo lectura fallback para no alterar configuraciones existentes.
 
@@ -119,50 +120,53 @@ En múltiples pestañas se utilizan etiquetas HTML nativas `<select>` con estilo
 ### S6. Matriz Limpia de Pestañas en la Barra Lateral
 La navegación lateral de `SettingsView.tsx` quedará estructurada en grupos lógicos y semánticos:
 
-1. **General** (Apariencia modo claro/oscuro, autoguardado, actualizaciones de software).
+1. **General** (Apariencia modo claro/oscuro, autoguardado, actualizaciones de software, privacidad y diagnósticos locales).
 2. **Customizations** (Temas y paletas de color con previews visuales).
-3. **Terminal** (Shell por defecto, destino de enlaces web, estado del daemon nativo).
-4. **Notifications** (Alertas de agentes, sonido de campanilla, notificaciones del sistema).
-5. **Voice & Dictado** (Dictado por voz, selección de micrófono, prueba VU Meter y Speech-to-Text).
-6. **Asistente Zed** (Personalidad de Zed, síntesis TTS ElevenLabs/Browser, pasarela multi-modelo, latencia y notas de memoria).
-7. **Cuentas y Proveedores** (Bóveda de credenciales, rotación de cuentas, CLI autenticadas y límites de cuota en tiempo real).
-8. **Plugins** (Herramientas y MCPs de agentes).
-9. **Shortcuts** (Atajos de teclado y combinaciones rápidas).
-10. **Changelog** (Novedades de la versión y notas de entrega con vista progresiva).
+3. **Layouts & Mods** (Galería de layouts y mods de interfaz).
+4. **Terminal** (Shell por defecto, destino de enlaces web, estado del daemon nativo).
+5. **Browser** (Configuración del navegador integrado y delegación).
+6. **Notifications** (Alertas de agentes, sonido de campanilla, notificaciones del sistema).
+7. **Chat** (Preferencias de conversación y seguimiento).
+8. **Subagents** (Configuración de subagentes y perfiles de ejecución).
+9. **Voice & Dictado** (Dictado por voz, selección de micrófono, prueba VU Meter y Speech-to-Text).
+10. **Asistente Zed / Argos** (Personalidad, síntesis TTS ElevenLabs/Browser, pasarela multi-modelo, latencia y notas de memoria).
+11. **Cuentas y Proveedores** (Bóveda de credenciales, rotación de cuentas, CLI autenticadas y límites de cuota en tiempo real).
+12. **Plugins** (Herramientas y MCPs de agentes).
+13. **Remote** (`RemoteTab` — acceso remoto y emparejamiento implementado).
+14. **Shortcuts** (Atajos de teclado y combinaciones rápidas).
+15. **Changelog** (Novedades de la versión y notas de entrega con vista progresiva).
 
 ---
 
 ## 3. Plan de Tareas de Implementación (Tasks)
 
-- [ ] **T1 — Auditoría y Limpieza de Dead UI / Prefijos Legacy**:
-  - Migrar lecturas y escrituras de `localStorage` de claves heredadas a `kite.*` con fallback seguro.
-  - Retirar tarjetas muertas (Discord Rich Presence en General, pestaña Remote inline, alerta de importación).
+- [x] **T1 — Auditoría y Limpieza de Dead UI / Prefijos Legacy**:
+  - Migrar lecturas y escrituras de `localStorage` de claves heredadas a `kite.*` con fallback seguro (`kitePrefs.ts`, `kiteLegacyIds.ts`).
+  - Retirar tarjetas muertas (Discord Rich Presence en General, alerta de importación) y pestañas huérfanas (`AboutTab.tsx`, `TelemetryTab.tsx` y loaders en `SettingsView.tsx`), preservando `RemoteTab` y `SubagentsTab` activos y removiendo `'remote'` de `RETIRED_TO_GENERAL` en `kiteLegacyIds.ts`.
   - Desacoplar y remover la pestaña zombi `models` / `agents` de la barra de ajustes.
-- [ ] **T2 — Estandarización de Selects con `SelectMenu`**:
-  - Reemplazar `<select>` en `VoiceTab.tsx` (selector de micrófono) por `SelectMenu`.
-  - Reemplazar `<select>` en `GeneralTab.tsx` (selector de shell) por `SelectMenu` y trasladarlo a `TerminalTab`.
-  - Reemplazar `<select>` en `ZedPersonaSection.tsx` (ElevenLabs model, voice, language, speed) por `SelectMenu`.
-  - Reemplazar `<select>` en `AccountTab.tsx` y `TelemetryTab.tsx`.
+- [x] **T2 — Estandarización de Selects con `SelectMenu`**:
+  - Reemplazar `<select>` en `VoiceTab.tsx`, `TerminalTab.tsx`, `ArgosAudioSection.tsx`, `ArgosPersonaSection.tsx`, `SubagentsTab.tsx`, `CustomizationsTab.tsx`, `BrowserDelegationRow.tsx` y `ModConfigForm.tsx` por `SelectMenu` (0 `<select>` nativos restantes).
   - Verificar que todos respeten el radio de 8px (`var(--control-radius)`) y colores dinámicos en modo Claro/Oscuro.
-- [ ] **T3 — Reparación de Layout de Campos API Key y Credenciales**:
-  - Aplicar `.settings-row--stacked` o sub-filas de ancho completo en `VoiceTab`, `ZedProvidersSection` y `QuotasTab`.
-  - Sustituir clases inexistentes (`.ui-input`) por `.ui-field`.
+- [x] **T3 — Reparación de Layout de Campos API Key y Credenciales**:
+  - Aplicar `.settings-row--stacked` en `VoiceTab`, `ArgosProvidersSection` (`ZedProvidersSection`), `ArgosAudioSection`, `ArgosPersonaSection` y `QuotasTab`.
+  - Sustituir clases inexistentes (`.ui-input`) por `.ui-field` (0 ocurrencias de `ui-input` restantes).
   - Estandarizar inputs de credenciales con altura de 32px, fuente monospace y botones de acción armonizados.
-- [ ] **T4 — Desduplicación de Código de Audio entre Voice y Zed**:
+- [x] **T4 — Desduplicación de Código de Audio entre Voice y Zed**:
   - Crear componente unificado `MicCalibrationCard.tsx` que agrupe el VU Meter y la prueba de transcripción.
   - Sincronizar la selección de micrófono en una única clave compartida (`kite_selected_mic_device_id`).
-  - Limpiar `ZedAudioSection` para que referencie la configuración unificada sin repetir el formulario de VoiceTab.
-- [ ] **T5 — Consolidación de Cuentas, Proveedores y Terminal**:
-  - Mover la configuración de shell (`terminalShell`) de `GeneralTab` a `Terminal`.
-  - Unificar `QuotasTab` como la sección definitiva de "Cuentas y Proveedores".
-  - Retirar la redundancia de `AccountTab` de la navegación principal, asegurando que las políticas de privacidad se puedan consultar desde General o About.
-- [ ] **T6 — Optimización y Paginación Progresiva del Changelog**:
-  - Implementar paginación o limitador inicial de 2 versiones en `ChangelogTab.tsx`.
-  - Añadir botón interactivo de "Mostrar versiones anteriores" con animación fluida.
-- [ ] **T7 — Verificación de Calidad y Tests**:
-  - Ejecutar `npx tsc --noEmit` y resolver cualquier discrepancia de tipos.
-  - Ejecutar `npx vitest run src/components/views/settings` asegurando que todos los tests pasen.
-  - Ejecutar `node .kite/sanitizer/audit-references.mjs --check` para garantizar 0 fugas de referencias a proyectos externos.
+  - Limpiar `ZedAudioSection` / `ArgosAudioSection` para que referencie la configuración unificada sin repetir el formulario de VoiceTab.
+- [x] **T5 — Consolidación de Cuentas, Proveedores y Terminal**:
+  - Mover la configuración de shell (`terminalShell`) de `GeneralTab` a `TerminalTab`.
+  - Unificar `QuotasTab` como la sección definitiva de "Cuentas y Proveedores", integrando `PrivacyPolicyCard` en `GeneralTab`.
+  - Retirar `AccountTab` de la navegación principal (conservando el archivo únicamente por la cobertura de integración existente en `UnifiedAccountSync.test.tsx`).
+- [x] **T6 — Optimización y Paginación Progresiva del Changelog**:
+  - Implementar limitador inicial de 2 versiones y expansión/colapso progresivo en `ChangelogTab.tsx`.
+  - Extraer estilos inline estáticos de `ChangelogTab.tsx` a `settings.css` sin colores hex hardcodeados y añadir `ChangelogTab.test.tsx`.
+- [x] **T7 — Verificación de Calidad y Tests**:
+  - `[PASS]` `npx tsc --noEmit` -> 0 errors.
+  - `[PASS]` `npx vitest run src/components/views/settings src/lib/i18n/i18n.test.ts` -> PASS (including `ChangelogTab.test.tsx` and full EN/ES i18n parity).
+  - `[PASS]` `npm run verify:ipc`, `npm run verify:design` (0 errors), and `audit-references.mjs --check` (`[AUDIT CLEAN]`, 176 files).
+  - `[PASS]` `npm run verify:gate -- --tier large --spec topbar-popovers --spec settings-tasks` (`VERDICT: PASS`; `SETTINGS-TASKS-01` covers Settings tabs including live `RemoteTab`, `SubagentsTab`, and `ChangelogTab` progressive expand/collapse) + Lane 4 Independent Visual Verifier `APPROVE`.
 
 ---
 
@@ -177,3 +181,17 @@ La navegación lateral de `SettingsView.tsx` quedará estructurada en grupos ló
 4. **Respeto a las Directrices del Repositorio**:
    - `odd/tasks/settings-consolidation-and-overhaul.md` limpio y sanitizado.
    - Sin alteraciones a la geometría o motion del TitleBar mode switcher.
+
+---
+
+## Log
+
+- **L1 — Auditoría Pre-Pública (2026-12-09)**:
+  - **Ya implementado previamente**: Migración de todos los `<select>` a `SelectMenu`, eliminación de `.ui-input` y adopción de `.ui-field` + `.settings-row--stacked`, unificación de `MicCalibrationCard.tsx`, consolidación de `TerminalTab` y `QuotasTab`, extracción de `PrivacyPolicyCard` en `GeneralTab`, migración de claves `localStorage` en `kitePrefs.ts`, y paginación inicial de 2 versiones en `ChangelogTab.tsx`. Asimismo, `RemoteTab` y `SubagentsTab` ya cuentan con implementación real y activa.
+  - **Corregido en esta pasada**:
+    - Removido `'remote'` de `RETIRED_TO_GENERAL` en `src/lib/kiteLegacyIds.ts` para no redirigir `RemoteTab` a `general`, y añadidos `'about'` -> `'changelog'` y `'telemetry'` -> `'general'`.
+    - Eliminadas las pestañas huérfanas `src/components/views/settings/AboutTab.tsx` y `src/components/views/settings/TelemetryTab.tsx` (sin llamadores en `src/`), junto con sus loaders, lazy imports y ramas muertas en `SettingsView.tsx` y `SettingsTabId` en `types.ts` (se conserva `AccountTab.tsx` por `UnifiedAccountSync.test.tsx`).
+    - Reemplazada la fecha fija `'Build 2026.10.14'` / `'Compilación 2026.10.14'` en `src/lib/i18n/messages/settingsCore.ts` por `'Kite Code · Native Desktop'` / `'Kite Code · Escritorio Nativo'`.
+    - Extraídos todos los estilos inline estáticos y el fallback `#ef4444` de `ChangelogTab.tsx` hacia `src/components/views/settings.css` usando tokens semánticos; agregado `src/components/views/settings/ChangelogTab.test.tsx`.
+    - Actualizados los selectores de `scripts/e2e/specs/settings-tasks.e2e.mjs` a formato bilingüe EN/ES y añadida verificación E2E en vivo de `ChangelogTab` progresivo (`04d-settings-changelog-1366x840.png`).
+    - Verificación completa: `npx tsc --noEmit` (PASS), `npx vitest run src/components/views/settings src/lib/i18n/i18n.test.ts` (PASS), `npm run verify:ipc` (PASS), `npm run verify:design` (PASS, 0 errores), `audit-references.mjs --check` (`[AUDIT CLEAN]`, 176 archivos), `npm run verify:gate -- --tier large --spec topbar-popovers --spec settings-tasks` (`VERDICT: PASS`), y Lane 4 Independent Visual Verifier (`Verdict: APPROVE`). `Risk: none`.

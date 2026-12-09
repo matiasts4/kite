@@ -1,8 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {
+  buildTauriBuildOverrideConfig,
+  buildUpdaterManifest,
+  extractReleaseBumpArg,
+  parseReleaseChannelOptions,
+  verifySignatureContent,
+} from '../release-channel.mjs';
+import { exportCdnBundle } from '../templates/export-cdn-bundle.mjs';
 import { matchesAnyGlob, normalizeRelPath } from './git-diff-files.mjs';
 import {
   extractRegisteredHandlers,
@@ -1073,5 +1082,175 @@ test('verify-template-bundle allows hybrid .webp preview mappings and rejects ca
     assert.ok(leakRes.findings.some((f) => f.scope === 'dist'));
   } finally {
     fs.rmSync(leakRoot, { recursive: true, force: true });
+  }
+});
+
+test('release-channel parses local/public channels, validates HTTPS endpoints, and builds non-mutating Tauri overrides', () => {
+  const defaultLocal = parseReleaseChannelOptions([], {});
+  assert.equal(defaultLocal.channel, 'local');
+  assert.match(defaultLocal.feedBase, /^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.equal(defaultLocal.publicEndpoint, null);
+
+  const explicitLocal = parseReleaseChannelOptions(['--channel', 'local', '--feed-url=http://127.0.0.1:9999/'], {});
+  assert.equal(explicitLocal.channel, 'local');
+  assert.equal(explicitLocal.feedBase, 'http://127.0.0.1:9999');
+
+  const publicFromEnv = parseReleaseChannelOptions(['--channel=public'], {
+    KITE_PUBLIC_UPDATER_ENDPOINT: 'https://releases.kitecode.dev/studio/latest.json',
+  });
+  assert.equal(publicFromEnv.channel, 'public');
+  assert.equal(publicFromEnv.publicEndpoint, 'https://releases.kitecode.dev/studio/latest.json');
+  assert.equal(publicFromEnv.publicAssetBase, 'https://releases.kitecode.dev/studio');
+
+  const publicFromCli = parseReleaseChannelOptions(
+    [
+      '--channel',
+      'public',
+      '--public-endpoint=https://updates.example.com/feed.json',
+      '--public-asset-base=https://cdn.example.com/builds/',
+    ],
+    {},
+  );
+  assert.equal(publicFromCli.publicEndpoint, 'https://updates.example.com/feed.json');
+  assert.equal(publicFromCli.publicAssetBase, 'https://cdn.example.com/builds');
+
+  assert.throws(() => parseReleaseChannelOptions(['--channel=staging'], {}), /Invalid --channel/);
+  assert.throws(() => parseReleaseChannelOptions(['--channel=public'], {}), /is required/);
+  assert.throws(
+    () => parseReleaseChannelOptions(['--channel=public'], { KITE_PUBLIC_UPDATER_ENDPOINT: 'http://releases.kitecode.dev/latest.json' }),
+    /must use https:\/\//,
+  );
+  for (const badHost of ['https://localhost/latest.json', 'https://127.0.0.1:9101/latest.json', 'https://[::1]/latest.json']) {
+    assert.throws(
+      () => parseReleaseChannelOptions(['--channel=public'], { KITE_PUBLIC_UPDATER_ENDPOINT: badHost }),
+      /loopback or localhost/,
+    );
+  }
+
+  assert.equal(extractReleaseBumpArg([]), 'patch');
+  assert.equal(extractReleaseBumpArg(['--channel', 'public']), 'patch');
+  assert.equal(extractReleaseBumpArg(['--channel', 'public', 'minor']), 'minor');
+  assert.equal(extractReleaseBumpArg(['--public-endpoint', 'https://releases.kitecode.dev/latest.json', '1.2.3']), '1.2.3');
+  assert.equal(extractReleaseBumpArg(['--channel=public', '--dry-run', 'major']), 'major');
+
+  assert.equal(buildTauriBuildOverrideConfig({ channel: 'local', skipFrontend: false }), null);
+  assert.deepEqual(buildTauriBuildOverrideConfig({ channel: 'local', skipFrontend: true }), {
+    build: { beforeBuildCommand: '' },
+  });
+  assert.deepEqual(
+    buildTauriBuildOverrideConfig({
+      channel: 'public',
+      publicEndpoint: 'https://releases.kitecode.dev/studio/latest.json',
+      skipFrontend: true,
+    }),
+    {
+      plugins: {
+        updater: {
+          endpoints: ['https://releases.kitecode.dev/studio/latest.json'],
+          dangerousInsecureTransportProtocol: false,
+        },
+      },
+      build: { beforeBuildCommand: '' },
+    },
+  );
+});
+
+test('release-channel verifies minisign base64 signatures and enforces HTTPS on public updater manifests', () => {
+  const validSigPayload = 'untrusted comment: signature from tauri secret key\nRWTSU0RvRlpabFdi\ntrusted comment: timestamp:1700000000\nRWTSU0RvRlpabFdi';
+  const validSigB64 = Buffer.from(validSigPayload, 'utf8').toString('base64');
+
+  assert.equal(verifySignatureContent(`  ${validSigB64}\n`, 'Kite-Code_0.1.118_x64-setup.exe'), validSigB64);
+  assert.throws(() => verifySignatureContent('', 'Kite-Code.exe'), /empty/i);
+  assert.throws(() => verifySignatureContent('not-valid-base64!!!', 'Kite-Code.exe'), /valid base64/i);
+  assert.throws(() => verifySignatureContent(Buffer.from('tiny', 'utf8').toString('base64'), 'Kite-Code.exe'), /short payload/i);
+
+  const manifest = buildUpdaterManifest({
+    version: '0.1.118',
+    notes: 'Public release notes',
+    pubDate: '2026-12-09T12:00:00.000Z',
+    signature: validSigB64,
+    assetUrl: 'https://releases.kitecode.dev/studio/Kite-Code_0.1.118_x64-setup.exe',
+    channel: 'public',
+  });
+  assert.equal(manifest.version, '0.1.118');
+  assert.equal(manifest.platforms['windows-x86_64'].signature, validSigB64);
+  assert.equal(
+    manifest.platforms['windows-x86_64'].url,
+    'https://releases.kitecode.dev/studio/Kite-Code_0.1.118_x64-setup.exe',
+  );
+
+  assert.throws(
+    () =>
+      buildUpdaterManifest({
+        version: '0.1.118',
+        notes: 'Bad HTTP asset URL',
+        signature: validSigB64,
+        assetUrl: 'http://releases.kitecode.dev/studio/Kite-Code_0.1.118_x64-setup.exe',
+        channel: 'public',
+      }),
+    /must use https:\/\//,
+  );
+});
+
+test('export-cdn-bundle emits verified CDN catalog, SHA-256 manifest.json, and Cloudflare _headers into tmpdir', () => {
+  const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'kite-cdn-export-test-'));
+  try {
+    assert.throws(
+      () => exportCdnBundle({ baseUrl: 'http://templates.kitecode.dev/v1', outDir: tmpOut }),
+      /must use https:\/\//,
+    );
+
+    const result = exportCdnBundle({ outDir: tmpOut });
+    assert.equal(result.baseUrl, 'https://templates.kitecode.dev/v1');
+    assert.ok(fs.existsSync(path.join(tmpOut, 'catalog.json')));
+    assert.ok(fs.existsSync(path.join(tmpOut, 'mods-catalog.json')));
+    assert.ok(fs.existsSync(path.join(tmpOut, 'manifest.json')));
+    assert.ok(fs.existsSync(path.join(tmpOut, '_headers')));
+
+    const catalog = JSON.parse(fs.readFileSync(path.join(tmpOut, 'catalog.json'), 'utf8'));
+    const modsCatalog = JSON.parse(fs.readFileSync(path.join(tmpOut, 'mods-catalog.json'), 'utf8'));
+    const manifest = JSON.parse(fs.readFileSync(path.join(tmpOut, 'manifest.json'), 'utf8'));
+
+    assert.equal(manifest.schemaVersion, 1);
+    assert.equal(manifest.channel, 'public');
+    assert.equal(manifest.baseUrl, 'https://templates.kitecode.dev/v1');
+    assert.equal(manifest.counts.templates, catalog.templates.length);
+    assert.equal(manifest.counts.mods, modsCatalog.mods.length);
+    assert.equal(manifest.counts.totalFiles, manifest.files.length);
+
+    for (const tpl of catalog.templates) {
+      assert.ok(tpl.downloadUrl.startsWith('https://templates.kitecode.dev/v1/packs/'));
+      const rel = tpl.downloadUrl.slice('https://templates.kitecode.dev/v1/'.length);
+      assert.ok(fs.existsSync(path.join(tmpOut, rel)));
+    }
+    for (const mod of modsCatalog.mods) {
+      assert.ok(mod.downloadUrl.startsWith('https://templates.kitecode.dev/v1/mods/'));
+      const rel = mod.downloadUrl.slice('https://templates.kitecode.dev/v1/'.length);
+      assert.ok(fs.existsSync(path.join(tmpOut, rel)));
+    }
+
+    let computedTotalBytes = 0;
+    for (const entry of manifest.files) {
+      const fileAbs = path.join(tmpOut, ...entry.path.split('/'));
+      assert.ok(fs.existsSync(fileAbs), `manifest file missing: ${entry.path}`);
+      const bytes = fs.readFileSync(fileAbs);
+      const actualSha = crypto.createHash('sha256').update(bytes).digest('hex');
+      assert.equal(entry.sha256, actualSha);
+      assert.equal(entry.bytes, bytes.length);
+      computedTotalBytes += bytes.length;
+    }
+    assert.equal(manifest.totalBytes, computedTotalBytes);
+
+    const headersText = fs.readFileSync(path.join(tmpOut, '_headers'), 'utf8');
+    assert.ok(headersText.includes('Access-Control-Allow-Origin: *'));
+    assert.ok(headersText.includes('/catalog.json'));
+    assert.ok(headersText.includes('/previews/*'));
+
+    const noHeadersOut = path.join(tmpOut, 'no-headers');
+    const noHeadersRes = exportCdnBundle({ outDir: noHeadersOut, headers: false });
+    assert.equal(noHeadersRes.headersPath, null);
+    assert.equal(fs.existsSync(path.join(noHeadersOut, '_headers')), false);
+  } finally {
+    fs.rmSync(tmpOut, { recursive: true, force: true });
   }
 });

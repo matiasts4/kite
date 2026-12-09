@@ -8,7 +8,16 @@ const ipcMocks = vi.hoisted(() => ({
   getBrowserPolicy: vi.fn(),
   updateBrowserPolicy: vi.fn(),
   clearBrowserSessionData: vi.fn(),
+  getBrowserCostMetrics: vi.fn(),
 }));
+
+vi.mock('../../../lib/ipc/browser', async () => {
+  const actual = await vi.importActual<typeof import('../../../lib/ipc/browser')>('../../../lib/ipc/browser');
+  return {
+    ...actual,
+    getBrowserCostMetrics: ipcMocks.getBrowserCostMetrics,
+  };
+});
 
 vi.mock('../../../lib/ipc', async () => {
   const actual = await vi.importActual<typeof import('../../../lib/ipc')>('../../../lib/ipc');
@@ -60,6 +69,10 @@ describe('Settings BrowserTab', () => {
       clearedSurfaces: 2,
       clearedProfile: true,
     });
+    ipcMocks.getBrowserCostMetrics.mockResolvedValue({
+      pricing: [],
+      recentRuns: [],
+    });
   });
 
   it('loads policy, updates JS eval and domain/download rules, toggles built-in links, and clears session data', async () => {
@@ -110,6 +123,9 @@ describe('Settings BrowserTab', () => {
       expect(ipcMocks.clearBrowserSessionData).toHaveBeenCalledTimes(1);
       expect(screen.getByTestId('browser-settings-notice')).toHaveTextContent('2 tab(s)');
     });
+
+    // Model pricing section is mounted and accessible inside Browser settings
+    expect(screen.getByTestId('settings-model-pricing')).toBeInTheDocument();
   });
 
   afterEach(() => {

@@ -114,11 +114,8 @@ export const AppNotificationsPopover: React.FC<AppNotificationsPopoverProps> = (
       aria-label={t('notifications')}
       className="notification-center notification-center--popover"
       style={{
-        position: 'fixed',
         top: `${position.top}px`,
         right: `${position.right}px`,
-        transformOrigin: 'top right',
-        zIndex: 10001,
       }}
       onClick={(e) => e.stopPropagation()}
     >

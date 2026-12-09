@@ -1,0 +1,248 @@
+import path from 'node:path';
+import { FEED_PORT } from './feed-server.mjs';
+
+const VALID_CHANNELS = new Set(['local', 'public']);
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '0.0.0.0']);
+const BASE64_BODY_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const VALUE_FLAGS = new Set([
+  'channel',
+  'public-endpoint',
+  'public-asset-base',
+  'feed-url',
+  'product',
+  'title',
+  'notes',
+  'notes-file',
+]);
+
+/**
+ * Extracts the positional version bump argument (`patch` | `minor` | `major` | `x.y.z`),
+ * skipping values that belong to space-separated `--flag value` options.
+ */
+export function extractReleaseBumpArg(argv = [], fallback = 'patch') {
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (typeof arg !== 'string') continue;
+    if (arg.startsWith('--')) {
+      const flagName = arg.slice(2);
+      if (!flagName.includes('=') && VALUE_FLAGS.has(flagName)) {
+        i += 1;
+      }
+      continue;
+    }
+    return arg;
+  }
+  return fallback;
+}
+
+function readCliOption(argv, name) {
+  const prefix = `--${name}=`;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (typeof arg !== 'string') continue;
+    if (arg.startsWith(prefix)) {
+      return { present: true, value: arg.slice(prefix.length) };
+    }
+    if (arg === `--${name}`) {
+      const next = argv[i + 1];
+      if (typeof next === 'string' && !next.startsWith('--')) {
+        return { present: true, value: next };
+      }
+      return { present: true, value: '' };
+    }
+  }
+  return { present: false, value: '' };
+}
+
+/**
+ * Validates that a URL is a non-empty HTTPS URL pointing to a non-loopback host.
+ */
+export function assertValidPublicHttpsUrl(rawUrl, label = 'URL') {
+  const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!trimmed) {
+    throw new Error(`${label} is required for the 'public' release channel.`);
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`${label} must be a valid URL (received '${trimmed}').`);
+  }
+
+  if (parsed.protocol !== 'https:') {
+    throw new Error(`${label} must use https:// (received '${parsed.protocol}//').`);
+  }
+
+  const normalizedHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!normalizedHost || LOOPBACK_HOSTS.has(normalizedHost) || normalizedHost.endsWith('.localhost')) {
+    throw new Error(`${label} must not target a loopback or localhost host ('${parsed.hostname}').`);
+  }
+
+  return parsed;
+}
+
+function deriveParentHttpsUrl(endpointUrl) {
+  const parsed = assertValidPublicHttpsUrl(endpointUrl, 'KITE_PUBLIC_UPDATER_ENDPOINT / --public-endpoint');
+  if (!parsed.pathname.toLowerCase().endsWith('.json')) {
+    return null;
+  }
+  const parentDir = path.posix.dirname(parsed.pathname);
+  const normalizedDir = parentDir === '/' ? '' : parentDir.replace(/\/+$/, '');
+  const candidate = `${parsed.origin}${normalizedDir}`;
+  assertValidPublicHttpsUrl(candidate, 'Derived public asset base URL');
+  return candidate;
+}
+
+/**
+ * Parses and validates `--channel` (`local` | `public`) and channel-specific endpoint options.
+ */
+export function parseReleaseChannelOptions(argv = [], env = process.env) {
+  const channelOpt = readCliOption(argv, 'channel');
+  const channel = (channelOpt.present ? channelOpt.value : 'local').trim().toLowerCase();
+
+  if (!VALID_CHANNELS.has(channel)) {
+    throw new Error(`Invalid --channel value '${channelOpt.value}'. Expected 'local' or 'public'.`);
+  }
+
+  if (channel === 'local') {
+    const feedOpt = readCliOption(argv, 'feed-url');
+    const feedBase = (feedOpt.present && feedOpt.value ? feedOpt.value : `http://127.0.0.1:${FEED_PORT}`)
+      .trim()
+      .replace(/\/+$/, '');
+    return {
+      channel: 'local',
+      feedBase,
+      publicEndpoint: null,
+      publicAssetBase: null,
+    };
+  }
+
+  const endpointOpt = readCliOption(argv, 'public-endpoint');
+  const rawEndpoint = endpointOpt.present ? endpointOpt.value : (env.KITE_PUBLIC_UPDATER_ENDPOINT ?? '');
+  const parsedEndpoint = assertValidPublicHttpsUrl(
+    rawEndpoint,
+    'KITE_PUBLIC_UPDATER_ENDPOINT / --public-endpoint',
+  );
+  const publicEndpoint = parsedEndpoint.toString();
+
+  const assetBaseOpt = readCliOption(argv, 'public-asset-base');
+  const rawAssetBase = assetBaseOpt.present ? assetBaseOpt.value : (env.KITE_PUBLIC_ASSET_BASE_URL ?? '');
+  let publicAssetBase = null;
+  if (rawAssetBase.trim()) {
+    const parsedAssetBase = assertValidPublicHttpsUrl(
+      rawAssetBase,
+      'KITE_PUBLIC_ASSET_BASE_URL / --public-asset-base',
+    );
+    publicAssetBase = parsedAssetBase.toString().replace(/\/+$/, '');
+  } else {
+    publicAssetBase = deriveParentHttpsUrl(publicEndpoint);
+  }
+
+  return {
+    channel: 'public',
+    feedBase: null,
+    publicEndpoint,
+    publicAssetBase,
+  };
+}
+
+/**
+ * Builds a temporary Tauri v2 `--config` override object without mutating `src-tauri/tauri.conf.json`.
+ */
+export function buildTauriBuildOverrideConfig({ channel = 'local', publicEndpoint = null, skipFrontend = false } = {}) {
+  if (channel === 'local' && !skipFrontend) {
+    return null;
+  }
+
+  const override = {};
+  if (channel === 'public') {
+    const parsed = assertValidPublicHttpsUrl(publicEndpoint, 'publicEndpoint');
+    override.plugins = {
+      updater: {
+        endpoints: [parsed.toString()],
+        dangerousInsecureTransportProtocol: false,
+      },
+    };
+  }
+
+  if (skipFrontend) {
+    override.build = {
+      beforeBuildCommand: '',
+    };
+  }
+
+  return override;
+}
+
+/**
+ * Verifies that a generated `.sig` signature is non-empty and valid base64 minisign content.
+ */
+export function verifySignatureContent(signatureText, assetName = 'artifact') {
+  if (typeof signatureText !== 'string' || !signatureText.trim()) {
+    throw new Error(`Updater signature for '${assetName}' is empty.`);
+  }
+
+  const trimmed = signatureText.trim();
+  const compact = trimmed.replace(/\s+/g, '');
+  if (!compact || compact.length % 4 !== 0 || !BASE64_BODY_RE.test(compact)) {
+    throw new Error(`Updater signature for '${assetName}' is not valid base64.`);
+  }
+
+  const decoded = Buffer.from(compact, 'base64');
+  if (decoded.length < 8) {
+    throw new Error(`Updater signature for '${assetName}' decoded to an unexpectedly short payload.`);
+  }
+
+  const decodedText = decoded.toString('utf8').trim();
+  if (!decodedText) {
+    throw new Error(`Updater signature for '${assetName}' decoded to an empty payload.`);
+  }
+
+  return trimmed;
+}
+
+/**
+ * Builds a standard Tauri v2 updater manifest (`latest.json`) and enforces HTTPS for public channels.
+ */
+export function buildUpdaterManifest({
+  version,
+  notes = '',
+  pubDate = new Date().toISOString(),
+  signature,
+  assetUrl,
+  channel = 'local',
+}) {
+  if (typeof version !== 'string' || !version.trim()) {
+    throw new Error('Updater manifest requires a non-empty version.');
+  }
+
+  const verifiedSignature = verifySignatureContent(signature, assetUrl || version);
+  const trimmedUrl = typeof assetUrl === 'string' ? assetUrl.trim() : '';
+
+  if (channel === 'public') {
+    assertValidPublicHttpsUrl(trimmedUrl, 'Updater manifest assetUrl');
+  } else {
+    let parsed;
+    try {
+      parsed = new URL(trimmedUrl);
+    } catch {
+      throw new Error(`Updater manifest assetUrl must be a valid URL (received '${trimmedUrl}').`);
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error(`Updater manifest assetUrl must use http:// or https:// (received '${parsed.protocol}//').`);
+    }
+  }
+
+  return {
+    version: version.trim(),
+    notes: String(notes ?? ''),
+    pub_date: pubDate,
+    platforms: {
+      'windows-x86_64': {
+        signature: verifiedSignature,
+        url: trimmedUrl,
+      },
+    },
+  };
+}

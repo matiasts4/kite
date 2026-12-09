@@ -17,7 +17,7 @@ Does not change protected zones (`TitleBar.tsx` mode switcher), `browser_cdp.rs`
       3. **Inline actionable badges strip** surfacing only active issues (Turn-0 wasted tokens, `>=180k` multimodal turns, missed commands) that navigate directly to `Audits & QA`.
       4. **Segmented Breakdown** (`Session` | `Models & Agents` | `Audits & QA`) capping each list to 4 rows with an inline expand/collapse toggle (`Show all (N)` / `Show less`), displaying combined Browser + Android QA economics inside `Audits & QA`.
     - `BrowserEconomicsSection.tsx` is purely observational with zero inline editable form.
-    - Editable Model Pricing form moves into a dedicated `ModelPricingSection` mounted inside `Settings -> TelemetryTab` using Kite visual language tokens (`AGENTS.md` §1–§2).
+    - Editable Model Pricing form moves into a dedicated `ModelPricingSection` mounted inside `Settings -> BrowserTab` (relocated from the pruned orphaned `TelemetryTab` during Wave 3A merge) using Kite visual language tokens (`AGENTS.md` §1–§2).
     - Full ES/EN localization parity in `rightDockChrome.{en,es}.ts` and `settingsRuntime.{en,es}.ts` with zero emoji glyphs.
   - Checks: `npx vitest run src/components/telemetry/tabs/ContextTab.test.tsx src/components/views/settings/ModelPricingSection.test.tsx src/lib/i18n/i18n.test.ts` and `topbar-popovers` CDP screenshots at `1366x840` & `960x680`.
 
@@ -65,3 +65,5 @@ Does not change protected zones (`TitleBar.tsx` mode switcher), `browser_cdp.rs`
 - **L3 (2026-12-09 — Post-Merge `browser_cdp.rs` Shared Engine Closure)**:
   - Migrated all 15 remaining `ContextEngine::open_default()` call sites in `src-tauri/src/browser_cdp.rs` to `crate::context_monitor::shared_context_engine()` so browser snapshot/telemetry/recipe operations share the pooled engine and trigger live `kite:context-monitor-updated` refreshes.
   - Added RED -> GREEN unit test `browser_cdp::tests::browser_cdp_uses_shared_context_engine_and_triggers_live_monitor` (`cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code browser_cdp::`: `16 passed; 0 failed`).
+- **L4 (2026-12-09 — Wave 3A Merge Reconciliation)**:
+  - Wave 3A (`57206af`) pruned the orphaned `TelemetryTab.tsx` (unreachable in `SETTINGS_TAB_DEFS`). Mounted `<ModelPricingSection />` cleanly in `src/components/views/settings/BrowserTab.tsx` (per S1's approved target `Settings -> TelemetryTab o BrowserTab`) with regression assertion in `BrowserTab.test.tsx`.

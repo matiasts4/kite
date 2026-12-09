@@ -245,7 +245,7 @@ export async function run(ctx) {
   await page.setViewportSize({ width: 1366, height: 840 });
 
   // 1. Open Settings via genuine click on the Sidebar Footer Settings button.
-  const settingsBtn = page.locator('.sidebar__footer button[aria-label="Settings"], .sidebar__footer button[aria-label="Configuración"]');
+  const settingsBtn = page.locator('.sidebar__footer button[aria-label="Settings"], .sidebar__footer button[aria-label="Configuración"]').first();
   await assertVisibleAndClickableRect(settingsBtn, 'Sidebar Footer Settings button');
   await settingsBtn.click();
 
@@ -264,6 +264,7 @@ export async function run(ctx) {
     { id: 'remote', screenshot: '03b-settings-remote-1366x840' },
     { id: 'zed', screenshot: null },
     { id: 'subagents', screenshot: null },
+    { id: 'changelog', screenshot: '04d-settings-changelog-1366x840' },
   ];
 
   for (const tab of tabsToVerify) {
@@ -300,7 +301,7 @@ export async function run(ctx) {
             : addModal.locator('.qt-provider-pick-card').first();
           if (await pickCard.isVisible().catch(() => false)) {
             await pickCard.click();
-            const confirmBtn = addModal.getByRole('button', { name: /Add 1 provider|Agregar 1 proveedor/i });
+            const confirmBtn = addModal.getByRole('button', { name: /(Add 1 provider|Agregar 1 proveedor)/i });
             await confirmBtn.click();
           } else {
             await page.keyboard.press('Escape');
@@ -325,7 +326,7 @@ export async function run(ctx) {
       // Exercise agent activity indicator color swatches + custom in-app ColorPickerPopover
       const cyanBtn = pane.locator(
         'button.customizations-indicator-swatch[aria-label="Cyan"], button.customizations-indicator-swatch[aria-label="Cian"]'
-      );
+      ).first();
       await assertVisibleAndClickableRect(cyanBtn, 'Indicator Cyan swatch');
       await cyanBtn.click();
       await page.waitForTimeout(100);
@@ -337,13 +338,15 @@ export async function run(ctx) {
 
       const customTrigger = pane.locator(
         'button[aria-label="Custom indicator color"], button[aria-label="Color personalizado del indicador"]'
-      );
+      ).first();
       await assertVisibleAndClickableRect(customTrigger, 'Indicator custom color popover trigger');
       await customTrigger.click();
       const popover = page.locator('[data-testid="color-picker-popover"]');
       await popover.waitFor({ state: 'visible', timeout: 5_000 });
       await captureArtifactScreenshot(page, artifactsDir, '02b-settings-color-picker-1366x840');
-      const hexInput = popover.locator('input[aria-label="Hex code"], input[aria-label="Código hexadecimal"]');
+      const hexInput = popover.locator(
+        'input[aria-label="Hex code"], input[aria-label="Código hexadecimal"]'
+      ).first();
       await hexInput.fill('#22d3ee');
       await hexInput.press('Enter');
       await popover.waitFor({ state: 'hidden', timeout: 5_000 });
@@ -539,7 +542,7 @@ export async function run(ctx) {
         await statusBarLayoutPill.click();
         await dialog.waitFor({ state: 'visible', timeout: 8_000 });
         await pane.waitFor({ state: 'visible', timeout: 8_000 });
-        const resetDefaultBtn = pane.getByRole('button', { name: /Reset to Default|Restablecer a Default/i }).first();
+        const resetDefaultBtn = pane.getByRole('button', { name: /^(Reset to Default|Restablecer a Default)$/i }).first();
         await resetDefaultBtn.scrollIntoViewIfNeeded();
         await assertVisibleAndClickableRect(resetDefaultBtn, 'Reset to Default button');
         await resetDefaultBtn.click();
@@ -784,7 +787,9 @@ export async function run(ctx) {
       await orchHeading.scrollIntoViewIfNeeded();
       await page.waitForTimeout(120);
 
-      const orchProviderCombo = pane.getByRole('combobox', { name: /Orchestrator provider|Proveedor de orquestador/i });
+      const orchProviderCombo = pane.getByRole('combobox', {
+        name: /^(Orchestrator provider|Proveedor de orquestador)$/i,
+      });
       await assertVisibleAndClickableRect(orchProviderCombo, 'Orchestrator provider combobox');
 
       const ctxResult = await page.evaluate(async () => {
@@ -835,7 +840,9 @@ export async function run(ctx) {
       }
       await openMenu.waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => {});
 
-      const orchModelCombo = pane.getByRole('combobox', { name: /Orchestrator model|Modelo de orquestador/i });
+      const orchModelCombo = pane.getByRole('combobox', {
+        name: /^(Orchestrator model|Modelo de orquestador)$/i,
+      });
       await assertVisibleAndClickableRect(orchModelCombo, 'Orchestrator model combobox');
       await page
         .waitForFunction(
@@ -892,6 +899,43 @@ export async function run(ctx) {
 
       await page.setViewportSize({ width: 1366, height: 840 });
       await page.waitForTimeout(180);
+    }
+
+    if (tab.id === 'changelog') {
+      const releaseCards = pane.locator('section.settings-changelog__release');
+      const initialCount = await releaseCards.count();
+      if (initialCount !== 2) {
+        throw new Error(`Expected ChangelogTab to render 2 releases initially, got ${initialCount}`);
+      }
+      const showEarlierBtn = pane.getByRole('button', {
+        name: /Show earlier versions|Mostrar versiones anteriores/i,
+      });
+      await showEarlierBtn.scrollIntoViewIfNeeded();
+      await assertVisibleAndClickableRect(showEarlierBtn, 'Changelog Show earlier versions button');
+      await showEarlierBtn.click();
+      await page.waitForTimeout(160);
+      const expandedCount = await releaseCards.count();
+      if (expandedCount <= initialCount) {
+        throw new Error(`Expected ChangelogTab to expand beyond ${initialCount} releases, got ${expandedCount}`);
+      }
+      const collapseBtn = pane.getByRole('button', {
+        name: /Collapse history|Contraer historial/i,
+      });
+      await collapseBtn.scrollIntoViewIfNeeded();
+      await assertVisibleAndClickableRect(collapseBtn, 'Changelog Collapse history button');
+      await collapseBtn.click();
+      await page.waitForTimeout(160);
+      const collapsedCount = await releaseCards.count();
+      if (collapsedCount !== 2) {
+        throw new Error(`Expected ChangelogTab to collapse back to 2 releases, got ${collapsedCount}`);
+      }
+      await page.evaluate(() => {
+        const scrollEl = document.querySelector(
+          'section.application-settings-pane[data-settings-tab="changelog"] .application-settings'
+        );
+        if (scrollEl) scrollEl.scrollTop = 0;
+      });
+      await page.waitForTimeout(120);
     }
 
     if (tab.screenshot) {
@@ -966,7 +1010,7 @@ export async function run(ctx) {
   await page.keyboard.press('Escape');
   await page.waitForTimeout(120);
 
-  await openRightDockTabByKind(page, 'quotas', /^(Quotas & Cost|Cuotas y Costo)$/i, 'Quotas & Cost');
+  await openRightDockTabByKind(page, 'quotas', /^(Quotas & Cost|Cuotas y costo|Cuotas y Costo)$/i, 'Quotas & Cost');
   await page.locator('[data-testid="quotas-mode-bars"], [data-testid="quotas-empty-state"], .quotas-panel').first().waitFor({
     state: 'visible',
     timeout: 8_000,
@@ -1054,17 +1098,19 @@ export async function run(ctx) {
   }
 
   const oddPanelRoot = page.locator('[data-testid="odd-tracker-panel"]');
-  await oddPanelRoot.getByRole('tab', { name: /Completed|Completados/i }).click();
+  await oddPanelRoot.getByRole('tab', { name: /^(Completed|Completados)/i }).click();
   await page.locator('[data-testid="odd-card-icon-system-baseline"]').waitFor({ state: 'visible', timeout: 5_000 });
   await page.waitForTimeout(140);
   await assertOddTrackerFillsDock('ODD Tracker Completados wide (1366x840)', '[data-testid="odd-card-icon-system-baseline"]');
 
-  await oddPanelRoot.getByRole('tab', { name: /Open|Abiertos/i }).click();
+  await oddPanelRoot.getByRole('tab', { name: /^(Open|Abiertos)/i }).click();
   await page.locator('[data-testid="odd-card-auth-session-refresh"]').waitFor({ state: 'visible', timeout: 5_000 });
   await page.waitForTimeout(140);
   await assertOddTrackerFillsDock('ODD Tracker Completados->Abiertos wide (1366x840)', '[data-testid="odd-tracker-summary"]');
 
-  const oddSearch = oddPanelRoot.getByRole('searchbox', { name: /Search ODDs or tasks|Buscar ODDs o tareas/i });
+  const oddSearch = oddPanelRoot.getByRole('searchbox', {
+    name: /^(Search ODDs or tasks|Buscar ODDs o tareas)$/i,
+  });
   await oddSearch.fill('zzz-no-match-odd');
   await page.locator('[data-testid="odd-tracker-empty"]').waitFor({ state: 'visible', timeout: 5_000 });
   await page.waitForTimeout(160);
@@ -1655,7 +1701,9 @@ export async function run(ctx) {
   await dialog.waitFor({ state: 'visible', timeout: 8_000 });
   const restoreCustPane = dialog.locator('section.application-settings-pane[data-settings-tab="layouts-mods"]');
   await restoreCustPane.waitFor({ state: 'visible', timeout: 8_000 });
-  const restoreDefaultBtn = restoreCustPane.getByRole('button', { name: /Reset to Default|Restablecer a Default/i }).first();
+  const restoreDefaultBtn = restoreCustPane.getByRole('button', {
+    name: /^(Reset to Default|Restablecer a Default)$/i,
+  }).first();
   await restoreDefaultBtn.scrollIntoViewIfNeeded();
   await assertVisibleAndClickableRect(restoreDefaultBtn, 'Reset to Default button (teardown)');
   await restoreDefaultBtn.click();

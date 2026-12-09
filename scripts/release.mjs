@@ -5,7 +5,8 @@
 //   npm run release -- 1.2.0
 //   npm run release -- patch --dry-run        # build + manifiestos en dist/release; restaura versión
 //   npm run release -- patch --github         # publica en GitHub Releases (requiere gh + origin)
-//   flags: --notes="texto"  --skip-tests  --feed-url=http://host:puerto
+//   npm run release -- patch --channel=public # artefactos firmados para CDN/HTTPS sin feed local
+//   flags: --notes="texto"  --skip-tests  --feed-url=http://host:puerto  --channel=local|public
 //
 // Modo local (por defecto): copia instalador + firma + latest.json a dist/feed/<producto>/ y
 // ARRANCA SOLO el servidor de feed (scripts/feed-server.mjs) si no está corriendo.
@@ -17,18 +18,24 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { ensureFeedServer, FEED_PORT } from './feed-server.mjs';
+import { ensureFeedServer } from './feed-server.mjs';
 import { cleanArtifacts, formatBytes } from './clean-artifacts.mjs';
 import { resolveTargetFiles } from './quality/git-diff-files.mjs';
+import {
+  buildTauriBuildOverrideConfig,
+  buildUpdaterManifest,
+  extractReleaseBumpArg,
+  parseReleaseChannelOptions,
+  verifySignatureContent,
+} from './release-channel.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
 const flag = (n, d) => (args.find((a) => a.startsWith(`--${n}=`)) || '').split('=').slice(1).join('=') || d;
 const has = (n) => args.includes(`--${n}`);
-const bumpArg = args.find((a) => !a.startsWith('--')) || 'patch';
+const bumpArg = extractReleaseBumpArg(args, 'patch');
 const dryRun = has('dry-run');
 const github = has('github') && !dryRun;
-const feedBase = flag('feed-url', `http://127.0.0.1:${FEED_PORT}`);
 
 const PRODUCTS = {
   studio: { label: 'Kite Code', file: 'Kite-Code', match: /Kite/i, extra: [] },
@@ -207,6 +214,15 @@ const which = flag('product', 'studio');
 const selected = which === 'both' ? Object.keys(PRODUCTS) : [which];
 if (selected.some((p) => !PRODUCTS[p])) fail(`--product inválido: ${which}`);
 
+let channelOpts;
+try {
+  channelOpts = parseReleaseChannelOptions(args, process.env);
+} catch (err) {
+  fail(err instanceof Error ? err.message : String(err));
+}
+const channel = channelOpts.channel;
+const feedBase = channelOpts.feedBase;
+
 const keyPath = path.join(os.homedir(), '.tauri', 'kite.key');
 if (!process.env.TAURI_SIGNING_PRIVATE_KEY) {
   if (!fs.existsSync(keyPath)) fail(`Falta la clave de firma (${keyPath}). Genera una con: npx tauri signer generate`);
@@ -231,7 +247,14 @@ else if (bumpArg === 'patch') next = `${cur[0]}.${cur[1]}.${cur[2] + 1}`;
 else fail(`Versión inválida: ${bumpArg}`);
 const gt = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
 if (!gt(next, pkg.version)) fail(`La nueva versión (${next}) debe ser mayor que la actual (${pkg.version}).`);
-console.log(`Versión: ${pkg.version} → ${next} | productos: ${selected.join(', ')} | destino: ${dryRun ? 'dry-run' : github ? 'GitHub ' + repo : 'feed local ' + feedBase}`);
+const destLabel = dryRun
+  ? `dry-run (${channel})`
+  : github
+    ? `GitHub ${repo} (${channel})`
+    : channel === 'public'
+      ? `public (${channelOpts.publicEndpoint})`
+      : `feed local ${feedBase}`;
+console.log(`Versión: ${pkg.version} → ${next} | productos: ${selected.join(', ')} | canal: ${channel} | destino: ${destLabel}`);
 
 // Guardar originales antes de cualquier modificación
 saveOriginals();
@@ -392,24 +415,35 @@ for (const key of selected) {
   const prod = PRODUCTS[key];
   step(`Build ${prod.label}`);
   const buildStart = Date.now();
-  let skipFrontendConfig = null;
+  let overrideConfigPath = null;
   try {
     const extraArgs = [...prod.extra];
-    if (has('skip-frontend')) {
+    const skipFrontend = has('skip-frontend');
+    if (skipFrontend) {
       if (!fs.existsSync(path.join(root, 'dist', 'index.html'))) {
         fail('--skip-frontend requiere un build previo en dist/index.html.');
       }
-      skipFrontendConfig = path.join(os.tmpdir(), `kite-tauri-skip-frontend-${process.pid}.json`);
-      fs.writeFileSync(skipFrontendConfig, JSON.stringify({ build: { beforeBuildCommand: '' } }));
-      extraArgs.push('--config', `"${skipFrontendConfig}"`);
       console.log('⚡ Reutilizando dist/ existente (--skip-frontend).');
+    }
+    const overrideConfig = buildTauriBuildOverrideConfig({
+      channel,
+      publicEndpoint: channelOpts.publicEndpoint,
+      skipFrontend,
+    });
+    if (overrideConfig) {
+      overrideConfigPath = path.join(os.tmpdir(), `kite-tauri-override-${process.pid}-${key}.json`);
+      fs.writeFileSync(overrideConfigPath, JSON.stringify(overrideConfig, null, 2), 'utf8');
+      extraArgs.push('--config', `"${overrideConfigPath}"`);
+      if (channel === 'public') {
+        console.log(`🌐 Override temporal de updater (--channel public): ${channelOpts.publicEndpoint}`);
+      }
     }
     run(`npx tauri build --bundles nsis --features custom-protocol --ci ${extraArgs.join(' ')}`);
   } catch {
     fail(`Falló el build de ${prod.label}. Versión restaurada.`);
   } finally {
-    if (skipFrontendConfig) {
-      try { fs.rmSync(skipFrontendConfig, { force: true }); } catch { /* ignore */ }
+    if (overrideConfigPath) {
+      try { fs.rmSync(overrideConfigPath, { force: true }); } catch { /* ignore */ }
     }
   }
 
@@ -434,19 +468,47 @@ for (const key of selected) {
   const assetName = `${prod.file}_${next}_x64-setup${ext}`; // sin espacios
   fs.mkdirSync(outDir, { recursive: true });
   fs.copyFileSync(path.join(bundleDir, artifact), path.join(outDir, assetName));
-  const signature = fs.readFileSync(sigSrc, 'utf8').trim();
+  let signature;
+  try {
+    signature = verifySignatureContent(fs.readFileSync(sigSrc, 'utf8'), assetName);
+  } catch (err) {
+    fail(err instanceof Error ? err.message : String(err));
+  }
   fs.writeFileSync(path.join(outDir, `${assetName}.sig`), signature);
 
-  const base = github ? `https://github.com/${repo}/releases/download/v${next}` : `${feedBase}/${key}`;
-  const manifest = {
-    version: next,
-    notes,
-    pub_date: new Date().toISOString(),
-    platforms: { 'windows-x86_64': { signature, url: `${base}/${assetName}` } },
-  };
+  let base;
+  if (github) {
+    base = `https://github.com/${repo}/releases/download/v${next}`;
+  } else if (channel === 'public') {
+    if (!channelOpts.publicAssetBase) {
+      fail('No se pudo resolver la URL base HTTPS de descarga para --channel public. Define KITE_PUBLIC_ASSET_BASE_URL o --public-asset-base.');
+    }
+    base = channelOpts.publicAssetBase;
+  } else {
+    base = `${feedBase}/${key}`;
+  }
+
+  let manifest;
+  try {
+    manifest = buildUpdaterManifest({
+      version: next,
+      notes,
+      pubDate: new Date().toISOString(),
+      signature,
+      assetUrl: `${base}/${assetName}`,
+      channel,
+    });
+  } catch (err) {
+    fail(err instanceof Error ? err.message : String(err));
+  }
+
   const mName = github ? `latest-${key}.json` : 'latest.json';
-  fs.writeFileSync(path.join(outDir, `${key}-${mName}`), JSON.stringify(manifest, null, 2));
-  built.push({ key, assetName, mName, manifest });
+  const manifestJson = JSON.stringify(manifest, null, 2);
+  fs.writeFileSync(path.join(outDir, `${key}-${mName}`), manifestJson);
+  if (channel === 'public') {
+    fs.writeFileSync(path.join(outDir, 'latest.json'), manifestJson);
+  }
+  built.push({ key, assetName, mName, manifest, assetBaseUrl: base });
   console.log(`✔ ${assetName} (${formatDuration(Date.now() - buildStart)})`);
 }
 
@@ -497,10 +559,54 @@ if (github) {
   step('Crear GitHub Release');
   const noteFile = path.join(outDir, 'NOTES.md');
   fs.writeFileSync(noteFile, notes);
-  const assets = built.flatMap((b) => [path.join(outDir, b.assetName), path.join(outDir, `${b.key}-${b.mName}`)]);
+  const assetSet = new Set(
+    built.flatMap((b) => [
+      path.join(outDir, b.assetName),
+      path.join(outDir, `${b.assetName}.sig`),
+      path.join(outDir, `${b.key}-${b.mName}`),
+    ]),
+  );
+  if (channel === 'public') {
+    assetSet.add(path.join(outDir, 'latest.json'));
+  }
+  const assets = [...assetSet];
   const r = spawnSync('gh', ['release', 'create', `v${next}`, ...assets, '--title', `v${next}`, '--notes-file', noteFile], { cwd: root, stdio: 'inherit', windowsHide: true });
   if (r.status !== 0) { console.error('gh release create falló. Artefactos en ' + outDir); process.exit(1); }
   console.log(`\n\x1b[32m✔ Release v${next} publicada en GitHub (${formatDuration(Date.now() - publishStart)} | Total: ${formatDuration(Date.now() - releaseStart)}).\x1b[0m`);
+  process.exit(0);
+}
+
+if (channel === 'public') {
+  step('Resumen de release pública (--channel public)');
+  const summaryPath = path.join(outDir, 'channel-summary.json');
+  fs.writeFileSync(
+    summaryPath,
+    JSON.stringify(
+      {
+        version: next,
+        channel: 'public',
+        updaterEndpoint: channelOpts.publicEndpoint,
+        assetBaseUrl: channelOpts.publicAssetBase,
+        generatedAt: new Date().toISOString(),
+        artifacts: built.map((b) => ({
+          product: b.key,
+          installer: b.assetName,
+          signature: `${b.assetName}.sig`,
+          manifest: 'latest.json',
+          productManifest: `${b.key}-${b.mName}`,
+          assetUrl: b.manifest.platforms['windows-x86_64'].url,
+        })),
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  );
+  console.log(`\n\x1b[32m✔ Artefactos públicos listos en ${outDir} (${formatDuration(Date.now() - releaseStart)}).\x1b[0m`);
+  console.log('Próximos pasos para publicar en CDN / almacenamiento HTTPS:');
+  console.log(`  1. Sube ${built.map((b) => b.assetName).join(', ')}, su archivo .sig y latest.json a: ${channelOpts.publicAssetBase}`);
+  console.log(`  2. Verifica que ${channelOpts.publicEndpoint} sirva el latest.json publicado con HTTPS válido.`);
+  console.log('  3. No se inició el feed local ni se modificó feed/studio/.');
   process.exit(0);
 }
 

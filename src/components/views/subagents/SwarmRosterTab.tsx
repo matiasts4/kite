@@ -419,10 +419,19 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
                       name={member.name}
                       role={member.role}
                       systemRole={member.systemRole}
-                      state={member.failureKind || member.failureMessage ? 'error' : member.state}
+                      state={
+                        member.state === 'killed'
+                          ? 'killed'
+                          : member.failureKind || member.failureMessage
+                            ? 'error'
+                            : member.state
+                      }
                       failureKind={member.failureKind}
                       variant="floating"
-                      animated={isWorking}
+                      animated={
+                        member.state !== 'killed' &&
+                        (isWorking || Boolean(member.failureKind || member.failureMessage))
+                      }
                       size="md"
                       rigSize={64}
                     />

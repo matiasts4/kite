@@ -384,4 +384,91 @@ describe('SwarmPackTerritoryMap', () => {
     });
     expect(screen.getByTestId('swarm-graph-hide-inactive')).toHaveTextContent('Hide inactive');
   });
+
+  it('renders upright Pixel Pack figures in Territory Map and cached SVG sprites in Mentions Constellation with zero PNG or canvas rigs', () => {
+    const richSwarm: SwarmState = {
+      ...baseSwarm,
+      members: [
+        { name: 'tracker', role: 'Explore', state: 'working', channels: ['main'] },
+        { name: 'hunter', role: 'Code', state: 'waiting', channels: ['main'] },
+        { name: 'sentinel', role: 'Review', state: 'waiting', failureKind: 'error', channels: ['main'] },
+      ],
+      posts: [
+        {
+          seq: 1,
+          author: 'coordinator',
+          channel: 'main',
+          text: '@tracker map codebase, @hunter wait, @sentinel review',
+          mentions: ['tracker', 'hunter', 'sentinel'],
+          createdAtUnixMs: 1700000001000,
+        },
+        {
+          seq: 2,
+          author: 'hunter',
+          channel: 'main',
+          text: '[done] Implemented feature cleanly',
+          mentions: ['coordinator'],
+          createdAtUnixMs: 1700000002000,
+        },
+      ],
+      viewJson: {
+        attention: [
+          {
+            id: 'att-1',
+            kind: 'decision',
+            severity: 'high',
+            title: 'Approve migration slice',
+          },
+        ],
+      },
+    };
+
+    const graphData = buildSwarmGraphData(richSwarm.posts, richSwarm.members);
+    render(
+      <SwarmActivityGraph
+        members={richSwarm.members}
+        parentModelLabel="Opus 4.6"
+        graphData={graphData}
+        posts={richSwarm.posts}
+        swarmState={richSwarm}
+      />,
+    );
+
+    const map = screen.getByTestId('swarm-territory-map');
+    expect(map.querySelector('canvas')).toBeNull();
+    expect(map.querySelector('.swarm-territory__wolf-wrap--flip-x')).toBeNull();
+
+    const coordFig = screen
+      .getByTestId('swarm-territory-member-coordinator')
+      .querySelector('[data-testid="pack-pose-figure"]');
+    const trackerFig = screen
+      .getByTestId('swarm-territory-member-tracker')
+      .querySelector('[data-testid="pack-pose-figure"]');
+    const hunterFig = screen
+      .getByTestId('swarm-territory-member-hunter')
+      .querySelector('[data-testid="pack-pose-figure"]');
+    const sentinelFig = screen
+      .getByTestId('swarm-territory-member-sentinel')
+      .querySelector('[data-testid="pack-pose-figure"]');
+
+    expect(coordFig).toHaveAttribute('data-pack-render', 'pixel');
+    expect(coordFig).toHaveAttribute('data-pack-pixel-archetype', 'coordinator');
+    expect(coordFig).toHaveAttribute('data-pack-pixel-state', 'needs_you');
+    expect(trackerFig).toHaveAttribute('data-pack-render', 'pixel');
+    expect(trackerFig).toHaveAttribute('data-pack-pixel-state', 'working');
+    expect(hunterFig).toHaveAttribute('data-pack-pixel-state', 'done');
+    expect(sentinelFig).toHaveAttribute('data-pack-pixel-state', 'issue');
+
+    // Mentions Constellation uses cached data:image/svg+xml Pixel Pack sprites
+    fireEvent.click(screen.getByTestId('swarm-graph-view-mentions'));
+    const topologySvg = screen.getByTestId('swarm-topology-svg');
+    const images = Array.from(topologySvg.querySelectorAll('image'));
+    expect(images.length).toBeGreaterThanOrEqual(4);
+    for (const img of images) {
+      expect(img).toHaveAttribute('data-pack-render', 'pixel');
+      const href = img.getAttribute('href') ?? '';
+      expect(href.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true);
+      expect(href).not.toContain('/assets/pack/');
+    }
+  });
 });

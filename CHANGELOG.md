@@ -6,6 +6,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+> Wave 1–3 Consolidation: Hybrid Gallery Previews, Live `kite-ctx` Monitor, Argos `inspect_thread`, `kite-remote/v2`, Top-Bar & Settings Overhaul, Reactive Background Tasks & Public Release Pipeline
+
+### Added
+- **Hybrid Gallery Previews & `Project Roadmap` Mod**: Added hybrid `.webp`-only `bundle.resources` bundling, the official `Project Roadmap` region mod with 4 bundled WebP previews, and 93 Spotlight preview WebP captures.
+- **Live `kite-ctx` Monitor & Mutable Agent UX**: Redesigned `ContextTab` into a compact 3-block live monitor backed by async `spawn_blocking` `fetch_context_monitor` / `refresh_context_monitor` and debounced `kite:context-monitor-updated` events; added optimistic live updates for mutable agent suggestions and structured `workItemAnswer` metadata rendered as localized synthetic event chips; relocated editable `ModelPricingSection` out of `ContextTab` into `Settings -> Browser`.
+- **Argos Deep Thread Diagnosis & Dual-Layer Explorer Handoffs**: Added Rust `inspect_chat_thread_compact` and workspace-jailed batched `ctx_outline_slices` commands, a voice-safe `<= 450`-token ReAct envelope for `inspect_thread`, reload-persisted dual-layer explorer/delegated-thread handoffs (`findingsSummary` + `actionableDigest` + `<<ccr:HASH>>`) supporting global and Companion-bar scopes, and Realtime/Cascaded `mode`/`tier`/`handoffKey` parity.
+- **Additive `kite-remote/v2` Mobile Parity**: Extended `kite-remote` with bilingual locale sync (`system.bootstrap.locale`, `system.set_locale`, `system.locale_changed`), lightweight `context.summary` + throttled `context.updated`, read-only `roadmap.snapshot` / `project_memory.{context,search}`, fast `thread.load(tailItems, includeSubagentFiles)` / `thread.mark_read` / aggregated `changedFilesSummary` + `thread.summary_updated`, and Voice Mode v2 / Argos RPCs (`voice.realtime.{tool_result,send_text}`, `voice.proactive.resolve`, `voice.proactive_event`).
+- **Reactive Background Tasks & Persistent Watches**: Added SQLite `background_tasks` tracking for watched top-level threads, teammates, terminals, and hidden background processes with `on_each`/`on_all` reactive wakeups, `kite_bg_task`/`watch`/`unwatch` tools, and a compact composer tasks popover.
+- **Browser Pro UX & Instant Dark Startup**: Added instant dark startup windowing, fluid resize handling, Pro embedded browser chrome, and faster CDP actuation control.
+- **Dual-Channel Public Release & Template CDN Pipeline**: Added `--channel local|public` support (`scripts/release-channel.mjs`) with temporary non-mutating Tauri `--config` HTTPS overrides and minisign base64 `.sig` verification, plus `npm run templates:export-cdn` (`scripts/templates/export-cdn-bundle.mjs`) generating verified catalogs, SHA-256 `manifest.json`, and Cloudflare Pages `_headers`.
+
+### Changed
+- **Top-Bar Popovers Overhaul & Settings Consolidation**: Standardized expanded top-bar popovers with semantic Kite Studio CSS tokens, zero-emoji native SVG iconography, and `SelectMenu` controls (`AutoSwitchConfirmCard`); pruned orphaned `AboutTab` and `TelemetryTab` Dead UI while preserving active `RemoteTab` and `SubagentsTab`, fixed legacy `remote`/`about`/`telemetry` redirects, and polished progressive `ChangelogTab` pagination.
+- **Full `kite-ctx` Runtime Adoption**: Routed Swarm posts/wakeups and non-browser thread tool payloads through `cmd_filters`/`SmartCrusher` + `<<ccr:HASH>>` spillover with real `kv_sessions` prefix hits, unblocked shared Project Memory for workspace-bound autonomous agent profiles, and migrated `android_qa.rs` and `browser_cdp.rs` onto `shared_context_engine()`.
+
+### Fixed
+- **3+ Minute Voice Transcription Truncation & Tail Latency**: Added rolling finalized-audio compaction and segment bounds for long streaming STT sessions to prevent 3+ minute truncation and tail latency spikes across desktop and remote voice pipelines.
+- **Core Daemon, SQLite Contention & Orchestration Stability**: Resolved `mcp_http` hub blockers, SQLite audit contention, `ORCH-E2E-01` isolation failures, stale `any_signal` returns on sequential `kite_subagent_wait(children="any")` calls, and stale locale/policy/hub test assertions.
+
+---
+
 ## [0.1.118] - 2026-12-08
 
 > Global Full-Access Agent & Routine Defaults + Approval Gate Fix

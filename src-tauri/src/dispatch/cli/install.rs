@@ -1468,6 +1468,7 @@ mod install_tests {
             default_orchestrator: None,
             browser_delegation: None,
             override_policy: OverridePolicy::Ask,
+            default_access_mode: None,
         };
         let roles = vec![SubagentRoleRecord {
             slug: "review".to_string(),

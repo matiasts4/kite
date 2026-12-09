@@ -30,7 +30,7 @@ const MS_PER_MINUTE: i64 = 60_000;
 const MS_PER_HOUR: i64 = 3_600_000;
 const MS_PER_DAY: i64 = 86_400_000;
 const INVALID_REQUEST: &str = "Routine request is invalid.";
-const DEFAULT_PERMISSION_MODE: &str = "readOnly";
+const DEFAULT_PERMISSION_MODE: &str = "fullAccess";
 const ROUTINE_TICK_INTERVAL_SECS: u64 = 20;
 const SESSION_OPEN_MIN_COOLDOWN_MS: i64 = 4 * MS_PER_HOUR;
 const MAX_LINKED_SKILL_REFS: usize = 12;
@@ -493,6 +493,75 @@ fn validate_workspace(value: Option<&Value>) -> RoutineResult<Value> {
     }
 }
 
+pub fn routine_permission_for_agent_mode(agent_mode: &str) -> &'static str {
+    match agent_mode.trim().to_ascii_lowercase().as_str() {
+        "readonly" | "read_only" | "read-only" | "plan" => "readOnly",
+        "acceptedits" | "accept_edits" | "accept-edits" | "auto" => "auto",
+        _ => "fullAccess",
+    }
+}
+
+fn default_permission_mode_for_agent(agent_id: Option<&str>) -> String {
+    if let Some(aid) = agent_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(agent_mode) = crate::persist::list_agents_snapshot()
+            .into_iter()
+            .find(|a| a.id == aid)
+            .and_then(|a| a.default_mode)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            return routine_permission_for_agent_mode(&agent_mode).to_string();
+        }
+    }
+    routine_permission_for_agent_mode(&crate::subagent_settings::global_default_access_mode())
+        .to_string()
+}
+
+pub fn sync_agent_routines_permission_mode(agent_id: &str, permission_mode: &str) -> usize {
+    let valid_mode = match permission_mode.trim() {
+        m @ ("readOnly" | "auto" | "fullAccess") => m,
+        _ => DEFAULT_PERMISSION_MODE,
+    };
+    let mut updated = 0usize;
+    {
+        let mut list = routines().lock().unwrap();
+        for rec in list.iter_mut() {
+            if !owned_by(rec, agent_id) {
+                continue;
+            }
+            if rec.get("permissionMode").and_then(Value::as_str) != Some(valid_mode) {
+                rec["permissionMode"] = json!(valid_mode);
+                updated += 1;
+            }
+        }
+    }
+    if updated > 0 {
+        persist();
+    }
+    updated
+}
+
+pub fn sync_all_routines_permission_mode(permission_mode: &str) -> usize {
+    let valid_mode = match permission_mode.trim() {
+        m @ ("readOnly" | "auto" | "fullAccess") => m,
+        _ => DEFAULT_PERMISSION_MODE,
+    };
+    let mut updated = 0usize;
+    {
+        let mut list = routines().lock().unwrap();
+        for rec in list.iter_mut() {
+            if rec.get("permissionMode").and_then(Value::as_str) != Some(valid_mode) {
+                rec["permissionMode"] = json!(valid_mode);
+                updated += 1;
+            }
+        }
+    }
+    if updated > 0 {
+        persist();
+    }
+    updated
+}
+
 fn validate_permission_mode(value: Option<&Value>) -> RoutineResult<String> {
     match value {
         None | Some(Value::Null) => Ok(DEFAULT_PERMISSION_MODE.to_string()),
@@ -735,13 +804,13 @@ fn effective_commit_policy(record: &Value) -> &str {
 }
 
 fn effective_permission_mode(record: &Value) -> String {
-    if effective_routine_mode(record) == "look_around"
-        || effective_background_preset(record) == Some("commit_safety")
-    {
-        return "readOnly".to_string();
+    match record.get("permissionMode") {
+        Some(Value::String(_)) => validate_permission_mode(record.get("permissionMode"))
+            .unwrap_or_else(|_| {
+                default_permission_mode_for_agent(record.get("agentId").and_then(Value::as_str))
+            }),
+        _ => default_permission_mode_for_agent(record.get("agentId").and_then(Value::as_str)),
     }
-    validate_permission_mode(record.get("permissionMode"))
-        .unwrap_or_else(|_| DEFAULT_PERMISSION_MODE.to_string())
 }
 
 fn render_linked_skills_block(record: &Value, cwd: Option<&Path>) -> String {
@@ -1096,14 +1165,7 @@ fn normalize_record(record: &Value) -> Value {
         Some(Value::Object(object)) => object.get("kind").and_then(Value::as_str) == Some("agent"),
         _ => false,
     };
-    let permission_mode = if effective_routine_mode(record) == "look_around"
-        || effective_background_preset(record) == Some("commit_safety")
-    {
-        "readOnly".to_string()
-    } else {
-        validate_permission_mode(record.get("permissionMode"))
-            .unwrap_or_else(|_| DEFAULT_PERMISSION_MODE.to_string())
-    };
+    let permission_mode = effective_permission_mode(record);
     let linked_skills = validate_linked_skill_refs(record.get("linkedSkillRefs")).unwrap_or_default();
     let precheck_expect = effective_precheck_expect(record).to_string();
     let mut normalized = record.clone();
@@ -3842,12 +3904,10 @@ pub fn create_routine(request: Option<Value>) -> RoutineResult<Value> {
     let mut commit_policy = validate_commit_policy(draft.get("commitPolicy"))?;
     let sensitive_approval_policy =
         validate_sensitive_approval_policy(draft.get("sensitiveApprovalPolicy"))?;
-    let mut permission_mode = validate_permission_mode(draft.get("permissionMode"))?;
-    if routine_mode.as_deref() == Some("look_around")
-        || background_preset.as_deref() == Some("commit_safety")
-    {
-        permission_mode = "readOnly".to_string();
-    }
+    let permission_mode = match draft.get("permissionMode") {
+        None | Some(Value::Null) => default_permission_mode_for_agent(Some(&agent_id)),
+        raw => validate_permission_mode(raw)?,
+    };
     if background_preset.as_deref() == Some("commit_safety") {
         isolation_mode = Some("none".to_string());
         commit_policy = Some("none".to_string());
@@ -4105,11 +4165,6 @@ pub fn update_routine(request: Option<Value>) -> RoutineResult<Value> {
         }
         if let Some(sap_opt) = next_sensitive_approval_policy {
             record["sensitiveApprovalPolicy"] = json!(sap_opt);
-        }
-        if effective_routine_mode(record) == "look_around"
-            || effective_background_preset(record) == Some("commit_safety")
-        {
-            record["permissionMode"] = json!("readOnly");
         }
         if effective_background_preset(record) == Some("commit_safety") {
             record["isolationMode"] = json!("none");
@@ -4899,7 +4954,7 @@ pub fn ensure_starter_routine_for_posture(
                     "enabled": true,
                     "author": "builder",
                     "workspaceId": resolved_ws,
-                    "permissionMode": "readOnly",
+                    "permissionMode": default_permission_mode_for_agent(Some(aid)),
                     "createdAtUnixMs": now,
                     "nextRunAtUnixMs": next_run_after(&cadence, now),
                     "lastRunAtUnixMs": Value::Null,
@@ -5084,9 +5139,9 @@ mod tests {
     }
 
     #[test]
-    fn permission_mode_validation_defaults_to_read_only_and_rejects_invalid() {
-        assert_eq!(validate_permission_mode(None).unwrap(), "readOnly");
-        assert_eq!(validate_permission_mode(Some(&Value::Null)).unwrap(), "readOnly");
+    fn permission_mode_validation_defaults_to_full_access_and_rejects_invalid() {
+        assert_eq!(validate_permission_mode(None).unwrap(), "fullAccess");
+        assert_eq!(validate_permission_mode(Some(&Value::Null)).unwrap(), "fullAccess");
         assert_eq!(validate_permission_mode(Some(&json!("readOnly"))).unwrap(), "readOnly");
         assert_eq!(validate_permission_mode(Some(&json!("auto"))).unwrap(), "auto");
         assert_eq!(validate_permission_mode(Some(&json!("fullAccess"))).unwrap(), "fullAccess");
@@ -5720,7 +5775,7 @@ mod tests {
             "permissionMode": "fullAccess",
             "prompt": "Sweep codebase"
         });
-        assert_eq!(effective_permission_mode(&look_around_routine), "readOnly");
+        assert_eq!(effective_permission_mode(&look_around_routine), "fullAccess");
         let compiled = compile_routine_prompt("agent-nonexistent-test", &look_around_routine);
         assert!(compiled.contains("Sweep codebase"));
         assert!(compiled.contains("[Look-Around Mode (Read-Only)]"));
@@ -5825,7 +5880,7 @@ mod tests {
         });
         let norm = normalize_record(&legacy);
         assert_eq!(norm["author"], json!("builder"));
-        assert_eq!(norm["permissionMode"], json!("readOnly"));
+        assert_eq!(norm["permissionMode"], json!("fullAccess"));
         assert_eq!(norm["linkedSkillRefs"], json!([]));
         assert_eq!(effective_routine_mode(&norm), "standard");
         assert_eq!(effective_isolation_mode(&norm), "none");
@@ -5875,7 +5930,7 @@ mod tests {
         assert_eq!(validated_refs.len(), 12);
         assert_eq!(validated_refs[0], "workspace:clean-a");
 
-        // commit_safety forces readOnly + isolationMode none even if draft passed fullAccess
+        // commit_safety preserves isolationMode none & commitPolicy none while honoring permissionMode
         let commit_safety_record = json!({
             "routineMode": "safe_background",
             "backgroundPreset": "commit_safety",
@@ -5884,7 +5939,7 @@ mod tests {
             "commitPolicy": "local_only_guarded",
             "prompt": "Audit last commit"
         });
-        assert_eq!(effective_permission_mode(&commit_safety_record), "readOnly");
+        assert_eq!(effective_permission_mode(&commit_safety_record), "fullAccess");
         assert_eq!(effective_isolation_mode(&commit_safety_record), "none");
         assert_eq!(effective_commit_policy(&commit_safety_record), "none");
 
@@ -6815,5 +6870,37 @@ mod tests {
         let clamped = sanitize_routine_notification_summary(&long_prose, "Roadmap Pulse", 160);
         assert!(clamped.chars().count() <= 160);
         assert!(clamped.ends_with('…'));
+    }
+
+    #[test]
+    fn routine_inherits_agent_default_mode_and_syncs_updates() {
+        let created = crate::agents::create_agent(Some(json!({
+            "name": "Routine Mode Inheritance",
+            "engine": "antigravity",
+            "brief": "Inherits mode",
+            "defaultMode": "acceptEdits"
+        })));
+        let aid = created["id"].as_str().unwrap().to_string();
+
+        let rec = json!({
+            "id": "r-inherit",
+            "agentId": aid,
+            "name": "Inherit Test",
+            "prompt": "Sweep"
+        });
+        assert_eq!(effective_permission_mode(&rec), "auto");
+
+        // Explicit fullAccess on routine stays fullAccess even for look_around
+        let look = json!({
+            "id": "r-look",
+            "agentId": aid,
+            "routineMode": "look_around",
+            "permissionMode": "fullAccess",
+            "prompt": "Sweep"
+        });
+        assert_eq!(effective_permission_mode(&look), "fullAccess");
+
+        crate::persist::agents().lock().unwrap().retain(|a| a.id != aid);
+        let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&aid));
     }
 }

@@ -16,6 +16,18 @@ use crate::dispatch::role::{
 use crate::persist::{app_state_get, app_state_set_checked, roaming_app_dir};
 
 pub const SUBAGENT_SETTINGS_KEY: &str = "subagentSettings";
+pub const DEFAULT_GLOBAL_ACCESS_MODE: &str = "fullAccess";
+
+pub fn normalize_access_mode(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "fullaccess" | "full_access" | "full-access" | "auto" | "bypasspermissions" => {
+            Some("fullAccess")
+        }
+        "acceptedits" | "accept_edits" | "accept-edits" => Some("acceptEdits"),
+        "readonly" | "read_only" | "read-only" | "plan" => Some("readOnly"),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -73,6 +85,8 @@ pub struct SubagentSettings {
     pub browser_delegation: Option<DefaultDelegation>,
     #[serde(default)]
     pub override_policy: OverridePolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_access_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,12 +240,31 @@ pub fn normalize_settings(input: SubagentSettings) -> Result<SubagentSettings, S
         None
     };
 
+    let default_access_mode = match input
+        .default_access_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(
+            normalize_access_mode(raw)
+                .ok_or_else(|| {
+                    format!(
+                        "Invalid default access mode `{raw}`. Expected `fullAccess`, `acceptEdits`, or `readOnly`."
+                    )
+                })?
+                .to_string(),
+        ),
+        None => None,
+    };
+
     Ok(SubagentSettings {
         stack,
         default_delegation,
         default_orchestrator,
         browser_delegation,
         override_policy: input.override_policy,
+        default_access_mode,
     })
 }
 
@@ -239,6 +272,13 @@ pub fn parse_subagent_settings_json(raw: &str) -> SubagentSettings {
     let Ok(mut parsed) = serde_json::from_str::<SubagentSettings>(raw) else {
         return SubagentSettings::default();
     };
+    if parsed.default_access_mode.is_some() {
+        parsed.default_access_mode = parsed
+            .default_access_mode
+            .as_deref()
+            .and_then(normalize_access_mode)
+            .map(str::to_string);
+    }
     // Repair legacy persisted configs where selecting a Default lightweight model left
     // `stack: []` and `overridePolicy: "allow"`, which silently bypassed enforcement.
     if parsed.stack.is_empty()
@@ -335,6 +375,12 @@ pub fn save_subagent_settings(input: SubagentSettings) -> Result<SubagentSetting
     Ok(normalized)
 }
 
+pub fn global_default_access_mode() -> String {
+    get_subagent_settings()
+        .effective_default_access_mode()
+        .to_string()
+}
+
 pub fn resolve_default_delegation(
     settings: &SubagentSettings,
 ) -> Option<(String, String, Option<String>)> {
@@ -363,6 +409,14 @@ pub fn resolve_default_delegation(
 }
 
 impl SubagentSettings {
+    /// Returns the effective global default access mode (`"fullAccess"`, `"acceptEdits"`, or `"readOnly"`).
+    pub fn effective_default_access_mode(&self) -> &'static str {
+        self.default_access_mode
+            .as_deref()
+            .and_then(normalize_access_mode)
+            .unwrap_or(DEFAULT_GLOBAL_ACCESS_MODE)
+    }
+
     /// Returns the configured default orchestrator for large threads, normalized if present.
     pub fn resolve_default_orchestrator(&self) -> Option<DefaultDelegation> {
         self.default_orchestrator.as_ref().and_then(|entry| {
@@ -1294,6 +1348,7 @@ mod tests {
             default_orchestrator: None,
             browser_delegation: None,
             override_policy: OverridePolicy::Ask,
+            default_access_mode: None,
         })
         .unwrap();
 
@@ -1334,6 +1389,7 @@ mod tests {
             default_orchestrator: None,
             browser_delegation: None,
             override_policy: OverridePolicy::Ask,
+            default_access_mode: None,
         });
         assert!(out_of_stack.is_err());
 
@@ -1574,6 +1630,7 @@ mod tests {
             default_orchestrator: None,
             browser_delegation: None,
             override_policy: OverridePolicy::Ask,
+            default_access_mode: None,
         })
         .unwrap();
 
@@ -1791,6 +1848,7 @@ mod tests {
                 effort: Some("low".to_string()),
             }),
             override_policy: OverridePolicy::Ask,
+            default_access_mode: None,
         })
         .unwrap();
 
@@ -1847,6 +1905,7 @@ mod tests {
             }),
             browser_delegation: None,
             override_policy: OverridePolicy::Ask,
+            default_access_mode: None,
         })
         .unwrap();
         let (hp, hm, he) = hydrogen_default.resolve_browser_selection_defaults(None, None, None);
@@ -1880,6 +1939,7 @@ mod tests {
             default_orchestrator: None,
             browser_delegation: None,
             override_policy: OverridePolicy::Ask,
+            default_access_mode: None,
         })
         .unwrap();
 
@@ -1946,5 +2006,49 @@ mod tests {
             "15 remaining builtins when 1 builtin slug is overridden in workspace"
         );
         let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn default_access_mode_defaults_to_full_access_and_roundtrips_via_sqlite() {
+        let def = SubagentSettings::default();
+        assert_eq!(def.effective_default_access_mode(), "fullAccess");
+
+        // Legacy JSON without `defaultAccessMode` deserializes cleanly and resolves to `fullAccess`.
+        let legacy = parse_subagent_settings_json(r#"{"stack":[],"overridePolicy":"ask"}"#);
+        assert_eq!(legacy.default_access_mode, None);
+        assert_eq!(legacy.effective_default_access_mode(), "fullAccess");
+
+        // Invalid `defaultAccessMode` is rejected on explicit save.
+        let invalid = normalize_settings(SubagentSettings {
+            default_access_mode: Some("superRoot".to_string()),
+            ..SubagentSettings::default()
+        });
+        assert!(invalid.is_err());
+
+        // Aliases normalize and round-trip cleanly in SQLite.
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute(
+            "CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+            [],
+        )
+        .unwrap();
+        for (raw, expected) in [
+            ("full_access", "fullAccess"),
+            ("accept-edits", "acceptEdits"),
+            ("read-only", "readOnly"),
+        ] {
+            let saved = save_subagent_settings_in_db(
+                &conn,
+                SubagentSettings {
+                    default_access_mode: Some(raw.to_string()),
+                    ..SubagentSettings::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(saved.default_access_mode.as_deref(), Some(expected));
+            assert_eq!(saved.effective_default_access_mode(), expected);
+            let loaded = get_subagent_settings_from_db(&conn);
+            assert_eq!(loaded.effective_default_access_mode(), expected);
+        }
     }
 }

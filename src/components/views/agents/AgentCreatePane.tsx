@@ -102,7 +102,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
   const [engine, setEngine] = useState(() => initialTemplateDraft?.engine ?? 'antigravity');
   const [defaultModel, setDefaultModel] = useState<string | null>(null);
   const [defaultMode, setDefaultMode] = useState<string | null>(
-    () => initialTemplateDraft?.template.defaultMode ?? null,
+    () => initialTemplateDraft?.template.defaultMode ?? 'fullAccess',
   );
   const [proactivePosture, setProactivePosture] = useState<ProactivePosture>(
     () => initialTemplateDraft?.template.proactivePosture ?? 'on_demand',
@@ -150,7 +150,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
       setName(resolveTemplateDraftName(agentsRef.current, initialTemplateDraft));
       setPurpose(initialTemplateDraft.template.brief);
       setEngine(initialTemplateDraft.engine);
-      setDefaultMode(initialTemplateDraft.template.defaultMode ?? null);
+      setDefaultMode(initialTemplateDraft.template.defaultMode ?? 'fullAccess');
       setProactivePosture(initialTemplateDraft.template.proactivePosture ?? 'on_demand');
       setError(null);
       setCreateMode('custom');
@@ -324,7 +324,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
     setName(resolveTemplateDraftName(agents, payload));
     setPurpose(payload.template.brief);
     setEngine(payload.engine);
-    setDefaultMode(payload.template.defaultMode ?? null);
+    setDefaultMode(payload.template.defaultMode ?? 'fullAccess');
     setProactivePosture(payload.template.proactivePosture ?? 'on_demand');
     setError(null);
     setCreateMode('custom');

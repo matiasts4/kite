@@ -6,6 +6,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.118] - 2026-12-08
+
+> Global Full-Access Agent & Routine Defaults + Approval Gate Fix
+
+### Added
+- Add global defaultAccessMode setting (default fullAccess) in Settings -> Subagents with one-click propagation to existing agents, routines, and idle threads plus EN/ES localization
+
+### Changed
+- Default new agents, curated agent templates, and routines to fullAccess, remove forced readOnly locks on look_around and commit_safety routines while preserving commit_safety isolation and commit policies, and propagate agent defaultMode changes to child routines
+
+### Fixed
+- Add idempotent one-time SQLite migration (migrate_agents_routines_full_access_v1) to upgrade existing readOnly agents, routines, and idle threads to fullAccess and clear stale waiting_approval runs
+- Eliminate false-positive read-only shell pipeline and fullAccess routine approval stalls across sensitive_guard and pipeline runtime while keeping hard safety vetos enforced
+
+### Security
+- Harden sensitive_guard shell inspection against flag/redirection .env reads, compound subexpression bypasses, and Windows backslash or PowerShell call-operator git.exe dangerous commands
+
+---
+
 ## [0.1.116] - 2026-12-08
 
 > Agent Transcript Hygiene, 3-Up Proposals & Clean Routine Toasts

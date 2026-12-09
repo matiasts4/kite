@@ -10,6 +10,7 @@ import {
   saveSubagentSettings,
   type ChatProviderModelOption,
   type DiscoveredSubagentProvider,
+  type GlobalDefaultAccessMode,
   type RuntimeResourceSettings,
   type SaveSubagentRoleInput,
   type SubagentOverridePolicy,
@@ -99,6 +100,7 @@ export const SubagentsTab: React.FC = () => {
         defaultOrchestrator: null,
         browserDelegation: null,
         overridePolicy: 'ask',
+        defaultAccessMode: 'fullAccess',
       }
   );
   const [providers, setProviders] = useState<DiscoveredSubagentProvider[]>(
@@ -110,6 +112,7 @@ export const SubagentsTab: React.FC = () => {
   );
   const [loading, setLoading] = useState(() => cachedSnapshot === null);
   const [saving, setSaving] = useState(false);
+  const [appliedAccessStatus, setAppliedAccessStatus] = useState<string | null>(null);
   const [runtimeSettings, setRuntimeSettings] = useState<RuntimeResourceSettings>(
     () => cachedRuntimeSettings ?? DEFAULT_RUNTIME_RESOURCE_SETTINGS
   );
@@ -282,12 +285,32 @@ export const SubagentsTab: React.FC = () => {
   }, [orchestratorProvider, loadCatalogModels]);
 
   const persistSettings = useCallback(
-    async (next: SubagentSettings) => {
+    async (
+      next: SubagentSettings,
+      opts?: { applyAccessModeToExisting?: boolean }
+    ) => {
       setSaving(true);
       setError(null);
+      setAppliedAccessStatus(null);
       try {
-        const snap = await saveSubagentSettings(next, { workspacePath });
+        const snap = await saveSubagentSettings(next, {
+          workspacePath,
+          ...(opts?.applyAccessModeToExisting ? { applyAccessModeToExisting: true } : {}),
+        });
         applySnapshot(snap);
+        if (opts?.applyAccessModeToExisting && snap.appliedCounts) {
+          setAppliedAccessStatus(
+            translate(
+              settingsRuntimeMessages,
+              'subagentsApplyAccessExistingDone',
+              {
+                agents: snap.appliedCounts.agentsUpdated,
+                routines: snap.appliedCounts.routinesUpdated,
+                threads: snap.appliedCounts.threadsUpdated,
+              }
+            )
+          );
+        }
         if (typeof window !== 'undefined') {
           window.dispatchEvent(
             new CustomEvent('kite:subagent-settings-changed', { detail: snap.settings })
@@ -324,6 +347,21 @@ export const SubagentsTab: React.FC = () => {
   const handlePolicyChange = (policy: SubagentOverridePolicy) => {
     if (policy === settings.overridePolicy || saving) return;
     void persistSettings({ ...settings, overridePolicy: policy });
+  };
+
+  const activeAccessMode: GlobalDefaultAccessMode = settings.defaultAccessMode ?? 'fullAccess';
+
+  const handleAccessModeChange = (mode: GlobalDefaultAccessMode) => {
+    if (mode === activeAccessMode || saving) return;
+    void persistSettings({ ...settings, defaultAccessMode: mode });
+  };
+
+  const handleApplyAccessModeToExisting = () => {
+    if (saving) return;
+    void persistSettings(
+      { ...settings, defaultAccessMode: activeAccessMode },
+      { applyAccessModeToExisting: true }
+    );
   };
 
   const resolvedModelInput =
@@ -612,6 +650,33 @@ export const SubagentsTab: React.FC = () => {
     [t]
   );
 
+  const accessModeOptions = useMemo<
+    Array<{
+      id: GlobalDefaultAccessMode;
+      label: string;
+      description: string;
+    }>
+  >(
+    () => [
+      {
+        id: 'fullAccess',
+        label: t('subagentsAccessFullLabel'),
+        description: t('subagentsAccessFullDesc'),
+      },
+      {
+        id: 'acceptEdits',
+        label: t('subagentsAccessAcceptEditsLabel'),
+        description: t('subagentsAccessAcceptEditsDesc'),
+      },
+      {
+        id: 'readOnly',
+        label: t('subagentsAccessReadOnlyLabel'),
+        description: t('subagentsAccessReadOnlyDesc'),
+      },
+    ],
+    [t]
+  );
+
   const providerRows: SelectMenuRow[] = useMemo(
     () =>
       providers.map((p) => ({
@@ -793,6 +858,9 @@ export const SubagentsTab: React.FC = () => {
   const activePolicyMeta =
     policyOptions.find((opt) => opt.id === settings.overridePolicy) ?? policyOptions[0];
 
+  const activeAccessMeta =
+    accessModeOptions.find((opt) => opt.id === activeAccessMode) ?? accessModeOptions[0];
+
   const roleProviderRows: SelectMenuRow[] = useMemo(
     () => [
       {
@@ -880,6 +948,43 @@ export const SubagentsTab: React.FC = () => {
                   </button>
                 ))}
               </fieldset>
+            </div>
+          </div>
+
+          <div className="ui-card__row settings-row">
+            <div className="settings-row__copy">
+              <h3 className="settings-row__title">{t('subagentsDefaultAccessTitle')}</h3>
+              <p>{activeAccessMeta.description}</p>
+              {appliedAccessStatus && (
+                <p className="settings-note">{appliedAccessStatus}</p>
+              )}
+            </div>
+            <div className="settings-row__control subagent-settings__access-controls">
+              <fieldset aria-label={t('subagentsDefaultAccessTitle')} className="ui-segmented">
+                {accessModeOptions.map((option) => (
+                  <button
+                    key={option.id}
+                    type="button"
+                    aria-pressed={activeAccessMode === option.id}
+                    className="ui-segmented__item"
+                    disabled={saving || loading}
+                    onClick={() => handleAccessModeChange(option.id)}
+                  >
+                    {activeAccessMode === option.id && (
+                      <SegmentedIndicator group="settings-subagents-access-mode" />
+                    )}
+                    <span>{option.label}</span>
+                  </button>
+                ))}
+              </fieldset>
+              <button
+                type="button"
+                className="ghost-button"
+                disabled={saving || loading}
+                onClick={handleApplyAccessModeToExisting}
+              >
+                {t('subagentsApplyAccessExistingBtn')}
+              </button>
             </div>
           </div>
 

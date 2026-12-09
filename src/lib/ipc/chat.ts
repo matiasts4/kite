@@ -753,12 +753,15 @@ export interface DefaultSubagentDelegation {
   effort?: string | null;
 }
 
+export type GlobalDefaultAccessMode = 'fullAccess' | 'acceptEdits' | 'readOnly';
+
 export interface SubagentSettings {
   stack: SubagentStackEntry[];
   defaultDelegation?: DefaultSubagentDelegation | null;
   defaultOrchestrator?: DefaultSubagentDelegation | null;
   browserDelegation?: DefaultSubagentDelegation | null;
   overridePolicy: SubagentOverridePolicy;
+  defaultAccessMode?: GlobalDefaultAccessMode | null;
 }
 
 export interface DiscoveredSubagentProvider {
@@ -804,6 +807,11 @@ export interface SubagentSettingsSnapshot {
   providers: DiscoveredSubagentProvider[];
   roles: SubagentRoleRecord[];
   workspacePath?: string | null;
+  appliedCounts?: {
+    agentsUpdated: number;
+    routinesUpdated: number;
+    threadsUpdated: number;
+  };
 }
 
 export interface ChatProviderModelOption {
@@ -979,7 +987,11 @@ export async function getSubagentSettings(params?: {
 
 export async function saveSubagentSettings(
   settings: SubagentSettings,
-  params?: { workspacePath?: string | null; workspaceId?: string | null }
+  params?: {
+    workspacePath?: string | null;
+    workspaceId?: string | null;
+    applyAccessModeToExisting?: boolean;
+  }
 ): Promise<SubagentSettingsSnapshot> {
   const res = await invokeCommand<{
     ok?: boolean;
@@ -988,10 +1000,16 @@ export async function saveSubagentSettings(
     providers?: DiscoveredSubagentProvider[];
     roles?: SubagentRoleRecord[];
     workspacePath?: string | null;
+    appliedCounts?: {
+      agentsUpdated: number;
+      routinesUpdated: number;
+      threadsUpdated: number;
+    };
   }>('save_subagent_settings', {
     settings,
     workspacePath: params?.workspacePath ?? null,
     workspaceId: params?.workspaceId ?? null,
+    ...(params?.applyAccessModeToExisting ? { applyAccessModeToExisting: true } : {}),
   });
   const unwrapped = unwrapSubagentCommandResult(res, 'Failed to save subagent settings');
   return {
@@ -999,6 +1017,7 @@ export async function saveSubagentSettings(
     providers: Array.isArray(unwrapped.providers) ? unwrapped.providers : [],
     roles: Array.isArray(unwrapped.roles) ? unwrapped.roles : [],
     workspacePath: unwrapped.workspacePath ?? null,
+    ...(unwrapped.appliedCounts ? { appliedCounts: unwrapped.appliedCounts } : {}),
   };
 }
 

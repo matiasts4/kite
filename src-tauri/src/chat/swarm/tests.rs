@@ -856,6 +856,7 @@ fn swarm_add_injects_role_body_and_model_switch_enforces_stack_policy() {
         default_orchestrator: None,
         browser_delegation: None,
         override_policy: OverridePolicy::Ask,
+        default_access_mode: None,
     };
 
     assert!(execute_swarm_model_with_settings(
@@ -2159,6 +2160,7 @@ fn bounded_one_time_quota_auto_failover_switches_and_resumes_once() {
         default_orchestrator: None,
         browser_delegation: None,
         override_policy: OverridePolicy::Allow,
+        default_access_mode: None,
     };
 
     // First quota failure -> auto-failover to codex/gpt-5.3-codex and resume once.

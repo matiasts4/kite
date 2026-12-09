@@ -156,7 +156,11 @@ describe('SubagentsTab', () => {
           ...state,
           settings: structuredClone(args?.settings ?? state.settings),
         };
-        return structuredClone(state);
+        const res: Record<string, any> = structuredClone(state);
+        if (args?.applyAccessModeToExisting) {
+          res.appliedCounts = { agentsUpdated: 5, routinesUpdated: 6, threadsUpdated: 3 };
+        }
+        return res;
       }
       if (cmd === 'save_subagent_role') {
         const nextRole = {
@@ -562,5 +566,40 @@ describe('SubagentsTab', () => {
     });
 
     expect(await screen.findByText('Delegation policy & default model')).toBeInTheDocument();
+  });
+
+  it('persists global default access mode and applies it to existing agents and routines', async () => {
+    const user = userEvent.setup();
+    render(<SubagentsTab />);
+
+    const accessGroup = await screen.findByRole('group', {
+      name: 'Default agent & routine access mode',
+    });
+    expect(within(accessGroup).getByRole('button', { name: 'Full access' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+
+    await user.click(within(accessGroup).getByRole('button', { name: 'Accept edits' }));
+    await waitFor(() => {
+      expect(state.settings.defaultAccessMode).toBe('acceptEdits');
+    });
+
+    await user.click(within(accessGroup).getByRole('button', { name: 'Full access' }));
+    await waitFor(() => {
+      expect(state.settings.defaultAccessMode).toBe('fullAccess');
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Apply to all agents & routines' }));
+    expect(
+      await screen.findByText('Applied to 5 agents, 6 routines, and 3 threads.')
+    ).toBeInTheDocument();
+    expect(mockInvoke).toHaveBeenCalledWith(
+      'save_subagent_settings',
+      expect.objectContaining({
+        applyAccessModeToExisting: true,
+        settings: expect.objectContaining({ defaultAccessMode: 'fullAccess' }),
+      })
+    );
   });
 });

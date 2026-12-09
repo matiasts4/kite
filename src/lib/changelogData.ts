@@ -19,6 +19,34 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.118',
+    tag: 'v0.1.118',
+    date: 'Dec 8, 2026',
+    title: 'Global Full-Access Agent & Routine Defaults + Approval Gate Fix',
+    items: [
+      {
+        kind: 'added',
+        description: 'Add global defaultAccessMode setting (default fullAccess) in Settings -> Subagents with one-click propagation to existing agents, routines, and idle threads plus EN/ES localization',
+      },
+      {
+        kind: 'changed',
+        description: 'Default new agents, curated agent templates, and routines to fullAccess, remove forced readOnly locks on look_around and commit_safety routines while preserving commit_safety isolation and commit policies, and propagate agent defaultMode changes to child routines',
+      },
+      {
+        kind: 'fixed',
+        description: 'Add idempotent one-time SQLite migration (migrate_agents_routines_full_access_v1) to upgrade existing readOnly agents, routines, and idle threads to fullAccess and clear stale waiting_approval runs',
+      },
+      {
+        kind: 'fixed',
+        description: 'Eliminate false-positive read-only shell pipeline and fullAccess routine approval stalls across sensitive_guard and pipeline runtime while keeping hard safety vetos enforced',
+      },
+      {
+        kind: 'security',
+        description: 'Harden sensitive_guard shell inspection against flag/redirection .env reads, compound subexpression bypasses, and Windows backslash or PowerShell call-operator git.exe dangerous commands',
+      },
+    ],
+  },
+  {
     version: '0.1.117',
     tag: 'v0.1.117',
     date: 'Dec 8, 2026',

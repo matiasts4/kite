@@ -1981,4 +1981,142 @@ fn resolve_dock_owner_thread_id_walks_subagent_swarm_and_side_chat_ancestry() {
     assert_eq!(resolve("cycle-a"), "cycle-b");
 }
 
+#[test]
+fn test_migrate_agents_routines_full_access_v1() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    configure_sqlite_pragmas(&conn).unwrap();
+    conn.execute_batch(SCHEMA_SQL).unwrap();
+
+    conn.execute(
+        "INSERT INTO agents (id, name, engine, purpose, brief, created_at_unix_ms, pinned, sort_order, default_mode)
+         VALUES ('ag-ro', 'Ship Guard', 'antigravity', 'Audit', 'Audit', 100, 0, 0, 'acceptEdits'),
+                ('ag-null', 'Legacy Agent', 'antigravity', 'Run', 'Run', 100, 0, 1, NULL)",
+        [],
+    )
+    .unwrap();
+
+    conn.execute(
+        "INSERT INTO routines (id, data, enabled, last_run_at_unix_ms) VALUES
+         ('rt-ro', ?1, 1, NULL),
+         ('rt-wait', ?2, 1, NULL)",
+        params![
+            serde_json::to_string(&json!({
+                "id": "rt-ro",
+                "agentId": "ag-ro",
+                "routineMode": "look_around",
+                "permissionMode": "readOnly"
+            }))
+            .unwrap(),
+            serde_json::to_string(&json!({
+                "id": "rt-wait",
+                "agentId": "ag-ro",
+                "permissionMode": "auto",
+                "lastRunStatus": "waiting_approval",
+                "pendingApprovalItemId": "item-stale"
+            }))
+            .unwrap()
+        ],
+    )
+    .unwrap();
+
+    conn.execute(
+        "INSERT INTO routine_runs (run_id, routine_id, agent_id, trigger_kind, status, started_at_unix_ms, thread_id)
+         VALUES ('run-wait', 'rt-wait', 'ag-ro', 'on_git_commit', 'waiting_approval', 500, 'th-idle-agent')",
+        [],
+    )
+    .unwrap();
+
+    conn.execute(
+        "INSERT INTO threads (id, data, created_at_unix_ms, updated_at_unix_ms) VALUES
+         ('th-idle-agent', ?1, 100, 200),
+         ('th-run-agent', ?2, 100, 200),
+         ('th-user-chat', ?3, 100, 200)",
+        params![
+            serde_json::to_string(&json!({
+                "id": "th-idle-agent",
+                "profileId": "ag-ro",
+                "routineId": "rt-ro",
+                "status": "idle",
+                "mode": "readOnly"
+            }))
+            .unwrap(),
+            serde_json::to_string(&json!({
+                "id": "th-run-agent",
+                "profileId": "ag-ro",
+                "status": "running",
+                "mode": "acceptEdits"
+            }))
+            .unwrap(),
+            serde_json::to_string(&json!({
+                "id": "th-user-chat",
+                "status": "idle",
+                "mode": "readOnly"
+            }))
+            .unwrap()
+        ],
+    )
+    .unwrap();
+
+    let ran = migrate_agents_routines_full_access_v1(&mut conn).unwrap();
+    assert!(ran, "first migration run should execute");
+    assert_eq!(app_value(&conn, AGENTS_ROUTINES_FULL_ACCESS_MIGRATED_KEY), "1");
+
+    let ag_ro_mode: String = conn
+        .query_row("SELECT default_mode FROM agents WHERE id = 'ag-ro'", [], |r| r.get(0))
+        .unwrap();
+    let ag_null_mode: String = conn
+        .query_row("SELECT default_mode FROM agents WHERE id = 'ag-null'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(ag_ro_mode, "fullAccess");
+    assert_eq!(ag_null_mode, "fullAccess");
+
+    let rt_ro_json: Value = serde_json::from_str(
+        &conn
+            .query_row("SELECT data FROM routines WHERE id = 'rt-ro'", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(rt_ro_json["permissionMode"], "fullAccess");
+
+    let rt_wait_json: Value = serde_json::from_str(
+        &conn
+            .query_row("SELECT data FROM routines WHERE id = 'rt-wait'", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(rt_wait_json["permissionMode"], "fullAccess");
+    assert_eq!(rt_wait_json["lastRunStatus"], Value::Null);
+    assert_eq!(rt_wait_json["pendingApprovalItemId"], Value::Null);
+
+    let run_status: String = conn
+        .query_row(
+            "SELECT status FROM routine_runs WHERE run_id = 'run-wait'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(run_status, "canceled");
+
+    let th_idle = find_thread_from_conn(&conn, "th-idle-agent").unwrap();
+    let th_run = find_thread_from_conn(&conn, "th-run-agent").unwrap();
+    let th_user = find_thread_from_conn(&conn, "th-user-chat").unwrap();
+    assert_eq!(th_idle["mode"], "fullAccess");
+    assert_eq!(th_run["mode"], "acceptEdits", "active running thread should not be rewritten mid-turn");
+    assert_eq!(th_user["mode"], "readOnly", "non-agent user chat should stay untouched");
+
+    // User subsequently flips agent back to readOnly; second startup migration must be a no-op.
+    conn.execute("UPDATE agents SET default_mode = 'readOnly' WHERE id = 'ag-ro'", [])
+        .unwrap();
+    let ran_again = migrate_agents_routines_full_access_v1(&mut conn).unwrap();
+    assert!(!ran_again);
+    let preserved_ro: String = conn
+        .query_row("SELECT default_mode FROM agents WHERE id = 'ag-ro'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(preserved_ro, "readOnly");
+}
+
 

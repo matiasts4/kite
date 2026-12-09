@@ -280,7 +280,7 @@ export const DEFAULT_KITE_TEMPLATE: KiteTemplateManifest = {
       default: 'https://templates.kitecode.dev/v1/previews/layouts/default.webp',
       code: 'https://templates.kitecode.dev/v1/previews/layouts/default--code.webp',
     },
-    previewImageSha256: '25c73badcda27a6a0109932fb61c941e6d276a3ec9868d1b46b6c03f38a916b9',
+    previewImageSha256: 'c48272799796c794ad56828b17f6b6c10507448f0eb652ba5e1b368f7fce944d',
   },
   shapes: {
     profile: 'default',

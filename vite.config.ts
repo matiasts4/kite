@@ -1,6 +1,21 @@
 /// <reference types="vitest" />
-import { defineConfig, type Plugin } from 'vite';
+import fs from 'node:fs';
+import path from 'node:path';
+import { defineConfig, searchForWorkspaceRoot, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+
+function resolveFsAllowRoots(): string[] {
+  const cwd = process.cwd();
+  const roots = new Set<string>([searchForWorkspaceRoot(cwd), cwd]);
+  try {
+    const nmReal = fs.realpathSync(path.join(cwd, 'node_modules'));
+    roots.add(nmReal);
+    roots.add(path.dirname(nmReal));
+  } catch {
+    // node_modules may not exist yet during config inspection
+  }
+  return [...roots];
+}
 
 const BROWSER_LANE_API = process.env.KITE_BROWSER_API_URL || 'http://127.0.0.1:1421';
 
@@ -85,6 +100,9 @@ export default defineConfig(({ command, mode }) => ({
     host: true,
     port: mode === 'browser' ? 1430 : 1420,
     strictPort: true,
+    fs: {
+      allow: resolveFsAllowRoots(),
+    },
     watch: {
       ignored: [
         '**/src-tauri/target/**',

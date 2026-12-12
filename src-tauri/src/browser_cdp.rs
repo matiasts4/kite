@@ -55,6 +55,11 @@ const MAX_NETWORK_ENTRIES: usize = 50;
 const MAX_CONSOLE_TEXT_CHARS: usize = 512;
 const DEFAULT_EMULATED_WIDTH: u32 = 1280;
 const DEFAULT_EMULATED_HEIGHT: u32 = 800;
+const DEFAULT_MAX_CONCURRENT_BROWSER_CDP_OPS: usize = 2;
+const MIN_CONCURRENT_BROWSER_CDP_OPS: usize = 1;
+const MAX_CONCURRENT_BROWSER_CDP_OPS: usize = 6;
+const LOCAL_PORT_DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(5);
+const BROWSER_POLICY_CACHE_TTL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -360,6 +365,120 @@ fn get_or_create_picker_nonce(surface_id: &str) -> String {
 fn auto_emulated_surfaces() -> &'static Mutex<HashSet<String>> {
     static CELL: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     CELL.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn parse_max_concurrent_browser_cdp_ops(raw: Option<&str>) -> usize {
+    raw.and_then(|s| s.trim().parse::<usize>().ok())
+        .map(|v| v.clamp(MIN_CONCURRENT_BROWSER_CDP_OPS, MAX_CONCURRENT_BROWSER_CDP_OPS))
+        .unwrap_or(DEFAULT_MAX_CONCURRENT_BROWSER_CDP_OPS)
+}
+
+fn resolve_max_concurrent_browser_cdp_ops() -> usize {
+    parse_max_concurrent_browser_cdp_ops(
+        std::env::var("KITE_BROWSER_MAX_CONCURRENCY").ok().as_deref(),
+    )
+}
+
+fn browser_cdp_concurrency_semaphore() -> &'static Arc<tokio::sync::Semaphore> {
+    static SEM: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+    SEM.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(resolve_max_concurrent_browser_cdp_ops())))
+}
+
+fn is_loopback_http_url(url: &str) -> bool {
+    let raw = url.trim();
+    if raw.is_empty() {
+        return false;
+    }
+    if browser::transport_of(raw) == "local" {
+        return true;
+    }
+    let rest = if raw.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://")) {
+        &raw[7..]
+    } else if raw.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
+        &raw[8..]
+    } else if !raw.contains("://") {
+        raw
+    } else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if let Some(inner) = host_port.strip_prefix('[') {
+        inner.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    browser_policy::is_loopback_host(host)
+}
+
+fn discovered_local_ports_cache() -> &'static Mutex<Option<(Instant, Vec<u16>)>> {
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<u16>)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+async fn discovered_local_ports_for_url(url: &str) -> Vec<u16> {
+    if !is_loopback_http_url(url) {
+        return Vec::new();
+    }
+    if let Ok(guard) = discovered_local_ports_cache().lock() {
+        if let Some((cached_at, ports)) = guard.as_ref() {
+            if cached_at.elapsed() < LOCAL_PORT_DISCOVERY_CACHE_TTL {
+                return ports.clone();
+            }
+        }
+    }
+    let open_urls = browser::all_open_surface_urls();
+    let ports = tokio::task::spawn_blocking(move || {
+        browser_discovery::discover_local_servers(&[], &[], &open_urls)
+            .into_iter()
+            .map(|s| s.port)
+            .collect::<Vec<u16>>()
+    })
+    .await
+    .unwrap_or_default();
+    if let Ok(mut guard) = discovered_local_ports_cache().lock() {
+        *guard = Some((Instant::now(), ports.clone()));
+    }
+    ports
+}
+
+struct CachedBrowserPolicy {
+    path: std::path::PathBuf,
+    file_sig: Option<(u64, std::time::SystemTime)>,
+    cached_at: Instant,
+    policy: browser_policy::BrowserActuationPolicy,
+}
+
+fn browser_policy_cache() -> &'static Mutex<Option<CachedBrowserPolicy>> {
+    static CACHE: OnceLock<Mutex<Option<CachedBrowserPolicy>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn cached_browser_policy() -> browser_policy::BrowserActuationPolicy {
+    let path = browser_policy::policy_file_path();
+    let file_sig = std::fs::metadata(&path)
+        .ok()
+        .and_then(|meta| Some((meta.len(), meta.modified().ok()?)));
+    if let Ok(guard) = browser_policy_cache().lock() {
+        if let Some(entry) = guard.as_ref() {
+            if entry.path == path
+                && entry.file_sig == file_sig
+                && entry.cached_at.elapsed() < BROWSER_POLICY_CACHE_TTL
+            {
+                return entry.policy.clone();
+            }
+        }
+    }
+    let policy = load_policy_from_disk().unwrap_or_default();
+    if let Ok(mut guard) = browser_policy_cache().lock() {
+        *guard = Some(CachedBrowserPolicy {
+            path,
+            file_sig,
+            cached_at: Instant::now(),
+            policy: policy.clone(),
+        });
+    }
+    policy
 }
 
 #[derive(Debug, Default)]
@@ -882,7 +1001,7 @@ async fn animate_agent_cursor_for_step(
     trigger_ripple: bool,
     quiet_overlay: bool,
 ) {
-    if quiet_overlay {
+    if quiet_overlay || !browser::is_surface_attached_visible(surface_id) {
         return;
     }
     let _ = ensure_telemetry_attached(surface_id, webview).await;
@@ -4102,7 +4221,7 @@ pub async fn capture_ax_snapshot_with_options(
         }));
     }
 
-    let policy = load_policy_from_disk().unwrap_or_default();
+    let policy = cached_browser_policy();
     let origin = extract_origin(&effective_url);
     let canonical_route = canonicalize_route(&effective_url);
     let raw_ax = fetch_merged_ax_tree(webview, &origin, policy.allow_cross_origin_iframes).await?;
@@ -4350,6 +4469,11 @@ pub async fn capture_screenshot_with_options(
     session_id: &str,
     opts: ScreenshotOptions<'_>,
 ) -> Result<Value, String> {
+    let app_handle_opt =
+        browser::cached_app_handle().or_else(|| crate::get_app_handle().cloned());
+    let _surface_lease = app_handle_opt
+        .as_ref()
+        .map(|app_handle| browser::acquire_surface_cdp_lease(app_handle, surface_id, webview));
     ensure_telemetry_attached(surface_id, webview).await?;
     let fmt = if opts.format.eq_ignore_ascii_case("png") {
         "png"
@@ -4459,6 +4583,26 @@ pub async fn capture_screenshot_with_options(
         .await;
     }
 
+    let was_hidden = !browser::is_surface_visible(surface_id);
+    let _capture_vis = app_handle_opt.as_ref().map(|app_handle| {
+        browser::acquire_offscreen_capture_visibility(app_handle, surface_id, webview)
+    });
+    if was_hidden {
+        // Give Chromium a brief animation-frame turn after waking offscreen visibility so
+        // WebView2 commits a real painted frame before Page.captureScreenshot.
+        let _ = call_cdp(
+            webview,
+            "Runtime.evaluate",
+            json!({
+                "expression": "new Promise(r => { let done = false; const finish = () => { if (!done) { done = true; r(true); } }; requestAnimationFrame(() => requestAnimationFrame(finish)); setTimeout(finish, 80); })",
+                "awaitPromise": true,
+                "returnByValue": true
+            }),
+            500,
+        )
+        .await;
+    }
+
     let mut shot_res = call_cdp(webview, "Page.captureScreenshot", params.clone(), DEFAULT_CDP_TIMEOUT_MS).await;
     if shot_res.is_err() && used_clip {
         if let Some(obj) = params.as_object_mut() {
@@ -4467,6 +4611,7 @@ pub async fn capture_screenshot_with_options(
         applied_scale = 1.0;
         shot_res = call_cdp(webview, "Page.captureScreenshot", params, DEFAULT_CDP_TIMEOUT_MS).await;
     }
+    drop(_capture_vis);
 
     if opts.hide_agent_overlay {
         let _ = call_cdp(
@@ -5512,7 +5657,7 @@ pub async fn execute_batch(
                 1500,
             )
             .await;
-        } else {
+        } else if browser::is_surface_attached_visible(surface_id) {
             ensure_live_overlay_navigation_persistence(webview, surface_id).await;
         }
 
@@ -6230,10 +6375,8 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
         .or_else(|| request.get("thread_id"))
         .and_then(Value::as_str)
         .map(|s| s.strip_prefix("thread:").unwrap_or(s));
-    let dock_owner_thread_id = thread_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(crate::persist::resolve_dock_owner_thread_id);
+    let creator_thread_id = thread_id.map(str::trim).filter(|s| !s.is_empty());
+    let dock_owner_thread_id = creator_thread_id.map(crate::persist::resolve_dock_owner_thread_id);
     let agent = request
         .get("agent")
         .and_then(Value::as_str)
@@ -6269,8 +6412,11 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                 })
                 .unwrap_or_default();
             let open_urls = browser::all_open_surface_urls();
-            let servers: Vec<DiscoveredServer> =
-                browser_discovery::discover_local_servers(&extra_ports, &snippets, &open_urls);
+            let servers: Vec<DiscoveredServer> = tokio::task::spawn_blocking(move || {
+                browser_discovery::discover_local_servers(&extra_ports, &snippets, &open_urls)
+            })
+            .await
+            .unwrap_or_default();
             let engine_opt = crate::context_monitor::shared_context_engine().ok();
             let enriched_servers: Vec<Value> = servers
                 .into_iter()
@@ -6338,13 +6484,8 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
             let Some(url) = request.get("url").and_then(Value::as_str) else {
                 return json!({ "ok": false, "error": "`open` requires `url`" });
             };
-            let policy = load_policy_from_disk().unwrap_or_default();
-            let open_urls = browser::all_open_surface_urls();
-            let discovered_ports: Vec<u16> =
-                browser_discovery::discover_local_servers(&[], &[], &open_urls)
-                    .into_iter()
-                    .map(|s| s.port)
-                    .collect();
+            let policy = cached_browser_policy();
+            let discovered_ports = discovered_local_ports_for_url(url).await;
             match evaluate_navigation_url(url, &policy, &discovered_ports) {
                 PolicyDecision::Allow => {}
                 PolicyDecision::Deny { reason } => {
@@ -6423,22 +6564,30 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
 
-            match browser::open_or_navigate_agent_surface(
+            let _cdp_permit = browser_cdp_concurrency_semaphore().acquire().await.ok();
+            match browser::open_or_navigate_agent_surface_for_creator(
                 app_handle,
                 requested_sid.as_deref(),
                 url,
                 ws_id,
                 dock_owner_thread_id.as_deref(),
+                creator_thread_id,
                 !background,
                 isolated,
             )
             .await
             {
-                Ok((placement, webview)) => {
+                Ok((placement, webview, actually_revealed)) => {
+                    let _surface_lease = browser::acquire_surface_cdp_lease(
+                        app_handle,
+                        &placement.surface_id,
+                        &webview,
+                    );
                     let _ = ensure_telemetry_attached(&placement.surface_id, &webview).await;
                     let explicit_viewport =
                         request.get("width").is_some() || request.get("height").is_some();
                     if background
+                        || !actually_revealed
                         || explicit_viewport
                         || !browser::is_surface_attached_visible(&placement.surface_id)
                     {
@@ -6458,7 +6607,8 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                             .unwrap_or(w <= 500);
                         let is_auto_bg = !background
                             && !explicit_viewport
-                            && !browser::is_surface_attached_visible(&placement.surface_id);
+                            && (!actually_revealed
+                                || !browser::is_surface_attached_visible(&placement.surface_id));
                         if is_auto_bg {
                             if let Ok(mut set) = auto_emulated_surfaces().lock() {
                                 set.insert(placement.surface_id.clone());
@@ -6504,7 +6654,10 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                             1500,
                         )
                         .await;
-                    } else if !browser::is_agent_takeover_requested(&placement.surface_id) {
+                    } else if !background
+                        && actually_revealed
+                        && !browser::is_agent_takeover_requested(&placement.surface_id)
+                    {
                         ensure_live_agent_lock_overlay_for_webview(
                             &webview,
                             &placement.surface_id,
@@ -6752,6 +6905,20 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
             };
             let Some(webview) = browser::webview_for_surface(app_handle, &sid) else {
                 return json!({ "ok": false, "error": format!("browser_not_found: no live webview for `{sid}`") });
+            };
+
+            // Acquire global CDP concurrency slot and RAII surface wake/re-suspend lease
+            // for heavy WebView2 actions. `eval` acquires both AFTER policy approval so
+            // waiting on human confirmation never holds a concurrency slot or keeps tabs awake.
+            let _cdp_permit = if action != "eval" {
+                browser_cdp_concurrency_semaphore().acquire().await.ok()
+            } else {
+                None
+            };
+            let _surface_lease = if action != "eval" {
+                Some(browser::acquire_surface_cdp_lease(app_handle, &sid, &webview))
+            } else {
+                None
             };
 
             match action.as_str() {
@@ -7027,7 +7194,7 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                         return json!({ "ok": false, "error": "`eval` requires `script`" });
                     };
                     let url = browser::surface_url_of(&sid).unwrap_or_default();
-                    let policy = load_policy_from_disk().unwrap_or_default();
+                    let policy = cached_browser_policy();
                     match evaluate_js_eval(&url, &policy) {
                         PolicyDecision::Allow => {}
                         PolicyDecision::Deny { reason } => {
@@ -7060,6 +7227,9 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                             });
                         }
                     }
+                    let _cdp_permit = browser_cdp_concurrency_semaphore().acquire().await.ok();
+                    let _surface_lease =
+                        browser::acquire_surface_cdp_lease(app_handle, &sid, &webview);
                     match call_cdp(
                         &webview,
                         "Runtime.evaluate",
@@ -8626,5 +8796,89 @@ mod tests {
 
         http_handle.abort();
         ws_handle.abort();
+    }
+
+    #[test]
+    fn is_loopback_http_url_classifies_loopback_and_external_urls() {
+        assert!(is_loopback_http_url("http://localhost:3000"));
+        assert!(is_loopback_http_url("https://localhost:5173/dashboard?tab=1"));
+        assert!(is_loopback_http_url("http://app.localhost:8080/"));
+        assert!(is_loopback_http_url("http://127.0.0.1:5173"));
+        assert!(is_loopback_http_url("https://127.0.0.1:8443/api"));
+        assert!(is_loopback_http_url("http://127.0.0.2:3000"));
+        assert!(is_loopback_http_url("http://[::1]:5173/path"));
+        assert!(is_loopback_http_url("https://[::1]:443"));
+        assert!(is_loopback_http_url("localhost:3000"));
+
+        assert!(!is_loopback_http_url("https://pro.reactbits.dev/components"));
+        assert!(!is_loopback_http_url("https://example.com"));
+        assert!(!is_loopback_http_url("https://localhost.example.com"));
+        assert!(!is_loopback_http_url("https://localhost@example.com"));
+        assert!(!is_loopback_http_url("file:///C:/Users/test/index.html"));
+        assert!(!is_loopback_http_url(""));
+    }
+
+    #[test]
+    fn resolve_max_concurrent_browser_cdp_ops_defaults_and_clamps_env() {
+        assert_eq!(
+            parse_max_concurrent_browser_cdp_ops(None),
+            DEFAULT_MAX_CONCURRENT_BROWSER_CDP_OPS
+        );
+        assert_eq!(
+            parse_max_concurrent_browser_cdp_ops(Some("")),
+            DEFAULT_MAX_CONCURRENT_BROWSER_CDP_OPS
+        );
+        assert_eq!(
+            parse_max_concurrent_browser_cdp_ops(Some("invalid")),
+            DEFAULT_MAX_CONCURRENT_BROWSER_CDP_OPS
+        );
+        assert_eq!(parse_max_concurrent_browser_cdp_ops(Some("0")), 1);
+        assert_eq!(parse_max_concurrent_browser_cdp_ops(Some("1")), 1);
+        assert_eq!(parse_max_concurrent_browser_cdp_ops(Some("4")), 4);
+        assert_eq!(parse_max_concurrent_browser_cdp_ops(Some("6")), 6);
+        assert_eq!(parse_max_concurrent_browser_cdp_ops(Some("99")), 6);
+
+        let prev = std::env::var("KITE_BROWSER_MAX_CONCURRENCY").ok();
+        std::env::remove_var("KITE_BROWSER_MAX_CONCURRENCY");
+        assert_eq!(
+            resolve_max_concurrent_browser_cdp_ops(),
+            DEFAULT_MAX_CONCURRENT_BROWSER_CDP_OPS
+        );
+        std::env::set_var("KITE_BROWSER_MAX_CONCURRENCY", "0");
+        assert_eq!(resolve_max_concurrent_browser_cdp_ops(), 1);
+        std::env::set_var("KITE_BROWSER_MAX_CONCURRENCY", "4");
+        assert_eq!(resolve_max_concurrent_browser_cdp_ops(), 4);
+        std::env::set_var("KITE_BROWSER_MAX_CONCURRENCY", "20");
+        assert_eq!(resolve_max_concurrent_browser_cdp_ops(), 6);
+        match prev {
+            Some(val) => std::env::set_var("KITE_BROWSER_MAX_CONCURRENCY", val),
+            None => std::env::remove_var("KITE_BROWSER_MAX_CONCURRENCY"),
+        }
+    }
+
+    #[test]
+    fn cached_browser_policy_reloads_when_policy_file_changes() {
+        let prev = std::env::var("KITE_BROWSER_POLICY_PATH").ok();
+        let tmp_path = std::env::temp_dir().join(format!(
+            "kite-browser-policy-cache-test-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        std::env::set_var("KITE_BROWSER_POLICY_PATH", &tmp_path);
+
+        let initial = cached_browser_policy();
+        assert!(!initial.allow_cross_origin_iframes);
+
+        let mut updated = browser_policy::BrowserActuationPolicy::default();
+        updated.allow_cross_origin_iframes = true;
+        browser_policy::save_policy_to_disk(&updated).expect("save updated policy");
+
+        let reloaded = cached_browser_policy();
+        assert!(reloaded.allow_cross_origin_iframes);
+
+        let _ = std::fs::remove_file(&tmp_path);
+        match prev {
+            Some(val) => std::env::set_var("KITE_BROWSER_POLICY_PATH", val),
+            None => std::env::remove_var("KITE_BROWSER_POLICY_PATH"),
+        }
     }
 }

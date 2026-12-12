@@ -1570,5 +1570,87 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
       });
     }
   });
+
+  it('S5: updates split primary DOM flexBasis via rAF with kite:browser-drag-bounds, commits state before drag-end event, and syncs fullscreen toggle immediately', async () => {
+    localStorage.clear();
+    const {
+      resetDockScopeStoreForTest,
+      getDockScopeState,
+      ensureDockScopeTab,
+    } = await import('./dock/dockScopeStore');
+    resetDockScopeStoreForTest();
+
+    const prevInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { value: 1366, configurable: true, writable: true });
+
+    const dragBoundsSpy = vi.fn();
+    let ratioAtDragEnd: number | null = null;
+    let widthAtGripEnd: number | null = null;
+    const onDragState = (ev: Event) => {
+      const dragging = Boolean((ev as CustomEvent<{ dragging?: boolean }>).detail?.dragging);
+      if (!dragging) {
+        ratioAtDragEnd = getDockScopeState('code').sideDockSplit.ratioPct;
+        widthAtGripEnd = Math.round((getDockScopeState('code').widthRatio ?? 0) * 1366);
+      }
+    };
+    window.addEventListener('kite:browser-drag-bounds', dragBoundsSpy);
+    window.addEventListener('kite:browser-drag-state', onDragState);
+
+    try {
+      ensureDockScopeTab('code', { id: 'diffs', kind: 'diffs' }, { activate: false });
+
+      render(
+        <RightDock
+          visible={true}
+          onClose={vi.fn()}
+          workspaceId="ws-s5-dock"
+          scopeKey="code"
+        />
+      );
+
+      // 1. Horizontal grip drag commits width BEFORE dispatching dragging: false
+      const grip = screen.getByLabelText('Resize side panel');
+      fireEvent.pointerDown(grip, { button: 0, clientX: 820, pointerId: 10 });
+      fireEvent.pointerMove(window, { clientX: 740 });
+      fireEvent.pointerUp(window);
+      expect(widthAtGripEnd).toBe(520);
+
+      // 2. Vertical split divider drag updates primary DOM flexBasis in rAF + dispatches browser-drag-bounds without premature store commit
+      fireEvent.click(screen.getByTestId('side-dock-split-toggle'));
+      const primaryPane = screen.getByTestId('side-dock-split-primary');
+      const divider = screen.getByTestId('side-dock-split-divider');
+      dragBoundsSpy.mockClear();
+
+      fireEvent.pointerDown(divider, { button: 0, clientY: 250, pointerId: 11 });
+      fireEvent.pointerMove(window, { clientY: 325 });
+      await waitFor(() => {
+        expect(dragBoundsSpy).toHaveBeenCalled();
+        expect(Number.parseInt(primaryPane.style.flexBasis, 10)).toBeGreaterThan(50);
+      });
+      // Store ratio is committed once on pointerup, not mid-drag
+      expect(getDockScopeState('code').sideDockSplit.ratioPct).toBe(50);
+
+      fireEvent.pointerUp(window);
+      expect(ratioAtDragEnd).toBeGreaterThan(50);
+      expect(getDockScopeState('code').sideDockSplit.ratioPct).toBe(ratioAtDragEnd);
+
+      // 3. Fullscreen toggle dispatches kite:browser-drag-bounds immediately on layout commit
+      dragBoundsSpy.mockClear();
+      fireEvent.click(screen.getByTitle('Full screen'));
+      expect(dragBoundsSpy).toHaveBeenCalledTimes(1);
+
+      dragBoundsSpy.mockClear();
+      fireEvent.click(screen.getByTitle('Exit full screen'));
+      expect(dragBoundsSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('kite:browser-drag-bounds', dragBoundsSpy);
+      window.removeEventListener('kite:browser-drag-state', onDragState);
+      Object.defineProperty(window, 'innerWidth', {
+        value: prevInnerWidth,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
 });
 

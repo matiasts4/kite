@@ -29,6 +29,7 @@ const ipcMocks = vi.hoisted(() => ({
   controlBrowserSurface: vi.fn(),
   readBrowserSurface: vi.fn(),
   updateBrowserSurfacePresentation: vi.fn(),
+  resizeBrowserSurfaceBounds: vi.fn(async () => ({ ok: true })),
   findInBrowserSurface: vi.fn(),
   getBrowserDiagnostics: vi.fn(),
   clearBrowserSessionData: vi.fn(),
@@ -156,6 +157,7 @@ describe('BrowserView (Multi-Tab, Agent Takeover/Resume, Dev-Server Picker & Scr
     });
     ipcMocks.closeBrowserSurface.mockResolvedValue({ closed: true });
     ipcMocks.updateBrowserSurfacePresentation.mockResolvedValue(makeSurface());
+    ipcMocks.resizeBrowserSurfaceBounds.mockResolvedValue({ ok: true });
   });
 
   it('discovers local dev servers on the start screen and toolbar popover', async () => {
@@ -1142,5 +1144,345 @@ describe('BrowserView (Multi-Tab, Agent Takeover/Resume, Dev-Server Picker & Scr
     expect(browserV2Css).toMatch(
       /\.browser-pane-host\s*\{[\s\S]*?--browser-chrome-bg:\s*var\(--pane\);/,
     );
+  });
+
+  it('S4: gates getBrowserCostMetrics on revision ticks when collapsed and debounces when cost strip is open', async () => {
+    vi.useFakeTimers();
+    try {
+      const agentTab = makeSurface({
+        surfaceId: 'tab-cost-hygiene',
+        descriptorId: 'desc-cost-hygiene',
+        workspaceId: 'ws-cost-hygiene',
+        ownerKind: 'agent',
+        agentActive: true,
+        revision: 1,
+      });
+      ipcMocks.isTauriEnvironment.mockReturnValue(true);
+      ipcMocks.listBrowserSurfaces.mockResolvedValue({ surfaces: [agentTab] });
+
+      render(<BrowserView workspaceId="ws-cost-hygiene" />);
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(ipcMocks.getBrowserCostMetrics).toHaveBeenCalledTimes(1);
+      ipcMocks.getBrowserCostMetrics.mockClear();
+
+      // Emit 5 rapid revision ticks while costStripVisible === false -> ZERO cost IPC calls!
+      for (let rev = 2; rev <= 6; rev += 1) {
+        act(() => {
+          tauriListeners.get('browser:surface-updated')?.forEach((cb) =>
+            cb({
+              payload: {
+                ...agentTab,
+                revision: rev,
+                statusPill: `Step ${rev}`,
+                agentActive: true,
+              },
+            }),
+          );
+        });
+      }
+      await act(async () => {
+        vi.advanceTimersByTime(6000);
+        await Promise.resolve();
+      });
+      expect(ipcMocks.getBrowserCostMetrics).toHaveBeenCalledTimes(0);
+
+      // Agent finishes (agentActive transitions true -> false) while collapsed -> throttled refresh fires once.
+      act(() => {
+        tauriListeners.get('browser:surface-updated')?.forEach((cb) =>
+          cb({
+            payload: {
+              ...agentTab,
+              revision: 7,
+              statusPill: 'Done',
+              agentActive: false,
+            },
+          }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(5100);
+        await Promise.resolve();
+      });
+      expect(ipcMocks.getBrowserCostMetrics).toHaveBeenCalledTimes(1);
+      ipcMocks.getBrowserCostMetrics.mockClear();
+
+      // Open cost strip -> immediate fetch on explicit toggle.
+      fireEvent.click(screen.getByTestId('browser-cost-toggle-btn'));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(ipcMocks.getBrowserCostMetrics).toHaveBeenCalledTimes(1);
+      ipcMocks.getBrowserCostMetrics.mockClear();
+
+      // 5 rapid revision ticks while cost strip is open -> collapse into exactly 1 IPC call after 1500ms!
+      for (let rev = 8; rev <= 12; rev += 1) {
+        act(() => {
+          tauriListeners.get('browser:surface-updated')?.forEach((cb) =>
+            cb({
+              payload: {
+                ...agentTab,
+                revision: rev,
+                statusPill: `Open step ${rev}`,
+                agentActive: true,
+              },
+            }),
+          );
+        });
+      }
+      expect(ipcMocks.getBrowserCostMetrics).toHaveBeenCalledTimes(0);
+      await act(async () => {
+        vi.advanceTimersByTime(1550);
+        await Promise.resolve();
+      });
+      expect(ipcMocks.getBrowserCostMetrics).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('S4: buffers browser:agent-step in ref with zero re-renders while inspector is closed or for background tabs', async () => {
+    const { useBrowserProFeatures } = await import('./browser/useBrowserProFeatures');
+    ipcMocks.isTauriEnvironment.mockReturnValue(true);
+
+    let renderCount = 0;
+    let latestHook!: ReturnType<typeof useBrowserProFeatures>;
+    function Harness({ activeSurfaceId }: { activeSurfaceId: string | null }) {
+      renderCount += 1;
+      latestHook = useBrowserProFeatures(activeSurfaceId);
+      return null;
+    }
+
+    render(<Harness activeSurfaceId="surf-active" />);
+    await waitFor(() => {
+      expect(tauriListeners.get('browser:agent-step')?.size).toBe(1);
+    });
+
+    const rendersBeforeClosedSteps = renderCount;
+    act(() => {
+      tauriListeners.get('browser:agent-step')?.forEach((cb) => {
+        cb({ payload: { surfaceId: 'surf-active', stepIndex: 1, action: 'click', label: 'Buffered Step' } });
+        cb({ payload: { surfaceId: 'surf-bg', stepIndex: 1, action: 'fill', label: 'Background Step' } });
+      });
+    });
+    // Zero re-renders while inspector is closed!
+    expect(renderCount).toBe(rendersBeforeClosedSteps);
+
+    // Opening inspector immediately hydrates buffered steps for active surface.
+    act(() => {
+      latestHook.setInspectorOpen(true);
+    });
+    expect(latestHook.activeAgentSteps.map((s) => s.label)).toEqual(['Buffered Step']);
+
+    // Background tab step while inspector is open triggers ZERO re-renders!
+    const rendersBeforeBgStep = renderCount;
+    act(() => {
+      tauriListeners.get('browser:agent-step')?.forEach((cb) => {
+        cb({ payload: { surfaceId: 'surf-bg', stepIndex: 2, action: 'click', label: 'BG Step 2' } });
+      });
+    });
+    expect(renderCount).toBe(rendersBeforeBgStep);
+
+    // Clearing steps clears ref buffer too so toggling inspector does not resurrect cleared steps.
+    act(() => {
+      latestHook.clearInspectorTab('steps');
+    });
+    expect(latestHook.activeAgentSteps).toEqual([]);
+    act(() => {
+      latestHook.setInspectorOpen(false);
+    });
+    act(() => {
+      latestHook.setInspectorOpen(true);
+    });
+    expect(latestHook.activeAgentSteps).toEqual([]);
+  });
+
+  it('S4: skips unoccluded background screenshot polling, warmup, and mouseleave captures while viewAgentActive is true', async () => {
+    vi.useFakeTimers();
+    try {
+      const liveAgentTab = makeSurface({
+        surfaceId: 'tab-live-agent-shot',
+        descriptorId: 'desc-live-agent-shot',
+        workspaceId: 'ws-live-agent-shot',
+        ownerKind: 'agent',
+        agentActive: true,
+        loading: false,
+        statusPill: 'Clicking CTA',
+      });
+      ipcMocks.isTauriEnvironment.mockReturnValue(true);
+      ipcMocks.listBrowserSurfaces.mockResolvedValue({ surfaces: [liveAgentTab] });
+      ipcMocks.readBrowserSurface.mockResolvedValue(liveAgentTab);
+      ipcMocks.captureBrowserSurfaceScreenshot.mockResolvedValue({
+        ok: true,
+        surfaceId: 'tab-live-agent-shot',
+        mimeType: 'image/jpeg',
+        dataBase64: 'ZmFrZQ==',
+      });
+
+      render(<BrowserView workspaceId="ws-live-agent-shot" />);
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      act(() => {
+        requestAttachBrowserSurface({ surface: liveAgentTab });
+      });
+
+      await act(async () => {
+        vi.advanceTimersByTime(5000);
+        await Promise.resolve();
+      });
+
+      fireEvent.mouseLeave(screen.getByTestId('app-browser-pane'), { clientX: 600 });
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+        await Promise.resolve();
+      });
+
+      // Zero background screenshots while unoccluded agent is active!
+      expect(ipcMocks.captureBrowserSurfaceScreenshot).not.toHaveBeenCalled();
+
+      // Full modal occlusion still triggers a single on-demand capture.
+      let release: () => void = () => {};
+      act(() => {
+        release = acquireBrowserOcclusion('modal-check');
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(ipcMocks.captureBrowserSurfaceScreenshot).toHaveBeenCalledTimes(1);
+      act(() => {
+        release();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('S4 & S5: bails out on visually identical browser:surface-updated and flushes authoritative present on drag end and window resize', async () => {
+    const { getCachedScopeSurfaces } = await import('./browser/browserSurfaceRegistry');
+    const tab = makeSurface({
+      surfaceId: 'tab-s4-s5',
+      descriptorId: 'desc-s4-s5',
+      workspaceId: 'ws-s4-s5',
+      revision: 1,
+    });
+    ipcMocks.isTauriEnvironment.mockReturnValue(true);
+    ipcMocks.listBrowserSurfaces.mockResolvedValue({ surfaces: [tab] });
+    ipcMocks.readBrowserSurface.mockResolvedValue(tab);
+    ipcMocks.updateBrowserSurfacePresentation.mockImplementation(
+      async (_sid: string, _desc: string, _bounds: unknown, visible: boolean) => ({
+        ...tab,
+        revision: 2,
+        visible,
+      }),
+    );
+
+    let anchorWidth = 500;
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      () =>
+        ({
+          x: 200,
+          y: 80,
+          left: 200,
+          top: 80,
+          right: 200 + anchorWidth,
+          bottom: 680,
+          width: anchorWidth,
+          height: 600,
+          toJSON: () => ({}),
+        }) as DOMRect,
+    );
+
+    try {
+      render(<BrowserView workspaceId="ws-s4-s5" scopeKey="code" isOccluded={false} />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('browser-tab-tab-s4-s5')).toBeInTheDocument();
+      });
+
+      act(() => {
+        requestAttachBrowserSurface({ surface: tab, scopeKey: 'code' });
+      });
+
+      await waitFor(() => {
+        expect(ipcMocks.updateBrowserSurfacePresentation).toHaveBeenCalled();
+      });
+
+      // S4.4: Visually identical browser:surface-updated (only revision bumped) must bail out with same cached array reference.
+      const cachedBefore = getCachedScopeSurfaces('ws-s4-s5', 'code');
+      act(() => {
+        tauriListeners.get('browser:surface-updated')?.forEach((cb) =>
+          cb({
+            payload: {
+              ...tab,
+              revision: 99,
+            },
+          }),
+        );
+      });
+      expect(getCachedScopeSurfaces('ws-s4-s5', 'code')).toBe(cachedBefore);
+
+      // S5: Live drag pushes bounds via resizeBrowserSurfaceBounds, then drag end runs authoritative present flush.
+      ipcMocks.updateBrowserSurfacePresentation.mockClear();
+      ipcMocks.resizeBrowserSurfaceBounds.mockClear();
+
+      act(() => {
+        window.dispatchEvent(new CustomEvent('kite:browser-drag-state', { detail: { dragging: true } }));
+        anchorWidth = 560;
+        window.dispatchEvent(new Event('kite:browser-drag-bounds'));
+      });
+      expect(ipcMocks.resizeBrowserSurfaceBounds).toHaveBeenCalledWith(
+        'tab-s4-s5',
+        'desc-s4-s5',
+        expect.objectContaining({ width: 560 }),
+      );
+      expect(ipcMocks.updateBrowserSurfacePresentation).not.toHaveBeenCalled();
+
+      act(() => {
+        window.dispatchEvent(new CustomEvent('kite:browser-drag-state', { detail: { dragging: false } }));
+      });
+      await waitFor(() => {
+        expect(ipcMocks.updateBrowserSurfacePresentation).toHaveBeenCalledWith(
+          'tab-s4-s5',
+          'desc-s4-s5',
+          expect.objectContaining({ width: 560 }),
+          true,
+        );
+      });
+
+      // S5: window resize triggers immediate sync + debounced authoritative settle present.
+      ipcMocks.updateBrowserSurfacePresentation.mockClear();
+      ipcMocks.resizeBrowserSurfaceBounds.mockClear();
+      act(() => {
+        anchorWidth = 520;
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(ipcMocks.resizeBrowserSurfaceBounds).toHaveBeenCalledWith(
+        'tab-s4-s5',
+        'desc-s4-s5',
+        expect.objectContaining({ width: 520 }),
+      );
+      await waitFor(
+        () => {
+          expect(ipcMocks.updateBrowserSurfacePresentation).toHaveBeenCalledWith(
+            'tab-s4-s5',
+            'desc-s4-s5',
+            expect.objectContaining({ width: 520 }),
+            true,
+          );
+        },
+        { timeout: 1000 },
+      );
+    } finally {
+      rectSpy.mockRestore();
+    }
   });
 });

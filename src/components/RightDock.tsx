@@ -5,6 +5,7 @@ import { listBrowserApprovals, setBrowserDragPassthrough } from '../lib/ipc/brow
 import {
   BROWSER_DRAG_BOUNDS_EVENT,
   BROWSER_DRAG_STATE_EVENT,
+  invalidateBrowserChromeRectCache,
   setBrowserDragChromeCacheActive,
 } from './views/browser/browserGeometry';
 import { isViewportCollapsedOrHidden, readStableViewportWidth } from '../lib/viewportGuard';
@@ -677,10 +678,12 @@ const RightDockInner: React.FC<RightDockProps> = ({
     widthRef.current = effectivePanelWidth;
   }
   const pageContainerRef = useRef<HTMLDivElement | null>(null);
-  const [draggingSplitRatio, setDraggingSplitRatio] = useState<number | null>(null);
+  const splitPrimaryRef = useRef<HTMLDivElement | null>(null);
   const [draggingSplit, setDraggingSplit] = useState(false);
   const splitRatioRef = useRef(scopeState.sideDockSplit.ratioPct);
-  splitRatioRef.current = draggingSplitRatio ?? scopeState.sideDockSplit.ratioPct;
+  if (!draggingSplit) {
+    splitRatioRef.current = scopeState.sideDockSplit.ratioPct;
+  }
 
   const [isNewTabMenuOpen, setIsNewTabMenuOpen] = useState(false);
   const [highlightedMenuId, setHighlightedMenuId] = useState<string | null>(null);
@@ -846,6 +849,17 @@ const RightDockInner: React.FC<RightDockProps> = ({
         s.removeAttribute('inert');
       }
     };
+  }, [isFullScreen]);
+
+  // Sync native WebView2 bounds immediately on fullscreen layout commit (zero 1-frame lag).
+  const prevFullScreenRef = useRef(isFullScreen);
+  useLayoutEffect(() => {
+    if (prevFullScreenRef.current === isFullScreen) return;
+    prevFullScreenRef.current = isFullScreen;
+    invalidateBrowserChromeRectCache();
+    window.dispatchEvent(
+      new CustomEvent(BROWSER_DRAG_BOUNDS_EVENT, { detail: { forceFullPresent: true } })
+    );
   }, [isFullScreen]);
 
   // Handle Escape key to exit fullscreen
@@ -2150,9 +2164,21 @@ const RightDockInner: React.FC<RightDockProps> = ({
       suppressNextWidthGlideRef.current = true;
       setDragging(false);
       setBrowserDragChromeCacheActive(false);
+      prevSettledWidthRef.current = widthRef.current;
+      setDockScopeWidth(dragScopeKey, widthRef.current, window.innerWidth);
+      if (effectiveLayoutIdRef.current !== 'default') {
+        setLayoutResizeOverride(effectiveLayoutIdRef.current, {
+          sideDockWidthPx: widthRef.current,
+        });
+      }
       window.dispatchEvent(
         new CustomEvent(BROWSER_DRAG_STATE_EVENT, { detail: { dragging: false } })
       );
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          window.dispatchEvent(new Event(BROWSER_DRAG_BOUNDS_EVENT));
+        });
+      }
       void setBrowserDragPassthrough(false).catch((err) => {
         console.warn('[RightDock] Failed to disable browser drag passthrough:', err);
       });
@@ -2162,13 +2188,6 @@ const RightDockInner: React.FC<RightDockProps> = ({
         } catch (err) {
           console.warn('[RightDock] releasePointerCapture failed:', err);
         }
-      }
-      prevSettledWidthRef.current = widthRef.current;
-      setDockScopeWidth(dragScopeKey, widthRef.current, window.innerWidth);
-      if (effectiveLayoutIdRef.current !== 'default') {
-        setLayoutResizeOverride(effectiveLayoutIdRef.current, {
-          sideDockWidthPx: widthRef.current,
-        });
       }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
@@ -2195,6 +2214,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
     if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
+    activeDragCleanupRef.current?.();
     const dividerEl = event.currentTarget;
     if (typeof dividerEl.setPointerCapture === 'function') {
       try {
@@ -2208,6 +2228,19 @@ const RightDockInner: React.FC<RightDockProps> = ({
     const startY = event.clientY;
     const startRatio = splitRatioRef.current;
     const dragScopeKey = effectiveScopeKeyRef.current;
+    let splitDragRafId: number | null = null;
+    let finished = false;
+
+    const applyDomSplitRatio = (pct: number) => {
+      const primaryEl = splitPrimaryRef.current;
+      if (primaryEl) {
+        primaryEl.style.flexBasis = `${pct}%`;
+      }
+      dividerEl.setAttribute('aria-valuenow', String(pct));
+      // Push live WebView2 bounds in the exact same animation frame (zero React re-renders).
+      window.dispatchEvent(new Event(BROWSER_DRAG_BOUNDS_EVENT));
+    };
+
     setBrowserDragChromeCacheActive(true);
     window.dispatchEvent(
       new CustomEvent(BROWSER_DRAG_STATE_EVENT, { detail: { dragging: true } })
@@ -2216,8 +2249,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
       console.warn('[RightDock] Failed to enable split drag passthrough:', err);
     });
     setDraggingSplit(true);
-    setDraggingSplitRatio(startRatio);
-    let finished = false;
+
     const onMove = (ev: PointerEvent) => {
       const height = rect && rect.height > 0 ? rect.height : 500;
       const deltaPct = ((ev.clientY - startY) / height) * 100;
@@ -2225,8 +2257,18 @@ const RightDockInner: React.FC<RightDockProps> = ({
         MIN_SIDE_DOCK_SPLIT_RATIO_PCT,
         Math.min(MAX_SIDE_DOCK_SPLIT_RATIO_PCT, Math.round(startRatio + deltaPct))
       );
-      setDraggingSplitRatio(next);
+      if (next === splitRatioRef.current) return;
       splitRatioRef.current = next;
+      if (typeof requestAnimationFrame === 'function') {
+        if (splitDragRafId === null) {
+          splitDragRafId = requestAnimationFrame(() => {
+            splitDragRafId = null;
+            applyDomSplitRatio(splitRatioRef.current);
+          });
+        }
+      } else {
+        applyDomSplitRatio(next);
+      }
     };
     const onUp = () => {
       if (finished) return;
@@ -2234,12 +2276,22 @@ const RightDockInner: React.FC<RightDockProps> = ({
       if (activeDragCleanupRef.current === onUp) {
         activeDragCleanupRef.current = null;
       }
+      if (splitDragRafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(splitDragRafId);
+        splitDragRafId = null;
+      }
+      applyDomSplitRatio(splitRatioRef.current);
       setDraggingSplit(false);
-      setDraggingSplitRatio(null);
       setBrowserDragChromeCacheActive(false);
+      setSideDockSplitRatio(dragScopeKey, splitRatioRef.current);
       window.dispatchEvent(
         new CustomEvent(BROWSER_DRAG_STATE_EVENT, { detail: { dragging: false } })
       );
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          window.dispatchEvent(new Event(BROWSER_DRAG_BOUNDS_EVENT));
+        });
+      }
       void setBrowserDragPassthrough(false).catch((err) => {
         console.warn('[RightDock] Failed to disable split drag passthrough:', err);
       });
@@ -2253,7 +2305,6 @@ const RightDockInner: React.FC<RightDockProps> = ({
           // Ignore synthetic release failures.
         }
       }
-      setSideDockSplitRatio(dragScopeKey, splitRatioRef.current);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
@@ -2499,7 +2550,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
   const canSplitDock = viewportWidth > 960 && secondaryCandidates.length > 0;
   const isSplitActive =
     canSplitDock && scopeState.sideDockSplit.enabled && secondaryTab !== null;
-  const effectiveSplitRatioPct = draggingSplitRatio ?? scopeState.sideDockSplit.ratioPct;
+  const effectiveSplitRatioPct = scopeState.sideDockSplit.ratioPct;
 
   const buildPanelRenderContext = (tab: DockTabItem): RightDockPanelRenderContext => ({
     tab,
@@ -2545,6 +2596,13 @@ const RightDockInner: React.FC<RightDockProps> = ({
     asideEl.style.width = `${renderedPanelWidth}px`;
     asideEl.style.minWidth = `${renderedPanelWidth}px`;
   }, [dragging, isFullScreen, isEntering, isClosing, dockMounted, renderedPanelWidth]);
+
+  useLayoutEffect(() => {
+    if (draggingSplit || !isSplitActive) return;
+    const primaryEl = splitPrimaryRef.current;
+    if (!primaryEl) return;
+    primaryEl.style.flexBasis = `${effectiveSplitRatioPct}%`;
+  }, [draggingSplit, isSplitActive, effectiveSplitRatioPct]);
 
   const asideInlineStyle: React.CSSProperties | undefined = isFullScreen
     ? undefined
@@ -2879,6 +2937,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
               {isSplitActive && activeTab && secondaryTab ? (
                 <>
                   <div
+                    ref={splitPrimaryRef}
                     className="side-dock-split__primary"
                     data-testid="side-dock-split-primary"
                     style={{ flexBasis: `${effectiveSplitRatioPct}%` }}

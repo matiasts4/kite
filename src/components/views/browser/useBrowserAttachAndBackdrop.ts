@@ -72,7 +72,6 @@ export function useBrowserAttachAndBackdrop({
   const pendingAttachIdRef = useRef<string | null>(null);
   const inFlightCaptureRef = useRef<Set<string>>(new Set());
   const lastLeaveCaptureMsRef = useRef<number>(0);
-  const lastAgentCaptureMsRef = useRef<number>(0);
   const isDraggingResizeRef = useRef<boolean>(false);
   const [isDraggingResize, setIsDraggingResize] = useState<boolean>(false);
   const [cacheVersion, setCacheVersion] = useState<number>(0);
@@ -210,27 +209,9 @@ export function useBrowserAttachAndBackdrop({
   const viewSurfaceId = view?.surfaceId ?? null;
   const viewDisplayUrl = view?.displayUrl ?? null;
   const viewLoading = view?.loading ?? false;
-  const viewStatusPill = view?.statusPill ?? null;
   const viewAgentActive = view?.agentActive ?? false;
 
-  // Warm the freeze-frame underlay after navigation settles while visibly unoccluded.
-  useEffect(() => {
-    if (
-      !isTauriEnvironment() ||
-      effectiveOccluded ||
-      phase !== 'ready' ||
-      !viewSurfaceId ||
-      viewLoading
-    ) {
-      return undefined;
-    }
-    const timer = window.setTimeout(() => {
-      void captureFreezeFrame(viewSurfaceId);
-    }, 280);
-    return () => window.clearTimeout(timer);
-  }, [captureFreezeFrame, effectiveOccluded, phase, viewSurfaceId, viewDisplayUrl, viewLoading]);
-
-  // Keep the decoded underlay current during active agent actions (throttled to 1500ms).
+  // Warm the freeze-frame underlay after navigation settles while visibly unoccluded and idle.
   useEffect(() => {
     if (
       !isTauriEnvironment() ||
@@ -238,29 +219,21 @@ export function useBrowserAttachAndBackdrop({
       phase !== 'ready' ||
       !viewSurfaceId ||
       viewLoading ||
-      !viewAgentActive
+      viewAgentActive
     ) {
       return undefined;
     }
-    const now = Date.now();
-    const elapsed = now - lastAgentCaptureMsRef.current;
-    if (elapsed >= 1500) {
-      lastAgentCaptureMsRef.current = now;
-      void captureFreezeFrame(viewSurfaceId);
-      return undefined;
-    }
     const timer = window.setTimeout(() => {
-      lastAgentCaptureMsRef.current = Date.now();
       void captureFreezeFrame(viewSurfaceId);
-    }, 1500 - elapsed);
+    }, 450);
     return () => window.clearTimeout(timer);
   }, [
     captureFreezeFrame,
     effectiveOccluded,
     phase,
     viewSurfaceId,
+    viewDisplayUrl,
     viewLoading,
-    viewStatusPill,
     viewAgentActive,
   ]);
 
@@ -283,7 +256,8 @@ export function useBrowserAttachAndBackdrop({
         effectiveOccluded ||
         phase !== 'ready' ||
         !viewSurfaceId ||
-        viewLoading
+        viewLoading ||
+        viewAgentActive
       ) {
         return;
       }
@@ -295,11 +269,11 @@ export function useBrowserAttachAndBackdrop({
         }
       }
       const now = Date.now();
-      if (now - lastLeaveCaptureMsRef.current < 750) return;
+      if (now - lastLeaveCaptureMsRef.current < 1500) return;
       lastLeaveCaptureMsRef.current = now;
       void captureFreezeFrame(viewSurfaceId);
     },
-    [anchorRef, captureFreezeFrame, effectiveOccluded, phase, viewSurfaceId, viewLoading]
+    [anchorRef, captureFreezeFrame, effectiveOccluded, phase, viewSurfaceId, viewLoading, viewAgentActive]
   );
 
   const invalidateFreezeFrame = useCallback((surfaceId: string) => {

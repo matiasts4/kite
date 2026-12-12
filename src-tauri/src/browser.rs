@@ -19,8 +19,19 @@ const MAX_BOUNDS_VALUE: f64 = 32768.0;
 const MIN_ZOOM_FACTOR: f64 = 0.5;
 const MAX_ZOOM_FACTOR: f64 = 2.5;
 const ZOOM_STEP: f64 = 0.1;
+const AGENT_SUSPEND_DELAY_MS: u64 = 2_000;
+const USER_SUSPEND_DELAY_MS: u64 = 8_000;
+const DEFAULT_MAX_LIVE_AGENT_SURFACES: usize = 4;
 /// Parked position for a hidden child webview (matches the UI's hide contract).
 const OFFSCREEN: (f64, f64, f64, f64) = (-10000.0, -10000.0, 1.0, 1.0);
+
+pub fn max_live_agent_surfaces() -> usize {
+    std::env::var("KITE_BROWSER_MAX_AGENT_TABS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .map(|val| val.clamp(1, 12))
+        .unwrap_or(DEFAULT_MAX_LIVE_AGENT_SURFACES)
+}
 
 static GLOBAL_BROWSER_OCCLUDED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -152,12 +163,21 @@ fn parse_occlusion_cutouts(req: Option<&Value>) -> Vec<BrowserOcclusionCutout> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PhysicalCutoutRect {
+pub struct PhysicalCutoutRect {
     left: i32,
     top: i32,
     right: i32,
     bottom: i32,
     radius_px: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PendingWin32Bounds {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    notify_parent_pos: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,6 +325,7 @@ pub struct SurfaceRecord {
     pub height: f64,
     pub owner_kind: String,
     pub owner_thread_id: Option<String>,
+    pub creator_thread_id: Option<String>,
     pub agent_active: bool,
     pub status_pill: Option<String>,
     pub paused_for_auth: bool,
@@ -317,6 +338,14 @@ pub struct SurfaceRecord {
     pub spawned_popups: Vec<String>,
     pub applied_position: Option<(f64, f64)>,
     pub applied_size: Option<(f64, f64)>,
+    pub applied_scale: Option<f64>,
+    pub applied_cutouts: Option<Vec<PhysicalCutoutRect>>,
+    pub suspended: bool,
+    pub last_active_ms: u64,
+    pub cdp_inflight_count: usize,
+    pub suspend_gen: u64,
+    pub bounds_dispatch_pending: bool,
+    pending_bounds: Option<PendingWin32Bounds>,
     pub memory_low: bool,
     pub memory_trim_gen: u64,
     pub bounds_seq: u64,
@@ -424,7 +453,8 @@ pub fn surface_view(record: &SurfaceRecord) -> Value {
         "navigationError": record.navigation_error,
         "zoomFactor": record.zoom_factor,
         "spawnedPopups": record.spawned_popups,
-        "faviconUrl": record.favicon_url
+        "faviconUrl": record.favicon_url,
+        "suspended": record.suspended
     })
 }
 
@@ -588,12 +618,18 @@ pub fn record_surface_navigation_error(
     };
     if let Some(handle) = app {
         if let Some(webview) = handle.get_webview(&label) {
+            if !should_park_offscreen {
+                sync_webview_suspension_lifecycle(handle, surface_id, &webview, false);
+            }
             let (px, py, pw, ph) = if should_park_offscreen {
                 offscreen_bounds_for(rw, rh)
             } else {
                 (rx, ry, rw.max(1.0), rh.max(1.0))
             };
             apply_webview_bounds(Some(handle), surface_id, &webview, px, py, pw, ph);
+            if should_park_offscreen {
+                sync_webview_suspension_lifecycle(handle, surface_id, &webview, true);
+            }
         }
         let _ = handle.emit("browser:surface-updated", view.clone());
     }
@@ -726,6 +762,13 @@ pub fn open_surface(request: &Value) -> Result<SurfacePlacement, String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let creator_thread_id = request
+        .get("creatorThreadId")
+        .or_else(|| owner.get("creatorThreadId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let isolated = request
         .get("isolated")
         .and_then(Value::as_bool)
@@ -734,6 +777,7 @@ pub fn open_surface(request: &Value) -> Result<SurfacePlacement, String> {
         .get("darkMode")
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    let now_ms = now_epoch_ms();
     let record = SurfaceRecord {
         surface_id: surface_id.clone(),
         descriptor_id,
@@ -754,6 +798,7 @@ pub fn open_surface(request: &Value) -> Result<SurfacePlacement, String> {
         height,
         owner_kind: owner_kind.clone(),
         owner_thread_id,
+        creator_thread_id,
         agent_active: owner_kind == "agent",
         status_pill: None,
         paused_for_auth: false,
@@ -766,6 +811,14 @@ pub fn open_surface(request: &Value) -> Result<SurfacePlacement, String> {
         spawned_popups: Vec::new(),
         applied_position: None,
         applied_size: None,
+        applied_scale: None,
+        applied_cutouts: None,
+        suspended: false,
+        last_active_ms: now_ms,
+        cdp_inflight_count: 0,
+        suspend_gen: 0,
+        bounds_dispatch_pending: false,
+        pending_bounds: None,
         memory_low: false,
         memory_trim_gen: 0,
         bounds_seq: 0,
@@ -791,6 +844,7 @@ pub fn navigate_surface(request: &Value) -> Result<SurfacePlacement, String> {
     }
     record.url = url;
     record.navigation_error = None;
+    record.last_active_ms = now_epoch_ms();
     record.revision = record.revision.saturating_add(1);
     Ok(placement_of(record))
 }
@@ -809,6 +863,7 @@ pub fn present_surface(request: &Value) -> Result<SurfacePlacement, String> {
     record.y = y;
     record.width = width;
     record.height = height;
+    record.last_active_ms = now_epoch_ms();
     record.bounds_seq = record.bounds_seq.saturating_add(1);
     record.revision = record.revision.saturating_add(1);
     Ok(placement_of(record))
@@ -828,6 +883,7 @@ pub fn update_surface_bounds_fast(
     record.y = y;
     record.width = width;
     record.height = height;
+    record.last_active_ms = now_epoch_ms();
     record.bounds_seq = record.bounds_seq.saturating_add(1);
     let can_show = record.visible && record.navigation_error.is_none();
     Ok((
@@ -1132,6 +1188,444 @@ fn commit_scheduled_low_memory_trim(surface_id: &str, expected_gen: u64) -> Opti
     None
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SuspendTransitionAction {
+    ResumeNow,
+    ScheduleSuspend {
+        gen: u64,
+        label: String,
+        delay_ms: u64,
+    },
+    NoOp,
+}
+
+fn plan_surface_suspend_transition(surface_id: &str, hide: bool) -> SuspendTransitionAction {
+    let mut map = surfaces().lock().unwrap();
+    let Some(record) = map.get_mut(surface_id) else {
+        return SuspendTransitionAction::NoOp;
+    };
+    if !hide {
+        record.suspend_gen = record.suspend_gen.saturating_add(1);
+        record.memory_trim_gen = record.memory_trim_gen.saturating_add(1);
+        record.last_active_ms = now_epoch_ms();
+        let needs_resume = record.suspended || record.memory_low;
+        record.suspended = false;
+        record.memory_low = false;
+        return if needs_resume {
+            SuspendTransitionAction::ResumeNow
+        } else {
+            SuspendTransitionAction::NoOp
+        };
+    }
+    if record.cdp_inflight_count > 0 || record.suspended {
+        return SuspendTransitionAction::NoOp;
+    }
+    record.suspend_gen = record.suspend_gen.saturating_add(1);
+    let delay_ms = if record.owner_kind == "agent" {
+        AGENT_SUSPEND_DELAY_MS
+    } else {
+        USER_SUSPEND_DELAY_MS
+    };
+    SuspendTransitionAction::ScheduleSuspend {
+        gen: record.suspend_gen,
+        label: record.label.clone(),
+        delay_ms,
+    }
+}
+
+fn ready_to_try_suspend(surface_id: &str, expected_gen: u64) -> Option<String> {
+    let map = surfaces().lock().unwrap();
+    let record = map.get(surface_id)?;
+    let still_hidden = !record.visible || is_browser_globally_occluded();
+    if record.suspend_gen == expected_gen
+        && !record.suspended
+        && record.cdp_inflight_count == 0
+        && still_hidden
+    {
+        Some(record.label.clone())
+    } else {
+        None
+    }
+}
+
+fn commit_scheduled_suspend(surface_id: &str, expected_gen: u64) -> Option<String> {
+    let mut map = surfaces().lock().unwrap();
+    let record = map.get_mut(surface_id)?;
+    let still_hidden = !record.visible || is_browser_globally_occluded();
+    if record.suspend_gen == expected_gen
+        && !record.suspended
+        && record.cdp_inflight_count == 0
+        && still_hidden
+    {
+        record.suspended = true;
+        record.memory_low = true;
+        record.memory_trim_gen = record.memory_trim_gen.saturating_add(1);
+        return Some(record.label.clone());
+    }
+    None
+}
+
+#[cfg(windows)]
+fn set_webview_controller_visible(webview: &tauri::Webview, visible: bool, hide_hwnd: bool) {
+    use windows::Win32::Foundation::HWND;
+
+    let _ = webview.with_webview(move |platform_wv| {
+        let controller = platform_wv.controller();
+        let mut child_hwnd = HWND::default();
+        let has_child_hwnd = unsafe { controller.ParentWindow(&mut child_hwnd) }.is_ok()
+            && !child_hwnd.0.is_null()
+            && !unsafe { win32_passthrough::GetParent(child_hwnd) }.0.is_null();
+        if visible {
+            if has_child_hwnd && !unsafe { win32_passthrough::is_window_visible(child_hwnd) } {
+                unsafe {
+                    let _ = win32_passthrough::ShowWindow(child_hwnd, win32_passthrough::SW_SHOWNA);
+                }
+            }
+            let _ = unsafe { controller.SetIsVisible(true) };
+        } else {
+            let _ = unsafe { controller.SetIsVisible(false) };
+            if hide_hwnd && has_child_hwnd {
+                unsafe {
+                    let _ = win32_passthrough::ShowWindow(child_hwnd, win32_passthrough::SW_HIDE);
+                }
+            }
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn set_webview_controller_visible(webview: &tauri::Webview, visible: bool, _hide_hwnd: bool) {
+    if visible {
+        let _ = webview.show();
+    } else {
+        let _ = webview.hide();
+    }
+}
+
+#[cfg(windows)]
+fn try_suspend_webview(
+    app: &tauri::AppHandle,
+    surface_id: &str,
+    webview: &tauri::Webview,
+    expected_gen: u64,
+) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, ICoreWebView2_3, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+    };
+    use webview2_com::TrySuspendCompletedHandler;
+    use windows::core::Interface;
+    use windows::Win32::Foundation::HWND;
+
+    let app_cb = app.clone();
+    let sid_cb = surface_id.to_string();
+    let _ = webview.with_webview(move |platform_wv| {
+        if ready_to_try_suspend(&sid_cb, expected_gen).is_none() {
+            return;
+        }
+        let controller = platform_wv.controller();
+        // WebView2 requires IsVisible == false before TrySuspend can succeed.
+        let _ = unsafe { controller.SetIsVisible(false) };
+        let mut child_hwnd = HWND::default();
+        if unsafe { controller.ParentWindow(&mut child_hwnd) }.is_ok()
+            && !child_hwnd.0.is_null()
+            && !unsafe { win32_passthrough::GetParent(child_hwnd) }.0.is_null()
+        {
+            unsafe {
+                let _ = win32_passthrough::ShowWindow(child_hwnd, win32_passthrough::SW_HIDE);
+            }
+        }
+        let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
+            return;
+        };
+        if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
+            let _ = unsafe {
+                core19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW)
+            };
+            if let Ok(mut map) = surfaces().lock() {
+                if let Some(record) = map.get_mut(&sid_cb) {
+                    let still_hidden = !record.visible || is_browser_globally_occluded();
+                    if record.suspend_gen == expected_gen
+                        && record.cdp_inflight_count == 0
+                        && still_hidden
+                    {
+                        record.memory_low = true;
+                    }
+                }
+            }
+        }
+        if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
+            let app_done = app_cb.clone();
+            let sid_done = sid_cb.clone();
+            let handler = TrySuspendCompletedHandler::create(Box::new(move |err, is_successful| {
+                if err.is_ok() && is_successful {
+                    if commit_scheduled_suspend(&sid_done, expected_gen).is_none() {
+                        // Surface became visible or acquired a CDP lease while TrySuspend was
+                        // completing; immediately resume so it never gets stuck suspended.
+                        if let Some(wv) = webview_for_surface(&app_done, &sid_done) {
+                            resume_webview_native(&wv);
+                        }
+                    }
+                }
+                Ok(())
+            }));
+            let _ = unsafe { core3.TrySuspend(&handler) };
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn try_suspend_webview(
+    _app: &tauri::AppHandle,
+    _surface_id: &str,
+    _webview: &tauri::Webview,
+    _expected_gen: u64,
+) {
+}
+
+#[cfg(windows)]
+fn resume_webview_native(webview: &tauri::Webview) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, ICoreWebView2_3, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows::core::Interface;
+
+    let _ = webview.with_webview(move |platform_wv| {
+        let controller = platform_wv.controller();
+        if let Ok(core) = unsafe { controller.CoreWebView2() } {
+            if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
+                let _ = unsafe { core3.Resume() };
+            }
+            if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
+                let _ = unsafe {
+                    core19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL)
+                };
+            }
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn resume_webview_native(_webview: &tauri::Webview) {}
+
+fn wake_surface_if_suspended(surface_id: &str, webview: &tauri::Webview) {
+    if matches!(
+        plan_surface_suspend_transition(surface_id, false),
+        SuspendTransitionAction::ResumeNow
+    ) {
+        resume_webview_native(webview);
+    }
+}
+
+fn sync_webview_suspension_lifecycle(
+    app: &tauri::AppHandle,
+    surface_id: &str,
+    webview: &tauri::Webview,
+    hide: bool,
+) {
+    match plan_surface_suspend_transition(surface_id, hide) {
+        SuspendTransitionAction::ResumeNow => {
+            resume_webview_native(webview);
+        }
+        SuspendTransitionAction::ScheduleSuspend { gen, delay_ms, .. } => {
+            let app_handle = app.clone();
+            let sid = surface_id.to_string();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                if let Some(label) = ready_to_try_suspend(&sid, gen) {
+                    if let Some(wv) = app_handle.get_webview(&label) {
+                        try_suspend_webview(&app_handle, &sid, &wv, gen);
+                    }
+                }
+            });
+        }
+        SuspendTransitionAction::NoOp => {}
+    }
+}
+
+/// RAII lease held around every agent CDP operation so hidden surfaces automatically resume
+/// before CDP traffic executes, stay awake while in-flight, and re-schedule hide + `TrySuspend`
+/// once the last concurrent CDP operation completes.
+pub struct SurfaceCdpLease {
+    app: tauri::AppHandle,
+    surface_id: String,
+    webview: tauri::Webview,
+}
+
+pub fn acquire_surface_cdp_lease(
+    app: &tauri::AppHandle,
+    surface_id: &str,
+    webview: &tauri::Webview,
+) -> SurfaceCdpLease {
+    let needs_resume = {
+        let mut map = surfaces().lock().unwrap();
+        if let Some(record) = map.get_mut(surface_id) {
+            record.cdp_inflight_count = record.cdp_inflight_count.saturating_add(1);
+            record.suspend_gen = record.suspend_gen.saturating_add(1);
+            record.memory_trim_gen = record.memory_trim_gen.saturating_add(1);
+            record.last_active_ms = now_epoch_ms();
+            let wake = record.suspended || record.memory_low;
+            record.suspended = false;
+            record.memory_low = false;
+            wake
+        } else {
+            false
+        }
+    };
+    if needs_resume {
+        resume_webview_native(webview);
+    }
+    SurfaceCdpLease {
+        app: app.clone(),
+        surface_id: surface_id.to_string(),
+        webview: webview.clone(),
+    }
+}
+
+impl Drop for SurfaceCdpLease {
+    fn drop(&mut self) {
+        let should_hide_and_suspend = {
+            let mut map = surfaces().lock().unwrap();
+            if let Some(record) = map.get_mut(&self.surface_id) {
+                record.cdp_inflight_count = record.cdp_inflight_count.saturating_sub(1);
+                record.last_active_ms = now_epoch_ms();
+                record.cdp_inflight_count == 0
+                    && (!record.visible || is_browser_globally_occluded())
+            } else {
+                false
+            }
+        };
+        if should_hide_and_suspend {
+            set_webview_controller_visible(&self.webview, false, true);
+            sync_webview_suspension_lifecycle(&self.app, &self.surface_id, &self.webview, true);
+        }
+    }
+}
+
+/// RAII guard used exclusively around `Page.captureScreenshot` on hidden surfaces so Chromium
+/// renders a real non-blank frame at offscreen `(-10000, -10000)` and immediately re-hides
+/// `controller.SetIsVisible(false)` on drop.
+pub struct OffscreenCaptureVisibilityGuard {
+    app: tauri::AppHandle,
+    surface_id: String,
+    webview: tauri::Webview,
+    was_hidden: bool,
+}
+
+pub fn acquire_offscreen_capture_visibility(
+    app: &tauri::AppHandle,
+    surface_id: &str,
+    webview: &tauri::Webview,
+) -> OffscreenCaptureVisibilityGuard {
+    let (is_hidden, needs_resume, rw, rh) = {
+        let mut map = surfaces().lock().unwrap();
+        if let Some(record) = map.get_mut(surface_id) {
+            let hidden = !record.visible
+                || is_browser_globally_occluded()
+                || record.navigation_error.is_some();
+            let wake = if hidden {
+                record.suspend_gen = record.suspend_gen.saturating_add(1);
+                record.memory_trim_gen = record.memory_trim_gen.saturating_add(1);
+                record.last_active_ms = now_epoch_ms();
+                let was_s = record.suspended || record.memory_low;
+                record.suspended = false;
+                record.memory_low = false;
+                was_s
+            } else {
+                false
+            };
+            (hidden, wake, record.width, record.height)
+        } else {
+            (false, false, 1280.0, 800.0)
+        }
+    };
+    if is_hidden {
+        if needs_resume {
+            resume_webview_native(webview);
+        }
+        let (ox, oy, ow, oh) = offscreen_bounds_for(rw, rh);
+        #[cfg(windows)]
+        {
+            use windows::Win32::Foundation::{HWND, RECT};
+            let scale = cached_main_window_scale_factor(Some(app));
+            let geom = compute_child_webview_win32_geometry(ox, oy, ow, oh, scale, false);
+            let local_rect = RECT {
+                left: geom.controller_left,
+                top: geom.controller_top,
+                right: geom.controller_right,
+                bottom: geom.controller_bottom,
+            };
+            let _ = webview.with_webview(move |platform_wv| {
+                let controller = platform_wv.controller();
+                let mut child_hwnd = HWND::default();
+                let has_child_hwnd = unsafe { controller.ParentWindow(&mut child_hwnd) }.is_ok()
+                    && !child_hwnd.0.is_null()
+                    && !unsafe { win32_passthrough::GetParent(child_hwnd) }.0.is_null();
+                if has_child_hwnd {
+                    unsafe {
+                        let _ = win32_passthrough::set_window_pos(
+                            child_hwnd,
+                            HWND::default(),
+                            geom.hwnd_x,
+                            geom.hwnd_y,
+                            geom.hwnd_width,
+                            geom.hwnd_height,
+                            win32_passthrough::SWP_NOACTIVATE | win32_passthrough::SWP_NOZORDER,
+                        );
+                        if !win32_passthrough::is_window_visible(child_hwnd) {
+                            let _ = win32_passthrough::ShowWindow(
+                                child_hwnd,
+                                win32_passthrough::SW_SHOWNA,
+                            );
+                        }
+                    }
+                    let _ = unsafe { controller.SetBounds(local_rect) };
+                }
+                let _ = unsafe { controller.SetIsVisible(true) };
+            });
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (ox, oy, ow, oh);
+            let _ = webview.show();
+        }
+    }
+    OffscreenCaptureVisibilityGuard {
+        app: app.clone(),
+        surface_id: surface_id.to_string(),
+        webview: webview.clone(),
+        was_hidden: is_hidden,
+    }
+}
+
+impl Drop for OffscreenCaptureVisibilityGuard {
+    fn drop(&mut self) {
+        if !self.was_hidden {
+            return;
+        }
+        let (still_hidden, cdp_inflight) = surfaces()
+            .lock()
+            .ok()
+            .and_then(|map| {
+                map.get(&self.surface_id).map(|r| {
+                    (
+                        !r.visible
+                            || is_browser_globally_occluded()
+                            || r.navigation_error.is_some(),
+                        r.cdp_inflight_count,
+                    )
+                })
+            })
+            .unwrap_or((true, 0));
+        if still_hidden {
+            set_webview_controller_visible(&self.webview, false, true);
+            if cdp_inflight == 0 {
+                sync_webview_suspension_lifecycle(&self.app, &self.surface_id, &self.webview, true);
+            }
+        }
+    }
+}
+
+#[allow(dead_code)]
 fn sync_webview_memory_usage_target_level(
     app: &tauri::AppHandle,
     surface_id: &str,
@@ -1219,7 +1713,7 @@ fn hide_other_visible_surfaces_except(
         if let Some(webview) = app.get_webview(&label) {
             let (px, py, pw, ph) = offscreen_bounds_for(rw, rh);
             apply_webview_bounds(Some(app), &sid, &webview, px, py, pw, ph);
-            sync_webview_memory_usage_target_level(app, &sid, &webview, true);
+            sync_webview_suspension_lifecycle(app, &sid, &webview, true);
             hidden += 1;
         }
     }
@@ -1252,7 +1746,7 @@ pub fn close_inactive_browser_surfaces(
 }
 
 #[cfg(windows)]
-fn refresh_main_window_scale_factor(app: Option<&tauri::AppHandle>) -> f64 {
+pub fn refresh_main_window_scale_factor(app: Option<&tauri::AppHandle>) -> f64 {
     let owned_fallback = if app.is_none() {
         cached_app_handle().or_else(|| crate::get_app_handle().cloned())
     } else {
@@ -1272,6 +1766,21 @@ fn refresh_main_window_scale_factor(app: Option<&tauri::AppHandle>) -> f64 {
     scale
 }
 
+#[cfg(not(windows))]
+pub fn refresh_main_window_scale_factor(_app: Option<&tauri::AppHandle>) -> f64 {
+    1.0
+}
+
+#[cfg(windows)]
+pub fn set_cached_window_scale_factor(scale: f64) {
+    if scale.is_finite() && scale > 0.0 {
+        CACHED_WINDOW_SCALE_BITS.store(scale.to_bits(), std::sync::atomic::Ordering::Release);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_cached_window_scale_factor(_scale: f64) {}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ChildWebviewWin32Geometry {
     hwnd_x: i32,
@@ -1286,8 +1795,8 @@ struct ChildWebviewWin32Geometry {
 }
 
 /// Computes physical Win32 child wrapper HWND bounds and local `(0, 0)` controller bounds,
-/// matching `wry::webview2::InnerWebView::set_bounds_inner` so child WebView2 surfaces
-/// actually move onscreen and stay aligned inside their dedicated `WS_CHILD` host HWND.
+/// using exact right/bottom edge rounding (`round((x + w) * scale) - round(x * scale)`) so
+/// fractional DPI scaling (1.25x, 1.5x) has zero 1–2px right/bottom drift.
 fn compute_child_webview_win32_geometry(
     x: f64,
     y: f64,
@@ -1303,8 +1812,10 @@ fn compute_child_webview_win32_geometry(
     };
     let hwnd_x = (x * safe_scale).round() as i32;
     let hwnd_y = (y * safe_scale).round() as i32;
-    let hwnd_width = (width.max(1.0) * safe_scale).round().max(1.0) as i32;
-    let hwnd_height = (height.max(1.0) * safe_scale).round().max(1.0) as i32;
+    let hwnd_right = ((x + width.max(1.0)) * safe_scale).round() as i32;
+    let hwnd_bottom = ((y + height.max(1.0)) * safe_scale).round() as i32;
+    let hwnd_width = (hwnd_right - hwnd_x).max(1);
+    let hwnd_height = (hwnd_bottom - hwnd_y).max(1);
     ChildWebviewWin32Geometry {
         hwnd_x,
         hwnd_y,
@@ -1352,133 +1863,242 @@ fn apply_webview_bounds_coalesced(
     y: f64,
     width: f64,
     height: f64,
-    expected_seq: Option<u64>,
+    _expected_seq: Option<u64>,
     notify_parent_pos: bool,
 ) {
-    let (needs_move, needs_resize) = {
-        let mut map = surfaces().lock().unwrap();
-        match map.get_mut(surface_id) {
-            Some(record) => {
-                let moved = match record.applied_position {
-                    Some((ax, ay)) => (ax - x).abs() >= 0.5 || (ay - y).abs() >= 0.5,
-                    None => true,
-                };
-                if moved {
-                    record.applied_position = Some((x, y));
-                }
-                let resized = match record.applied_size {
-                    Some((aw, ah)) => (aw - width).abs() >= 0.5 || (ah - height).abs() >= 0.5,
-                    None => true,
-                };
-                if resized {
-                    record.applied_size = Some((width, height));
-                }
-                (moved, resized)
-            }
-            None => (true, true),
-        }
-    };
-    if !needs_move && !needs_resize {
-        return;
-    }
-
     #[cfg(windows)]
     {
         use windows::Win32::Foundation::{HWND, RECT};
-        let scale = if notify_parent_pos {
-            refresh_main_window_scale_factor(app)
-        } else {
-            cached_main_window_scale_factor(app)
+
+        let should_dispatch = {
+            let mut map = surfaces().lock().unwrap();
+            match map.get_mut(surface_id) {
+                Some(record) => {
+                    let merged_notify = notify_parent_pos
+                        || record
+                            .pending_bounds
+                            .is_some_and(|pending| pending.notify_parent_pos);
+                    record.pending_bounds = Some(PendingWin32Bounds {
+                        x,
+                        y,
+                        width,
+                        height,
+                        notify_parent_pos: merged_notify,
+                    });
+                    if record.bounds_dispatch_pending {
+                        false
+                    } else {
+                        record.bounds_dispatch_pending = true;
+                        true
+                    }
+                }
+                None => true,
+            }
         };
-        let geom = compute_child_webview_win32_geometry(
+        if !should_dispatch {
+            return;
+        }
+
+        let app_owned = app.cloned().or_else(cached_app_handle);
+        let sid_owned = surface_id.to_string();
+        let fallback_target = PendingWin32Bounds {
             x,
             y,
             width,
             height,
-            scale,
             notify_parent_pos,
-        );
-        let onscreen = x > -5000.0 && y > -5000.0;
-        let local_cutouts = if onscreen {
-            compute_surface_win32_cutouts(
-                x,
-                y,
-                width,
-                height,
+        };
+        let dispatched = webview.with_webview(move |platform_wv| {
+            let (target, prev_pos, prev_size, prev_scale, prev_cutouts, cdp_inflight) = {
+                let mut map = surfaces().lock().unwrap();
+                match map.get_mut(&sid_owned) {
+                    Some(record) => {
+                        record.bounds_dispatch_pending = false;
+                        let taken = record.pending_bounds.take().unwrap_or(fallback_target);
+                        (
+                            taken,
+                            record.applied_position,
+                            record.applied_size,
+                            record.applied_scale,
+                            record.applied_cutouts.clone(),
+                            record.cdp_inflight_count,
+                        )
+                    }
+                    None => (fallback_target, None, None, None, None, 0),
+                }
+            };
+
+            let scale = if target.notify_parent_pos {
+                refresh_main_window_scale_factor(app_owned.as_ref())
+            } else {
+                cached_main_window_scale_factor(app_owned.as_ref())
+            };
+            let geom = compute_child_webview_win32_geometry(
+                target.x,
+                target.y,
+                target.width,
+                target.height,
                 scale,
-                &current_browser_occlusion_cutouts(),
-            )
-            .local_cutouts
-        } else {
-            Vec::new()
-        };
-        let local_rect = RECT {
-            left: geom.controller_left,
-            top: geom.controller_top,
-            right: geom.controller_right,
-            bottom: geom.controller_bottom,
-        };
-        let sid_owned = surface_id.to_string();
-        if webview
-            .with_webview(move |platform_wv| {
-                if let Some(seq) = expected_seq {
-                    let stale = surfaces()
-                        .lock()
-                        .ok()
-                        .and_then(|map| map.get(&sid_owned).map(|r| r.bounds_seq != seq))
-                        .unwrap_or(false);
-                    if stale {
-                        return;
+                target.notify_parent_pos,
+            );
+            let onscreen = target.x > -5000.0 && target.y > -5000.0;
+            let local_cutouts = if onscreen {
+                compute_surface_win32_cutouts(
+                    target.x,
+                    target.y,
+                    target.width,
+                    target.height,
+                    scale,
+                    &current_browser_occlusion_cutouts(),
+                )
+                .local_cutouts
+            } else {
+                Vec::new()
+            };
+
+            let prev_geom = match (prev_pos, prev_size) {
+                (Some((px, py)), Some((pw, ph))) => Some(compute_child_webview_win32_geometry(
+                    px,
+                    py,
+                    pw,
+                    ph,
+                    prev_scale.unwrap_or(scale),
+                    false,
+                )),
+                _ => None,
+            };
+            let moved = match prev_pos {
+                Some((ax, ay)) => (ax - target.x).abs() >= 0.5 || (ay - target.y).abs() >= 0.5,
+                None => true,
+            };
+            let resized = match prev_size {
+                Some((aw, ah)) => {
+                    (aw - target.width).abs() >= 0.5 || (ah - target.height).abs() >= 0.5
+                }
+                None => true,
+            };
+            let scale_changed = prev_scale.is_some_and(|ps| (ps - scale).abs() > 1e-4);
+            let cutouts_changed = match prev_cutouts.as_ref() {
+                Some(prev) => {
+                    prev != &local_cutouts
+                        || (!local_cutouts.is_empty()
+                            && prev_geom.is_none_or(|pg| {
+                                pg.hwnd_width != geom.hwnd_width
+                                    || pg.hwnd_height != geom.hwnd_height
+                            }))
+                }
+                None => !local_cutouts.is_empty(),
+            };
+            let prev_onscreen = prev_pos.is_some_and(|(px, py)| px > -5000.0 && py > -5000.0);
+            let visibility_changed = prev_pos.is_none() || prev_onscreen != onscreen;
+
+            if !moved
+                && !resized
+                && !scale_changed
+                && !cutouts_changed
+                && !visibility_changed
+                && !target.notify_parent_pos
+            {
+                return;
+            }
+
+            let expanding = prev_geom.is_some_and(|pg| {
+                geom.hwnd_width > pg.hwnd_width || geom.hwnd_height > pg.hwnd_height
+            });
+            let local_rect = RECT {
+                left: geom.controller_left,
+                top: geom.controller_top,
+                right: geom.controller_right,
+                bottom: geom.controller_bottom,
+            };
+            let controller = platform_wv.controller();
+            let mut child_hwnd = HWND::default();
+            let has_child_hwnd = unsafe { controller.ParentWindow(&mut child_hwnd) }.is_ok()
+                && !child_hwnd.0.is_null()
+                && !unsafe { win32_passthrough::GetParent(child_hwnd) }.0.is_null();
+
+            if has_child_hwnd {
+                let (insert_after, base_flags) = if geom.bring_to_front {
+                    (
+                        win32_passthrough::HWND_TOP,
+                        win32_passthrough::SWP_NOACTIVATE | win32_passthrough::SWP_NOOWNERZORDER,
+                    )
+                } else {
+                    (
+                        HWND::default(),
+                        win32_passthrough::SWP_NOACTIVATE | win32_passthrough::SWP_NOZORDER,
+                    )
+                };
+                let flags = if !target.notify_parent_pos && (moved || resized) {
+                    base_flags | win32_passthrough::SWP_NOCOPYBITS
+                } else {
+                    base_flags
+                };
+
+                if moved || resized || scale_changed || geom.bring_to_front {
+                    if expanding {
+                        // Expanding: grow child HWND first so WebView2 never clips during SetBounds.
+                        unsafe {
+                            let _ = win32_passthrough::set_window_pos(
+                                child_hwnd,
+                                insert_after,
+                                geom.hwnd_x,
+                                geom.hwnd_y,
+                                geom.hwnd_width,
+                                geom.hwnd_height,
+                                flags,
+                            );
+                        }
+                        let _ = unsafe { controller.SetBounds(local_rect) };
+                    } else {
+                        // Shrinking or same size: shrink controller first, then child HWND.
+                        let _ = unsafe { controller.SetBounds(local_rect) };
+                        unsafe {
+                            let _ = win32_passthrough::set_window_pos(
+                                child_hwnd,
+                                insert_after,
+                                geom.hwnd_x,
+                                geom.hwnd_y,
+                                geom.hwnd_width,
+                                geom.hwnd_height,
+                                flags,
+                            );
+                        }
                     }
                 }
-                let controller = platform_wv.controller();
-                let mut child_hwnd = HWND::default();
-                let has_child_hwnd = unsafe { controller.ParentWindow(&mut child_hwnd) }.is_ok()
-                    && !child_hwnd.0.is_null()
-                    && !unsafe { win32_passthrough::GetParent(child_hwnd) }.0.is_null();
-                if has_child_hwnd {
-                    let _ = unsafe { controller.SetBounds(local_rect) };
-                    let (insert_after, flags) = if geom.bring_to_front {
-                        (
-                            win32_passthrough::HWND_TOP,
-                            win32_passthrough::SWP_NOACTIVATE
-                                | win32_passthrough::SWP_NOOWNERZORDER,
-                        )
-                    } else {
-                        (
-                            HWND::default(),
-                            win32_passthrough::SWP_NOACTIVATE | win32_passthrough::SWP_NOZORDER,
-                        )
-                    };
+
+                if cutouts_changed {
                     unsafe {
-                        let _ = win32_passthrough::set_window_pos(
-                            child_hwnd,
-                            insert_after,
-                            geom.hwnd_x,
-                            geom.hwnd_y,
-                            geom.hwnd_width,
-                            geom.hwnd_height,
-                            flags,
-                        );
                         win32_passthrough::apply_child_hwnd_region(
                             child_hwnd,
                             geom.hwnd_width,
                             geom.hwnd_height,
                             &local_cutouts,
                         );
-                        if geom.bring_to_front
-                            && !win32_passthrough::is_window_visible(child_hwnd)
-                        {
+                    }
+                }
+
+                if onscreen {
+                    unsafe {
+                        if !win32_passthrough::is_window_visible(child_hwnd) {
                             let _ = win32_passthrough::ShowWindow(
                                 child_hwnd,
                                 win32_passthrough::SW_SHOWNA,
                             );
                         }
                     }
-                    if geom.bring_to_front {
-                        let _ = unsafe { controller.SetIsVisible(true) };
+                    let _ = unsafe { controller.SetIsVisible(true) };
+                } else if cdp_inflight == 0 {
+                    let _ = unsafe { controller.SetIsVisible(false) };
+                    unsafe {
+                        let _ = win32_passthrough::ShowWindow(
+                            child_hwnd,
+                            win32_passthrough::SW_HIDE,
+                        );
                     }
-                } else {
+                }
+            } else {
+                if moved || resized || scale_changed {
                     let _ = unsafe {
                         controller.SetBounds(RECT {
                             left: geom.hwnd_x,
@@ -1488,19 +2108,64 @@ fn apply_webview_bounds_coalesced(
                         })
                     };
                 }
-                if notify_parent_pos {
-                    let _ = unsafe { controller.NotifyParentWindowPositionChanged() };
+                if onscreen {
+                    let _ = unsafe { controller.SetIsVisible(true) };
+                } else if cdp_inflight == 0 {
+                    let _ = unsafe { controller.SetIsVisible(false) };
                 }
-            })
-            .is_ok()
-        {
-            return;
+            }
+
+            if target.notify_parent_pos {
+                let _ = unsafe { controller.NotifyParentWindowPositionChanged() };
+            }
+
+            // Record applied state only after Win32 positioning actually executed.
+            if let Ok(mut map) = surfaces().lock() {
+                if let Some(record) = map.get_mut(&sid_owned) {
+                    record.applied_position = Some((target.x, target.y));
+                    record.applied_size = Some((target.width, target.height));
+                    record.applied_scale = Some(scale);
+                    record.applied_cutouts = Some(local_cutouts);
+                }
+            }
+        });
+
+        if dispatched.is_err() {
+            if let Ok(mut map) = surfaces().lock() {
+                if let Some(record) = map.get_mut(surface_id) {
+                    record.bounds_dispatch_pending = false;
+                    record.pending_bounds = None;
+                }
+            }
+            let _ = webview.set_position(tauri::LogicalPosition::new(x, y));
+            let _ = webview.set_size(tauri::LogicalSize::new(width, height));
         }
+        return;
     }
 
     #[cfg(not(windows))]
     {
-        let _ = (app, expected_seq, notify_parent_pos);
+        let _ = (app, _expected_seq, notify_parent_pos);
+        let (needs_move, needs_resize) = {
+            let map = surfaces().lock().unwrap();
+            match map.get(surface_id) {
+                Some(record) => {
+                    let moved = match record.applied_position {
+                        Some((ax, ay)) => (ax - x).abs() >= 0.5 || (ay - y).abs() >= 0.5,
+                        None => true,
+                    };
+                    let resized = match record.applied_size {
+                        Some((aw, ah)) => (aw - width).abs() >= 0.5 || (ah - height).abs() >= 0.5,
+                        None => true,
+                    };
+                    (moved, resized)
+                }
+                None => (true, true),
+            }
+        };
+        if !needs_move && !needs_resize {
+            return;
+        }
         let is_offscreen = x <= OFFSCREEN.0 + 1.0 || y <= OFFSCREEN.1 + 1.0;
         if is_offscreen {
             let _ = webview.hide();
@@ -1514,17 +2179,11 @@ fn apply_webview_bounds_coalesced(
         if !is_offscreen {
             let _ = webview.show();
         }
-        return;
-    }
-
-    #[cfg(windows)]
-    {
-        let _ = (app, expected_seq, notify_parent_pos);
-        if needs_move {
-            let _ = webview.set_position(tauri::LogicalPosition::new(x, y));
-        }
-        if needs_resize {
-            let _ = webview.set_size(tauri::LogicalSize::new(width, height));
+        if let Ok(mut map) = surfaces().lock() {
+            if let Some(record) = map.get_mut(surface_id) {
+                record.applied_position = Some((x, y));
+                record.applied_size = Some((width, height));
+            }
         }
     }
 }
@@ -1663,6 +2322,7 @@ pub fn open_popup_surface_for_parent(
             parent.workspace_id.clone(),
             parent.owner_kind.clone(),
             parent.owner_thread_id.clone(),
+            parent.creator_thread_id.clone(),
             parent.isolated,
             parent.visible,
             parent.width,
@@ -1675,6 +2335,7 @@ pub fn open_popup_surface_for_parent(
         workspace_id,
         owner_kind,
         owner_thread_id,
+        creator_thread_id,
         isolated,
         parent_visible,
         width,
@@ -1717,6 +2378,7 @@ pub fn open_popup_surface_for_parent(
         "visible": false,
         "ownerKind": owner_kind,
         "ownerThreadId": owner_thread_id,
+        "creatorThreadId": creator_thread_id,
         "isolated": isolated,
         "bounds": {
             "x": 0.0,
@@ -1742,6 +2404,14 @@ async fn handle_child_new_window_request(
     parent_surface_id: String,
     raw_url: String,
 ) {
+    let parent_is_agent = surfaces()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&parent_surface_id).map(|p| p.owner_kind == "agent"))
+        .unwrap_or(false);
+    if parent_is_agent {
+        let _ = evict_excess_agent_surfaces_before_open(&app, Some(&parent_surface_id));
+    }
     match open_popup_surface_for_parent(&parent_surface_id, &raw_url) {
         Ok((placement, should_reveal)) => {
             if let Err(err) = mount_browser(&app, &placement).await {
@@ -2219,9 +2889,14 @@ pub async fn mount_browser(app: &tauri::AppHandle, placement: &SurfacePlacement)
             offscreen_bounds_for(placement.width, placement.height)
         };
     if let Some(existing) = app.get_webview(&placement.label) {
-        let _ = existing.navigate(url);
         let is_actively_visible =
             placement.visible && !is_browser_globally_occluded() && !has_nav_error;
+        if is_actively_visible {
+            sync_webview_suspension_lifecycle(app, &placement.surface_id, &existing, false);
+        } else {
+            wake_surface_if_suspended(&placement.surface_id, &existing);
+        }
+        let _ = existing.navigate(url);
         apply_webview_bounds(Some(app), &placement.surface_id, &existing, x, y, width, height);
         #[cfg(not(windows))]
         if is_actively_visible {
@@ -2229,12 +2904,9 @@ pub async fn mount_browser(app: &tauri::AppHandle, placement: &SurfacePlacement)
         } else {
             let _ = existing.hide();
         }
-        sync_webview_memory_usage_target_level(
-            app,
-            &placement.surface_id,
-            &existing,
-            !is_actively_visible,
-        );
+        if !is_actively_visible {
+            sync_webview_suspension_lifecycle(app, &placement.surface_id, &existing, true);
+        }
         if is_actively_visible {
             let sid = placement.surface_id.clone();
             let wv = existing.clone();
@@ -2279,20 +2951,26 @@ pub async fn mount_browser(app: &tauri::AppHandle, placement: &SurfacePlacement)
             tauri::LogicalSize::new(width, height),
         )
         .map(|webview| {
-            let mut map = surfaces().lock().unwrap();
-            if let Some(record) = map.get_mut(&placement.surface_id) {
-                record.applied_position = Some((x, y));
-                record.applied_size = Some((width, height));
-            }
-            drop(map);
+            let scale = refresh_main_window_scale_factor(Some(app));
+            let cdp_inflight = {
+                let mut map = surfaces().lock().unwrap();
+                if let Some(record) = map.get_mut(&placement.surface_id) {
+                    record.applied_position = Some((x, y));
+                    record.applied_size = Some((width, height));
+                    record.applied_scale = Some(scale);
+                    record.applied_cutouts = Some(Vec::new());
+                    record.cdp_inflight_count
+                } else {
+                    0
+                }
+            };
             configure_child_webview_native(app, &placement.surface_id, &webview);
             let is_actively_visible =
                 placement.visible && !is_browser_globally_occluded() && !has_nav_error;
-            #[cfg(not(windows))]
-            if !is_actively_visible {
-                let _ = webview.hide();
+            if !is_actively_visible && cdp_inflight == 0 {
+                set_webview_controller_visible(&webview, false, true);
             }
-            sync_webview_memory_usage_target_level(
+            sync_webview_suspension_lifecycle(
                 app,
                 &placement.surface_id,
                 &webview,
@@ -2324,6 +3002,7 @@ pub async fn navigate_browser_surface(app: tauri::AppHandle, request: Option<Val
     let placement = navigate_surface(req)?;
     match app.get_webview(&placement.label) {
         Some(webview) => {
+            wake_surface_if_suspended(&placement.surface_id, &webview);
             let url: tauri::Url = placement
                 .url
                 .parse()
@@ -2364,13 +3043,13 @@ pub async fn update_browser_surface_presentation(
             } else {
                 offscreen_bounds_for(placement.width, placement.height)
             };
+            if is_actively_visible {
+                sync_webview_suspension_lifecycle(&app, &placement.surface_id, &webview, false);
+            }
             apply_webview_bounds(Some(&app), &placement.surface_id, &webview, x, y, width, height);
-            sync_webview_memory_usage_target_level(
-                &app,
-                &placement.surface_id,
-                &webview,
-                !is_actively_visible,
-            );
+            if !is_actively_visible {
+                sync_webview_suspension_lifecycle(&app, &placement.surface_id, &webview, true);
+            }
             if is_actively_visible {
                 #[cfg(windows)]
                 if !is_browser_drag_passthrough_enabled()
@@ -2460,6 +3139,7 @@ pub async fn control_browser_surface(app: tauri::AppHandle, request: Option<Valu
     match app.get_webview(&placement.label) {
         Some(webview) => match action.as_str() {
             "back" | "forward" if traversed => {
+                wake_surface_if_suspended(&placement.surface_id, &webview);
                 if placement.visible && !is_browser_globally_occluded() {
                     apply_webview_bounds(
                         Some(&app),
@@ -2476,6 +3156,7 @@ pub async fn control_browser_surface(app: tauri::AppHandle, request: Option<Valu
                 }
             }
             "reload" => {
+                wake_surface_if_suspended(&placement.surface_id, &webview);
                 if placement.visible && !is_browser_globally_occluded() {
                     apply_webview_bounds(
                         Some(&app),
@@ -2824,26 +3505,218 @@ pub fn close_surface_by_id(app: &tauri::AppHandle, surface_id: &str) -> Result<b
     }
 }
 
+fn should_reveal_agent_surface(
+    map: &HashMap<String, SurfaceRecord>,
+    target_surface_id: &str,
+    workspace_id: Option<&str>,
+    dock_owner_thread_id: Option<&str>,
+    creator_thread_id: Option<&str>,
+    reveal: bool,
+) -> bool {
+    if !reveal {
+        return false;
+    }
+    let norm_ws = workspace_id.map(str::trim).filter(|s| !s.is_empty());
+    let norm_dock = dock_owner_thread_id.map(str::trim).filter(|s| !s.is_empty());
+    let norm_creator = creator_thread_id.map(str::trim).filter(|s| !s.is_empty());
+
+    for record in map.values() {
+        if record.surface_id == target_surface_id || !record.visible {
+            continue;
+        }
+        let same_scope = match norm_dock {
+            Some(dock_tid) => record.owner_thread_id.as_deref() == Some(dock_tid),
+            None => match norm_ws {
+                Some(ws) => record.workspace_id.as_deref() == Some(ws),
+                None => true,
+            },
+        };
+        if !same_scope {
+            continue;
+        }
+        let owned_by_user = record.owner_kind == "user";
+        let owned_by_other_creator = record.creator_thread_id.is_some()
+            && record.creator_thread_id.as_deref() != norm_creator;
+        if owned_by_user || owned_by_other_creator {
+            return false;
+        }
+    }
+    true
+}
+
+fn select_lru_agent_eviction_ids(
+    map: &HashMap<String, SurfaceRecord>,
+    max_live: usize,
+    protect_surface_id: Option<&str>,
+) -> Vec<String> {
+    let cap = max_live.max(1);
+    let total_agent = map.values().filter(|r| r.owner_kind == "agent").count();
+    if total_agent < cap {
+        return Vec::new();
+    }
+    let needed = (total_agent - cap) + 1;
+    let mut candidates: Vec<(&String, u64)> = map
+        .values()
+        .filter(|r| {
+            r.owner_kind == "agent"
+                && !r.visible
+                && r.cdp_inflight_count == 0
+                && !r.paused_for_auth
+                && !r.takeover_requested
+                && protect_surface_id.is_none_or(|pid| pid != r.surface_id)
+        })
+        .map(|r| (&r.surface_id, r.last_active_ms))
+        .collect();
+    candidates.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(b.0)));
+    candidates
+        .into_iter()
+        .take(needed)
+        .map(|(sid, _)| sid.clone())
+        .collect()
+}
+
+fn evict_excess_agent_surfaces_before_open(
+    app: &tauri::AppHandle,
+    protect_surface_id: Option<&str>,
+) -> usize {
+    let max_live = max_live_agent_surfaces();
+    let to_evict = {
+        let map = surfaces().lock().unwrap();
+        select_lru_agent_eviction_ids(&map, max_live, protect_surface_id)
+    };
+    let mut evicted = 0usize;
+    for sid in to_evict {
+        if close_surface_by_id(app, &sid).unwrap_or(false) {
+            evicted += 1;
+        }
+    }
+    evicted
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReapPlan {
+    close_ids: Vec<String>,
+    released_visible: Vec<(String, String, Value)>,
+}
+
+fn plan_reap_settled_subagent_surfaces(
+    map: &mut HashMap<String, SurfaceRecord>,
+    subagent_thread_id: &str,
+) -> ReapPlan {
+    let tid = subagent_thread_id.trim();
+    if tid.is_empty() {
+        return ReapPlan {
+            close_ids: Vec::new(),
+            released_visible: Vec::new(),
+        };
+    }
+    let mut candidate_ids: Vec<String> = Vec::new();
+    let mut queue: std::collections::VecDeque<String> = map
+        .values()
+        .filter(|r| r.creator_thread_id.as_deref() == Some(tid))
+        .map(|r| r.surface_id.clone())
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    while let Some(sid) = queue.pop_front() {
+        if !seen.insert(sid.clone()) {
+            continue;
+        }
+        candidate_ids.push(sid.clone());
+        if let Some(record) = map.get(&sid) {
+            for popup_id in &record.spawned_popups {
+                if !seen.contains(popup_id) {
+                    queue.push_back(popup_id.clone());
+                }
+            }
+        }
+    }
+    candidate_ids.sort();
+
+    let mut close_ids = Vec::new();
+    let mut released_visible = Vec::new();
+    for sid in candidate_ids {
+        let Some(record) = map.get_mut(&sid) else {
+            continue;
+        };
+        if record.paused_for_auth || record.takeover_requested || record.owner_kind == "user" {
+            continue;
+        }
+        if record.visible {
+            record.agent_active = false;
+            record.owner_kind = "user".to_string();
+            record.status_pill = None;
+            record.revision = record.revision.saturating_add(1);
+            released_visible.push((
+                record.surface_id.clone(),
+                record.label.clone(),
+                surface_view(record),
+            ));
+        } else {
+            close_ids.push(sid);
+        }
+    }
+
+    ReapPlan {
+        close_ids,
+        released_visible,
+    }
+}
+
+/// Reaps hidden browser surfaces (and spawned popups) created by a settled subagent while
+/// preserving any tab currently visible onscreen by releasing agent ownership cleanly.
+pub fn reap_settled_subagent_surfaces(
+    app: &tauri::AppHandle,
+    subagent_thread_id: &str,
+) -> usize {
+    let plan = {
+        let mut map = surfaces().lock().unwrap();
+        plan_reap_settled_subagent_surfaces(&mut map, subagent_thread_id)
+    };
+    let mut closed = 0usize;
+    for sid in plan.close_ids {
+        if close_surface_by_id(app, &sid).unwrap_or(false) {
+            closed += 1;
+        }
+    }
+    for (sid, label, view) in plan.released_visible {
+        let _ = app.emit("browser:surface-updated", view);
+        if let Some(webview) = app.get_webview(&label) {
+            let _ = webview.eval(kite_browser_core::cdp_dom::REMOVE_LIVE_AGENT_OVERLAY_JS);
+        }
+        let app_clone = app.clone();
+        let sid_clone = sid.clone();
+        tauri::async_runtime::spawn(async move {
+            crate::browser_cdp::clear_live_agent_overlay(&app_clone, &sid_clone).await;
+        });
+    }
+    closed
+}
+
 /// Opens a new agent-owned tab or navigates an existing tab safely offscreen.
 ///
 /// Agent-opened tabs ALWAYS mount hidden (`visible: false`) and never steal whole-window
 /// coordinates. When `reveal` is `true` (`background: false`), this emits
-/// `browser:reveal-surface` so RightDock reveals the Browser tab, auto-attaches, and
-/// positions the child WebView inside measured pane bounds.
-pub async fn open_or_navigate_agent_surface(
+/// `browser:reveal-surface` ONLY if doing so does not hijack RightDock away from a user-owned
+/// visible tab or another active subagent's visible tab. Returns `(placement, webview, actually_revealed)`.
+pub async fn open_or_navigate_agent_surface_for_creator(
     app: &tauri::AppHandle,
     requested_surface_id: Option<&str>,
     url: &str,
     workspace_id: Option<&str>,
-    thread_id: Option<&str>,
+    dock_owner_thread_id: Option<&str>,
+    creator_thread_id: Option<&str>,
     reveal: bool,
     isolated: bool,
-) -> Result<(SurfacePlacement, tauri::Webview), String> {
+) -> Result<(SurfacePlacement, tauri::Webview, bool), String> {
     let (stored_url, _) = browser_urls(url).ok_or_else(|| ERR_INVALID.to_string())?;
+    let norm_creator = creator_thread_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
     if let Some(sid) = requested_surface_id {
-        let existing_placement = {
+        let existing_match = {
             let mut map = surfaces().lock().unwrap();
-            map.get_mut(sid).map(|record| {
+            let updated = map.get_mut(sid).map(|record| {
                 if record.url != stored_url {
                     record.history.truncate(record.history_index + 1);
                     record.history.push(stored_url.clone());
@@ -2852,21 +3725,37 @@ pub async fn open_or_navigate_agent_surface(
                 record.url = stored_url.clone();
                 record.navigation_error = None;
                 record.owner_kind = "agent".to_string();
+                if let Some(cid) = norm_creator {
+                    record.creator_thread_id = Some(cid.to_string());
+                }
                 record.agent_active = true;
                 record.takeover_requested = false;
                 record.paused_for_auth = false;
                 record.pause_reason = None;
                 record.status_pill = Some("Navigating…".to_string());
+                record.last_active_ms = now_epoch_ms();
                 record.revision = record.revision.saturating_add(1);
                 placement_of(record)
+            });
+            updated.map(|placement| {
+                let actually_revealed = should_reveal_agent_surface(
+                    &map,
+                    &placement.surface_id,
+                    workspace_id,
+                    dock_owner_thread_id,
+                    norm_creator,
+                    reveal,
+                );
+                (placement, actually_revealed)
             })
         };
-        if let Some(placement) = existing_placement {
+        if let Some((placement, actually_revealed)) = existing_match {
             if let Some(wv) = app.get_webview(&placement.label) {
+                wake_surface_if_suspended(&placement.surface_id, &wv);
                 let parsed: tauri::Url = placement.url.parse().map_err(|_| ERR_INVALID.to_string())?;
                 wv.navigate(parsed).map_err(|_| ERR_UNAVAILABLE.to_string())?;
                 let _ = app.emit("browser:surface-updated", placement.view.clone());
-                if reveal {
+                if actually_revealed {
                     let _ = app.emit(
                         "browser:reveal-surface",
                         json!({
@@ -2877,14 +3766,14 @@ pub async fn open_or_navigate_agent_surface(
                         }),
                     );
                 }
-                return Ok((placement, wv));
+                return Ok((placement, wv, actually_revealed));
             }
             mount_browser(app, &placement).await?;
             let wv = app
                 .get_webview(&placement.label)
                 .ok_or_else(|| ERR_UNAVAILABLE.to_string())?;
             let _ = app.emit("browser:surface-updated", placement.view.clone());
-            if reveal {
+            if actually_revealed {
                 let _ = app.emit(
                     "browser:reveal-surface",
                     json!({
@@ -2895,35 +3784,49 @@ pub async fn open_or_navigate_agent_surface(
                     }),
                 );
             }
-            return Ok((placement, wv));
+            return Ok((placement, wv, actually_revealed));
         }
     }
 
     let surface_id = requested_surface_id
         .map(str::to_string)
         .unwrap_or_else(|| format!("agent-tab-{}", Uuid::new_v4()));
-    let (seed_width, seed_height) = if reveal {
+    let _ = evict_excess_agent_surfaces_before_open(app, Some(&surface_id));
+
+    let (actually_revealed, seed_width, seed_height) = {
         let map = surfaces().lock().unwrap();
-        map.values()
-            .filter(|r| r.visible && r.width > 100.0 && r.height > 100.0)
-            .find(|r| workspace_id.is_none() || r.workspace_id.as_deref() == workspace_id)
-            .or_else(|| {
-                map.values()
-                    .find(|r| r.visible && r.width > 100.0 && r.height > 100.0)
-            })
-            .map(|r| (r.width, r.height))
-            .unwrap_or((1280.0, 800.0))
-    } else {
-        (1280.0, 800.0)
+        let will_reveal = should_reveal_agent_surface(
+            &map,
+            &surface_id,
+            workspace_id,
+            dock_owner_thread_id,
+            norm_creator,
+            reveal,
+        );
+        let (sw, sh) = if will_reveal {
+            map.values()
+                .filter(|r| r.visible && r.width > 100.0 && r.height > 100.0)
+                .find(|r| workspace_id.is_none() || r.workspace_id.as_deref() == workspace_id)
+                .or_else(|| {
+                    map.values()
+                        .find(|r| r.visible && r.width > 100.0 && r.height > 100.0)
+                })
+                .map(|r| (r.width, r.height))
+                .unwrap_or((1280.0, 800.0))
+        } else {
+            (1280.0, 800.0)
+        };
+        (will_reveal, sw, sh)
     };
     let open_req = json!({
         "surfaceId": surface_id,
-        "descriptorId": format!("agent-desc-{}", thread_id.unwrap_or("default")),
+        "descriptorId": format!("agent-desc-{}", dock_owner_thread_id.unwrap_or("default")),
         "workspaceId": workspace_id,
         "url": stored_url,
         "visible": false,
         "ownerKind": "agent",
-        "ownerThreadId": thread_id,
+        "ownerThreadId": dock_owner_thread_id,
+        "creatorThreadId": norm_creator,
         "isolated": isolated,
         "bounds": { "x": 0.0, "y": 40.0, "width": seed_width, "height": seed_height }
     });
@@ -2936,7 +3839,7 @@ pub async fn open_or_navigate_agent_surface(
         .get_webview(&placement.label)
         .ok_or_else(|| ERR_UNAVAILABLE.to_string())?;
     let _ = app.emit("browser:surface-updated", placement.view.clone());
-    if reveal {
+    if actually_revealed {
         let _ = app.emit(
             "browser:reveal-surface",
             json!({
@@ -2947,6 +3850,29 @@ pub async fn open_or_navigate_agent_surface(
             }),
         );
     }
+    Ok((placement, wv, actually_revealed))
+}
+
+pub async fn open_or_navigate_agent_surface(
+    app: &tauri::AppHandle,
+    requested_surface_id: Option<&str>,
+    url: &str,
+    workspace_id: Option<&str>,
+    thread_id: Option<&str>,
+    reveal: bool,
+    isolated: bool,
+) -> Result<(SurfacePlacement, tauri::Webview), String> {
+    let (placement, wv, _revealed) = open_or_navigate_agent_surface_for_creator(
+        app,
+        requested_surface_id,
+        url,
+        workspace_id,
+        thread_id,
+        None,
+        reveal,
+        isolated,
+    )
+    .await?;
     Ok((placement, wv))
 }
 
@@ -3104,31 +4030,13 @@ pub fn set_browser_global_occlusion(
             } else {
                 (rx, ry, rw.max(1.0), rh.max(1.0))
             };
-            apply_webview_bounds(Some(&app), &sid, &webview, px, py, pw, ph);
-            // Even when (rx, ry, rw, rh) did not move/resize, explicitly sync the Win32 cutout region.
-            #[cfg(windows)]
             if !should_hide {
-                let geom = compute_child_webview_win32_geometry(px, py, pw, ph, scale, true);
-                let cutouts_for_hwnd = plan.local_cutouts;
-                let _ = webview.with_webview(move |platform_wv| {
-                    let controller = platform_wv.controller();
-                    let mut child_hwnd = windows::Win32::Foundation::HWND::default();
-                    if unsafe { controller.ParentWindow(&mut child_hwnd) }.is_ok()
-                        && !child_hwnd.0.is_null()
-                        && !unsafe { win32_passthrough::GetParent(child_hwnd) }.0.is_null()
-                    {
-                        unsafe {
-                            win32_passthrough::apply_child_hwnd_region(
-                                child_hwnd,
-                                geom.hwnd_width,
-                                geom.hwnd_height,
-                                &cutouts_for_hwnd,
-                            );
-                        }
-                    }
-                });
+                sync_webview_suspension_lifecycle(&app, &sid, &webview, false);
             }
-            sync_webview_memory_usage_target_level(&app, &sid, &webview, should_hide);
+            apply_webview_bounds(Some(&app), &sid, &webview, px, py, pw, ph);
+            if should_hide {
+                sync_webview_suspension_lifecycle(&app, &sid, &webview, true);
+            }
             affected += 1;
             if !should_hide {
                 let wv = webview.clone();
@@ -3159,7 +4067,9 @@ mod win32_passthrough {
     pub const HWND_TOP: HWND = HWND(std::ptr::null_mut());
     pub const SWP_NOZORDER: u32 = 0x0004;
     pub const SWP_NOACTIVATE: u32 = 0x0010;
+    pub const SWP_NOCOPYBITS: u32 = 0x0100;
     pub const SWP_NOOWNERZORDER: u32 = 0x0200;
+    pub const SW_HIDE: i32 = 0;
     pub const SW_SHOWNA: i32 = 8;
     pub const RGN_DIFF: i32 = 4;
 
@@ -4776,5 +5686,401 @@ mod tests {
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].radius, 14.0);
         assert_eq!(parsed[1].radius, 32.0);
+    }
+
+    #[test]
+    fn child_webview_win32_geometry_fractional_dpi_edge_rounding_has_zero_drift() {
+        // At 1.25x: x=100.4 -> 125.5 (126), right=(100.4+200.4)*1.25 = 376.0 (376) -> width=250.
+        // Independent width rounding would give round(200.4*1.25)=251 -> right=377 (+1px drift).
+        let g125 = compute_child_webview_win32_geometry(100.4, 50.4, 200.4, 100.4, 1.25, false);
+        assert_eq!(g125.hwnd_x, 126);
+        assert_eq!(g125.hwnd_y, 63);
+        assert_eq!(g125.hwnd_x + g125.hwnd_width, 376);
+        assert_eq!(g125.hwnd_y + g125.hwnd_height, 189);
+        assert_eq!(g125.hwnd_width, 250);
+        assert_eq!(g125.hwnd_height, 126);
+        assert_eq!(g125.controller_right, g125.hwnd_width);
+        assert_eq!(g125.controller_bottom, g125.hwnd_height);
+
+        // At 1.5x: x=10.3 -> 15.45 (15), right=(10.3+100.3)*1.5 = 165.9 (166) -> width=151.
+        // Independent width rounding would give round(100.3*1.5)=150 -> right=165 (-1px drift).
+        let g150 = compute_child_webview_win32_geometry(10.3, 20.3, 100.3, 200.3, 1.5, true);
+        assert_eq!(g150.hwnd_x, 15);
+        assert_eq!(g150.hwnd_y, 30);
+        assert_eq!(g150.hwnd_x + g150.hwnd_width, 166);
+        assert_eq!(g150.hwnd_y + g150.hwnd_height, 331);
+        assert_eq!(g150.hwnd_width, 151);
+        assert_eq!(g150.hwnd_height, 301);
+        assert!(g150.bring_to_front);
+    }
+
+    #[test]
+    fn lru_agent_eviction_enforces_cap_and_protects_active_visible_paused_takeover_and_user_tabs() {
+        let _guard = browser_test_lock();
+        let ids = [
+            "test-lru-oldest",
+            "test-lru-second",
+            "test-lru-visible",
+            "test-lru-inflight",
+            "test-lru-paused",
+            "test-lru-takeover",
+            "test-lru-user",
+        ];
+        for (idx, sid) in ids.iter().enumerate() {
+            let is_user = *sid == "test-lru-user";
+            let is_visible = *sid == "test-lru-visible";
+            let _ = open_surface(&json!({
+                "surfaceId": sid,
+                "descriptorId": format!("desc-lru-{idx}"),
+                "ownerKind": if is_user { "user" } else { "agent" },
+                "url": format!("http://localhost:3000/{idx}"),
+                "visible": is_visible,
+                "bounds": bounds()
+            }))
+            .unwrap();
+        }
+        {
+            let mut map = surfaces().lock().unwrap();
+            map.get_mut("test-lru-oldest").unwrap().last_active_ms = 100;
+            map.get_mut("test-lru-second").unwrap().last_active_ms = 200;
+            map.get_mut("test-lru-visible").unwrap().last_active_ms = 50;
+            let inflight = map.get_mut("test-lru-inflight").unwrap();
+            inflight.last_active_ms = 60;
+            inflight.cdp_inflight_count = 1;
+            let paused = map.get_mut("test-lru-paused").unwrap();
+            paused.last_active_ms = 70;
+            paused.paused_for_auth = true;
+            let takeover = map.get_mut("test-lru-takeover").unwrap();
+            takeover.last_active_ms = 80;
+            takeover.takeover_requested = true;
+            map.get_mut("test-lru-user").unwrap().last_active_ms = 10;
+
+            // 6 agent tabs live, cap = 4 -> need to evict (6 - 4) + 1 = 3, but only 2 are evictable
+            // (oldest and second), and they must be returned in oldest-first LRU order.
+            let evict = select_lru_agent_eviction_ids(&map, 4, None);
+            assert_eq!(evict, vec!["test-lru-oldest", "test-lru-second"]);
+
+            // Protecting oldest evicts only second.
+            let evict_protected =
+                select_lru_agent_eviction_ids(&map, 4, Some("test-lru-oldest"));
+            assert_eq!(evict_protected, vec!["test-lru-second"]);
+
+            // Below cap (cap = 8) evicts nothing.
+            assert!(select_lru_agent_eviction_ids(&map, 8, None).is_empty());
+        }
+        let mut map = surfaces().lock().unwrap();
+        for sid in ids {
+            map.remove(sid);
+        }
+    }
+
+    #[test]
+    fn should_reveal_agent_surface_prevents_hijacking_user_or_other_subagent_tabs() {
+        let _guard = browser_test_lock();
+        let sid_user = "test-reveal-user";
+        let sid_sub_a = "test-reveal-sub-a";
+        let sid_sub_a2 = "test-reveal-sub-a2";
+        let sid_sub_b = "test-reveal-sub-b";
+        let sid_other_dock = "test-reveal-other-dock";
+
+        let _ = open_surface(&json!({
+            "surfaceId": sid_user,
+            "descriptorId": "desc-rev-user",
+            "workspaceId": "ws-rev",
+            "ownerKind": "user",
+            "ownerThreadId": "dock-thread-1",
+            "url": "http://localhost:3000/u",
+            "visible": true,
+            "bounds": bounds()
+        }))
+        .unwrap();
+        let _ = open_surface(&json!({
+            "surfaceId": sid_sub_a,
+            "descriptorId": "desc-rev-a",
+            "workspaceId": "ws-rev",
+            "ownerKind": "agent",
+            "ownerThreadId": "dock-thread-1",
+            "creatorThreadId": "subagent-a",
+            "url": "http://localhost:3000/a",
+            "visible": false,
+            "bounds": bounds()
+        }))
+        .unwrap();
+        let _ = open_surface(&json!({
+            "surfaceId": sid_other_dock,
+            "descriptorId": "desc-rev-other",
+            "workspaceId": "ws-rev",
+            "ownerKind": "user",
+            "ownerThreadId": "dock-thread-2",
+            "url": "http://localhost:3000/other",
+            "visible": true,
+            "bounds": bounds()
+        }))
+        .unwrap();
+
+        {
+            let mut map = surfaces().lock().unwrap();
+            // reveal == false always returns false.
+            assert!(!should_reveal_agent_surface(
+                &map,
+                sid_sub_a,
+                Some("ws-rev"),
+                Some("dock-thread-1"),
+                Some("subagent-a"),
+                false
+            ));
+            // Visible user tab in dock-thread-1 blocks agent reveal.
+            assert!(!should_reveal_agent_surface(
+                &map,
+                sid_sub_a,
+                Some("ws-rev"),
+                Some("dock-thread-1"),
+                Some("subagent-a"),
+                true
+            ));
+
+            // Hide user tab, make subagent-a visible:
+            map.get_mut(sid_user).unwrap().visible = false;
+            map.get_mut(sid_sub_a).unwrap().visible = true;
+
+            // Another concurrent subagent (subagent-b) in the same dock scope must NOT hijack subagent-a.
+            assert!(!should_reveal_agent_surface(
+                &map,
+                sid_sub_b,
+                Some("ws-rev"),
+                Some("dock-thread-1"),
+                Some("subagent-b"),
+                true
+            ));
+            // Same creator (subagent-a) opening/switching to a second tab MAY reveal.
+            assert!(should_reveal_agent_surface(
+                &map,
+                sid_sub_a2,
+                Some("ws-rev"),
+                Some("dock-thread-1"),
+                Some("subagent-a"),
+                true
+            ));
+            // A visible user tab in dock-thread-2 does NOT block reveal in dock-thread-3.
+            assert!(should_reveal_agent_surface(
+                &map,
+                sid_sub_b,
+                Some("ws-rev"),
+                Some("dock-thread-3"),
+                Some("subagent-b"),
+                true
+            ));
+        }
+
+        let mut map = surfaces().lock().unwrap();
+        map.remove(sid_user);
+        map.remove(sid_sub_a);
+        map.remove(sid_other_dock);
+    }
+
+    #[test]
+    fn surface_suspend_state_machine_respects_delay_cdp_inflight_and_cancellation() {
+        let _guard = browser_test_lock();
+        GLOBAL_BROWSER_OCCLUDED.store(false, std::sync::atomic::Ordering::Relaxed);
+        let sid_agent = "test-suspend-agent";
+        let sid_user = "test-suspend-user";
+
+        let _ = open_surface(&json!({
+            "surfaceId": sid_agent,
+            "descriptorId": "desc-susp-agent",
+            "ownerKind": "agent",
+            "url": "http://localhost:3000/agent",
+            "visible": false,
+            "bounds": bounds()
+        }))
+        .unwrap();
+        let _ = open_surface(&json!({
+            "surfaceId": sid_user,
+            "descriptorId": "desc-susp-user",
+            "ownerKind": "user",
+            "url": "http://localhost:3000/user",
+            "visible": false,
+            "bounds": bounds()
+        }))
+        .unwrap();
+
+        // Agent gets 2000ms grace, user gets 8000ms grace.
+        let agent_gen = match plan_surface_suspend_transition(sid_agent, true) {
+            SuspendTransitionAction::ScheduleSuspend { gen, delay_ms, .. } => {
+                assert_eq!(delay_ms, AGENT_SUSPEND_DELAY_MS);
+                gen
+            }
+            other => panic!("expected ScheduleSuspend for agent, got {other:?}"),
+        };
+        match plan_surface_suspend_transition(sid_user, true) {
+            SuspendTransitionAction::ScheduleSuspend { delay_ms, .. } => {
+                assert_eq!(delay_ms, USER_SUSPEND_DELAY_MS);
+            }
+            other => panic!("expected ScheduleSuspend for user, got {other:?}"),
+        }
+
+        // Active CDP lease cancels commit and prevents new scheduling while in-flight.
+        {
+            let mut map = surfaces().lock().unwrap();
+            map.get_mut(sid_agent).unwrap().cdp_inflight_count = 1;
+        }
+        assert!(commit_scheduled_suspend(sid_agent, agent_gen).is_none());
+        assert_eq!(
+            plan_surface_suspend_transition(sid_agent, true),
+            SuspendTransitionAction::NoOp
+        );
+
+        // Once CDP finishes, scheduling and committing marks suspended = true & memory_low = true.
+        {
+            let mut map = surfaces().lock().unwrap();
+            map.get_mut(sid_agent).unwrap().cdp_inflight_count = 0;
+        }
+        let gen2 = match plan_surface_suspend_transition(sid_agent, true) {
+            SuspendTransitionAction::ScheduleSuspend { gen, .. } => gen,
+            other => panic!("expected ScheduleSuspend, got {other:?}"),
+        };
+        assert!(commit_scheduled_suspend(sid_agent, gen2).is_some());
+        {
+            let map = surfaces().lock().unwrap();
+            let rec = map.get(sid_agent).unwrap();
+            assert!(rec.suspended);
+            assert!(rec.memory_low);
+            assert_eq!(surface_view(rec)["suspended"], true);
+        }
+
+        // Duplicate hide while suspended is a NoOp; showing returns ResumeNow once.
+        assert_eq!(
+            plan_surface_suspend_transition(sid_agent, true),
+            SuspendTransitionAction::NoOp
+        );
+        assert_eq!(
+            plan_surface_suspend_transition(sid_agent, false),
+            SuspendTransitionAction::ResumeNow
+        );
+        assert_eq!(
+            plan_surface_suspend_transition(sid_agent, false),
+            SuspendTransitionAction::NoOp
+        );
+        {
+            let map = surfaces().lock().unwrap();
+            let rec = map.get(sid_agent).unwrap();
+            assert!(!rec.suspended);
+            assert!(!rec.memory_low);
+        }
+
+        let mut map = surfaces().lock().unwrap();
+        map.remove(sid_agent);
+        map.remove(sid_user);
+    }
+
+    #[test]
+    fn reap_settled_subagent_plan_closes_hidden_and_popups_releases_visible_and_protects_auth_takeover() {
+        let _guard = browser_test_lock();
+        let sub_id = "subagent-settle-42";
+        let sid_hidden = "test-reap-hidden";
+        let sid_visible = "test-reap-visible";
+        let sid_paused = "test-reap-paused";
+        let sid_takeover = "test-reap-takeover";
+        let sid_other_sub = "test-reap-other-sub";
+
+        for (sid, visible, creator) in [
+            (sid_hidden, false, sub_id),
+            (sid_visible, true, sub_id),
+            (sid_paused, false, sub_id),
+            (sid_takeover, false, sub_id),
+            (sid_other_sub, false, "subagent-other-99"),
+        ] {
+            let _ = open_surface(&json!({
+                "surfaceId": sid,
+                "descriptorId": format!("desc-{sid}"),
+                "ownerKind": "agent",
+                "ownerThreadId": "parent-dock-1",
+                "creatorThreadId": creator,
+                "url": "http://localhost:3000/reap",
+                "visible": visible,
+                "bounds": bounds()
+            }))
+            .unwrap();
+        }
+        // Verify open_popup_surface_for_parent propagates creator_thread_id to child popups.
+        let sid_popup_parent = "test-reap-popup-inherit-parent";
+        let _ = open_surface(&json!({
+            "surfaceId": sid_popup_parent,
+            "descriptorId": "desc-popup-inherit",
+            "ownerKind": "user",
+            "ownerThreadId": "parent-dock-1",
+            "creatorThreadId": "creator-inherit-7",
+            "url": "https://docs.example.com/start",
+            "visible": false,
+            "bounds": bounds()
+        }))
+        .unwrap();
+        let (inherited_popup, _) =
+            open_popup_surface_for_parent(sid_popup_parent, "https://docs.example.com/popup")
+                .expect("popup opens");
+        assert_eq!(
+            surfaces()
+                .lock()
+                .unwrap()
+                .get(&inherited_popup.surface_id)
+                .unwrap()
+                .creator_thread_id
+                .as_deref(),
+            Some("creator-inherit-7")
+        );
+
+        // Attach a spawned popup (even without creatorThreadId set directly) to sid_hidden
+        // to verify transitive reaping via spawned_popups.
+        let popup_id = "test-reap-spawned-popup".to_string();
+        let _ = open_surface(&json!({
+            "surfaceId": &popup_id,
+            "descriptorId": "desc-reap-popup",
+            "ownerKind": "agent",
+            "ownerThreadId": "parent-dock-1",
+            "url": "http://localhost:3000/popup",
+            "visible": false,
+            "bounds": bounds()
+        }))
+        .unwrap();
+
+        {
+            let mut map = surfaces().lock().unwrap();
+            map.get_mut(sid_hidden)
+                .unwrap()
+                .spawned_popups
+                .push(popup_id.clone());
+            map.get_mut(sid_paused).unwrap().paused_for_auth = true;
+            map.get_mut(sid_takeover).unwrap().takeover_requested = true;
+
+            let plan = plan_reap_settled_subagent_surfaces(&mut map, sub_id);
+
+            assert!(plan.close_ids.contains(&sid_hidden.to_string()));
+            assert!(plan.close_ids.contains(&popup_id));
+            assert!(!plan.close_ids.contains(&sid_visible.to_string()));
+            assert!(!plan.close_ids.contains(&sid_paused.to_string()));
+            assert!(!plan.close_ids.contains(&sid_takeover.to_string()));
+            assert!(!plan.close_ids.contains(&sid_other_sub.to_string()));
+
+            assert_eq!(plan.released_visible.len(), 1);
+            assert_eq!(plan.released_visible[0].0, sid_visible);
+            let vis_rec = map.get(sid_visible).unwrap();
+            assert!(!vis_rec.agent_active);
+            assert_eq!(vis_rec.owner_kind, "user");
+            assert!(vis_rec.status_pill.is_none());
+        }
+
+        let mut map = surfaces().lock().unwrap();
+        for sid in [
+            sid_hidden,
+            sid_visible,
+            sid_paused,
+            sid_takeover,
+            sid_other_sub,
+            sid_popup_parent,
+            inherited_popup.surface_id.as_str(),
+            popup_id.as_str(),
+        ] {
+            map.remove(sid);
+        }
     }
 }

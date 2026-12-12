@@ -1052,18 +1052,8 @@ const LIVE_AGENT_ENSURE_OVERLAY_PRELUDE_JS: &str = r#"const ensureKiteOverlay = 
     st.setAttribute('data-kite', 'style');
     st.textContent = `
       @keyframes kiteAuraPulse {
-        0%, 100% {
-          box-shadow:
-            inset 0 0 56px 12px rgba(92,143,255,0.44),
-            inset 0 0 22px 4px rgba(112,162,255,0.66),
-            inset 0 0 0 2.5px rgba(132,178,255,0.92);
-        }
-        50% {
-          box-shadow:
-            inset 0 0 78px 18px rgba(92,143,255,0.62),
-            inset 0 0 30px 6px rgba(132,178,255,0.82),
-            inset 0 0 0 3px rgba(164,202,255,1);
-        }
+        0%, 100% { opacity: 0.55; }
+        50% { opacity: 0.95; }
       }
       @keyframes kiteDotPulse {
         0%, 100% { opacity: 0.72; transform: scale(0.95); }
@@ -1077,6 +1067,12 @@ const LIVE_AGENT_ENSURE_OVERLAY_PRELUDE_JS: &str = r#"const ensureKiteOverlay = 
         position: fixed;
         inset: 0;
         pointer-events: none;
+        contain: strict;
+        will-change: opacity;
+        box-shadow:
+          inset 0 0 64px 14px rgba(92,143,255,0.54),
+          inset 0 0 26px 5px rgba(122,172,255,0.74),
+          inset 0 0 0 2.5px rgba(148,190,255,0.96);
         background:
           linear-gradient(180deg, rgba(92,143,255,0.18) 0%, transparent 9%),
           linear-gradient(0deg, rgba(92,143,255,0.2) 0%, transparent 11%),
@@ -1118,10 +1114,9 @@ const LIVE_AGENT_ENSURE_OVERLAY_PRELUDE_JS: &str = r#"const ensureKiteOverlay = 
         max-width: calc(100vw - 24px);
         padding: 5px 6px 5px 12px;
         border-radius: 9999px;
-        background: rgba(15,20,32,0.92);
-        border: 1px solid rgba(92,143,255,0.56);
-        box-shadow: 0 8px 24px rgba(0,0,0,0.44), 0 0 18px rgba(92,143,255,0.24);
-        backdrop-filter: blur(10px);
+        background: rgba(15, 20, 32, 0.96);
+        border: 1px solid rgba(92, 143, 255, 0.56);
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
         color: #e6edff;
         font: 500 11px/14px system-ui,sans-serif;
         z-index: 5;
@@ -1182,6 +1177,12 @@ const LIVE_AGENT_ENSURE_OVERLAY_PRELUDE_JS: &str = r#"const ensureKiteOverlay = 
         background: rgba(92,143,255,0.16);
         pointer-events: none;
         animation: kiteRipple 480ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #kite-edge-aura, #kite-stop-dot {
+          animation: none;
+          opacity: 0.82;
+        }
       }
     `;
     try { root.appendChild(st); } catch {}
@@ -2243,5 +2244,55 @@ mod tests {
         assert!(lock_js.contains("window.__kiteAgentLocked = false"));
         assert!(lock_js.contains("curOverlay.remove()"));
         assert!(lock_js.contains("removeEventListener(evt, window.__kiteAgentKeyGuard"));
+    }
+
+    #[test]
+    fn live_agent_overlay_uses_compositor_only_opacity_animation_without_backdrop_blur() {
+        let lock_js = build_live_agent_lock_script(Some("Inspecting"), "nonce-perf");
+
+        let kf_start = lock_js
+            .find("@keyframes kiteAuraPulse")
+            .expect("expected @keyframes kiteAuraPulse");
+        let kf_end = lock_js[kf_start..]
+            .find("@keyframes kiteDotPulse")
+            .map(|off| kf_start + off)
+            .expect("expected @keyframes kiteDotPulse after kiteAuraPulse");
+        let aura_kf = &lock_js[kf_start..kf_end];
+        assert!(aura_kf.contains("opacity: 0.55"), "aura_kf={aura_kf}");
+        assert!(aura_kf.contains("opacity: 0.95"), "aura_kf={aura_kf}");
+        assert!(
+            !aura_kf.contains("box-shadow"),
+            "kiteAuraPulse must not animate box-shadow: {aura_kf}"
+        );
+
+        let aura_rule_start = lock_js
+            .find("#kite-edge-aura {")
+            .expect("expected #kite-edge-aura rule");
+        let aura_rule_end = lock_js[aura_rule_start..]
+            .find("#kite-input-shield")
+            .map(|off| aura_rule_start + off)
+            .expect("expected #kite-input-shield after #kite-edge-aura");
+        let aura_rule = &lock_js[aura_rule_start..aura_rule_end];
+        assert!(aura_rule.contains("will-change: opacity"));
+        assert!(aura_rule.contains("contain: strict"));
+        assert!(aura_rule.contains("box-shadow:"));
+
+        let pill_start = lock_js
+            .find("#kite-stop-pill {")
+            .expect("expected #kite-stop-pill rule");
+        let pill_end = lock_js[pill_start..]
+            .find("#kite-stop-dot")
+            .map(|off| pill_start + off)
+            .expect("expected #kite-stop-dot after #kite-stop-pill");
+        let pill_rule = &lock_js[pill_start..pill_end];
+        assert!(
+            !pill_rule.contains("backdrop-filter"),
+            "#kite-stop-pill must not use backdrop-filter: {pill_rule}"
+        );
+        assert!(pill_rule.contains("rgba(15, 20, 32, 0.96)"));
+
+        assert!(lock_js.contains("@media (prefers-reduced-motion: reduce)"));
+        assert!(lock_js.contains("#kite-edge-aura, #kite-stop-dot"));
+        assert!(lock_js.contains("animation: none;"));
     }
 }

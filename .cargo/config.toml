@@ -1,0 +1,12 @@
+# Shared across repo root, src-tauri/, and nested .kite/worktrees/* checkouts.
+# IMPORTANT: Keep ONLY scalar keys here (never add `rustflags = [...]` arrays!).
+# Cargo concatenates array keys across ancestor `.cargo/config.toml` files, so an
+# array `rustflags` at repo root duplicates inside `.kite/worktrees/*` and invalidates
+# every dependency hash in the shared CARGO_TARGET_DIR.
+# Rust on `x86_64-pc-windows-msvc` automatically infers the `lld-link` flavor when
+# `linker = "rust-lld"` is configured as a scalar key (child cleanly overrides parent).
+[build]
+jobs = 6
+
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"

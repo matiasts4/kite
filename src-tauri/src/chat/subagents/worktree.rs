@@ -19,6 +19,18 @@ use crate::chat::threads::{blank_thread, chat_item, touch, upsert_item};
 use crate::chat::utils::now_ms;
 use crate::persist::{persist, threads, workspace_path};
 
+#[cfg(windows)]
+pub(crate) fn normalize_native_path(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    PathBuf::from(stripped.replace('/', "\\"))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn normalize_native_path(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
 pub(crate) fn resolve_git_repo_root(dir: &Path) -> Option<PathBuf> {
     let out = crate::git::run_git(dir, &["rev-parse", "--show-toplevel"]).ok()?;
     if !out.status.success() {
@@ -28,7 +40,7 @@ pub(crate) fn resolve_git_repo_root(dir: &Path) -> Option<PathBuf> {
     if raw.is_empty() {
         None
     } else {
-        Some(PathBuf::from(raw))
+        Some(normalize_native_path(Path::new(&raw)))
     }
 }
 
@@ -40,16 +52,16 @@ pub(crate) fn resolve_canonical_git_repo_root(dir: &Path) -> Option<PathBuf> {
     )
     .or_else(|| git_trimmed_stdout(dir, &["rev-parse", "--git-common-dir"]))?;
 
-    let common_path = PathBuf::from(&common_dir);
+    let common_path = normalize_native_path(Path::new(&common_dir));
     let abs_common = if common_path.is_relative() {
         let joined = dir.join(&common_path);
-        fs::canonicalize(&joined).unwrap_or(joined)
+        normalize_native_path(&fs::canonicalize(&joined).unwrap_or(joined))
     } else {
         common_path
     };
     if abs_common.file_name().and_then(|n| n.to_str()) == Some(".git") {
         if let Some(parent) = abs_common.parent() {
-            return Some(parent.to_path_buf());
+            return Some(normalize_native_path(parent));
         }
     }
     resolve_git_repo_root(dir)
@@ -57,10 +69,11 @@ pub(crate) fn resolve_canonical_git_repo_root(dir: &Path) -> Option<PathBuf> {
 
 /// Resolves the shared Cargo `target` directory for a repository root.
 pub(crate) fn resolve_shared_cargo_target_dir(repo_root: &Path) -> Option<PathBuf> {
-    if repo_root.join("src-tauri").join("Cargo.toml").is_file() {
-        Some(repo_root.join("src-tauri").join("target"))
-    } else if repo_root.join("Cargo.toml").is_file() {
-        Some(repo_root.join("target"))
+    let norm_root = normalize_native_path(repo_root);
+    if norm_root.join("src-tauri").join("Cargo.toml").is_file() {
+        Some(norm_root.join("src-tauri").join("target"))
+    } else if norm_root.join("Cargo.toml").is_file() {
+        Some(norm_root.join("target"))
     } else {
         None
     }
@@ -69,26 +82,110 @@ pub(crate) fn resolve_shared_cargo_target_dir(repo_root: &Path) -> Option<PathBu
 /// Best-effort directory junction (Windows) or symlink (Unix) of `<repo_root>/node_modules`
 /// into `<wt_path>/node_modules` so worktrees share dependencies without reinstalling.
 pub(crate) fn link_worktree_node_modules(repo_root: &Path, wt_path: &Path) {
-    let repo_nm = repo_root.join("node_modules");
+    let repo_nm = normalize_native_path(&repo_root.join("node_modules"));
     if !repo_nm.is_dir() {
         return;
     }
-    let wt_nm = wt_path.join("node_modules");
+    let wt_nm = normalize_native_path(&wt_path.join("node_modules"));
     if wt_nm.exists() || fs::symlink_metadata(&wt_nm).is_ok() {
         return;
     }
     #[cfg(windows)]
     {
-        let _ = crate::hidden_exec::hidden_command("cmd")
+        match crate::hidden_exec::hidden_command("cmd")
             .args(["/D", "/C", "mklink", "/J"])
             .arg(&wt_nm)
             .arg(&repo_nm)
-            .output();
+            .output()
+        {
+            Ok(out) if out.status.success() && wt_nm.exists() => {}
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                crate::chat::utils::chat_log(&format!(
+                    "worktree: mklink /J failed for {} -> {} (exit={:?}): {} {}",
+                    wt_nm.display(),
+                    repo_nm.display(),
+                    out.status.code(),
+                    stderr.trim(),
+                    stdout.trim()
+                ));
+            }
+            Err(err) => {
+                crate::chat::utils::chat_log(&format!(
+                    "worktree: failed to spawn mklink /J for {} -> {}: {err}",
+                    wt_nm.display(),
+                    repo_nm.display()
+                ));
+            }
+        }
     }
     #[cfg(not(windows))]
     {
         let _ = std::os::unix::fs::symlink(&repo_nm, &wt_nm);
     }
+}
+
+/// Best-effort sync of `<repo_root>/.cargo/config.toml` into `<wt_path>/.cargo/config.toml`
+/// when a worktree checks out a branch/commit lacking a tracked `.cargo/config.toml`, ensuring
+/// identical scalar linker/build settings inside sandboxed worktrees without duplicating array
+/// `rustflags` keys across nested `.kite/worktrees/*` paths.
+pub(crate) fn sync_worktree_cargo_config(repo_root: &Path, wt_path: &Path) {
+    let norm_repo = normalize_native_path(repo_root);
+    let norm_wt = normalize_native_path(wt_path);
+    let src = norm_repo.join(".cargo").join("config.toml");
+    if !src.is_file() {
+        return;
+    }
+    let dst = norm_wt.join(".cargo").join("config.toml");
+    if dst.exists() {
+        return;
+    }
+    let Ok(raw) = fs::read_to_string(&src) else {
+        return;
+    };
+    let is_nested_under_repo = if cfg!(windows) {
+        let wt_l = norm_wt.to_string_lossy().to_ascii_lowercase();
+        let repo_l = norm_repo
+            .to_string_lossy()
+            .trim_end_matches('\\')
+            .to_ascii_lowercase();
+        wt_l == repo_l || wt_l.starts_with(&format!("{repo_l}\\"))
+    } else {
+        norm_wt.starts_with(&norm_repo)
+    };
+    let content = if is_nested_under_repo {
+        // Cargo concatenates array `rustflags = [...]` across ancestor `.cargo/config.toml`
+        // files; copying them into a nested worktree duplicates flags and invalidates every
+        // crate hash in the shared CARGO_TARGET_DIR. Strip both single-line and multi-line arrays.
+        let mut out_lines: Vec<&str> = Vec::new();
+        let mut in_rustflags_array = false;
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if in_rustflags_array {
+                if trimmed.contains(']') {
+                    in_rustflags_array = false;
+                }
+                continue;
+            }
+            if !trimmed.starts_with('#') && trimmed.starts_with("rustflags") && trimmed.contains('[') {
+                if !trimmed.contains(']') {
+                    in_rustflags_array = true;
+                }
+                continue;
+            }
+            out_lines.push(line);
+        }
+        out_lines.join("\n") + "\n"
+    } else {
+        raw
+    };
+    if let Some(parent) = dst.parent() {
+        if fs::create_dir_all(parent).is_err() {
+            return;
+        }
+    }
+    let _ = fs::write(&dst, content);
 }
 
 /// Safely removes ONLY a junction/symlink `<wt_path>/node_modules` without touching target contents.
@@ -143,6 +240,7 @@ pub fn provision_subagent_worktree(
         });
     }
     link_worktree_node_modules(repo_root, &wt_path);
+    sync_worktree_cargo_config(repo_root, &wt_path);
     Ok(wt_path)
 }
 
@@ -229,6 +327,7 @@ pub fn provision_campaign_worktree(
         });
     }
     link_worktree_node_modules(repo_root, &wt_path);
+    sync_worktree_cargo_config(repo_root, &wt_path);
     Ok(wt_path)
 }
 
@@ -404,6 +503,7 @@ pub fn provision_routine_worktree(
         });
     }
     link_worktree_node_modules(repo_root, &wt_path);
+    sync_worktree_cargo_config(repo_root, &wt_path);
     Ok(wt_path)
 }
 
@@ -706,6 +806,63 @@ mod campaign_worktree_tests {
             sentinel.is_file(),
             "repo_root/node_modules contents must remain untouched after unlink"
         );
+    }
+
+    #[test]
+    fn link_worktree_node_modules_handles_forward_slash_paths_and_normalizes_cargo_target() {
+        let tmp = std::env::temp_dir().join(format!("kite-wt-slash-{}", Uuid::new_v4()));
+        let repo_root = tmp.join("repo");
+        let repo_nm = repo_root.join("node_modules");
+        let wt_path = tmp.join("wt");
+        fs::create_dir_all(repo_nm.join("vitest")).unwrap();
+        fs::create_dir_all(repo_root.join("src-tauri")).unwrap();
+        fs::write(
+            repo_root.join("src-tauri").join("Cargo.toml"),
+            "[package]\nname = \"demo\"\n",
+        )
+        .unwrap();
+        fs::create_dir_all(repo_root.join(".cargo")).unwrap();
+        fs::write(
+            repo_root.join(".cargo").join("config.toml"),
+            "[build]\njobs = 6\n",
+        )
+        .unwrap();
+        fs::create_dir_all(&wt_path).unwrap();
+        let _cleanup = CleanupDir(tmp);
+
+        // Simulate `git rev-parse --show-toplevel` output on Windows (forward slashes).
+        let fwd_repo = PathBuf::from(repo_root.to_string_lossy().replace('\\', "/"));
+        let fwd_wt = PathBuf::from(wt_path.to_string_lossy().replace('\\', "/"));
+
+        link_worktree_node_modules(&fwd_repo, &fwd_wt);
+        assert!(
+            wt_path.join("node_modules").join("vitest").is_dir(),
+            "junction creation must succeed even when repo/worktree paths use forward slashes"
+        );
+
+        let target = resolve_shared_cargo_target_dir(&fwd_repo).expect("shared target dir");
+        #[cfg(windows)]
+        assert!(
+            !target.to_string_lossy().contains('/'),
+            "CARGO_TARGET_DIR on Windows must not contain mixed forward slashes: {}",
+            target.display()
+        );
+
+        sync_worktree_cargo_config(&fwd_repo, &fwd_wt);
+        assert_eq!(
+            fs::read_to_string(wt_path.join(".cargo").join("config.toml")).unwrap(),
+            "[build]\njobs = 6\n"
+        );
+
+        // Existing worktree config must never be clobbered.
+        fs::write(wt_path.join(".cargo").join("config.toml"), "[build]\njobs = 4\n").unwrap();
+        sync_worktree_cargo_config(&fwd_repo, &fwd_wt);
+        assert_eq!(
+            fs::read_to_string(wt_path.join(".cargo").join("config.toml")).unwrap(),
+            "[build]\njobs = 4\n"
+        );
+
+        unlink_worktree_node_modules(&wt_path);
     }
 }
 

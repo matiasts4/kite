@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -939,4 +939,962 @@ pub(crate) fn try_remove_clean_worktree(child_thread_id: &str) {
         return;
     };
     try_remove_clean_worktree_path(&wt_str, &ws_mode);
+}
+
+pub const INTEGRATION_WORKTREE_BRANCH: &str = "kite/integration";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MandateWorktreeProvision {
+    pub mandate_id: String,
+    pub slug: String,
+    pub worktree_path: PathBuf,
+    pub branch_name: String,
+    pub shared_cargo_target_dir: PathBuf,
+    pub reused_existing: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergedMandateRef {
+    pub mandate_id: String,
+    pub branch_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_commit_sha: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegrationWorktreeInfo {
+    pub worktree_path: PathBuf,
+    pub branch_name: String,
+    pub head_sha: String,
+    pub shared_cargo_target_dir: PathBuf,
+    pub merged_mandates: Vec<MergedMandateRef>,
+    pub created: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictingMandateInfo {
+    pub mandate_id: String,
+    pub branch_name: String,
+    pub files: Vec<String>,
+    pub relationship: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegrationMergeResult {
+    pub merged: bool,
+    pub mandate_id: String,
+    pub branch_name: String,
+    pub integration_path: PathBuf,
+    pub integration_branch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_commit_sha: Option<String>,
+    pub conflicts: Vec<String>,
+    pub conflicting_mandates: Vec<ConflictingMandateInfo>,
+    pub message: String,
+}
+
+fn canonical_main_repo_root(repo_root: &Path) -> PathBuf {
+    if repo_root.join(".git").is_dir() {
+        repo_root.to_path_buf()
+    } else {
+        resolve_canonical_git_repo_root(repo_root).unwrap_or_else(|| repo_root.to_path_buf())
+    }
+}
+
+/// Computes the shared Cargo `target` directory for mandate and integration worktrees so each
+/// worktree reuses compiled artifacts instead of cold-compiling.
+pub fn shared_cargo_target_dir_for_worktree(repo_root: &Path) -> PathBuf {
+    if repo_root.join("src-tauri").join("Cargo.toml").is_file() {
+        repo_root.join("src-tauri").join("target")
+    } else {
+        repo_root.join(".kite").join("cache").join("cargo-target")
+    }
+}
+
+fn validate_mandate_slug(slug: &str) -> Result<&str, String> {
+    let trimmed = slug.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 96
+        || trimmed.contains("..")
+        || trimmed.ends_with(".lock")
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return Err(format!("Unsafe mandate worktree slug: {trimmed}"));
+    }
+    Ok(trimmed)
+}
+
+/// Validates a mandate branch name (`mandate/<slug>`), blocking path traversal and protected branches.
+pub fn validate_mandate_branch_name(branch_name: &str) -> Result<(), String> {
+    let trimmed = branch_name.trim();
+    let Some(slug) = trimmed.strip_prefix("mandate/") else {
+        return Err("Mandate branch name must start with 'mandate/'.".to_string());
+    };
+    if trimmed.len() > 160 || trimmed.contains("//") || trimmed.ends_with('/') {
+        return Err(format!("Unsafe mandate branch name: {trimmed}"));
+    }
+    validate_mandate_slug(slug)?;
+    Ok(())
+}
+
+fn validate_mandate_merge_branch_input(branch_name: &str) -> Result<(String, bool), String> {
+    let trimmed = branch_name.trim();
+    if let Some(rest) = trimmed.strip_prefix("refs/remotes/kite-node/") {
+        validate_mandate_branch_name(rest)?;
+        return Ok((trimmed.to_string(), true));
+    }
+    if let Some(rest) = trimmed.strip_prefix("kite-node/") {
+        validate_mandate_branch_name(rest)?;
+        return Ok((format!("refs/remotes/kite-node/{rest}"), true));
+    }
+    validate_mandate_branch_name(trimmed)?;
+    Ok((trimmed.to_string(), false))
+}
+
+fn git_ref_exists(dir: &Path, full_ref: &str) -> bool {
+    crate::git::run_git(dir, &["show-ref", "--verify", "--quiet", full_ref])
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn git_has_author_identity(dir: &Path) -> bool {
+    let name_ok = git_trimmed_stdout(dir, &["config", "user.name"]).is_some();
+    let email_ok = git_trimmed_stdout(dir, &["config", "user.email"]).is_some();
+    name_ok && email_ok
+}
+
+/// Provisions an isolated worktree under `<repo_root>/.kite/worktrees/mandate-<slug>` on branch
+/// `mandate/<slug>` without mutating `repo_root`'s working tree or checked-out branch.
+pub fn provision_mandate_worktree(
+    repo_root: &Path,
+    mandate_id: &str,
+    slug: &str,
+) -> Result<MandateWorktreeProvision, String> {
+    let clean_id = mandate_id.trim();
+    if clean_id.is_empty() {
+        return Err("Mandate id is required.".to_string());
+    }
+    let clean_slug = validate_mandate_slug(slug)?;
+    let branch_name = format!("mandate/{clean_slug}");
+    validate_mandate_branch_name(&branch_name)?;
+
+    let main_root = canonical_main_repo_root(repo_root);
+    let worktrees_dir = main_root.join(".kite").join("worktrees");
+    fs::create_dir_all(&worktrees_dir).map_err(|err| err.to_string())?;
+    let wt_path = worktrees_dir.join(format!("mandate-{clean_slug}"));
+    let shared_cargo_target_dir = shared_cargo_target_dir_for_worktree(&main_root);
+
+    if wt_path.exists() {
+        let is_wt = git_trimmed_stdout(&wt_path, &["rev-parse", "--is-inside-work-tree"]);
+        let cur_branch = git_trimmed_stdout(&wt_path, &["rev-parse", "--abbrev-ref", "HEAD"]);
+        if is_wt.as_deref() == Some("true") && cur_branch.as_deref() == Some(branch_name.as_str()) {
+            link_worktree_node_modules(&main_root, &wt_path);
+            return Ok(MandateWorktreeProvision {
+                mandate_id: clean_id.to_string(),
+                slug: clean_slug.to_string(),
+                worktree_path: wt_path,
+                branch_name,
+                shared_cargo_target_dir,
+                reused_existing: true,
+            });
+        }
+        return Err(format!(
+            "Mandate worktree path '{}' already exists with unexpected branch state ({cur_branch:?}).",
+            wt_path.display()
+        ));
+    }
+
+    let wt_str = wt_path.to_string_lossy().to_string();
+    let local_ref = format!("refs/heads/{branch_name}");
+    let out = if git_ref_exists(&main_root, &local_ref) {
+        let _ = crate::git::run_git(&main_root, &["worktree", "prune"]);
+        crate::git::run_git(&main_root, &["worktree", "add", &wt_str, &branch_name])
+            .map_err(|err| err.message)?
+    } else {
+        crate::git::run_git(&main_root, &["worktree", "add", "-b", &branch_name, &wt_str])
+            .map_err(|err| err.message)?
+    };
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("git worktree add ({branch_name}) failed")
+        } else {
+            stderr
+        });
+    }
+
+    link_worktree_node_modules(&main_root, &wt_path);
+    Ok(MandateWorktreeProvision {
+        mandate_id: clean_id.to_string(),
+        slug: clean_slug.to_string(),
+        worktree_path: wt_path,
+        branch_name,
+        shared_cargo_target_dir,
+        reused_existing: false,
+    })
+}
+
+/// Fetches a mandate branch from a remote repository or node endpoint into `refs/remotes/kite-node/<branch>`
+/// without touching `repo_root`'s working tree or checked-out branches.
+pub fn fetch_remote_mandate_branch(
+    repo_root: &Path,
+    remote_or_url: &str,
+    branch_name: &str,
+) -> Result<String, String> {
+    validate_mandate_branch_name(branch_name)?;
+    let remote = remote_or_url.trim();
+    if remote.is_empty() || remote.starts_with('-') {
+        return Err("Invalid remote or URL for mandate branch fetch.".to_string());
+    }
+    let main_root = canonical_main_repo_root(repo_root);
+    let clean_branch = branch_name.trim();
+    let target_ref = format!("refs/remotes/kite-node/{clean_branch}");
+    let refspec = format!("+refs/heads/{clean_branch}:{target_ref}");
+    let out = crate::git::run_git(&main_root, &["fetch", "--no-tags", remote, &refspec])
+        .map_err(|err| err.message)?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("Failed to fetch remote mandate branch '{clean_branch}' from '{remote}'.")
+        } else {
+            stderr
+        });
+    }
+    Ok(target_ref)
+}
+
+fn parse_mandate_trailers_from_log(wt_path: &Path) -> Vec<(String, String, String)> {
+    let Ok(out) = crate::git::run_git(
+        wt_path,
+        &[
+            "log",
+            "--first-parent",
+            "--merges",
+            "--format=%H%x1f%B%x1e",
+            "HEAD",
+        ],
+    ) else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let mut entries = Vec::new();
+    for record in raw.split('\x1e') {
+        let trimmed = record.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.splitn(2, '\x1f');
+        let sha = parts.next().unwrap_or("").trim().to_string();
+        let body = parts.next().unwrap_or("");
+        let mut mandate_id = None;
+        let mut mandate_branch = None;
+        for line in body.lines() {
+            let l = line.trim();
+            if let Some(val) = l.strip_prefix("Mandate-Id:") {
+                let v = val.trim();
+                if !v.is_empty() {
+                    mandate_id = Some(v.to_string());
+                }
+            } else if let Some(val) = l.strip_prefix("Mandate-Branch:") {
+                let v = val.trim();
+                if !v.is_empty() {
+                    mandate_branch = Some(v.to_string());
+                }
+            }
+        }
+        if let Some(id) = mandate_id {
+            entries.push((sha, id, mandate_branch.unwrap_or_default()));
+        }
+    }
+    entries
+}
+
+/// Ensures the persistent local integration worktree exists at `<repo_root>/.kite/worktrees/integration`
+/// on branch `kite/integration` without mutating `repo_root`'s working tree or checked-out branch.
+pub fn ensure_integration_worktree(repo_root: &Path) -> Result<IntegrationWorktreeInfo, String> {
+    let main_root = canonical_main_repo_root(repo_root);
+    let worktrees_dir = main_root.join(".kite").join("worktrees");
+    fs::create_dir_all(&worktrees_dir).map_err(|err| err.to_string())?;
+    let wt_path = worktrees_dir.join("integration");
+    let wt_str = wt_path.to_string_lossy().to_string();
+
+    let created = if wt_path.exists() {
+        let is_wt = git_trimmed_stdout(&wt_path, &["rev-parse", "--is-inside-work-tree"]);
+        let cur_branch = git_trimmed_stdout(&wt_path, &["rev-parse", "--abbrev-ref", "HEAD"]);
+        if is_wt.as_deref() != Some("true")
+            || cur_branch.as_deref() != Some(INTEGRATION_WORKTREE_BRANCH)
+        {
+            return Err(format!(
+                "Integration worktree '{}' is not on expected branch '{}' (found {:?}).",
+                wt_path.display(),
+                INTEGRATION_WORKTREE_BRANCH,
+                cur_branch
+            ));
+        }
+        link_worktree_node_modules(&main_root, &wt_path);
+        false
+    } else {
+        let integ_ref = format!("refs/heads/{INTEGRATION_WORKTREE_BRANCH}");
+        let out = if git_ref_exists(&main_root, &integ_ref) {
+            let _ = crate::git::run_git(&main_root, &["worktree", "prune"]);
+            crate::git::run_git(
+                &main_root,
+                &["worktree", "add", &wt_str, INTEGRATION_WORKTREE_BRANCH],
+            )
+            .map_err(|err| err.message)?
+        } else {
+            crate::git::run_git(
+                &main_root,
+                &[
+                    "worktree",
+                    "add",
+                    "-b",
+                    INTEGRATION_WORKTREE_BRANCH,
+                    &wt_str,
+                ],
+            )
+            .map_err(|err| err.message)?
+        };
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if stderr.is_empty() {
+                "git worktree add (kite/integration) failed".to_string()
+            } else {
+                stderr
+            });
+        }
+        link_worktree_node_modules(&main_root, &wt_path);
+        true
+    };
+
+    let head_sha = git_trimmed_stdout(&wt_path, &["rev-parse", "HEAD"])
+        .ok_or_else(|| "Failed to read HEAD SHA of integration worktree.".to_string())?;
+    let merged_mandates = parse_mandate_trailers_from_log(&wt_path)
+        .into_iter()
+        .map(|(sha, mandate_id, branch_name)| MergedMandateRef {
+            mandate_id,
+            branch_name,
+            merge_commit_sha: Some(sha),
+        })
+        .collect();
+
+    Ok(IntegrationWorktreeInfo {
+        worktree_path: wt_path,
+        branch_name: INTEGRATION_WORKTREE_BRANCH.to_string(),
+        head_sha,
+        shared_cargo_target_dir: shared_cargo_target_dir_for_worktree(&main_root),
+        merged_mandates,
+        created,
+    })
+}
+
+fn resolve_mandate_merge_ref(wt_path: &Path, branch_input: &str) -> Result<String, String> {
+    let (normalized, is_explicit_remote) = validate_mandate_merge_branch_input(branch_input)?;
+    if is_explicit_remote {
+        if git_ref_exists(wt_path, &normalized) {
+            return Ok(normalized);
+        }
+        return Err(format!(
+            "Remote mandate branch ref '{normalized}' was not found."
+        ));
+    }
+    let local_ref = format!("refs/heads/{normalized}");
+    if git_ref_exists(wt_path, &local_ref) {
+        return Ok(local_ref);
+    }
+    let remote_ref = format!("refs/remotes/kite-node/{normalized}");
+    if git_ref_exists(wt_path, &remote_ref) {
+        return Ok(remote_ref);
+    }
+    Err(format!(
+        "Mandate branch '{normalized}' does not exist locally or under kite-node remotes."
+    ))
+}
+
+fn collect_conflicting_prior_mandates(
+    wt_path: &Path,
+    conflicts: &[String],
+    merge_base: Option<&str>,
+    existing_merged_mandates: &[(String, String)],
+) -> Vec<ConflictingMandateInfo> {
+    let conflict_set: HashSet<&str> = conflicts.iter().map(String::as_str).collect();
+    let mut by_id: BTreeMap<String, (String, BTreeSet<String>)> = BTreeMap::new();
+
+    for (commit_sha, prev_id, prev_branch) in parse_mandate_trailers_from_log(wt_path) {
+        let p1 = format!("{commit_sha}^1");
+        if let Ok(diff_out) =
+            crate::git::run_git(wt_path, &["diff", "--name-only", &p1, &commit_sha])
+        {
+            if diff_out.status.success() {
+                for line in String::from_utf8_lossy(&diff_out.stdout).lines() {
+                    let norm = line.trim().replace('\\', "/");
+                    if conflict_set.contains(norm.as_str()) {
+                        let entry = by_id
+                            .entry(prev_id.clone())
+                            .or_insert_with(|| (prev_branch.clone(), BTreeSet::new()));
+                        if entry.0.is_empty() && !prev_branch.is_empty() {
+                            entry.0 = prev_branch.clone();
+                        }
+                        entry.1.insert(norm);
+                    }
+                }
+            }
+        }
+    }
+
+    for (prev_id, prev_branch) in existing_merged_mandates {
+        if by_id.contains_key(prev_id) {
+            continue;
+        }
+        let Ok(prev_ref) = resolve_mandate_merge_ref(wt_path, prev_branch) else {
+            continue;
+        };
+        let range = match merge_base {
+            Some(base) if !base.is_empty() => format!("{base}..{prev_ref}"),
+            _ => prev_ref.clone(),
+        };
+        for file in conflicts {
+            if let Ok(log_out) =
+                crate::git::run_git(wt_path, &["log", "-n", "1", "--format=%H", &range, "--", file])
+            {
+                if log_out.status.success()
+                    && !String::from_utf8_lossy(&log_out.stdout).trim().is_empty()
+                {
+                    let entry = by_id
+                        .entry(prev_id.clone())
+                        .or_insert_with(|| (prev_branch.clone(), BTreeSet::new()));
+                    entry.1.insert(file.clone());
+                }
+            }
+        }
+    }
+
+    by_id
+        .into_iter()
+        .map(|(mandate_id, (branch_name, files))| ConflictingMandateInfo {
+            mandate_id,
+            branch_name,
+            files: files.into_iter().collect(),
+            relationship: "merged".to_string(),
+        })
+        .collect()
+}
+
+/// Auto-merges a ready mandate branch (`mandate/<slug>` or fetched `kite-node` ref) inside the
+/// persistent `kite/integration` worktree (`--no-ff`), never mutating the main checkout.
+/// On conflict, inspects unmerged paths, attributes previously merged conflicting mandates, and
+/// aborts cleanly so the integration worktree remains usable.
+pub fn auto_merge_ready_mandate_into_integration(
+    repo_root: &Path,
+    mandate_id: &str,
+    branch_name: &str,
+    existing_merged_mandates: &[(String, String)],
+) -> Result<IntegrationMergeResult, String> {
+    let clean_id = mandate_id.trim();
+    if clean_id.is_empty() {
+        return Err("Mandate id is required.".to_string());
+    }
+    let clean_branch = branch_name.trim();
+    let integ = ensure_integration_worktree(repo_root)?;
+
+    let pre_status = crate::git::run_git(&integ.worktree_path, &["status", "--porcelain"])
+        .map_err(|err| err.message)?;
+    if !pre_status.status.success() {
+        return Err("Failed to inspect integration worktree status before merge.".to_string());
+    }
+    if !String::from_utf8_lossy(&pre_status.stdout)
+        .trim()
+        .is_empty()
+    {
+        return Err(format!(
+            "Integration worktree '{}' has uncommitted changes; clean or resolve before auto-merge.",
+            integ.worktree_path.display()
+        ));
+    }
+
+    let merge_ref = resolve_mandate_merge_ref(&integ.worktree_path, clean_branch)?;
+    let merge_base = git_trimmed_stdout(&integ.worktree_path, &["merge-base", "HEAD", &merge_ref]);
+
+    let subject = format!("merge(mandate): integrate {clean_branch}");
+    let trailers = format!("Mandate-Id: {clean_id}\nMandate-Branch: {clean_branch}");
+    let mut args: Vec<&str> = Vec::new();
+    if !git_has_author_identity(&integ.worktree_path) {
+        args.extend([
+            "-c",
+            "user.name=Kite Integration",
+            "-c",
+            "user.email=integration@kite.local",
+        ]);
+    }
+    args.extend([
+        "merge",
+        "--no-ff",
+        &merge_ref,
+        "-m",
+        &subject,
+        "-m",
+        &trailers,
+    ]);
+
+    let merge_out = crate::git::run_git(&integ.worktree_path, &args).map_err(|err| err.message)?;
+    if merge_out.status.success() {
+        let merge_commit_sha = git_trimmed_stdout(&integ.worktree_path, &["rev-parse", "HEAD"]);
+        return Ok(IntegrationMergeResult {
+            merged: true,
+            mandate_id: clean_id.to_string(),
+            branch_name: clean_branch.to_string(),
+            integration_path: integ.worktree_path,
+            integration_branch: INTEGRATION_WORKTREE_BRANCH.to_string(),
+            merge_commit_sha,
+            conflicts: Vec::new(),
+            conflicting_mandates: Vec::new(),
+            message: format!(
+                "Integrated mandate '{clean_id}' ({clean_branch}) into {INTEGRATION_WORKTREE_BRANCH}."
+            ),
+        });
+    }
+
+    let diff_u = crate::git::run_git(
+        &integ.worktree_path,
+        &["diff", "--name-only", "--diff-filter=U"],
+    )
+    .map_err(|err| err.message)?;
+    let mut conflicts: Vec<String> = String::from_utf8_lossy(&diff_u.stdout)
+        .lines()
+        .map(|l| l.trim().replace('\\', "/"))
+        .filter(|l| !l.is_empty())
+        .collect::<BTreeSet<String>>()
+        .into_iter()
+        .collect();
+
+    if conflicts.is_empty() {
+        let _ = crate::git::run_git(&integ.worktree_path, &["merge", "--abort"]);
+        let stderr = String::from_utf8_lossy(&merge_out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&merge_out.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        return Err(if detail.is_empty() {
+            format!("Integration merge failed for mandate '{clean_id}' ({clean_branch}).")
+        } else {
+            format!("Integration merge failed for mandate '{clean_id}' ({clean_branch}): {detail}")
+        });
+    }
+
+    conflicts.sort();
+    let mut conflicting_mandates = collect_conflicting_prior_mandates(
+        &integ.worktree_path,
+        &conflicts,
+        merge_base.as_deref(),
+        existing_merged_mandates,
+    );
+
+    let _ = crate::git::run_git(&integ.worktree_path, &["merge", "--abort"]);
+
+    let prior_summary = if conflicting_mandates.is_empty() {
+        "previously integrated changes".to_string()
+    } else {
+        conflicting_mandates
+            .iter()
+            .map(|m| {
+                if m.branch_name.is_empty() {
+                    m.mandate_id.clone()
+                } else {
+                    format!("{} ({})", m.mandate_id, m.branch_name)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    conflicting_mandates.push(ConflictingMandateInfo {
+        mandate_id: clean_id.to_string(),
+        branch_name: clean_branch.to_string(),
+        files: conflicts.clone(),
+        relationship: "incoming".to_string(),
+    });
+
+    let message = format!(
+        "Merge conflict integrating mandate '{clean_id}' ({clean_branch}) into {INTEGRATION_WORKTREE_BRANCH} on [{}]; conflicts with {prior_summary}.",
+        conflicts.join(", ")
+    );
+
+    Ok(IntegrationMergeResult {
+        merged: false,
+        mandate_id: clean_id.to_string(),
+        branch_name: clean_branch.to_string(),
+        integration_path: integ.worktree_path,
+        integration_branch: INTEGRATION_WORKTREE_BRANCH.to_string(),
+        merge_commit_sha: None,
+        conflicts,
+        conflicting_mandates,
+        message,
+    })
+}
+
+#[cfg(test)]
+mod mandate_worktree_tests {
+    use super::*;
+    use uuid::Uuid;
+
+    struct CleanupDir(PathBuf);
+    impl Drop for CleanupDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn init_temp_git_repo(label: &str) -> (PathBuf, CleanupDir) {
+        let tmp = std::env::temp_dir().join(format!("kite-mandate-wt-{label}-{}", Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let cleanup = CleanupDir(tmp.clone());
+        assert!(crate::git::run_git(&tmp, &["init"]).unwrap().status.success());
+        assert!(crate::git::run_git(&tmp, &["config", "user.email", "test@kite.local"])
+            .unwrap()
+            .status
+            .success());
+        assert!(crate::git::run_git(&tmp, &["config", "user.name", "Kite Test"])
+            .unwrap()
+            .status
+            .success());
+        fs::write(tmp.join("README.md"), "base\n").unwrap();
+        fs::write(tmp.join("shared.txt"), "base line\n").unwrap();
+        assert!(crate::git::run_git(&tmp, &["add", "."]).unwrap().status.success());
+        assert!(crate::git::run_git(&tmp, &["commit", "-m", "chore: base"])
+            .unwrap()
+            .status
+            .success());
+        (tmp, cleanup)
+    }
+
+    #[test]
+    fn mandate_worktree_provisions_isolated_branch_shares_cargo_target_and_keeps_main_untouched() {
+        assert!(validate_mandate_branch_name("mandate/auth-flow").is_ok());
+        assert!(validate_mandate_branch_name("main").is_err());
+        assert!(validate_mandate_branch_name("master").is_err());
+        assert!(validate_mandate_branch_name("feat/other").is_err());
+        assert!(validate_mandate_branch_name("mandate/").is_err());
+        assert!(validate_mandate_branch_name("mandate/a..b").is_err());
+        assert!(validate_mandate_branch_name("mandate/sub/path").is_err());
+        assert!(validate_mandate_branch_name("mandate/bad.lock").is_err());
+
+        let (tmp, _cleanup) = init_temp_git_repo("provision");
+        assert_eq!(
+            shared_cargo_target_dir_for_worktree(&tmp),
+            tmp.join(".kite").join("cache").join("cargo-target")
+        );
+
+        fs::create_dir_all(tmp.join("src-tauri")).unwrap();
+        fs::write(
+            tmp.join("src-tauri").join("Cargo.toml"),
+            "[package]\nname = \"kite-test\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            shared_cargo_target_dir_for_worktree(&tmp),
+            tmp.join("src-tauri").join("target")
+        );
+
+        let main_branch = git_trimmed_stdout(&tmp, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap();
+        fs::write(tmp.join("README.md"), "builder dirty edit\n").unwrap();
+
+        let prov = provision_mandate_worktree(&tmp, "mandate-1", "auth-flow").unwrap();
+        assert_eq!(prov.mandate_id, "mandate-1");
+        assert_eq!(prov.slug, "auth-flow");
+        assert_eq!(prov.branch_name, "mandate/auth-flow");
+        assert_eq!(
+            prov.worktree_path,
+            tmp.join(".kite").join("worktrees").join("mandate-auth-flow")
+        );
+        assert_eq!(prov.shared_cargo_target_dir, tmp.join("src-tauri").join("target"));
+        assert!(prov.worktree_path.is_dir());
+
+        fs::write(prov.worktree_path.join("mandate_file.txt"), "hello mandate\n").unwrap();
+        assert!(crate::git::run_git(&prov.worktree_path, &["add", "mandate_file.txt"])
+            .unwrap()
+            .status
+            .success());
+        assert!(
+            crate::git::run_git(&prov.worktree_path, &["commit", "-m", "feat: mandate change"])
+                .unwrap()
+                .status
+                .success()
+        );
+
+        // Main checkout must remain completely untouched.
+        assert_eq!(
+            git_trimmed_stdout(&tmp, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(),
+            main_branch
+        );
+        assert_eq!(
+            fs::read_to_string(tmp.join("README.md")).unwrap(),
+            "builder dirty edit\n"
+        );
+        assert!(!tmp.join("mandate_file.txt").exists());
+    }
+
+    #[test]
+    fn integration_worktree_auto_merges_ready_mandate_without_touching_main_checkout() {
+        let (tmp, _cleanup) = init_temp_git_repo("integrate-clean");
+        let main_branch = git_trimmed_stdout(&tmp, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap();
+
+        let integ = ensure_integration_worktree(&tmp).unwrap();
+        assert!(integ.created);
+        assert_eq!(integ.branch_name, "kite/integration");
+        assert_eq!(
+            integ.worktree_path,
+            tmp.join(".kite").join("worktrees").join("integration")
+        );
+
+        let prov = provision_mandate_worktree(&tmp, "mandate-a", "feature-a").unwrap();
+        fs::write(prov.worktree_path.join("feature_a.txt"), "feature A\n").unwrap();
+        assert!(crate::git::run_git(&prov.worktree_path, &["add", "feature_a.txt"])
+            .unwrap()
+            .status
+            .success());
+        assert!(
+            crate::git::run_git(&prov.worktree_path, &["commit", "-m", "feat: feature A"])
+                .unwrap()
+                .status
+                .success()
+        );
+
+        let merged = auto_merge_ready_mandate_into_integration(
+            &tmp,
+            "mandate-a",
+            &prov.branch_name,
+            &[],
+        )
+        .unwrap();
+        assert!(merged.merged);
+        assert!(merged.merge_commit_sha.is_some());
+        assert!(merged.conflicts.is_empty());
+        assert!(merged.conflicting_mandates.is_empty());
+        assert_eq!(
+            fs::read_to_string(integ.worktree_path.join("feature_a.txt"))
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "feature A\n"
+        );
+
+        // Main checkout stays untouched.
+        assert_eq!(
+            git_trimmed_stdout(&tmp, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(),
+            main_branch
+        );
+        assert!(!tmp.join("feature_a.txt").exists());
+
+        let integ_again = ensure_integration_worktree(&tmp).unwrap();
+        assert!(!integ_again.created);
+        assert!(integ_again
+            .merged_mandates
+            .iter()
+            .any(|m| m.mandate_id == "mandate-a"));
+    }
+
+    #[test]
+    fn integration_worktree_detects_conflict_aborts_cleanly_and_names_both_mandates() {
+        let (tmp, _cleanup) = init_temp_git_repo("integrate-conflict");
+
+        let prov_a = provision_mandate_worktree(&tmp, "mandate-alpha", "alpha").unwrap();
+        fs::write(prov_a.worktree_path.join("shared.txt"), "alpha line\n").unwrap();
+        assert!(crate::git::run_git(&prov_a.worktree_path, &["add", "shared.txt"])
+            .unwrap()
+            .status
+            .success());
+        assert!(
+            crate::git::run_git(&prov_a.worktree_path, &["commit", "-m", "feat: alpha edit"])
+                .unwrap()
+                .status
+                .success()
+        );
+
+        let prov_b = provision_mandate_worktree(&tmp, "mandate-beta", "beta").unwrap();
+        fs::write(prov_b.worktree_path.join("shared.txt"), "beta line\n").unwrap();
+        assert!(crate::git::run_git(&prov_b.worktree_path, &["add", "shared.txt"])
+            .unwrap()
+            .status
+            .success());
+        assert!(
+            crate::git::run_git(&prov_b.worktree_path, &["commit", "-m", "feat: beta edit"])
+                .unwrap()
+                .status
+                .success()
+        );
+
+        let res_a = auto_merge_ready_mandate_into_integration(
+            &tmp,
+            "mandate-alpha",
+            &prov_a.branch_name,
+            &[],
+        )
+        .unwrap();
+        assert!(res_a.merged);
+
+        let res_b = auto_merge_ready_mandate_into_integration(
+            &tmp,
+            "mandate-beta",
+            &prov_b.branch_name,
+            &[("mandate-alpha".to_string(), prov_a.branch_name.clone())],
+        )
+        .unwrap();
+        assert!(!res_b.merged);
+        assert_eq!(res_b.conflicts, vec!["shared.txt"]);
+        assert!(
+            res_b
+                .conflicting_mandates
+                .iter()
+                .any(|m| m.mandate_id == "mandate-alpha"),
+            "expected previously merged mandate-alpha in {:?}",
+            res_b.conflicting_mandates
+        );
+        assert!(
+            res_b
+                .conflicting_mandates
+                .iter()
+                .any(|m| m.mandate_id == "mandate-beta"),
+            "expected incoming mandate-beta in {:?}",
+            res_b.conflicting_mandates
+        );
+        assert!(res_b.message.contains("mandate-alpha"));
+        assert!(res_b.message.contains("mandate-beta"));
+        assert!(res_b.message.contains("shared.txt"));
+
+        // Integration worktree must be aborted cleanly and still usable for non-conflicting mandates.
+        let integ_status = git_trimmed_stdout(&res_b.integration_path, &["status", "--porcelain"]);
+        assert!(
+            integ_status.is_none(),
+            "integration worktree should be clean after conflict abort, got: {integ_status:?}"
+        );
+
+        let prov_c = provision_mandate_worktree(&tmp, "mandate-gamma", "gamma").unwrap();
+        fs::write(prov_c.worktree_path.join("gamma.txt"), "clean gamma\n").unwrap();
+        assert!(crate::git::run_git(&prov_c.worktree_path, &["add", "gamma.txt"])
+            .unwrap()
+            .status
+            .success());
+        assert!(
+            crate::git::run_git(&prov_c.worktree_path, &["commit", "-m", "feat: gamma"])
+                .unwrap()
+                .status
+                .success()
+        );
+        let res_c = auto_merge_ready_mandate_into_integration(
+            &tmp,
+            "mandate-gamma",
+            &prov_c.branch_name,
+            &[("mandate-alpha".to_string(), prov_a.branch_name.clone())],
+        )
+        .unwrap();
+        assert!(res_c.merged);
+    }
+
+    #[test]
+    fn remote_mandate_branch_fetches_from_bare_remote_and_merges_into_integration() {
+        let root = std::env::temp_dir().join(format!("kite-mandate-remote-{}", Uuid::new_v4()));
+        let bare = root.join("remote.git");
+        let local = root.join("local");
+        let node_clone = root.join("node-clone");
+        fs::create_dir_all(&bare).unwrap();
+        let _cleanup = CleanupDir(root.clone());
+
+        assert!(crate::git::run_git(&bare, &["init", "--bare"])
+            .unwrap()
+            .status
+            .success());
+
+        let bare_str = bare.to_string_lossy().to_string();
+        assert!(crate::git::run_git(&root, &["clone", &bare_str, "local"])
+            .unwrap()
+            .status
+            .success());
+        assert!(crate::git::run_git(&local, &["config", "user.email", "test@kite.local"])
+            .unwrap()
+            .status
+            .success());
+        assert!(crate::git::run_git(&local, &["config", "user.name", "Kite Test"])
+            .unwrap()
+            .status
+            .success());
+        fs::write(local.join("README.md"), "shared base\n").unwrap();
+        assert!(crate::git::run_git(&local, &["add", "."]).unwrap().status.success());
+        assert!(crate::git::run_git(&local, &["commit", "-m", "chore: base"])
+            .unwrap()
+            .status
+            .success());
+        let local_branch = git_trimmed_stdout(&local, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap();
+        assert!(crate::git::run_git(&local, &["push", "-u", "origin", &local_branch])
+            .unwrap()
+            .status
+            .success());
+
+        // Remote node clone creates a mandate branch and pushes it to the bare repo.
+        assert!(crate::git::run_git(&root, &["clone", &bare_str, "node-clone"])
+            .unwrap()
+            .status
+            .success());
+        assert!(crate::git::run_git(&node_clone, &["config", "user.email", "node@kite.local"])
+            .unwrap()
+            .status
+            .success());
+        assert!(crate::git::run_git(&node_clone, &["config", "user.name", "Kite Node"])
+            .unwrap()
+            .status
+            .success());
+        assert!(
+            crate::git::run_git(&node_clone, &["checkout", "-b", "mandate/remote-slice"])
+                .unwrap()
+                .status
+                .success()
+        );
+        fs::write(node_clone.join("remote_slice.txt"), "from remote node\n").unwrap();
+        assert!(crate::git::run_git(&node_clone, &["add", "remote_slice.txt"])
+            .unwrap()
+            .status
+            .success());
+        assert!(
+            crate::git::run_git(&node_clone, &["commit", "-m", "feat: remote slice"])
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(
+            crate::git::run_git(&node_clone, &["push", "origin", "mandate/remote-slice"])
+                .unwrap()
+                .status
+                .success()
+        );
+
+        let fetched_ref =
+            fetch_remote_mandate_branch(&local, &bare_str, "mandate/remote-slice").unwrap();
+        assert_eq!(fetched_ref, "refs/remotes/kite-node/mandate/remote-slice");
+
+        let merged = auto_merge_ready_mandate_into_integration(
+            &local,
+            "mandate-remote",
+            "mandate/remote-slice",
+            &[],
+        )
+        .unwrap();
+        assert!(merged.merged);
+        assert_eq!(
+            fs::read_to_string(merged.integration_path.join("remote_slice.txt"))
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "from remote node\n"
+        );
+        assert_eq!(
+            git_trimmed_stdout(&local, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(),
+            local_branch
+        );
+        assert!(!local.join("remote_slice.txt").exists());
+    }
 }

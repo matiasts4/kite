@@ -111,18 +111,78 @@ fn dir_has_kite_cli(dir: &Path) -> bool {
 }
 
 fn prod_roaming_bin_dir() -> Option<PathBuf> {
-    let base = std::env::var("APPDATA")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var("USERPROFILE")
-                .or_else(|_| std::env::var("HOME"))
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-                .map(|home| PathBuf::from(home).join("AppData").join("Roaming"))
-        })?;
-    Some(base.join("Kite Code").join("bin"))
+    Some(kite_app_data_dir(false).join("bin"))
+}
+
+/// Returns the platform-appropriate Kite Code application data folder name.
+pub fn app_data_folder_name(is_windows: bool, is_debug: bool) -> &'static str {
+    match (is_windows, is_debug) {
+        (true, true) => "Kite Code Dev",
+        (true, false) => "Kite Code",
+        (false, true) => "kite-code-dev",
+        (false, false) => "kite-code",
+    }
+}
+
+/// Resolves the parent app-data base directory from explicit environment inputs.
+pub fn resolve_app_data_base_with_env(
+    is_windows: bool,
+    appdata: Option<&str>,
+    userprofile: Option<&str>,
+    xdg_data_home: Option<&str>,
+    home: Option<&str>,
+    temp_dir: &Path,
+) -> PathBuf {
+    let non_empty = |opt: Option<&str>| -> Option<PathBuf> {
+        opt.map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    if is_windows {
+        non_empty(appdata)
+            .or_else(|| {
+                non_empty(userprofile)
+                    .or_else(|| non_empty(home))
+                    .map(|h| h.join("AppData").join("Roaming"))
+            })
+            .unwrap_or_else(|| temp_dir.join("kite-appdata"))
+    } else {
+        non_empty(xdg_data_home)
+            .or_else(|| non_empty(home).map(|h| h.join(".local").join("share")))
+            .unwrap_or_else(|| temp_dir.join("kite-appdata"))
+    }
+}
+
+/// Resolves the full Kite Code app-data directory from explicit environment inputs.
+pub fn resolve_app_data_dir_with_env(
+    is_windows: bool,
+    is_debug: bool,
+    appdata: Option<&str>,
+    userprofile: Option<&str>,
+    xdg_data_home: Option<&str>,
+    home: Option<&str>,
+    temp_dir: &Path,
+) -> PathBuf {
+    resolve_app_data_base_with_env(is_windows, appdata, userprofile, xdg_data_home, home, temp_dir)
+        .join(app_data_folder_name(is_windows, is_debug))
+}
+
+/// Returns the platform-appropriate parent app-data base directory for the current process.
+pub fn kite_app_data_base_dir() -> PathBuf {
+    resolve_app_data_base_with_env(
+        cfg!(windows),
+        std::env::var("APPDATA").ok().as_deref(),
+        std::env::var("USERPROFILE").ok().as_deref(),
+        std::env::var("XDG_DATA_HOME").ok().as_deref(),
+        std::env::var("HOME").ok().as_deref(),
+        &std::env::temp_dir(),
+    )
+}
+
+/// Returns the Kite Code app-data directory (`%APPDATA%\Kite Code` on Windows,
+/// `$XDG_DATA_HOME/kite-code` or `$HOME/.local/share/kite-code` on non-Windows).
+pub fn kite_app_data_dir(is_debug: bool) -> PathBuf {
+    kite_app_data_base_dir().join(app_data_folder_name(cfg!(windows), is_debug))
 }
 
 /// Chooses the bin directory to register on User `PATH`.
@@ -408,6 +468,77 @@ mod tests {
         assert_eq!(
             merge_user_path_value(polluted, target, None),
             Some(r"C:\Tools;C:\Users\PC\AppData\Roaming\Kite Code\bin".to_string())
+        );
+    }
+
+    #[test]
+    fn resolve_app_data_dir_preserves_windows_and_uses_xdg_on_unix() {
+        let tmp = Path::new("/tmp/kite-fallback");
+
+        // Windows: prefers APPDATA, falls back to USERPROFILE\AppData\Roaming, then temp_dir
+        assert_eq!(
+            resolve_app_data_dir_with_env(
+                true,
+                false,
+                Some(r"C:\Users\Ada\AppData\Roaming"),
+                Some(r"C:\Users\Ada"),
+                Some("/ignored/xdg"),
+                Some("/ignored/home"),
+                tmp,
+            ),
+            PathBuf::from(r"C:\Users\Ada\AppData\Roaming").join("Kite Code")
+        );
+        assert_eq!(
+            resolve_app_data_dir_with_env(
+                true,
+                true,
+                Some("   "),
+                Some(r"C:\Users\Ada"),
+                None,
+                None,
+                tmp,
+            ),
+            PathBuf::from(r"C:\Users\Ada")
+                .join("AppData")
+                .join("Roaming")
+                .join("Kite Code Dev")
+        );
+        assert_eq!(
+            resolve_app_data_dir_with_env(true, false, None, None, None, None, tmp),
+            tmp.join("kite-appdata").join("Kite Code")
+        );
+
+        // Non-Windows: prefers XDG_DATA_HOME, falls back to HOME/.local/share, then temp_dir
+        assert_eq!(
+            resolve_app_data_dir_with_env(
+                false,
+                false,
+                Some("/ignored/appdata"),
+                Some("/ignored/profile"),
+                Some("/var/lib/xdg-data"),
+                Some("/home/ada"),
+                tmp,
+            ),
+            PathBuf::from("/var/lib/xdg-data").join("kite-code")
+        );
+        assert_eq!(
+            resolve_app_data_dir_with_env(
+                false,
+                true,
+                None,
+                None,
+                Some(""),
+                Some("/home/ada"),
+                tmp,
+            ),
+            PathBuf::from("/home/ada")
+                .join(".local")
+                .join("share")
+                .join("kite-code-dev")
+        );
+        assert_eq!(
+            resolve_app_data_dir_with_env(false, false, None, None, None, None, tmp),
+            tmp.join("kite-appdata").join("kite-code")
         );
     }
 }

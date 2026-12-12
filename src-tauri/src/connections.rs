@@ -118,8 +118,14 @@ pub fn build_connection(draft: ConnectionDraft) -> BuiltConnection {
 
 /// App-data folder owned by the installed build. The dev build joins it for
 /// connections only; other per-install data keeps using its own folder.
+#[cfg(windows)]
 pub const SHARED_INSTALL_FOLDER: &str = "Kite Code";
+#[cfg(not(windows))]
+pub const SHARED_INSTALL_FOLDER: &str = "kite-code";
+#[cfg(windows)]
 pub const DEV_INSTALL_FOLDER: &str = "Kite Code Dev";
+#[cfg(not(windows))]
+pub const DEV_INSTALL_FOLDER: &str = "kite-code-dev";
 pub const CONNECTIONS_FOLDER: &str = "connections";
 pub const ACCOUNT_PROFILES_FOLDER: &str = "account-profiles";
 pub const REGISTRY_FILE_NAME: &str = "registry.sqlite";
@@ -171,13 +177,7 @@ fn now_ms() -> i64 {
 }
 
 fn appdata_base() -> PathBuf {
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        PathBuf::from(appdata)
-    } else if let Ok(profile) = std::env::var("USERPROFILE") {
-        PathBuf::from(profile).join("AppData").join("Roaming")
-    } else {
-        PathBuf::from(".")
-    }
+    kite_cli_core::user_path::kite_app_data_base_dir()
 }
 
 /// Root of the shared registry, independent of which build is running.

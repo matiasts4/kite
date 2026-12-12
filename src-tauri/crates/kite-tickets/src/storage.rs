@@ -11,12 +11,48 @@ pub fn doc_lock() -> &'static Mutex<()> {
     &LOCK
 }
 
-fn app_data_folder() -> &'static str {
-    if cfg!(debug_assertions) {
-        "Kite Code Dev"
-    } else {
-        "Kite Code"
+fn app_data_folder_for(is_windows: bool, is_debug: bool) -> &'static str {
+    match (is_windows, is_debug) {
+        (true, true) => "Kite Code Dev",
+        (true, false) => "Kite Code",
+        (false, true) => "kite-code-dev",
+        (false, false) => "kite-code",
     }
+}
+
+#[cfg(test)]
+fn app_data_folder() -> &'static str {
+    app_data_folder_for(cfg!(windows), cfg!(debug_assertions))
+}
+
+fn resolve_app_data_dir_with_env(
+    is_windows: bool,
+    is_debug: bool,
+    appdata: Option<&str>,
+    userprofile: Option<&str>,
+    xdg_data_home: Option<&str>,
+    home: Option<&str>,
+    temp_dir: &Path,
+) -> PathBuf {
+    let non_empty = |opt: Option<&str>| -> Option<PathBuf> {
+        opt.map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    let base = if is_windows {
+        non_empty(appdata)
+            .or_else(|| {
+                non_empty(userprofile)
+                    .or_else(|| non_empty(home))
+                    .map(|h| h.join("AppData").join("Roaming"))
+            })
+            .unwrap_or_else(|| temp_dir.join("kite-appdata"))
+    } else {
+        non_empty(xdg_data_home)
+            .or_else(|| non_empty(home).map(|h| h.join(".local").join("share")))
+            .unwrap_or_else(|| temp_dir.join("kite-appdata"))
+    };
+    base.join(app_data_folder_for(is_windows, is_debug))
 }
 
 #[cfg(test)]
@@ -35,7 +71,7 @@ fn is_isolated_test_appdata(raw: &str) -> bool {
         || norm_trimmed.contains("f5-routines-test")
         || norm_trimmed.contains("kite-test")
         || norm_trimmed.contains("kite-cargo-test")
-        || !norm_trimmed.ends_with("/appdata/roaming")
+        || (!norm_trimmed.ends_with("/appdata/roaming") && !norm_trimmed.ends_with("/.local/share"))
 }
 
 #[cfg(test)]
@@ -59,24 +95,27 @@ pub fn default_roaming_app_dir() -> PathBuf {
             let _ = fs::create_dir_all(&dir);
             dir
         });
-        let appdata = std::env::var("APPDATA").ok();
-        return resolve_test_roaming_app_dir(appdata.as_deref(), fallback);
+        let override_dir = if cfg!(windows) {
+            std::env::var("APPDATA").ok()
+        } else {
+            std::env::var("XDG_DATA_HOME")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .or_else(|| std::env::var("APPDATA").ok())
+        };
+        return resolve_test_roaming_app_dir(override_dir.as_deref(), fallback);
     }
     #[cfg(not(test))]
     {
-        let base = std::env::var("APPDATA")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                std::env::var("USERPROFILE")
-                    .or_else(|_| std::env::var("HOME"))
-                    .ok()
-                    .filter(|v| !v.trim().is_empty())
-                    .map(|home| PathBuf::from(home).join("AppData").join("Roaming"))
-                    .unwrap_or_else(|| std::env::temp_dir().join("kite-appdata"))
-            });
-        base.join(app_data_folder())
+        resolve_app_data_dir_with_env(
+            cfg!(windows),
+            cfg!(debug_assertions),
+            std::env::var("APPDATA").ok().as_deref(),
+            std::env::var("USERPROFILE").ok().as_deref(),
+            std::env::var("XDG_DATA_HOME").ok().as_deref(),
+            std::env::var("HOME").ok().as_deref(),
+            &std::env::temp_dir(),
+        )
     }
 }
 
@@ -177,4 +216,53 @@ pub fn load_ticket_document() -> TicketDocument {
 pub fn save_ticket_document(doc: &TicketDocument) -> Result<(), String> {
     let _lock = doc_lock().lock().unwrap();
     save_ticket_document_locked(doc)
+}
+
+#[cfg(test)]
+mod xdg_path_tests {
+    use super::*;
+
+    #[test]
+    fn resolves_windows_and_xdg_app_data_dirs() {
+        let tmp = Path::new("/tmp/fallback");
+        assert_eq!(
+            resolve_app_data_dir_with_env(
+                true,
+                false,
+                Some(r"C:\Users\Ada\AppData\Roaming"),
+                None,
+                None,
+                None,
+                tmp,
+            ),
+            PathBuf::from(r"C:\Users\Ada\AppData\Roaming").join("Kite Code")
+        );
+        assert_eq!(
+            resolve_app_data_dir_with_env(
+                false,
+                false,
+                None,
+                None,
+                Some("/xdg/data"),
+                Some("/home/ada"),
+                tmp,
+            ),
+            PathBuf::from("/xdg/data").join("kite-code")
+        );
+        assert_eq!(
+            resolve_app_data_dir_with_env(
+                false,
+                true,
+                None,
+                None,
+                None,
+                Some("/home/ada"),
+                tmp,
+            ),
+            PathBuf::from("/home/ada")
+                .join(".local")
+                .join("share")
+                .join("kite-code-dev")
+        );
+    }
 }

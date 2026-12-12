@@ -173,13 +173,7 @@ fn sibling_db_path() -> Option<std::path::PathBuf> {
     if cfg!(test) {
         return None;
     }
-    let sibling_folder = if cfg!(debug_assertions) {
-        "Kite Code"
-    } else {
-        "Kite Code Dev"
-    };
-    let path = crate::chat::utils::user_roaming_appdata_dir()
-        .join(sibling_folder)
+    let path = kite_cli_core::user_path::kite_app_data_dir(!cfg!(debug_assertions))
         .join("kite.sqlite");
     if path.exists() {
         Some(path)
@@ -345,16 +339,28 @@ pub fn get_vault_credential(provider: &str) -> Option<String> {
 #[cfg(test)]
 pub(crate) fn read_real_roaming_vault_read_only() -> HashMap<String, String> {
     let mut merged = HashMap::new();
-    let app_data = std::env::var_os("APPDATA")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(crate::chat::utils::user_roaming_appdata_dir);
-    let base_roaming = if app_data.ends_with("Kite Code") || app_data.ends_with("Kite Code Dev") {
-        app_data.parent().map(|p| p.to_path_buf()).unwrap_or(app_data)
+    let candidate_roots: Vec<std::path::PathBuf> = if cfg!(windows) {
+        let app_data = std::env::var_os("APPDATA")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(kite_cli_core::user_path::kite_app_data_base_dir);
+        let base_roaming = if app_data.ends_with("Kite Code") || app_data.ends_with("Kite Code Dev") {
+            app_data.parent().map(|p| p.to_path_buf()).unwrap_or(app_data)
+        } else {
+            app_data
+        };
+        vec![
+            base_roaming.join("Kite Code"),
+            base_roaming.join("Kite Code Dev"),
+        ]
     } else {
-        app_data
+        vec![
+            kite_cli_core::user_path::kite_app_data_dir(false),
+            kite_cli_core::user_path::kite_app_data_dir(true),
+        ]
     };
-    for folder in ["Kite Code", "Kite Code Dev"] {
-        let path = base_roaming.join(folder).join("kite.sqlite");
+    for root in candidate_roots {
+        let path = root.join("kite.sqlite");
         if !path.exists() {
             continue;
         }

@@ -174,7 +174,7 @@ struct ProcessSyncHandle {
 #[cfg(not(windows))]
 impl ProcessSyncHandle {
     fn wait_exit(&self, timeout_ms: u32) -> bool {
-        let (lock, cvar) = &self.eof_count;
+        let (lock, cvar) = &*self.eof_count;
         let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         if *guard >= 2 {
             return true;

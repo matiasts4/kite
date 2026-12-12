@@ -1155,12 +1155,34 @@ fn apply_webview_bounds_coalesced(
         }
     }
 
-    let _ = (app, expected_seq);
-    if needs_move {
-        let _ = webview.set_position(tauri::LogicalPosition::new(x, y));
+    #[cfg(not(windows))]
+    {
+        let _ = (app, expected_seq);
+        let is_offscreen = x <= OFFSCREEN.0 + 1.0 || y <= OFFSCREEN.1 + 1.0;
+        if is_offscreen {
+            let _ = webview.hide();
+        }
+        if needs_move {
+            let _ = webview.set_position(tauri::LogicalPosition::new(x, y));
+        }
+        if needs_resize {
+            let _ = webview.set_size(tauri::LogicalSize::new(width, height));
+        }
+        if !is_offscreen {
+            let _ = webview.show();
+        }
+        return;
     }
-    if needs_resize {
-        let _ = webview.set_size(tauri::LogicalSize::new(width, height));
+
+    #[cfg(windows)]
+    {
+        let _ = (app, expected_seq);
+        if needs_move {
+            let _ = webview.set_position(tauri::LogicalPosition::new(x, y));
+        }
+        if needs_resize {
+            let _ = webview.set_size(tauri::LogicalSize::new(width, height));
+        }
     }
 }
 
@@ -1173,7 +1195,10 @@ fn set_webview_zoom_factor(webview: &tauri::Webview, zoom: f64) {
 }
 
 #[cfg(not(windows))]
-fn set_webview_zoom_factor(_webview: &tauri::Webview, _zoom: f64) {}
+fn set_webview_zoom_factor(webview: &tauri::Webview, zoom: f64) {
+    let clamped = zoom.clamp(MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR);
+    let _ = webview.set_zoom(clamped);
+}
 
 #[cfg(windows)]
 fn open_webview_devtools(webview: &tauri::Webview) {
@@ -1185,7 +1210,14 @@ fn open_webview_devtools(webview: &tauri::Webview) {
 }
 
 #[cfg(not(windows))]
-fn open_webview_devtools(_webview: &tauri::Webview) {}
+fn open_webview_devtools(webview: &tauri::Webview) {
+    #[cfg(debug_assertions)]
+    webview.open_devtools();
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = webview;
+    }
+}
 
 #[cfg(windows)]
 fn clear_webview_profile_data(webview: &tauri::Webview) {
@@ -1208,7 +1240,9 @@ fn clear_webview_profile_data(webview: &tauri::Webview) {
 }
 
 #[cfg(not(windows))]
-fn clear_webview_profile_data(_webview: &tauri::Webview) {}
+fn clear_webview_profile_data(webview: &tauri::Webview) {
+    let _ = webview.clear_all_browsing_data();
+}
 
 /// Plans a managed popup child tab inheriting parent workspace, scope, and ownership.
 pub fn open_popup_surface_for_parent(
@@ -1706,9 +1740,20 @@ fn configure_child_webview_native(
 #[cfg(not(windows))]
 fn configure_child_webview_native(
     _app: &tauri::AppHandle,
-    _surface_id: &str,
-    _webview: &tauri::Webview,
+    surface_id: &str,
+    webview: &tauri::Webview,
 ) {
+    let dark_background = surfaces()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(surface_id).map(|r| r.dark_background))
+        .unwrap_or(true);
+    let bg = if dark_background {
+        tauri::webview::Color(0x14, 0x14, 0x14, 0xff)
+    } else {
+        tauri::webview::Color(0xfa, 0xfa, 0xfa, 0xff)
+    };
+    let _ = webview.set_background_color(Some(bg));
 }
 
 pub async fn mount_browser(app: &tauri::AppHandle, placement: &SurfacePlacement) -> Result<(), String> {
@@ -1746,6 +1791,12 @@ pub async fn mount_browser(app: &tauri::AppHandle, placement: &SurfacePlacement)
         let is_actively_visible =
             placement.visible && !is_browser_globally_occluded() && !has_nav_error;
         apply_webview_bounds(Some(app), &placement.surface_id, &existing, x, y, width, height);
+        #[cfg(not(windows))]
+        if is_actively_visible {
+            let _ = existing.show();
+        } else {
+            let _ = existing.hide();
+        }
         sync_webview_memory_usage_target_level(
             app,
             &placement.surface_id,
@@ -1805,6 +1856,10 @@ pub async fn mount_browser(app: &tauri::AppHandle, placement: &SurfacePlacement)
             configure_child_webview_native(app, &placement.surface_id, &webview);
             let is_actively_visible =
                 placement.visible && !is_browser_globally_occluded() && !has_nav_error;
+            #[cfg(not(windows))]
+            if !is_actively_visible {
+                let _ = webview.hide();
+            }
             sync_webview_memory_usage_target_level(
                 app,
                 &placement.surface_id,
@@ -2748,7 +2803,32 @@ pub fn set_browser_drag_passthrough(
     }
     #[cfg(not(windows))]
     {
-        let _ = app;
+        let globally_occluded = is_browser_globally_occluded();
+        let targets: Vec<(String, bool)> = {
+            let map = surfaces().lock().unwrap();
+            map.values()
+                .filter(|record| !enabled || record.visible)
+                .map(|record| {
+                    let should_show =
+                        !enabled && record.visible && !globally_occluded && record.navigation_error.is_none();
+                    (record.label.clone(), should_show)
+                })
+                .collect()
+        };
+        for (label, should_show) in targets {
+            if let Some(webview) = app.get_webview(&label) {
+                let res = if enabled {
+                    webview.hide()
+                } else if should_show {
+                    webview.show()
+                } else {
+                    webview.hide()
+                };
+                if res.is_ok() {
+                    affected += 1;
+                }
+            }
+        }
     }
 
     Ok(json!({

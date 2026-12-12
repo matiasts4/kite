@@ -726,12 +726,61 @@ pub fn build_agent_launch_command(program: &str, agent_args: &[String]) -> Strin
     format!("{AGENT_TERMINAL_UTF8_PREAMBLE} {launch}")
 }
 
-/// Returns the native executable that should be the ConPTY child for an agent.
-/// A `.exe`/`.com` is used as-is. An npm `.cmd` shim is followed to the `.exe`
-/// it launches (`"%dp0%\...\tool.exe" %*`). Anything else (scripts run through
-/// an interpreter) yields `None` and keeps the PowerShell wrapper.
+#[cfg(any(not(windows), test))]
+fn posix_shell_quote(raw: &str) -> String {
+    format!("'{}'", raw.replace('\'', "'\\''"))
+}
+
+#[cfg(any(not(windows), test))]
+pub(crate) fn build_posix_agent_launch_command(program: &str, agent_args: &[String]) -> String {
+    let mut parts = vec![posix_shell_quote(program)];
+    for arg in agent_args {
+        parts.push(posix_shell_quote(arg));
+    }
+    format!("export TERM='{}'; exec {}", AGENT_TERMINAL_TERM, parts.join(" "))
+}
+
+pub(crate) fn resolve_interactive_shell_with(
+    is_windows: bool,
+    shell_env: Option<&str>,
+    has_bash: bool,
+) -> String {
+    if is_windows {
+        return "powershell.exe".to_string();
+    }
+    if let Some(shell) = shell_env.map(str::trim).filter(|s| !s.is_empty()) {
+        return shell.to_string();
+    }
+    if has_bash {
+        "/bin/bash".to_string()
+    } else {
+        "/bin/sh".to_string()
+    }
+}
+
+/// Resolves the platform interactive shell (`powershell.exe` on Windows;
+/// `$SHELL`, `/bin/bash`, or `/bin/sh` on Unix).
+pub(crate) fn default_interactive_shell() -> String {
+    resolve_interactive_shell_with(
+        cfg!(windows),
+        std::env::var("SHELL").ok().as_deref(),
+        std::path::Path::new("/bin/bash").exists(),
+    )
+}
+
+/// Returns the native executable that should be the ConPTY/PTY child for an agent.
+/// On Unix, any existing executable file can be spawned directly. On Windows,
+/// `.exe`/`.com` is used as-is and an npm `.cmd` shim is followed to the `.exe`
+/// it launches (`"%dp0%\...\tool.exe" %*`); script wrappers yield `None` so they
+/// fall back to the interactive shell wrapper.
 pub fn resolve_direct_agent_executable(program: &str) -> Option<std::path::PathBuf> {
     let path = std::path::Path::new(program);
+    #[cfg(not(windows))]
+    {
+        if path.is_file() {
+            return Some(path.to_path_buf());
+        }
+    }
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
@@ -755,10 +804,10 @@ pub fn resolve_direct_agent_executable(program: &str) -> Option<std::path::PathB
     }
 }
 
-/// Builds the ConPTY child command for an agent CLI. Preferred: the agent
-/// executable itself, with no intermediate PowerShell console host. Fallback:
-/// the historical `powershell.exe -NoExit -Command` wrapper, logged so a
-/// fallback is never mistaken for a direct launch.
+/// Builds the PTY child command for an agent CLI. Preferred: the agent
+/// executable itself, with no intermediate shell console host. Fallback:
+/// `default_interactive_shell()` wrapper, logged so a fallback is never mistaken
+/// for a direct launch.
 pub fn build_agent_command(
     program: &str,
     agent_args: &[String],
@@ -775,14 +824,30 @@ pub fn build_agent_command(
         c.args(agent_args);
         return (c, "direct");
     }
-    log_trace(&format!(
-        "WARN agent_launch: no native executable behind {program}; using PowerShell wrapper"
-    ));
-    let mut c = CommandBuilder::new("powershell.exe");
-    c.cwd(cwd);
-    let launch = build_agent_launch_command(program, agent_args);
-    c.args(["-NoLogo", "-NoExit", "-Command", &launch]);
-    (c, "powershell")
+    #[cfg(windows)]
+    {
+        let shell = default_interactive_shell();
+        log_trace(&format!(
+            "WARN agent_launch: no native executable behind {program}; using PowerShell wrapper"
+        ));
+        let mut c = CommandBuilder::new(&shell);
+        c.cwd(cwd);
+        let launch = build_agent_launch_command(program, agent_args);
+        c.args(["-NoLogo", "-NoExit", "-Command", &launch]);
+        (c, "powershell")
+    }
+    #[cfg(not(windows))]
+    {
+        let shell = default_interactive_shell();
+        log_trace(&format!(
+            "WARN agent_launch: no direct executable behind {program}; using shell wrapper ({shell})"
+        ));
+        let mut c = CommandBuilder::new(&shell);
+        c.cwd(cwd);
+        let launch = build_posix_agent_launch_command(program, agent_args);
+        c.args(["-lc", &launch]);
+        (c, "shell")
+    }
 }
 
 /// Builds the CLI arguments for launching or resuming an AI agent engine.
@@ -999,22 +1064,26 @@ mod path_precedence_tests {
 
     #[test]
     fn merge_process_and_registry_path_preserves_existing_precedence() {
-        let merged = merge_process_and_registry_path(
+        #[cfg(windows)]
+        let (proc_path, sandbox_entry, reg_entry) = (
             "C:\\sandbox\\bin;C:\\Windows",
+            "C:\\sandbox\\bin",
             "C:\\Users\\me\\.grok\\bin",
         );
-        let sandbox_idx = merged.find("C:\\sandbox\\bin").expect("sandbox path present");
-        let grok_idx = merged
-            .find("C:\\Users\\me\\.grok\\bin")
-            .expect("registry path present");
-        assert!(sandbox_idx < grok_idx, "merged={merged}");
-        assert_eq!(
-            merge_process_and_registry_path("", "C:\\Users\\me\\.grok\\bin"),
-            "C:\\Users\\me\\.grok\\bin"
+        #[cfg(not(windows))]
+        let (proc_path, sandbox_entry, reg_entry) = (
+            "/sandbox/bin:/usr/bin",
+            "/sandbox/bin",
+            "/home/me/.grok/bin",
         );
+        let merged = merge_process_and_registry_path(proc_path, reg_entry);
+        let sandbox_idx = merged.find(sandbox_entry).expect("sandbox path present");
+        let grok_idx = merged.find(reg_entry).expect("registry path present");
+        assert!(sandbox_idx < grok_idx, "merged={merged}");
+        assert_eq!(merge_process_and_registry_path("", reg_entry), reg_entry);
         assert_eq!(
-            merge_process_and_registry_path("C:\\sandbox\\bin", ""),
-            "C:\\sandbox\\bin"
+            merge_process_and_registry_path(sandbox_entry, ""),
+            sandbox_entry
         );
     }
 }
@@ -1533,5 +1602,43 @@ mod tui_launcher_tests {
         }
         // Second merge is idempotent
         assert_eq!(super::merge_process_and_registry_path(&merged, fresh), merged);
+    }
+
+    #[test]
+    fn resolve_interactive_shell_prefers_powershell_on_windows_and_shell_or_bash_on_unix() {
+        assert_eq!(
+            super::resolve_interactive_shell_with(true, Some("/bin/zsh"), true),
+            "powershell.exe"
+        );
+        assert_eq!(
+            super::resolve_interactive_shell_with(false, Some(" /usr/bin/zsh "), true),
+            "/usr/bin/zsh"
+        );
+        assert_eq!(
+            super::resolve_interactive_shell_with(false, Some("  "), true),
+            "/bin/bash"
+        );
+        assert_eq!(
+            super::resolve_interactive_shell_with(false, None, false),
+            "/bin/sh"
+        );
+        let default_shell = super::default_interactive_shell();
+        if cfg!(windows) {
+            assert_eq!(default_shell, "powershell.exe");
+        } else {
+            assert!(!default_shell.is_empty());
+        }
+    }
+
+    #[test]
+    fn posix_agent_launch_command_quotes_args_safely() {
+        let cmd = super::build_posix_agent_launch_command(
+            "/usr/local/bin/claude",
+            &["--prompt".to_string(), "it's ok".to_string()],
+        );
+        assert_eq!(
+            cmd,
+            "export TERM='xterm-256color'; exec '/usr/local/bin/claude' '--prompt' 'it'\\''s ok'"
+        );
     }
 }

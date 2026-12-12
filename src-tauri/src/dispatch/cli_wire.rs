@@ -14,27 +14,11 @@ pub mod hook;
 pub mod mcp;
 
 pub fn app_data_folder() -> &'static str {
-    if cfg!(debug_assertions) {
-        "Kite Code Dev"
-    } else {
-        "Kite Code"
-    }
+    kite_cli_core::user_path::app_data_folder_name(cfg!(windows), cfg!(debug_assertions))
 }
 
 pub fn roaming_app_dir() -> PathBuf {
-    let base = std::env::var("APPDATA")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::var("USERPROFILE")
-                .or_else(|_| std::env::var("HOME"))
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-                .map(|home| PathBuf::from(home).join("AppData").join("Roaming"))
-                .unwrap_or_else(|| std::env::temp_dir().join("kite-appdata"))
-        });
-    base.join(app_data_folder())
+    kite_cli_core::user_path::kite_app_data_dir(cfg!(debug_assertions))
 }
 
 pub fn endpoint_path() -> PathBuf {

@@ -1,4 +1,7 @@
 use crate::chat::live_turns;
+pub use crate::persist::{
+    default_argos_primary_agent, is_argos_primary_agent_id, ARGOS_PRIMARY_AGENT_ID,
+};
 use crate::persist::{agents, db_connection, persist, threads, AgentProfile};
 use crate::terminal::engine_installed;
 use serde::{Deserialize, Serialize};
@@ -682,6 +685,18 @@ const TEAMMATE_ENGINES: &[&str] = &[
     "muse",
 ];
 
+fn decorate_agent_profile_json(mut base: Value, agent_id: &str) -> Value {
+    let is_primary = is_argos_primary_agent_id(agent_id);
+    if let Some(obj) = base.as_object_mut() {
+        obj.insert("isPrimary".to_string(), json!(is_primary));
+        obj.insert("nonDeletable".to_string(), json!(is_primary));
+        if is_primary {
+            obj.insert("pinned".to_string(), json!(true));
+        }
+    }
+    base
+}
+
 pub fn agent_profile_json(agent_id: &str) -> Value {
     let found = {
         let items = agents().lock().unwrap();
@@ -715,30 +730,44 @@ pub fn agent_profile_json(agent_id: &str) -> Value {
                 json!(agent.effective_proactive_posture()),
             );
         }
-        return merge_autonomy_into_json(base, agent_id);
+        return decorate_agent_profile_json(merge_autonomy_into_json(base, agent_id), agent_id);
     }
-    merge_autonomy_into_json(json!({
-        "id": agent_id,
-        "name": "Orion",
-        "engine": "antigravity",
-        "purpose": "Autonomous software engineering and code analysis assistant",
-        "brief": "Autonomous software engineering and code analysis assistant",
-        "avatar": Value::Null,
-        "createdAtUnixMs": 1791770226543i64,
-        "pinned": true,
-        "order": 0,
-        "memoryBudget": 2200,
-        "reflectionMode": "ask",
-        "allowAgentScheduling": true,
-        "allowAgentMessaging": true,
-        "defaultMode": "fullAccess",
-        "defaultPlan": Value::Null,
-        "defaultModel": Value::Null,
-        "defaultProviderOptions": [],
-        "placeDisplayNames": [],
-        "disabledPluginIds": [],
-        "proactivePosture": "on_demand"
-    }), agent_id)
+    if is_argos_primary_agent_id(agent_id) {
+        let argos = default_argos_primary_agent();
+        let mut base = serde_json::to_value(&argos).unwrap_or_else(|_| json!({ "id": agent_id }));
+        if let Some(obj) = base.as_object_mut() {
+            obj.insert(
+                "proactivePosture".to_string(),
+                json!(argos.effective_proactive_posture()),
+            );
+        }
+        return decorate_agent_profile_json(merge_autonomy_into_json(base, agent_id), agent_id);
+    }
+    decorate_agent_profile_json(
+        merge_autonomy_into_json(json!({
+            "id": agent_id,
+            "name": "Orion",
+            "engine": "antigravity",
+            "purpose": "Autonomous software engineering and code analysis assistant",
+            "brief": "Autonomous software engineering and code analysis assistant",
+            "avatar": Value::Null,
+            "createdAtUnixMs": 1791770226543i64,
+            "pinned": true,
+            "order": 0,
+            "memoryBudget": 2200,
+            "reflectionMode": "ask",
+            "allowAgentScheduling": true,
+            "allowAgentMessaging": true,
+            "defaultMode": "fullAccess",
+            "defaultPlan": Value::Null,
+            "defaultModel": Value::Null,
+            "defaultProviderOptions": [],
+            "placeDisplayNames": [],
+            "disabledPluginIds": [],
+            "proactivePosture": "on_demand"
+        }), agent_id),
+        agent_id,
+    )
 }
 
 pub fn update_agent(agent_id: &str, name: &str, brief: &str, engine: Option<&str>) -> Value {
@@ -824,7 +853,7 @@ pub fn list_agent_profiles() -> Vec<Value> {
                     json!(agent.effective_proactive_posture()),
                 );
             }
-            merge_autonomy_into_json(base, &agent.id)
+            decorate_agent_profile_json(merge_autonomy_into_json(base, &agent.id), &agent.id)
         })
         .collect()
 }
@@ -843,7 +872,11 @@ pub fn set_agent_pinned(request: Value) -> Vec<AgentProfile> {
     let cloned = {
         let mut state = agents().lock().unwrap();
         if let Some(a) = state.iter_mut().find(|a| a.id == agent_id) {
-            a.pinned = pinned;
+            a.pinned = if is_argos_primary_agent_id(agent_id) {
+                true
+            } else {
+                pinned
+            };
         }
         state.clone()
     };
@@ -1798,10 +1831,155 @@ pub fn apply_global_access_mode_to_existing(access_mode: &str) -> (usize, usize,
     (agents_updated, routines_updated, threads_updated)
 }
 
+pub fn ensure_argos_primary_agent() -> Result<AgentProfile, String> {
+    let mind_root = crate::agent_mind::agents_root();
+    ensure_argos_primary_agent_at(&mind_root)
+}
+
+pub fn ensure_argos_primary_agent_at(mind_root: &Path) -> Result<AgentProfile, String> {
+    let mut should_persist = false;
+    let argos_profile = {
+        let mut state = agents()
+            .lock()
+            .map_err(|e| format!("Failed to lock agents store: {e}"))?;
+        if let Some(existing) = state.iter_mut().find(|a| is_argos_primary_agent_id(&a.id)) {
+            if !existing.pinned {
+                existing.pinned = true;
+                should_persist = true;
+            }
+            if existing.allow_agent_scheduling.is_none() {
+                existing.allow_agent_scheduling = Some(true);
+                should_persist = true;
+            }
+            if existing.allow_agent_messaging.is_none() {
+                existing.allow_agent_messaging = Some(true);
+                should_persist = true;
+            }
+            existing.clone()
+        } else {
+            let mut seeded = default_argos_primary_agent();
+            seeded.pinned = true;
+            seeded.order = 0;
+            for (idx, existing) in state.iter_mut().enumerate() {
+                if existing.order <= 0 {
+                    existing.order = (idx as i32) + 1;
+                }
+            }
+            state.insert(0, seeded.clone());
+            should_persist = true;
+            seeded
+        }
+    };
+    if should_persist {
+        persist();
+    }
+
+    let argos_tpl = crate::agent_templates::find_agent_template("argos");
+    if crate::persist::get_agent_provenance(ARGOS_PRIMARY_AGENT_ID)
+        .template_id
+        .is_none()
+    {
+        let _ = crate::persist::set_agent_provenance(
+            ARGOS_PRIMARY_AGENT_ID,
+            &crate::persist::AgentProvenance {
+                template_id: Some("argos".to_string()),
+                template_version: Some(argos_tpl.map(|t| t.version).unwrap_or(2)),
+                reconciled_contract_version: None,
+            },
+        );
+    }
+
+    let mut cfg = load_agent_autonomy_config(ARGOS_PRIMARY_AGENT_ID);
+    let mut cfg_changed = false;
+    if let Some(tpl) = argos_tpl {
+        for (fam, verdict) in tpl.tool_policies {
+            if !cfg.tool_policies.contains_key(*fam) {
+                cfg.tool_policies
+                    .insert((*fam).to_string(), (*verdict).to_string());
+                cfg_changed = true;
+            }
+        }
+        if cfg.max_turns_per_run.is_none() {
+            cfg.max_turns_per_run = Some(tpl.max_turns_per_run);
+            cfg_changed = true;
+        }
+        if cfg.max_duration_secs.is_none() {
+            cfg.max_duration_secs = Some(tpl.max_duration_secs);
+            cfg_changed = true;
+        }
+        if cfg.memory_write_approval.is_none() {
+            cfg.memory_write_approval = Some(tpl.memory_write_approval);
+            cfg_changed = true;
+        }
+    } else {
+        for fam in CANONICAL_TOOL_FAMILIES {
+            if !cfg.tool_policies.contains_key(*fam) {
+                cfg.tool_policies
+                    .insert((*fam).to_string(), "allow".to_string());
+                cfg_changed = true;
+            }
+        }
+    }
+    if cfg_changed {
+        save_agent_autonomy_config(ARGOS_PRIMARY_AGENT_ID, &cfg)?;
+    }
+
+    let argos_dir = mind_root.join(ARGOS_PRIMARY_AGENT_ID);
+    std::fs::create_dir_all(&argos_dir)
+        .map_err(|e| format!("Failed to create Argos mind directory: {e}"))?;
+
+    let soul_path = argos_dir.join("SOUL.md");
+    if !soul_path.exists() {
+        let soul_body = argos_tpl
+            .map(|t| t.soul_template)
+            .unwrap_or("## Identity & Demeanor\nCalm, decisive primary coordinator who speaks with one unified voice across chat, orb, and companion bar.\n");
+        let _ = crate::agent_templates::write_soul_template_at(
+            mind_root,
+            ARGOS_PRIMARY_AGENT_ID,
+            soul_body,
+        )?;
+    }
+
+    let memory_md_path = argos_dir.join("MEMORY.md");
+    let memory_txt_path = argos_dir.join("memory.txt");
+    if !memory_md_path.exists() && !memory_txt_path.exists() {
+        std::fs::write(
+            &memory_md_path,
+            "# Argos Memory\n\nPrimary system coordinator memory shared across chat and voice.\n",
+        )
+        .map_err(|e| format!("Failed to initialize Argos MEMORY.md: {e}"))?;
+        let _ = crate::agent_mind::sync_memory_files_at(mind_root, ARGOS_PRIMARY_AGENT_ID);
+    }
+
+    let user_md_path = argos_dir.join("USER.md");
+    if !user_md_path.exists() {
+        std::fs::write(
+            &user_md_path,
+            "# Builder Profile\n\nShared builder preferences for Argos across chat and voice.\n",
+        )
+        .map_err(|e| format!("Failed to initialize Argos USER.md: {e}"))?;
+    }
+
+    if !argos_dir.join("AGENTS.md").exists() {
+        let _ = crate::agent_mind::sync_agent_instructions(mind_root, ARGOS_PRIMARY_AGENT_ID);
+    }
+
+    Ok(argos_profile)
+}
+
 #[tauri::command]
 pub fn delete_agent_profile(request: Option<Value>) -> Value {
     let req = request.as_ref().and_then(|r| r.get("request")).or(request.as_ref());
     let agent_id = req.and_then(|r| r.get("agentId")).and_then(|v| v.as_str()).unwrap_or("c3333333-3333-4333-8333-333333333333");
+    if is_argos_primary_agent_id(agent_id) {
+        return json!({
+            "schemaVersion": 1,
+            "agentId": agent_id,
+            "deleted": false,
+            "cleanupPending": false,
+            "error": "Argos is the primary system agent and cannot be deleted."
+        });
+    }
     {
         let mut state = agents().lock().unwrap();
         state.retain(|a| a.id != agent_id);
@@ -3827,7 +4005,7 @@ mod tests {
         assert_eq!(res["results"][0]["passed"], true);
         assert_eq!(res["results"][1]["passed"], false);
 
-        // 3. Bundle secret & path stripping + curated 25 templates
+        // 3. Bundle secret & path stripping + curated 26 templates
         let raw_secret = "Use key sk-testsecret12345 and Bearer abcdef99 in C:\\Users\\Dev\\secret\\repo or /home/dev/project.";
         let sanitized = strip_bundle_secrets_and_paths(raw_secret);
         assert!(!sanitized.contains("sk-testsecret12345"));
@@ -3839,7 +4017,7 @@ mod tests {
 
         let templates = list_curated_agent_templates();
         let tpl_arr = templates["templates"].as_array().unwrap();
-        assert_eq!(tpl_arr.len(), 25);
+        assert_eq!(tpl_arr.len(), 26);
         assert!(tpl_arr.iter().any(|t| t["id"] == "workspace-chief-of-staff" && t["category"] == "proactive"));
         assert!(tpl_arr.iter().any(|t| t["id"] == "odd-product-scout" && t["category"] == "proactive"));
         assert!(tpl_arr.iter().any(|t| t["id"] == "hygiene-commit-steward" && t["category"] == "proactive"));
@@ -4814,5 +4992,92 @@ mod tests {
         assert_eq!(disabled["toolPolicies"]["campaign"], json!("deny"));
 
         agents().lock().unwrap().retain(|a| a.id != aid);
+    }
+
+    #[test]
+    fn argos_primary_agent_is_seeded_pinned_non_deletable_and_auto_provisioned() {
+        let seeded = crate::persist::seed_agents();
+        let argos_seed = seeded
+            .iter()
+            .find(|a| a.id == ARGOS_PRIMARY_AGENT_ID)
+            .expect("Argos primary agent must be present in seed_agents()");
+        assert!(is_argos_primary_agent_id(&argos_seed.id));
+        assert_eq!(argos_seed.name, "Argos");
+        assert!(argos_seed.pinned);
+        assert_eq!(argos_seed.order, 0);
+        assert_eq!(argos_seed.engine, "antigravity");
+        assert_eq!(argos_seed.default_mode.as_deref(), Some("fullAccess"));
+        assert_eq!(argos_seed.allow_agent_scheduling, Some(true));
+        assert_eq!(argos_seed.allow_agent_messaging, Some(true));
+        assert!(seeded.iter().any(|a| a.name == "Orion" && a.order >= 1));
+
+        // Reset in-memory agents without Argos to verify ensure_argos_primary_agent_at
+        let temp_mind = std::env::temp_dir().join(format!("kite-argos-ensure-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_mind).unwrap();
+
+        let snapshot = {
+            let mut list = agents().lock().unwrap();
+            let prev = list.clone();
+            list.retain(|a| !is_argos_primary_agent_id(&a.id));
+            prev
+        };
+
+        let ensured = ensure_argos_primary_agent_at(&temp_mind).expect("ensure Argos succeeds");
+        assert_eq!(ensured.id, ARGOS_PRIMARY_AGENT_ID);
+        assert!(ensured.pinned);
+        assert!(temp_mind.join(ARGOS_PRIMARY_AGENT_ID).join("SOUL.md").is_file());
+        assert!(temp_mind.join(ARGOS_PRIMARY_AGENT_ID).join("MEMORY.md").is_file());
+        assert!(temp_mind.join(ARGOS_PRIMARY_AGENT_ID).join("USER.md").is_file());
+
+        // Existing SOUL/MEMORY/USER must NEVER be overwritten on subsequent ensure calls
+        let custom_soul = "# Custom Argos Soul\nPreserved builder voice.\n";
+        let custom_memory = "# Argos Memory\nPreserved memory entry.\n";
+        let custom_user = "# User\nBuilder prefers Spanish.\n";
+        std::fs::write(temp_mind.join(ARGOS_PRIMARY_AGENT_ID).join("SOUL.md"), custom_soul).unwrap();
+        std::fs::write(temp_mind.join(ARGOS_PRIMARY_AGENT_ID).join("MEMORY.md"), custom_memory).unwrap();
+        std::fs::write(temp_mind.join(ARGOS_PRIMARY_AGENT_ID).join("USER.md"), custom_user).unwrap();
+        let _ = ensure_argos_primary_agent_at(&temp_mind).expect("idempotent ensure succeeds");
+        assert_eq!(
+            std::fs::read_to_string(temp_mind.join(ARGOS_PRIMARY_AGENT_ID).join("SOUL.md")).unwrap(),
+            custom_soul
+        );
+        assert_eq!(
+            std::fs::read_to_string(temp_mind.join(ARGOS_PRIMARY_AGENT_ID).join("MEMORY.md")).unwrap(),
+            custom_memory
+        );
+        assert_eq!(
+            std::fs::read_to_string(temp_mind.join(ARGOS_PRIMARY_AGENT_ID).join("USER.md")).unwrap(),
+            custom_user
+        );
+
+        // Non-deletability and permanent pin enforcement
+        let del = delete_agent_profile(Some(json!({ "agentId": ARGOS_PRIMARY_AGENT_ID })));
+        assert_eq!(del["deleted"], json!(false));
+        assert!(del["error"].as_str().unwrap_or("").to_lowercase().contains("primary"));
+        assert!(agents().lock().unwrap().iter().any(|a| a.id == ARGOS_PRIMARY_AGENT_ID));
+
+        let unpin_attempt = set_agent_pinned(json!({
+            "agentId": ARGOS_PRIMARY_AGENT_ID,
+            "pinned": false
+        }));
+        let argos_after_unpin = unpin_attempt
+            .iter()
+            .find(|a| a.id == ARGOS_PRIMARY_AGENT_ID)
+            .expect("Argos stays in roster");
+        assert!(argos_after_unpin.pinned, "Argos cannot be unpinned");
+
+        let profile = agent_profile_json(ARGOS_PRIMARY_AGENT_ID);
+        assert_eq!(profile["isPrimary"], json!(true));
+        assert_eq!(profile["nonDeletable"], json!(true));
+        let listed = list_agent_profiles();
+        let listed_argos = listed
+            .iter()
+            .find(|v| v["id"] == ARGOS_PRIMARY_AGENT_ID)
+            .expect("Argos in list_agent_profiles");
+        assert_eq!(listed_argos["isPrimary"], json!(true));
+        assert_eq!(listed_argos["nonDeletable"], json!(true));
+
+        *agents().lock().unwrap() = snapshot;
+        let _ = std::fs::remove_dir_all(&temp_mind);
     }
 }

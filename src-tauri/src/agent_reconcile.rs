@@ -543,6 +543,13 @@ pub fn reconcile_agents_at(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
+    if !opts.dry_run
+        && (target_agent_id.is_none()
+            || target_agent_id.as_deref() == Some(crate::agents::ARGOS_PRIMARY_AGENT_ID))
+    {
+        let _ = crate::agents::ensure_argos_primary_agent_at(mind_root);
+    }
+
     let agents_snapshot: Vec<AgentProfile> = {
         let guard = crate::persist::agents()
             .lock()
@@ -2506,6 +2513,7 @@ pub fn reconcile_tool_prune_doctor(
 }
 
 pub fn reconcile_on_startup_if_needed() {
+    let _ = crate::agents::ensure_argos_primary_agent();
     let last_contract = app_state_get(APP_STATE_RECONCILED_CONTRACT_KEY)
         .and_then(|s| s.trim().parse::<u32>().ok())
         .unwrap_or(0);
@@ -4143,5 +4151,72 @@ mod tests {
                 && f.agent_id.as_deref() == Some(aid.as_str())));
 
         cleanup_test_state(&[aid], &[], None, &[&temp_root]);
+    }
+
+    #[test]
+    fn reconcile_auto_provisions_argos_without_overwriting_existing_soul_or_memory() {
+        let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        crate::persist::initial_state();
+
+        let suffix = Uuid::new_v4().simple().to_string();
+        let temp_root = std::env::temp_dir().join(format!("kite-reconcile-argos-{suffix}"));
+        let app_data_dir = temp_root.join("appdata");
+        let mind_root = app_data_dir.join("agents");
+        fs::create_dir_all(&mind_root).unwrap();
+
+        let prev_agents = {
+            let mut list = agents().lock().unwrap();
+            let prev = list.clone();
+            list.retain(|a| !crate::agents::is_argos_primary_agent_id(&a.id));
+            prev
+        };
+
+        let report = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: None,
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .expect("reconcile with Argos ensure succeeds");
+        assert!(report.agents_checked >= 1);
+        assert!(agents()
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|a| a.id == crate::agents::ARGOS_PRIMARY_AGENT_ID && a.pinned));
+
+        let argos_dir = mind_root.join(crate::agents::ARGOS_PRIMARY_AGENT_ID);
+        assert!(argos_dir.join("SOUL.md").is_file());
+        assert!(argos_dir.join("MEMORY.md").is_file());
+        assert!(argos_dir.join("USER.md").is_file());
+
+        // Customize Argos SOUL & MEMORY and ensure re-running reconcile never clobbers them
+        let custom_soul = "# Soul & Operating Posture\n\nCustom builder-tuned Argos soul.\n";
+        let custom_mem = "# Argos Memory\n- Builder prefers concise ES updates.\n";
+        fs::write(argos_dir.join("SOUL.md"), custom_soul).unwrap();
+        fs::write(argos_dir.join("MEMORY.md"), custom_mem).unwrap();
+
+        let _second = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: Some(crate::agents::ARGOS_PRIMARY_AGENT_ID.to_string()),
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .expect("second reconcile succeeds");
+        assert_eq!(fs::read_to_string(argos_dir.join("SOUL.md")).unwrap(), custom_soul);
+        assert_eq!(fs::read_to_string(argos_dir.join("MEMORY.md")).unwrap(), custom_mem);
+
+        *agents().lock().unwrap() = prev_agents;
+        let _ = fs::remove_dir_all(&temp_root);
     }
 }

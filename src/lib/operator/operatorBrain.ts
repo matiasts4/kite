@@ -7,9 +7,19 @@ import { getActiveAgentTerminals } from '../terminalRegistry';
 import { dispatchOperatorWithProvider } from './operatorProviders';
 import { loadOperatorConfig, type OperatorProviderId } from './operatorConfig';
 import { recordOperatorAudit, type OperatorActionAuditResult } from './operatorLog';
+import {
+  ARGOS_PRIMARY_AGENT_ID,
+  getArgosPrimaryIdentity,
+  resolveArgosVoiceRouteAgentId,
+} from './argosIdentity';
 import { planTurnHeuristic, parseOperatorIntent } from './planner/heuristic';
 
 export * from './index';
+export {
+  ARGOS_PRIMARY_AGENT_ID,
+  getArgosPrimaryIdentity,
+  resolveArgosVoiceRouteAgentId,
+};
 export { parseOperatorIntent };
 export type { LegacyOperatorIntent as ParsedOperatorIntent } from './planner/heuristic';
 export type OperatorIntentKind = ReturnType<typeof parseOperatorIntent>['kind'];
@@ -31,6 +41,7 @@ export interface OperatorAction {
 export interface OperatorBrainResponse {
   reply: string;
   actions: OperatorAction[];
+  agentId?: string;
   provider?: OperatorProviderId;
   model?: string;
   latencyMs?: number;
@@ -162,6 +173,7 @@ export async function dispatchOperatorCommand(
     return {
       reply: 'Lectura en voz alta detenida.',
       actions: [{ type: 'stop_speaking' }],
+      agentId: ARGOS_PRIMARY_AGENT_ID,
       provider: 'local',
       model: 'local-immediate-v1',
       latencyMs,
@@ -202,6 +214,7 @@ export async function dispatchOperatorCommand(
     return {
       reply: execRes.message || localPreview.reply,
       actions: localPreview.actions,
+      agentId: ARGOS_PRIMARY_AGENT_ID,
       provider: 'local',
       model: 'local-heuristic-v1',
       latencyMs,
@@ -265,6 +278,7 @@ export async function dispatchOperatorCommand(
   return {
     reply: providerRes.reply,
     actions: providerRes.actions,
+    agentId: ARGOS_PRIMARY_AGENT_ID,
     provider: providerRes.provider,
     model: providerRes.model,
     latencyMs: providerRes.latencyMs,

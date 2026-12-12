@@ -43,6 +43,7 @@ import {
   type SidebarAgentVisibilityMode,
 } from '../../../lib/sidebarAgentPrefs';
 import type { AgentProfile, Workspace } from '../../../types';
+import { isArgosPrimaryAgent, type RosterAgentProfile } from './types';
 import { AgentAvatar } from '../../AgentAvatar';
 import { AgentReconcileBanner } from './sections/AgentReconcileBanner';
 import {
@@ -217,20 +218,25 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
   );
 
   const pinnedCount = useMemo(
-    () => agents.filter((a) => a.pinned && !hiddenSet.has(a.id)).length,
+    () =>
+      agents.filter(
+        (a) => (isArgosPrimaryAgent(a) || a.pinned) && (!hiddenSet.has(a.id) || isArgosPrimaryAgent(a)),
+      ).length,
     [agents, hiddenSet],
   );
 
   const visibleHiddenCount = useMemo(
-    () => agents.filter((a) => hiddenSet.has(a.id)).length,
+    () => agents.filter((a) => !isArgosPrimaryAgent(a) && hiddenSet.has(a.id)).length,
     [agents, hiddenSet],
   );
 
   const filteredAgents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return agents.filter((agent) => {
-      const isHidden = hiddenSet.has(agent.id);
-      if (rosterFilter === 'pinned' && (!agent.pinned || isHidden)) return false;
+    const matched = agents.filter((agent) => {
+      const isPrimary = isArgosPrimaryAgent(agent);
+      const isHidden = !isPrimary && hiddenSet.has(agent.id);
+      const isPinned = isPrimary || Boolean(agent.pinned);
+      if (rosterFilter === 'pinned' && (!isPinned || isHidden)) return false;
       if (rosterFilter === 'hidden' && !isHidden) return false;
       if (!q) return true;
       const engineName = getEngineDisplayName(agent.engine).toLowerCase();
@@ -241,9 +247,18 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
         (agent.purpose ?? agent.brief ?? '').toLowerCase().includes(q)
       );
     });
+    return [...matched].sort((a, b) => {
+      const aPrimary = isArgosPrimaryAgent(a);
+      const bPrimary = isArgosPrimaryAgent(b);
+      if (aPrimary !== bPrimary) return aPrimary ? -1 : 1;
+      return 0;
+    });
   }, [agents, hiddenSet, rosterFilter, searchQuery]);
 
   const handlePinToggle = async (agent: AgentProfile) => {
+    if (isArgosPrimaryAgent(agent)) {
+      return;
+    }
     const nextPinned = !agent.pinned;
     if (nextPinned) {
       setSidebarAgentHidden(agent.id, false);
@@ -261,6 +276,9 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
   };
 
   const handleHideToggle = async (agent: AgentProfile) => {
+    if (isArgosPrimaryAgent(agent)) {
+      return;
+    }
     const currentlyHidden = hiddenSet.has(agent.id);
     const nextHidden = !currentlyHidden;
     setSidebarAgentHidden(agent.id, nextHidden);
@@ -552,7 +570,11 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
           ) : (
             <div className="agents-hub__cards">
               {filteredAgents.map((agent) => {
-                const isHidden = hiddenSet.has(agent.id);
+                const rosterAgent = agent as RosterAgentProfile;
+                const isPrimary = isArgosPrimaryAgent(rosterAgent);
+                const isNonDeletable = isPrimary || Boolean(rosterAgent.nonDeletable);
+                const isHidden = !isPrimary && hiddenSet.has(agent.id);
+                const isPinned = isPrimary || Boolean(agent.pinned);
                 const installed = isEngineInstalled(agent.engine);
                 const engineName = getEngineDisplayName(agent.engine);
                 const summary = (agent.brief || agent.purpose || '').trim();
@@ -569,12 +591,17 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
                         <div className="agents-hub__card-title-row">
                           <h3 className="agents-hub__card-name">{agent.name}</h3>
                           <span className="agents-hub__engine-pill">{engineName}</span>
+                          {isPrimary && (
+                            <span className="agents-hub__state-pill agents-hub__state-pill--accent">
+                              Primary
+                            </span>
+                          )}
                           {installed === false && (
                             <span className="agents-hub__state-pill agents-hub__state-pill--warn">
                               {t('hubStateMissingEngine')}
                             </span>
                           )}
-                          {agent.pinned && !isHidden && (
+                          {isPinned && !isHidden && (
                             <span className="agents-hub__state-pill agents-hub__state-pill--accent">
                               {t('hubStatePinned')}
                             </span>
@@ -603,40 +630,48 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
                       </button>
                       <button
                         type="button"
-                        aria-pressed={Boolean(agent.pinned && !isHidden)}
+                        aria-pressed={Boolean(isPinned && !isHidden)}
+                        disabled={isPrimary}
+                        title={
+                          isPrimary
+                            ? 'Primary system agent stays pinned across voice and chat'
+                            : undefined
+                        }
                         className={`agents-hub__action-btn${
-                          agent.pinned && !isHidden ? ' agents-hub__action-btn--active' : ''
+                          isPinned && !isHidden ? ' agents-hub__action-btn--active' : ''
                         }`}
                         aria-label={
-                          agent.pinned && !isHidden
+                          isPinned && !isHidden
                             ? t('hubActionUnpinAria', { name: agent.name })
                             : t('hubActionPinAria', { name: agent.name })
                         }
                         onClick={() => void handlePinToggle(agent)}
                       >
                         <Pin size={13} aria-hidden="true" />
-                        <span>{agent.pinned && !isHidden ? t('hubStatePinned') : t('hubActionPinLabel')}</span>
+                        <span>{isPinned && !isHidden ? t('hubStatePinned') : t('hubActionPinLabel')}</span>
                       </button>
-                      <button
-                        type="button"
-                        aria-pressed={isHidden}
-                        className={`agents-hub__action-btn${
-                          isHidden ? ' agents-hub__action-btn--active' : ''
-                        }`}
-                        aria-label={
-                          isHidden
-                            ? t('hubActionShowAria', { name: agent.name })
-                            : t('hubActionHideAria', { name: agent.name })
-                        }
-                        onClick={() => void handleHideToggle(agent)}
-                      >
-                        {isHidden ? (
-                          <Eye size={13} aria-hidden="true" />
-                        ) : (
-                          <EyeOff size={13} aria-hidden="true" />
-                        )}
-                        <span>{isHidden ? t('hubActionShowLabel') : t('hubActionHideLabel')}</span>
-                      </button>
+                      {!isPrimary && (
+                        <button
+                          type="button"
+                          aria-pressed={isHidden}
+                          className={`agents-hub__action-btn${
+                            isHidden ? ' agents-hub__action-btn--active' : ''
+                          }`}
+                          aria-label={
+                            isHidden
+                              ? t('hubActionShowAria', { name: agent.name })
+                              : t('hubActionHideAria', { name: agent.name })
+                          }
+                          onClick={() => void handleHideToggle(agent)}
+                        >
+                          {isHidden ? (
+                            <Eye size={13} aria-hidden="true" />
+                          ) : (
+                            <EyeOff size={13} aria-hidden="true" />
+                          )}
+                          <span>{isHidden ? t('hubActionShowLabel') : t('hubActionHideLabel')}</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="agents-hub__action-btn"
@@ -646,7 +681,7 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
                         <Settings size={13} aria-hidden="true" />
                         <span>{t('hubActionConfigureLabel')}</span>
                       </button>
-                      {onDeleteAgent && (
+                      {onDeleteAgent && !isNonDeletable && (
                         <button
                           type="button"
                           className="agents-hub__action-btn agents-hub__action-btn--danger"

@@ -153,3 +153,21 @@ export function getRecommendedSpecialistTemplates(
 ): SpecialistAgentPreset[] {
   return RECOMMENDED_SPECIALIST_TEMPLATES.map((preset) => getLocalizedPreset(preset, locale));
 }
+
+export function getArgosPrimaryTemplatePreset(
+  locale: AppLocale = getAppLocale(),
+): SpecialistAgentPreset | null {
+  const tpl = FALLBACK_AGENT_TEMPLATES.find((entry) => entry.id === 'argos');
+  if (!tpl) return null;
+  return getLocalizedPreset(
+    {
+      id: tpl.id,
+      name: tpl.name,
+      roleBadge: tpl.roleBadge,
+      engine: tpl.engine,
+      summary: tpl.summary,
+      brief: tpl.brief,
+    },
+    locale,
+  );
+}

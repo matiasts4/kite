@@ -1278,7 +1278,22 @@ fn is_always_sensitive_secret_part(part: &str) -> bool {
         || (base.len() > 4 && (base.ends_with(".pem") || base.ends_with(".key")))
 }
 
-fn references_env_secret(segment: &str, tokens: &[String]) -> bool {
+fn check_secret_part(part: &str, cwd: Option<&str>) -> bool {
+    let part = part.trim_matches(|c| matches!(c, '"' | '\'' | '(' | ')' | '{' | '}' | ';' | '<'));
+    if part.is_empty() || part.starts_with('$') {
+        return false;
+    }
+    if is_always_sensitive_secret_part(part) {
+        return true;
+    }
+    if part.starts_with('-') {
+        return false;
+    }
+    let canon = canonicalize_guard_path(part, cwd);
+    !canon.is_empty() && is_always_sensitive_secret_part(&canon)
+}
+
+fn references_env_secret(segment: &str, tokens: &[String], cwd: Option<&str>) -> bool {
     let check_raw = |raw: &str| -> bool {
         let cleaned = raw
             .trim_matches(|c| matches!(c, '"' | '\'' | '(' | ')' | '{' | '}' | ';' | '<'))
@@ -1287,8 +1302,20 @@ fn references_env_secret(segment: &str, tokens: &[String]) -> bool {
             return false;
         }
         cleaned
-            .split(|c| matches!(c, ',' | ';' | ' ' | '=' | ':' | '<'))
-            .any(is_always_sensitive_secret_part)
+            .split(|c| matches!(c, ',' | ';' | ' ' | '=' | '<'))
+            .any(|sub| {
+                if check_secret_part(sub, cwd) {
+                    return true;
+                }
+                if let Some((prefix, rest)) = sub.split_once(':') {
+                    let is_win_drive =
+                        prefix.len() == 1 && prefix.as_bytes()[0].is_ascii_alphabetic();
+                    if !is_win_drive && check_secret_part(rest, cwd) {
+                        return true;
+                    }
+                }
+                false
+            })
     };
     tokens.iter().any(|t| check_raw(t))
         || tokenize_shell_segment(segment).iter().any(|t| check_raw(t))
@@ -1329,7 +1356,7 @@ fn is_readonly_node_audit_check(tokens: &[String]) -> bool {
     has_check
 }
 
-fn is_safe_powershell_script_block(block: &str, depth: u8) -> bool {
+fn is_safe_powershell_script_block(block: &str, cwd: Option<&str>, depth: u8) -> bool {
     if depth > 4 || has_shell_write_operator(block) {
         return false;
     }
@@ -1347,13 +1374,13 @@ fn is_safe_powershell_script_block(block: &str, depth: u8) -> bool {
             continue;
         }
         let tokens = tokenize_shell_segment(trimmed);
-        if references_env_secret(trimmed, &tokens) || contains_mutating_shell_cmdlet(trimmed) {
+        if references_env_secret(trimmed, &tokens, cwd) || contains_mutating_shell_cmdlet(trimmed) {
             return false;
         }
         for dq_sub in extract_double_quoted_subexpressions(trimmed) {
             let dq_tokens = tokenize_shell_segment(&dq_sub);
             if !(is_pure_powershell_var_expr(&dq_sub)
-                || is_read_only_shell_segment_inner(&dq_sub, &dq_tokens, depth + 1))
+                || is_read_only_shell_segment_inner(&dq_sub, &dq_tokens, cwd, depth + 1))
             {
                 return false;
             }
@@ -1361,7 +1388,7 @@ fn is_safe_powershell_script_block(block: &str, depth: u8) -> bool {
         for paren_sub in extract_balanced_groups(trimmed, '(', ')') {
             let paren_tokens = tokenize_shell_segment(&paren_sub);
             if !(is_pure_powershell_var_expr(&paren_sub)
-                || is_read_only_shell_segment_inner(&paren_sub, &paren_tokens, depth + 1))
+                || is_read_only_shell_segment_inner(&paren_sub, &paren_tokens, cwd, depth + 1))
             {
                 return false;
             }
@@ -1380,19 +1407,19 @@ fn is_safe_powershell_script_block(block: &str, depth: u8) -> bool {
             // Double-quoted interpolation was already verified via `extract_double_quoted_subexpressions`.
             continue;
         }
-        if !is_read_only_shell_segment_inner(trimmed, &tokens, depth + 1) {
+        if !is_read_only_shell_segment_inner(trimmed, &tokens, cwd, depth + 1) {
             return false;
         }
     }
     true
 }
 
-fn is_single_read_only_stage(stage: &str, depth: u8) -> bool {
+fn is_single_read_only_stage(stage: &str, cwd: Option<&str>, depth: u8) -> bool {
     if depth > 4 || has_shell_write_operator(stage) {
         return false;
     }
     let tokens = tokenize_shell_segment(stage);
-    if tokens.is_empty() || references_env_secret(stage, &tokens) {
+    if tokens.is_empty() || references_env_secret(stage, &tokens, cwd) {
         return false;
     }
     if tokens.iter().any(|t| t == "&") {
@@ -1405,7 +1432,7 @@ fn is_single_read_only_stage(stage: &str, depth: u8) -> bool {
     for sub in extract_balanced_groups(stage, '(', ')') {
         let sub_tokens = tokenize_shell_segment(&sub);
         if !(is_pure_powershell_var_expr(&sub)
-            || is_read_only_shell_segment_inner(&sub, &sub_tokens, depth + 1))
+            || is_read_only_shell_segment_inner(&sub, &sub_tokens, cwd, depth + 1))
         {
             return false;
         }
@@ -1413,7 +1440,7 @@ fn is_single_read_only_stage(stage: &str, depth: u8) -> bool {
     for sub in extract_double_quoted_subexpressions(stage) {
         let sub_tokens = tokenize_shell_segment(&sub);
         if !(is_pure_powershell_var_expr(&sub)
-            || is_read_only_shell_segment_inner(&sub, &sub_tokens, depth + 1))
+            || is_read_only_shell_segment_inner(&sub, &sub_tokens, cwd, depth + 1))
         {
             return false;
         }
@@ -1431,7 +1458,7 @@ fn is_single_read_only_stage(stage: &str, depth: u8) -> bool {
         return !blocks.is_empty()
             && blocks
                 .iter()
-                .all(|b| is_safe_powershell_script_block(b, depth + 1));
+                .all(|b| is_safe_powershell_script_block(b, cwd, depth + 1));
     }
 
     if is_readonly_node_audit_check(&tokens) {
@@ -1510,11 +1537,16 @@ fn is_single_read_only_stage(stage: &str, depth: u8) -> bool {
     )
 }
 
-fn is_read_only_shell_segment_inner(segment: &str, tokens: &[String], depth: u8) -> bool {
+fn is_read_only_shell_segment_inner(
+    segment: &str,
+    tokens: &[String],
+    cwd: Option<&str>,
+    depth: u8,
+) -> bool {
     if depth > 4
         || tokens.is_empty()
         || has_shell_write_operator(segment)
-        || references_env_secret(segment, tokens)
+        || references_env_secret(segment, tokens, cwd)
     {
         return false;
     }
@@ -1526,22 +1558,22 @@ fn is_read_only_shell_segment_inner(segment: &str, tokens: &[String], depth: u8)
     if compounds.len() > 1 {
         return compounds.iter().all(|comp| {
             let comp_tokens = tokenize_shell_segment(comp);
-            is_read_only_shell_segment_inner(comp, &comp_tokens, depth + 1)
+            is_read_only_shell_segment_inner(comp, &comp_tokens, cwd, depth + 1)
         });
     }
     if let Some(inner) = unwrap_subexpression_wrapper(trimmed) {
         let inner_tokens = tokenize_shell_segment(inner);
-        return is_read_only_shell_segment_inner(inner, &inner_tokens, depth + 1);
+        return is_read_only_shell_segment_inner(inner, &inner_tokens, cwd, depth + 1);
     }
     let stages = split_pipeline_stages(trimmed);
     !stages.is_empty()
         && stages
             .iter()
-            .all(|stage| is_single_read_only_stage(stage, depth + 1))
+            .all(|stage| is_single_read_only_stage(stage, cwd, depth + 1))
 }
 
-fn is_read_only_shell_segment(segment: &str, tokens: &[String]) -> bool {
-    is_read_only_shell_segment_inner(segment, tokens, 0)
+fn is_read_only_shell_segment(segment: &str, tokens: &[String], cwd: Option<&str>) -> bool {
+    is_read_only_shell_segment_inner(segment, tokens, cwd, 0)
 }
 
 fn extract_redirection_and_arg_paths(segment: &str, tokens: &[String]) -> Vec<String> {
@@ -1644,7 +1676,7 @@ pub fn evaluate_sensitive_action(
                 );
                 continue;
             }
-            if is_read_only_shell_segment(&segment, &tokens) {
+            if is_read_only_shell_segment(&segment, &tokens, cwd) {
                 continue;
             }
             let cmd_paths = extract_redirection_and_arg_paths(&segment, &tokens);
@@ -2436,5 +2468,54 @@ mod tests {
             &[],
         )
         .is_none());
+    }
+
+    #[test]
+    fn readonly_shell_traversal_with_cwd_into_vps_triggers_hard_veto() {
+        for (cmd, cwd) in [
+            ("cat ../vps/host.json", Some("C:/repo/.kite/tasks")),
+            (
+                "cat ../../vps/secrets.json",
+                Some("C:/repo/.kite/worktrees/mandate-1"),
+            ),
+            (
+                "Get-Content ../../vps/secrets.json",
+                Some("C:/repo/.kite/worktrees/mandate-1"),
+            ),
+            (
+                "(Get-Content ../vps/host.json | Measure-Object -Line).Lines",
+                Some("C:/repo/.kite/tasks"),
+            ),
+        ] {
+            let ev = evaluate_sensitive_action("run_command", None, Some(cmd), &json!({}), cwd, &[])
+                .unwrap_or_else(|| {
+                    panic!("read-only shell traversal `{cmd}` from {cwd:?} must hit Sensitive Paths")
+                });
+            assert!(
+                ev.matched_modules.contains(&"Sensitive Paths".to_string()),
+                "expected Sensitive Paths for `{cmd}` from {cwd:?}, got {:?}",
+                ev.matched_modules
+            );
+            assert!(ev.is_built_in_locked);
+        }
+
+        // Read-only sanitizer checks and safe `.kite/tasks/**` reads with cwd remain allowed.
+        for (cmd, cwd) in [
+            (
+                "node .kite/sanitizer/audit-references.mjs --check",
+                Some("C:/repo/.kite/worktrees/mandate-1"),
+            ),
+            (
+                "cat ../../tasks/notes.md",
+                Some("C:/repo/.kite/worktrees/mandate-1"),
+            ),
+            ("cat ./notes.md", Some("C:/repo/.kite/tasks")),
+        ] {
+            let ev = evaluate_sensitive_action("run_command", None, Some(cmd), &json!({}), cwd, &[]);
+            assert!(
+                ev.is_none(),
+                "safe read-only command `{cmd}` from {cwd:?} must stay allowed: {ev:?}"
+            );
+        }
     }
 }

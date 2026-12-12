@@ -948,7 +948,14 @@ fn build_budget_pause_work_item_request(mandate: &MandateRecord) -> Value {
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("argos");
+        .map(|s| {
+            if s.eq_ignore_ascii_case("argos") {
+                crate::persist::ARGOS_PRIMARY_AGENT_ID
+            } else {
+                s
+            }
+        })
+        .unwrap_or(crate::persist::ARGOS_PRIMARY_AGENT_ID);
     json!({
         "agentId": agent_id,
         "title": format!("Mandate budget paused: {}", mandate.title),
@@ -1445,8 +1452,7 @@ pub fn reject_mandate(request: Option<Value>) -> Result<Value, String> {
     Ok(json!({ "mandate": record }))
 }
 
-#[tauri::command]
-pub fn update_mandate_status(request: Option<Value>) -> Result<Value, String> {
+pub fn update_mandate_status_sync(request: Option<Value>) -> Result<Value, String> {
     let req = body(&request).cloned().unwrap_or_else(|| json!({}));
     let id = req
         .get("id")
@@ -1547,6 +1553,13 @@ pub fn update_mandate_status(request: Option<Value>) -> Result<Value, String> {
             .map_err(|e| format!("Failed to serialize conflictReport: {e}"))?;
     }
     Ok(payload)
+}
+
+#[tauri::command]
+pub async fn update_mandate_status(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || update_mandate_status_sync(request))
+        .await
+        .map_err(|e| format!("Failed to join update_mandate_status task: {e}"))?
 }
 
 #[tauri::command]
@@ -1807,10 +1820,17 @@ mod tests {
         assert!(!created_third);
         assert_eq!(still_paused.needs_you_item_id.as_deref(), Some(first_item_id.as_str()));
 
-        let listed_items =
-            crate::agent_items::list_agent_work_items_at(&root, &json!({ "agentId": "argos" })).unwrap();
+        let listed_items = crate::agent_items::list_agent_work_items_at(
+            &root,
+            &json!({ "agentId": crate::persist::ARGOS_PRIMARY_AGENT_ID }),
+        )
+        .unwrap();
         assert_eq!(listed_items["items"].as_array().unwrap().len(), 1);
         assert_eq!(listed_items["items"][0]["status"], "needs_you");
+        assert_eq!(
+            listed_items["items"][0]["agentId"].as_str(),
+            Some(crate::persist::ARGOS_PRIMARY_AGENT_ID)
+        );
 
         let ready = mark_mandate_status_with_conn(&conn, &active.id, MandateStatus::Ready, t0 + 6000).unwrap();
         assert_eq!(ready.status, MandateStatus::Ready);
@@ -2035,6 +2055,69 @@ mod tests {
         assert_eq!(res2.conflicts, vec!["shared.txt"]);
         assert!(res2.conflicting_mandates.iter().any(|c| c.mandate_id == m1.id));
         assert!(res2.conflicting_mandates.iter().any(|c| c.mandate_id == m2.id));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn budget_pause_needs_you_defaults_and_normalizes_to_argos_primary_agent_id() {
+        let root = temp_dir("budget-pause-argos-id");
+        let conn = open_test_conn();
+        let t0 = 1_765_555_200_000i64;
+
+        let builder_m = create_builder_mandate_with_conn(
+            &conn,
+            CreateMandateInput {
+                title: "Builder budget pause test".into(),
+                scope: "Verify Needs You agentId defaults to ARGOS_PRIMARY_AGENT_ID".into(),
+                budget_tokens: Some(1_000),
+                proposed_by_agent_id: None,
+                ..Default::default()
+            },
+            t0,
+        )
+        .unwrap();
+
+        let req = build_budget_pause_work_item_request(&builder_m);
+        assert_eq!(
+            req["agentId"].as_str(),
+            Some(crate::persist::ARGOS_PRIMARY_AGENT_ID)
+        );
+
+        let (paused, created) =
+            record_mandate_spend_with_conn_and_items(&conn, &root, &builder_m.id, 1_500, 1, 0.1, t0 + 100)
+                .unwrap();
+        assert_eq!(paused.status, MandateStatus::PausedBudget);
+        assert!(created);
+
+        let listed = crate::agent_items::list_agent_work_items_at(
+            &root,
+            &json!({ "agentId": crate::persist::ARGOS_PRIMARY_AGENT_ID }),
+        )
+        .unwrap();
+        let items = listed["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0]["agentId"].as_str(),
+            Some(crate::persist::ARGOS_PRIMARY_AGENT_ID)
+        );
+
+        let legacy_argos_m = propose_mandate_with_conn(
+            &conn,
+            CreateMandateInput {
+                title: "Legacy argos alias".into(),
+                scope: "Verify literal argos normalizes to ARGOS_PRIMARY_AGENT_ID".into(),
+                proposed_by_agent_id: Some("argos".into()),
+                ..Default::default()
+            },
+            t0 + 200,
+        )
+        .unwrap();
+        let legacy_req = build_budget_pause_work_item_request(&legacy_argos_m);
+        assert_eq!(
+            legacy_req["agentId"].as_str(),
+            Some(crate::persist::ARGOS_PRIMARY_AGENT_ID)
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

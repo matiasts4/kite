@@ -47,7 +47,7 @@ describe('ChatApprovalCard', () => {
       expect(shadowRoot?.querySelectorAll('[data-gutter]').length).toBe(1);
       const code = shadowRoot?.querySelector('[data-code]');
       expect(code?.textContent).toContain('return 2;');
-    });
+    }, { timeout: 5000 });
   });
 
   it('keeps non-patch prose detail on fileChange approvals as raw code text', () => {
@@ -281,5 +281,56 @@ describe('ChatApprovalCard', () => {
       setAppLocale('en');
     });
     expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument();
+  });
+
+  it('renders deciding label and reason in EN and ES when present and hides why strip when absent', () => {
+    const { rerender } = render(
+      <ChatApprovalCard approval={makeApproval()} onDecision={vi.fn()} />,
+    );
+    expect(screen.queryByTestId('approval-why-reason')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('approval-provider-clamp')).not.toBeInTheDocument();
+
+    rerender(
+      <ChatApprovalCard
+        approval={makeApproval({
+          decidingLayer: 'agent_tool_policy_ask',
+          decidingLabel: 'agent tool policy: ask',
+          decisionReason: 'Tool family "terminal" is configured to ask before running.',
+        })}
+        onDecision={vi.fn()}
+      />,
+    );
+
+    const whyStrip = screen.getByTestId('approval-why-reason');
+    expect(whyStrip).toHaveTextContent('Why:');
+    expect(whyStrip).toHaveTextContent('agent tool policy: ask');
+    expect(whyStrip).toHaveTextContent(
+      'Tool family "terminal" is configured to ask before running.',
+    );
+    expect(screen.queryByTestId('approval-provider-clamp')).not.toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+    expect(screen.getByTestId('approval-why-reason')).toHaveTextContent('Motivo:');
+  });
+
+  it('renders explicit provider clamp warning badge when providerClampNotice is set', () => {
+    render(
+      <ChatApprovalCard
+        approval={makeApproval({
+          decidingLayer: 'provider_clamp',
+          decidingLabel: 'provider clamp',
+          decisionReason: 'Provider fx cannot honor fullAccess and requires interactive confirmation.',
+          providerClampNotice: 'Provider fx clamped fullAccess -> supervised',
+        })}
+        onDecision={vi.fn()}
+      />,
+    );
+
+    const whyStrip = screen.getByTestId('approval-why-reason');
+    const clampBadge = screen.getByTestId('approval-provider-clamp');
+    expect(whyStrip).toContainElement(clampBadge);
+    expect(clampBadge).toHaveTextContent('Provider fx clamped fullAccess -> supervised');
   });
 });

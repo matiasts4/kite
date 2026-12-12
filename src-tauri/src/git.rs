@@ -5,12 +5,6 @@ use std::path::{Component, Path, PathBuf};
 
 const MAX_DIFF_LINES: usize = 10_000;
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitError {
@@ -117,11 +111,9 @@ fn resolve_workspace_dir(req: &Value) -> Result<PathBuf, GitError> {
 }
 
 pub(crate) fn run_git(dir: &Path, args: &[&str]) -> Result<std::process::Output, GitError> {
-    let mut cmd = std::process::Command::new("git");
+    let mut cmd = crate::hidden_exec::hidden_command("git");
     cmd.current_dir(dir);
     cmd.args(args);
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
 
     match cmd.output() {
         Ok(output) => Ok(output),
@@ -919,6 +911,328 @@ pub async fn discard_workspace_changes(request: Option<Value>) -> Result<Workspa
         .map_err(|e| GitError::new("git_failed", &format!("Git task failed: {e}")))?
 }
 
+fn read_bool_opt(req: &Value, keys: &[&str]) -> bool {
+    for key in keys {
+        if let Some(v) = req.get(*key).and_then(|v| v.as_bool()) {
+            return v;
+        }
+    }
+    false
+}
+
+fn is_agent_origin(req: &Value) -> bool {
+    let mut saw_non_empty = false;
+    for key in ["origin", "actor"] {
+        if let Some(raw) = req.get(key).and_then(Value::as_str).map(str::trim) {
+            if raw.is_empty() {
+                continue;
+            }
+            saw_non_empty = true;
+            let lower = raw.to_ascii_lowercase();
+            if lower != "user" && lower != "human" {
+                return true;
+            }
+        }
+    }
+    let _ = saw_non_empty;
+    false
+}
+
+fn current_branch_for_guard(dir: &Path) -> Option<String> {
+    if let Ok(out) = run_git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]) {
+        if out.status.success() {
+            let branch = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if branch == "HEAD" {
+                return None;
+            }
+            if !branch.is_empty() {
+                return Some(branch);
+            }
+        }
+    }
+    if let Ok(out) = run_git(dir, &["symbolic-ref", "--short", "HEAD"]) {
+        if out.status.success() {
+            let branch = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !branch.is_empty() {
+                return Some(branch);
+            }
+        }
+    }
+    None
+}
+
+fn git_head_exists(dir: &Path) -> bool {
+    run_git(dir, &["rev-parse", "--verify", "HEAD"])
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn collect_untracked_files(dir: &Path) -> Vec<String> {
+    let Ok(out) = run_git(
+        dir,
+        &[
+            "-c",
+            "core.quotepath=false",
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+        ],
+    ) else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(clean_path)
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn append_untracked_synthetic_diffs(
+    dir: &Path,
+    untracked_paths: &[String],
+    chunks: &mut Vec<String>,
+) {
+    for rel in untracked_paths {
+        let full = dir.join(rel);
+        if !full.is_file() {
+            continue;
+        }
+        if let Ok(raw) = std::fs::read(&full) {
+            let slice = &raw[..raw.len().min(256 * 1024)];
+            if slice.contains(&0) {
+                continue;
+            }
+            let text = String::from_utf8_lossy(slice);
+            let mut synthetic = format!(
+                "diff --git a/{rel} b/{rel}\nnew file mode 100644\n--- /dev/null\n+++ b/{rel}\n"
+            );
+            for line in text.lines() {
+                synthetic.push('+');
+                synthetic.push_str(line);
+                synthetic.push('\n');
+            }
+            chunks.push(synthetic);
+        }
+    }
+}
+
+fn collect_commit_preflight_inputs(
+    dir: &Path,
+    stage_all: bool,
+) -> Result<(Vec<String>, String), GitError> {
+    if stage_all {
+        let files = crate::routines_safety::collect_repo_uncommitted_files(dir)
+            .map_err(|e| GitError::new("git_failed", &e))?;
+        let mut diff_chunks = Vec::new();
+        if git_head_exists(dir) {
+            if let Ok(out) = run_git(dir, &["-c", "core.quotepath=false", "diff", "HEAD"]) {
+                if out.status.success() {
+                    let text = String::from_utf8_lossy(&out.stdout).to_string();
+                    if !text.trim().is_empty() {
+                        diff_chunks.push(text);
+                    }
+                }
+            }
+        } else {
+            for args in [
+                ["-c", "core.quotepath=false", "diff", "--cached"].as_slice(),
+                ["-c", "core.quotepath=false", "diff"].as_slice(),
+            ] {
+                if let Ok(out) = run_git(dir, args) {
+                    if out.status.success() {
+                        let text = String::from_utf8_lossy(&out.stdout).to_string();
+                        if !text.trim().is_empty() {
+                            diff_chunks.push(text);
+                        }
+                    }
+                }
+            }
+        }
+        let untracked = collect_untracked_files(dir);
+        append_untracked_synthetic_diffs(dir, &untracked, &mut diff_chunks);
+        return Ok((files, diff_chunks.join("\n")));
+    }
+
+    let names_raw = run_git_checked(
+        dir,
+        &["-c", "core.quotepath=false", "diff", "--cached", "--name-only"],
+    )?;
+    let files: Vec<String> = names_raw
+        .lines()
+        .map(clean_path)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let diff_out = run_git(dir, &["-c", "core.quotepath=false", "diff", "--cached"])?;
+    let diff_text = if diff_out.status.success() {
+        String::from_utf8_lossy(&diff_out.stdout).to_string()
+    } else {
+        String::new()
+    };
+    Ok((files, diff_text))
+}
+
+fn run_hygiene_check(
+    files: &[String],
+    diff_text: &str,
+    commit_message: Option<&str>,
+    context_label: &str,
+) -> Result<(), GitError> {
+    let violations = crate::routines_safety::scan_diff_for_hygiene_violations(
+        files,
+        diff_text,
+        commit_message,
+    );
+    if !violations.is_empty() {
+        return Err(GitError::new(
+            "hygiene_blocked",
+            &format!(
+                "{context_label} blocked by repository hygiene guard:\n- {}",
+                violations.join("\n- ")
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn run_sanitizer_preflight(
+    dir: &Path,
+    is_agent: bool,
+    allow_safety_override: bool,
+    skip_sanitizer: bool,
+    context_label: &str,
+) -> Result<(), GitError> {
+    let can_override = !is_agent && allow_safety_override;
+    if can_override && skip_sanitizer {
+        return Ok(());
+    }
+    match crate::routines_safety::run_cleanroom_reference_audit(dir) {
+        Ok(true) => Ok(()),
+        Ok(false) => {
+            if can_override {
+                Ok(())
+            } else {
+                Err(GitError::new(
+                    "sanitizer_failed",
+                    &format!(
+                        "{context_label} blocked: clean-room reference audit failed (.kite/sanitizer/audit-references.mjs --check)."
+                    ),
+                ))
+            }
+        }
+        Err(err) => {
+            if can_override {
+                Ok(())
+            } else {
+                Err(GitError::new(
+                    "sanitizer_failed",
+                    &format!("{context_label} blocked by clean-room reference audit error: {err}"),
+                ))
+            }
+        }
+    }
+}
+
+fn is_force_push_arg(arg: &str) -> bool {
+    let trimmed = arg.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    lower == "-f"
+        || lower == "-d"
+        || lower == "--force"
+        || lower == "--force-with-lease"
+        || lower.starts_with("--force-with-lease=")
+        || lower == "--force-if-includes"
+        || lower.starts_with("--force-if-includes=")
+        || lower == "--mirror"
+        || lower == "--delete"
+        || lower == "--prune"
+        || (trimmed.starts_with('-')
+            && !trimmed.starts_with("--")
+            && (trimmed[1..].contains('f') || trimmed[1..].contains('d')))
+        || (trimmed.starts_with('+') && !trimmed.starts_with("++"))
+        || trimmed.starts_with(':')
+}
+
+fn collect_push_outgoing_hygiene_inputs(
+    dir: &Path,
+) -> Result<(Vec<String>, String, String), GitError> {
+    if !git_head_exists(dir) {
+        return Ok((Vec::new(), String::new(), String::new()));
+    }
+
+    let upstream = run_git(dir, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let (files_out, diff_out, msgs_out) = if let Some(up) = upstream {
+        let range = format!("{up}..HEAD");
+        (
+            run_git(dir, &["-c", "core.quotepath=false", "diff", "--name-only", &range])?,
+            run_git(dir, &["-c", "core.quotepath=false", "diff", &range])?,
+            run_git(dir, &["log", "--format=%B", &range])?,
+        )
+    } else {
+        (
+            run_git(
+                dir,
+                &[
+                    "-c",
+                    "core.quotepath=false",
+                    "log",
+                    "--name-only",
+                    "--format=",
+                    "-n",
+                    "20",
+                    "HEAD",
+                    "--not",
+                    "--remotes",
+                ],
+            )?,
+            run_git(
+                dir,
+                &[
+                    "-c",
+                    "core.quotepath=false",
+                    "log",
+                    "-p",
+                    "--format=",
+                    "-n",
+                    "20",
+                    "HEAD",
+                    "--not",
+                    "--remotes",
+                ],
+            )?,
+            run_git(dir, &["log", "--format=%B", "-n", "20", "HEAD", "--not", "--remotes"])?,
+        )
+    };
+
+    let mut files = Vec::new();
+    if files_out.status.success() {
+        for line in String::from_utf8_lossy(&files_out.stdout).lines() {
+            let cleaned = clean_path(line);
+            if !cleaned.is_empty() && !files.iter().any(|existing| existing == &cleaned) {
+                files.push(cleaned);
+            }
+        }
+    }
+    let diff = if diff_out.status.success() {
+        String::from_utf8_lossy(&diff_out.stdout).to_string()
+    } else {
+        String::new()
+    };
+    let msgs = if msgs_out.status.success() {
+        String::from_utf8_lossy(&msgs_out.stdout).to_string()
+    } else {
+        String::new()
+    };
+    Ok((files, diff, msgs))
+}
+
 pub fn commit_workspace_changes_sync(request: Option<Value>) -> Result<WorkspaceChanges, GitError> {
     let req = body(&request).ok_or_else(|| {
         GitError::new("invalid_request", "Missing request parameters.")
@@ -935,11 +1249,47 @@ pub fn commit_workspace_changes_sync(request: Option<Value>) -> Result<Workspace
             "Commit message cannot be empty.",
         ));
     }
-    let stage_all = req
-        .get("stageAll")
-        .or_else(|| req.get("stage_all"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+
+    let is_agent = is_agent_origin(req);
+    let allow_protected_branch_override = read_bool_opt(
+        req,
+        &["allowProtectedBranchOverride", "allow_protected_branch_override"],
+    );
+    let allow_safety_override =
+        read_bool_opt(req, &["allowSafetyOverride", "allow_safety_override"]);
+    let skip_sanitizer = read_bool_opt(req, &["skipSanitizer", "skip_sanitizer"]);
+    let stage_all = read_bool_opt(req, &["stageAll", "stage_all"]);
+
+    if let Some(branch) = current_branch_for_guard(&dir) {
+        if crate::autonomy::is_protected_git_branch(&branch) {
+            if is_agent {
+                return Err(GitError::new(
+                    "protected_branch_blocked",
+                    &format!(
+                        "Agents cannot commit directly to protected branch '{branch}'. Create a feature branch first."
+                    ),
+                ));
+            }
+            if !allow_protected_branch_override {
+                return Err(GitError::new(
+                    "protected_branch_blocked",
+                    &format!(
+                        "Direct commits to protected branch '{branch}' require explicit confirmation (allowProtectedBranchOverride)."
+                    ),
+                ));
+            }
+        }
+    }
+
+    let (files, diff_text) = collect_commit_preflight_inputs(&dir, stage_all)?;
+    run_hygiene_check(&files, &diff_text, Some(message), "Commit")?;
+    run_sanitizer_preflight(
+        &dir,
+        is_agent,
+        allow_safety_override,
+        skip_sanitizer,
+        "Commit",
+    )?;
 
     if stage_all {
         run_git_checked(&dir, &["add", "-A"])?;
@@ -987,7 +1337,103 @@ pub fn push_workspace_changes_sync(request: Option<Value>) -> Result<WorkspaceCh
         GitError::new("invalid_request", "Missing request parameters.")
     })?;
     let dir = resolve_workspace_dir(req)?;
-    run_git_checked(&dir, &["push"])?;
+
+    let is_agent = is_agent_origin(req);
+    let allow_safety_override =
+        read_bool_opt(req, &["allowSafetyOverride", "allow_safety_override"]);
+    let skip_sanitizer = read_bool_opt(req, &["skipSanitizer", "skip_sanitizer"]);
+    let force_flag = read_bool_opt(req, &["force"]);
+    let force_with_lease_flag = read_bool_opt(req, &["forceWithLease", "force_with_lease"]);
+    let extra_args: Vec<String> = req
+        .get("args")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let force_requested =
+        force_flag || force_with_lease_flag || extra_args.iter().any(|a| is_force_push_arg(a));
+    if force_requested && is_agent {
+        return Err(GitError::new(
+            "force_push_blocked",
+            "Agents are never permitted to force-push or perform destructive ref updates.",
+        ));
+    }
+
+    run_sanitizer_preflight(
+        &dir,
+        is_agent,
+        allow_safety_override,
+        skip_sanitizer,
+        "Push",
+    )?;
+
+    let (outgoing_files, outgoing_diff, outgoing_msgs) =
+        collect_push_outgoing_hygiene_inputs(&dir)?;
+    let outgoing_msg_opt = (!outgoing_msgs.trim().is_empty()).then_some(outgoing_msgs.as_str());
+    run_hygiene_check(
+        &outgoing_files,
+        &outgoing_diff,
+        outgoing_msg_opt,
+        "Push (outgoing commits)",
+    )?;
+
+    let wt_files_all = crate::routines_safety::collect_repo_uncommitted_files(&dir)
+        .unwrap_or_default();
+    let wt_files_filtered: Vec<String> = wt_files_all
+        .into_iter()
+        .filter(|p| !p.starts_with(".kite/sanitizer/"))
+        .collect();
+    if !wt_files_filtered.is_empty() {
+        let mut diff_args: Vec<&str> = vec!["-c", "core.quotepath=false", "diff"];
+        if git_head_exists(&dir) {
+            diff_args.push("HEAD");
+        }
+        diff_args.push("--");
+        for path in &wt_files_filtered {
+            diff_args.push(path.as_str());
+        }
+        let mut wt_diff_chunks: Vec<String> = Vec::new();
+        if let Ok(out) = run_git(&dir, &diff_args) {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout).to_string();
+                if !text.trim().is_empty() {
+                    wt_diff_chunks.push(text);
+                }
+            }
+        }
+        let untracked_filtered: Vec<String> = collect_untracked_files(&dir)
+            .into_iter()
+            .filter(|p| !p.starts_with(".kite/sanitizer/"))
+            .collect();
+        append_untracked_synthetic_diffs(&dir, &untracked_filtered, &mut wt_diff_chunks);
+        let wt_diff = wt_diff_chunks.join("\n");
+        run_hygiene_check(&wt_files_filtered, &wt_diff, None, "Push (working tree)")?;
+    }
+
+    let mut push_args: Vec<String> = vec!["push".to_string()];
+    for arg in extra_args {
+        if is_agent && is_force_push_arg(&arg) {
+            return Err(GitError::new(
+                "force_push_blocked",
+                "Agents are never permitted to force-push or perform destructive ref updates.",
+            ));
+        }
+        push_args.push(arg);
+    }
+    if !is_agent && !push_args.iter().skip(1).any(|a| is_force_push_arg(a)) {
+        if force_flag {
+            push_args.push("--force".to_string());
+        } else if force_with_lease_flag {
+            push_args.push("--force-with-lease".to_string());
+        }
+    }
+    let push_arg_refs: Vec<&str> = push_args.iter().map(String::as_str).collect();
+    run_git_checked(&dir, &push_arg_refs)?;
     read_workspace_changes_internal(&dir)
 }
 
@@ -1537,5 +1983,315 @@ index 1234..5678 100644
             .expect_err("traversal on untracked diff must fail");
             assert_eq!(err.code, "invalid_path", "case: {bad}");
         }
+    }
+
+    fn init_temp_bare_remote(root: &Path) -> PathBuf {
+        let remote = root.join("remote.git");
+        std::fs::create_dir_all(&remote).expect("create remote dir");
+        run_git_checked(&remote, &["init", "--bare"]).expect("git init --bare");
+        remote
+    }
+
+    #[test]
+    fn test_commit_agent_blocked_on_protected_branch_even_with_override() {
+        let temp = TempTestDir::new("agent-protected-branch");
+        let repo = init_temp_git_repo(&temp.path);
+        run_git_checked(&repo, &["checkout", "-B", "main"]).expect("checkout main");
+        write_test_file(&repo, "README.md", b"# Repo\n");
+        run_git_checked(&repo, &["add", "."]).expect("git add");
+        run_git_checked(&repo, &["commit", "-m", "chore: initial"]).expect("git commit");
+
+        write_test_file(&repo, "src/feature.rs", b"pub fn hi() {}\n");
+        let err_main = commit_workspace_changes_sync(Some(serde_json::json!({
+            "workspaceId": repo.to_string_lossy(),
+            "message": "feat: agent direct commit",
+            "stageAll": true,
+            "origin": "agent",
+            "allowProtectedBranchOverride": true,
+        })))
+        .expect_err("agent commit on main must be blocked even with override");
+        assert_eq!(err_main.code, "protected_branch_blocked");
+
+        run_git_checked(&repo, &["checkout", "-B", "master"]).expect("checkout master");
+        let err_master = commit_workspace_changes_sync(Some(serde_json::json!({
+            "workspaceId": repo.to_string_lossy(),
+            "message": "feat: agent direct commit on master",
+            "stageAll": true,
+            "origin": "AGENT",
+            "allowProtectedBranchOverride": true,
+        })))
+        .expect_err("agent commit on master must be blocked even with override");
+        assert_eq!(err_master.code, "protected_branch_blocked");
+    }
+
+    #[test]
+    fn test_commit_user_blocked_on_protected_branch_by_default_and_allowed_with_override() {
+        let temp = TempTestDir::new("user-protected-branch");
+        let repo = init_temp_git_repo(&temp.path);
+        run_git_checked(&repo, &["checkout", "-B", "main"]).expect("checkout main");
+        write_test_file(&repo, "README.md", b"# Repo\n");
+        run_git_checked(&repo, &["add", "."]).expect("git add");
+        run_git_checked(&repo, &["commit", "-m", "chore: initial"]).expect("git commit");
+
+        write_test_file(&repo, "src/lib.rs", b"pub fn ok() -> bool { true }\n");
+        let blocked = commit_workspace_changes_sync(Some(serde_json::json!({
+            "workspaceId": repo.to_string_lossy(),
+            "message": "chore: user commit without override",
+            "stageAll": true,
+        })))
+        .expect_err("user commit on main must block without explicit override");
+        assert_eq!(blocked.code, "protected_branch_blocked");
+
+        let committed = commit_workspace_changes_sync(Some(serde_json::json!({
+            "workspaceId": repo.to_string_lossy(),
+            "message": "chore: explicit user commit on main",
+            "stageAll": true,
+            "origin": "user",
+            "allowProtectedBranchOverride": true,
+        })))
+        .expect("user commit on main should succeed with explicit override");
+        assert_eq!(committed.branch.as_deref(), Some("main"));
+        assert!(committed.files.is_empty());
+    }
+
+    #[test]
+    fn test_commit_blocks_attribution_secret_and_forbidden_env_before_staging() {
+        let temp = TempTestDir::new("commit-hygiene");
+        let repo = init_temp_git_repo(&temp.path);
+        run_git_checked(&repo, &["checkout", "-B", "feat/hygiene"]).expect("checkout feature");
+        write_test_file(&repo, "README.md", b"# Repo\n");
+        run_git_checked(&repo, &["add", "."]).expect("git add");
+        run_git_checked(&repo, &["commit", "-m", "chore: initial"]).expect("git commit");
+
+        // 1. Attribution trailer in commit message must block before staging.
+        write_test_file(&repo, "src/ok.rs", b"pub fn clean() {}\n");
+        let err_attr = commit_workspace_changes_sync(Some(serde_json::json!({
+            "workspaceId": repo.to_string_lossy(),
+            "message": "feat: add ok\n\nCo-Authored-By: Bot <bot@example.com>",
+            "stageAll": true,
+            "origin": "agent",
+        })))
+        .expect_err("attribution trailer must be blocked");
+        assert_eq!(err_attr.code, "hygiene_blocked");
+        let staged_after_attr =
+            run_git_checked(&repo, &["diff", "--cached", "--name-only"]).expect("diff cached");
+        assert!(staged_after_attr.trim().is_empty());
+
+        // 2. Hardcoded secret (ghp_...) must block before staging.
+        write_test_file(&repo, "src/secret.ts", b"export const token = \"ghp_1234567890abcdef\";\n");
+        let err_secret = commit_workspace_changes_sync(Some(serde_json::json!({
+            "workspaceId": repo.to_string_lossy(),
+            "message": "feat: add config",
+            "stageAll": true,
+            "origin": "user",
+        })))
+        .expect_err("hardcoded ghp_ token must be blocked");
+        assert_eq!(err_secret.code, "hygiene_blocked");
+        let staged_after_secret =
+            run_git_checked(&repo, &["diff", "--cached", "--name-only"]).expect("diff cached");
+        assert!(staged_after_secret.trim().is_empty());
+        std::fs::remove_file(repo.join("src/secret.ts")).expect("remove secret.ts");
+
+        // 3. Forbidden .env file must block before staging (both stageAll=true and pre-staged).
+        write_test_file(&repo, ".env", b"PUBLIC_MODE=dev\n");
+        let err_env = commit_workspace_changes_sync(Some(serde_json::json!({
+            "workspaceId": repo.to_string_lossy(),
+            "message": "chore: add env",
+            "stageAll": true,
+            "origin": "user",
+        })))
+        .expect_err(".env file must be blocked before staging");
+        assert_eq!(err_env.code, "hygiene_blocked");
+        let staged_after_env =
+            run_git_checked(&repo, &["diff", "--cached", "--name-only"]).expect("diff cached");
+        assert!(staged_after_env.trim().is_empty());
+
+        run_git_checked(&repo, &["add", ".env"]).expect("manually stage .env");
+        let err_staged_env = commit_workspace_changes_sync(Some(serde_json::json!({
+            "workspaceId": repo.to_string_lossy(),
+            "message": "chore: commit staged env",
+            "stageAll": false,
+            "origin": "user",
+        })))
+        .expect_err("already-staged .env must still be blocked");
+        assert_eq!(err_staged_env.code, "hygiene_blocked");
+    }
+
+    #[test]
+    fn test_commit_and_push_sanitizer_gate_and_user_override() {
+        let temp = TempTestDir::new("sanitizer-gate");
+        let remote = init_temp_bare_remote(&temp.path);
+        let repo = init_temp_git_repo(&temp.path);
+        run_git_checked(&repo, &["checkout", "-B", "feat/sanitizer"]).expect("checkout feature");
+        run_git_checked(
+            &repo,
+            &["remote", "add", "origin", remote.to_string_lossy().as_ref()],
+        )
+        .expect("add remote");
+        write_test_file(&repo, ".gitignore", b".kite/\n");
+        write_test_file(&repo, "README.md", b"# Repo\n");
+        run_git_checked(&repo, &["add", "."]).expect("git add");
+        run_git_checked(&repo, &["commit", "-m", "chore: initial"]).expect("git commit");
+        run_git_checked(&repo, &["push", "-u", "origin", "feat/sanitizer"]).expect("initial push");
+
+        // Install a failing clean-room sanitizer script.
+        write_test_file(
+            &repo,
+            ".kite/sanitizer/audit-references.mjs",
+            b"console.error('forbidden reference'); process.exit(1);\n",
+        );
+
+        write_test_file(&repo, "src/clean.rs", b"pub fn clean() -> i32 { 1 }\n");
+
+        // Failing sanitizer blocks commit by default.
+        let commit_blocked = commit_workspace_changes_sync(Some(serde_json::json!({
+            "workspaceId": repo.to_string_lossy(),
+            "message": "feat: add clean fn",
+            "stageAll": true,
+            "origin": "user",
+        })))
+        .expect_err("failing sanitizer must block commit");
+        assert_eq!(commit_blocked.code, "sanitizer_failed");
+
+        // skipSanitizer without allowSafetyOverride must still block.
+        let commit_no_override = commit_workspace_changes_sync(Some(serde_json::json!({
+            "workspaceId": repo.to_string_lossy(),
+            "message": "feat: add clean fn",
+            "stageAll": true,
+            "origin": "user",
+            "skipSanitizer": true,
+        })))
+        .expect_err("skipSanitizer without allowSafetyOverride must still block");
+        assert_eq!(commit_no_override.code, "sanitizer_failed");
+
+        // Agents can NEVER skip sanitizer even with both flags.
+        let commit_agent_override = commit_workspace_changes_sync(Some(serde_json::json!({
+            "workspaceId": repo.to_string_lossy(),
+            "message": "feat: add clean fn",
+            "stageAll": true,
+            "origin": "agent",
+            "skipSanitizer": true,
+            "allowSafetyOverride": true,
+        })))
+        .expect_err("agent cannot skip sanitizer");
+        assert_eq!(commit_agent_override.code, "sanitizer_failed");
+
+        // User with skipSanitizer + allowSafetyOverride succeeds.
+        commit_workspace_changes_sync(Some(serde_json::json!({
+            "workspaceId": repo.to_string_lossy(),
+            "message": "feat: add clean fn",
+            "stageAll": true,
+            "origin": "user",
+            "skipSanitizer": true,
+            "allowSafetyOverride": true,
+        })))
+        .expect("user commit with explicit safety override should succeed");
+
+        // Push fails on failing sanitizer for both user (default) and agent (even with override).
+        let push_blocked = push_workspace_changes_sync(Some(serde_json::json!({
+            "workspaceId": repo.to_string_lossy(),
+            "origin": "user",
+        })))
+        .expect_err("failing sanitizer must block push");
+        assert_eq!(push_blocked.code, "sanitizer_failed");
+
+        let push_agent_override = push_workspace_changes_sync(Some(serde_json::json!({
+            "workspaceId": repo.to_string_lossy(),
+            "origin": "agent",
+            "allowSafetyOverride": true,
+        })))
+        .expect_err("agent push cannot override sanitizer");
+        assert_eq!(push_agent_override.code, "sanitizer_failed");
+
+        // User push with allowSafetyOverride succeeds.
+        push_workspace_changes_sync(Some(serde_json::json!({
+            "workspaceId": repo.to_string_lossy(),
+            "origin": "user",
+            "allowSafetyOverride": true,
+        })))
+        .expect("user push with allowSafetyOverride should succeed");
+    }
+
+    #[test]
+    fn test_push_blocks_agent_force_push_and_outgoing_hygiene() {
+        let temp = TempTestDir::new("push-guards");
+        let remote = init_temp_bare_remote(&temp.path);
+        let repo = init_temp_git_repo(&temp.path);
+        run_git_checked(&repo, &["checkout", "-B", "feat/push-guard"]).expect("checkout feature");
+        run_git_checked(
+            &repo,
+            &["remote", "add", "origin", remote.to_string_lossy().as_ref()],
+        )
+        .expect("add remote");
+        write_test_file(&repo, "README.md", b"# Repo\n");
+        run_git_checked(&repo, &["add", "."]).expect("git add");
+        run_git_checked(&repo, &["commit", "-m", "chore: initial"]).expect("git commit");
+        run_git_checked(&repo, &["push", "-u", "origin", "feat/push-guard"]).expect("initial push");
+
+        for req in [
+            serde_json::json!({
+                "workspaceId": repo.to_string_lossy(),
+                "origin": "agent",
+                "force": true,
+            }),
+            serde_json::json!({
+                "workspaceId": repo.to_string_lossy(),
+                "origin": "agent",
+                "args": ["--force"],
+            }),
+            serde_json::json!({
+                "workspaceId": repo.to_string_lossy(),
+                "origin": "agent",
+                "args": ["-f"],
+            }),
+            serde_json::json!({
+                "workspaceId": repo.to_string_lossy(),
+                "origin": "agent",
+                "args": ["--force-with-lease"],
+            }),
+            serde_json::json!({
+                "workspaceId": repo.to_string_lossy(),
+                "origin": null,
+                "actor": "agent",
+                "force": true,
+            }),
+            serde_json::json!({
+                "workspaceId": repo.to_string_lossy(),
+                "origin": "steward",
+                "args": ["--mirror"],
+            }),
+            serde_json::json!({
+                "workspaceId": repo.to_string_lossy(),
+                "origin": "campaign",
+                "args": ["--delete", "origin", "feat/push-guard"],
+            }),
+            serde_json::json!({
+                "workspaceId": repo.to_string_lossy(),
+                "origin": "mcp",
+                "args": ["origin", ":feat/push-guard"],
+            }),
+        ] {
+            let err = push_workspace_changes_sync(Some(req))
+                .expect_err("agent force/destructive push must always be rejected");
+            assert_eq!(err.code, "force_push_blocked");
+        }
+
+        // Crafted null/empty origin shadowing non-human actor MUST fail closed.
+        assert!(is_agent_origin(&serde_json::json!({ "origin": null, "actor": "agent" })));
+        assert!(is_agent_origin(&serde_json::json!({ "origin": "", "actor": "steward" })));
+        assert!(is_agent_origin(&serde_json::json!({ "origin": "teammate" })));
+        assert!(!is_agent_origin(&serde_json::json!({ "origin": "user" })));
+        assert!(!is_agent_origin(&serde_json::json!({})));
+
+        // Outgoing commit with a hardcoded secret must block push.
+        write_test_file(&repo, "src/leak.ts", b"const tok = \"ghp_outgoingsecret1234\";\n");
+        run_git_checked(&repo, &["add", "src/leak.ts"]).expect("git add leak");
+        run_git_checked(&repo, &["commit", "-m", "feat: leak"]).expect("git commit leak");
+        let err_hygiene = push_workspace_changes_sync(Some(serde_json::json!({
+            "workspaceId": repo.to_string_lossy(),
+            "origin": "user",
+        })))
+        .expect_err("outgoing commit with secret must block push");
+        assert_eq!(err_hygiene.code, "hygiene_blocked");
     }
 }

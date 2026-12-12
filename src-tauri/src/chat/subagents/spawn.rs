@@ -261,6 +261,110 @@ pub(crate) fn agent_profile_requires_user_plugins(agent_id: Option<&str>) -> boo
     true
 }
 
+fn resolve_parent_thread_autonomy_for_spawn(
+    parent_thread_id: Option<&str>,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let Some(pid_raw) = parent_thread_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return (None, None, None);
+    };
+    fn clean_id(raw: &str) -> &str {
+        raw.trim().strip_prefix("thread:").unwrap_or(raw).trim()
+    }
+    let (explicit_parent_mode, routine_id, ancestor_profile_id) = {
+        let Ok(all) = threads().lock() else {
+            return (None, None, None);
+        };
+        let mut visited: HashSet<String> = HashSet::new();
+        let mut current = clean_id(pid_raw).to_string();
+        let mut found_mode: Option<String> = None;
+        let mut found_routine_id: Option<String> = None;
+        let mut found_profile_id: Option<String> = None;
+        for _hop in 0..3 {
+            if current.is_empty() || !visited.insert(current.clone()) {
+                break;
+            }
+            let Some(thread) = all
+                .iter()
+                .find(|t| t.get("id").and_then(Value::as_str).map(clean_id) == Some(current.as_str()))
+            else {
+                break;
+            };
+            if found_profile_id.is_none() {
+                found_profile_id = thread
+                    .get("profileId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+            }
+            if let Some(rid) = thread
+                .get("routineId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                found_routine_id = Some(rid.to_string());
+                if found_mode.is_none() {
+                    found_mode = thread
+                        .get("mode")
+                        .and_then(Value::as_str)
+                        .and_then(crate::autonomy::canonical_autonomy_mode)
+                        .map(str::to_string);
+                }
+                break;
+            }
+            let is_user_source = thread
+                .get("modeSource")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|s| s.eq_ignore_ascii_case("user"));
+            if is_user_source {
+                if let Some(m) = thread
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .and_then(crate::autonomy::canonical_autonomy_mode)
+                {
+                    found_mode = Some(m.to_string());
+                    break;
+                }
+            }
+            let next_parent = thread
+                .get("parentThreadId")
+                .and_then(Value::as_str)
+                .map(clean_id)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    thread
+                        .get("swarmParentThreadId")
+                        .and_then(Value::as_str)
+                        .map(clean_id)
+                        .filter(|s| !s.is_empty())
+                });
+            let Some(next) = next_parent else {
+                break;
+            };
+            current = next.to_string();
+        }
+        (found_mode, found_routine_id, found_profile_id)
+    };
+
+    let routine_mode = routine_id.as_deref().and_then(|rid| {
+        crate::persist::routines().lock().ok().and_then(|list| {
+            list.iter()
+                .find(|r| r.get("id").and_then(Value::as_str) == Some(rid))
+                .and_then(|r| r.get("permissionMode").and_then(Value::as_str))
+                .and_then(crate::routines_safety::normalize_routine_autonomy_mode)
+                .map(str::to_string)
+        })
+    });
+
+    (
+        explicit_parent_mode,
+        routine_mode,
+        ancestor_profile_id,
+    )
+}
+
 pub fn spawn_child_subagent_thread(
     params: ChildSubagentSpawnParams,
 ) -> Result<ChildSubagentSpawnResult, String> {
@@ -390,13 +494,53 @@ pub fn spawn_child_subagent_thread(
         .as_ref()
         .map(|model| json!(model))
         .unwrap_or(Value::Null);
-    let resolved_mode = params
+    let explicit_mode = params
         .mode
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| default_mode(&provider));
+        .filter(|s| !s.is_empty());
+    let (parent_thread_mode, parent_routine_mode, parent_profile_id) =
+        resolve_parent_thread_autonomy_for_spawn(params.parent_thread_id.as_deref());
+    let effective_agent_id = profile_id.or(parent_profile_id.as_deref());
+    let agent_default_mode = effective_agent_id.and_then(|aid| {
+        crate::persist::list_agents_snapshot()
+            .into_iter()
+            .find(|a| a.id == aid)
+            .and_then(|a| a.default_mode)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    });
+    let global_default_mode = crate::subagent_settings::get_subagent_settings()
+        .effective_default_access_mode();
+    let autonomy_res = crate::autonomy::resolve_effective_autonomy(
+        &crate::autonomy::AutonomyContext {
+            estop_active: crate::estop::is_estop_active(),
+            provider: Some(provider.as_str()),
+            routine_mode: parent_routine_mode.as_deref(),
+            thread_mode: explicit_mode,
+            thread_mode_source: explicit_mode.map(|_| "user"),
+            parent_thread_mode: parent_thread_mode.as_deref(),
+            agent_default_mode: agent_default_mode.as_deref(),
+            global_default_mode: Some(global_default_mode),
+            ..Default::default()
+        },
+        &crate::autonomy::AutonomyAction::GeneralTool,
+    );
+    let resolved_mode = if let Some(explicit) = explicit_mode {
+        crate::autonomy::canonical_autonomy_mode(explicit)
+            .unwrap_or(explicit)
+            .to_string()
+    } else if !autonomy_res.requested_mode.is_empty() {
+        autonomy_res.requested_mode.clone()
+    } else {
+        default_mode(&provider).to_string()
+    };
     child["mode"] = json!(resolved_mode);
+    child["modeSource"] = json!(if explicit_mode.is_some() {
+        "user"
+    } else {
+        "inherited"
+    });
     child["startedByAgent"] = json!(true);
     child["sideChat"] = json!(true);
     child["ephemeral"] = json!(true);
@@ -806,6 +950,98 @@ mod tests {
             }),
             "expected matching subagentRun recorded on idle parent"
         );
+    }
+
+    #[test]
+    fn subagent_without_explicit_mode_inherits_parent_full_access_up_to_3_hops_and_stamps_mode_source() {
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let created = crate::agents::create_agent(Some(json!({
+            "name": format!("Restrictive Agent {suffix}"),
+            "engine": "antigravity",
+            "brief": "Agent whose defaultMode is readOnly",
+            "defaultMode": "readOnly"
+        })));
+        let aid = created["id"].as_str().unwrap().to_string();
+
+        let root_id = format!("thr-spawn-root-{suffix}");
+        let hop1_id = format!("thr-spawn-hop1-{suffix}");
+        let hop2_id = format!("thr-spawn-hop2-{suffix}");
+        let _c0 = CleanupThread(root_id.clone());
+        let _c1 = CleanupThread(hop1_id.clone());
+        let _c2 = CleanupThread(hop2_id.clone());
+
+        {
+            let mut root = blank_thread(&root_id, Some(&aid), "Root", "claude", None);
+            root["mode"] = json!("fullAccess");
+            root["modeSource"] = json!("user");
+
+            let mut hop1 = blank_thread(&hop1_id, Some(&aid), "Hop1", "claude", None);
+            hop1["parentThreadId"] = json!(root_id);
+            hop1["mode"] = json!("acceptEdits");
+            hop1["modeSource"] = json!("inherited");
+
+            let mut hop2 = blank_thread(&hop2_id, Some(&aid), "Hop2", "claude", None);
+            hop2["parentThreadId"] = json!(hop1_id);
+            hop2["mode"] = json!("acceptEdits");
+            hop2["modeSource"] = json!("inherited");
+
+            let mut all = threads().lock().unwrap();
+            all.push(root);
+            all.push(hop1);
+            all.push(hop2);
+        }
+
+        // Hop 3 child spawned without explicit params.mode inherits root's fullAccess (overriding agent's readOnly)
+        let spawned_inherited = spawn_child_subagent_thread(ChildSubagentSpawnParams {
+            parent_thread_id: Some(hop2_id.clone()),
+            provider: Some("claude".to_string()),
+            model: Some("claude-sonnet-4-6".to_string()),
+            effort: None,
+            role: Some("Explorer".to_string()),
+            agent_id: Some(aid.clone()),
+            mode: None,
+            workspace_mode: "inherit".to_string(),
+            fallback_cwd: None,
+            task: "Inherit fullAccess across 3 hops".to_string(),
+        })
+        .expect("spawn inherited child");
+        let _c3 = CleanupThread(spawned_inherited.child_thread_id.clone());
+
+        // Child spawned with explicit params.mode sets modeSource="user"
+        let spawned_explicit = spawn_child_subagent_thread(ChildSubagentSpawnParams {
+            parent_thread_id: Some(hop2_id.clone()),
+            provider: Some("claude".to_string()),
+            model: Some("claude-sonnet-4-6".to_string()),
+            effort: None,
+            role: Some("Explorer".to_string()),
+            agent_id: Some(aid.clone()),
+            mode: Some("acceptEdits".to_string()),
+            workspace_mode: "inherit".to_string(),
+            fallback_cwd: None,
+            task: "Explicit mode child".to_string(),
+        })
+        .expect("spawn explicit child");
+        let _c4 = CleanupThread(spawned_explicit.child_thread_id.clone());
+
+        {
+            let all = threads().lock().unwrap();
+            let child_inh = all
+                .iter()
+                .find(|t| t.get("id").and_then(Value::as_str) == Some(spawned_inherited.child_thread_id.as_str()))
+                .unwrap();
+            assert_eq!(child_inh["mode"], json!("fullAccess"));
+            assert_eq!(child_inh["modeSource"], json!("inherited"));
+
+            let child_exp = all
+                .iter()
+                .find(|t| t.get("id").and_then(Value::as_str) == Some(spawned_explicit.child_thread_id.as_str()))
+                .unwrap();
+            assert_eq!(child_exp["mode"], json!("acceptEdits"));
+            assert_eq!(child_exp["modeSource"], json!("user"));
+        }
+
+        crate::persist::agents().lock().unwrap().retain(|a| a.id != aid);
+        let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&aid));
     }
 }
 

@@ -396,14 +396,49 @@ pub fn write_agent_memory_from_agent_at(
     } else {
         mind.get("memory").and_then(Value::as_str).unwrap_or("")
     };
+    let previous_content = current.to_string();
     let updated = if current.trim().is_empty() {
         clean_append.clone()
     } else {
         format!("{}\n{}", current.trim_end(), clean_append)
     };
-    let requires_approval = crate::persist::stores_initialized()
+    let stores_ready = crate::persist::stores_initialized();
+    let memory_write_approval = stores_ready
         && crate::agents::load_agent_autonomy_config(agent_id).memory_write_approval == Some(true);
-    if requires_approval {
+    let agent_profile = if stores_ready {
+        crate::persist::list_agents_snapshot()
+            .into_iter()
+            .find(|a| a.id == agent_id)
+    } else {
+        None
+    };
+    let global_default_mode = crate::subagent_settings::get_subagent_settings()
+        .effective_default_access_mode();
+    let sanitized_clean =
+        !scan.redacted && scan.stripped_invisible_chars == 0 && scan.findings.is_empty();
+    let ctx = crate::autonomy::AutonomyContext {
+        estop_active: crate::estop::is_estop_active(),
+        provider: agent_profile.as_ref().map(|a| a.engine.as_str()),
+        agent_default_mode: agent_profile.as_ref().and_then(|a| a.default_mode.as_deref()),
+        global_default_mode: Some(global_default_mode),
+        ..Default::default()
+    };
+    let resolution = crate::autonomy::resolve_effective_autonomy(
+        &ctx,
+        &crate::autonomy::AutonomyAction::MindWrite {
+            target_kind: target.to_string(),
+            memory_write_approval,
+            sanitized_clean,
+        },
+    );
+    crate::autonomy::record_autonomy_gate_event(&resolution, ctx.provider);
+    if resolution.outcome == crate::autonomy::AutonomyOutcome::Deny {
+        return Err(AgentMindError::new(
+            resolution.deciding_layer.as_str(),
+            &resolution.reason,
+        ));
+    }
+    if resolution.outcome != crate::autonomy::AutonomyOutcome::Allow {
         let staged = crate::agent_mind::pending_writes::stage_pending_write_at(
             root,
             agent_id,
@@ -415,7 +450,10 @@ pub fn write_agent_memory_from_agent_at(
                 diff_preview: format!("+ {clean_append}"),
                 proposed_content: updated,
                 origin: "agent".to_string(),
-                reason: Some("memoryWriteApproval is enabled for this agent".to_string()),
+                reason: Some(format!(
+                    "{}: {}",
+                    resolution.deciding_label, resolution.reason
+                )),
             },
         )?;
         return Ok(AgentMemoryWriteOutcome::Staged(staged));
@@ -429,6 +467,21 @@ pub fn write_agent_memory_from_agent_at(
         expected_revision,
         None,
     )?;
+    if resolution.effective_mode == "fullAccess" {
+        crate::agent_mind::pending_writes::record_auto_applied_write_at(
+            root,
+            agent_id,
+            crate::agent_mind::pending_writes::NewAutoAppliedMindWrite {
+                target_kind: target.to_string(),
+                previous_content,
+                new_content: updated,
+                appended_text: clean_append,
+                effective_mode: resolution.effective_mode,
+                deciding_layer: resolution.deciding_layer.as_str().to_string(),
+                reason: resolution.reason,
+            },
+        )?;
+    }
     Ok(AgentMemoryWriteOutcome::Committed(saved))
 }
 
@@ -625,12 +678,19 @@ fn render_autonomy_macro_policy_section(agent_id: &str) -> String {
         .as_ref()
         .map(|a| a.effective_proactive_posture())
         .unwrap_or("on_demand");
-    let effective_mode = agent_opt
-        .as_ref()
-        .and_then(|a| a.default_mode.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("supervised");
+    let global_default_mode = crate::subagent_settings::get_subagent_settings()
+        .effective_default_access_mode();
+    let ctx = crate::autonomy::AutonomyContext {
+        provider: agent_opt.as_ref().map(|a| a.engine.as_str()),
+        agent_default_mode: agent_opt.as_ref().and_then(|a| a.default_mode.as_deref()),
+        global_default_mode: Some(global_default_mode),
+        ..Default::default()
+    };
+    let general_res = crate::autonomy::resolve_effective_autonomy(
+        &ctx,
+        &crate::autonomy::AutonomyAction::GeneralTool,
+    );
+    let effective_mode = general_res.effective_mode;
     let cfg = crate::agents::load_agent_autonomy_config(agent_id);
     let mut allowed_families = Vec::new();
     let mut ask_families = Vec::new();
@@ -642,10 +702,17 @@ fn render_autonomy_macro_policy_section(agent_id: &str) -> String {
             .map(String::as_str)
             .and_then(crate::agents::normalize_tool_policy_value)
             .unwrap_or_else(|| crate::agents::default_policy_for_family(family));
-        match policy {
-            "deny" => denied_families.push(*family),
-            "ask" if effective_mode != "fullAccess" => ask_families.push(*family),
-            _ => allowed_families.push(*family),
+        let fam_res = crate::autonomy::resolve_effective_autonomy(
+            &ctx,
+            &crate::autonomy::AutonomyAction::AgentToolFamily {
+                family: (*family).to_string(),
+                policy: policy.to_string(),
+            },
+        );
+        match fam_res.outcome {
+            crate::autonomy::AutonomyOutcome::Deny => denied_families.push(*family),
+            crate::autonomy::AutonomyOutcome::Ask => ask_families.push(*family),
+            crate::autonomy::AutonomyOutcome::Allow => allowed_families.push(*family),
         }
     }
     let places_summary = agent_opt
@@ -668,6 +735,13 @@ fn render_autonomy_macro_policy_section(agent_id: &str) -> String {
     let mut out = String::new();
     out.push_str("## Autonomy & Macro-Approval Policy\n\n");
     out.push_str(&format!("- **Effective Mode**: `{effective_mode}`\n"));
+    if let Some(notice) = general_res
+        .provider_clamp_notice
+        .as_deref()
+        .filter(|_| general_res.provider_clamped)
+    {
+        out.push_str(&format!("- **Provider Clamp Notice**: {notice}\n"));
+    }
     out.push_str(&format!("- **Proactive Posture**: `{effective_posture}`\n"));
     out.push_str(&format!(
         "- **Allowed Tool Families**: {}\n",
@@ -2676,6 +2750,249 @@ mod env_facts_tests {
         assert!(kite_ctx::estimate_tokens(&block) <= kite_ctx::env_facts::MAX_TOKENS + 16);
         assert!(kite_ctx::scan_volatile_tokens(&block).is_empty());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod autonomy_mind_tests {
+    use super::*;
+    use crate::agent_mind::pending_writes::{
+        list_auto_applied_writes_at, list_pending_writes_at, stage_pending_write_at,
+        undo_auto_applied_write_at, NewPendingMindWrite,
+    };
+    use crate::agents::{load_agent_autonomy_config, save_agent_autonomy_config};
+    use crate::persist::{agents, AgentProfile};
+    use uuid::Uuid;
+
+    fn push_test_agent(id: &str, engine: &str, default_mode: Option<&str>) {
+        let mut list = agents().lock().unwrap();
+        list.push(AgentProfile {
+            id: id.to_string(),
+            name: "Autonomy Mind Tester".to_string(),
+            engine: engine.to_string(),
+            purpose: "Test".to_string(),
+            brief: "Test".to_string(),
+            avatar: None,
+            created_at_unix_ms: 1,
+            pinned: false,
+            order: 99,
+            memory_budget: None,
+            reflection_mode: None,
+            allow_agent_scheduling: None,
+            allow_agent_messaging: None,
+            default_mode: default_mode.map(str::to_string),
+            default_plan: None,
+            default_model: None,
+            default_provider_options: vec![],
+            place_display_names: vec![],
+            disabled_plugin_ids: vec![],
+            proactive_posture: None,
+        });
+    }
+
+    #[test]
+    fn low_risk_memory_write_auto_applies_under_full_access_with_undo_and_stages_under_read_only() {
+        let root = std::env::temp_dir().join(format!("kite-mind-autonomy-{}", Uuid::new_v4()));
+        let full_aid = Uuid::new_v4().to_string();
+        let ro_aid = Uuid::new_v4().to_string();
+        fs::create_dir_all(root.join(&full_aid)).unwrap();
+        fs::create_dir_all(root.join(&ro_aid)).unwrap();
+
+        push_test_agent(&full_aid, "antigravity", Some("fullAccess"));
+        push_test_agent(&ro_aid, "antigravity", Some("readOnly"));
+
+        let mut cfg_full = load_agent_autonomy_config(&full_aid);
+        cfg_full.memory_write_approval = Some(true);
+        save_agent_autonomy_config(&full_aid, &cfg_full).unwrap();
+
+        let mut cfg_ro = load_agent_autonomy_config(&ro_aid);
+        cfg_ro.memory_write_approval = Some(true);
+        save_agent_autonomy_config(&ro_aid, &cfg_ro).unwrap();
+
+        // Seed existing memory on fullAccess agent so undo restores non-empty content cleanly.
+        let initial_rev = {
+            let seeded = write_agent_memory_at_with_budget(
+                &root,
+                &full_aid,
+                "memory",
+                "Initial convention line.",
+                "structured",
+                None,
+                None,
+            )
+            .unwrap();
+            seeded["memoryRevision"].as_str().map(str::to_string)
+        };
+
+        // 1. Under fullAccess, low-risk memory write auto-applies even with memory_write_approval=true,
+        //    writes zero pending review items, and records an undoable audit entry.
+        let outcome_full = write_agent_memory_from_agent_at(
+            &root,
+            &full_aid,
+            "memory",
+            "Always run vitest before commit.",
+            initial_rev.as_deref(),
+        )
+        .unwrap();
+        match outcome_full {
+            AgentMemoryWriteOutcome::Committed(val) => {
+                let text = val["memory"].as_str().unwrap_or("");
+                assert!(text.contains("Initial convention line."));
+                assert!(text.contains("Always run vitest before commit."));
+            }
+            AgentMemoryWriteOutcome::Staged(_) => {
+                panic!("low-risk memory write must auto-apply under fullAccess");
+            }
+        }
+        assert!(
+            list_pending_writes_at(&root, &full_aid, Some("pending"))
+                .unwrap()
+                .is_empty()
+        );
+        let audit = list_auto_applied_writes_at(&root, &full_aid).unwrap();
+        assert_eq!(audit.len(), 1);
+        assert_eq!(audit[0].target_kind, "memory");
+        assert_eq!(audit[0].previous_content, "Initial convention line.");
+        assert!(audit[0].undone_at_unix_ms.is_none());
+
+        // Undo restores the exact previous content cleanly and marks the audit record undone.
+        let undone = undo_auto_applied_write_at(&root, &full_aid, &audit[0].id).unwrap();
+        assert!(undone.undone_at_unix_ms.is_some());
+        let after_undo = load_agent_mind_at(&root, &full_aid).unwrap();
+        assert_eq!(
+            after_undo["memory"].as_str(),
+            Some("Initial convention line.")
+        );
+
+        // 2. Under readOnly, memory_write_approval=true still stages in pending-writes with reason.
+        let outcome_ro = write_agent_memory_from_agent_at(
+            &root,
+            &ro_aid,
+            "memory",
+            "Read-only staged note.",
+            None,
+        )
+        .unwrap();
+        match outcome_ro {
+            AgentMemoryWriteOutcome::Staged(pending) => {
+                let reason = pending.reason.as_deref().unwrap_or("");
+                assert!(
+                    reason.contains("memoryWriteApproval") && reason.contains("readOnly"),
+                    "expected resolution reason in pending write, got: {reason}"
+                );
+            }
+            AgentMemoryWriteOutcome::Committed(_) => {
+                panic!("memory write must stay staged under readOnly with memory_write_approval=true");
+            }
+        }
+        assert_eq!(
+            load_agent_mind_at(&root, &ro_aid).unwrap()["memory"].as_str(),
+            Some("")
+        );
+
+        // 3. SOUL and skill edits always stay gated in pending review even under fullAccess.
+        for kind in ["soul", "skill"] {
+            let res = crate::autonomy::resolve_effective_autonomy(
+                &crate::autonomy::AutonomyContext {
+                    provider: Some("antigravity"),
+                    agent_default_mode: Some("fullAccess"),
+                    ..Default::default()
+                },
+                &crate::autonomy::AutonomyAction::MindWrite {
+                    target_kind: kind.to_string(),
+                    memory_write_approval: false,
+                    sanitized_clean: true,
+                },
+            );
+            assert_eq!(res.outcome, crate::autonomy::AutonomyOutcome::Ask);
+            assert_eq!(
+                res.deciding_layer,
+                crate::autonomy::AutonomyDecisionLayer::MindWriteReview
+            );
+        }
+        let staged_soul = stage_pending_write_at(
+            &root,
+            &full_aid,
+            NewPendingMindWrite {
+                target_kind: "soul".to_string(),
+                target_id: "SOUL.md".to_string(),
+                action: "replace".to_string(),
+                summary: "Update SOUL".to_string(),
+                diff_preview: "+ New soul".to_string(),
+                proposed_content: "# Soul\n\nUpdated".to_string(),
+                origin: "agent".to_string(),
+                reason: Some("soul review".to_string()),
+            },
+        )
+        .unwrap();
+        assert_eq!(staged_soul.status, "pending");
+
+        agents()
+            .lock()
+            .unwrap()
+            .retain(|a| a.id != full_aid && a.id != ro_aid);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prompt_autonomy_section_matches_resolver_across_full_access_and_fx_clamp() {
+        let full_aid = Uuid::new_v4().to_string();
+        let fx_aid = Uuid::new_v4().to_string();
+        push_test_agent(&full_aid, "antigravity", Some("fullAccess"));
+        push_test_agent(&fx_aid, "fx", Some("fullAccess"));
+
+        let mut cfg_full = load_agent_autonomy_config(&full_aid);
+        cfg_full
+            .tool_policies
+            .insert("browser".to_string(), "ask".to_string());
+        save_agent_autonomy_config(&full_aid, &cfg_full).unwrap();
+
+        let mut cfg_fx = load_agent_autonomy_config(&fx_aid);
+        cfg_fx
+            .tool_policies
+            .insert("browser".to_string(), "ask".to_string());
+        save_agent_autonomy_config(&fx_aid, &cfg_fx).unwrap();
+
+        let full_section = render_autonomy_macro_policy_section(&full_aid);
+        assert!(full_section.contains("- **Effective Mode**: `fullAccess`"));
+        assert!(!full_section.contains("Ask-Policy Tool Families"));
+
+        let fx_section = render_autonomy_macro_policy_section(&fx_aid);
+        assert!(fx_section.contains("- **Effective Mode**: `supervised`"));
+        assert!(fx_section.contains("Provider Clamp Notice"));
+        assert!(fx_section.contains("- **Ask-Policy Tool Families**:"));
+        assert!(fx_section.contains("browser"));
+
+        agents()
+            .lock()
+            .unwrap()
+            .retain(|a| a.id != full_aid && a.id != fx_aid);
+    }
+
+    #[test]
+    fn estop_blocks_auto_applied_mind_write_even_under_full_access() {
+        let tmp = std::env::temp_dir().join(format!("kite-mind-estop-{}", Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let aid = Uuid::new_v4().to_string();
+        push_test_agent(&aid, "antigravity", Some("fullAccess"));
+
+        crate::estop::activate_estop_inner(Some("unit test".to_string()), Some("test".to_string()));
+        let res = write_agent_memory_from_agent_at(&tmp, &aid, "memory", "Should fail under ESTOP", None);
+        crate::estop::resume_estop_inner();
+
+        let err = match res {
+            Err(err) => err,
+            Ok(_) => panic!("ESTOP must block agent mind writes even under fullAccess"),
+        };
+        assert!(
+            err.code.contains("estop") || err.message.to_ascii_lowercase().contains("estop"),
+            "expected ESTOP error, got: {:?} {}",
+            err.code,
+            err.message
+        );
+
+        agents().lock().unwrap().retain(|a| a.id != aid);
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
 

@@ -94,6 +94,21 @@ describe('SubagentsTab', () => {
     maxHeavyProcesses: 4,
   };
   let legacyMissingRuntimeMetrics = false;
+  let workspacesState: Array<{
+    id: string;
+    displayName: string;
+    createdAtUnixMs: number;
+    lastOpenedAtUnixMs: number;
+    pinned: boolean;
+    available: boolean;
+  }> = [];
+  let workspacePoliciesState: Record<string, { allowRoutineAutoLocalCommitMerge: boolean }> = {};
+  let gateDiagnosticsState = {
+    asksByLayer: {} as Record<string, number>,
+    deniesByLayer: {} as Record<string, number>,
+    allowsByLayer: {} as Record<string, number>,
+    providerClampsByProvider: {} as Record<string, number>,
+  };
 
   beforeEach(() => {
     resetSubagentsTabCacheForTest();
@@ -106,6 +121,31 @@ describe('SubagentsTab', () => {
       maxHeavyProcesses: 4,
     };
     legacyMissingRuntimeMetrics = false;
+    workspacesState = [
+      {
+        id: 'ws-kite',
+        displayName: 'Kite Repo',
+        createdAtUnixMs: 1700000000000,
+        lastOpenedAtUnixMs: 1700000000000,
+        pinned: true,
+        available: true,
+      },
+      {
+        id: 'ws-client',
+        displayName: 'Client Production',
+        createdAtUnixMs: 1700000001000,
+        lastOpenedAtUnixMs: 1700000001000,
+        pinned: false,
+        available: true,
+      },
+    ];
+    workspacePoliciesState = {};
+    gateDiagnosticsState = {
+      asksByLayer: {},
+      deniesByLayer: {},
+      allowsByLayer: {},
+      providerClampsByProvider: {},
+    };
     mockInvoke.mockReset();
     mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, any>) => {
       if (cmd === 'get_subagent_settings') {
@@ -206,6 +246,25 @@ describe('SubagentsTab', () => {
       if (cmd === 'save_runtime_resource_settings') {
         runtimeSettingsState = structuredClone(args?.settings ?? runtimeSettingsState);
         return structuredClone(runtimeSettingsState);
+      }
+      if (cmd === 'bootstrap') {
+        return { workspaces: structuredClone(workspacesState) };
+      }
+      if (cmd === 'get_workspace_autonomy_policies') {
+        return { workspaces: structuredClone(workspacePoliciesState) };
+      }
+      if (cmd === 'set_workspace_routine_auto_commit') {
+        const wsId = String(args?.workspaceId ?? '');
+        const enabled = Boolean(args?.enabled);
+        if (enabled) {
+          workspacePoliciesState[wsId] = { allowRoutineAutoLocalCommitMerge: true };
+        } else {
+          delete workspacePoliciesState[wsId];
+        }
+        return { workspaces: structuredClone(workspacePoliciesState) };
+      }
+      if (cmd === 'get_autonomy_gate_diagnostics') {
+        return structuredClone(gateDiagnosticsState);
       }
       return { ok: true };
     });
@@ -601,5 +660,54 @@ describe('SubagentsTab', () => {
         settings: expect.objectContaining({ defaultAccessMode: 'fullAccess' }),
       })
     );
+  });
+
+  it('lists workspaces defaulted to OFF for routine local commit/merge and toggles opt-in via IPC', async () => {
+    const user = userEvent.setup();
+    render(<SubagentsTab />);
+
+    const kiteToggle = await screen.findByTestId('workspace-auto-commit-toggle-ws-kite');
+    const clientToggle = screen.getByTestId('workspace-auto-commit-toggle-ws-client');
+
+    expect(kiteToggle).toHaveAttribute('aria-checked', 'false');
+    expect(clientToggle).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByText('Kite Repo')).toBeInTheDocument();
+    expect(screen.getByText('Client Production')).toBeInTheDocument();
+    expect(screen.queryByTestId('autonomy-gate-diagnostics')).not.toBeInTheDocument();
+
+    await user.click(kiteToggle);
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('set_workspace_routine_auto_commit', {
+        workspaceId: 'ws-kite',
+        enabled: true,
+      });
+    });
+    expect(kiteToggle).toHaveAttribute('aria-checked', 'true');
+    expect(clientToggle).toHaveAttribute('aria-checked', 'false');
+
+    await user.click(kiteToggle);
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('set_workspace_routine_auto_commit', {
+        workspaceId: 'ws-kite',
+        enabled: false,
+      });
+    });
+    expect(kiteToggle).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('displays approval gate diagnostics counters when non-zero asks or provider clamps exist', async () => {
+    gateDiagnosticsState = {
+      asksByLayer: { provider_clamp: 2, workspace_policy: 1 },
+      deniesByLayer: {},
+      allowsByLayer: { global_default_mode: 5 },
+      providerClampsByProvider: { fx: 2 },
+    };
+    render(<SubagentsTab />);
+
+    const diag = await screen.findByTestId('autonomy-gate-diagnostics');
+    expect(diag).toHaveTextContent('3 asks · 2 provider clamps');
+    expect(diag).toHaveTextContent('provider clamp: 2 ask');
+    expect(diag).toHaveTextContent('workspace policy: 1 ask');
+    expect(diag).toHaveTextContent('fx clamped: 2');
   });
 });

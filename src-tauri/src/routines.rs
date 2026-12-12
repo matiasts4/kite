@@ -2894,7 +2894,133 @@ fn maybe_extract_routine_suggestions_at(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn settle_safe_background_post_run(
+fn fail_safe_background_post_run<R, U, D>(
+    agent_id: &str,
+    routine_id: &str,
+    trigger_kind: &str,
+    cur_run_id: &str,
+    cur_thread_id: &str,
+    cur_started_at: i64,
+    cur_attempt: i64,
+    wt: Option<&WorktreeRunContext>,
+    err_msg: &str,
+    mut record_run: R,
+    mut update_meta: U,
+    mut dispatch: D,
+) -> bool
+where
+    R: FnMut(&RoutineRunRecord),
+    U: FnMut(&str, Option<&str>, Option<&str>),
+    D: FnMut(&str, bool),
+{
+    if let Some(wt_ctx) = wt {
+        cleanup_routine_worktree_ctx(wt_ctx, true);
+    }
+    let now = now_ms();
+    record_run(&RoutineRunRecord {
+        run_id: cur_run_id.to_string(),
+        routine_id: routine_id.to_string(),
+        agent_id: agent_id.to_string(),
+        trigger_kind: trigger_kind.to_string(),
+        status: "failed".to_string(),
+        started_at_unix_ms: cur_started_at,
+        finished_at_unix_ms: Some(now),
+        thread_id: Some(cur_thread_id.to_string()),
+        summary: Some(err_msg.to_string()),
+        changed_files_count: 0,
+        retry_attempt: cur_attempt,
+        error: Some(err_msg.to_string()),
+        worktree_branch: None,
+        worktree_path: None,
+        commit_sha: None,
+        approval_item_id: None,
+    });
+    update_meta("failed", None, Some(err_msg));
+    dispatch(err_msg, true);
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn park_routine_for_approval<F, R, U>(
+    agent_id: &str,
+    routine_id: &str,
+    routine: &Value,
+    name: &str,
+    trigger_kind: &str,
+    cur_run_id: &str,
+    cur_thread_id: &str,
+    cur_started_at: i64,
+    cur_attempt: i64,
+    assistant_text: &str,
+    gate_kind: String,
+    title: String,
+    description: String,
+    question: String,
+    sensitive_modules: Vec<String>,
+    target_paths: Vec<String>,
+    diff_stat: String,
+    wt: Option<&WorktreeRunContext>,
+    gate_meta: Option<crate::agent_items::ApprovalGateDecisionMeta>,
+    mut upsert_item: F,
+    record_run: R,
+    update_meta: U,
+) -> bool
+where
+    F: FnMut(
+        crate::agent_items::SensitiveApprovalWorkItemRequest,
+        Option<crate::agent_items::ApprovalGateDecisionMeta>,
+    ) -> Option<String>,
+    R: FnMut(&RoutineRunRecord),
+    U: FnMut(&str, Option<&str>, Option<&str>),
+{
+    let wt_branch = wt.map(|w| w.worktree_branch.clone());
+    let wt_path_str = wt.map(|w| w.worktree_path.to_string_lossy().to_string());
+    let changed_count = target_paths.len() as i64;
+    let approval_item_id = upsert_item(
+        crate::agent_items::SensitiveApprovalWorkItemRequest {
+            agent_id: agent_id.to_string(),
+            gate_kind,
+            title: if title.is_empty() {
+                format!("Routine '{name}' requires approval")
+            } else {
+                title
+            },
+            description: Some(description),
+            question: Some(question),
+            linked_thread_id: Some(cur_thread_id.to_string()),
+            approval_request_id: None,
+            linked_routine_id: Some(routine_id.to_string()),
+            sensitive_modules,
+            target_paths,
+            command_preview: None,
+            diff_stat: Some(diff_stat),
+            worktree_branch: wt_branch.clone(),
+            worktree_path: wt_path_str.clone(),
+        },
+        gate_meta,
+    );
+    finalize_waiting_approval_with(
+        agent_id,
+        routine_id,
+        routine,
+        trigger_kind,
+        cur_run_id,
+        cur_thread_id,
+        cur_started_at,
+        cur_attempt,
+        assistant_text,
+        changed_count,
+        wt_branch.as_deref(),
+        wt_path_str.as_deref(),
+        approval_item_id.as_deref(),
+        record_run,
+        update_meta,
+    );
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn settle_safe_background_post_run_with<F, R, U, D>(
     agent_id: &str,
     routine_id: &str,
     routine: &Value,
@@ -2911,8 +3037,29 @@ fn settle_safe_background_post_run(
     target_dir: &Path,
     pre_run_base_sha: Option<&str>,
     pending_precheck_fp: Option<&str>,
-) -> bool {
-    let custom_rules = crate::agents::load_agent_autonomy_config(agent_id).sensitive_path_rules;
+    provider: Option<&str>,
+    agent_profile: Option<&crate::persist::AgentProfile>,
+    workspace_auto_commit: bool,
+    estop_active: bool,
+    upsert_item: F,
+    mut record_run: R,
+    mut update_meta: U,
+    mut dispatch: D,
+) -> bool
+where
+    F: FnMut(
+        crate::agent_items::SensitiveApprovalWorkItemRequest,
+        Option<crate::agent_items::ApprovalGateDecisionMeta>,
+    ) -> Option<String>,
+    R: FnMut(&RoutineRunRecord),
+    U: FnMut(&str, Option<&str>, Option<&str>),
+    D: FnMut(&str, bool),
+{
+    let custom_rules = if crate::persist::stores_initialized() {
+        crate::agents::load_agent_autonomy_config(agent_id).sensitive_path_rules
+    } else {
+        Vec::new()
+    };
     let base_sha = wt.as_ref().map(|w| w.base_sha.as_str()).or(pre_run_base_sha);
     let verdict = crate::routines_safety::evaluate_routine_post_run_gate(
         target_dir,
@@ -2939,21 +3086,9 @@ fn settle_safe_background_post_run(
                 assistant_text,
                 None,
                 pending_precheck_fp,
-                |rec| {
-                    let _ = record_routine_run(rec);
-                },
+                &mut record_run,
                 archive_quiet_routine_thread,
-                |summary_text, failed| {
-                    dispatch_output_actions(
-                        agent_id,
-                        routine_id,
-                        routine,
-                        Some(cur_thread_id),
-                        summary_text,
-                        failed,
-                        0,
-                    );
-                },
+                &mut dispatch,
             );
             if settled_clean {
                 let status = if is_heartbeat_ok(assistant_text) {
@@ -2961,48 +3096,29 @@ fn settle_safe_background_post_run(
                 } else {
                     "succeeded"
                 };
-                update_routine_run_metadata(agent_id, routine_id, status, None, None);
+                update_meta(status, None, None);
             }
             false
         }
         crate::routines_safety::RoutineSafetyVerdict::BlockedViolation { violations } => {
-            if let Some(wt_ctx) = wt.as_ref() {
-                cleanup_routine_worktree_ctx(wt_ctx, true);
-            }
             let err_msg = format!(
                 "Safety guardrail blocked routine changes: {}",
                 violations.join("; ")
             );
-            let now = now_ms();
-            let _ = record_routine_run(&RoutineRunRecord {
-                run_id: cur_run_id.to_string(),
-                routine_id: routine_id.to_string(),
-                agent_id: agent_id.to_string(),
-                trigger_kind: trigger_kind.to_string(),
-                status: "failed".to_string(),
-                started_at_unix_ms: cur_started_at,
-                finished_at_unix_ms: Some(now),
-                thread_id: Some(cur_thread_id.to_string()),
-                summary: Some(err_msg.clone()),
-                changed_files_count: 0,
-                retry_attempt: cur_attempt,
-                error: Some(err_msg.clone()),
-                worktree_branch: None,
-                worktree_path: None,
-                commit_sha: None,
-                approval_item_id: None,
-            });
-            update_routine_run_metadata(agent_id, routine_id, "failed", None, Some(&err_msg));
-            dispatch_output_actions(
+            fail_safe_background_post_run(
                 agent_id,
                 routine_id,
-                routine,
-                Some(cur_thread_id),
+                trigger_kind,
+                cur_run_id,
+                cur_thread_id,
+                cur_started_at,
+                cur_attempt,
+                wt.as_ref(),
                 &err_msg,
-                true,
-                0,
-            );
-            true
+                record_run,
+                update_meta,
+                dispatch,
+            )
         }
         crate::routines_safety::RoutineSafetyVerdict::NeedsApprovalDot {
             reason,
@@ -3011,63 +3127,37 @@ fn settle_safe_background_post_run(
             target_paths,
             diff_stat,
         } => {
-            let wt_branch = wt.as_ref().map(|w| w.worktree_branch.clone());
-            let wt_path_str = wt
-                .as_ref()
-                .map(|w| w.worktree_path.to_string_lossy().to_string());
             let modules_label = if sensitive_modules.is_empty() {
                 "protected scope".to_string()
             } else {
                 sensitive_modules.join(", ")
             };
-            let approval_item_id = crate::agent_items::upsert_sensitive_approval_work_item(
-                crate::agent_items::SensitiveApprovalWorkItemRequest {
-                    agent_id: agent_id.to_string(),
-                    gate_kind,
-                    title: format!("Routine '{name}' requires approval ({modules_label})"),
-                    description: Some(format!("{reason}\n\nDiff summary:\n{diff_stat}")),
-                    question: Some(format!(
-                        "Approve quarantined changes from routine '{name}' touching {modules_label}?"
-                    )),
-                    linked_thread_id: Some(cur_thread_id.to_string()),
-                    approval_request_id: None,
-                    linked_routine_id: Some(routine_id.to_string()),
-                    sensitive_modules,
-                    target_paths: target_paths.clone(),
-                    command_preview: None,
-                    diff_stat: Some(diff_stat),
-                    worktree_branch: wt_branch.clone(),
-                    worktree_path: wt_path_str.clone(),
-                },
-            )
-            .ok()
-            .and_then(|v| {
-                v.pointer("/item/id")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            });
-            finalize_waiting_approval_with(
+            park_routine_for_approval(
                 agent_id,
                 routine_id,
                 routine,
+                name,
                 trigger_kind,
                 cur_run_id,
                 cur_thread_id,
                 cur_started_at,
                 cur_attempt,
                 assistant_text,
-                target_paths.len() as i64,
-                wt_branch.as_deref(),
-                wt_path_str.as_deref(),
-                approval_item_id.as_deref(),
-                |rec| {
-                    let _ = record_routine_run(rec);
-                },
-                |status, pending_id, err| {
-                    update_routine_run_metadata(agent_id, routine_id, status, pending_id, err);
-                },
-            );
-            true
+                gate_kind,
+                format!("Routine '{name}' requires approval ({modules_label})"),
+                format!("{reason}\n\nDiff summary:\n{diff_stat}"),
+                format!(
+                    "Approve quarantined changes from routine '{name}' touching {modules_label}?"
+                ),
+                sensitive_modules,
+                target_paths,
+                diff_stat,
+                wt.as_ref(),
+                None,
+                upsert_item,
+                record_run,
+                update_meta,
+            )
         }
         crate::routines_safety::RoutineSafetyVerdict::ApprovedSafeChanges {
             changed_files,
@@ -3075,6 +3165,88 @@ fn settle_safe_background_post_run(
         } => {
             let mut commit_sha = None;
             if commit_policy == "local_only_guarded" {
+                let explicit_routine_mode = routine
+                    .get("permissionMode")
+                    .and_then(Value::as_str)
+                    .and_then(crate::routines_safety::normalize_routine_autonomy_mode);
+                let global_default_mode = crate::subagent_settings::get_subagent_settings()
+                    .effective_default_access_mode();
+                let ctx = crate::autonomy::AutonomyContext {
+                    estop_active,
+                    provider,
+                    routine_mode: explicit_routine_mode,
+                    agent_default_mode: agent_profile.and_then(|a| a.default_mode.as_deref()),
+                    global_default_mode: Some(global_default_mode),
+                    workspace_routine_auto_commit: workspace_auto_commit,
+                    ..Default::default()
+                };
+                let branch = crate::routines_safety::current_git_branch(target_dir)
+                    .or_else(|| wt.as_ref().map(|w| w.worktree_branch.clone()));
+                let res = crate::autonomy::resolve_effective_autonomy(
+                    &ctx,
+                    &crate::autonomy::AutonomyAction::RoutineLocalCommitMerge {
+                        branch,
+                        commit_policy: commit_policy.to_string(),
+                    },
+                );
+                crate::autonomy::record_autonomy_gate_event(&res, provider);
+                match res.outcome {
+                    crate::autonomy::AutonomyOutcome::Deny => {
+                        return fail_safe_background_post_run(
+                            agent_id,
+                            routine_id,
+                            trigger_kind,
+                            cur_run_id,
+                            cur_thread_id,
+                            cur_started_at,
+                            cur_attempt,
+                            wt.as_ref(),
+                            &res.reason,
+                            record_run,
+                            update_meta,
+                            dispatch,
+                        );
+                    }
+                    crate::autonomy::AutonomyOutcome::Ask => {
+                        let gate_kind = if wt.is_some() {
+                            "worktree_merge_approval".to_string()
+                        } else {
+                            "commit_approval".to_string()
+                        };
+                        return park_routine_for_approval(
+                            agent_id,
+                            routine_id,
+                            routine,
+                            name,
+                            trigger_kind,
+                            cur_run_id,
+                            cur_thread_id,
+                            cur_started_at,
+                            cur_attempt,
+                            assistant_text,
+                            gate_kind,
+                            format!(
+                                "Routine '{name}' requires approval ({})",
+                                res.deciding_label
+                            ),
+                            format!("{}: {}\n\nDiff summary:\n{diff_stat}", res.deciding_label, res.reason),
+                            format!(
+                                "Approve local commit/merge for routine '{name}'? ({}: {})",
+                                res.deciding_label, res.reason
+                            ),
+                            vec![res.deciding_label.clone()],
+                            changed_files,
+                            diff_stat,
+                            wt.as_ref(),
+                            Some(crate::agent_items::ApprovalGateDecisionMeta::from_resolution(&res)),
+                            upsert_item,
+                            record_run,
+                            update_meta,
+                        );
+                    }
+                    crate::autonomy::AutonomyOutcome::Allow => {}
+                }
+
                 if let Ok(uncommitted) =
                     crate::routines_safety::collect_repo_uncommitted_files(target_dir)
                 {
@@ -3091,45 +3263,20 @@ fn settle_safe_background_post_run(
                         ) {
                             Ok(sha) => commit_sha = Some(sha),
                             Err(err) => {
-                                if let Some(wt_ctx) = wt.as_ref() {
-                                    cleanup_routine_worktree_ctx(wt_ctx, true);
-                                }
-                                let now = now_ms();
-                                let _ = record_routine_run(&RoutineRunRecord {
-                                    run_id: cur_run_id.to_string(),
-                                    routine_id: routine_id.to_string(),
-                                    agent_id: agent_id.to_string(),
-                                    trigger_kind: trigger_kind.to_string(),
-                                    status: "failed".to_string(),
-                                    started_at_unix_ms: cur_started_at,
-                                    finished_at_unix_ms: Some(now),
-                                    thread_id: Some(cur_thread_id.to_string()),
-                                    summary: Some(err.clone()),
-                                    changed_files_count: 0,
-                                    retry_attempt: cur_attempt,
-                                    error: Some(err.clone()),
-                                    worktree_branch: None,
-                                    worktree_path: None,
-                                    commit_sha: None,
-                                    approval_item_id: None,
-                                });
-                                update_routine_run_metadata(
+                                return fail_safe_background_post_run(
                                     agent_id,
                                     routine_id,
-                                    "failed",
-                                    None,
-                                    Some(&err),
-                                );
-                                dispatch_output_actions(
-                                    agent_id,
-                                    routine_id,
-                                    routine,
-                                    Some(cur_thread_id),
+                                    trigger_kind,
+                                    cur_run_id,
+                                    cur_thread_id,
+                                    cur_started_at,
+                                    cur_attempt,
+                                    wt.as_ref(),
                                     &err,
-                                    true,
-                                    0,
+                                    record_run,
+                                    update_meta,
+                                    dispatch,
                                 );
-                                return true;
                             }
                         }
                     }
@@ -3170,7 +3317,7 @@ fn settle_safe_background_post_run(
                     diff_stat
                 )
             };
-            let _ = record_routine_run(&RoutineRunRecord {
+            record_run(&RoutineRunRecord {
                 run_id: cur_run_id.to_string(),
                 routine_id: routine_id.to_string(),
                 agent_id: agent_id.to_string(),
@@ -3190,22 +3337,105 @@ fn settle_safe_background_post_run(
                 commit_sha,
                 approval_item_id: None,
             });
-            update_routine_run_metadata(agent_id, routine_id, "succeeded", None, None);
+            update_meta("succeeded", None, None);
             if let Some(fp) = pending_precheck_fp {
                 persist_routine_precheck_fingerprint(agent_id, routine_id, fp);
             }
+            dispatch(&summary_text, false);
+            false
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn settle_safe_background_post_run(
+    agent_id: &str,
+    routine_id: &str,
+    routine: &Value,
+    name: &str,
+    trigger_kind: &str,
+    cur_run_id: &str,
+    cur_thread_id: &str,
+    cur_started_at: i64,
+    cur_attempt: i64,
+    assistant_text: &str,
+    background_preset: Option<&str>,
+    commit_policy: &str,
+    wt: Option<WorktreeRunContext>,
+    target_dir: &Path,
+    pre_run_base_sha: Option<&str>,
+    pending_precheck_fp: Option<&str>,
+    provider: Option<&str>,
+    agent_profile: Option<&crate::persist::AgentProfile>,
+) -> bool {
+    let resolved_ws_id = routine
+        .get("workspaceId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            let repo_dir = wt
+                .as_ref()
+                .map(|w| w.repo_root.as_path())
+                .unwrap_or(target_dir);
+            crate::agents::find_matching_workspace_id_for_place(&repo_dir.to_string_lossy())
+        });
+    let workspace_auto_commit =
+        crate::autonomy::is_workspace_routine_auto_commit_enabled(resolved_ws_id.as_deref());
+    let estop_active = crate::estop::is_estop_active();
+    settle_safe_background_post_run_with(
+        agent_id,
+        routine_id,
+        routine,
+        name,
+        trigger_kind,
+        cur_run_id,
+        cur_thread_id,
+        cur_started_at,
+        cur_attempt,
+        assistant_text,
+        background_preset,
+        commit_policy,
+        wt,
+        target_dir,
+        pre_run_base_sha,
+        pending_precheck_fp,
+        provider,
+        agent_profile,
+        workspace_auto_commit,
+        estop_active,
+        |req, gate_meta| {
+            crate::agent_items::upsert_sensitive_approval_work_item_with_gate_meta(
+                req,
+                false,
+                gate_meta.as_ref(),
+            )
+            .ok()
+            .and_then(|v| {
+                v.pointer("/item/id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+        },
+        |rec| {
+            let _ = record_routine_run(rec);
+        },
+        |status, pending_id, err| {
+            update_routine_run_metadata(agent_id, routine_id, status, pending_id, err);
+        },
+        |summary_text, failed| {
             dispatch_output_actions(
                 agent_id,
                 routine_id,
                 routine,
                 Some(cur_thread_id),
-                &summary_text,
-                false,
+                summary_text,
+                failed,
                 0,
             );
-            false
-        }
-    }
+        },
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3320,6 +3550,8 @@ fn spawn_routine_settlement_waiter(
                             &target_dir,
                             cur_base_sha.as_deref(),
                             pending_precheck_fp.as_deref(),
+                            Some(provider),
+                            agent_profile.as_ref(),
                         );
                         if halt {
                             break;
@@ -3352,6 +3584,8 @@ fn spawn_routine_settlement_waiter(
                                 &repo_root,
                                 cur_base_sha.as_deref(),
                                 pending_precheck_fp.as_deref(),
+                                Some(provider),
+                                agent_profile.as_ref(),
                             );
                             if halt {
                                 break;
@@ -8433,5 +8667,193 @@ mod tests {
         drop(ps);
         let _ = std::fs::remove_dir_all(&ws_old_dir);
         let _ = std::fs::remove_dir_all(&ws_new_dir);
+    }
+
+    #[test]
+    fn routine_local_commit_settlement_gates_workspace_opt_in_and_main_and_allows_opted_in_feature() {
+        let repo = std::env::temp_dir().join(format!("kite-rt-settle-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&repo).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(repo.clone());
+
+        assert!(crate::hidden_exec::hidden_command("git")
+            .current_dir(&repo)
+            .args(["init", "-b", "main"])
+            .output()
+            .unwrap()
+            .status
+            .success());
+        let _ = crate::hidden_exec::hidden_command("git")
+            .current_dir(&repo)
+            .args(["config", "user.email", "test@kite.local"])
+            .output();
+        let _ = crate::hidden_exec::hidden_command("git")
+            .current_dir(&repo)
+            .args(["config", "user.name", "Kite Test"])
+            .output();
+        std::fs::write(repo.join("README.md"), "init\n").unwrap();
+        let _ = crate::hidden_exec::hidden_command("git")
+            .current_dir(&repo)
+            .args(["add", "README.md"])
+            .output();
+        assert!(crate::hidden_exec::hidden_command("git")
+            .current_dir(&repo)
+            .args(["commit", "-m", "chore: initial"])
+            .output()
+            .unwrap()
+            .status
+            .success());
+
+        std::fs::create_dir_all(repo.join("docs")).unwrap();
+        std::fs::write(repo.join("docs/daily.md"), "safe update\n").unwrap();
+
+        let routine = json!({
+            "id": "r-settle-1",
+            "agentId": "a-settle-1",
+            "name": "Daily Docs Hygiene",
+            "routineMode": "safe_background",
+            "permissionMode": "fullAccess",
+            "commitPolicy": "local_only_guarded",
+            "backgroundPreset": "daily_commits"
+        });
+
+        // 1. Protected `main` branch -> parks in waiting_approval with "protected branch" reason, even when workspace opted in.
+        let mut items_main = Vec::new();
+        let mut runs_main = Vec::new();
+        let halt_main = settle_safe_background_post_run_with(
+            "a-settle-1",
+            "r-settle-1",
+            &routine,
+            "Daily Docs Hygiene",
+            "schedule",
+            "run-main",
+            "thread-main",
+            1000,
+            0,
+            "Updated docs.",
+            Some("daily_commits"),
+            "local_only_guarded",
+            None,
+            &repo,
+            None,
+            None,
+            Some("antigravity"),
+            None,
+            true,
+            false,
+            |req, _gate_meta| {
+                items_main.push(req);
+                Some("item-main".to_string())
+            },
+            |rec| runs_main.push(rec.clone()),
+            |_s, _p, _e| {},
+            |_sum, _f| {},
+        );
+        assert!(halt_main);
+        assert_eq!(runs_main[0].status, "waiting_approval");
+        assert!(runs_main[0].commit_sha.is_none());
+        let main_desc = items_main[0].description.as_deref().unwrap_or("");
+        assert!(
+            main_desc.to_ascii_lowercase().contains("protected branch"),
+            "expected protected branch reason, got: {main_desc}"
+        );
+
+        // Switch to feature branch `feat/docs-hygiene`.
+        assert!(crate::hidden_exec::hidden_command("git")
+            .current_dir(&repo)
+            .args(["checkout", "-b", "feat/docs-hygiene"])
+            .output()
+            .unwrap()
+            .status
+            .success());
+
+        // 2. Workspace NOT opted in -> parks in waiting_approval with "workspace policy" reason.
+        let mut items_ws_off = Vec::new();
+        let mut runs_ws_off = Vec::new();
+        let halt_ws_off = settle_safe_background_post_run_with(
+            "a-settle-1",
+            "r-settle-1",
+            &routine,
+            "Daily Docs Hygiene",
+            "schedule",
+            "run-ws-off",
+            "thread-ws-off",
+            2000,
+            0,
+            "Updated docs.",
+            Some("daily_commits"),
+            "local_only_guarded",
+            None,
+            &repo,
+            None,
+            None,
+            Some("antigravity"),
+            None,
+            false,
+            false,
+            |req, _gate_meta| {
+                items_ws_off.push(req);
+                Some("item-ws-off".to_string())
+            },
+            |rec| runs_ws_off.push(rec.clone()),
+            |_s, _p, _e| {},
+            |_sum, _f| {},
+        );
+        assert!(halt_ws_off);
+        assert_eq!(runs_ws_off[0].status, "waiting_approval");
+        assert!(runs_ws_off[0].commit_sha.is_none());
+        let ws_off_desc = items_ws_off[0].description.as_deref().unwrap_or("");
+        assert!(
+            ws_off_desc.to_ascii_lowercase().contains("workspace policy"),
+            "expected workspace policy reason, got: {ws_off_desc}"
+        );
+
+        // 3. Opted-in workspace + fullAccess + feature branch -> commits locally automatically!
+        let mut items_ws_on = Vec::new();
+        let mut runs_ws_on = Vec::new();
+        let halt_ws_on = settle_safe_background_post_run_with(
+            "a-settle-1",
+            "r-settle-1",
+            &routine,
+            "Daily Docs Hygiene",
+            "schedule",
+            "run-ws-on",
+            "thread-ws-on",
+            3000,
+            0,
+            "Updated docs.",
+            Some("daily_commits"),
+            "local_only_guarded",
+            None,
+            &repo,
+            None,
+            None,
+            Some("antigravity"),
+            None,
+            true,
+            false,
+            |req, _gate_meta| {
+                items_ws_on.push(req);
+                Some("item-ws-on".to_string())
+            },
+            |rec| runs_ws_on.push(rec.clone()),
+            |_s, _p, _e| {},
+            |_sum, _f| {},
+        );
+        assert!(!halt_ws_on);
+        assert!(items_ws_on.is_empty());
+        assert_eq!(runs_ws_on[0].status, "succeeded");
+        assert!(
+            runs_ws_on[0]
+                .commit_sha
+                .as_deref()
+                .is_some_and(|s| !s.is_empty()),
+            "expected automatic local commit SHA when opted in on feature branch under fullAccess"
+        );
     }
 }

@@ -208,10 +208,10 @@ fn describe_agent_tool_command(cmd: &AgentToolCommand) -> String {
     }
 }
 
-pub fn check_agent_tool_policy(
+pub fn check_agent_tool_policy_with_context(
     agent_id: Option<&str>,
     family: &str,
-    _approved: bool,
+    ctx: &crate::autonomy::AutonomyContext<'_>,
 ) -> Result<&'static str, String> {
     let Some(aid) = agent_id.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok("allow");
@@ -223,15 +223,60 @@ pub fn check_agent_tool_policy(
         .map(String::as_str)
         .and_then(crate::agents::normalize_tool_policy_value)
         .unwrap_or_else(|| crate::agents::default_policy_for_family(family));
-    match decision {
-        "deny" => Err(format!(
-            "Policy denied: tool family '{family}' is set to 'deny' for agent '{aid}'."
-        )),
-        "ask" => Err(format!(
-            "Policy denied: tool family '{family}' is set to 'ask' for agent '{aid}' and requires host interactive approval."
-        )),
-        _ => Ok(decision),
+    let res = crate::autonomy::resolve_effective_autonomy(
+        ctx,
+        &crate::autonomy::AutonomyAction::AgentToolFamily {
+            family: family.to_string(),
+            policy: decision.to_string(),
+        },
+    );
+    crate::autonomy::record_autonomy_gate_event(&res, ctx.provider);
+    match res.outcome {
+        crate::autonomy::AutonomyOutcome::Allow => Ok("allow"),
+        crate::autonomy::AutonomyOutcome::Ask => Err(format!("Policy denied: {}", res.reason)),
+        crate::autonomy::AutonomyOutcome::Deny => {
+            if res.reason.starts_with("Policy denied") {
+                Err(res.reason)
+            } else {
+                Err(format!("Policy denied: {}", res.reason))
+            }
+        }
     }
+}
+
+pub fn check_agent_tool_policy(
+    agent_id: Option<&str>,
+    family: &str,
+    _approved: bool,
+) -> Result<&'static str, String> {
+    let Some(aid) = agent_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok("allow");
+    };
+    let agent_opt = crate::persist::list_agents_snapshot()
+        .into_iter()
+        .find(|a| a.id == aid);
+    let (agent_mode_owned, agent_provider_owned) = match agent_opt {
+        Some(agent) => (
+            agent
+                .default_mode
+                .map(|m| m.trim().to_string())
+                .filter(|m| !m.is_empty()),
+            Some(agent.engine.trim().to_string()).filter(|e| !e.is_empty()),
+        ),
+        // Unregistered/synthetic agent IDs default to supervised (matching agent_mind/memory.rs).
+        None => (Some("supervised".to_string()), None),
+    };
+    let global_mode = crate::subagent_settings::get_subagent_settings()
+        .effective_default_access_mode()
+        .to_string();
+    let ctx = crate::autonomy::AutonomyContext {
+        estop_active: crate::estop::is_estop_active(),
+        provider: agent_provider_owned.as_deref(),
+        agent_default_mode: agent_mode_owned.as_deref(),
+        global_default_mode: Some(global_mode.as_str()),
+        ..Default::default()
+    };
+    check_agent_tool_policy_with_context(Some(aid), family, &ctx)
 }
 
 fn is_read_only_agent_tool_call(tool_name: &str, detail: &str) -> bool {
@@ -298,23 +343,75 @@ pub fn check_agent_tool_policy_interactive(
         .map(String::as_str)
         .and_then(crate::agents::normalize_tool_policy_value)
         .unwrap_or_else(|| crate::agents::default_policy_for_family(family));
-    match decision {
-        "deny" => Err(format!(
-            "Policy denied: tool family '{family}' is set to 'deny' for agent '{aid}'."
-        )),
-        "ask" => {
-            let is_full_access = crate::persist::list_agents_snapshot()
-                .into_iter()
-                .find(|a| a.id == aid)
-                .and_then(|a| a.default_mode)
-                .is_some_and(|m| m.trim().eq_ignore_ascii_case("fullAccess"));
-            if is_full_access {
-                return Ok("allow");
+
+    let clean_tid = thread_id
+        .map(str::trim)
+        .map(|s| s.strip_prefix("thread:").unwrap_or(s).trim())
+        .filter(|s| !s.is_empty());
+    let snap = clean_tid.map(crate::chat::runtime::pipeline::load_thread_autonomy_snapshot);
+    let agent_opt = crate::persist::list_agents_snapshot()
+        .into_iter()
+        .find(|a| a.id == aid);
+    let (agent_mode_owned, agent_provider_owned) = match agent_opt {
+        Some(agent) => (
+            agent
+                .default_mode
+                .map(|m| m.trim().to_string())
+                .filter(|m| !m.is_empty()),
+            Some(agent.engine.trim().to_string()).filter(|e| !e.is_empty()),
+        ),
+        None => (Some("supervised".to_string()), None),
+    };
+    let global_mode = crate::subagent_settings::get_subagent_settings()
+        .effective_default_access_mode()
+        .to_string();
+    let provider_opt = snap
+        .as_ref()
+        .map(|s| s.provider.trim())
+        .filter(|s| !s.is_empty())
+        .or(agent_provider_owned.as_deref());
+    let routine_mode_opt = snap.as_ref().and_then(|s| s.routine_mode.as_deref());
+    let thread_mode_opt = snap
+        .as_ref()
+        .map(|s| s.thread_mode.trim())
+        .filter(|s| !s.is_empty());
+    let thread_mode_source_opt = snap
+        .as_ref()
+        .and_then(|s| s.thread_mode_source.as_deref());
+    let parent_thread_mode_opt = snap
+        .as_ref()
+        .and_then(|s| s.parent_thread_mode.as_deref());
+
+    let ctx = crate::autonomy::AutonomyContext {
+        estop_active: crate::estop::is_estop_active(),
+        provider: provider_opt,
+        routine_mode: routine_mode_opt,
+        thread_mode: thread_mode_opt,
+        thread_mode_source: thread_mode_source_opt,
+        parent_thread_mode: parent_thread_mode_opt,
+        agent_default_mode: agent_mode_owned.as_deref(),
+        global_default_mode: Some(global_mode.as_str()),
+        ..Default::default()
+    };
+    let res = crate::autonomy::resolve_effective_autonomy(
+        &ctx,
+        &crate::autonomy::AutonomyAction::AgentToolFamily {
+            family: family.to_string(),
+            policy: decision.to_string(),
+        },
+    );
+    crate::autonomy::record_autonomy_gate_event(&res, ctx.provider);
+
+    match res.outcome {
+        crate::autonomy::AutonomyOutcome::Allow => Ok("allow"),
+        crate::autonomy::AutonomyOutcome::Deny => {
+            if res.reason.starts_with("Policy denied") {
+                Err(res.reason)
+            } else {
+                Err(format!("Policy denied: {}", res.reason))
             }
-            let clean_tid = thread_id
-                .map(str::trim)
-                .map(|s| s.strip_prefix("thread:").unwrap_or(s).trim())
-                .filter(|s| !s.is_empty());
+        }
+        crate::autonomy::AutonomyOutcome::Ask => {
             if clean_tid.is_some_and(crate::chat::runtime::pipeline::is_thread_proposal_approved) {
                 return Ok("allow");
             }
@@ -333,7 +430,7 @@ pub fn check_agent_tool_policy_interactive(
             };
             let impact = format!("Run {tool_name} ({family})");
             let title = format!("Allow {tool_name}?");
-            match crate::chat::runtime::pipeline::request_host_tool_approval(
+            match crate::chat::runtime::pipeline::request_host_tool_approval_with_resolution(
                 tid,
                 Some(aid),
                 tool_name,
@@ -343,6 +440,7 @@ pub fn check_agent_tool_policy_interactive(
                 risk,
                 &impact,
                 Duration::from_secs(300),
+                Some(&res),
             )? {
                 crate::chat::session::ApprovalDecision::AllowOnce
                 | crate::chat::session::ApprovalDecision::AllowForSession
@@ -356,7 +454,6 @@ pub fn check_agent_tool_policy_interactive(
                 )),
             }
         }
-        _ => Ok(decision),
     }
 }
 
@@ -2085,5 +2182,74 @@ mod tests {
         );
         assert_eq!(by_odd_sub.len(), 1);
         assert_eq!(by_odd_sub[0]["id"], "KITE-1");
+    }
+
+    #[test]
+    fn check_agent_tool_policy_allows_ask_under_full_access_and_blocks_deny_or_read_only() {
+        let full_agent = crate::agents::create_agent(Some(json!({
+            "name": "Finding1 FullAccess Agent",
+            "engine": "antigravity",
+            "brief": "Checks headless ask auto-allow under fullAccess",
+            "defaultMode": "fullAccess"
+        })));
+        let full_aid = full_agent["id"].as_str().unwrap().to_string();
+        let mut full_cfg = AgentAutonomyConfig::default();
+        full_cfg.tool_policies.insert("tasks".into(), "ask".into());
+        full_cfg.tool_policies.insert("shell".into(), "deny".into());
+        save_agent_autonomy_config(&full_aid, &full_cfg).unwrap();
+
+        assert_eq!(
+            check_agent_tool_policy(Some(&full_aid), "tasks", false).unwrap(),
+            "allow"
+        );
+        let deny_err = check_agent_tool_policy(Some(&full_aid), "shell", true)
+            .expect_err("explicit deny must stay blocked under fullAccess");
+        assert!(deny_err.contains("set to 'deny'"));
+
+        let ro_agent = crate::agents::create_agent(Some(json!({
+            "name": "Finding1 ReadOnly Agent",
+            "engine": "antigravity",
+            "brief": "Checks ask remains blocked under readOnly",
+            "defaultMode": "readOnly"
+        })));
+        let ro_aid = ro_agent["id"].as_str().unwrap().to_string();
+        let mut ro_cfg = AgentAutonomyConfig::default();
+        ro_cfg.tool_policies.insert("tasks".into(), "ask".into());
+        save_agent_autonomy_config(&ro_aid, &ro_cfg).unwrap();
+
+        let ro_err = check_agent_tool_policy(Some(&ro_aid), "tasks", true)
+            .expect_err("ask must remain blocked under readOnly");
+        assert!(ro_err.contains("Policy denied"));
+
+        let fx_agent = crate::agents::create_agent(Some(json!({
+            "name": "Finding3 FX Clamp Agent",
+            "engine": "fx",
+            "brief": "Checks fx provider clamp enforces ask even under fullAccess",
+            "defaultMode": "fullAccess"
+        })));
+        let fx_aid = fx_agent["id"].as_str().unwrap().to_string();
+        if let Some(profile) = crate::persist::agents()
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|a| a.id == fx_aid)
+        {
+            profile.engine = "fx".to_string();
+        }
+        let mut fx_cfg = AgentAutonomyConfig::default();
+        fx_cfg.tool_policies.insert("tasks".into(), "ask".into());
+        save_agent_autonomy_config(&fx_aid, &fx_cfg).unwrap();
+
+        let fx_err = check_agent_tool_policy(Some(&fx_aid), "tasks", false)
+            .expect_err("fx provider clamp must block ask even when agent defaultMode is fullAccess");
+        assert!(fx_err.contains("fx"));
+
+        crate::persist::agents()
+            .lock()
+            .unwrap()
+            .retain(|a| a.id != full_aid && a.id != ro_aid && a.id != fx_aid);
+        let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&full_aid));
+        let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&ro_aid));
+        let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&fx_aid));
     }
 }

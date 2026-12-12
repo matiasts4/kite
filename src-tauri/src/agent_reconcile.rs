@@ -35,7 +35,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const AGENT_CONTRACT_VERSION: u32 = 5;
+pub const AGENT_CONTRACT_VERSION: u32 = 6;
 pub const APP_STATE_RECONCILED_CONTRACT_KEY: &str = "last_reconciled_contract_version";
 pub const APP_STATE_RECONCILED_APP_VERSION_KEY: &str = "last_reconciled_app_version";
 
@@ -1726,6 +1726,92 @@ pub fn reconcile_agents_at(
                 }
             }
         }
+
+        // 6) autonomy_mode_contradiction
+        let global_default_mode = crate::subagent_settings::get_subagent_settings()
+            .effective_default_access_mode();
+        let agent_autonomy_ctx = crate::autonomy::AutonomyContext {
+            provider: Some(agent.engine.as_str()),
+            agent_default_mode: agent.default_mode.as_deref(),
+            global_default_mode: Some(global_default_mode),
+            ..Default::default()
+        };
+        let agent_autonomy_res = crate::autonomy::resolve_effective_autonomy(
+            &agent_autonomy_ctx,
+            &crate::autonomy::AutonomyAction::GeneralTool,
+        );
+        if agent_autonomy_res.provider_clamped {
+            let msg = agent_autonomy_res
+                .provider_clamp_notice
+                .clone()
+                .unwrap_or_else(|| {
+                    format!(
+                        "Agent `{}` requests '{}' on provider '{}', which clamps it to '{}'.",
+                        agent.name,
+                        agent_autonomy_res.requested_mode,
+                        agent.engine,
+                        agent_autonomy_res.effective_mode
+                    )
+                });
+            report.doctor_findings.push(DoctorFinding {
+                severity: "warning".to_string(),
+                code: "autonomy_mode_contradiction".to_string(),
+                agent_id: Some(agent.id.clone()),
+                agent_name: Some(agent.name.clone()),
+                message: msg,
+                auto_fixable: false,
+            });
+        }
+        let stored_agent_mode = agent
+            .default_mode
+            .as_deref()
+            .and_then(crate::autonomy::canonical_autonomy_mode);
+        for r in &post_routines {
+            if r.get("enabled").and_then(Value::as_bool) == Some(false) {
+                continue;
+            }
+            let r_name = r
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("Unnamed routine");
+            let explicit_perm = r
+                .get("permissionMode")
+                .and_then(Value::as_str)
+                .and_then(crate::routines_safety::normalize_routine_autonomy_mode);
+            let commit_policy = r
+                .get("commitPolicy")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("none");
+            if stored_agent_mode == Some("fullAccess")
+                && commit_policy == "local_only_guarded"
+                && explicit_perm == Some("readOnly")
+            {
+                report.doctor_findings.push(DoctorFinding {
+                    severity: "warning".to_string(),
+                    code: "autonomy_mode_contradiction".to_string(),
+                    agent_id: Some(agent.id.clone()),
+                    agent_name: Some(agent.name.clone()),
+                    message: format!(
+                        "Agent `{}` has defaultMode 'fullAccess', but active routine `{r_name}` is stuck in explicit 'readOnly' with commitPolicy 'local_only_guarded'.",
+                        agent.name
+                    ),
+                    auto_fixable: false,
+                });
+            } else if stored_agent_mode == Some("readOnly") && explicit_perm == Some("fullAccess") {
+                report.doctor_findings.push(DoctorFinding {
+                    severity: "warning".to_string(),
+                    code: "autonomy_mode_contradiction".to_string(),
+                    agent_id: Some(agent.id.clone()),
+                    agent_name: Some(agent.name.clone()),
+                    message: format!(
+                        "Agent `{}` has defaultMode 'readOnly', contradicting active routine `{r_name}` configured with explicit 'fullAccess'.",
+                        agent.name
+                    ),
+                    auto_fixable: false,
+                });
+            }
+        }
     }
 
     // Global Orphan & Stale Cache Checks (only during full/global reconcile)
@@ -3252,7 +3338,7 @@ mod tests {
 
     #[test]
     fn agent_contract_v5_and_tool_prune_doctor_rules_dry_run_and_apply() {
-        assert_eq!(AGENT_CONTRACT_VERSION, 5);
+        assert_eq!(AGENT_CONTRACT_VERSION, 6);
 
         let temp_root = std::env::temp_dir().join(format!("kite-doctor-s9-{}", Uuid::new_v4()));
         let ws_root = temp_root.join("repo");
@@ -3392,6 +3478,139 @@ mod tests {
         assert!(!claude_after.contains("read_file"));
         assert!(claude_after.contains("UserCustomRule"));
 
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn autonomy_mode_contradiction_doctor_flags_fx_clamp_and_readonly_commit_routine() {
+        assert_eq!(AGENT_CONTRACT_VERSION, 6);
+
+        let suffix = Uuid::new_v4().simple().to_string();
+        let temp_root = std::env::temp_dir().join(format!("kite-doctor-autonomy-{suffix}"));
+        let app_data_dir = temp_root.join("appdata");
+        let mind_root = app_data_dir.join("agents");
+        fs::create_dir_all(&mind_root).unwrap();
+
+        let fx_aid = Uuid::new_v4().to_string();
+        let mismatch_aid = Uuid::new_v4().to_string();
+        let mismatch_rid = format!("rt-ro-commit-{suffix}");
+
+        {
+            let mut list = agents().lock().unwrap();
+            list.push(AgentProfile {
+                id: fx_aid.clone(),
+                name: "FX FullAccess Agent".to_string(),
+                engine: "fx".to_string(),
+                purpose: "Test".to_string(),
+                brief: "Test".to_string(),
+                avatar: None,
+                created_at_unix_ms: 1,
+                pinned: false,
+                order: 98,
+                memory_budget: None,
+                reflection_mode: None,
+                allow_agent_scheduling: None,
+                allow_agent_messaging: None,
+                default_mode: Some("fullAccess".to_string()),
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec![],
+                disabled_plugin_ids: vec![],
+                proactive_posture: None,
+            });
+            list.push(AgentProfile {
+                id: mismatch_aid.clone(),
+                name: "Routine Contradiction Agent".to_string(),
+                engine: "antigravity".to_string(),
+                purpose: "Test".to_string(),
+                brief: "Test".to_string(),
+                avatar: None,
+                created_at_unix_ms: 2,
+                pinned: false,
+                order: 99,
+                memory_budget: None,
+                reflection_mode: None,
+                allow_agent_scheduling: None,
+                allow_agent_messaging: None,
+                default_mode: Some("fullAccess".to_string()),
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec![],
+                disabled_plugin_ids: vec![],
+                proactive_posture: None,
+            });
+        }
+        {
+            let mut rlist = routines().lock().unwrap();
+            rlist.push(json!({
+                "id": mismatch_rid,
+                "agentId": mismatch_aid,
+                "name": "Stuck ReadOnly Commit Routine",
+                "prompt": "Commit safe docs",
+                "cadence": { "kind": "interval", "seconds": 3600 },
+                "routineMode": "safe_background",
+                "permissionMode": "readOnly",
+                "commitPolicy": "local_only_guarded",
+                "enabled": true
+            }));
+        }
+
+        let fx_report = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: true,
+                agent_id: Some(fx_aid.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: false,
+                create_backup: false,
+            },
+        )
+        .unwrap();
+        assert!(
+            fx_report
+                .doctor_findings
+                .iter()
+                .any(|f| f.code == "autonomy_mode_contradiction"
+                    && f.agent_id.as_deref() == Some(fx_aid.as_str())
+                    && f.message.contains("fx")),
+            "expected fx clamp contradiction finding, got: {:?}",
+            fx_report.doctor_findings
+        );
+
+        let rt_report = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: true,
+                agent_id: Some(mismatch_aid.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: false,
+                create_backup: false,
+            },
+        )
+        .unwrap();
+        assert!(
+            rt_report
+                .doctor_findings
+                .iter()
+                .any(|f| f.code == "autonomy_mode_contradiction"
+                    && f.agent_id.as_deref() == Some(mismatch_aid.as_str())
+                    && f.message.contains("local_only_guarded")),
+            "expected routine readOnly/commitPolicy contradiction finding, got: {:?}",
+            rt_report.doctor_findings
+        );
+
+        routines()
+            .lock()
+            .unwrap()
+            .retain(|r| r["id"] != mismatch_rid);
+        agents()
+            .lock()
+            .unwrap()
+            .retain(|a| a.id != fx_aid && a.id != mismatch_aid);
         let _ = fs::remove_dir_all(&temp_root);
     }
 }

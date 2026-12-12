@@ -103,6 +103,7 @@ pub fn blank_thread(
         "items": [],
         "plans": [],
         "mode": default_mode(provider),
+        "modeSource": "inherited",
         "plan": false,
         "model": default_model_val,
         "effort": effort_json,
@@ -514,6 +515,7 @@ pub fn hydrate_thread_binding(thread: &mut Value) {
         ("swarmState", Value::Null),
         ("orchestrator", Value::Null),
         ("availableCommands", json!([])),
+        ("modeSource", json!("inherited")),
     ] {
         if thread.get(key).is_none() {
             thread[key] = default;
@@ -659,7 +661,20 @@ pub fn configure_thread(thread_id: &str, patch: &Value) -> Value {
             .unwrap_or(&current_provider)
             .to_string();
         let requested_mode = patch.get("mode").and_then(|v| v.as_str()).unwrap_or("");
-        let mode = if mode_ok(&provider, requested_mode) {
+        let has_explicit_mode_patch = mode_ok(&provider, requested_mode);
+        let explicit_mode_source = patch
+            .get("modeSource")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| s.eq_ignore_ascii_case("user") || s.eq_ignore_ascii_case("inherited"))
+            .map(|s| {
+                if s.eq_ignore_ascii_case("user") {
+                    "user"
+                } else {
+                    "inherited"
+                }
+            });
+        let mode = if has_explicit_mode_patch {
             requested_mode.to_string()
         } else if mode_ok(
             &provider,
@@ -779,6 +794,13 @@ pub fn configure_thread(thread_id: &str, patch: &Value) -> Value {
         }
         thread["provider"] = json!(provider);
         thread["mode"] = json!(mode);
+        if let Some(source) = explicit_mode_source {
+            thread["modeSource"] = json!(source);
+        } else if has_explicit_mode_patch {
+            thread["modeSource"] = json!("user");
+        } else if thread.get("modeSource").is_none() {
+            thread["modeSource"] = json!("inherited");
+        }
         let clear_risky_bypass = fresh_context || mode != "fullAccess";
         if clear_risky_bypass
             && thread
@@ -854,6 +876,35 @@ pub fn configure_thread(thread_id: &str, patch: &Value) -> Value {
             }
         }
         let updated_provider = thread["provider"].as_str().unwrap_or("antigravity").to_string();
+        let preserve_global_defaults = patch
+            .get("preserveGlobalDefaults")
+            .and_then(Value::as_bool)
+            == Some(true)
+            || thread.get("sideChat").and_then(Value::as_bool) == Some(true)
+            || thread.get("ephemeral").and_then(Value::as_bool) == Some(true)
+            || thread.get("startedByAgent").and_then(Value::as_bool) == Some(true)
+            || patch.get("sideChat").and_then(Value::as_bool) == Some(true)
+            || patch.get("ephemeral").and_then(Value::as_bool) == Some(true)
+            || thread
+                .get("campaignId")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+            || thread
+                .get("routineId")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+            || patch
+                .get("routineId")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+            || thread
+                .get("parentThreadId")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+            || thread
+                .get("swarmId")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
         touch(thread);
         let cloned = thread.clone();
         drop(items);
@@ -865,13 +916,15 @@ pub fn configure_thread(thread_id: &str, patch: &Value) -> Value {
                 manager.invalidate_session(thread_id);
             }
         }
-        if let Some(m) = new_last_model {
-            *crate::persist::last_model().lock().unwrap() = Some(m);
+        if !preserve_global_defaults {
+            if let Some(m) = new_last_model {
+                *crate::persist::last_model().lock().unwrap() = Some(m);
+            }
+            if let Some(next_effort) = new_last_effort {
+                *crate::persist::last_effort().lock().unwrap() = next_effort;
+            }
+            *last_provider().lock().unwrap() = updated_provider;
         }
-        if let Some(next_effort) = new_last_effort {
-            *crate::persist::last_effort().lock().unwrap() = next_effort;
-        }
-        *last_provider().lock().unwrap() = updated_provider;
         persist();
         return cloned;
     }
@@ -1525,7 +1578,14 @@ pub fn apply_derived_title_if_needed(
         .get("routineId")
         .and_then(Value::as_str)
         .is_some_and(|s| !s.trim().is_empty());
-    if matches!(current_origin, "user" | "llm" | "provider" | "routine") || has_routine_id {
+    let has_campaign_id = thread
+        .get("campaignId")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    if matches!(current_origin, "user" | "llm" | "provider" | "routine" | "campaign")
+        || has_routine_id
+        || has_campaign_id
+    {
         return false;
     }
 
@@ -2850,5 +2910,109 @@ mod rewind {
                 .is_none(),
             "switching workspaceId must invalidate warm persistent session"
         );
+    }
+
+    #[test]
+    fn thread_mode_source_defaults_inherited_and_marks_user_on_explicit_mode_change() {
+        let created = create_thread(None, "Mode Source Check", "claude", None);
+        let tid = created["id"].as_str().unwrap().to_string();
+        let _cleanup = RemoveThread(tid.clone());
+        assert_eq!(created["modeSource"], json!("inherited"));
+
+        let model_only = configure_thread(&tid, &json!({ "title": "Renamed" }));
+        assert_eq!(model_only["modeSource"], json!("inherited"));
+
+        let user_set = configure_thread(&tid, &json!({ "mode": "readOnly" }));
+        assert_eq!(user_set["mode"], json!("readOnly"));
+        assert_eq!(user_set["modeSource"], json!("user"));
+
+        let still_user = configure_thread(&tid, &json!({ "title": "Renamed Again" }));
+        assert_eq!(still_user["modeSource"], json!("user"));
+    }
+
+    #[test]
+    fn background_and_campaign_configure_thread_does_not_poison_global_last_model_or_effort() {
+        let prev_model = crate::persist::last_model().lock().unwrap().clone();
+        let prev_effort = crate::persist::last_effort().lock().unwrap().clone();
+        let prev_provider = crate::persist::last_provider().lock().unwrap().clone();
+
+        *crate::persist::last_model().lock().unwrap() = Some("gemini-4-neon".to_string());
+        *crate::persist::last_effort().lock().unwrap() = Some("xhigh".to_string());
+        *crate::persist::last_provider().lock().unwrap() = "antigravity".to_string();
+
+        let review = create_thread(None, "Learning Review", "antigravity", None);
+        let review_tid = review["id"].as_str().unwrap().to_string();
+        let _c1 = RemoveThread(review_tid.clone());
+        let configured_review = configure_thread(
+            &review_tid,
+            &json!({
+                "provider": "antigravity",
+                "model": "gemini-4-hydrogen",
+                "effort": "low",
+                "sideChat": true,
+                "ephemeral": true,
+                "preserveGlobalDefaults": true
+            }),
+        );
+        assert_eq!(configured_review["model"], json!("gemini-4-hydrogen"));
+        assert_eq!(configured_review["effort"], json!("low"));
+        assert_eq!(
+            crate::persist::last_model().lock().unwrap().as_deref(),
+            Some("gemini-4-neon")
+        );
+        assert_eq!(
+            crate::persist::last_effort().lock().unwrap().as_deref(),
+            Some("xhigh")
+        );
+
+        let camp = create_thread(None, "Campaign Scout", "antigravity", None);
+        let camp_tid = camp["id"].as_str().unwrap().to_string();
+        let _c2 = RemoveThread(camp_tid.clone());
+        {
+            let mut all = threads().lock().unwrap();
+            if let Some(t) = all.iter_mut().find(|t| t["id"] == camp_tid) {
+                t["campaignId"] = json!("camp-test");
+            }
+        }
+        let configured_camp = configure_thread(
+            &camp_tid,
+            &json!({
+                "provider": "codex",
+                "model": "o3-mini",
+                "effort": "low"
+            }),
+        );
+        assert_eq!(configured_camp["model"], json!("o3-mini"));
+        assert_eq!(
+            crate::persist::last_model().lock().unwrap().as_deref(),
+            Some("gemini-4-neon")
+        );
+        assert_eq!(
+            crate::persist::last_effort().lock().unwrap().as_deref(),
+            Some("xhigh")
+        );
+        assert_eq!(
+            crate::persist::last_provider().lock().unwrap().as_str(),
+            "antigravity"
+        );
+
+        // Verify legacy `{ provider, effort }` providerOptions normalize inside sanitize_options.
+        let sanitized = crate::chat::models::sanitize_options(&[json!({
+            "provider": "antigravity",
+            "effort": "high"
+        })]);
+        assert_eq!(sanitized, vec![json!({ "id": "effort", "value": "high" })]);
+        assert_eq!(
+            crate::chat::models::extract_effort_from_provider_options(&[json!({
+                "provider": "antigravity",
+                "effort": "high"
+            })])
+            .as_deref(),
+            Some("high")
+        );
+
+        *crate::persist::last_model().lock().unwrap() = prev_model;
+        *crate::persist::last_effort().lock().unwrap() = prev_effort;
+        *crate::persist::last_provider().lock().unwrap() = prev_provider;
     }
 }

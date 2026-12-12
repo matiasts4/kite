@@ -1,21 +1,30 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './remote-tab.css';
 import {
+  addRemoteNode,
   configureRemoteGateway,
   configureRemoteTailscale,
   createRemotePairing,
   getRemoteGatewayStatus,
   getRemoteTailscaleStatus,
   listRemoteDevices,
+  pairRemoteNode,
   revokeRemoteDevice,
   type MobileUpdateStatus,
   type RemoteBindMode,
+  type RemoteConfigSyncDirection,
   type RemoteGatewayStatus,
+  type RemoteNodeBootstrapResult,
+  type RemoteNodeConfigSyncResult,
+  type RemoteNodeInfo,
+  type RemoteNodeStatus,
   type RemotePairedDevice,
   type RemotePairingSession,
   type RemoteTailscaleMode,
   type RemoteTailscaleStatus,
 } from '../../../lib/ipc/remote';
+import { REMOTE_NODES_LOCAL_SYNC_EVENT, useRemoteNodes } from '../../../hooks/useRemoteNodes';
+import { openRemoteWorkspace } from '../../../lib/remoteNodeNav';
 import { generateQrSvgData } from '../../../lib/remote/qrSvg';
 import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
 import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
@@ -154,6 +163,90 @@ function formatTailscaleBadge(
   return { label: translate(settingsRuntimeMessages, 'remoteTsPrivateVpn', undefined, locale), tone: 'running' };
 }
 
+function formatRemoteNodeBadge(
+  status: RemoteNodeStatus,
+  locale?: AppLocale
+): { label: string; tone: 'running' | 'warning' | 'failed' | 'accent' | 'neutral' } {
+  if (status === 'connected') {
+    return {
+      label: translate(settingsRuntimeMessages, 'remoteNodesStatusConnected', undefined, locale),
+      tone: 'running',
+    };
+  }
+  if (status === 'reconnecting') {
+    return {
+      label: translate(settingsRuntimeMessages, 'remoteNodesStatusReconnecting', undefined, locale),
+      tone: 'warning',
+    };
+  }
+  if (status === 'connecting') {
+    return {
+      label: translate(settingsRuntimeMessages, 'remoteNodesStatusConnecting', undefined, locale),
+      tone: 'accent',
+    };
+  }
+  if (status === 'error') {
+    return {
+      label: translate(settingsRuntimeMessages, 'remoteNodesStatusError', undefined, locale),
+      tone: 'failed',
+    };
+  }
+  return {
+    label: translate(settingsRuntimeMessages, 'remoteNodesStatusDisconnected', undefined, locale),
+    tone: 'neutral',
+  };
+}
+
+function summarizeConfigSyncResult(result: RemoteNodeConfigSyncResult): {
+  agents: number;
+  playbooks: number;
+  campaigns: number;
+  preferences: number;
+} {
+  const local = result.localApplied;
+  const remote = result.remoteApplied;
+  return {
+    agents:
+      (local?.agentsAdded ?? 0) +
+      (local?.agentsUpdated ?? 0) +
+      (remote?.agentsAdded ?? 0) +
+      (remote?.agentsUpdated ?? 0),
+    playbooks:
+      (local?.playbooksAdded ?? 0) +
+      (local?.playbooksUpdated ?? 0) +
+      (remote?.playbooksAdded ?? 0) +
+      (remote?.playbooksUpdated ?? 0),
+    campaigns:
+      (local?.campaignsAdded ?? 0) +
+      (local?.campaignsUpdated ?? 0) +
+      (remote?.campaignsAdded ?? 0) +
+      (remote?.campaignsUpdated ?? 0),
+    preferences: (local?.preferencesUpdated ?? 0) + (remote?.preferencesUpdated ?? 0),
+  };
+}
+
+function formatSyncDirectionLabel(
+  direction: RemoteConfigSyncDirection,
+  locale?: AppLocale
+): string {
+  if (direction === 'push') {
+    return translate(settingsRuntimeMessages, 'remoteNodesSyncPushBtn', undefined, locale);
+  }
+  if (direction === 'pull') {
+    return translate(settingsRuntimeMessages, 'remoteNodesSyncPullBtn', undefined, locale);
+  }
+  return translate(settingsRuntimeMessages, 'remoteNodesSyncMergeBtn', undefined, locale);
+}
+
+function dispatchRemoteNodeUpsert(node: RemoteNodeInfo): void {
+  if (typeof window === 'undefined' || typeof CustomEvent === 'undefined') return;
+  window.dispatchEvent(
+    new CustomEvent(REMOTE_NODES_LOCAL_SYNC_EVENT, {
+      detail: { upsertNode: node },
+    })
+  );
+}
+
 export const RemoteTab: React.FC = () => {
   const { locale, t } = useMessages(settingsRuntimeMessages);
   const [status, setStatus] = useState<RemoteGatewayStatus>(DEFAULT_GATEWAY_STATUS);
@@ -175,6 +268,32 @@ export const RemoteTab: React.FC = () => {
   const [copiedTarget, setCopiedTarget] = useState<string | null>(null);
   const [pairedNotice, setPairedNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const {
+    nodes: remoteNodes,
+    loading: remoteNodesLoading,
+    error: remoteNodesHookError,
+    busyNodeId: nodeBusyId,
+    busyAction: nodeBusyAction,
+    lastSyncByNodeId,
+    refresh: refreshRemoteNodes,
+    connect: connectRemoteNodeFromHook,
+    disconnect: disconnectRemoteNodeFromHook,
+    remove: removeRemoteNodeFromHook,
+    setAutoConnect: setRemoteNodeAutoConnectFromHook,
+    syncConfig: syncRemoteNodeConfigFromHook,
+  } = useRemoteNodes();
+  const [remoteNodesError, setRemoteNodesError] = useState<string | null>(null);
+  const [nodeBootstrapById, setNodeBootstrapById] = useState<Record<string, RemoteNodeBootstrapResult>>({});
+  const [nodeFormOpen, setNodeFormOpen] = useState<boolean>(false);
+  const [nodeAuthMode, setNodeAuthMode] = useState<'pair' | 'token'>('pair');
+  const [nodeNameInput, setNodeNameInput] = useState<string>('');
+  const [nodeBaseUrlInput, setNodeBaseUrlInput] = useState<string>('');
+  const [nodePairingUriInput, setNodePairingUriInput] = useState<string>('');
+  const [nodeCodeInput, setNodeCodeInput] = useState<string>('');
+  const [nodeSecretInput, setNodeSecretInput] = useState<string>('');
+  const [nodeTokenInput, setNodeTokenInput] = useState<string>('');
+  const [nodeFormSubmitting, setNodeFormSubmitting] = useState<boolean>(false);
+  const [syncingDirection, setSyncingDirection] = useState<RemoteConfigSyncDirection | null>(null);
 
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const publicUrlTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -251,6 +370,15 @@ export const RemoteTab: React.FC = () => {
       if (pairedTimerRef.current) clearTimeout(pairedTimerRef.current);
     };
   }, [loadSnapshot]);
+
+  useEffect(() => {
+    setRemoteNodesError(remoteNodesHookError);
+  }, [remoteNodesHookError]);
+
+  const loadRemoteNodes = useCallback(async () => {
+    setRemoteNodesError(null);
+    await refreshRemoteNodes();
+  }, [refreshRemoteNodes]);
 
   const isActive = status.running ?? status.enabled;
 
@@ -447,6 +575,126 @@ export const RemoteTab: React.FC = () => {
     } catch (err) {
       console.warn('[RemoteTab] Clipboard copy failed:', err);
       setError(t('remoteCopyError'));
+    }
+  };
+
+  const resetRemoteNodeForm = useCallback(() => {
+    setNodeNameInput('');
+    setNodeBaseUrlInput('');
+    setNodePairingUriInput('');
+    setNodeCodeInput('');
+    setNodeSecretInput('');
+    setNodeTokenInput('');
+    setNodeFormOpen(false);
+  }, []);
+
+  const handleSubmitRemoteNode = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (nodeFormSubmitting) return;
+    setRemoteNodesError(null);
+
+    const name = nodeNameInput.trim();
+    const baseUrl = nodeBaseUrlInput.trim();
+
+    if (nodeAuthMode === 'pair') {
+      const pairingUri = nodePairingUriInput.trim();
+      const code = nodeCodeInput.trim();
+      const secret = nodeSecretInput.trim();
+      if (!pairingUri && (!baseUrl || !code || !secret)) {
+        setRemoteNodesError(t('remoteNodesPairValidationError'));
+        return;
+      }
+
+      setNodeFormSubmitting(true);
+      try {
+        const added = await pairRemoteNode({
+          name: name || undefined,
+          pairingUri: pairingUri || undefined,
+          baseUrl: baseUrl || undefined,
+          code: code || undefined,
+          secret: secret || undefined,
+        });
+        dispatchRemoteNodeUpsert(added);
+        resetRemoteNodeForm();
+      } catch (err) {
+        console.warn('[RemoteTab] Failed to pair remote node:', err);
+        setRemoteNodesError(extractErrorMessage(err, t('remoteNodesPairError')));
+      } finally {
+        setNodeFormSubmitting(false);
+      }
+      return;
+    }
+
+    const deviceToken = nodeTokenInput.trim();
+    if (!name || !baseUrl || !deviceToken) {
+      setRemoteNodesError(t('remoteNodesTokenValidationError'));
+      return;
+    }
+
+    setNodeFormSubmitting(true);
+    try {
+      const added = await addRemoteNode({ name, baseUrl, deviceToken });
+      dispatchRemoteNodeUpsert(added);
+      resetRemoteNodeForm();
+    } catch (err) {
+      console.warn('[RemoteTab] Failed to add remote node:', err);
+      setRemoteNodesError(extractErrorMessage(err, t('remoteNodesAddError')));
+    } finally {
+      setNodeFormSubmitting(false);
+    }
+  };
+
+  const handleConnectRemoteNode = async (nodeId: string) => {
+    if (nodeBusyId) return;
+    setRemoteNodesError(null);
+    const result = await connectRemoteNodeFromHook(nodeId);
+    if (result) {
+      setNodeBootstrapById((prev) => ({ ...prev, [nodeId]: result }));
+    }
+  };
+
+  const handleDisconnectRemoteNode = async (nodeId: string) => {
+    if (nodeBusyId) return;
+    setRemoteNodesError(null);
+    const updated = await disconnectRemoteNodeFromHook(nodeId);
+    if (updated) {
+      setNodeBootstrapById((prev) => {
+        const next = { ...prev };
+        delete next[nodeId];
+        return next;
+      });
+    }
+  };
+
+  const handleRemoveRemoteNode = async (nodeId: string) => {
+    if (nodeBusyId) return;
+    setRemoteNodesError(null);
+    await removeRemoteNodeFromHook(nodeId);
+    setNodeBootstrapById((prev) => {
+      if (!(nodeId in prev)) return prev;
+      const next = { ...prev };
+      delete next[nodeId];
+      return next;
+    });
+  };
+
+  const handleToggleAutoConnectRemoteNode = async (nodeId: string, nextEnabled: boolean) => {
+    if (nodeBusyId) return;
+    setRemoteNodesError(null);
+    await setRemoteNodeAutoConnectFromHook(nodeId, nextEnabled);
+  };
+
+  const handleSyncRemoteNodeConfig = async (
+    nodeId: string,
+    direction: RemoteConfigSyncDirection
+  ) => {
+    if (nodeBusyId) return;
+    setRemoteNodesError(null);
+    setSyncingDirection(direction);
+    try {
+      await syncRemoteNodeConfigFromHook(nodeId, direction);
+    } finally {
+      setSyncingDirection(null);
     }
   };
 
@@ -1094,6 +1342,469 @@ export const RemoteTab: React.FC = () => {
                 </div>
               )}
             </div>
+          )}
+        </div>
+      </section>
+
+      <section className="settings-group" aria-labelledby="remote-nodes-heading">
+        <div className="remote-tab__group-head">
+          <h2 id="remote-nodes-heading" className="settings-group__title">
+            {t('remoteNodesTitle')}
+          </h2>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="secondary-button remote-tab__copy-btn"
+              disabled={remoteNodesLoading}
+              onClick={() => void loadRemoteNodes()}
+            >
+              {t('commonRefresh')}
+            </button>
+            <button
+              type="button"
+              className="primary-button remote-tab__copy-btn"
+              onClick={() => {
+                setRemoteNodesError(null);
+                setNodeFormOpen((prev) => !prev);
+              }}
+            >
+              {nodeFormOpen ? t('remoteNodesHideFormBtn') : t('remoteNodesAddBtn')}
+            </button>
+          </div>
+        </div>
+        <div className="ui-card">
+          <div className="ui-card__row settings-row">
+            <div className="settings-row__copy">
+              <p>{t('remoteNodesDesc')}</p>
+            </div>
+          </div>
+
+          {remoteNodesError && (
+            <div className="remote-tab__status-urls">
+              <div className="remote-tab__alert" role="alert">
+                <span>{remoteNodesError}</span>
+                <button
+                  type="button"
+                  className="ghost-button remote-tab__alert-dismiss"
+                  onClick={() => setRemoteNodesError(null)}
+                >
+                  {t('commonDismiss')}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {nodeFormOpen && (
+            <form
+              className="remote-tab__tailscale-details"
+              onSubmit={(e) => void handleSubmitRemoteNode(e)}
+            >
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <fieldset aria-label={t('remoteNodesModeAria')} className="ui-segmented">
+                  <button
+                    type="button"
+                    aria-pressed={nodeAuthMode === 'pair'}
+                    className="ui-segmented__item"
+                    disabled={nodeFormSubmitting}
+                    onClick={() => setNodeAuthMode('pair')}
+                  >
+                    {nodeAuthMode === 'pair' && (
+                      <SegmentedIndicator group="settings-remote-node-auth-mode" />
+                    )}
+                    <span>{t('remoteNodesModePair')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={nodeAuthMode === 'token'}
+                    className="ui-segmented__item"
+                    disabled={nodeFormSubmitting}
+                    onClick={() => setNodeAuthMode('token')}
+                  >
+                    {nodeAuthMode === 'token' && (
+                      <SegmentedIndicator group="settings-remote-node-auth-mode" />
+                    )}
+                    <span>{t('remoteNodesModeToken')}</span>
+                  </button>
+                </fieldset>
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="remote-node-name" className="remote-tab__urls-title">
+                    {t('remoteNodesNameLabel')}
+                  </label>
+                  <input
+                    id="remote-node-name"
+                    type="text"
+                    className="ui-field h-8 rounded-control w-full px-3 text-xs"
+                    placeholder={t('remoteNodesNamePlaceholder')}
+                    value={nodeNameInput}
+                    disabled={nodeFormSubmitting}
+                    onChange={(e) => setNodeNameInput(e.target.value)}
+                  />
+                </div>
+
+                {nodeAuthMode === 'pair' ? (
+                  <>
+                    <div className="flex flex-col gap-1">
+                      <label htmlFor="remote-node-pairing-uri" className="remote-tab__urls-title">
+                        {t('remoteNodesPairingUriLabel')}
+                      </label>
+                      <input
+                        id="remote-node-pairing-uri"
+                        type="text"
+                        className="ui-field h-8 rounded-control w-full px-3 text-xs"
+                        placeholder={t('remoteNodesPairingUriPlaceholder')}
+                        value={nodePairingUriInput}
+                        disabled={nodeFormSubmitting}
+                        onChange={(e) => setNodePairingUriInput(e.target.value)}
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <label htmlFor="remote-node-base-url" className="remote-tab__urls-title">
+                        {t('remoteNodesBaseUrlLabel')}
+                      </label>
+                      <input
+                        id="remote-node-base-url"
+                        type="url"
+                        className="ui-field h-8 rounded-control w-full px-3 text-xs"
+                        placeholder={t('remoteNodesBaseUrlPlaceholder')}
+                        value={nodeBaseUrlInput}
+                        disabled={nodeFormSubmitting}
+                        onChange={(e) => setNodeBaseUrlInput(e.target.value)}
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div className="flex flex-col gap-1">
+                        <label htmlFor="remote-node-code" className="remote-tab__urls-title">
+                          {t('remoteNodesCodeLabel')}
+                        </label>
+                        <input
+                          id="remote-node-code"
+                          type="text"
+                          className="ui-field h-8 rounded-control w-full px-3 text-xs"
+                          placeholder={t('remoteNodesCodePlaceholder')}
+                          value={nodeCodeInput}
+                          disabled={nodeFormSubmitting}
+                          onChange={(e) => setNodeCodeInput(e.target.value)}
+                        />
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <label htmlFor="remote-node-secret" className="remote-tab__urls-title">
+                          {t('remoteNodesSecretLabel')}
+                        </label>
+                        <input
+                          id="remote-node-secret"
+                          type="password"
+                          className="ui-field h-8 rounded-control w-full px-3 text-xs"
+                          placeholder={t('remoteNodesSecretPlaceholder')}
+                          value={nodeSecretInput}
+                          disabled={nodeFormSubmitting}
+                          onChange={(e) => setNodeSecretInput(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex flex-col gap-1">
+                      <label htmlFor="remote-node-base-url" className="remote-tab__urls-title">
+                        {t('remoteNodesBaseUrlLabel')}
+                      </label>
+                      <input
+                        id="remote-node-base-url"
+                        type="url"
+                        className="ui-field h-8 rounded-control w-full px-3 text-xs"
+                        placeholder={t('remoteNodesBaseUrlPlaceholder')}
+                        value={nodeBaseUrlInput}
+                        disabled={nodeFormSubmitting}
+                        onChange={(e) => setNodeBaseUrlInput(e.target.value)}
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <label htmlFor="remote-node-token" className="remote-tab__urls-title">
+                        {t('remoteNodesTokenLabel')}
+                      </label>
+                      <input
+                        id="remote-node-token"
+                        type="password"
+                        className="ui-field h-8 rounded-control w-full px-3 text-xs"
+                        placeholder={t('remoteNodesTokenPlaceholder')}
+                        value={nodeTokenInput}
+                        disabled={nodeFormSubmitting}
+                        onChange={(e) => setNodeTokenInput(e.target.value)}
+                      />
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  className="secondary-button remote-tab__btn"
+                  disabled={nodeFormSubmitting}
+                  onClick={resetRemoteNodeForm}
+                >
+                  {t('commonCancel')}
+                </button>
+                <button
+                  type="submit"
+                  className="primary-button remote-tab__btn"
+                  disabled={nodeFormSubmitting}
+                >
+                  {nodeFormSubmitting
+                    ? t('remoteNodesSubmitting')
+                    : nodeAuthMode === 'pair'
+                      ? t('remoteNodesPairSubmit')
+                      : t('remoteNodesTokenSubmit')}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {remoteNodes.length === 0 ? (
+            <div className="ui-card__row settings-row">
+              <div className="settings-row__copy">
+                <h3 className="settings-row__title">{t('remoteNodesEmptyTitle')}</h3>
+                <p>{t('remoteNodesEmptyDesc')}</p>
+              </div>
+            </div>
+          ) : (
+            remoteNodes.map((node) => {
+              const badge = formatRemoteNodeBadge(node.status, locale);
+              const isNodeConnected = node.status === 'connected';
+              const canDisconnectNode =
+                node.status === 'connected' ||
+                node.status === 'reconnecting' ||
+                node.status === 'connecting';
+              const isBusy = nodeBusyId === node.id;
+              const bootstrap = nodeBootstrapById[node.id];
+              const latencyMs = bootstrap?.latencyMs ?? node.latencyMs;
+              const hostLabel = bootstrap?.hostName ?? node.hostName;
+              const subtitle = hostLabel ? `${hostLabel} · ${node.baseUrl}` : node.baseUrl;
+              const workspaceCount = node.workspaceCount ?? bootstrap?.workspaceCount ?? null;
+              const agentCount = node.agentCount ?? bootstrap?.agentCount ?? null;
+              const liveRunCount = node.liveRunCount ?? bootstrap?.liveRunCount ?? null;
+              const pendingApprovalCount =
+                node.pendingApprovalCount ?? bootstrap?.pendingApprovalCount ?? null;
+              const hasLiveMetrics =
+                isNodeConnected &&
+                (workspaceCount != null ||
+                  agentCount != null ||
+                  liveRunCount != null ||
+                  pendingApprovalCount != null);
+              const lastSync = lastSyncByNodeId[node.id];
+              const syncSummary = lastSync ? summarizeConfigSyncResult(lastSync) : null;
+
+              return (
+                <div
+                  key={node.id}
+                  className="ui-card__row settings-row settings-row--stacked"
+                >
+                  <div className="flex items-start justify-between gap-4 w-full flex-wrap">
+                    <div className="settings-row__copy">
+                      <h3 className="settings-row__title remote-tab__device-title">
+                        <span>{node.name}</span>
+                        <span className="settings-badge" data-tone={badge.tone}>
+                          {badge.label}
+                        </span>
+                        {isNodeConnected && latencyMs != null && (
+                          <span className="settings-badge" data-tone="accent">
+                            {t('remoteNodesLatencyBadge', { ms: latencyMs })}
+                          </span>
+                        )}
+                      </h3>
+                      <p>{subtitle}</p>
+                      {node.lastSyncedAtUnixMs != null && (
+                        <p className="remote-tab__hint">
+                          {t('remoteNodesLastSynced', {
+                            time: formatLocaleDateTime(node.lastSyncedAtUnixMs, locale),
+                          })}
+                        </p>
+                      )}
+                      {node.lastError && <p data-tone="failed">{node.lastError}</p>}
+                    </div>
+                    <div className="settings-row__control">
+                      <button
+                        type="button"
+                        className="secondary-button remote-tab__btn"
+                        aria-label={t('remoteNodesOpenWorkspaceAria', { name: node.name })}
+                        onClick={() => openRemoteWorkspace({ nodeId: node.id })}
+                      >
+                        {t('remoteNodesOpenWorkspaceBtn')}
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary-button remote-tab__btn"
+                        disabled={Boolean(nodeBusyId)}
+                        aria-label={
+                          isNodeConnected
+                            ? t('remoteNodesRefreshAria', { name: node.name })
+                            : t('remoteNodesConnectAria', { name: node.name })
+                        }
+                        onClick={() => void handleConnectRemoteNode(node.id)}
+                      >
+                        {isBusy && nodeBusyAction === 'connect'
+                          ? t('remoteNodesConnectingBtn')
+                          : isNodeConnected
+                            ? t('remoteNodesRefreshBtn')
+                            : t('remoteNodesConnectBtn')}
+                      </button>
+                      {canDisconnectNode && (
+                        <button
+                          type="button"
+                          className="secondary-button remote-tab__btn"
+                          disabled={Boolean(nodeBusyId)}
+                          aria-label={t('remoteNodesDisconnectAria', { name: node.name })}
+                          onClick={() => void handleDisconnectRemoteNode(node.id)}
+                        >
+                          {isBusy && nodeBusyAction === 'disconnect'
+                            ? t('remoteNodesDisconnectingBtn')
+                            : t('remoteNodesDisconnectBtn')}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="danger-button remote-tab__btn"
+                        disabled={Boolean(nodeBusyId)}
+                        aria-label={t('remoteNodesRemoveAria', { name: node.name })}
+                        onClick={() => void handleRemoveRemoteNode(node.id)}
+                      >
+                        {isBusy && nodeBusyAction === 'remove'
+                          ? t('remoteNodesRemovingBtn')
+                          : t('remoteNodesRemoveBtn')}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 w-full flex-wrap pt-1">
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={Boolean(node.autoConnect)}
+                        aria-label={t('remoteNodesAutoConnectAria', { name: node.name })}
+                        className="ui-switch"
+                        disabled={Boolean(nodeBusyId)}
+                        onClick={() =>
+                          void handleToggleAutoConnectRemoteNode(node.id, !node.autoConnect)
+                        }
+                      >
+                        <span aria-hidden="true" className="ui-switch__knob" />
+                      </button>
+                      <div className="flex flex-col">
+                        <span className="text-xs font-medium">{t('remoteNodesAutoConnectLabel')}</span>
+                        <span className="remote-tab__hint">{t('remoteNodesAutoConnectDesc')}</span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="remote-tab__urls-title">{t('remoteNodesSyncConfigTitle')}</span>
+                      <button
+                        type="button"
+                        className="secondary-button remote-tab__copy-btn"
+                        disabled={Boolean(nodeBusyId)}
+                        aria-label={t('remoteNodesSyncMergeAria', { name: node.name })}
+                        onClick={() => void handleSyncRemoteNodeConfig(node.id, 'merge')}
+                      >
+                        {isBusy && nodeBusyAction === 'sync' && syncingDirection === 'merge'
+                          ? t('remoteNodesSyncingBtn')
+                          : t('remoteNodesSyncMergeBtn')}
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary-button remote-tab__copy-btn"
+                        disabled={Boolean(nodeBusyId)}
+                        aria-label={t('remoteNodesSyncPushAria', { name: node.name })}
+                        onClick={() => void handleSyncRemoteNodeConfig(node.id, 'push')}
+                      >
+                        {isBusy && nodeBusyAction === 'sync' && syncingDirection === 'push'
+                          ? t('remoteNodesSyncingBtn')
+                          : t('remoteNodesSyncPushBtn')}
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary-button remote-tab__copy-btn"
+                        disabled={Boolean(nodeBusyId)}
+                        aria-label={t('remoteNodesSyncPullAria', { name: node.name })}
+                        onClick={() => void handleSyncRemoteNodeConfig(node.id, 'pull')}
+                      >
+                        {isBusy && nodeBusyAction === 'sync' && syncingDirection === 'pull'
+                          ? t('remoteNodesSyncingBtn')
+                          : t('remoteNodesSyncPullBtn')}
+                      </button>
+                    </div>
+                  </div>
+
+                  {hasLiveMetrics && (
+                    <div
+                      className="remote-tab__callout rounded-control"
+                      data-testid={`remote-node-summary-${node.id}`}
+                    >
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        <div className="flex flex-col">
+                          <span className="remote-tab__hint">{t('remoteNodesSummaryWorkspaces')}</span>
+                          <strong className="text-xs">{workspaceCount ?? 0}</strong>
+                        </div>
+                        <div className="flex flex-col">
+                          <span className="remote-tab__hint">{t('remoteNodesSummaryAgents')}</span>
+                          <strong className="text-xs">{agentCount ?? 0}</strong>
+                        </div>
+                        <div className="flex flex-col">
+                          <span className="remote-tab__hint">{t('remoteNodesSummaryLiveRuns')}</span>
+                          <strong className="text-xs">{liveRunCount ?? 0}</strong>
+                        </div>
+                        <div className="flex flex-col">
+                          <span className="remote-tab__hint">{t('remoteNodesSummaryApprovals')}</span>
+                          <strong className="text-xs">{pendingApprovalCount ?? 0}</strong>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {lastSync && syncSummary && (
+                    <div
+                      className="remote-tab__callout rounded-control"
+                      role="status"
+                      data-testid={`remote-node-sync-feedback-${node.id}`}
+                    >
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-xs font-medium">
+                          {t('remoteNodesSyncFeedbackTitle', {
+                            direction: formatSyncDirectionLabel(lastSync.direction, locale),
+                            time: formatLocaleDateTime(lastSync.syncedAtUnixMs, locale),
+                          })}
+                        </span>
+                        {lastSync.dryRun && (
+                          <span className="settings-badge" data-tone="neutral">
+                            {t('remoteNodesSyncDryRunBadge')}
+                          </span>
+                        )}
+                      </div>
+                      <p className="remote-tab__hint">
+                        {t('remoteNodesSyncCounts', {
+                          agents: syncSummary.agents,
+                          playbooks: syncSummary.playbooks,
+                          campaigns: syncSummary.campaigns,
+                          preferences: syncSummary.preferences,
+                        })}
+                      </p>
+                      <p className="remote-tab__hint">
+                        {t('remoteNodesSyncSkippedSensitive', {
+                          count: lastSync.skippedSensitiveCount,
+                        })}
+                      </p>
+                      {lastSync.warnings.length > 0 && (
+                        <p className="remote-tab__hint" data-tone="warning">
+                          {lastSync.warnings.join(' · ')}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })
           )}
         </div>
       </section>

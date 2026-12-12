@@ -1,4 +1,5 @@
-import { invokeFlatCommand } from './core';
+import { listen } from '@tauri-apps/api/event';
+import { invokeFlatCommand, isTauriEnvironment } from './core';
 import type { ActionReceipt } from '../operator/contract';
 import type { DraftTaskProposal } from '../operator/voice/voiceSessionStore';
 
@@ -120,6 +121,86 @@ export type RemoteArgosTurnReplyPayload =
   | RemoteArgosTurnReplySuccess
   | RemoteArgosTurnReplyError;
 
+export type RemoteNodeStatus =
+  | 'disconnected'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'error';
+
+export interface RemoteNodeInfo {
+  id: string;
+  name: string;
+  baseUrl: string;
+  deviceId: string | null;
+  hostName: string | null;
+  protocol: string | null;
+  appVersion: string | null;
+  status: RemoteNodeStatus;
+  latencyMs: number | null;
+  lastConnectedAtUnixMs: number | null;
+  lastError: string | null;
+  hasToken: boolean;
+  autoConnect?: boolean;
+  workspaceCount?: number | null;
+  agentCount?: number | null;
+  liveRunCount?: number | null;
+  pendingApprovalCount?: number | null;
+  lastSyncedAtUnixMs?: number | null;
+}
+
+export type RemoteConfigSyncDirection = 'push' | 'pull' | 'merge';
+
+export interface ConfigSyncCounts {
+  agentsAdded: number;
+  agentsUpdated: number;
+  playbooksAdded: number;
+  playbooksUpdated: number;
+  campaignsAdded: number;
+  campaignsUpdated: number;
+  preferencesUpdated: number;
+}
+
+export interface RemoteNodeConfigSyncResult {
+  nodeId: string;
+  direction: RemoteConfigSyncDirection;
+  dryRun: boolean;
+  syncedAtUnixMs: number;
+  localApplied: ConfigSyncCounts | null;
+  remoteApplied: ConfigSyncCounts | null;
+  skippedSensitiveCount: number;
+  warnings: string[];
+}
+
+export interface RemoteNodeBootstrapResult {
+  node: RemoteNodeInfo;
+  latencyMs: number;
+  hostName: string | null;
+  appVersion: string | null;
+  protocol: string | null;
+  workspaceCount: number;
+  agentCount: number;
+  liveRunCount: number;
+  pendingApprovalCount: number;
+  workspaces: Array<{ id?: string; name?: string; path?: string }>;
+  agents: Array<{ id?: string; name?: string; role?: string }>;
+  liveRuns: Array<{ threadId?: string; title?: string; status?: string }>;
+}
+
+export interface AddRemoteNodeInput {
+  name: string;
+  baseUrl: string;
+  deviceToken: string;
+}
+
+export interface PairRemoteNodeInput {
+  name?: string;
+  pairingUri?: string;
+  baseUrl?: string;
+  code?: string;
+  secret?: string;
+}
+
 /**
  * Fetches the current configuration and live runtime state of the remote gateway.
  */
@@ -240,4 +321,544 @@ export async function replyRemoteProactiveResolve(
     requestId: trimmed,
     payload,
   });
+}
+
+function requireNonEmptyNodeId(nodeId: string, fnName: string): string {
+  const trimmed = nodeId.trim();
+  if (!trimmed) {
+    throw new Error(`[IPC] ${fnName} requires a non-empty nodeId.`);
+  }
+  return trimmed;
+}
+
+/**
+ * Lists all saved Bring-Your-Own (BYO) remote nodes configured on this desktop client.
+ */
+export async function listRemoteNodes(): Promise<RemoteNodeInfo[]> {
+  return invokeFlatCommand<RemoteNodeInfo[]>('remote_node_list');
+}
+
+/**
+ * Adds a BYO remote node profile using a user-supplied base URL and device token.
+ */
+export async function addRemoteNode(input: AddRemoteNodeInput): Promise<RemoteNodeInfo> {
+  return invokeFlatCommand<RemoteNodeInfo>('remote_node_add', {
+    name: input.name,
+    baseUrl: input.baseUrl,
+    deviceToken: input.deviceToken,
+  });
+}
+
+/**
+ * Pairs this desktop client with a BYO remote node using a pairing URI or code + secret.
+ */
+export async function pairRemoteNode(input: PairRemoteNodeInput): Promise<RemoteNodeInfo> {
+  return invokeFlatCommand<RemoteNodeInfo>('remote_node_pair', {
+    name: input.name,
+    pairingUri: input.pairingUri,
+    baseUrl: input.baseUrl,
+    code: input.code,
+    secret: input.secret,
+  });
+}
+
+/**
+ * Connects to a saved BYO remote node, verifies session health, and fetches its bootstrap summary.
+ */
+export async function connectRemoteNode(nodeId: string): Promise<RemoteNodeBootstrapResult> {
+  return invokeFlatCommand<RemoteNodeBootstrapResult>('remote_node_connect', {
+    nodeId: requireNonEmptyNodeId(nodeId, 'connectRemoteNode'),
+  });
+}
+
+/**
+ * Marks a saved BYO remote node as disconnected.
+ */
+export async function disconnectRemoteNode(nodeId: string): Promise<RemoteNodeInfo> {
+  return invokeFlatCommand<RemoteNodeInfo>('remote_node_disconnect', {
+    nodeId: requireNonEmptyNodeId(nodeId, 'disconnectRemoteNode'),
+  });
+}
+
+/**
+ * Removes a saved BYO remote node profile and returns the updated node list.
+ */
+export async function removeRemoteNode(nodeId: string): Promise<RemoteNodeInfo[]> {
+  return invokeFlatCommand<RemoteNodeInfo[]>('remote_node_remove', {
+    nodeId: requireNonEmptyNodeId(nodeId, 'removeRemoteNode'),
+  });
+}
+
+/**
+ * Fetches live workspace, agent, run, and approval counts from a connected remote node.
+ */
+export async function bootstrapRemoteNode(nodeId: string): Promise<RemoteNodeBootstrapResult> {
+  return invokeFlatCommand<RemoteNodeBootstrapResult>('remote_node_bootstrap', {
+    nodeId: requireNonEmptyNodeId(nodeId, 'bootstrapRemoteNode'),
+  });
+}
+
+export const REMOTE_NODES_CHANGED_EVENT = 'remote:nodes-changed';
+export const REMOTE_NODE_EVENT = 'remote:node-event';
+
+export interface RemoteNodeEventEnvelope {
+  nodeId: string;
+  event: string;
+  seq?: number | null;
+  ts?: number | null;
+  payload: Record<string, unknown>;
+}
+
+export interface RemoteWorkspaceInfo {
+  id: string;
+  name: string;
+  displayName?: string;
+  path?: string;
+  branch?: string;
+  defaultBranch?: string;
+}
+
+export interface RemoteAgentInfo {
+  id: string;
+  name: string;
+  engine?: string;
+  role?: string;
+  purpose?: string;
+  avatar?: string;
+}
+
+export interface RemoteLiveRunInfo {
+  threadId: string;
+  title?: string;
+  status?: string;
+  workspaceId?: string;
+  agentId?: string;
+  profileId?: string | null;
+  provider?: string;
+}
+
+export interface RemotePendingApprovalInfo {
+  threadId: string;
+  title: string;
+  profileId?: string | null;
+  approval: Record<string, unknown>;
+}
+
+export interface RemoteBootstrapPayload {
+  protocol: string;
+  locale?: string;
+  hostName: string;
+  appVersion: string;
+  workspaces: RemoteWorkspaceInfo[];
+  agents: RemoteAgentInfo[];
+  providerModels?: Record<string, unknown[]>;
+  liveRuns: RemoteLiveRunInfo[];
+  pendingApprovals: RemotePendingApprovalInfo[];
+}
+
+export interface RemoteThreadSummary {
+  id: string;
+  title: string;
+  workspaceId?: string;
+  profileId?: string | null;
+  provider?: string;
+  model?: string;
+  status?: string;
+  updatedAtUnixMs?: number;
+  unread?: boolean;
+  revision?: string | number | null;
+  itemCount?: number;
+  pendingApproval?: Record<string, unknown> | null;
+  changedFilesSummary?: Record<string, unknown> | null;
+}
+
+export interface RemoteThreadItem {
+  id: string;
+  role?: string;
+  type?: string;
+  kind?: string;
+  text?: string;
+  content?: string;
+  summary?: string;
+  status?: string;
+  toolName?: string;
+  createdAtUnixMs?: number;
+  [key: string]: unknown;
+}
+
+export interface RemoteThreadDetail {
+  id: string;
+  title?: string;
+  workspaceId?: string;
+  profileId?: string | null;
+  provider?: string;
+  model?: string;
+  status?: string;
+  running?: boolean;
+  revision?: string | number | null;
+  items: RemoteThreadItem[];
+  pendingApproval?: Record<string, unknown> | null;
+  truncated?: boolean;
+  totalItems?: number;
+}
+
+export type RemoteApprovalDecision =
+  | 'allowOnce'
+  | 'allowForSession'
+  | 'alwaysAllow'
+  | 'deny'
+  | 'denyAndStop';
+
+export interface RemoteWorkspaceBranchesResult {
+  current: string | null;
+  branches: string[];
+}
+
+export interface RemoteWorkspaceChangeEntry {
+  path: string;
+  status: string;
+  oldPath?: string | null;
+  staged?: boolean;
+  unstaged?: boolean;
+  untracked?: boolean;
+  additions?: number;
+  deletions?: number;
+}
+
+export interface RemoteWorkspaceChangesResult {
+  isRepo?: boolean;
+  branch?: string | null;
+  workspacePrefix?: string;
+  upstream?: { ahead: number; behind: number } | null;
+  entries?: RemoteWorkspaceChangeEntry[];
+  files?: RemoteWorkspaceChangeEntry[];
+  staged?: RemoteWorkspaceChangeEntry[];
+  unstaged?: RemoteWorkspaceChangeEntry[];
+  untracked?: RemoteWorkspaceChangeEntry[];
+}
+
+export interface RemoteWorkspaceFileDiffLine {
+  kind: string;
+  oldNumber?: number | null;
+  newNumber?: number | null;
+  text: string;
+}
+
+export interface RemoteWorkspaceFileDiffResult {
+  path?: string;
+  diff?: string;
+  patch?: string;
+  rawPatch?: string | null;
+  lines?: RemoteWorkspaceFileDiffLine[];
+  hunks?: unknown[];
+  binary?: boolean;
+  truncated?: boolean;
+}
+
+export interface RemoteThreadListResult {
+  summaries: RemoteThreadSummary[];
+  liveRuns: RemoteLiveRunInfo[];
+}
+
+export interface RemoteThreadSendResult {
+  schemaVersion?: number;
+  runId?: string;
+  thread?: RemoteThreadDetail;
+  clientMessageId?: string;
+}
+
+export interface RemoteThreadCancelResult {
+  ok: boolean;
+  threadId: string;
+}
+
+function requireNonEmptyParam(value: string, paramName: string, fnName: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    throw new Error(`[IPC] ${fnName} requires a non-empty ${paramName}.`);
+  }
+  return trimmed;
+}
+
+/**
+ * Invokes an operational `kite-remote/v1` RPC method multiplexed over a connected remote node session.
+ */
+export async function callRemoteNodeRpc<T = unknown>(
+  nodeId: string,
+  method: string,
+  params?: Record<string, unknown>
+): Promise<T> {
+  const trimmedNodeId = requireNonEmptyNodeId(nodeId, 'callRemoteNodeRpc');
+  const trimmedMethod = requireNonEmptyParam(method, 'method', 'callRemoteNodeRpc');
+  return invokeFlatCommand<T>('remote_node_rpc', {
+    nodeId: trimmedNodeId,
+    method: trimmedMethod,
+    params: params ?? {},
+  });
+}
+
+/**
+ * Fetches live bootstrap metadata (workspaces, agents, models, live runs, approvals) from a remote node.
+ */
+export async function remoteNodeBootstrap(nodeId: string): Promise<RemoteBootstrapPayload> {
+  return callRemoteNodeRpc<RemoteBootstrapPayload>(nodeId, 'system.bootstrap');
+}
+
+/**
+ * Lists thread summaries and live runs on a remote node, optionally filtered by workspace or agent.
+ */
+export async function remoteNodeListThreads(
+  nodeId: string,
+  params?: {
+    workspaceId?: string;
+    agentId?: string;
+    allAgents?: boolean;
+    includeArchived?: boolean;
+  }
+): Promise<RemoteThreadListResult> {
+  return callRemoteNodeRpc<RemoteThreadListResult>(nodeId, 'thread.list', params ?? {});
+}
+
+/**
+ * Loads a remote thread transcript and optionally subscribes to live push updates.
+ */
+export async function remoteNodeLoadThread(
+  nodeId: string,
+  threadId: string,
+  opts?: {
+    agentId?: string;
+    subscribe?: boolean;
+    tailItems?: number;
+    includeSubagentFiles?: boolean;
+  }
+): Promise<RemoteThreadDetail> {
+  const trimmedThreadId = requireNonEmptyParam(threadId, 'threadId', 'remoteNodeLoadThread');
+  return callRemoteNodeRpc<RemoteThreadDetail>(nodeId, 'thread.load', {
+    threadId: trimmedThreadId,
+    ...(opts ?? {}),
+  });
+}
+
+/**
+ * Creates a new general or agent thread on a remote node.
+ */
+export async function remoteNodeCreateThread(
+  nodeId: string,
+  params: {
+    kind: 'general' | 'agent';
+    workspaceId?: string;
+    provider?: string;
+    agentId?: string;
+    model?: string;
+    mode?: string;
+  }
+): Promise<RemoteThreadDetail> {
+  return callRemoteNodeRpc<RemoteThreadDetail>(nodeId, 'thread.create', params);
+}
+
+/**
+ * Sends a user prompt to a remote thread and starts or resumes execution.
+ */
+export async function remoteNodeSendMessage(
+  nodeId: string,
+  params: {
+    threadId: string;
+    prompt: string;
+    agentId?: string;
+    provider?: string;
+    model?: string;
+    mode?: string;
+    clientMessageId?: string;
+  }
+): Promise<RemoteThreadSendResult> {
+  const trimmedThreadId = requireNonEmptyParam(
+    params.threadId,
+    'threadId',
+    'remoteNodeSendMessage'
+  );
+  return callRemoteNodeRpc<RemoteThreadSendResult>(nodeId, 'thread.send', {
+    ...params,
+    threadId: trimmedThreadId,
+  });
+}
+
+/**
+ * Cancels an active turn on a remote thread.
+ */
+export async function remoteNodeCancelThread(
+  nodeId: string,
+  threadId: string,
+  agentId?: string
+): Promise<RemoteThreadCancelResult> {
+  const trimmedThreadId = requireNonEmptyParam(
+    threadId,
+    'threadId',
+    'remoteNodeCancelThread'
+  );
+  return callRemoteNodeRpc<RemoteThreadCancelResult>(nodeId, 'thread.cancel', {
+    threadId: trimmedThreadId,
+    ...(agentId ? { agentId } : {}),
+  });
+}
+
+/**
+ * Resolves a pending HITL approval request on a remote thread.
+ */
+export async function remoteNodeApprove(
+  nodeId: string,
+  params: {
+    threadId: string;
+    decision: RemoteApprovalDecision;
+    approvalId?: string;
+    requestId?: string;
+  }
+): Promise<RemoteThreadDetail> {
+  const trimmedThreadId = requireNonEmptyParam(params.threadId, 'threadId', 'remoteNodeApprove');
+  return callRemoteNodeRpc<RemoteThreadDetail>(nodeId, 'thread.approve', {
+    ...params,
+    threadId: trimmedThreadId,
+  });
+}
+
+/**
+ * Lists Git branches and active branch for a remote workspace.
+ */
+export async function remoteNodeWorkspaceBranches(
+  nodeId: string,
+  workspaceId: string
+): Promise<RemoteWorkspaceBranchesResult> {
+  const trimmedWorkspaceId = requireNonEmptyParam(
+    workspaceId,
+    'workspaceId',
+    'remoteNodeWorkspaceBranches'
+  );
+  return callRemoteNodeRpc<RemoteWorkspaceBranchesResult>(nodeId, 'workspace.branches', {
+    workspaceId: trimmedWorkspaceId,
+  });
+}
+
+/**
+ * Reads Git working-tree changes for a remote workspace.
+ */
+export async function remoteNodeWorkspaceChanges(
+  nodeId: string,
+  workspaceId: string
+): Promise<RemoteWorkspaceChangesResult> {
+  const trimmedWorkspaceId = requireNonEmptyParam(
+    workspaceId,
+    'workspaceId',
+    'remoteNodeWorkspaceChanges'
+  );
+  return callRemoteNodeRpc<RemoteWorkspaceChangesResult>(nodeId, 'workspace.changes', {
+    workspaceId: trimmedWorkspaceId,
+  });
+}
+
+/**
+ * Fetches unified diff details for a single changed or untracked file in a remote workspace.
+ */
+export async function remoteNodeFileDiff(
+  nodeId: string,
+  workspaceId: string,
+  path: string,
+  untracked?: boolean
+): Promise<RemoteWorkspaceFileDiffResult> {
+  const trimmedWorkspaceId = requireNonEmptyParam(
+    workspaceId,
+    'workspaceId',
+    'remoteNodeFileDiff'
+  );
+  const trimmedPath = requireNonEmptyParam(path, 'path', 'remoteNodeFileDiff');
+  return callRemoteNodeRpc<RemoteWorkspaceFileDiffResult>(nodeId, 'workspace.file_diff', {
+    workspaceId: trimmedWorkspaceId,
+    path: trimmedPath,
+    ...(untracked !== undefined ? { untracked } : {}),
+  });
+}
+
+/**
+ * Updates whether a remote node automatically connects and stays persistent on startup.
+ */
+export async function setRemoteNodeAutoConnect(
+  nodeId: string,
+  autoConnect: boolean
+): Promise<RemoteNodeInfo> {
+  return invokeFlatCommand<RemoteNodeInfo>('remote_node_set_auto_connect', {
+    nodeId: requireNonEmptyNodeId(nodeId, 'setRemoteNodeAutoConnect'),
+    autoConnect,
+  });
+}
+
+/**
+ * Synchronizes portable configuration (agents, playbooks, campaigns, preferences) with a remote node.
+ */
+export async function syncRemoteNodeConfig(
+  nodeId: string,
+  direction: RemoteConfigSyncDirection,
+  dryRun?: boolean
+): Promise<RemoteNodeConfigSyncResult> {
+  return invokeFlatCommand<RemoteNodeConfigSyncResult>('remote_node_sync_config', {
+    nodeId: requireNonEmptyNodeId(nodeId, 'syncRemoteNodeConfig'),
+    direction,
+    dryRun,
+  });
+}
+
+/**
+ * Subscribes to backend `remote:nodes-changed` push events inside Tauri.
+ * Returns a clean no-op unsubscriber outside Tauri (browser / Vitest).
+ */
+export async function onRemoteNodesChanged(
+  listener: (nodes: RemoteNodeInfo[]) => void
+): Promise<() => void> {
+  if (!isTauriEnvironment()) {
+    return () => {};
+  }
+  try {
+    return await listen<RemoteNodeInfo[]>(REMOTE_NODES_CHANGED_EVENT, (event) => {
+      if (Array.isArray(event.payload)) {
+        listener(event.payload);
+      }
+    });
+  } catch (err) {
+    console.warn('[IPC] Failed to subscribe to remote:nodes-changed:', err);
+    return () => {};
+  }
+}
+
+/**
+ * Subscribes to backend `remote:node-event` push frames forwarded from persistent remote WebSocket sessions.
+ * Returns a clean no-op unsubscriber outside Tauri (browser / Vitest).
+ */
+export async function onRemoteNodeEvent(
+  listener: (event: RemoteNodeEventEnvelope) => void
+): Promise<() => void> {
+  if (!isTauriEnvironment()) {
+    return () => {};
+  }
+  try {
+    return await listen<RemoteNodeEventEnvelope>(REMOTE_NODE_EVENT, (event) => {
+      const raw = event.payload;
+      if (
+        raw &&
+        typeof raw === 'object' &&
+        typeof raw.nodeId === 'string' &&
+        typeof raw.event === 'string'
+      ) {
+        listener({
+          nodeId: raw.nodeId,
+          event: raw.event,
+          seq: raw.seq ?? null,
+          ts: raw.ts ?? null,
+          payload:
+            raw.payload && typeof raw.payload === 'object' && !Array.isArray(raw.payload)
+              ? raw.payload
+              : {},
+        });
+      }
+    });
+  } catch (err) {
+    console.warn('[IPC] Failed to subscribe to remote:node-event:', err);
+    return () => {};
+  }
 }

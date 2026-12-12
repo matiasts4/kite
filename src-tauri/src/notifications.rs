@@ -1,12 +1,199 @@
 use crate::persist::{
-    agents, app_state_get, app_state_set_checked, body, notifications, persist, revision_counter,
-    routines, threads,
+    agents, app_state_get, app_state_set_checked, body, is_argos_primary_agent_id, notifications,
+    persist, revision_counter, routines, threads,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use uuid::Uuid;
 
 pub const KITE_APP_USER_MODEL_ID: &str = "dev.kite.code";
+pub const DEFAULT_NOW_PUSH_DAILY_CAP_PER_SOURCE: usize = 3;
+const MAX_TIER_LEDGER_ENTRIES: usize = 200;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationTier {
+    Silent,
+    Digest,
+    Now,
+}
+
+impl NotificationTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NotificationTier::Silent => "silent",
+            NotificationTier::Digest => "digest",
+            NotificationTier::Now => "now",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "silent" | "ledger" => NotificationTier::Silent,
+            "now" | "push" | "urgent" => NotificationTier::Now,
+            _ => NotificationTier::Digest,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TierRoutingOutcome {
+    pub requested_tier: NotificationTier,
+    pub effective_tier: NotificationTier,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downgraded_reason: Option<String>,
+    pub routed_to_argos: bool,
+    pub source_now_count_today: usize,
+    pub daily_cap: usize,
+}
+
+fn utc_day_key_from_ms(unix_ms: i64) -> String {
+    let secs = unix_ms.div_euclid(1000);
+    let days = secs.div_euclid(86_400);
+    // Howard Hinnant civil-from-days algorithm
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{year:04}-{m:02}-{d:02}")
+}
+
+#[derive(Debug, Default)]
+pub struct NowPushDailyTracker {
+    counts: HashMap<(String, String), usize>,
+}
+
+impl NowPushDailyTracker {
+    pub fn evaluate_and_record(
+        &mut self,
+        source_id: &str,
+        requested: NotificationTier,
+        now_unix_ms: i64,
+        daily_cap: usize,
+        is_argos_voice: bool,
+    ) -> TierRoutingOutcome {
+        let clean_source = source_id.trim();
+        let source_key = if clean_source.is_empty() {
+            "unknown".to_string()
+        } else {
+            clean_source.to_string()
+        };
+        let day_key = utc_day_key_from_ms(now_unix_ms);
+        let key = (day_key, source_key);
+        let current_count = *self.counts.get(&key).unwrap_or(&0);
+
+        match requested {
+            NotificationTier::Silent => TierRoutingOutcome {
+                requested_tier: requested,
+                effective_tier: NotificationTier::Silent,
+                downgraded_reason: None,
+                routed_to_argos: !is_argos_voice,
+                source_now_count_today: current_count,
+                daily_cap,
+            },
+            NotificationTier::Digest => TierRoutingOutcome {
+                requested_tier: requested,
+                effective_tier: NotificationTier::Digest,
+                downgraded_reason: None,
+                routed_to_argos: !is_argos_voice,
+                source_now_count_today: current_count,
+                daily_cap,
+            },
+            NotificationTier::Now => {
+                if !is_argos_voice {
+                    return TierRoutingOutcome {
+                        requested_tier: requested,
+                        effective_tier: NotificationTier::Digest,
+                        downgraded_reason: Some("single_voice_routed_to_argos".to_string()),
+                        routed_to_argos: true,
+                        source_now_count_today: current_count,
+                        daily_cap,
+                    };
+                }
+                if daily_cap == 0 || current_count >= daily_cap {
+                    return TierRoutingOutcome {
+                        requested_tier: requested,
+                        effective_tier: NotificationTier::Digest,
+                        downgraded_reason: Some("daily_now_cap_reached".to_string()),
+                        routed_to_argos: false,
+                        source_now_count_today: current_count,
+                        daily_cap,
+                    };
+                }
+                let next_count = current_count + 1;
+                self.counts.insert(key, next_count);
+                TierRoutingOutcome {
+                    requested_tier: requested,
+                    effective_tier: NotificationTier::Now,
+                    downgraded_reason: None,
+                    routed_to_argos: false,
+                    source_now_count_today: next_count,
+                    daily_cap,
+                }
+            }
+        }
+    }
+
+    pub fn count_for_source(&self, source_id: &str, now_unix_ms: i64) -> usize {
+        let day_key = utc_day_key_from_ms(now_unix_ms);
+        self.counts
+            .get(&(day_key, source_id.trim().to_string()))
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+fn now_push_tracker() -> &'static Mutex<NowPushDailyTracker> {
+    static CELL: OnceLock<Mutex<NowPushDailyTracker>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(NowPushDailyTracker::default()))
+}
+
+fn tier_ledger() -> &'static Mutex<Vec<Value>> {
+    static CELL: OnceLock<Mutex<Vec<Value>>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn record_notification_tier_ledger(entry: Value) {
+    if let Ok(mut ledger) = tier_ledger().lock() {
+        ledger.insert(0, entry);
+        if ledger.len() > MAX_TIER_LEDGER_ENTRIES {
+            ledger.truncate(MAX_TIER_LEDGER_ENTRIES);
+        }
+    }
+}
+
+pub fn list_notification_tier_ledger(limit: usize) -> Vec<Value> {
+    let Ok(ledger) = tier_ledger().lock() else {
+        return Vec::new();
+    };
+    if limit == 0 {
+        ledger.clone()
+    } else {
+        ledger.iter().take(limit).cloned().collect()
+    }
+}
+
+pub fn resolve_notification_tier_with_cap(
+    source_id: &str,
+    requested: NotificationTier,
+    now_unix_ms: i64,
+    daily_cap: usize,
+) -> TierRoutingOutcome {
+    let is_argos = is_argos_primary_agent_id(source_id);
+    now_push_tracker()
+        .lock()
+        .unwrap()
+        .evaluate_and_record(source_id, requested, now_unix_ms, daily_cap, is_argos)
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResolvedNotificationMeta {
@@ -1195,9 +1382,10 @@ pub fn upsert_campaign_lifecycle_notification(
 }
 
 /// Inserts or updates a deduplicated proactive agent notification (`agentSuggestion`,
-/// `needsInput`, etc.) targeting `agentChat` for `agent_id`, preserving unread/waiting
-/// items from truncation eviction and respecting `osNotificationsEnabled`.
-pub fn upsert_agent_proactive_notification(
+/// `needsInput`, etc.) targeting `agentChat` for `agent_id`, enforcing S2 notification tiers
+/// (`silent` = ledger only, `digest` = brief only, `now` = OS push capped per source daily)
+/// and single-voice routing through Argos.
+pub fn upsert_agent_proactive_notification_with_tier(
     dedup_key: &str,
     agent_id: &str,
     agent_name: &str,
@@ -1205,12 +1393,52 @@ pub fn upsert_agent_proactive_notification(
     title: &str,
     body_text: &str,
     waiting_for_input: bool,
-) -> Option<Value> {
+    requested_tier: NotificationTier,
+) -> (Option<Value>, TierRoutingOutcome) {
     let record_id = format!("agent_proactive_{event_kind}_{dedup_key}");
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
+    let now = now_ms();
+    let outcome = resolve_notification_tier_with_cap(
+        agent_id,
+        requested_tier,
+        now,
+        DEFAULT_NOW_PUSH_DAILY_CAP_PER_SOURCE,
+    );
+    let is_argos = is_argos_primary_agent_id(agent_id);
+
+    record_notification_tier_ledger(json!({
+        "id": record_id,
+        "sourceAgentId": agent_id,
+        "sourceAgentName": agent_name,
+        "eventKind": event_kind,
+        "title": title,
+        "body": body_text,
+        "waitingForInput": waiting_for_input,
+        "requestedTier": outcome.requested_tier.as_str(),
+        "effectiveTier": outcome.effective_tier.as_str(),
+        "downgradedReason": outcome.downgraded_reason,
+        "routedToArgos": outcome.routed_to_argos,
+        "createdAtUnixMs": now,
+    }));
+
+    if !is_argos && (!cfg!(test) || crate::persist::stores_initialized()) {
+        let _ = crate::argos_brief::route_proactive_item_to_argos(
+            crate::argos_brief::RouteProactiveItemInput {
+                source_agent_id: agent_id.to_string(),
+                source_agent_name: Some(agent_name.to_string()),
+                kind: event_kind.to_string(),
+                dedup_key: Some(dedup_key.to_string()),
+                title: title.to_string(),
+                body: body_text.to_string(),
+                tier: outcome.effective_tier.as_str().to_string(),
+                linked_thread_id: None,
+                linked_item_id: None,
+            },
+        );
+    }
+
+    if outcome.effective_tier == NotificationTier::Silent {
+        return (None, outcome);
+    }
 
     {
         let mut items = notifications().lock().unwrap();
@@ -1227,6 +1455,10 @@ pub fn upsert_agent_proactive_notification(
             existing["isRead"] = json!(false);
             existing["isWaitingForInput"] = json!(waiting_for_input);
             existing["resolution"] = Value::Null;
+            existing["tier"] = json!(outcome.effective_tier.as_str());
+            existing["requestedTier"] = json!(outcome.requested_tier.as_str());
+            existing["routedToArgos"] = json!(outcome.routed_to_argos);
+            existing["downgradedReason"] = json!(outcome.downgraded_reason);
         } else {
             items.insert(
                 0,
@@ -1246,6 +1478,10 @@ pub fn upsert_agent_proactive_notification(
                     "isRead": false,
                     "isWaitingForInput": waiting_for_input,
                     "resolution": Value::Null,
+                    "tier": outcome.effective_tier.as_str(),
+                    "requestedTier": outcome.requested_tier.as_str(),
+                    "routedToArgos": outcome.routed_to_argos,
+                    "downgradedReason": outcome.downgraded_reason,
                 }),
             );
         }
@@ -1256,18 +1492,50 @@ pub fn upsert_agent_proactive_notification(
     persist();
     emit_notifications_updated();
 
-    let os_enabled = {
-        let current = center().lock().unwrap();
-        current
-            .preferences
-            .get("osNotificationsEnabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-    };
-    if os_enabled {
-        let _ = send_os_notification(title, body_text, Some(&record_id), false);
+    if outcome.effective_tier == NotificationTier::Now {
+        let os_enabled = {
+            let current = center().lock().unwrap();
+            current
+                .preferences
+                .get("osNotificationsEnabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        };
+        if os_enabled {
+            let _ = send_os_notification(title, body_text, Some(&record_id), false);
+        }
     }
-    Some(snapshot)
+    (Some(snapshot), outcome)
+}
+
+/// Inserts or updates a deduplicated proactive agent notification (`agentSuggestion`,
+/// `needsInput`, etc.) targeting `agentChat` for `agent_id`, preserving unread/waiting
+/// items from truncation eviction and respecting `osNotificationsEnabled` and S2 single-voice tiers.
+pub fn upsert_agent_proactive_notification(
+    dedup_key: &str,
+    agent_id: &str,
+    agent_name: &str,
+    event_kind: &str,
+    title: &str,
+    body_text: &str,
+    waiting_for_input: bool,
+) -> Option<Value> {
+    let requested_tier = if waiting_for_input {
+        NotificationTier::Now
+    } else {
+        NotificationTier::Digest
+    };
+    upsert_agent_proactive_notification_with_tier(
+        dedup_key,
+        agent_id,
+        agent_name,
+        event_kind,
+        title,
+        body_text,
+        waiting_for_input,
+        requested_tier,
+    )
+    .0
 }
 
 pub fn notifications_mark_read_direct(request: Option<Value>) -> Value {
@@ -2156,5 +2424,128 @@ mod tests {
                 .any(|n| n.get("id").and_then(Value::as_str) == Some(record_id.as_str()))
         };
         assert!(items_snapshot, "unread proactive agent notification must be preserved from eviction");
+    }
+
+    #[test]
+    fn test_notification_tiers_daily_cap_and_single_voice_routing() {
+        let mut tracker = NowPushDailyTracker::default();
+        let day_1 = 1_765_500_000_000i64;
+        let next_day = day_1 + 86_400_000;
+
+        // 1. Non-Argos agent asking for Now is downgraded to Digest and routed to Argos.
+        let non_argos = tracker.evaluate_and_record(
+            "orion-agent",
+            NotificationTier::Now,
+            day_1,
+            DEFAULT_NOW_PUSH_DAILY_CAP_PER_SOURCE,
+            false,
+        );
+        assert_eq!(non_argos.effective_tier, NotificationTier::Digest);
+        assert!(non_argos.routed_to_argos);
+        assert_eq!(
+            non_argos.downgraded_reason.as_deref(),
+            Some("single_voice_routed_to_argos")
+        );
+
+        // 2. Argos gets up to daily cap (3) Now pushes per day, 4th downgrades to Digest.
+        for expected_count in 1..=3 {
+            let outcome = tracker.evaluate_and_record(
+                crate::persist::ARGOS_PRIMARY_AGENT_ID,
+                NotificationTier::Now,
+                day_1,
+                DEFAULT_NOW_PUSH_DAILY_CAP_PER_SOURCE,
+                true,
+            );
+            assert_eq!(outcome.effective_tier, NotificationTier::Now);
+            assert!(!outcome.routed_to_argos);
+            assert_eq!(outcome.downgraded_reason, None);
+            assert_eq!(outcome.source_now_count_today, expected_count);
+        }
+
+        let capped = tracker.evaluate_and_record(
+            crate::persist::ARGOS_PRIMARY_AGENT_ID,
+            NotificationTier::Now,
+            day_1,
+            DEFAULT_NOW_PUSH_DAILY_CAP_PER_SOURCE,
+            true,
+        );
+        assert_eq!(capped.effective_tier, NotificationTier::Digest);
+        assert_eq!(
+            capped.downgraded_reason.as_deref(),
+            Some("daily_now_cap_reached")
+        );
+        assert_eq!(capped.source_now_count_today, 3);
+
+        // 3. Daily cap resets on next UTC day.
+        let next_day_outcome = tracker.evaluate_and_record(
+            crate::persist::ARGOS_PRIMARY_AGENT_ID,
+            NotificationTier::Now,
+            next_day,
+            DEFAULT_NOW_PUSH_DAILY_CAP_PER_SOURCE,
+            true,
+        );
+        assert_eq!(next_day_outcome.effective_tier, NotificationTier::Now);
+        assert_eq!(next_day_outcome.source_now_count_today, 1);
+
+        // 4. Silent tier stays Silent (ledger only) and never consumes Now quota.
+        let silent = tracker.evaluate_and_record(
+            crate::persist::ARGOS_PRIMARY_AGENT_ID,
+            NotificationTier::Silent,
+            next_day,
+            DEFAULT_NOW_PUSH_DAILY_CAP_PER_SOURCE,
+            true,
+        );
+        assert_eq!(silent.effective_tier, NotificationTier::Silent);
+        assert_eq!(silent.source_now_count_today, 1);
+    }
+
+    #[test]
+    fn test_silent_tier_proactive_notification_writes_ledger_without_pushing_record() {
+        let _guard = center_test_lock().lock().unwrap();
+        let prev_os = center()
+            .lock()
+            .unwrap()
+            .preferences
+            .get("osNotificationsEnabled")
+            .cloned()
+            .unwrap_or(json!(false));
+        notifications_set_preferences_direct(Some(json!({
+            "osNotificationsEnabled": false
+        })));
+
+        let unique_key = format!("silent-test-{}", uuid::Uuid::new_v4().simple());
+        let record_id = format!("agent_proactive_agentHeartbeat_{unique_key}");
+
+        let (snap, outcome) = upsert_agent_proactive_notification_with_tier(
+            &unique_key,
+            crate::persist::ARGOS_PRIMARY_AGENT_ID,
+            "Argos",
+            "agentHeartbeat",
+            "Silent heartbeat",
+            "Nothing actionable",
+            false,
+            NotificationTier::Silent,
+        );
+        assert!(snap.is_none());
+        assert_eq!(outcome.effective_tier, NotificationTier::Silent);
+        assert!(
+            !notifications()
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|n| n.get("id").and_then(Value::as_str) == Some(record_id.as_str())),
+            "silent tier must not add a push notification record"
+        );
+        assert!(
+            list_notification_tier_ledger(25)
+                .iter()
+                .any(|entry| entry.get("id").and_then(Value::as_str) == Some(record_id.as_str())
+                    && entry.get("effectiveTier").and_then(Value::as_str) == Some("silent")),
+            "silent tier must be recorded in the tier ledger"
+        );
+
+        notifications_set_preferences_direct(Some(json!({
+            "osNotificationsEnabled": prev_os
+        })));
     }
 }

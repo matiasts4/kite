@@ -91,6 +91,7 @@ pub mod workspace_mods_ipc;
 pub mod host_events;
 pub mod headless_server;
 pub mod mandates;
+pub mod argos_brief;
 
 use logger::{log_fatal, log_trace};
 use tauri::Manager;
@@ -1370,6 +1371,12 @@ fn main() {
             mandates::classify_work_lane_cmd,
             mandates::get_free_lane_budget,
             mandates::set_free_lane_budget,
+            argos_brief::get_argos_brief,
+            argos_brief::batch_answer_argos_needs_you,
+            argos_brief::create_argos_reminder,
+            argos_brief::list_argos_reminders,
+            argos_brief::cancel_argos_reminder,
+            argos_brief::evaluate_due_argos_reminders,
         ]);
         let mut context = tauri::generate_context!();
         if cfg!(debug_assertions) {

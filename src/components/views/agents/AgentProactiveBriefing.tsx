@@ -2,12 +2,20 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowUpRight,
+  BellRing,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
+  Coins,
   FileCode2,
+  GitBranch,
+  Layers,
   PanelRight,
+  RotateCcw,
   ShieldAlert,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -22,9 +30,24 @@ import {
   listAgentSuggestions,
   type AgentSuggestion,
 } from '../../../lib/ipc/agentSuggestions';
+import {
+  batchAnswerArgosNeedsYou,
+  cancelArgosReminder,
+  createArgosReminder,
+  getArgosBrief,
+  isArgosPrimaryAgentId,
+  type ArgosBriefPeriod,
+  type ArgosBriefSnapshot,
+  type ArgosNeedsYouDecision,
+  type BatchDecisionInput,
+  type NotificationTier,
+  type ReminderKind,
+} from '../../../lib/ipc/argosBrief';
+import { undoAutonomousAction } from '../../../lib/ipc/chat';
 import { useMessages, type MessageParams } from '../../../lib/i18n';
 import { agentControlPanelMessages } from '../../../lib/i18n/messages/agentControlPanel';
 import './agent-hub.css';
+import './agent-briefing.css';
 
 type AgentControlPanelMessageKey = keyof typeof agentControlPanelMessages.en;
 type TranslateFn = (key: AgentControlPanelMessageKey, params?: MessageParams) => string;
@@ -85,9 +108,20 @@ export const AgentProactiveBriefing: React.FC<AgentProactiveBriefingProps> = ({
   inspectorVisible = false,
   onStartPrompt,
 }) => {
-  const { t } = useMessages(agentControlPanelMessages);
+  const { t, locale } = useMessages(agentControlPanelMessages);
+  const isEs = locale === 'es';
+  const isArgos = isArgosPrimaryAgentId(agentId) || agentName.trim().toLowerCase() === 'argos';
   const [needsYouItems, setNeedsYouItems] = useState<AgentWorkItem[]>([]);
   const [suggestions, setSuggestions] = useState<AgentSuggestion[]>([]);
+  const [argosBrief, setArgosBrief] = useState<ArgosBriefSnapshot | null>(null);
+  const [briefPeriod, setBriefPeriod] = useState<ArgosBriefPeriod>('on_demand');
+  const [batchSelections, setBatchSelections] = useState<Record<string, string>>({});
+  const [reminderKind, setReminderKind] = useState<ReminderKind>('time');
+  const [reminderTitle, setReminderTitle] = useState('');
+  const [reminderWhen, setReminderWhen] = useState('');
+  const [reminderTargetThread, setReminderTargetThread] = useState('');
+  const [reminderTier, setReminderTier] = useState<NotificationTier>('now');
+  const [showReminderComposer, setShowReminderComposer] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Active conversations stay non-obstructive by default (sleek 1-line micro-bar);
@@ -107,15 +141,20 @@ export const AgentProactiveBriefing: React.FC<AgentProactiveBriefingProps> = ({
   }, [hasChecked, isDraft]);
 
   const loadBriefing = useCallback(
-    async (silent = false) => {
+    async (silent = false, periodOverride?: ArgosBriefPeriod) => {
       if (!agentId) return;
       if (!silent) {
         setError(null);
       }
+      const activePeriod = periodOverride ?? briefPeriod;
       try {
-        const [itemsRes, suggestionsRes] = await Promise.all([
+        const [itemsRes, suggestionsRes, briefRes] = await Promise.all([
           listAgentWorkItems(agentId, 'needs_you'),
           listAgentSuggestions(agentId, 'pending'),
+          getArgosBrief({ period: activePeriod }).catch((err: unknown) => {
+            console.warn('[AgentProactiveBriefing] Failed to load Argos brief:', err);
+            return null;
+          }),
         ]);
         const nextItems = Array.isArray(itemsRes?.items)
           ? itemsRes.items.filter((item) => item.status === 'needs_you')
@@ -132,16 +171,34 @@ export const AgentProactiveBriefing: React.FC<AgentProactiveBriefingProps> = ({
           : [];
         setNeedsYouItems(nextItems);
         setSuggestions(nextSuggestions);
+        if (briefRes && typeof briefRes === 'object' && 'donePerAgent' in briefRes) {
+          setArgosBrief(briefRes);
+          setBatchSelections((prev) => {
+            const next: Record<string, string> = {};
+            for (const dec of briefRes.needsYouBatch ?? []) {
+              const existing = prev[dec.id];
+              const fallbackOpt =
+                dec.options.find((o) => o.recommended)?.id ?? dec.options[0]?.id ?? '';
+              if (existing || fallbackOpt) {
+                next[dec.id] = existing || fallbackOpt;
+              }
+            }
+            return next;
+          });
+        } else {
+          setArgosBrief(null);
+        }
       } catch (err: unknown) {
         console.warn('[AgentProactiveBriefing] Failed to load briefing:', err);
       }
     },
-    [agentId],
+    [agentId, briefPeriod],
   );
 
   useEffect(() => {
     setNeedsYouItems([]);
     setSuggestions([]);
+    setArgosBrief(null);
     setError(null);
     void loadBriefing();
   }, [loadBriefing]);
@@ -213,7 +270,21 @@ export const AgentProactiveBriefing: React.FC<AgentProactiveBriefingProps> = ({
     return cards;
   }, [sortedNeedsYou, suggestions]);
 
-  if (inspectorVisible || (needsYouItems.length === 0 && suggestions.length === 0)) {
+  const hasArgosBriefContent = Boolean(
+    argosBrief &&
+      (isArgos ||
+        argosBrief.donePerAgent.length > 0 ||
+        argosBrief.readyToReview.length > 0 ||
+        argosBrief.needsYouBatch.length > 0 ||
+        argosBrief.pendingItems.totalCount > 0 ||
+        argosBrief.reminders.length > 0 ||
+        argosBrief.costSpent.totalUsd > 0),
+  );
+
+  if (
+    inspectorVisible ||
+    (needsYouItems.length === 0 && suggestions.length === 0 && !hasArgosBriefContent)
+  ) {
     return null;
   }
 
@@ -241,7 +312,137 @@ export const AgentProactiveBriefing: React.FC<AgentProactiveBriefingProps> = ({
       }),
     );
   }
+  if (summaryParts.length === 0 && argosBrief) {
+    const doneTotal = argosBrief.donePerAgent.reduce((acc, g) => acc + g.totalDoneCount, 0);
+    const pendingTotal = argosBrief.pendingItems.totalCount;
+    summaryParts.push(isEs ? 'Resumen de Argos' : 'Argos brief');
+    if (doneTotal > 0) {
+      summaryParts.push(isEs ? `${doneTotal} completadas` : `${doneTotal} done`);
+    }
+    if (argosBrief.readyToReview.length > 0) {
+      summaryParts.push(
+        isEs
+          ? `${argosBrief.readyToReview.length} listas`
+          : `${argosBrief.readyToReview.length} ready`,
+      );
+    }
+    if (pendingTotal > 0) {
+      summaryParts.push(isEs ? `${pendingTotal} pendientes` : `${pendingTotal} pending`);
+    }
+  }
   const summaryLabel = summaryParts.join(' · ');
+
+  const handlePeriodChange = (nextPeriod: ArgosBriefPeriod) => {
+    setBriefPeriod(nextPeriod);
+    void loadBriefing(true, nextPeriod);
+  };
+
+  const handleUndoAction = async (
+    threadId: string,
+    entryId: string,
+    checkpointRef?: string | null,
+  ) => {
+    if (busyKey) return;
+    setBusyKey(`undo:${entryId}`);
+    setError(null);
+    try {
+      const res = await undoAutonomousAction(threadId, entryId, checkpointRef);
+      if (res && res.restored === false && res.error) {
+        setError(res.error);
+      }
+      await loadBriefing(true);
+    } catch (err: unknown) {
+      setError(formatBriefingError(err, t));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleBatchApply = async () => {
+    if (busyKey || !argosBrief || argosBrief.needsYouBatch.length === 0) return;
+    const decisions: BatchDecisionInput[] = argosBrief.needsYouBatch
+      .map((dec: ArgosNeedsYouDecision) => {
+        const selectedOption = batchSelections[dec.id];
+        if (!selectedOption) return null;
+        return {
+          agentId: dec.agentId,
+          itemId: dec.id,
+          expectedVersion: dec.version,
+          optionId: selectedOption,
+          resumeThread: true,
+        };
+      })
+      .filter((d): d is NonNullable<typeof d> => d !== null);
+
+    if (decisions.length === 0) return;
+    setBusyKey('batch-needs-you');
+    setError(null);
+    try {
+      const res = await batchAnswerArgosNeedsYou(decisions);
+      if (res.brief) {
+        setArgosBrief(res.brief);
+      } else {
+        await loadBriefing(true);
+      }
+      if (res.failedCount > 0) {
+        setError(
+          isEs
+            ? `${res.failedCount} decisiones no pudieron aplicarse.`
+            : `${res.failedCount} decision(s) could not be applied.`,
+        );
+      }
+    } catch (err: unknown) {
+      setError(formatBriefingError(err, t));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleCreateReminder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanTitle = reminderTitle.trim();
+    if (!cleanTitle || busyKey) return;
+    setBusyKey('create-reminder');
+    setError(null);
+    try {
+      await createArgosReminder({
+        ownerThreadId: agentId || 'argos-brief',
+        agentId,
+        kind: reminderKind,
+        title: cleanTitle,
+        message: cleanTitle,
+        tier: reminderTier,
+        when: reminderKind === 'time' ? reminderWhen.trim() || 'en 30 minutos' : undefined,
+        tzOffsetMinutes: -new Date().getTimezoneOffset(),
+        targetThreadId:
+          reminderKind === 'condition' ? reminderTargetThread.trim() || undefined : undefined,
+        conditionLabel: reminderKind === 'condition' ? cleanTitle : undefined,
+      });
+      setReminderTitle('');
+      setReminderWhen('');
+      setReminderTargetThread('');
+      setShowReminderComposer(false);
+      await loadBriefing(true);
+    } catch (err: unknown) {
+      setError(formatBriefingError(err, t));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleCancelReminder = async (reminderId: string) => {
+    if (busyKey) return;
+    setBusyKey(`cancel-rem:${reminderId}`);
+    setError(null);
+    try {
+      await cancelArgosReminder(reminderId);
+      await loadBriefing(true);
+    } catch (err: unknown) {
+      setError(formatBriefingError(err, t));
+    } finally {
+      setBusyKey(null);
+    }
+  };
 
   const topNeedsYou = sortedNeedsYou[0] ?? null;
   const topSuggestion = suggestions[0] ?? null;
@@ -621,6 +822,420 @@ export const AgentProactiveBriefing: React.FC<AgentProactiveBriefingProps> = ({
               </article>
             );
           })}
+
+          {argosBrief && hasArgosBriefContent && (
+            <div className="argos-brief" data-testid="argos-brief-panel">
+              <div className="argos-brief__header">
+                <div
+                  className="argos-brief__periods"
+                  role="group"
+                  aria-label={isEs ? 'Período del resumen' : 'Brief period'}
+                >
+                  {(
+                    [
+                      ['morning', isEs ? 'Mañana' : 'Morning'],
+                      ['evening', isEs ? 'Tarde/Noche' : 'Evening'],
+                      ['on_demand', isEs ? 'Ahora' : 'On demand'],
+                    ] as const
+                  ).map(([periodKey, label]) => (
+                    <button
+                      key={periodKey}
+                      type="button"
+                      data-testid={`argos-brief-period-${periodKey}`}
+                      className={`argos-brief__period-btn${
+                        briefPeriod === periodKey ? ' argos-brief__period-btn--active' : ''
+                      }`}
+                      onClick={() => handlePeriodChange(periodKey)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="argos-brief__cost-pill" data-testid="argos-brief-cost">
+                  <Coins size={12} aria-hidden="true" />
+                  <span>
+                    {isEs ? 'Costo:' : 'Spent:'}{' '}
+                    <strong>${argosBrief.costSpent.totalUsd.toFixed(2)}</strong>
+                  </span>
+                  <span>·</span>
+                  <span>
+                    {argosBrief.costSpent.totalTokens.toLocaleString()}{' '}
+                    {isEs ? 'tokens' : 'tokens'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="argos-brief__grid">
+                <article className="argos-brief__card" data-testid="argos-brief-done-per-agent">
+                  <div className="argos-brief__card-head">
+                    <h3 className="argos-brief__card-title">
+                      <CheckCircle2 size={13} aria-hidden="true" />
+                      <span>{isEs ? 'Qué hizo cada agente' : 'What each agent did'}</span>
+                    </h3>
+                    <span className="argos-brief__count-badge">
+                      {argosBrief.donePerAgent.reduce((acc, g) => acc + g.totalDoneCount, 0)}
+                    </span>
+                  </div>
+                  {argosBrief.donePerAgent.length === 0 ? (
+                    <p className="argos-brief__muted">
+                      {isEs
+                        ? 'Sin acciones completadas registradas.'
+                        : 'No completed actions recorded yet.'}
+                    </p>
+                  ) : (
+                    <div className="argos-brief__list">
+                      {argosBrief.donePerAgent.map((group) => (
+                        <div
+                          key={group.agentId}
+                          className="argos-brief__agent-group"
+                          data-testid={`argos-brief-agent-group-${group.agentId}`}
+                        >
+                          <div className="argos-brief__agent-head">
+                            <span>{group.agentName}</span>
+                            <span className="argos-brief__count-badge">{group.totalDoneCount}</span>
+                          </div>
+                          {group.completedItems.slice(0, 3).map((doneItem) => (
+                            <div key={doneItem.id} className="argos-brief__action-row">
+                              <span className="argos-brief__action-summary">{doneItem.title}</span>
+                            </div>
+                          ))}
+                          {group.autonomousActions.slice(0, 3).map((act) => (
+                            <div key={act.entryId} className="argos-brief__action-row">
+                              <div className="argos-brief__action-meta">
+                                <span className="argos-brief__action-summary">
+                                  {act.actionSummary}
+                                </span>
+                                <span className="argos-brief__action-why">
+                                  {act.why.decidingLabel}: {act.why.reason}
+                                </span>
+                              </div>
+                              {act.undoable && !act.undone && (
+                                <button
+                                  type="button"
+                                  className="argos-brief__mini-btn"
+                                  data-testid={`argos-brief-undo-${act.entryId}`}
+                                  disabled={busyKey === `undo:${act.entryId}`}
+                                  onClick={() =>
+                                    void handleUndoAction(
+                                      act.threadId,
+                                      act.entryId,
+                                      act.checkpointRef,
+                                    )
+                                  }
+                                >
+                                  <RotateCcw size={11} aria-hidden="true" />
+                                  <span>{isEs ? 'Deshacer' : 'Undo'}</span>
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </article>
+
+                <article className="argos-brief__card" data-testid="argos-brief-ready-review">
+                  <div className="argos-brief__card-head">
+                    <h3 className="argos-brief__card-title">
+                      <GitBranch size={13} aria-hidden="true" />
+                      <span>{isEs ? 'Listo para revisar' : 'Ready to review'}</span>
+                    </h3>
+                    <span className="argos-brief__count-badge">
+                      {argosBrief.readyToReview.length}
+                    </span>
+                  </div>
+                  {argosBrief.readyToReview.length === 0 ? (
+                    <p className="argos-brief__muted">
+                      {isEs
+                        ? 'No hay ramas o mandatos listos para revisar.'
+                        : 'No branches or mandates ready for review.'}
+                    </p>
+                  ) : (
+                    <ul className="argos-brief__list">
+                      {argosBrief.readyToReview.map((m) => (
+                        <li key={m.id} className="argos-brief__action-row">
+                          <div className="argos-brief__action-meta">
+                            <span className="argos-brief__action-summary">{m.title}</span>
+                            {m.worktreeBranch && (
+                              <code className="argos-brief__branch-tag">{m.worktreeBranch}</code>
+                            )}
+                          </div>
+                          <span className="argos-brief__muted">${m.spentUsd.toFixed(2)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </article>
+
+                <article className="argos-brief__card" data-testid="argos-brief-pending">
+                  <div className="argos-brief__card-head">
+                    <h3 className="argos-brief__card-title">
+                      <Layers size={13} aria-hidden="true" />
+                      <span>{isEs ? 'Pendientes consolidados' : 'Pending consolidated'}</span>
+                    </h3>
+                    <span className="argos-brief__count-badge">
+                      {argosBrief.pendingItems.totalCount}
+                    </span>
+                  </div>
+                  <div className="argos-brief__pending-pills">
+                    <span className="argos-brief__pending-chip">
+                      {isEs ? 'Tareas ODD:' : 'ODD tasks:'}{' '}
+                      {argosBrief.pendingItems.openOddTasks.length}
+                    </span>
+                    <span className="argos-brief__pending-chip">
+                      {isEs ? 'Requiere tu atención:' : 'Needs You:'}{' '}
+                      {argosBrief.pendingItems.openNeedsYouCount}
+                    </span>
+                    <span className="argos-brief__pending-chip">
+                      {isEs ? 'Ramas sin fusionar:' : 'Unmerged branches:'}{' '}
+                      {argosBrief.pendingItems.unmergedMandateBranches.length}
+                    </span>
+                    <span className="argos-brief__pending-chip">
+                      {isEs ? 'Repos con cambios:' : 'Dirty repos:'}{' '}
+                      {argosBrief.pendingItems.dirtyGitWorkspaces.length}
+                    </span>
+                  </div>
+                </article>
+
+                {argosBrief.needsYouBatch.length > 0 && (
+                  <article
+                    className="argos-brief__card argos-brief__card--wide"
+                    data-testid="argos-brief-batch-decisions"
+                  >
+                    <div className="argos-brief__card-head">
+                      <h3 className="argos-brief__card-title">
+                        <AlertCircle size={13} aria-hidden="true" />
+                        <span>
+                          {isEs ? 'Decisiones en lote (Needs You)' : 'Batch decisions (Needs You)'}
+                        </span>
+                      </h3>
+                      <button
+                        type="button"
+                        className="argos-brief__primary-btn"
+                        data-testid="argos-brief-batch-apply"
+                        disabled={busyKey === 'batch-needs-you'}
+                        onClick={() => void handleBatchApply()}
+                      >
+                        <span>
+                          {isEs
+                            ? `Aplicar decisiones (${argosBrief.needsYouBatch.length})`
+                            : `Apply decisions (${argosBrief.needsYouBatch.length})`}
+                        </span>
+                      </button>
+                    </div>
+                    <div className="argos-brief__list">
+                      {argosBrief.needsYouBatch.map((dec) => {
+                        const selectedOpt = batchSelections[dec.id] ?? '';
+                        return (
+                          <div
+                            key={dec.id}
+                            className="argos-brief__batch-row"
+                            data-testid={`argos-brief-batch-item-${dec.id}`}
+                          >
+                            <div className="argos-brief__batch-top">
+                              <span className="argos-brief__batch-title">{dec.title}</span>
+                              <span className="argos-brief__batch-agent">{dec.agentName}</span>
+                            </div>
+                            {dec.question && (
+                              <p className="argos-brief__muted">{dec.question}</p>
+                            )}
+                            {dec.options.length > 0 && (
+                              <div className="argos-brief__batch-options">
+                                {dec.options.map((opt) => (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    className={`argos-brief__option-chip${
+                                      selectedOpt === opt.id
+                                        ? ' argos-brief__option-chip--selected'
+                                        : ''
+                                    }`}
+                                    onClick={() =>
+                                      setBatchSelections((prev) => ({
+                                        ...prev,
+                                        [dec.id]: opt.id,
+                                      }))
+                                    }
+                                  >
+                                    {opt.label}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </article>
+                )}
+
+                <article
+                  className="argos-brief__card argos-brief__card--wide"
+                  data-testid="argos-brief-reminders"
+                >
+                  <div className="argos-brief__card-head">
+                    <h3 className="argos-brief__card-title">
+                      <BellRing size={13} aria-hidden="true" />
+                      <span>{isEs ? 'Recordatorios' : 'Reminders'}</span>
+                    </h3>
+                    <button
+                      type="button"
+                      className="argos-brief__mini-btn"
+                      data-testid="argos-brief-reminder-toggle"
+                      onClick={() => setShowReminderComposer((prev) => !prev)}
+                    >
+                      <Clock size={11} aria-hidden="true" />
+                      <span>
+                        {showReminderComposer
+                          ? isEs
+                            ? 'Cerrar'
+                            : 'Close'
+                          : isEs
+                            ? 'Nuevo recordatorio'
+                            : 'New reminder'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {showReminderComposer && (
+                    <form
+                      className="argos-brief__reminder-form"
+                      data-testid="argos-brief-reminder-form"
+                      onSubmit={(e) => void handleCreateReminder(e)}
+                    >
+                      <div className="argos-brief__reminder-row">
+                        <button
+                          type="button"
+                          data-testid="argos-reminder-kind-time"
+                          className={`argos-brief__option-chip${
+                            reminderKind === 'time' ? ' argos-brief__option-chip--selected' : ''
+                          }`}
+                          onClick={() => setReminderKind('time')}
+                        >
+                          {isEs ? 'Por tiempo' : 'Time-based'}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="argos-reminder-kind-condition"
+                          className={`argos-brief__option-chip${
+                            reminderKind === 'condition'
+                              ? ' argos-brief__option-chip--selected'
+                              : ''
+                          }`}
+                          onClick={() => setReminderKind('condition')}
+                        >
+                          {isEs ? 'Cuando termine hilo' : 'When thread finishes'}
+                        </button>
+                        {(
+                          [
+                            ['now', isEs ? 'Ahora' : 'Now'],
+                            ['digest', isEs ? 'Resumen' : 'Digest'],
+                            ['silent', isEs ? 'Silencioso' : 'Silent'],
+                          ] as const
+                        ).map(([tierVal, tierLabel]) => (
+                          <button
+                            key={tierVal}
+                            type="button"
+                            data-testid={`argos-reminder-tier-${tierVal}`}
+                            className={`argos-brief__option-chip${
+                              reminderTier === tierVal ? ' argos-brief__option-chip--selected' : ''
+                            }`}
+                            onClick={() => setReminderTier(tierVal)}
+                          >
+                            {tierLabel}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="argos-brief__reminder-row">
+                        <input
+                          type="text"
+                          className="argos-brief__input"
+                          data-testid="argos-reminder-title-input"
+                          placeholder={
+                            isEs
+                              ? '¿Qué quieres que te recuerde?'
+                              : 'What should Argos remind you about?'
+                          }
+                          value={reminderTitle}
+                          onChange={(e) => setReminderTitle(e.target.value)}
+                        />
+                        {reminderKind === 'time' ? (
+                          <input
+                            type="text"
+                            className="argos-brief__input"
+                            data-testid="argos-reminder-when-input"
+                            placeholder={
+                              isEs ? 'Ej: mañana a las 10 / en 30 min' : 'e.g. tomorrow at 10 / in 30m'
+                            }
+                            value={reminderWhen}
+                            onChange={(e) => setReminderWhen(e.target.value)}
+                          />
+                        ) : (
+                          <input
+                            type="text"
+                            className="argos-brief__input"
+                            data-testid="argos-reminder-thread-input"
+                            placeholder={
+                              isEs ? 'ID del hilo objetivo' : 'Target thread ID (e.g. thread-1)'
+                            }
+                            value={reminderTargetThread}
+                            onChange={(e) => setReminderTargetThread(e.target.value)}
+                          />
+                        )}
+                        <button
+                          type="submit"
+                          className="argos-brief__primary-btn"
+                          data-testid="argos-reminder-submit"
+                          disabled={!reminderTitle.trim() || busyKey === 'create-reminder'}
+                        >
+                          <span>{isEs ? 'Guardar' : 'Save'}</span>
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {argosBrief.reminders.length === 0 ? (
+                    <p className="argos-brief__muted">
+                      {isEs ? 'No hay recordatorios activos.' : 'No active reminders.'}
+                    </p>
+                  ) : (
+                    <ul className="argos-brief__list">
+                      {argosBrief.reminders.map((rem) => (
+                        <li
+                          key={rem.id}
+                          className="argos-brief__action-row"
+                          data-testid={`argos-reminder-row-${rem.id}`}
+                        >
+                          <div className="argos-brief__action-meta">
+                            <span className="argos-brief__action-summary">{rem.title}</span>
+                            <span className="argos-brief__action-why">
+                              {rem.kind} · {rem.status} · {rem.tier}
+                              {rem.conditionLabel ? ` · ${rem.conditionLabel}` : ''}
+                            </span>
+                          </div>
+                          {rem.status === 'pending' && (
+                            <button
+                              type="button"
+                              className="argos-brief__mini-btn"
+                              data-testid={`argos-reminder-cancel-${rem.id}`}
+                              disabled={busyKey === `cancel-rem:${rem.id}`}
+                              onClick={() => void handleCancelReminder(rem.id)}
+                            >
+                              <Trash2 size={11} aria-hidden="true" />
+                              <span>{isEs ? 'Cancelar' : 'Cancel'}</span>
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </article>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </section>

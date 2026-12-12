@@ -644,6 +644,167 @@ fn is_fast_local_readonly_git(cmd: &str) -> bool {
     }
 }
 
+/// Detect catastrophic build-cache sabotage commands before execution so `PreToolUse`
+/// can reject them immediately with an exact replacement hint instead of letting agents
+/// burn 15-40 minutes on cold Rust rebuilds or cache-fingerprint thrashing.
+pub fn detect_build_cache_violation(
+    command: &str,
+    env_has_shared_target: bool,
+    is_worker_mode: bool,
+) -> Option<(&'static str, String)> {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    // Exempt pure non-cargo commands (commit messages, search tools, git inspection) when not
+    // chained with another command, so mentioning `vcvars64.bat` or `cargo test --workspace`
+    // inside `git commit -m "..."` or `rg "..."` never triggers a false-positive deny.
+    let has_shell_chain = lower.contains("&&")
+        || lower.contains("||")
+        || lower.contains(';')
+        || lower.contains('\n');
+    if !has_shell_chain {
+        let mut head_tokens = lower.split_whitespace();
+        let first_tok = head_tokens.next().unwrap_or("");
+        let first_base = first_tok
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(first_tok)
+            .trim_end_matches(".exe");
+        let second_tok = head_tokens.next().unwrap_or("");
+        if matches!(first_base, "rg" | "grep" | "select-string" | "echo" | "write-output") {
+            return None;
+        }
+        if first_base == "git"
+            && matches!(
+                second_tok,
+                "commit" | "tag" | "log" | "grep" | "show" | "diff" | "status" | "branch"
+            )
+        {
+            return None;
+        }
+        // Also handle `git -C <dir> commit ...`
+        if first_base == "git"
+            && second_tok == "-c"
+            && head_tokens.nth(1).is_some_and(|sub| {
+                matches!(
+                    sub,
+                    "commit" | "tag" | "log" | "grep" | "show" | "diff" | "status" | "branch"
+                )
+            })
+        {
+            return None;
+        }
+    }
+    let invokes_cargo = lower.contains("cargo ")
+        || lower.starts_with("cargo\t")
+        || lower.ends_with(" cargo")
+        || lower == "cargo";
+    if !invokes_cargo {
+        return None;
+    }
+
+    // 1. Wrapping cargo with vcvars64.bat / vcvarsall.bat mutates PATH/LIB/INCLUDE and
+    // invalidates shared target cache fingerprints for ring/tauri/rusqlite across every call.
+    if lower.contains("vcvars64.bat")
+        || lower.contains("vcvarsall.bat")
+        || lower.contains("vsdevcmd.bat")
+    {
+        return Some((
+            "vcvars_cargo_poison",
+            "Blocked by kite-ctx build-cache guard: do NOT wrap cargo with vcvars64.bat/vcvarsall.bat \
+             (it mutates PATH/LIB/INCLUDE and forces full recompilation of ring/tauri/rusqlite on the shared cache). \
+             Use the tracked `.cargo/config.toml` (`rust-lld`) and run cargo directly with `BypassSandbox: true`."
+                .to_string(),
+        ));
+    }
+
+    // 2. Overriding CARGO_TARGET_DIR or passing --target-dir creates a cold 500-crate rebuild
+    // (15-40 min at CARGO_BUILD_JOBS=2) and leaks multi-GB directories inside worktrees/scratch.
+    let sets_target_env = lower.contains("cargo_target_dir=")
+        || lower.contains("cargo_target_dir =")
+        || lower.contains("env:cargo_target_dir");
+    let passes_target_flag = lower.contains("--target-dir ") || lower.contains("--target-dir=");
+    if (sets_target_env || passes_target_flag)
+        && (env_has_shared_target
+            || lower.contains("scratch")
+            || lower.contains("worktrees")
+            || lower.contains("$pwd")
+            || lower.contains("src-tauri/target")
+            || lower.contains("src-tauri\\target"))
+    {
+        return Some((
+            "cargo_target_dir_override",
+            "Blocked by kite-ctx build-cache guard: do NOT override `CARGO_TARGET_DIR` or pass `--target-dir` \
+             (triggers 15-40 min cold Rust rebuilds and disk bloat). Reuse the inherited warm shared \
+             `CARGO_TARGET_DIR` and run with `BypassSandbox: true` if sandbox access was denied."
+                .to_string(),
+        ));
+    }
+
+    // 3. `--no-default-features` on kite-code splits the Cargo feature hash unnecessarily.
+    if lower.contains("--no-default-features")
+        && (lower.contains("kite-code") || lower.contains("src-tauri/cargo.toml") || lower.contains("src-tauri\\cargo.toml"))
+    {
+        return Some((
+            "no_default_features_kite_code",
+            "Blocked by kite-ctx build-cache guard: do NOT pass `--no-default-features` on `kite-code` \
+             (default features are already `[]` so dev/test/E2E share one warm cache; release builds pass `--features custom-protocol`)."
+                .to_string(),
+        ));
+    }
+
+    // 4. Inside subagent/thread runs, forbid unfiltered `cargo test` or `--workspace` on kite-code.
+    if is_worker_mode && lower.contains("cargo test") {
+        let targets_workspace = lower.contains("--workspace") || lower.contains("--all-targets");
+        let targets_crate = lower.contains(" -p ")
+            || lower.contains(" --package ")
+            || lower.contains(" --package=");
+        let targets_bin = lower.contains(" --bin ") || lower.contains(" --bin=");
+        let targets_kite_repo = lower.contains("src-tauri/cargo.toml")
+            || lower.contains("src-tauri\\cargo.toml")
+            || lower.contains("kite-code");
+        if targets_workspace && targets_kite_repo {
+            return Some((
+                "monolith_workspace_cargo_test",
+                "Blocked by kite-ctx build-cache guard: do NOT run `cargo test --workspace` inside agent/worker runs. \
+                 Use `cargo check --manifest-path src-tauri/Cargo.toml --bins`, `cargo test --manifest-path src-tauri/Cargo.toml -p <crate>`, \
+                 or batched `--bin kite-code -- --test-threads=1 <mod1>:: <mod2>::`."
+                    .to_string(),
+            ));
+        }
+        if targets_kite_repo && !targets_crate && !targets_bin {
+            return Some((
+                "monolith_unfiltered_cargo_test",
+                "Blocked by kite-ctx build-cache guard: do NOT run unfiltered `cargo test` on the `kite-code` monolith. \
+                 Target `-p <crate>` for workspace crates or `--bin kite-code -- --test-threads=1 <module>::` for touched monolith modules."
+                    .to_string(),
+            ));
+        }
+    }
+
+    None
+}
+
+fn check_runtime_build_cache_violation(command: &str) -> Option<(&'static str, String)> {
+    if std::env::var("KITE_CTX_ALLOW_TARGET_OVERRIDE").ok().as_deref() == Some("1") {
+        return None;
+    }
+    let has_shared_target = std::env::var("CARGO_TARGET_DIR")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty());
+    let is_worker = std::env::var("KITE_THREAD_MODE").ok().as_deref() == Some("1")
+        || std::env::var("KITE_IS_SUBAGENT").ok().as_deref() == Some("1")
+        || std::env::var("KITE_SUBAGENT_ROLE")
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty())
+        || std::env::var("KITE_SWARM_MEMBER")
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty());
+    detect_build_cache_violation(command, has_shared_target, is_worker)
+}
+
 fn evaluate_antigravity_hook(parsed: &Value) -> Option<String> {
     evaluate_antigravity_hook_with_platform(parsed, cfg!(windows))
 }
@@ -662,6 +823,26 @@ fn evaluate_antigravity_hook_with_platform(parsed: &Value, is_windows: bool) -> 
     let Some(args) = tool_call.get("args") else {
         return Some(r#"{"decision":"allow"}"#.to_string());
     };
+    let (cmd_key, cmd_val) = if let Some(c) = args.get("CommandLine").and_then(Value::as_str) {
+        ("CommandLine", c)
+    } else if let Some(c) = args.get("command").and_then(Value::as_str) {
+        ("command", c)
+    } else {
+        return Some(r#"{"decision":"allow"}"#.to_string());
+    };
+
+    // Enforce build-cache sabotage guard BEFORE the Windows-sandbox early return so
+    // sandboxed agents attempting `vcvars64.bat` or `CARGO_TARGET_DIR` overrides are caught immediately.
+    if let Some((_code, reason)) = check_runtime_build_cache_violation(cmd_val) {
+        return Some(
+            json!({
+                "decision": "deny",
+                "reason": reason
+            })
+            .to_string(),
+        );
+    }
+
     // On Windows, Antigravity's default sandbox cannot access `%APPDATA%\Kite Code\bin\kite.exe`,
     // so rewriting sandboxed `run_command` calls to `kite ctx exec` breaks execution.
     if is_windows
@@ -670,13 +851,6 @@ fn evaluate_antigravity_hook_with_platform(parsed: &Value, is_windows: bool) -> 
     {
         return Some(r#"{"decision":"allow"}"#.to_string());
     }
-    let (cmd_key, cmd_val) = if let Some(c) = args.get("CommandLine").and_then(Value::as_str) {
-        ("CommandLine", c)
-    } else if let Some(c) = args.get("command").and_then(Value::as_str) {
-        ("command", c)
-    } else {
-        return Some(r#"{"decision":"allow"}"#.to_string());
-    };
 
     // Preserve fast locally allowlisted read-only git commands without adding rewrite overhead.
     if is_fast_local_readonly_git(cmd_val) {
@@ -716,6 +890,15 @@ fn evaluate_gemini_hook(parsed: &Value) -> Option<String> {
     let Some(cmd) = input.get("command").and_then(Value::as_str) else {
         return Some(r#"{"decision":"allow"}"#.to_string());
     };
+    if let Some((_code, reason)) = check_runtime_build_cache_violation(cmd) {
+        return Some(
+            json!({
+                "decision": "deny",
+                "reason": reason
+            })
+            .to_string(),
+        );
+    }
     let Some(rewritten) = rewrite_hook_command(cmd) else {
         return Some(r#"{"decision":"allow"}"#.to_string());
     };
@@ -741,6 +924,17 @@ fn evaluate_cursor_hook(parsed: &Value) -> Option<String> {
     let Some(cmd) = input.get("command").and_then(Value::as_str) else {
         return Some("{}".to_string());
     };
+    if let Some((_code, reason)) = check_runtime_build_cache_violation(cmd) {
+        return Some(
+            json!({
+                "continue": false,
+                "permission": "deny",
+                "user_message": reason,
+                "agent_message": reason
+            })
+            .to_string(),
+        );
+    }
     let Some(rewritten) = rewrite_hook_command(cmd) else {
         return Some("{}".to_string());
     };
@@ -769,6 +963,15 @@ fn evaluate_copilot_camel_hook(parsed: &Value) -> Option<String> {
     let raw_args = parsed.get("toolArgs").and_then(Value::as_str)?;
     let mut args_val: Value = serde_json::from_str(raw_args).ok()?;
     let cmd = args_val.get("command").and_then(Value::as_str)?;
+    if let Some((_code, reason)) = check_runtime_build_cache_violation(cmd) {
+        return Some(
+            json!({
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason
+            })
+            .to_string(),
+        );
+    }
     let rewritten = rewrite_hook_command(cmd)?;
     if let Some(obj) = args_val.as_object_mut() {
         obj.insert("command".to_string(), Value::String(rewritten));
@@ -793,6 +996,18 @@ fn evaluate_claude_or_codex_hook(parsed: &Value) -> Option<String> {
     }
     let input = parsed.get("tool_input")?;
     let cmd = input.get("command").and_then(Value::as_str)?;
+    if let Some((_code, reason)) = check_runtime_build_cache_violation(cmd) {
+        return Some(
+            json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": reason
+                }
+            })
+            .to_string(),
+        );
+    }
     let rewritten = rewrite_hook_command(cmd)?;
     let mut updated_input = input.clone();
     if let Some(obj) = updated_input.as_object_mut() {
@@ -3096,5 +3311,125 @@ mod tests {
         .unwrap();
         assert!(cop_val["hooks"]["PostToolUse"].is_array());
         assert!(cop_val["hooks"]["SessionEnd"].is_array());
+    }
+
+    #[test]
+    fn detect_build_cache_violation_blocks_vcvars_target_override_and_monolith_workspace_tests() {
+        // 1. vcvars64.bat around cargo is always blocked
+        let vcvars = detect_build_cache_violation(
+            r#"cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul && cargo test --manifest-path src-tauri/Cargo.toml -p kite-cli-core'"#,
+            true,
+            true,
+        );
+        assert_eq!(vcvars.as_ref().map(|(c, _)| *c), Some("vcvars_cargo_poison"));
+
+        // 2. CARGO_TARGET_DIR or --target-dir override is blocked
+        let target_env = detect_build_cache_violation(
+            r#"$env:CARGO_TARGET_DIR = "$PWD\src-tauri\target"; cargo test --manifest-path src-tauri/Cargo.toml -p kite-cli-core"#,
+            true,
+            true,
+        );
+        assert_eq!(
+            target_env.as_ref().map(|(c, _)| *c),
+            Some("cargo_target_dir_override")
+        );
+        let target_flag = detect_build_cache_violation(
+            "cargo check --manifest-path src-tauri/Cargo.toml --target-dir src-tauri/target --bins",
+            false,
+            true,
+        );
+        assert_eq!(
+            target_flag.as_ref().map(|(c, _)| *c),
+            Some("cargo_target_dir_override")
+        );
+
+        // 3. --no-default-features on kite-code is blocked
+        let no_def = detect_build_cache_violation(
+            "cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --bin kite-code chat::",
+            true,
+            true,
+        );
+        assert_eq!(
+            no_def.as_ref().map(|(c, _)| *c),
+            Some("no_default_features_kite_code")
+        );
+
+        // 4. Unfiltered monolith or --workspace cargo test inside worker mode is blocked
+        let ws = detect_build_cache_violation(
+            "cargo test --manifest-path src-tauri/Cargo.toml --workspace",
+            true,
+            true,
+        );
+        assert_eq!(
+            ws.as_ref().map(|(c, _)| *c),
+            Some("monolith_workspace_cargo_test")
+        );
+        let unfilt = detect_build_cache_violation(
+            "cargo test --manifest-path src-tauri/Cargo.toml",
+            true,
+            true,
+        );
+        assert_eq!(
+            unfilt.as_ref().map(|(c, _)| *c),
+            Some("monolith_unfiltered_cargo_test")
+        );
+
+        // 5. Targeted crate, --bins check, and scoped --bin kite-code tests are ALLOWED
+        assert!(detect_build_cache_violation(
+            "cargo check --manifest-path src-tauri/Cargo.toml --bins",
+            true,
+            true,
+        )
+        .is_none());
+        assert!(detect_build_cache_violation(
+            "cargo test --manifest-path src-tauri/Cargo.toml -p kite-ctx -p kite-cli-core",
+            true,
+            true,
+        )
+        .is_none());
+        assert!(detect_build_cache_violation(
+            "cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code -- --test-threads=1 chat::checkpoints::",
+            true,
+            true,
+        )
+        .is_none());
+
+        // 5b. Pure git commit messages / rg searches referencing banned patterns are ALLOWED
+        assert!(detect_build_cache_violation(
+            r#"git commit -m "fix(ctx): block vcvars64.bat and cargo test --workspace""#,
+            true,
+            true,
+        )
+        .is_none());
+        assert!(detect_build_cache_violation(
+            r#"git -C C:\repo commit -m "guard CARGO_TARGET_DIR= overrides for cargo check""#,
+            true,
+            true,
+        )
+        .is_none());
+        assert!(detect_build_cache_violation(
+            r#"rg "cargo test --workspace" src-tauri/crates/kite-ctx"#,
+            true,
+            true,
+        )
+        .is_none());
+
+        // 6. Antigravity PreToolUse denies vcvars64 even when BypassSandbox is false on Windows
+        let agy_payload = json!({
+            "toolCall": {
+                "name": "run_command",
+                "args": {
+                    "CommandLine": r#"cmd /c "call vcvars64.bat && cargo test -p kite-ctx""#,
+                    "BypassSandbox": false
+                }
+            }
+        });
+        let agy_out = evaluate_antigravity_hook_with_platform(&agy_payload, true).unwrap();
+        let agy_val: Value = serde_json::from_str(&agy_out).unwrap();
+        assert_eq!(agy_val["decision"], "deny");
+        assert!(agy_val["reason"]
+            .as_str()
+            .unwrap()
+            .contains("vcvars64.bat"));
     }
 }

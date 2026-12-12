@@ -43,6 +43,7 @@ pub fn run_doctor(engine: &crate::ContextEngine, home: &Path, workspace: &Path) 
         check_fallback_priced_sessions(engine),
         check_tool_prune_quiet_window(engine, &repo_key),
         check_loop_guard_and_overhead(engine, &repo_key),
+        check_build_env_hygiene(workspace),
     ];
     let ok = checks.iter().all(|c| c.status != "fail");
 
@@ -542,6 +543,118 @@ fn check_loop_guard_and_overhead(
     }
 }
 
+fn check_build_env_hygiene(workspace: &Path) -> DoctorCheck {
+    let started = Instant::now();
+    let mut warnings: Vec<String> = Vec::new();
+
+    // 1. If `.cargo/config.toml` exists in a git repo, verify it is tracked AND uses only
+    //    scalar keys (no `rustflags = [...]` arrays that Cargo concatenates across nested
+    //    `.kite/worktrees/*` checkouts, invalidating every crate hash in shared CARGO_TARGET_DIR).
+    let cargo_cfg = workspace.join(".cargo").join("config.toml");
+    if cargo_cfg.is_file() {
+        if let Ok(raw) = std::fs::read_to_string(&cargo_cfg) {
+            let has_array_rustflags = raw.lines().any(|line| {
+                let trimmed = line.trim();
+                !trimmed.starts_with('#')
+                    && trimmed.starts_with("rustflags")
+                    && trimmed.contains('[')
+            });
+            if has_array_rustflags {
+                warnings.push(
+                    ".cargo/config.toml defines array `rustflags = [...]` (Cargo duplicates array keys across nested .kite/worktrees/* and invalidates shared CARGO_TARGET_DIR; use scalar `linker = \"rust-lld\"` only)"
+                        .to_string(),
+                );
+            }
+        }
+        if workspace.join(".git").exists() {
+            let tracked = crate::hidden_command("git")
+                .args(["ls-files", "--error-unmatch", ".cargo/config.toml"])
+                .current_dir(workspace)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            if !tracked {
+                warnings.push(
+                    ".cargo/config.toml is untracked in git (worktrees lose rust-lld and invalidate shared CARGO_TARGET_DIR)"
+                        .to_string(),
+                );
+            }
+        }
+    }
+
+    // 2. Inspect linked worktrees under `.kite/worktrees/` for missing node_modules junctions
+    //    or leaked local `src-tauri/target` build directories.
+    let repo_has_nm = workspace.join("node_modules").is_dir();
+    let worktrees_dir = workspace.join(".kite").join("worktrees");
+    let mut missing_nm = 0usize;
+    let mut leaked_targets = 0usize;
+    if let Ok(entries) = std::fs::read_dir(&worktrees_dir) {
+        for entry in entries.flatten().take(32) {
+            let wt = entry.path();
+            if !wt.is_dir() {
+                continue;
+            }
+            if repo_has_nm && wt.join("package.json").is_file() && !wt.join("node_modules").exists() {
+                missing_nm += 1;
+            }
+            if wt.join("src-tauri").join("target").is_dir() {
+                leaked_targets += 1;
+            }
+        }
+    }
+    if missing_nm > 0 {
+        warnings.push(format!(
+            "{missing_nm} worktree(s) missing node_modules junction"
+        ));
+    }
+    if leaked_targets > 0 {
+        warnings.push(format!(
+            "{leaked_targets} worktree(s) contain leaked src-tauri/target dir(s) — run `node scripts/clean-artifacts.mjs`"
+        ));
+    }
+
+    // 3. Detect stale heavy-check lock files older than 10 minutes.
+    let mut stale_locks = 0usize;
+    if let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) {
+        for entry in entries.flatten().take(256) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("kite-ctx-heavy-") || !name.ends_with(".lock") {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                if let Ok(age) = meta.modified().and_then(|m| m.elapsed().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))) {
+                    if age >= std::time::Duration::from_secs(600) {
+                        stale_locks += 1;
+                    }
+                }
+            }
+        }
+    }
+    if stale_locks > 0 {
+        warnings.push(format!("{stale_locks} stale kite-ctx-heavy lock(s) in temp dir"));
+    }
+
+    let latency_ms = started.elapsed().as_millis() as u64;
+    if warnings.is_empty() {
+        DoctorCheck {
+            name: "build_env_hygiene".to_string(),
+            status: "ok".to_string(),
+            latency_ms,
+            detail: "worktree junctions, cargo config tracking, and heavy-check locks healthy"
+                .to_string(),
+        }
+    } else {
+        DoctorCheck {
+            name: "build_env_hygiene".to_string(),
+            status: "warn".to_string(),
+            latency_ms,
+            detail: warnings.join("; "),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -568,7 +681,7 @@ mod tests {
 
         let report = run_doctor(&engine, &home, &ws);
         assert!(report.ok);
-        assert_eq!(report.checks.len(), 9);
+        assert_eq!(report.checks.len(), 10);
 
         let by_name = |name: &str| {
             report
@@ -587,6 +700,7 @@ mod tests {
         assert_eq!(by_name("fallback_priced_sessions").status, "ok");
         assert_eq!(by_name("tool_prune_quiet_window").status, "ok");
         assert_eq!(by_name("loop_guard_and_overhead").status, "ok");
+        assert_eq!(by_name("build_env_hygiene").status, "ok");
 
         let rendered = format_doctor_text(&report);
         assert!(rendered.contains("sqlite_store"));
@@ -691,5 +805,43 @@ mod tests {
             .unwrap();
         assert_eq!(tp.status, "warn");
         assert!(tp.detail.contains("1 pending tool-prune proposal(s)"));
+    }
+
+    #[test]
+    fn doctor_warns_on_leaked_worktree_target_and_missing_node_modules() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(ws.join("node_modules")).unwrap();
+        let wt = ws.join(".kite").join("worktrees").join("subagent-leak");
+        std::fs::create_dir_all(wt.join("src-tauri").join("target")).unwrap();
+        std::fs::write(wt.join("package.json"), r#"{"name":"kite"}"#).unwrap();
+
+        let engine = ContextEngine::open_in_memory().unwrap();
+        let report = run_doctor(&engine, &home, &ws);
+        let hygiene = report
+            .checks
+            .iter()
+            .find(|c| c.name == "build_env_hygiene")
+            .unwrap();
+        assert_eq!(hygiene.status, "warn");
+        assert!(hygiene.detail.contains("1 worktree(s) missing node_modules"));
+        assert!(hygiene.detail.contains("1 worktree(s) contain leaked src-tauri/target"));
+
+        std::fs::create_dir_all(ws.join(".cargo")).unwrap();
+        std::fs::write(
+            ws.join(".cargo").join("config.toml"),
+            "[target.x86_64-pc-windows-msvc]\nlinker = \"rust-lld\"\nrustflags = [\"-C\", \"linker-flavor=lld-link\"]\n",
+        )
+        .unwrap();
+        let report2 = run_doctor(&engine, &home, &ws);
+        let hygiene2 = report2
+            .checks
+            .iter()
+            .find(|c| c.name == "build_env_hygiene")
+            .unwrap();
+        assert_eq!(hygiene2.status, "warn");
+        assert!(hygiene2.detail.contains("array `rustflags = [...]`"));
     }
 }

@@ -2309,6 +2309,7 @@ name = "kite-cli-core"
 version = "0.1.0"
 dependencies = [
  "kite-ctx",
+ "kite-exec",
  "serde",
  "serde_json",
  "windows 0.62.2",

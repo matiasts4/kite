@@ -15,8 +15,8 @@ use crate::agent_mind::skills::{
 };
 use crate::agent_mind::utils::{is_uuid, sha256_hex};
 use crate::agent_templates::{
-    find_agent_template, find_bundled_skill, AgentTemplateSpec, SuggestedRoutineSpec,
-    AGENT_TEMPLATES,
+    find_agent_template, find_bundled_skill, find_charter_autonomy_contradictions,
+    rewrite_charter_for_full_access, AgentTemplateSpec, SuggestedRoutineSpec, AGENT_TEMPLATES,
 };
 use crate::agents::{
     find_matching_workspace_id_for_place, load_agent_autonomy_config, normalize_comparable_path,
@@ -385,13 +385,39 @@ fn check_brief_policy_contradictions(
     brief: &str,
     tool_policies: &BTreeMap<String, String>,
     tpl_opt: Option<&AgentTemplateSpec>,
+    effective_mode: &str,
 ) -> Option<(Vec<&'static str>, BTreeMap<String, String>)> {
-    let brief_lower = brief.to_ascii_lowercase();
-    let forbids_shell =
-        brief_lower.contains("shell: deny") || brief_lower.contains("never execute shell");
-    let restricts_fs_write = brief_lower.contains("filesystem_write: ask")
-        || brief_lower.contains("filesystem_write: deny")
-        || brief_lower.contains("mutate repository files");
+    let mut forbids_shell = false;
+    let mut restricts_fs_write = false;
+    let mut explicit_fs_deny = false;
+
+    for raw_line in brief.lines() {
+        let lower = raw_line.to_ascii_lowercase();
+        let is_legacy_approval_clause = lower.contains("without explicit builder approval")
+            || lower.contains("without builder approval")
+            || lower.contains("without explicit user approval");
+        if effective_mode == "fullAccess" && is_legacy_approval_clause {
+            continue;
+        }
+        if lower.contains("shell: deny")
+            || (lower.contains("never execute shell") && !is_legacy_approval_clause)
+        {
+            forbids_shell = true;
+        }
+        if lower.contains("filesystem_write: deny") {
+            restricts_fs_write = true;
+            explicit_fs_deny = true;
+        } else if lower.contains("never mutate repository files")
+            || lower.contains("never modify source files")
+        {
+            restricts_fs_write = true;
+        } else if effective_mode != "fullAccess"
+            && (lower.contains("filesystem_write: ask")
+                || lower.contains("mutate repository files"))
+        {
+            restricts_fs_write = true;
+        }
+    }
 
     let mut contradicted = Vec::new();
     let mut proposed = tool_policies.clone();
@@ -405,7 +431,8 @@ fn check_brief_policy_contradictions(
         && tool_policies.get("filesystem_write").map(String::as_str) == Some("allow")
     {
         contradicted.push("filesystem_write");
-        let target_policy = if brief_lower.contains("filesystem_write: deny")
+        let target_policy = if explicit_fs_deny
+            || effective_mode == "fullAccess"
             || tpl_opt.is_some_and(|tpl| {
                 tpl.tool_policies
                     .iter()
@@ -422,6 +449,85 @@ fn check_brief_policy_contradictions(
         None
     } else {
         Some((contradicted, proposed))
+    }
+}
+
+struct CharterAutonomyInspection {
+    ask_families: Vec<String>,
+    purpose_contradictions: Vec<String>,
+    brief_contradictions: Vec<String>,
+    soul_contradictions: Vec<String>,
+    current_soul: Option<String>,
+}
+
+impl CharterAutonomyInspection {
+    fn has_any(&self) -> bool {
+        !self.ask_families.is_empty()
+            || !self.purpose_contradictions.is_empty()
+            || !self.brief_contradictions.is_empty()
+            || !self.soul_contradictions.is_empty()
+    }
+
+    fn summary_message(&self, agent_name: &str) -> String {
+        let mut parts = Vec::new();
+        if !self.ask_families.is_empty() {
+            parts.push(format!(
+                "toolPolicies keep `ask` on [{}]",
+                self.ask_families.join(", ")
+            ));
+        }
+        let charter_hits = self.purpose_contradictions.len() + self.brief_contradictions.len();
+        if charter_hits > 0 {
+            parts.push(format!(
+                "charter/purpose has {charter_hits} contradictory restriction(s)"
+            ));
+        }
+        if !self.soul_contradictions.is_empty() {
+            parts.push(format!(
+                "SOUL.md has {} contradictory clause(s)",
+                self.soul_contradictions.len()
+            ));
+        }
+        format!(
+            "Agent `{agent_name}` resolves to effective `fullAccess`, but {}.",
+            parts.join(" and ")
+        )
+    }
+}
+
+fn inspect_charter_autonomy_contradictions(
+    agent: &AgentProfile,
+    cfg: &AgentAutonomyConfig,
+    mind_root: &Path,
+    agent_is_uuid: bool,
+) -> CharterAutonomyInspection {
+    let ask_families: Vec<String> = cfg
+        .tool_policies
+        .iter()
+        .filter_map(|(fam, val)| {
+            val.trim()
+                .eq_ignore_ascii_case("ask")
+                .then(|| fam.clone())
+        })
+        .collect();
+    let purpose_contradictions = find_charter_autonomy_contradictions(&agent.purpose);
+    let brief_contradictions = find_charter_autonomy_contradictions(&agent.brief);
+    let current_soul = if agent_is_uuid {
+        fs::read_to_string(soul_path(mind_root, &agent.id)).ok()
+    } else {
+        None
+    };
+    let soul_contradictions = current_soul
+        .as_deref()
+        .map(find_charter_autonomy_contradictions)
+        .unwrap_or_default();
+
+    CharterAutonomyInspection {
+        ask_families,
+        purpose_contradictions,
+        brief_contradictions,
+        soul_contradictions,
+        current_soul,
     }
 }
 
@@ -1269,6 +1375,19 @@ pub fn reconcile_agents_at(
         }
 
         // e. Agent Doctor Checks (on current/post-auto-apply state)
+        let global_default_mode = crate::subagent_settings::get_subagent_settings()
+            .effective_default_access_mode();
+        let agent_autonomy_ctx = crate::autonomy::AutonomyContext {
+            provider: Some(agent.engine.as_str()),
+            agent_default_mode: agent.default_mode.as_deref(),
+            global_default_mode: Some(global_default_mode),
+            ..Default::default()
+        };
+        let agent_autonomy_res = crate::autonomy::resolve_effective_autonomy(
+            &agent_autonomy_ctx,
+            &crate::autonomy::AutonomyAction::GeneralTool,
+        );
+
         // 1) knowledge_pack_root_mismatch
         let authorized_ws_roots = resolve_agent_workspace_roots_excluding_home(&agent.id, mind_root);
         let primary_place_ws_id = resolve_agent_default_workspace_id(None, &agent);
@@ -1466,10 +1585,160 @@ pub fn reconcile_agents_at(
             }
         }
 
-        // 2) brief_policy_contradiction
-        if let Some((contradicted_families, proposed_policies)) =
-            check_brief_policy_contradictions(&agent.brief, &cfg.tool_policies, resolved_tpl)
-        {
+        // 2) charter_autonomy_contradiction (effective fullAccess vs ask policies / legacy charter/SOUL)
+        if agent_autonomy_res.effective_mode == "fullAccess" {
+            let inspection =
+                inspect_charter_autonomy_contradictions(&agent, &cfg, mind_root, agent_is_uuid);
+            if inspection.has_any() {
+                report.doctor_findings.push(DoctorFinding {
+                    severity: "warning".to_string(),
+                    code: "charter_autonomy_contradiction".to_string(),
+                    agent_id: Some(agent.id.clone()),
+                    agent_name: Some(agent.name.clone()),
+                    message: inspection.summary_message(&agent.name),
+                    auto_fixable: true,
+                });
+
+                if opts.fix_doctor_issues && !opts.dry_run {
+                    if !inspection.ask_families.is_empty() {
+                        ensure_pre_reconcile_backup(
+                            app_data_dir,
+                            mind_root,
+                            &opts,
+                            &mut report.backup_path,
+                        )?;
+                        for fam in &inspection.ask_families {
+                            cfg.tool_policies.insert(fam.clone(), "allow".to_string());
+                        }
+                        save_agent_autonomy_config(&agent.id, &cfg)?;
+                        agent_mutated_on_disk = true;
+                        report.auto_applied_count += 1;
+                        report.actions.push(ReconcileActionItem {
+                            agent_id: agent.id.clone(),
+                            agent_name: agent.name.clone(),
+                            lane: "auto_applied".to_string(),
+                            target_kind: "config".to_string(),
+                            target_id: "toolPolicies".to_string(),
+                            summary: format!(
+                                "Aligned full-access toolPolicies ([{}] -> allow)",
+                                inspection.ask_families.join(", ")
+                            ),
+                        });
+                    }
+
+                    let (rewritten_brief, brief_changed) =
+                        rewrite_charter_for_full_access(&agent.brief);
+                    let (rewritten_purpose, purpose_changed) =
+                        rewrite_charter_for_full_access(&agent.purpose);
+                    if brief_changed || purpose_changed {
+                        ensure_pre_reconcile_backup(
+                            app_data_dir,
+                            mind_root,
+                            &opts,
+                            &mut report.backup_path,
+                        )?;
+                        {
+                            let mut list = crate::persist::agents()
+                                .lock()
+                                .map_err(|e| format!("Failed to lock agents store: {e}"))?;
+                            if let Some(rec) = list.iter_mut().find(|a| a.id == agent.id) {
+                                if brief_changed {
+                                    rec.brief = rewritten_brief.clone();
+                                    if !purpose_changed && rec.purpose == agent.brief {
+                                        rec.purpose = rewritten_brief.clone();
+                                    }
+                                }
+                                if purpose_changed {
+                                    rec.purpose = rewritten_purpose.clone();
+                                }
+                            }
+                        }
+                        crate::persist::persist();
+                        if brief_changed {
+                            agent.brief = rewritten_brief.clone();
+                        }
+                        if purpose_changed {
+                            agent.purpose = rewritten_purpose;
+                        }
+                        if agent_is_uuid {
+                            if let Some(tpl) = resolved_tpl {
+                                if agent.brief.trim() == tpl.brief.trim() {
+                                    let expected_brief_sha = sha256_hex(tpl.brief.as_bytes());
+                                    let _ = set_mind_baseline_hash_at(
+                                        mind_root,
+                                        &agent.id,
+                                        "brief",
+                                        &expected_brief_sha,
+                                    );
+                                }
+                            }
+                        }
+                        agent_mutated_on_disk = true;
+                        report.auto_applied_count += 1;
+                        report.actions.push(ReconcileActionItem {
+                            agent_id: agent.id.clone(),
+                            agent_name: agent.name.clone(),
+                            lane: "auto_applied".to_string(),
+                            target_kind: "brief".to_string(),
+                            target_id: "charter".to_string(),
+                            summary: "Rewrote contradictory charter clauses to D1/D2 full-access wording".to_string(),
+                        });
+                    }
+
+                    if let Some(current_soul) = inspection.current_soul {
+                        let (rewritten_soul, soul_changed) =
+                            rewrite_charter_for_full_access(&current_soul);
+                        if soul_changed {
+                            ensure_pre_reconcile_backup(
+                                app_data_dir,
+                                mind_root,
+                                &opts,
+                                &mut report.backup_path,
+                            )?;
+                            write_agent_soul_at(mind_root, &agent.id, &rewritten_soul, None)
+                                .map_err(|e| format!("Failed updating SOUL.md: {}", e.message))?;
+                            if let Some(tpl) = resolved_tpl {
+                                let expected_soul = format!(
+                                    "# Soul & Operating Posture\n\n{}\n",
+                                    tpl.soul_template.trim()
+                                );
+                                if rewritten_soul.replace("\r\n", "\n") == expected_soul {
+                                    let expected_sha = sha256_hex(expected_soul.as_bytes());
+                                    let _ = set_mind_baseline_hash_at(
+                                        mind_root,
+                                        &agent.id,
+                                        "SOUL.md",
+                                        &expected_sha,
+                                    );
+                                }
+                            }
+                            agent_mutated_on_disk = true;
+                            report.auto_applied_count += 1;
+                            report.actions.push(ReconcileActionItem {
+                                agent_id: agent.id.clone(),
+                                agent_name: agent.name.clone(),
+                                lane: "auto_applied".to_string(),
+                                target_kind: "soul".to_string(),
+                                target_id: "SOUL.md".to_string(),
+                                summary: "Rewrote contradictory SOUL.md clauses to D1/D2 wording (preserved custom SOUL)".to_string(),
+                            });
+                        }
+                    }
+
+                    if agent_is_uuid && agent_mutated_on_disk {
+                        let _ = sync_agent_instructions(mind_root, &agent.id);
+                    }
+                }
+            }
+        }
+
+        // 2b) brief_policy_contradiction
+        if let Some((contradicted_families, proposed_policies)) = check_brief_policy_contradictions(
+            &agent.brief,
+            &cfg.tool_policies,
+            resolved_tpl,
+            &agent_autonomy_res.effective_mode,
+        ) {
             report.doctor_findings.push(DoctorFinding {
                 severity: "error".to_string(),
                 code: "brief_policy_contradiction".to_string(),
@@ -1728,18 +1997,6 @@ pub fn reconcile_agents_at(
         }
 
         // 6) autonomy_mode_contradiction
-        let global_default_mode = crate::subagent_settings::get_subagent_settings()
-            .effective_default_access_mode();
-        let agent_autonomy_ctx = crate::autonomy::AutonomyContext {
-            provider: Some(agent.engine.as_str()),
-            agent_default_mode: agent.default_mode.as_deref(),
-            global_default_mode: Some(global_default_mode),
-            ..Default::default()
-        };
-        let agent_autonomy_res = crate::autonomy::resolve_effective_autonomy(
-            &agent_autonomy_ctx,
-            &crate::autonomy::AutonomyAction::GeneralTool,
-        );
         if agent_autonomy_res.provider_clamped {
             let msg = agent_autonomy_res
                 .provider_clamp_notice
@@ -2476,10 +2733,10 @@ mod tests {
         // Clear provenance to simulate pre-v2 legacy install
         set_agent_provenance(&po_id, &AgentProvenance::default()).unwrap();
 
-        // Autonomy config with wrong knowledgePack root + shell=allow contradicting brief ("Never execute shell")
+        // Autonomy config with wrong knowledgePack root + legacy filesystem_write=ask contradicting fullAccess
         let mut init_policies = BTreeMap::new();
-        init_policies.insert("shell".to_string(), "allow".to_string());
-        init_policies.insert("filesystem_write".to_string(), "allow".to_string());
+        init_policies.insert("shell".to_string(), "deny".to_string());
+        init_policies.insert("filesystem_write".to_string(), "ask".to_string());
         init_policies.insert("ctx".to_string(), "allow".to_string());
         let init_cfg = AgentAutonomyConfig {
             tool_policies: init_policies,
@@ -2658,7 +2915,9 @@ mod tests {
         assert!(dry_report
             .doctor_findings
             .iter()
-            .any(|f| f.code == "brief_policy_contradiction" && f.agent_id.as_deref() == Some(&po_id)));
+            .any(|f| f.code == "charter_autonomy_contradiction"
+                && f.auto_fixable
+                && f.agent_id.as_deref() == Some(&po_id)));
         assert!(dry_report
             .doctor_findings
             .iter()
@@ -2769,7 +3028,8 @@ mod tests {
         assert!(pending.iter().any(|p| p.target_kind == "skill" && p.target_id == "odd-spec-writer" && p.origin == "template_upgrade"));
         assert!(pending.iter().any(|p| p.target_kind == "routine" && p.target_id == po_routine_id && p.origin == "template_upgrade"));
         assert!(pending.iter().any(|p| p.target_kind == "config" && p.target_id == "knowledgePacks" && p.origin == "agent_doctor"));
-        assert!(pending.iter().any(|p| p.target_kind == "config" && p.target_id == "toolPolicies" && p.origin == "agent_doctor"));
+        assert_eq!(post_cfg.tool_policies.get("filesystem_write").map(String::as_str), Some("allow"));
+        assert_eq!(post_cfg.tool_policies.get("shell").map(String::as_str), Some("deny"));
         // SOUL.md preserved untouched on disk while staged
         assert_eq!(fs::read_to_string(agent_dir.join("SOUL.md")).unwrap(), custom_soul);
 
@@ -2848,12 +3108,12 @@ mod tests {
         assert!(!post_approve
             .doctor_findings
             .iter()
-            .any(|f| f.code == "knowledge_pack_root_mismatch" || f.code == "brief_policy_contradiction"));
+            .any(|f| f.code == "knowledge_pack_root_mismatch" || f.code == "charter_autonomy_contradiction"));
         let final_cfg = load_agent_autonomy_config(&po_id);
         assert_eq!(final_cfg.tool_policies.get("shell").map(String::as_str), Some("deny"));
         assert_eq!(
             final_cfg.tool_policies.get("filesystem_write").map(String::as_str),
-            Some("ask")
+            Some("allow")
         );
         assert_eq!(
             normalize_comparable_path(&final_cfg.knowledge_packs[0].root_path),
@@ -3612,5 +3872,276 @@ mod tests {
             .unwrap()
             .retain(|a| a.id != fx_aid && a.id != mismatch_aid);
         let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn charter_autonomy_contradiction_doctor_flags_and_auto_fixes_preserving_custom_soul_and_memory() {
+        let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        crate::persist::initial_state();
+
+        let suffix = Uuid::new_v4().simple().to_string();
+        let temp_root = std::env::temp_dir().join(format!("kite-doctor-charter-{suffix}"));
+        let app_data_dir = temp_root.join("appdata");
+        let mind_root = app_data_dir.join("agents");
+        fs::create_dir_all(&mind_root).unwrap();
+
+        let disc_aid = Uuid::new_v4().to_string();
+        let ro_aid = Uuid::new_v4().to_string();
+        let legacy_purpose = "## Job\nCoordinate specs.\n\n## Never-List\n- Never execute shell commands or mutate repository files without explicit builder approval.\n\n## Autonomy\n- maxTurnsPerRun: 20 | shell: ask | filesystem_write: ask\n";
+        let legacy_brief = "## Job\nCustom Discovery brief.\n\n## Never-List\n- Keep discovery sweeps read-only (`shell: deny`) and request approval (`filesystem_write: ask`) before editing roadmap or spec files.\n- Never run `git push` without explicit builder approval.\n";
+        let custom_soul = "# Soul & Operating Posture\n\n## Identity & Demeanor\nCustom Discovery persona with Spanish preference.\n\n## Boundaries & Safety\n- Never execute shell commands or mutate repository files without explicit builder approval.\n- Never run `git push` without explicit builder approval.\n\n## Autonomy\n- maxTurnsPerRun: 20 | shell: ask | filesystem_write: ask\n\n## Reporting Style\nConcise tables.\n";
+        let memory_content = "# Memory\n- Builder prefers incremental ODD slices.\n";
+
+        {
+            let mut list = agents().lock().unwrap();
+            list.push(AgentProfile {
+                id: disc_aid.clone(),
+                name: "Custom Discovery Architect".to_string(),
+                engine: "antigravity".to_string(),
+                purpose: legacy_purpose.to_string(),
+                brief: legacy_brief.to_string(),
+                avatar: None,
+                created_at_unix_ms: 10,
+                pinned: false,
+                order: 90,
+                memory_budget: Some(3200),
+                reflection_mode: Some("ask".to_string()),
+                allow_agent_scheduling: Some(true),
+                allow_agent_messaging: Some(true),
+                default_mode: Some("fullAccess".to_string()),
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec![],
+                disabled_plugin_ids: vec![],
+                proactive_posture: Some("on_demand".to_string()),
+            });
+            list.push(AgentProfile {
+                id: ro_aid.clone(),
+                name: "ReadOnly Agent".to_string(),
+                engine: "antigravity".to_string(),
+                purpose: legacy_purpose.to_string(),
+                brief: legacy_brief.to_string(),
+                avatar: None,
+                created_at_unix_ms: 11,
+                pinned: false,
+                order: 91,
+                memory_budget: Some(2000),
+                reflection_mode: Some("ask".to_string()),
+                allow_agent_scheduling: None,
+                allow_agent_messaging: None,
+                default_mode: Some("readOnly".to_string()),
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec![],
+                disabled_plugin_ids: vec![],
+                proactive_posture: None,
+            });
+        }
+        set_agent_provenance(
+            &disc_aid,
+            &AgentProvenance {
+                template_id: Some("discovery-architect".to_string()),
+                template_version: Some(3),
+                reconciled_contract_version: Some(5),
+            },
+        )
+        .unwrap();
+
+        let mut disc_policies = BTreeMap::new();
+        disc_policies.insert("ctx".to_string(), "allow".to_string());
+        disc_policies.insert("memory".to_string(), "allow".to_string());
+        disc_policies.insert("routine".to_string(), "allow".to_string());
+        disc_policies.insert("filesystem_write".to_string(), "ask".to_string());
+        disc_policies.insert("shell".to_string(), "ask".to_string());
+        save_agent_autonomy_config(
+            &disc_aid,
+            &AgentAutonomyConfig {
+                tool_policies: disc_policies,
+                ..AgentAutonomyConfig::default()
+            },
+        )
+        .unwrap();
+
+        let disc_dir = mind_root.join(&disc_aid);
+        fs::create_dir_all(&disc_dir).unwrap();
+        fs::write(soul_path(&mind_root, &disc_aid), custom_soul).unwrap();
+        fs::write(disc_dir.join("MEMORY.md"), memory_content).unwrap();
+
+        // 1. Dry-run detects charter_autonomy_contradiction (auto_fixable=true) without mutating disk.
+        let dry = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: true,
+                agent_id: Some(disc_aid.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .unwrap();
+        assert!(
+            dry.doctor_findings
+                .iter()
+                .any(|f| f.code == "charter_autonomy_contradiction"
+                    && f.auto_fixable
+                    && f.agent_id.as_deref() == Some(disc_aid.as_str())),
+            "expected charter_autonomy_contradiction in dry run, got: {:?}",
+            dry.doctor_findings
+        );
+        assert_eq!(fs::read_to_string(soul_path(&mind_root, &disc_aid)).unwrap(), custom_soul);
+
+        // Non-fullAccess agent must NOT trigger charter_autonomy_contradiction.
+        let ro_dry = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: true,
+                agent_id: Some(ro_aid.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .unwrap();
+        assert!(!ro_dry
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "charter_autonomy_contradiction"));
+
+        // 2. Apply with fix_doctor_issues=true fixes policies, purpose/brief, and SOUL.md while preserving custom SOUL & MEMORY.md.
+        let applied = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: Some(disc_aid.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: true,
+            },
+        )
+        .unwrap();
+        assert!(applied.auto_applied_count >= 3);
+
+        let fixed_cfg = load_agent_autonomy_config(&disc_aid);
+        assert_eq!(fixed_cfg.tool_policies.get("shell").map(String::as_str), Some("allow"));
+        assert_eq!(
+            fixed_cfg.tool_policies.get("filesystem_write").map(String::as_str),
+            Some("allow")
+        );
+
+        let fixed_soul = fs::read_to_string(soul_path(&mind_root, &disc_aid)).unwrap();
+        assert!(fixed_soul.contains("Custom Discovery persona with Spanish preference."));
+        assert!(fixed_soul.contains("Concise tables."));
+        assert!(fixed_soul.contains("Never run `git push` without explicit builder approval."));
+        assert!(fixed_soul.contains(crate::agent_templates::D1_D2_AUTONOMY_RULE));
+        assert!(!fixed_soul.contains("## Autonomy"));
+        assert!(!fixed_soul.contains("mutate repository files without explicit builder approval"));
+        assert_eq!(
+            fs::read_to_string(disc_dir.join("MEMORY.md")).unwrap(),
+            memory_content
+        );
+
+        {
+            let alist = agents().lock().unwrap();
+            let ag = alist.iter().find(|a| a.id == disc_aid).unwrap();
+            assert!(!ag.purpose.contains("## Autonomy"));
+            assert!(!ag.purpose.contains("mutate repository files without explicit builder approval"));
+            assert!(ag.purpose.contains(crate::agent_templates::D1_D2_AUTONOMY_RULE));
+            assert!(!ag.brief.contains("filesystem_write: ask"));
+            assert!(ag.brief.contains("Custom Discovery brief."));
+            assert!(ag.brief.contains("Never run `git push` without explicit builder approval."));
+        }
+
+        // 3. Immediate rerun is idempotent and reports zero charter_autonomy_contradiction findings.
+        let rerun = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: Some(disc_aid.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(rerun.auto_applied_count, 0);
+        assert!(!rerun
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "charter_autonomy_contradiction"));
+
+        cleanup_test_state(&[disc_aid, ro_aid], &[], None, &[&temp_root]);
+    }
+
+    #[test]
+    fn brief_policy_contradiction_flags_explicit_readonly_charter_with_allow_policies() {
+        let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        crate::persist::initial_state();
+
+        let temp_root = std::env::temp_dir().join(format!("kite-doctor-ro-brief-{}", Uuid::new_v4()));
+        let app_data_dir = temp_root.join("appdata");
+        let mind_root = app_data_dir.join("agents");
+        fs::create_dir_all(&mind_root).unwrap();
+
+        let aid = Uuid::new_v4().to_string();
+        let ro_brief = "## Job\nRead-only pulse.\n\n## Never-List\n- Never mutate repository files.\n- shell: deny\n";
+        agents().lock().unwrap().push(AgentProfile {
+            id: aid.clone(),
+            name: "ReadOnly Pulse".to_string(),
+            engine: "antigravity".to_string(),
+            purpose: ro_brief.to_string(),
+            brief: ro_brief.to_string(),
+            avatar: None,
+            created_at_unix_ms: 12,
+            pinned: false,
+            order: 92,
+            memory_budget: None,
+            reflection_mode: None,
+            allow_agent_scheduling: None,
+            allow_agent_messaging: None,
+            default_mode: Some("fullAccess".to_string()),
+            default_plan: None,
+            default_model: None,
+            default_provider_options: vec![],
+            place_display_names: vec![],
+            disabled_plugin_ids: vec![],
+            proactive_posture: None,
+        });
+        let mut policies = BTreeMap::new();
+        policies.insert("shell".to_string(), "allow".to_string());
+        policies.insert("filesystem_write".to_string(), "allow".to_string());
+        save_agent_autonomy_config(
+            &aid,
+            &AgentAutonomyConfig {
+                tool_policies: policies,
+                ..AgentAutonomyConfig::default()
+            },
+        )
+        .unwrap();
+
+        let report = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: true,
+                agent_id: Some(aid.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: false,
+                create_backup: false,
+            },
+        )
+        .unwrap();
+        assert!(report
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "brief_policy_contradiction"
+                && f.agent_id.as_deref() == Some(aid.as_str())));
+
+        cleanup_test_state(&[aid], &[], None, &[&temp_root]);
     }
 }

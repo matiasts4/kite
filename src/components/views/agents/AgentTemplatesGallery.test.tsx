@@ -271,7 +271,7 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
         campaign: 'allow',
         tasks: 'allow',
         memory: 'allow',
-        filesystem_write: 'ask',
+        filesystem_write: 'allow',
         shell: 'deny',
       }),
     );
@@ -585,6 +585,15 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
       expect(tpl.soulTemplate).toContain('## Reporting Style');
       expect(tpl.toolPolicies?.memory).toBeDefined();
       expect(tpl.toolPolicies?.routine).toBeDefined();
+      if (tpl.defaultMode === 'fullAccess') {
+        for (const [family, verdict] of Object.entries(tpl.toolPolicies ?? {})) {
+          expect(verdict, `${tpl.id}.${family} should not be 'ask'`).not.toBe('ask');
+        }
+        expect(tpl.soulTemplate).not.toContain('## Autonomy');
+        expect(tpl.brief).not.toMatch(/mutate repository files without explicit builder approval/i);
+        expect(tpl.brief).not.toMatch(/execute shell commands.*without explicit builder approval/i);
+        expect(tpl.soulTemplate).not.toMatch(/filesystem_write:\s*ask|shell:\s*ask/i);
+      }
       expect(tpl.defaultModel).toBe(neonModelIds.has(tpl.id) ? 'gemini-4-neon' : null);
       expect(tpl.memoryWriteApproval).toBe(approvalIds.has(tpl.id));
       for (const glob of tpl.knowledgePackGlobs ?? []) {

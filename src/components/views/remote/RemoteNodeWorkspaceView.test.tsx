@@ -23,6 +23,21 @@ vi.mock('../../../lib/settingsNav', () => ({
   openSettingsTab: (...args: unknown[]) => mockOpenSettingsTab(...args),
 }));
 
+// Keep UnifiedDiffView lightweight and deterministic in JSDOM unit tests.
+vi.mock('../chat/UnifiedDiffView', () => ({
+  UnifiedDiffView: ({
+    diff,
+    filePath,
+  }: {
+    diff: string;
+    filePath?: string;
+  }) => (
+    <div data-testid="mock-unified-diff-view" data-file-path={filePath ?? ''}>
+      <pre>{typeof diff === 'string' ? diff : ''}</pre>
+    </div>
+  ),
+}));
+
 function makeNode(overrides: Partial<RemoteNodeInfo> = {}): RemoteNodeInfo {
   return {
     id: 'node-vps-1',
@@ -31,10 +46,10 @@ function makeNode(overrides: Partial<RemoteNodeInfo> = {}): RemoteNodeInfo {
     deviceId: 'dev-1',
     hostName: 'my-vps',
     protocol: 'kite-remote/v1',
-    appVersion: '0.1.124',
+    appVersion: '0.1.127',
     status: 'connected',
     latencyMs: 24,
-    lastConnectedAtUnixMs: 1_760_000_000_000,
+    lastConnectedAtUnixMs: Date.now() - 35_000,
     lastError: null,
     hasToken: true,
     autoConnect: true,
@@ -73,13 +88,16 @@ function makeSession(
       protocol: 'kite-remote/v1',
       locale: 'en',
       hostName: 'my-vps',
-      appVersion: '0.1.124',
+      appVersion: '0.1.127',
       workspaces: [
         { id: 'ws-1', name: 'kite', path: '/srv/kite', branch: 'feat/remote' },
         { id: 'ws-2', name: 'docs', path: '/srv/docs', branch: 'main' },
       ],
       agents: [{ id: 'ag-1', name: 'Builder', role: 'hunter' }],
-      providerModels: { openai: ['gpt-5'], anthropic: ['claude-sonnet'] },
+      providerModels: {
+        openai: ['gpt-5', { id: 'gpt-5-mini', label: 'GPT-5 Mini' }],
+        anthropic: ['claude-sonnet'],
+      },
       liveRuns: [{ threadId: 'th-1', title: 'Fix build', status: 'running', workspaceId: 'ws-1' }],
       pendingApprovals: [
         {
@@ -88,8 +106,11 @@ function makeSession(
           profileId: 'ag-1',
           approval: {
             id: 'apr-1',
+            toolName: 'shell',
             title: 'Run cargo check',
             command: 'cargo check --bins',
+            decidingLabel: 'Agent policy',
+            decisionReason: 'Command runs outside allowlist',
           },
         },
       ],
@@ -107,8 +128,11 @@ function makeSession(
         profileId: 'ag-1',
         approval: {
           id: 'apr-1',
+          toolName: 'shell',
           title: 'Run cargo check',
           command: 'cargo check --bins',
+          decidingLabel: 'Agent policy',
+          decisionReason: 'Command runs outside allowlist',
         },
       },
     ],
@@ -141,18 +165,23 @@ function makeSession(
       model: 'gpt-5',
       status: 'running',
       running: true,
+      truncated: true,
+      totalItems: 145,
       items: [
         { id: 'item-1', kind: 'user', text: 'Check build status' },
-        { id: 'item-2', kind: 'assistant', text: 'Inspecting workspace now.' },
-        { id: 'item-3', kind: 'tool', toolName: 'shell', text: 'cargo check' },
+        { id: 'item-2', kind: 'assistant', text: 'Inspecting **workspace** now.' },
+        { id: 'item-3', kind: 'tool', toolName: 'shell', title: 'shell', detail: 'cargo check', text: 'cargo check' },
       ],
       pendingApproval: {
         id: 'apr-1',
+        toolName: 'shell',
         title: 'Run cargo check',
         command: 'cargo check --bins',
+        decidingLabel: 'Agent policy',
+        decisionReason: 'Command runs outside allowlist',
       },
     },
-    streamingDelta: 'Compiling kite-code...',
+    streamingDelta: 'Compiling `kite-code`...',
     branchInfo: { current: 'feat/remote', branches: ['main', 'feat/remote'] },
     changes: [
       { path: 'src/main.ts', status: 'modified', unstaged: true, additions: 12, deletions: 4 },
@@ -165,6 +194,7 @@ function makeSession(
     diffLoading: false,
     loading: false,
     threadLoading: false,
+    loadingOlder: false,
     sending: false,
     error: null,
     actionError: null,
@@ -172,9 +202,16 @@ function makeSession(
     selectWorkspace: vi.fn().mockResolvedValue(undefined),
     setThreadFilter: vi.fn().mockResolvedValue(undefined),
     selectThread: vi.fn().mockResolvedValue(undefined),
+    loadEarlierMessages: vi.fn().mockResolvedValue(null),
     createThread: vi.fn().mockResolvedValue({
       id: 'th-new',
       title: 'New thread',
+      items: [],
+    }),
+    configureThread: vi.fn().mockResolvedValue({
+      id: 'th-1',
+      provider: 'openai',
+      model: 'gpt-5-mini',
       items: [],
     }),
     sendPrompt: vi.fn().mockResolvedValue({ ok: true }),
@@ -202,7 +239,7 @@ describe('RemoteNodeWorkspaceView', () => {
     resetAppLocaleForTests();
   });
 
-  it('renders header, node switcher, branch copy, workspaces, threads, transcript, and live streamingDelta', async () => {
+  it('renders unified header, node dropdown switcher, workspace tree, Markdown transcript, ChatWorkGroup, load-earlier, and live streamingDelta', async () => {
     const user = userEvent.setup();
     const writeTextSpy = vi
       .spyOn(navigator.clipboard, 'writeText')
@@ -237,10 +274,15 @@ describe('RemoteNodeWorkspaceView', () => {
     expect(screen.getByTestId('remote-thread-row-th-1')).toHaveTextContent('3 files');
     expect(screen.getByTestId('thread-approval-badge-th-1')).toBeInTheDocument();
     expect(screen.getByTestId('remote-thread-item-item-1')).toHaveTextContent('Check build status');
-    expect(screen.getByTestId('remote-thread-item-item-3')).toHaveTextContent('Tool · shell');
-    expect(screen.getByTestId('remote-thread-streaming-delta')).toHaveTextContent(
-      'Compiling kite-code...'
-    );
+    // Markdown bold rendered natively inside assistant prose
+    expect(screen.getByTestId('remote-thread-item-item-2').querySelector('strong')).toHaveTextContent('workspace');
+    // Tool item grouped into native ChatWorkGroup
+    expect(screen.getByTestId('remote-thread-work-item-3')).toBeInTheDocument();
+    expect(screen.getByTestId('remote-thread-streaming-delta')).toHaveTextContent('kite-code');
+
+    // Load earlier messages button surfaced when activeThread.truncated is true
+    await user.click(screen.getByTestId('remote-thread-load-earlier'));
+    expect(session.loadEarlierMessages).toHaveBeenCalledTimes(1);
 
     await user.click(screen.getByTestId('remote-header-copy-git-pull'));
     expect(writeTextSpy).toHaveBeenCalledWith(
@@ -254,14 +296,21 @@ describe('RemoteNodeWorkspaceView', () => {
     await user.click(screen.getByTestId('remote-manage-nodes-btn'));
     expect(mockOpenSettingsTab).toHaveBeenCalledWith('remote');
 
+    // Open compact node picker menu and switch nodes
+    await user.click(screen.getByTestId('remote-node-picker-trigger'));
+    expect(screen.getByTestId('remote-node-picker-menu')).toBeInTheDocument();
     await user.click(screen.getByTestId('remote-node-switcher-node-vps-2'));
     expect(onSelectNode).toHaveBeenCalledWith('node-vps-2');
+
+    // Clicking an unselected workspace chevron selects and expands that workspace
+    await user.click(screen.getByTestId('workspace-chevron-ws-2'));
+    expect(session.selectWorkspace).toHaveBeenCalledWith('ws-2');
 
     await user.click(screen.getByTestId('remote-back-to-local-btn'));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('creates a new thread, sends a prompt, and cancels an active run', async () => {
+  it('creates a thread with model selection, switches active model in composer, sends a prompt, and stops run', async () => {
     const user = userEvent.setup();
     const session = makeSession();
     mockUseRemoteNodes.mockReturnValue(makeNodesHook());
@@ -276,6 +325,7 @@ describe('RemoteNodeWorkspaceView', () => {
     await user.click(screen.getByTestId('creator-kind-agent'));
     await user.click(screen.getByTestId('creator-agent-ag-1'));
     await user.click(screen.getByTestId('creator-provider-openai'));
+    await user.click(screen.getByTestId('creator-model-gpt-5-mini'));
     await user.click(screen.getByTestId('creator-submit-btn'));
 
     await waitFor(() => {
@@ -284,7 +334,17 @@ describe('RemoteNodeWorkspaceView', () => {
         workspaceId: 'ws-2',
         agentId: 'ag-1',
         provider: 'openai',
+        model: 'gpt-5-mini',
       });
+    });
+
+    // Switch model directly from composer model menu
+    await user.click(screen.getByTestId('remote-composer-model-btn'));
+    expect(screen.getByTestId('remote-composer-model-menu')).toBeInTheDocument();
+    await user.click(screen.getByTestId('remote-composer-model-option-gpt-5-mini'));
+    expect(session.configureThread).toHaveBeenCalledWith({
+      provider: 'openai',
+      model: 'gpt-5-mini',
     });
 
     const composer = screen.getByTestId('remote-thread-composer');
@@ -296,7 +356,7 @@ describe('RemoteNodeWorkspaceView', () => {
     expect(session.cancelActiveRun).toHaveBeenCalledTimes(1);
   });
 
-  it('resolves pending HITL approvals from inline thread bar and Approvals tab', async () => {
+  it('resolves approvals via native ChatApprovalCard (including 5 decisions and Why-did-it-ask strip)', async () => {
     const user = userEvent.setup();
     const session = makeSession();
     mockUseRemoteNodes.mockReturnValue(makeNodesHook());
@@ -304,24 +364,41 @@ describe('RemoteNodeWorkspaceView', () => {
 
     render(<RemoteNodeWorkspaceView nodeId="node-vps-1" onClose={vi.fn()} />);
 
-    await user.click(screen.getByTestId('inline-approval-allow-once'));
+    const inlineSlot = screen.getByTestId('remote-thread-inline-approval');
+    expect(inlineSlot).toHaveTextContent('Run cargo check');
+    expect(inlineSlot).toHaveTextContent('Agent policy');
+
+    const inlineAllowBtn = inlineSlot.querySelector('.chat-approval-card__allow-btn') as HTMLButtonElement;
+    expect(inlineAllowBtn).toBeTruthy();
+    await user.click(inlineAllowBtn);
     expect(session.resolveApproval).toHaveBeenCalledWith('th-1', 'allowOnce', 'apr-1');
 
+    // Switch to Approvals inbox tab and verify split menu exposes Always Allow + Deny & Stop
     await user.click(screen.getByTestId('remote-tab-approvals'));
     expect(screen.getByTestId('remote-approvals-pane')).toBeInTheDocument();
-    expect(screen.getByTestId('remote-approval-card-th-1')).toHaveTextContent(
-      'cargo check --bins'
-    );
+    const card = screen.getByTestId('remote-approval-card-th-1');
+    expect(card).toHaveTextContent('cargo check --bins');
 
-    await user.click(screen.getByTestId('approval-deny-th-1'));
-    expect(session.resolveApproval).toHaveBeenCalledWith('th-1', 'deny', 'apr-1');
+    const splitToggle = card.querySelector('[data-testid="chat-approval-scope-trigger"]') as HTMLButtonElement;
+    expect(splitToggle).toBeTruthy();
+    await user.click(splitToggle);
+    const alwaysAllowBtn = await waitFor(() =>
+      screen.getByRole('menuitem', { name: /always allow/i })
+    );
+    await user.click(alwaysAllowBtn);
+    expect(session.resolveApproval).toHaveBeenCalledWith('th-1', 'alwaysAllow', 'apr-1');
+
+    const denyAndStopBtn = card.querySelector('.chat-approval-card__stop-btn') as HTMLButtonElement;
+    expect(denyAndStopBtn).toBeTruthy();
+    await user.click(denyAndStopBtn);
+    expect(session.resolveApproval).toHaveBeenCalledWith('th-1', 'denyAndStop', 'apr-1');
 
     await user.click(screen.getByTestId('approval-open-thread-th-1'));
     expect(session.selectThread).toHaveBeenCalledWith('th-1');
     expect(screen.getByTestId('remote-thread-pane')).toBeInTheDocument();
   });
 
-  it('switches to Changes tab, loads changes, selects a file, and renders its unified diff', async () => {
+  it('renders native DiffFileTree and UnifiedDiffView in Changes tab', async () => {
     const user = userEvent.setup();
     const session = makeSession({
       selectedDiffPath: 'src/main.ts',
@@ -336,29 +413,59 @@ describe('RemoteNodeWorkspaceView', () => {
     expect(session.loadChanges).toHaveBeenCalledWith('ws-1');
     expect(screen.getByTestId('remote-changes-pane')).toBeInTheDocument();
 
-    await user.click(screen.getByTestId('remote-change-file-README.md'));
+    const fileList = screen.getByTestId('remote-changes-file-list');
+    const readmeBtn = fileList.querySelector('button[title="README.md"]') as HTMLButtonElement;
+    expect(readmeBtn).toBeTruthy();
+    await user.click(readmeBtn);
     expect(session.selectDiffFile).toHaveBeenCalledWith('README.md', true);
 
     const diffViewer = screen.getByTestId('remote-changes-diff-viewer');
+    expect(screen.getByTestId('mock-unified-diff-view')).toHaveAttribute(
+      'data-file-path',
+      'src/main.ts'
+    );
     expect(diffViewer).toHaveTextContent('-const a = 1;');
     expect(diffViewer).toHaveTextContent('+const a = 2;');
   });
 
-  it('renders disconnected banner with 1-click Connect, handles empty nodes, and supports ES locale', async () => {
-    const user = userEvent.setup();
+  it('renders non-blocking amber reconnecting bar, auto-refreshes on recovery, handles disconnected banner and ES locale', async () => {
     const connect = vi.fn().mockResolvedValue({ node: makeNode({ status: 'connected' }) });
-    const session = makeSession({ error: 'Connection dropped' });
+    const session = makeSession();
 
+    mockUseRemoteNodes.mockReturnValue(
+      makeNodesHook({
+        nodes: [makeNode({ status: 'reconnecting', latencyMs: 42 })],
+        connect,
+      })
+    );
+    mockUseRemoteNodeSession.mockReturnValue(session);
+
+    const { rerender } = render(<RemoteNodeWorkspaceView nodeId="node-vps-1" onClose={vi.fn()} />);
+    expect(screen.getByTestId('remote-reconnecting-banner')).toHaveTextContent('Build VPS');
+    expect(screen.queryByTestId('remote-disconnected-banner')).not.toBeInTheDocument();
+
+    // Node transitions from reconnecting -> connected => auto-refresh session
+    mockUseRemoteNodes.mockReturnValue(
+      makeNodesHook({
+        nodes: [makeNode({ status: 'connected', latencyMs: 21 })],
+        connect,
+      })
+    );
+    rerender(<RemoteNodeWorkspaceView nodeId="node-vps-1" onClose={vi.fn()} />);
+    await waitFor(() => {
+      expect(session.refresh).toHaveBeenCalledTimes(1);
+    });
+
+    // Disconnected state + Spanish locale
     mockUseRemoteNodes.mockReturnValue(
       makeNodesHook({
         nodes: [makeNode({ status: 'disconnected', latencyMs: null, lastError: 'Offline' })],
         connect,
       })
     );
-    mockUseRemoteNodeSession.mockReturnValue(session);
-
+    mockUseRemoteNodeSession.mockReturnValue(makeSession({ error: 'Connection dropped' }));
     setAppLocale('es');
-    const { rerender } = render(<RemoteNodeWorkspaceView nodeId="node-vps-1" onClose={vi.fn()} />);
+    rerender(<RemoteNodeWorkspaceView nodeId="node-vps-1" onClose={vi.fn()} />);
 
     expect(screen.getByTestId('remote-disconnected-banner')).toHaveTextContent('Desconectado');
     expect(screen.getByTestId('remote-back-to-local-btn')).toHaveTextContent('Volver a local');
@@ -377,7 +484,7 @@ describe('RemoteNodeWorkspaceView', () => {
     expect(screen.getByTestId('remote-workspace-no-nodes')).toHaveTextContent(
       'No hay nodos remotos configurados'
     );
-    await user.click(screen.getByTestId('remote-empty-manage-nodes'));
+    fireEvent.click(screen.getByTestId('remote-empty-manage-nodes'));
     expect(mockOpenSettingsTab).toHaveBeenCalledWith('remote');
   });
 });

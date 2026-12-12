@@ -1,29 +1,45 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Bot,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  History,
   MessageSquare,
-  Send,
-  ShieldAlert,
   Square,
-  Terminal,
-  User,
 } from 'lucide-react';
 import type {
   RemoteApprovalDecision,
   RemoteLiveRunInfo,
   RemotePendingApprovalInfo,
   RemoteThreadDetail,
-  RemoteThreadItem,
 } from '../../../lib/ipc/remote';
-import { parseApprovalInfo, type TranslateFn } from './remoteWorkspaceUtils';
+import type { ChatItem } from '../../../types';
+import { BrandLogo } from '../../ui/BrandLogo';
+import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
+import { ChatApprovalCard, type ApprovalDecision } from '../chat/ChatApprovalCard';
+import { ChatWorkGroup } from '../chat/ChatWorkLog';
+import { MarkdownMessage } from '../chat/MarkdownMessage';
+import { liveThoughtLine } from '../chat/activityPresentation';
+import '../chat/styles/chat-markdown-actions.css';
+import '../chat/styles/chat-work.css';
+import {
+  extractProviderModelOptions,
+  groupRemoteTranscriptRows,
+  toApprovalRequest,
+  toRemoteApprovalDecision,
+  type TranslateFn,
+} from './remoteWorkspaceUtils';
 
 export interface RemoteThreadPaneProps {
   activeThread: RemoteThreadDetail | null;
   liveRuns: RemoteLiveRunInfo[];
   pendingApprovals: RemotePendingApprovalInfo[];
+  providerModels?: Record<string, unknown[]>;
   streamingDelta: string;
   threadLoading: boolean;
+  loadingOlder?: boolean;
   sending: boolean;
   isRunning: boolean;
   onSendPrompt: (prompt: string) => Promise<unknown>;
@@ -33,53 +49,106 @@ export interface RemoteThreadPaneProps {
     decision: RemoteApprovalDecision,
     approvalId?: string
   ) => Promise<unknown>;
+  onLoadEarlierMessages?: () => Promise<unknown>;
+  onConfigureThread?: (patch: {
+    provider?: string;
+    model?: string;
+    mode?: string;
+  }) => Promise<unknown>;
   t: TranslateFn;
 }
 
-type NormalizedItemKind = 'user' | 'assistant' | 'tool' | 'reasoning' | 'error' | 'system';
+const USER_FOLD_CHAR_LIMIT = 520;
+const USER_FOLD_LINE_LIMIT = 8;
 
-function normalizeItemKind(item: RemoteThreadItem): NormalizedItemKind {
-  const raw = (item.role || item.kind || item.type || 'assistant').toLowerCase();
-  if (raw === 'user') return 'user';
-  if (raw === 'error' || item.status === 'error') return 'error';
-  if (raw === 'reasoning' || raw === 'thinking') return 'reasoning';
-  if (raw === 'system') return 'system';
-  if (
-    raw === 'tool' ||
-    raw === 'command' ||
-    raw === 'tool_call' ||
-    raw === 'toolcall' ||
-    raw === 'exec'
-  ) {
-    return 'tool';
-  }
-  return 'assistant';
-}
+const RemoteUserMessage: React.FC<{
+  item: ChatItem;
+  t: TranslateFn;
+}> = ({ item, t }) => {
+  const shouldFold =
+    item.text.length > USER_FOLD_CHAR_LIMIT ||
+    item.text.split('\n').length > USER_FOLD_LINE_LIMIT;
+  const [folded, setFolded] = useState(shouldFold);
 
-function getItemText(item: RemoteThreadItem): string {
-  if (typeof item.text === 'string' && item.text.length > 0) return item.text;
-  if (typeof item.content === 'string' && item.content.length > 0) return item.content;
-  if (typeof item.summary === 'string' && item.summary.length > 0) return item.summary;
-  if (typeof item.command === 'string' && item.command.length > 0) return item.command;
-  if (typeof item.detail === 'string' && item.detail.length > 0) return item.detail;
-  if (typeof item.title === 'string' && item.title.length > 0) return item.title;
-  return '';
-}
+  return (
+    <div
+      data-testid={`remote-thread-item-${item.id}`}
+      data-kind="user"
+      className={folded ? 'chat-user-row chat-user-row--folded' : 'chat-user-row'}
+    >
+      <p>{item.text}</p>
+      {shouldFold && (
+        <button type="button" onClick={() => setFolded((prev) => !prev)}>
+          {folded ? t('showMoreMessage') : t('showLessMessage')}
+        </button>
+      )}
+    </div>
+  );
+};
+
+const RemoteReasoningRow: React.FC<{
+  item: ChatItem;
+  t: TranslateFn;
+}> = ({ item, t }) => {
+  const [expanded, setExpanded] = useState(false);
+  if (!item.text.trim()) return null;
+  const summary = liveThoughtLine(item.text);
+
+  return (
+    <div
+      data-testid={`remote-thread-item-${item.id}`}
+      data-kind="reasoning"
+      className="chat-reasoning-row remote-ws__reasoning-row"
+    >
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((prev) => !prev)}
+        className="remote-ws__reasoning-toggle"
+      >
+        {expanded ? (
+          <ChevronDown size={13} aria-hidden="true" />
+        ) : (
+          <ChevronRight size={13} aria-hidden="true" />
+        )}
+        <span className="remote-ws__reasoning-label">
+          {item.streaming ? t('thinkingLabel') : t('thoughtLabel')}
+        </span>
+        {summary && !expanded && (
+          <span className="remote-ws__reasoning-preview">{summary}</span>
+        )}
+      </button>
+      {expanded && <p>{item.text}</p>}
+    </div>
+  );
+};
 
 export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
   activeThread,
   pendingApprovals,
+  providerModels,
   streamingDelta,
   threadLoading,
+  loadingOlder = false,
   sending,
   isRunning,
   onSendPrompt,
   onCancelActiveRun,
   onResolveApproval,
+  onLoadEarlierMessages,
+  onConfigureThread,
   t,
 }) => {
   const [draft, setDraft] = useState('');
-  const [resolvingDecision, setResolvingDecision] = useState<RemoteApprovalDecision | null>(null);
+  const [resolvingApproval, setResolvingApproval] = useState(false);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [configuringModel, setConfiguringModel] = useState(false);
+  const transcriptRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const modelMenuRef = useRef<HTMLDivElement>(null);
+  const prevThreadIdRef = useRef<string | null>(null);
+  const prevFirstItemIdRef = useRef<string | null>(null);
+  const prevScrollHeightRef = useRef<number>(0);
 
   const activeApprovalRecord = useMemo(() => {
     if (!activeThread) return null;
@@ -90,13 +159,101 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
     return matched?.approval ?? null;
   }, [activeThread, pendingApprovals]);
 
-  const parsedApproval = useMemo(
+  const approvalRequest = useMemo(
     () =>
-      activeApprovalRecord
-        ? parseApprovalInfo(activeApprovalRecord, t('approvalBannerTitle'))
+      activeApprovalRecord && activeThread
+        ? toApprovalRequest(
+            activeApprovalRecord,
+            t('approvalBannerTitle'),
+            `${activeThread.id}-approval`
+          )
         : null,
-    [activeApprovalRecord, t]
+    [activeApprovalRecord, activeThread, t]
   );
+
+  const availableModels = useMemo(
+    () => extractProviderModelOptions(providerModels, activeThread?.provider),
+    [activeThread?.provider, providerModels]
+  );
+
+  const activeModelLabel = useMemo(() => {
+    const modelId = activeThread?.model?.trim();
+    if (!modelId) return activeThread?.provider || t('composerModelDefault');
+    const matched = availableModels.find((m) => m.id === modelId);
+    return (matched?.label ?? modelId).replace(/^Claude /u, '');
+  }, [activeThread?.model, activeThread?.provider, availableModels, t]);
+
+  const rows = useMemo(
+    () => groupRemoteTranscriptRows(Array.isArray(activeThread?.items) ? activeThread.items : []),
+    [activeThread?.items]
+  );
+
+  useEffect(() => {
+    if (!modelMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (!modelMenuRef.current?.contains(event.target as Node)) {
+        setModelMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setModelMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [modelMenuOpen]);
+
+  useEffect(() => {
+    setModelMenuOpen(false);
+  }, [activeThread?.id]);
+
+  // Auto-resize composer textarea cleanly up to max height.
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(200, Math.max(44, el.scrollHeight))}px`;
+  }, [draft]);
+
+  // Preserve reading position when earlier messages prepend; auto-scroll on thread switch or live tail.
+  const firstItemId =
+    Array.isArray(activeThread?.items) && activeThread.items.length > 0
+      ? activeThread.items[0].id
+      : null;
+
+  useLayoutEffect(() => {
+    const el = transcriptRef.current;
+    if (!el) return;
+
+    const currentThreadId = activeThread?.id ?? null;
+    const threadChanged = currentThreadId !== prevThreadIdRef.current;
+    const prependedEarlier =
+      !threadChanged &&
+      prevFirstItemIdRef.current !== null &&
+      firstItemId !== null &&
+      firstItemId !== prevFirstItemIdRef.current &&
+      el.scrollHeight > prevScrollHeightRef.current;
+
+    if (threadChanged) {
+      el.scrollTop = el.scrollHeight;
+    } else if (prependedEarlier) {
+      el.scrollTop += el.scrollHeight - prevScrollHeightRef.current;
+    } else {
+      const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+      if (distanceFromBottom < 120) {
+        el.scrollTop = el.scrollHeight;
+      }
+    }
+
+    prevThreadIdRef.current = currentThreadId;
+    prevFirstItemIdRef.current = firstItemId;
+    prevScrollHeightRef.current = el.scrollHeight;
+  }, [rows.length, streamingDelta, activeThread?.id, firstItemId]);
 
   const handleSubmit = async (event?: React.FormEvent) => {
     event?.preventDefault();
@@ -109,19 +266,46 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      void handleSubmit();
+      return;
+    }
     if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
       event.preventDefault();
       void handleSubmit();
     }
   };
 
-  const handleApprovalClick = async (decision: RemoteApprovalDecision) => {
-    if (!activeThread || resolvingDecision) return;
-    setResolvingDecision(decision);
+  const handleApprovalDecision = async (decision: ApprovalDecision, requestId: string) => {
+    if (!activeThread || resolvingApproval) return;
+    setResolvingApproval(true);
     try {
-      await onResolveApproval(activeThread.id, decision, parsedApproval?.approvalId);
+      const hasExplicitId = Boolean(
+        activeApprovalRecord &&
+          (typeof activeApprovalRecord.id === 'string' ||
+            typeof activeApprovalRecord.approvalId === 'string' ||
+            typeof activeApprovalRecord.requestId === 'string')
+      );
+      await onResolveApproval(
+        activeThread.id,
+        toRemoteApprovalDecision(decision),
+        hasExplicitId ? requestId : undefined
+      );
     } finally {
-      setResolvingDecision(null);
+      setResolvingApproval(false);
+    }
+  };
+
+  const handleSelectModel = async (modelId: string) => {
+    if (!onConfigureThread || !activeThread?.provider || configuringModel) return;
+    setModelMenuOpen(false);
+    if (modelId === activeThread.model) return;
+    setConfiguringModel(true);
+    try {
+      await onConfigureThread({ provider: activeThread.provider, model: modelId });
+    } finally {
+      setConfiguringModel(false);
     }
   };
 
@@ -143,7 +327,7 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
         className="remote-ws remote-ws--empty"
       >
         <div className="remote-ws__empty-icon">
-          <MessageSquare size={18} aria-hidden="true" />
+          <MessageSquare size={18} strokeWidth={1.6} aria-hidden="true" />
         </div>
         <div className="remote-ws__empty-subtitle">
           {t('threadEmptySelectionTitle')}
@@ -157,219 +341,285 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
 
   const items = Array.isArray(activeThread.items) ? activeThread.items : [];
   const hasStream = streamingDelta.length > 0;
+  const hiddenItemsCount =
+    typeof activeThread.totalItems === 'number' && activeThread.totalItems > items.length
+      ? activeThread.totalItems - items.length
+      : 0;
+  const canSwitchModel = Boolean(onConfigureThread && availableModels.length > 0);
 
   return (
     <div data-testid="remote-thread-pane" className="remote-ws__pane">
-      <div className="remote-ws__pane-head">
-        <div className="remote-ws__pane-title-group">
-          <span className="remote-ws__pane-title">
+      <div className="remote-ws__thread-bar">
+        <div className="remote-ws__thread-bar-lead">
+          <span className="remote-ws__thread-bar-title">
             {activeThread.title || activeThread.id}
           </span>
-          {activeThread.provider && (
-            <span className="remote-ws__meta-pill">
-              {activeThread.provider}
+        </div>
+        <div className="remote-ws__thread-bar-trail">
+          {(activeThread.provider || activeThread.model) && (
+            <span className="remote-ws__thread-model-meta">
+              {activeThread.provider && (
+                <BrandLogo engine={activeThread.provider} size={13} />
+              )}
+              <span className="remote-ws__truncate">{activeModelLabel}</span>
             </span>
           )}
-          {activeThread.model && (
-            <span className="remote-ws__meta-pill remote-ws__meta-pill--mono">
-              {activeThread.model}
+          {isRunning && (
+            <span
+              data-testid="remote-thread-live-badge"
+              className="remote-ws__live-indicator"
+              role="status"
+            >
+              <AgentStatusIndicator status="running" size={12} />
+              <span>{t('threadLiveBadge')}</span>
             </span>
           )}
         </div>
-        {isRunning && (
-          <span
-            data-testid="remote-thread-live-badge"
-            className="remote-ws__live-badge"
-          >
-            <span
-              aria-hidden="true"
-              data-status="connected"
-              className="remote-ws__status-dot remote-ws__status-dot--sm"
-            />
-            {t('threadLiveBadge')}
-          </span>
-        )}
       </div>
 
       <div
+        ref={transcriptRef}
         data-testid="remote-thread-transcript"
         className="remote-ws__transcript scroll-quiet"
       >
-        {items.length === 0 && !hasStream ? (
-          <div className="remote-ws__transcript-empty">
-            {t('threadEmptyTranscript')}
-          </div>
-        ) : (
-          items.map((item) => {
-            const kind = normalizeItemKind(item);
-            const body = getItemText(item);
-            const roleLabel =
-              kind === 'user'
-                ? t('roleUser')
-                : kind === 'tool'
-                  ? item.toolName
-                    ? `${t('roleTool')} · ${item.toolName}`
-                    : t('roleTool')
-                  : kind === 'reasoning'
-                    ? t('roleReasoning')
-                    : kind === 'error'
-                      ? t('roleError')
-                      : kind === 'system'
-                        ? t('roleSystem')
-                        : t('roleAssistant');
-
-            return (
-              <div
-                key={item.id}
-                data-testid={`remote-thread-item-${item.id}`}
-                data-kind={kind}
-                className="remote-ws__msg"
+        <div className="remote-ws__transcript-col">
+          {activeThread.truncated && onLoadEarlierMessages && (
+            <div className="remote-ws__earlier-wrap">
+              <button
+                type="button"
+                disabled={loadingOlder}
+                onClick={() => void onLoadEarlierMessages()}
+                data-testid="remote-thread-load-earlier"
+                className="remote-ws__earlier-btn"
               >
-                <div className="remote-ws__msg-head">
-                  <span className="remote-ws__msg-role">
-                    {kind === 'user' ? (
-                      <User size={12} aria-hidden="true" />
-                    ) : kind === 'tool' ? (
-                      <Terminal size={12} aria-hidden="true" />
-                    ) : kind === 'error' ? (
-                      <AlertTriangle size={12} aria-hidden="true" />
-                    ) : (
-                      <Bot size={12} aria-hidden="true" />
-                    )}
-                    <span className="remote-ws__truncate">{roleLabel}</span>
-                  </span>
-                  {item.status && (
-                    <span className="remote-ws__msg-status">
-                      {item.status}
-                    </span>
-                  )}
-                </div>
-                {body && (
-                  <div className="remote-ws__msg-body">
-                    {body}
-                  </div>
-                )}
-              </div>
-            );
-          })
-        )}
+                <History size={13} strokeWidth={1.6} aria-hidden="true" />
+                <span>
+                  {loadingOlder
+                    ? t('loadingEarlierMessages')
+                    : hiddenItemsCount > 0
+                      ? t('loadEarlierMessagesCount', { count: hiddenItemsCount })
+                      : t('loadEarlierMessages')}
+                </span>
+              </button>
+            </div>
+          )}
 
-        {hasStream && (
-          <div
-            data-testid="remote-thread-streaming-delta"
-            className="remote-ws__msg remote-ws__msg--streaming"
-          >
-            <div className="remote-ws__msg-head">
-              <span className="remote-ws__msg-role">
-                <Bot size={12} aria-hidden="true" />
-                <span>{t('roleAssistant')}</span>
-              </span>
-              <span className="remote-ws__streaming-status">
-                <span aria-hidden="true" className="remote-ws__streaming-dot" />
-                <span>{t('streamingIndicator')}</span>
-              </span>
+          {rows.length === 0 && !hasStream ? (
+            <div className="remote-ws__transcript-empty">
+              {t('threadEmptyTranscript')}
             </div>
-            <div className="remote-ws__msg-body">
-              {streamingDelta}
+          ) : (
+            rows.map((row, rowIndex) => {
+              const isLastRow = rowIndex === rows.length - 1;
+              if (row.kind === 'work') {
+                return (
+                  <div
+                    key={row.id}
+                    data-testid={`remote-thread-work-${row.items[0].id}`}
+                    className="remote-ws__work-wrap"
+                  >
+                    <ChatWorkGroup
+                      items={row.items}
+                      running={Boolean(isRunning && isLastRow && !hasStream)}
+                    />
+                  </div>
+                );
+              }
+
+              const { item } = row;
+              if (item.kind === 'user') {
+                return <RemoteUserMessage key={item.id} item={item} t={t} />;
+              }
+
+              if (item.kind === 'reasoning') {
+                return <RemoteReasoningRow key={item.id} item={item} t={t} />;
+              }
+
+              if (item.kind === 'error') {
+                return (
+                  <div
+                    key={item.id}
+                    role="alert"
+                    data-testid={`remote-thread-item-${item.id}`}
+                    data-kind="error"
+                    className="chat-error-row"
+                  >
+                    <AlertTriangle size={14} aria-hidden="true" />
+                    <div className="remote-ws__error-body">
+                      {item.title && <strong>{item.title}</strong>}
+                      {item.text && <p>{item.text}</p>}
+                    </div>
+                  </div>
+                );
+              }
+
+              if (item.kind === 'note') {
+                return (
+                  <p
+                    key={item.id}
+                    data-testid={`remote-thread-item-${item.id}`}
+                    data-kind="note"
+                    className="chat-note-row"
+                  >
+                    {item.text}
+                  </p>
+                );
+              }
+
+              return (
+                <div
+                  key={item.id}
+                  data-testid={`remote-thread-item-${item.id}`}
+                  data-kind="assistant"
+                  className="chat-assistant-row remote-ws__assistant-row"
+                >
+                  {item.text ? <MarkdownMessage text={item.text} /> : null}
+                </div>
+              );
+            })
+          )}
+
+          {hasStream && (
+            <div
+              data-testid="remote-thread-streaming-delta"
+              className="chat-assistant-row remote-ws__assistant-row remote-ws__assistant-row--streaming"
+            >
+              <MarkdownMessage text={streamingDelta} />
             </div>
-          </div>
-        )}
+          )}
+
+          {(isRunning || hasStream) && !approvalRequest && (
+            <div className="remote-ws__working-row" role="status">
+              <AgentStatusIndicator status="running" size={13} />
+              <span>{t('streamingIndicator')}</span>
+            </div>
+          )}
+        </div>
       </div>
 
-      {parsedApproval && (
-        <div
-          role="region"
-          aria-label={t('approvalBannerTitle')}
-          data-testid="remote-thread-inline-approval"
-          className="remote-ws__approval-banner"
+      <div className="remote-ws__composer-dock">
+        {approvalRequest && (
+          <div
+            data-testid="remote-thread-inline-approval"
+            className="remote-ws__inline-approval-slot"
+          >
+            <ChatApprovalCard
+              approval={approvalRequest}
+              variant="docked"
+              busy={resolvingApproval}
+              onDecision={(decision, requestId) =>
+                void handleApprovalDecision(decision, requestId)
+              }
+            />
+          </div>
+        )}
+
+        <form
+          onSubmit={(e) => void handleSubmit(e)}
+          className="remote-ws__composer-card"
         >
-          <div className="remote-ws__approval-head">
-            <div className="remote-ws__approval-info">
-              <ShieldAlert size={15} aria-hidden="true" className="remote-ws__approval-icon" />
-              <div className="remote-ws__approval-copy">
-                <div className="remote-ws__approval-kicker">
-                  {t('approvalBannerTitle')}
+          <textarea
+            ref={textareaRef}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder={t('composerPlaceholder')}
+            aria-label={t('composerPlaceholder')}
+            data-testid="remote-thread-composer"
+            rows={1}
+            className="remote-ws__composer-input"
+          />
+
+          <div className="remote-ws__composer-footer">
+            <div className="remote-ws__composer-controls">
+              {(activeThread.provider || availableModels.length > 0) && (
+                <div className="remote-ws__menu-anchor" ref={modelMenuRef}>
+                  <button
+                    type="button"
+                    disabled={!canSwitchModel || configuringModel}
+                    aria-haspopup={canSwitchModel ? 'menu' : undefined}
+                    aria-expanded={canSwitchModel ? modelMenuOpen : undefined}
+                    onClick={() => setModelMenuOpen((prev) => !prev)}
+                    data-testid="remote-composer-model-btn"
+                    className="remote-ws__composer-model-btn"
+                  >
+                    {activeThread.provider && (
+                      <BrandLogo engine={activeThread.provider} size={13} />
+                    )}
+                    <span className="remote-ws__truncate">{activeModelLabel}</span>
+                    {canSwitchModel && (
+                      <ChevronDown size={11} aria-hidden="true" />
+                    )}
+                  </button>
+
+                  {modelMenuOpen && availableModels.length > 0 && (
+                    <div
+                      role="menu"
+                      aria-label={t('composerModelLabel')}
+                      data-testid="remote-composer-model-menu"
+                      className="remote-ws__popover-menu remote-ws__popover-menu--up"
+                    >
+                      {availableModels.map((model) => {
+                        const selected = model.id === activeThread.model;
+                        return (
+                          <button
+                            key={model.id}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={selected}
+                            onClick={() => void handleSelectModel(model.id)}
+                            data-testid={`remote-composer-model-option-${model.id}`}
+                            className={
+                              selected
+                                ? 'remote-ws__popover-item is-selected'
+                                : 'remote-ws__popover-item'
+                            }
+                          >
+                            <span className="remote-ws__truncate">{model.label}</span>
+                            {selected && (
+                              <Check size={12} aria-hidden="true" className="remote-ws__popover-check" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-                <div className="remote-ws__approval-title">
-                  {parsedApproval.title}
-                </div>
-                {parsedApproval.detail && (
-                  <div className="remote-ws__approval-detail">
-                    {parsedApproval.detail}
-                  </div>
-                )}
-              </div>
+              )}
+
+              <span className="remote-ws__composer-hint">
+                {t('composerSendHint')}
+              </span>
+            </div>
+
+            <div className="remote-ws__composer-actions">
+              {isRunning && (
+                <button
+                  type="button"
+                  onClick={() => void onCancelActiveRun()}
+                  data-testid="remote-thread-stop-btn"
+                  aria-label={t('composerStop')}
+                  title={t('composerStop')}
+                  className="remote-ws__composer-stop"
+                >
+                  <Square size={12} fill="currentColor" aria-hidden="true" />
+                </button>
+              )}
+
+              <button
+                type="submit"
+                disabled={!draft.trim() || sending}
+                data-testid="remote-thread-send-btn"
+                aria-label={sending ? t('composerSending') : t('composerSend')}
+                title={sending ? t('composerSending') : t('composerSend')}
+                className="remote-ws__composer-send"
+              >
+                <ArrowUp size={15} strokeWidth={2} aria-hidden="true" />
+              </button>
             </div>
           </div>
-          <div className="remote-ws__approval-actions">
-            <button
-              type="button"
-              disabled={resolvingDecision !== null}
-              onClick={() => void handleApprovalClick('allowOnce')}
-              data-testid="inline-approval-allow-once"
-              className="remote-ws__btn remote-ws__btn--sm remote-ws__btn--approve"
-            >
-              {t('approvalAllowOnce')}
-            </button>
-            <button
-              type="button"
-              disabled={resolvingDecision !== null}
-              onClick={() => void handleApprovalClick('allowForSession')}
-              data-testid="inline-approval-allow-session"
-              className="remote-ws__btn remote-ws__btn--sm"
-            >
-              {t('approvalAllowSession')}
-            </button>
-            <button
-              type="button"
-              disabled={resolvingDecision !== null}
-              onClick={() => void handleApprovalClick('deny')}
-              data-testid="inline-approval-deny"
-              className="remote-ws__btn remote-ws__btn--sm remote-ws__btn--danger"
-            >
-              {t('approvalDeny')}
-            </button>
-          </div>
-        </div>
-      )}
-
-      <form
-        onSubmit={(e) => void handleSubmit(e)}
-        className="remote-ws__composer"
-      >
-        <textarea
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={handleKeyDown}
-          placeholder={t('composerPlaceholder')}
-          aria-label={t('composerPlaceholder')}
-          data-testid="remote-thread-composer"
-          rows={2}
-          className="remote-ws__textarea"
-        />
-        <div className="remote-ws__composer-actions">
-          {isRunning && (
-            <button
-              type="button"
-              onClick={() => void onCancelActiveRun()}
-              data-testid="remote-thread-stop-btn"
-              className="remote-ws__btn remote-ws__btn--danger"
-            >
-              <Square size={12} aria-hidden="true" />
-              <span>{t('composerStop')}</span>
-            </button>
-          )}
-          <button
-            type="submit"
-            disabled={!draft.trim() || sending}
-            data-testid="remote-thread-send-btn"
-            className="remote-ws__btn remote-ws__btn--primary"
-          >
-            <Send size={12} aria-hidden="true" />
-            <span>{sending ? t('composerSending') : t('composerSend')}</span>
-          </button>
-        </div>
-      </form>
+        </form>
+      </div>
     </div>
   );
 };

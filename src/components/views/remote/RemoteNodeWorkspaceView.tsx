@@ -1,13 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
-  FileDiff,
-  MessageSquare,
   Plug,
+  RefreshCw,
   Server,
   Settings2,
-  ShieldAlert,
   X,
 } from 'lucide-react';
 import { useRemoteNodes } from '../../../hooks/useRemoteNodes';
@@ -22,8 +20,10 @@ import { RemoteThreadPane } from './RemoteThreadPane';
 import { RemoteWorkspaceHeader } from './RemoteWorkspaceHeader';
 import { RemoteWorkspaceRail } from './RemoteWorkspaceRail';
 import {
+  formatRelativeLastSeen,
   getNodeStatusLabel,
   isThreadDetailRunning,
+  normalizeNodeStatus,
 } from './remoteWorkspaceUtils';
 import './remote-workspace.css';
 
@@ -97,6 +97,27 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
     [session.bootstrap]
   );
 
+  // Auto-refresh & re-subscribe active thread when a node recovers from reconnecting/offline to connected.
+  const activeStatus = activeNode?.status ?? (session.error ? 'error' : 'connected');
+  const canonicalStatus = normalizeNodeStatus(activeStatus);
+  const prevStatusRef = useRef<{ nodeId: string; status: string }>({
+    nodeId: effectiveNodeId,
+    status: canonicalStatus,
+  });
+
+  useEffect(() => {
+    const prev = prevStatusRef.current;
+    prevStatusRef.current = { nodeId: effectiveNodeId, status: canonicalStatus };
+    if (
+      prev.nodeId === effectiveNodeId &&
+      prev.status !== 'connected' &&
+      canonicalStatus === 'connected' &&
+      effectiveNodeId
+    ) {
+      void session.refresh();
+    }
+  }, [canonicalStatus, effectiveNodeId, session.refresh]);
+
   useEffect(() => {
     if (activeTab === 'changes' && effectiveNodeId && session.selectedWorkspaceId !== 'all') {
       void session.loadChanges(session.selectedWorkspaceId);
@@ -138,7 +159,7 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
         className="remote-ws remote-ws--empty"
       >
         <div className="remote-ws__empty-icon remote-ws__empty-icon--accent">
-          <Server size={22} aria-hidden="true" />
+          <Server size={20} strokeWidth={1.6} aria-hidden="true" />
         </div>
         <h2 className="remote-ws__empty-title">{t('noNodesPaired')}</h2>
         <p className="remote-ws__empty-desc">{t('noNodesDescription')}</p>
@@ -149,7 +170,7 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
             data-testid="remote-empty-manage-nodes"
             className="remote-ws__btn remote-ws__btn--primary"
           >
-            <Settings2 size={13} aria-hidden="true" />
+            <Settings2 size={13} strokeWidth={1.6} aria-hidden="true" />
             <span>{t('manageNodesButton')}</span>
           </button>
           <button
@@ -158,7 +179,7 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
             data-testid="remote-empty-back-local"
             className="remote-ws__btn"
           >
-            <ArrowLeft size={13} aria-hidden="true" />
+            <ArrowLeft size={13} strokeWidth={1.6} aria-hidden="true" />
             <span>{t('backToLocalButton')}</span>
           </button>
         </div>
@@ -166,15 +187,18 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
     );
   }
 
-  const activeStatus = activeNode?.status ?? (session.error ? 'error' : 'connected');
   const isBusyThisNode = busyNodeId === effectiveNodeId;
   const isConnectBusy = isBusyThisNode && busyAction === 'connect';
   const isSyncBusy = isBusyThisNode && busyAction === 'sync';
+  const showReconnectingBar =
+    canonicalStatus === 'reconnecting' || canonicalStatus === 'connecting';
   const showDisconnectedBanner =
-    activeStatus === 'disconnected' ||
-    activeStatus === 'error' ||
-    Boolean(session.error) ||
-    Boolean(nodesError);
+    !showReconnectingBar &&
+    (canonicalStatus === 'disconnected' ||
+      canonicalStatus === 'error' ||
+      Boolean(session.error) ||
+      Boolean(nodesError));
+  const lastSeenAgo = formatRelativeLastSeen(activeNode?.lastConnectedAtUnixMs, t);
   const currentBranch = session.branchInfo?.current?.trim() || null;
   const lastSync = effectiveNodeId ? lastSyncByNodeId[effectiveNodeId] : undefined;
   const activeThreadRunning = isThreadDetailRunning(session.activeThread, session.liveRuns);
@@ -190,9 +214,13 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
         activeNode={activeNode}
         activeStatus={activeStatus}
         currentBranch={currentBranch}
+        activeTab={activeTab}
+        pendingApprovalsCount={session.pendingApprovals.length}
+        changesCount={session.changes.length}
         isSyncBusy={isSyncBusy}
         sessionLoading={session.loading}
         onSelectNode={handleSelectNode}
+        onSwitchTab={handleSwitchTab}
         onSyncConfig={handleSyncConfig}
         onRefresh={session.refresh}
         onManageNodes={() => openSettingsTab('remote')}
@@ -223,6 +251,33 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
         </div>
       )}
 
+      {showReconnectingBar && (
+        <div
+          role="status"
+          data-testid="remote-reconnecting-banner"
+          className="remote-ws__reconnecting-bar"
+        >
+          <div className="remote-ws__reconnecting-copy">
+            <RefreshCw size={12} strokeWidth={1.8} aria-hidden="true" className="remote-ws__icon--spin" />
+            <span>
+              {t('reconnectingBannerTitle', {
+                name: activeNode?.name || effectiveNodeId,
+              })}
+            </span>
+            {lastSeenAgo && (
+              <span className="remote-ws__reconnecting-meta">
+                {t('reconnectingBannerLastSeen', { ago: lastSeenAgo })}
+              </span>
+            )}
+          </div>
+          {activeNode?.latencyMs != null && (
+            <span className="remote-ws__reconnecting-meta">
+              {t('latencyBadge', { ms: activeNode.latencyMs })}
+            </span>
+          )}
+        </div>
+      )}
+
       {showDisconnectedBanner && (
         <div
           role="alert"
@@ -230,7 +285,7 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
           className="remote-ws__alert remote-ws__alert--error"
         >
           <div className="remote-ws__alert-content">
-            <AlertTriangle size={15} aria-hidden="true" className="remote-ws__alert-icon" />
+            <AlertTriangle size={15} strokeWidth={1.7} aria-hidden="true" className="remote-ws__alert-icon" />
             <div className="remote-ws__alert-copy">
               <div className="remote-ws__alert-title">
                 {t('disconnectedBannerTitle', {
@@ -266,9 +321,9 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
             type="button"
             onClick={session.clearError}
             data-testid="remote-dismiss-error-btn"
-            className="remote-ws__btn remote-ws__btn--sm"
+            className="remote-ws__chrome-btn"
           >
-            <X size={11} aria-hidden="true" />
+            <X size={12} aria-hidden="true" />
             <span>{t('dismissError')}</span>
           </button>
         </div>
@@ -279,6 +334,7 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
           workspaces={session.workspaces}
           agents={session.agents}
           providerIds={providerIds}
+          providerModels={session.bootstrap?.providerModels}
           selectedWorkspaceId={session.selectedWorkspaceId}
           threadFilter={session.threadFilter}
           threads={session.threads}
@@ -296,68 +352,22 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
         />
 
         <main className="remote-ws__main">
-          <div
-            role="tablist"
-            aria-label={t('viewTitle')}
-            className="remote-ws__tabs"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'thread'}
-              onClick={() => handleSwitchTab('thread')}
-              data-testid="remote-tab-thread"
-              className={activeTab === 'thread' ? 'remote-ws__tab is-active' : 'remote-ws__tab'}
-            >
-              <MessageSquare size={12} aria-hidden="true" />
-              <span>{t('tabThread')}</span>
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'approvals'}
-              onClick={() => handleSwitchTab('approvals')}
-              data-testid="remote-tab-approvals"
-              className={activeTab === 'approvals' ? 'remote-ws__tab is-active' : 'remote-ws__tab'}
-            >
-              <ShieldAlert size={12} aria-hidden="true" />
-              <span>{t('tabApprovals')}</span>
-              {session.pendingApprovals.length > 0 && (
-                <span className="remote-ws__tab-badge remote-ws__tab-badge--amber">
-                  {session.pendingApprovals.length}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'changes'}
-              onClick={() => handleSwitchTab('changes')}
-              data-testid="remote-tab-changes"
-              className={activeTab === 'changes' ? 'remote-ws__tab is-active' : 'remote-ws__tab'}
-            >
-              <FileDiff size={12} aria-hidden="true" />
-              <span>{t('tabChanges')}</span>
-              {session.changes.length > 0 && (
-                <span className="remote-ws__tab-badge">{session.changes.length}</span>
-              )}
-            </button>
-          </div>
-
           {activeTab === 'thread' && (
             <RemoteThreadPane
               activeThread={session.activeThread}
               liveRuns={session.liveRuns}
               pendingApprovals={session.pendingApprovals}
+              providerModels={session.bootstrap?.providerModels}
               streamingDelta={session.streamingDelta}
               threadLoading={session.threadLoading}
+              loadingOlder={session.loadingOlder}
               sending={session.sending}
               isRunning={activeThreadRunning}
               onSendPrompt={session.sendPrompt}
               onCancelActiveRun={session.cancelActiveRun}
               onResolveApproval={session.resolveApproval}
+              onLoadEarlierMessages={session.loadEarlierMessages}
+              onConfigureThread={session.configureThread}
               t={t}
             />
           )}

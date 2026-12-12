@@ -1,10 +1,15 @@
 import React, { useState } from 'react';
-import { ArrowUpRight, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { ArrowUpRight, ShieldCheck } from 'lucide-react';
 import type {
   RemoteApprovalDecision,
   RemotePendingApprovalInfo,
 } from '../../../lib/ipc/remote';
-import { parseApprovalInfo, type TranslateFn } from './remoteWorkspaceUtils';
+import { ChatApprovalCard, type ApprovalDecision } from '../chat/ChatApprovalCard';
+import {
+  toApprovalRequest,
+  toRemoteApprovalDecision,
+  type TranslateFn,
+} from './remoteWorkspaceUtils';
 
 export interface RemoteApprovalsPaneProps {
   pendingApprovals: RemotePendingApprovalInfo[];
@@ -32,7 +37,7 @@ export const RemoteApprovalsPane: React.FC<RemoteApprovalsPaneProps> = ({
         className="remote-ws remote-ws--empty"
       >
         <div className="remote-ws__empty-icon remote-ws__empty-icon--success">
-          <ShieldCheck size={18} aria-hidden="true" />
+          <ShieldCheck size={18} strokeWidth={1.6} aria-hidden="true" />
         </div>
         <div className="remote-ws__empty-subtitle">
           {t('approvalsEmptyTitle')}
@@ -45,15 +50,25 @@ export const RemoteApprovalsPane: React.FC<RemoteApprovalsPaneProps> = ({
   }
 
   const handleDecision = async (
-    threadId: string,
-    decision: RemoteApprovalDecision,
-    approvalId?: string
+    entry: RemotePendingApprovalInfo,
+    decision: ApprovalDecision,
+    requestId: string
   ) => {
-    const key = `${threadId}:${approvalId ?? 'default'}`;
+    const key = `${entry.threadId}:${requestId}`;
     if (resolvingKey) return;
     setResolvingKey(key);
     try {
-      await onResolveApproval(threadId, decision, approvalId);
+      const hasExplicitId = Boolean(
+        entry.approval &&
+          (typeof entry.approval.id === 'string' ||
+            typeof entry.approval.approvalId === 'string' ||
+            typeof entry.approval.requestId === 'string')
+      );
+      await onResolveApproval(
+        entry.threadId,
+        toRemoteApprovalDecision(decision),
+        hasExplicitId ? requestId : undefined
+      );
     } finally {
       setResolvingKey(null);
     }
@@ -62,95 +77,57 @@ export const RemoteApprovalsPane: React.FC<RemoteApprovalsPaneProps> = ({
   return (
     <div
       data-testid="remote-approvals-pane"
-      className="remote-ws__approvals-list scroll-quiet"
+      className="remote-ws__approvals-scroll scroll-quiet"
     >
-      {pendingApprovals.map((entry, idx) => {
-        const parsed = parseApprovalInfo(entry.approval, t('approvalBannerTitle'));
-        const itemKey = `${entry.threadId}:${parsed.approvalId ?? idx}`;
-        const anyResolving = resolvingKey !== null;
+      <div className="remote-ws__approvals-col">
+        {pendingApprovals.map((entry, idx) => {
+          const fallbackId = `${entry.threadId}-${idx}`;
+          const request = toApprovalRequest(
+            entry.approval,
+            t('approvalBannerTitle'),
+            fallbackId
+          );
+          const itemKey = `${entry.threadId}:${request.id}`;
 
-        return (
-          <div
-            key={itemKey}
-            data-testid={`remote-approval-card-${entry.threadId}`}
-            className="remote-ws__approval-card"
-          >
-            <div className="remote-ws__approval-head">
-              <div className="remote-ws__approval-info">
-                <ShieldAlert
-                  size={15}
-                  aria-hidden="true"
-                  className="remote-ws__approval-icon"
-                />
-                <div className="remote-ws__approval-copy">
-                  <div className="remote-ws__approval-card-meta">
-                    <span className="remote-ws__approval-card-thread">
-                      {entry.title || entry.threadId}
+          return (
+            <section
+              key={itemKey}
+              data-testid={`remote-approval-card-${entry.threadId}`}
+              className="remote-ws__approval-group"
+            >
+              <div className="remote-ws__approval-group-head">
+                <div className="remote-ws__approval-group-meta">
+                  <span className="remote-ws__approval-group-thread">
+                    {entry.title || entry.threadId}
+                  </span>
+                  {entry.profileId && (
+                    <span className="remote-ws__approval-group-profile">
+                      {entry.profileId}
                     </span>
-                    {entry.profileId && (
-                      <span className="remote-ws__meta-pill">
-                        {entry.profileId}
-                      </span>
-                    )}
-                  </div>
-                  <div className="remote-ws__approval-kicker">
-                    {parsed.title}
-                  </div>
-                  {parsed.detail && (
-                    <div className="remote-ws__approval-detail">
-                      {parsed.detail}
-                    </div>
                   )}
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() => onOpenThread(entry.threadId)}
+                  data-testid={`approval-open-thread-${entry.threadId}`}
+                  className="remote-ws__chrome-btn"
+                >
+                  <span>{t('approvalsOpenThread')}</span>
+                  <ArrowUpRight size={13} strokeWidth={1.6} aria-hidden="true" />
+                </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => onOpenThread(entry.threadId)}
-                data-testid={`approval-open-thread-${entry.threadId}`}
-                className="remote-ws__btn remote-ws__btn--sm"
-              >
-                <span>{t('approvalsOpenThread')}</span>
-                <ArrowUpRight size={12} aria-hidden="true" />
-              </button>
-            </div>
-
-            <div className="remote-ws__approval-actions">
-              <button
-                type="button"
-                disabled={anyResolving}
-                onClick={() =>
-                  void handleDecision(entry.threadId, 'allowOnce', parsed.approvalId)
-                }
-                data-testid={`approval-allow-once-${entry.threadId}`}
-                className="remote-ws__btn remote-ws__btn--sm remote-ws__btn--approve"
-              >
-                {t('approvalAllowOnce')}
-              </button>
-              <button
-                type="button"
-                disabled={anyResolving}
-                onClick={() =>
-                  void handleDecision(entry.threadId, 'allowForSession', parsed.approvalId)
-                }
-                data-testid={`approval-allow-session-${entry.threadId}`}
-                className="remote-ws__btn remote-ws__btn--sm"
-              >
-                {t('approvalAllowSession')}
-              </button>
-              <button
-                type="button"
-                disabled={anyResolving}
-                onClick={() => void handleDecision(entry.threadId, 'deny', parsed.approvalId)}
-                data-testid={`approval-deny-${entry.threadId}`}
-                className="remote-ws__btn remote-ws__btn--sm remote-ws__btn--danger"
-              >
-                {t('approvalDeny')}
-              </button>
-            </div>
-          </div>
-        );
-      })}
+              <ChatApprovalCard
+                approval={request}
+                variant="panel"
+                busy={resolvingKey !== null}
+                onDecision={(decision, reqId) => void handleDecision(entry, decision, reqId)}
+              />
+            </section>
+          );
+        })}
+      </div>
     </div>
   );
 };

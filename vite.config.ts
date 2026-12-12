@@ -97,7 +97,7 @@ function stripUnusedShikiPlugin(): Plugin {
 }
 
 export default defineConfig(({ command, mode }) => ({
-  plugins: [react(), ...(command === 'build' ? [stripUnusedShikiPlugin()] : [])],
+  plugins: [react(), ...(command === 'build' || mode === 'test' ? [stripUnusedShikiPlugin()] : [])],
   clearScreen: false,
   resolve: {
     dedupe: ['react', 'react-dom', 'motion'],

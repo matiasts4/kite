@@ -717,16 +717,52 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
     loadTriageInboxState(),
   );
   const [snoozePickerThreadId, setSnoozePickerThreadId] = useState<string | null>(null);
+  const [triageUndo, setTriageUndo] = useState<{
+    label: string;
+    previousState: TriageInboxPersistedState;
+  } | null>(null);
+  const triageUndoTimerRef = useRef<number | null>(null);
   const triageRowButtonRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
+
+  useEffect(() => {
+    return () => {
+      if (triageUndoTimerRef.current !== null) {
+        window.clearTimeout(triageUndoTimerRef.current);
+      }
+    };
+  }, []);
 
   const updateTriageState = (
     updater: (prev: TriageInboxPersistedState) => TriageInboxPersistedState,
+    undoLabel?: string,
   ) => {
     setTriageState((prev) => {
       const next = updater(prev);
       saveTriageInboxState(next);
+      if (undoLabel) {
+        setTriageUndo({ label: undoLabel, previousState: prev });
+        if (triageUndoTimerRef.current !== null) {
+          window.clearTimeout(triageUndoTimerRef.current);
+        }
+        triageUndoTimerRef.current = window.setTimeout(() => {
+          setTriageUndo(null);
+          triageUndoTimerRef.current = null;
+        }, 5000);
+      }
       return next;
     });
+  };
+
+  const handleUndoTriage = () => {
+    if (!triageUndo) return;
+    if (triageUndoTimerRef.current !== null) {
+      window.clearTimeout(triageUndoTimerRef.current);
+      triageUndoTimerRef.current = null;
+    }
+    const restored = triageUndo.previousState;
+    setTriageUndo(null);
+    setTriageState(restored);
+    saveTriageInboxState(restored);
   };
 
   const workspaceNameById = React.useMemo(() => {
@@ -1621,7 +1657,10 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
                   onClick={(e) => {
                     e.stopPropagation();
                     setSnoozePickerThreadId(null);
-                    updateTriageState((prev) => settleTriageThread(prev, thread.id));
+                    updateTriageState(
+                      (prev) => settleTriageThread(prev, thread.id),
+                      `Settled "${thread.title}"`,
+                    );
                   }}
                 >
                   <Check size={12} aria-hidden="true" />
@@ -1667,7 +1706,10 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
                 onClick={(e) => {
                   e.stopPropagation();
                   setSnoozePickerThreadId(null);
-                  updateTriageState((prev) => snoozeTriageThread(prev, thread, preset.id));
+                  updateTriageState(
+                    (prev) => snoozeTriageThread(prev, thread, preset.id),
+                    `Snoozed "${thread.title}"`,
+                  );
                 }}
               >
                 {preset.label}
@@ -1927,6 +1969,19 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
             </section>
           )}
         </div>
+
+        {triageUndo && (
+          <div className="triage-inbox__undo-bar" data-testid="triage-undo-bar" role="status">
+            <span className="triage-inbox__undo-label">{triageUndo.label}</span>
+            <button
+              type="button"
+              className="triage-inbox__undo-btn"
+              onClick={handleUndoTriage}
+            >
+              Undo
+            </button>
+          </div>
+        )}
 
         <div className="chat-rail__bottom" data-testid="thread-rail-bottom">
           {renderBottomDockActions()}

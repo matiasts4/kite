@@ -387,7 +387,7 @@ pub fn finish_run_with_options(
     }
     super::pipeline::clear_pending_delta_flush(run_id);
     super::stream_json::clear_stream_run_state(run_id);
-    let (thread_id, assistant_id, assistant_text, routine_id) = {
+    let (thread_id, assistant_id, assistant_text, routine_id, started_at_ms) = {
         let mut live = live_turns().lock().unwrap();
         let thread_id = live.by_thread.iter().find(|(_, id)| id.as_str() == run_id).map(|(thread, _)| thread.clone());
         let Some(run) = live.runs.get_mut(run_id) else {
@@ -399,7 +399,13 @@ pub fn finish_run_with_options(
             return;
         }
         run.closing = true;
-        (thread_id, run.assistant_id.clone(), run.assistant_text.clone(), run.routine_id.clone())
+        (
+            thread_id,
+            run.assistant_id.clone(),
+            run.assistant_text.clone(),
+            run.routine_id.clone(),
+            run.started_at_ms,
+        )
     };
     let thread_id = thread_id.unwrap_or_default();
     // A dropped connection after the reply was delivered is a notice, not a failed turn.
@@ -412,6 +418,7 @@ pub fn finish_run_with_options(
     let mut quota_events: Option<(Value, Value)> = None;
     let mut exhausted_turn_ctx: Option<ExhaustedThreadTurnContext> = None;
     let mut env_facts_fold_task: Option<(Value, String, std::path::PathBuf)> = None;
+    let mut settled_usage_ledger_input: Option<crate::usage_ledger::SettledTurnLedgerInput> = None;
 
     let mut error_item = if !ok && !stopped && assistant_text.is_empty() && !error_text.is_empty() {
         Some(chat_item(&format!("e{}", Uuid::new_v4().simple()), "error", error_text, false))
@@ -523,7 +530,20 @@ pub fn finish_run_with_options(
             apply_derived_title_if_needed(thread, "generated", true);
 
             if !waiting_for_permission {
-                thread["lastCompletedAtUnixMs"] = json!(now_ms());
+                let settled_at_ms = now_ms();
+                thread["lastCompletedAtUnixMs"] = json!(settled_at_ms);
+                let live_usage = crate::usage_ledger::take_live_run_usage(run_id);
+                settled_usage_ledger_input = Some(crate::usage_ledger::build_settled_turn_input(
+                    run_id,
+                    thread,
+                    routine_id.as_deref(),
+                    started_at_ms,
+                    settled_at_ms,
+                    ok,
+                    stopped,
+                    &assistant_text,
+                    live_usage.as_ref(),
+                ));
             }
 
             touch(thread);
@@ -631,6 +651,10 @@ pub fn finish_run_with_options(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(|s| s.to_string());
+            let is_campaign_thread = thread
+                .get("campaignId")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
             let last_user_is_internal = thread
                 .get("items")
                 .and_then(Value::as_array)
@@ -646,7 +670,7 @@ pub fn finish_run_with_options(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
-            if ok && !stopped && !last_user_is_internal && !settled_is_subagent {
+            if ok && !stopped && !last_user_is_internal && !settled_is_subagent && !is_campaign_thread {
                 let user_prompt = human_user_prompt(&thread, true).unwrap_or("");
                 if !user_prompt.is_empty() {
                     if let Some(ref pid) = profile_for_routine {
@@ -897,6 +921,16 @@ pub fn finish_run_with_options(
         } else if !thread_id.is_empty() {
             settle_turn_notification(run_id, &thread_id, profile_for_routine.as_deref(), ok, stopped);
         }
+    }
+
+    // Flush settled thread items to SQLite BEFORE marking `run.finished = true`
+    // and notifying `live_cv`, so daemon-mode waiters (e.g. campaign stages)
+    // reading via SQLite never observe stale pre-settlement state or fall back
+    // to 12 KB tail truncation.
+    persist();
+
+    if let Some(ledger_input) = settled_usage_ledger_input {
+        crate::usage_ledger::record_settled_turn(ledger_input);
     }
 
     {

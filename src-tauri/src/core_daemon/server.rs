@@ -16,8 +16,7 @@ use crate::terminal::get_terminals;
 use super::client::send_core_daemon_rpc;
 use super::credits::{
     attached_channel, clear_in_process_channels, daemon_activity_notify, daemon_shutdown_notify,
-    daemon_ui_event_tx, grant_session_snapshot_credit, is_external_daemon_owner,
-    AttachedChannelState,
+    daemon_ui_event_tx, is_external_daemon_owner, AttachedChannelState,
 };
 use super::pipe::{
     child_exit_state, get_core_pipe_name, get_or_create_core_token, session_facts,
@@ -57,6 +56,7 @@ pub fn handle_control_rpc_request(
             }
 
             let channel_id = NEXT_CHANNEL_ID.fetch_add(1, Ordering::SeqCst);
+            attached_channels.retain(|_, v| v.session_id != effective_id);
             attached_channels.insert(
                 channel_id,
                 attached_channel(
@@ -110,11 +110,15 @@ pub fn handle_control_rpc_request(
 
             let live = p.get("live").and_then(|v| v.as_bool()).unwrap_or(true);
             inst.presentation_live.store(live, Ordering::SeqCst);
+            if let Ok(mut vt) = inst.vt_engine.lock() {
+                vt.set_canvas_active(live);
+            }
 
             let (exited, exit_code) = child_exit_state(&inst);
             let root_pid = inst.root_pid;
             let channel_id = NEXT_CHANNEL_ID.fetch_add(1, Ordering::SeqCst);
 
+            attached_channels.retain(|_, v| v.session_id != session_id);
             attached_channels.insert(
                 channel_id,
                 attached_channel(
@@ -143,7 +147,23 @@ pub fn handle_control_rpc_request(
 
         "session.resize" => {
             let p = params.unwrap_or_else(|| json!({}));
-            Ok(crate::terminal::resize_terminal_local_sync(p))
+            let session_id = p
+                .get("sessionId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let res = crate::terminal::resize_terminal_local_sync(p);
+            if !session_id.is_empty() {
+                for state in attached_channels.values_mut() {
+                    if state.session_id == session_id {
+                        state.initial_full_sent = false;
+                        if state.tracker.is_exhausted() {
+                            state.tracker.replenish(1);
+                        }
+                    }
+                }
+            }
+            Ok(res)
         }
 
         "session.poll_snapshot" => {
@@ -175,6 +195,7 @@ pub fn handle_control_rpc_request(
             let mut combined = crate::terminal::attach_terminal_local_sync(p);
             let channel_id = NEXT_CHANNEL_ID.fetch_add(1, Ordering::SeqCst);
             combined["channelId"] = json!(channel_id);
+            attached_channels.retain(|_, v| v.session_id != session_id);
             attached_channels.insert(
                 channel_id,
                 attached_channel(
@@ -283,7 +304,27 @@ pub fn handle_control_rpc_request(
 
         "session.set_presentation" => {
             let p = params.unwrap_or_else(|| json!({}));
-            Ok(crate::terminal::set_terminal_presentation_local_sync(p))
+            let session_id = p
+                .get("sessionId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let live = p.get("live").and_then(|v| v.as_bool()).unwrap_or(false);
+            let res = crate::terminal::set_terminal_presentation_local_sync(p);
+            if live && !session_id.is_empty() {
+                for state in attached_channels.values_mut() {
+                    if state.session_id == session_id {
+                        state.initial_full_sent = false;
+                        let current = state.tracker.available_credit();
+                        if current < crate::core_wire::INITIAL_SNAPSHOT_CREDIT {
+                            state
+                                .tracker
+                                .replenish(crate::core_wire::INITIAL_SNAPSHOT_CREDIT - current);
+                        }
+                    }
+                }
+            }
+            Ok(res)
         }
 
         "session.report_agent_detected" => {
@@ -765,9 +806,6 @@ where
                                     if let Ok(amount) = decode_credit_payload(&frame.payload) {
                                         if let Some(state) = attached_channels.get_mut(&frame.channel_id) {
                                             state.tracker.replenish(amount);
-                                            // Keep the in-process session tracker in
-                                            // lockstep so a paused poll re-arms too.
-                                            grant_session_snapshot_credit(&state.session_id, amount);
                                             pending_drain = true;
                                         }
                                     }
@@ -775,12 +813,17 @@ where
 
                                 FrameKind::Resize => {
                                     if let Ok((cols, rows, _, _)) = decode_resize_payload(&frame.payload) {
-                                        if let Some(state) = attached_channels.get(&frame.channel_id) {
+                                        if let Some(state) = attached_channels.get_mut(&frame.channel_id) {
                                             let _ = crate::terminal::resize_terminal_local_sync(json!({
                                                 "sessionId": state.session_id,
                                                 "columns": cols,
-                                                "rows": rows
+                                                "rows": rows,
+                                                "force": true
                                             }));
+                                            state.initial_full_sent = false;
+                                            if state.tracker.is_exhausted() {
+                                                state.tracker.replenish(1);
+                                            }
                                             pending_drain = true;
                                         }
                                     }
@@ -795,6 +838,12 @@ where
                                             }));
                                             if live_visible {
                                                 state.initial_full_sent = false;
+                                                let current = state.tracker.available_credit();
+                                                if current < crate::core_wire::INITIAL_SNAPSHOT_CREDIT {
+                                                    state.tracker.replenish(
+                                                        crate::core_wire::INITIAL_SNAPSHOT_CREDIT - current,
+                                                    );
+                                                }
                                                 pending_drain = true;
                                             }
                                         }
@@ -903,7 +952,7 @@ where
                 } else {
                     None
                 };
-                let bytes = crate::terminal::poll_terminal_snapshot_bin_local_bytes(
+                let bytes = crate::terminal::poll_terminal_snapshot_bin_channel_bytes(
                     &state.session_id,
                     since_seq,
                 );

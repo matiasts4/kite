@@ -16,7 +16,7 @@ import {
 export const meta = {
   id: 'RIGHT-DOCK-TERM-01',
   title:
-    'Verify multi-instance Terminal tabs in RightDock (+ New tab, Code-mode header & menu, per-thread isolation, keep-alive, close teardown, 1366x840 & 960x680)',
+    'Verify multi-instance Terminal tabs in RightDock (+ New tab, live output & keep-alive across tab/thread switches, pointer grip resize continuity, close teardown, 1366x840 & 960x680)',
 };
 
 function buildSeededState(workspaceDir) {
@@ -168,6 +168,85 @@ async function clickNewTerminalInDockMenu(page) {
   await item.click();
 }
 
+async function waitForTerminalRunning(page, sessionId, timeoutMs = 12_000) {
+  await page.waitForFunction(
+    (sid) => {
+      const view = document.querySelector(`[data-testid="dock-terminal-view"][data-session-id="${sid}"]`);
+      if (!view) return false;
+      const dot = view.querySelector('.dock-terminal__dot');
+      return dot && dot.getAttribute('data-status') === 'running';
+    },
+    sessionId,
+    { timeout: timeoutMs }
+  );
+}
+
+async function waitForTerminalCanvasPainted(page, sessionId, timeoutMs = 10_000) {
+  await page.waitForFunction(
+    (sid) => {
+      const view = document.querySelector(`[data-testid="dock-terminal-view"][data-session-id="${sid}"]`);
+      if (!view) return false;
+      if (view.closest('[aria-hidden="true"]')) return false;
+      const canvas = view.querySelector('canvas.terminal-canvas-surface');
+      if (!(canvas instanceof HTMLCanvasElement)) return false;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width < 100 || rect.height < 60 || canvas.width < 100 || canvas.height < 60) {
+        return false;
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return false;
+      const sampleW = Math.min(canvas.width, 320);
+      const sampleH = Math.min(canvas.height, 200);
+      const data = ctx.getImageData(0, 0, sampleW, sampleH).data;
+      const baseR = data[0];
+      const baseG = data[1];
+      const baseB = data[2];
+      const baseA = data[3];
+      for (let i = 4; i < data.length; i += 16) {
+        if (
+          Math.abs(data[i] - baseR) > 8 ||
+          Math.abs(data[i + 1] - baseG) > 8 ||
+          Math.abs(data[i + 2] - baseB) > 8 ||
+          Math.abs(data[i + 3] - baseA) > 8
+        ) {
+          return true;
+        }
+      }
+      return false;
+    },
+    sessionId,
+    { timeout: timeoutMs }
+  );
+}
+
+async function waitForTerminalText(page, sessionId, needle, timeoutMs = 12_000) {
+  await page.waitForFunction(
+    ({ sid, expected }) => {
+      const view = document.querySelector(`[data-testid="dock-terminal-view"][data-session-id="${sid}"]`);
+      if (!view) return false;
+      if (view.closest('[aria-hidden="true"]')) return false;
+      const live = view.querySelector('.terminal-canvas-live');
+      const text = live?.textContent || '';
+      return text.includes(expected);
+    },
+    { sid: sessionId, expected: needle },
+    { timeout: timeoutMs }
+  );
+}
+
+async function runTerminalEchoMarker(page, sessionId, marker) {
+  const canvas = page
+    .locator(`[data-testid="dock-terminal-view"][data-session-id="${sessionId}"] canvas.terminal-canvas-surface`)
+    .first();
+  await assertVisibleAndClickableRect(canvas, `Terminal canvas (${sessionId})`);
+  await canvas.click();
+  await page.waitForTimeout(150);
+  await page.keyboard.type(`echo ${marker}`, { delay: 12 });
+  await page.keyboard.press('Enter');
+  await waitForTerminalText(page, sessionId, marker, 12_000);
+  await waitForTerminalCanvasPainted(page, sessionId, 8_000);
+}
+
 export async function run(ctx) {
   const { page, artifactsDir } = ctx;
 
@@ -178,28 +257,24 @@ export async function run(ctx) {
 
   await enterActiveThreadComposer(page);
 
+  const activeTermView = page.locator(
+    '.right-dock-terminal-keepalive[data-terminal-active="true"] [data-testid="dock-terminal-view"]'
+  );
+
   // 1. Select Thread Alpha and open RightDock -> + New tab -> Terminal
   await switchToSidebarThread(page, 'Dock Terminal Alpha');
   await openRightDock(page);
   await clickNewTerminalInDockMenu(page);
 
-  const termView = page.locator('[data-testid="dock-terminal-view"]');
-  await termView.waitFor({ state: 'visible', timeout: 10_000 });
-  const firstSessionId = await termView.getAttribute('data-session-id');
+  await activeTermView.waitFor({ state: 'visible', timeout: 10_000 });
+  const firstSessionId = await activeTermView.getAttribute('data-session-id');
   if (!firstSessionId) {
     throw new Error('Expected first DockTerminalView to have a non-empty data-session-id');
   }
 
-  // Wait for native ConPTY session to enter running state
-  await page.waitForFunction(
-    () => {
-      const dot = document.querySelector('.dock-terminal__dot');
-      return dot && dot.getAttribute('data-status') === 'running';
-    },
-    null,
-    { timeout: 12_000 }
-  );
-  await page.waitForTimeout(400);
+  await waitForTerminalRunning(page, firstSessionId);
+  await waitForTerminalCanvasPainted(page, firstSessionId, 12_000);
+  await runTerminalEchoMarker(page, firstSessionId, 'KITE_TERM1_ALIVE');
 
   await assertNoHorizontalOverflow(page, 'Dock Terminal single tab 1366x840', [
     '.titlebar',
@@ -211,14 +286,19 @@ export async function run(ctx) {
   await clickNewTerminalInDockMenu(page);
   await page.waitForFunction(
     (prevSid) => {
-      const el = document.querySelector('[data-testid="dock-terminal-view"]');
+      const el = document.querySelector(
+        '.right-dock-terminal-keepalive[data-terminal-active="true"] [data-testid="dock-terminal-view"]'
+      );
       const sid = el?.getAttribute('data-session-id');
       return Boolean(sid && sid !== prevSid);
     },
     firstSessionId,
     { timeout: 8_000 }
   );
-  const secondSessionId = await termView.getAttribute('data-session-id');
+  const secondSessionId = await activeTermView.getAttribute('data-session-id');
+  if (!secondSessionId || secondSessionId === firstSessionId) {
+    throw new Error(`Expected distinct second terminal sessionId, got ${secondSessionId}`);
+  }
   const terminalTabLabels = await page.evaluate(() =>
     Array.from(document.querySelectorAll('.side-panel-tab[data-kind="terminal"] .side-panel-tab__label')).map(
       (el) => (el.textContent || '').trim()
@@ -228,19 +308,12 @@ export async function run(ctx) {
     throw new Error(`Expected ['Terminal', 'Terminal 2'] dock tabs, got: ${JSON.stringify(terminalTabLabels)}`);
   }
 
-  // Wait for second ConPTY session to become running
-  await page.waitForFunction(
-    () => {
-      const dot = document.querySelector('.dock-terminal__dot');
-      return dot && dot.getAttribute('data-status') === 'running';
-    },
-    null,
-    { timeout: 12_000 }
-  );
-  await page.waitForTimeout(300);
+  await waitForTerminalRunning(page, secondSessionId);
+  await waitForTerminalCanvasPainted(page, secondSessionId, 12_000);
+  await runTerminalEchoMarker(page, secondSessionId, 'KITE_TERM2_ALIVE');
 
-  // 3. Open Code-mode parity actions menu inside DockTerminalView and verify items
-  const actionsBtn = page.locator('button[aria-label="Terminal actions"]').first();
+  // 3. Open Code-mode parity actions menu inside active DockTerminalView and verify items
+  const actionsBtn = activeTermView.locator('button[aria-label="Terminal actions"]').first();
   await assertVisibleAndClickableRect(actionsBtn, 'DockTerminalView actions button');
   await actionsBtn.click();
 
@@ -252,56 +325,94 @@ export async function run(ctx) {
   }
   await captureArtifactScreenshot(page, artifactsDir, '02-dock-terminal-menu-1366x840');
 
-  // Dismiss menu with Escape
   await page.keyboard.press('Escape');
   await actionsMenu.waitFor({ state: 'hidden', timeout: 3_000 });
 
-  // 4. Switch to Agents tab & to Thread Beta -> confirm isolation and keep-alive on return
+  // 4. Switch to Agents tab and back to Terminal 2 -> must stay live, painted, and interactive
   const agentsTab = page.locator('.side-panel-tab[data-kind="agents"] button.side-panel-tab__select').first();
   await assertVisibleAndClickableRect(agentsTab, 'RightDock Agents tab');
   await agentsTab.click();
-  await termView.waitFor({ state: 'hidden', timeout: 5_000 });
+  await activeTermView.waitFor({ state: 'hidden', timeout: 5_000 });
 
+  const term2Select = page
+    .locator('.side-panel-tab[data-kind="terminal"] button.side-panel-tab__select', { hasText: 'Terminal 2' })
+    .first();
+  await assertVisibleAndClickableRect(term2Select, 'RightDock Terminal 2 tab after Agents');
+  await term2Select.click();
+  await activeTermView.waitFor({ state: 'visible', timeout: 5_000 });
+  await waitForTerminalText(page, secondSessionId, 'KITE_TERM2_ALIVE', 8_000);
+  await waitForTerminalCanvasPainted(page, secondSessionId, 8_000);
+  await runTerminalEchoMarker(page, secondSessionId, 'KITE_AFTER_TAB_SWITCH');
+
+  // 5. Switch to Thread Beta and back to Thread Alpha -> confirm isolation and full reattach recovery
   await switchToSidebarThread(page, 'Dock Terminal Beta');
   const dock = page.locator('[data-testid="app-browser-sidebar"]');
   await dock.waitFor({ state: 'hidden', timeout: 8_000 });
 
-  // Return to Thread Alpha -> Terminal 2 and Terminal remain in tab bar; select Terminal 2
   await switchToSidebarThread(page, 'Dock Terminal Alpha');
   await dock.waitFor({ state: 'visible', timeout: 8_000 });
   await waitForDockSettled(page);
-  const term2Select = page
-    .locator('.side-panel-tab[data-kind="terminal"] button.side-panel-tab__select', { hasText: 'Terminal 2' })
-    .first();
-  await assertVisibleAndClickableRect(term2Select, 'RightDock Terminal 2 tab');
-  await term2Select.click();
-  await termView.waitFor({ state: 'visible', timeout: 8_000 });
-  const restoredSid = await termView.getAttribute('data-session-id');
+  await activeTermView.waitFor({ state: 'visible', timeout: 8_000 });
+  const restoredSid = await activeTermView.getAttribute('data-session-id');
   if (restoredSid !== secondSessionId) {
     throw new Error(`Expected restored Terminal 2 sessionId ${secondSessionId}, got ${restoredSid}`);
   }
+  await waitForTerminalRunning(page, secondSessionId);
+  await waitForTerminalText(page, secondSessionId, 'KITE_AFTER_TAB_SWITCH', 10_000);
+  await waitForTerminalCanvasPainted(page, secondSessionId, 10_000);
+  await runTerminalEchoMarker(page, secondSessionId, 'KITE_AFTER_THREAD_SWITCH');
   await captureArtifactScreenshot(page, artifactsDir, '03-dock-terminal-multi-1366x840');
 
-  // 5. Close Terminal 2 -> falls back cleanly to Terminal with firstSessionId
+  // 6. Drag RightDock resize grip wider -> canvas stays visible and interactive after resize
+  const grip = page.locator('.app-browser-sidebar__grip').first();
+  const gripBox = await grip.boundingBox();
+  if (!gripBox) {
+    throw new Error('Expected RightDock resize grip bounding box');
+  }
+  const widthBeforeResize = await dock.evaluate((el) => el.getBoundingClientRect().width);
+  await page.mouse.move(gripBox.x + gripBox.width / 2, gripBox.y + gripBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(gripBox.x - 110, gripBox.y + gripBox.height / 2, { steps: 8 });
+  await waitForTerminalCanvasPainted(page, secondSessionId, 5_000);
+  await page.mouse.up();
+  await page.waitForTimeout(250);
+  const widthAfterResize = await dock.evaluate((el) => el.getBoundingClientRect().width);
+  if (widthAfterResize < widthBeforeResize + 60) {
+    throw new Error(
+      `Expected RightDock width to grow after grip drag (${widthBeforeResize} -> ${widthAfterResize})`
+    );
+  }
+  await waitForTerminalText(page, secondSessionId, 'KITE_AFTER_THREAD_SWITCH', 8_000);
+  await waitForTerminalCanvasPainted(page, secondSessionId, 8_000);
+  await runTerminalEchoMarker(page, secondSessionId, 'KITE_AFTER_RESIZE');
+  await captureArtifactScreenshot(page, artifactsDir, '04-dock-terminal-resized-1366x840');
+
+  // 7. Close Terminal 2 -> falls back cleanly to Terminal 1 with its live output preserved
   const closeTerm2Btn = page.locator('button[aria-label="Close Terminal 2"]').first();
   await assertVisibleAndClickableRect(closeTerm2Btn, 'Close Terminal 2 button');
   await closeTerm2Btn.click();
   await page.waitForFunction(
     (expectedSid) => {
       const tabs = document.querySelectorAll('.side-panel-tab[data-kind="terminal"]');
-      const active = document.querySelector('[data-testid="dock-terminal-view"]');
+      const active = document.querySelector(
+        '.right-dock-terminal-keepalive[data-terminal-active="true"] [data-testid="dock-terminal-view"]'
+      );
       return tabs.length === 1 && active?.getAttribute('data-session-id') === expectedSid;
     },
     firstSessionId,
     { timeout: 8_000 }
   );
+  await waitForTerminalRunning(page, firstSessionId);
+  await waitForTerminalText(page, firstSessionId, 'KITE_TERM1_ALIVE', 10_000);
+  await waitForTerminalCanvasPainted(page, firstSessionId, 10_000);
 
-  // 6. Verify compact 960x680 viewport geometry with live Terminal tab
+  // 8. Verify compact 960x680 viewport geometry with live painted Terminal tab
   await page.setViewportSize({ width: 960, height: 680 });
   await page.waitForTimeout(450);
+  await waitForTerminalCanvasPainted(page, firstSessionId, 8_000);
   await assertNoHorizontalOverflow(page, 'Dock Terminal compact 960x680', [
     '.titlebar',
     '[data-testid="app-browser-sidebar"]',
   ]);
-  await captureArtifactScreenshot(page, artifactsDir, '04-dock-terminal-compact-960x680');
+  await captureArtifactScreenshot(page, artifactsDir, '05-dock-terminal-compact-960x680');
 }

@@ -366,7 +366,7 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
     };
     const compute = () => {
       if (!el || !el.isConnected) return true;
-      if (el.closest('[aria-hidden="true"], .mode-layer:not(.mode-layer--visible)')) return false;
+      if (el.closest('[aria-hidden="true"], [hidden], .mode-layer:not(.mode-layer--visible)')) return false;
       if (document.visibilityState === 'hidden') return false;
       const rect = el.getBoundingClientRect();
       if (rect.width >= 2 && rect.height >= 2) {
@@ -395,7 +395,15 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
           releaseCanvasBackingStore(canvasRef.current);
         }, HIDDEN_CANVAS_RELEASE_GRACE_MS);
       }
-      if (published === live) return;
+      if (published === live) {
+        if (live && el && !hasFullPaintRef.current) {
+          const rect = el.getBoundingClientRect();
+          if (rect.width >= 4 && rect.height >= 4) {
+            scheduleRender();
+          }
+        }
+        return;
+      }
       const wasHidden = published === false;
       published = live;
       surfaceLiveRef.current = live;
@@ -406,11 +414,15 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
           hasFullPaintRef.current = false;
           paintRowsRef.current = null;
           syncGridAndResizePtyRef.current?.(false);
-          void invokeCommand('replenish_terminal_credit', { sessionId, amount: 1 }).catch(() => {});
+          void invokeCommand('replenish_terminal_credit', { sessionId, amount: 1 }).catch((err) => {
+            console.warn('[TerminalCanvasSurface] Failed to replenish credit on resume:', err);
+          });
         }
         scheduleRender();
       }
-      void invokeCommand('set_terminal_presentation', { sessionId, live }).catch(() => {});
+      void invokeCommand('set_terminal_presentation', { sessionId, live }).catch((err) => {
+        console.warn('[TerminalCanvasSurface] Failed to update terminal presentation:', err);
+      });
     };
     publish();
     document.addEventListener('visibilitychange', publish);
@@ -420,19 +432,22 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
         ? new IntersectionObserver(() => publish())
         : null;
     if (observer && el) observer.observe(el);
+    const sizeObserver =
+      typeof ResizeObserver !== 'undefined' && el
+        ? new ResizeObserver(() => publish())
+        : null;
+    if (sizeObserver && el) sizeObserver.observe(el);
     const mutObserver =
       typeof MutationObserver !== 'undefined' && el
         ? new MutationObserver(() => publish())
         : null;
     if (mutObserver && el) {
       let ancestor: HTMLElement | null = el.parentElement;
-      while (ancestor) {
-        if (ancestor.hasAttribute('aria-hidden') || ancestor.classList.contains('mode-layer')) {
-          mutObserver.observe(ancestor, {
-            attributes: true,
-            attributeFilter: ['aria-hidden', 'class'],
-          });
-        }
+      while (ancestor && ancestor !== document.documentElement) {
+        mutObserver.observe(ancestor, {
+          attributes: true,
+          attributeFilter: ['aria-hidden', 'hidden', 'class', 'style'],
+        });
         ancestor = ancestor.parentElement;
       }
     }
@@ -441,10 +456,13 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
       document.removeEventListener('visibilitychange', publish);
       window.removeEventListener('resize', publish);
       observer?.disconnect();
+      sizeObserver?.disconnect();
       mutObserver?.disconnect();
       surfaceLiveRef.current = false;
       setSurfaceLive(false);
-      void invokeCommand('set_terminal_presentation', { sessionId, live: false }).catch(() => {});
+      void invokeCommand('set_terminal_presentation', { sessionId, live: false }).catch((err) => {
+        console.warn('[TerminalCanvasSurface] Failed to pause terminal presentation on unmount:', err);
+      });
     };
   }, [scheduleRender, sessionId, setOutputPace, setSurfaceLive]);
 
@@ -707,8 +725,24 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
       fit: () => {
         syncGridAndResizePty(true);
       },
+      resync: () => {
+        cachedRectRef.current = null;
+        hasFullPaintRef.current = false;
+        paintRowsRef.current = null;
+        if (surfaceLiveRef.current) {
+          void invokeCommand('set_terminal_presentation', { sessionId, live: true }).catch((err) => {
+            console.warn('[TerminalCanvasSurface] Failed to set live presentation on resync:', err);
+          });
+          void invokeCommand('replenish_terminal_credit', { sessionId, amount: 1 }).catch((err) => {
+            console.warn('[TerminalCanvasSurface] Failed to replenish credit on resync:', err);
+          });
+        }
+        syncGridAndResizePty(true);
+        resumePoll();
+        scheduleRender();
+      },
     }),
-    [immediatePoll, sessionId, syncGridAndResizePty]
+    [immediatePoll, resumePoll, scheduleRender, sessionId, syncGridAndResizePty]
   );
 
   // Appearance change subscription
@@ -758,9 +792,9 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
     }
   }, [isFocused, scheduleRender, setOutputPace]);
 
-  // Auto-focus on mount or session change
+  // Auto-focus on mount or session change only when surface is allowed to take focus
   useEffect(() => {
-    if (sessionId) {
+    if (sessionId && isFocused !== false) {
       inputRef.current?.focus();
     }
   }, [sessionId]);

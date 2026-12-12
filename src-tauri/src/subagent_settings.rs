@@ -565,7 +565,13 @@ impl SubagentSettings {
                 .browser_delegation
                 .as_ref()
                 .and_then(|bd| bd.effort.clone())
-                .filter(|eff| !matches!(eff.as_str(), "xhigh" | "max" | "ultra"));
+                .map(|eff| {
+                    if matches!(eff.as_str(), "xhigh" | "max" | "ultra") {
+                        "high".to_string()
+                    } else {
+                        eff
+                    }
+                });
             let final_effort = explicit_effort
                 .or(browser_configured_effort)
                 .or_else(|| Some(fallback_effort.to_string()))
@@ -655,10 +661,7 @@ impl SubagentSettings {
         );
         let resolved_effort = match explicit_effort {
             Some(eff) => Some(eff),
-            None => match settings_effort {
-                Some(eff) if !matches!(eff.as_str(), "xhigh" | "max" | "ultra") => Some(eff),
-                _ => Some(spec.default_effort.to_string()),
-            },
+            None => settings_effort.or_else(|| Some(spec.default_effort.to_string())),
         };
         (p, m, resolved_effort)
     }
@@ -2050,5 +2053,47 @@ mod tests {
             let loaded = get_subagent_settings_from_db(&conn);
             assert_eq!(loaded.effective_default_access_mode(), expected);
         }
+    }
+
+    #[test]
+    fn resolve_role_selection_defaults_preserves_high_and_xhigh_effort_instead_of_dropping() {
+        let settings = normalize_settings(SubagentSettings {
+            stack: vec![SubagentStackEntry {
+                provider: "antigravity".to_string(),
+                model: "gemini-4-neon".to_string(),
+                effort: Some("xhigh".to_string()),
+                enabled: true,
+            }],
+            default_delegation: Some(DefaultDelegation {
+                provider: "antigravity".to_string(),
+                model: "gemini-4-neon".to_string(),
+                effort: Some("xhigh".to_string()),
+            }),
+            default_orchestrator: None,
+            browser_delegation: Some(DefaultDelegation {
+                provider: "antigravity".to_string(),
+                model: "gemini-4-hydrogen".to_string(),
+                effort: Some("xhigh".to_string()),
+            }),
+            override_policy: OverridePolicy::Allow,
+            default_access_mode: Some("fullAccess".to_string()),
+        })
+        .unwrap();
+
+        let (_, _, hunter_effort) =
+            settings.resolve_role_selection_defaults(Some("hunter"), None, None, None);
+        assert_eq!(
+            hunter_effort.as_deref(),
+            Some("xhigh"),
+            "standard role should preserve configured xhigh effort instead of downgrading to medium"
+        );
+
+        let (_, _, browser_effort) =
+            settings.resolve_role_selection_defaults(Some("browser"), None, None, None);
+        assert_eq!(
+            browser_effort.as_deref(),
+            Some("high"),
+            "browser role should clamp configured xhigh to high instead of dropping to low"
+        );
     }
 }

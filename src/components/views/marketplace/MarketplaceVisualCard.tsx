@@ -67,7 +67,8 @@ export const MarketplaceLayoutTile: React.FC<MarketplaceLayoutTileProps> = ({
   onOpenDetail,
 }) => {
   const { t } = useMessages(browserMarketplacePanelsMessages);
-  const preferredVariant = id === 'code-cockpit' && previewImages?.code ? 'code' : 'default';
+  const preferredVariant =
+    (id === 'workbench' || id === 'code-cockpit') && previewImages?.code ? 'code' : 'default';
   const resolvedUrl = pickGalleryPreviewUrl({
     kind: 'layout',
     variant: preferredVariant,

@@ -121,7 +121,16 @@ pub(crate) fn prepare_swarm_member_thread(
     fork_source_thread_id: Option<&str>,
     fallback_cwd: Option<&str>,
 ) -> Result<PreparedSwarmWorker, DispatchError> {
-    let (coord_provider, coord_model, coord_ws_id, coord_raw_cwd, coord_routine_id) = threads()
+    let (
+        coord_provider,
+        coord_model,
+        coord_ws_id,
+        coord_raw_cwd,
+        coord_routine_id,
+        coord_campaign_id,
+        coord_explicit_mode,
+        coord_profile_id,
+    ) = threads()
         .lock()
         .ok()
         .map(|all| {
@@ -141,12 +150,36 @@ pub(crate) fn prepare_swarm_member_thread(
                     .or_else(|| c.get("workingDirectory"))
                     .and_then(Value::as_str)
                     .map(str::to_string);
-                (cp, cm, cws, ccwd, rid)
+                let ccamp = c
+                    .get("campaignId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let cprof = c
+                    .get("profileId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let is_user_mode = c
+                    .get("modeSource")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("user"));
+                let cmode = if is_user_mode || rid.is_some() {
+                    c.get("mode")
+                        .and_then(Value::as_str)
+                        .and_then(crate::subagent_settings::normalize_access_mode)
+                        .map(str::to_string)
+                } else {
+                    None
+                };
+                (cp, cm, cws, ccwd, rid, ccamp, cmode, cprof)
             } else {
-                (None, None, None, None, rid)
+                (None, None, None, None, rid, None, None, None)
             }
         })
-        .unwrap_or((None, None, None, None, None));
+        .unwrap_or((None, None, None, None, None, None, None, None));
     let coord_cwd = coord_raw_cwd.or_else(|| coord_ws_id.as_deref().and_then(workspace_path));
 
     let explicit_model_override = model_override
@@ -236,11 +269,44 @@ pub(crate) fn prepare_swarm_member_thread(
         .as_ref()
         .map(|m| json!(m))
         .unwrap_or(Value::Null);
-    let resolved_mode = mode_override
+    let explicit_mode = mode_override
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| default_mode(&provider));
+        .filter(|s| !s.is_empty());
+    let effective_agent_id = profile_id.or(coord_profile_id.as_deref());
+    let agent_default_mode = effective_agent_id.and_then(|aid| {
+        crate::persist::agents()
+            .lock()
+            .ok()
+            .and_then(|list| {
+                list.iter()
+                    .find(|a| a.id == aid)
+                    .and_then(|a| a.default_mode.as_deref())
+                    .and_then(crate::subagent_settings::normalize_access_mode)
+                    .map(str::to_string)
+            })
+    });
+    let resolved_mode = explicit_mode
+        .map(|m| {
+            crate::subagent_settings::normalize_access_mode(m)
+                .unwrap_or(m)
+                .to_string()
+        })
+        .or(coord_explicit_mode)
+        .or(agent_default_mode)
+        .unwrap_or_else(|| {
+            let global = crate::subagent_settings::global_default_access_mode();
+            if global.is_empty() {
+                default_mode(&provider).to_string()
+            } else {
+                global
+            }
+        });
     child["mode"] = json!(resolved_mode);
+    child["modeSource"] = json!(if explicit_mode.is_some() {
+        "user"
+    } else {
+        "inherited"
+    });
     child["startedByAgent"] = json!(true);
     child["sideChat"] = json!(true);
     child["parentThreadId"] = json!(coord_thread_id);
@@ -253,6 +319,9 @@ pub(crate) fn prepare_swarm_member_thread(
     }
     if let Some(ref rid) = coord_routine_id {
         child["routineId"] = json!(rid);
+    }
+    if let Some(ref cid) = coord_campaign_id {
+        child["campaignId"] = json!(cid);
     }
     let requires_user_plugins = agent_profile_requires_user_plugins(profile_id);
     let resolved_tier = resolve_subagent_daemon_tier(role_label, None, requires_user_plugins);

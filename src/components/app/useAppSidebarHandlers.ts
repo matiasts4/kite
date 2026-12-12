@@ -254,7 +254,11 @@ export function useAppSidebarHandlers({
       const threadScope = resolveDockScopeKey('chat', id);
       const removedDockScope = deleteDockScopeState(threadScope);
       if (removedDockScope) {
-        for (const sid of collectTerminalSessionIds(removedDockScope.tabs)) {
+        const sids = new Set([
+          ...collectTerminalSessionIds(removedDockScope.tabs),
+          ...collectTerminalSessionIds(removedDockScope.bottomDrawerTabs),
+        ]);
+        for (const sid of sids) {
           releaseTerminal(sid);
         }
       }

@@ -4,6 +4,10 @@ import userEvent from '@testing-library/user-event';
 import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import { AgentSettingsTab, type AgentSettingsDraft } from './AgentSettingsTab';
 import {
+  readEffortFromProviderOptions,
+  writeEffortIntoProviderOptions,
+} from './sections/AgentModelDefaultsSection';
+import {
   AgentMcpSection,
   canonicalMcpKey,
   isHashedSessionMcpName,
@@ -1011,6 +1015,31 @@ describe('AgentSettingsTab - Plugin & MCP Integration', () => {
           continuousEvolutionEnabled: true,
         })
       );
+    });
+  });
+
+  describe('Canonical defaultProviderOptions effort normalization (S12)', () => {
+    it('reads both canonical { id: effort, value } and legacy { provider, effort } and writes canonical shape', () => {
+      expect(readEffortFromProviderOptions([{ id: 'effort', value: 'high' }])).toBe('high');
+      expect(readEffortFromProviderOptions([{ provider: 'antigravity', effort: 'xhigh' }])).toBe('xhigh');
+      expect(readEffortFromProviderOptions([])).toBeNull();
+
+      expect(
+        writeEffortIntoProviderOptions(
+          [
+            { provider: 'antigravity', effort: 'medium' },
+            { id: 'customFlag', value: true },
+          ],
+          'high'
+        )
+      ).toEqual([
+        { id: 'customFlag', value: true },
+        { id: 'effort', value: 'high' },
+      ]);
+
+      expect(
+        writeEffortIntoProviderOptions([{ id: 'effort', value: 'high' }], null)
+      ).toEqual([]);
     });
   });
 });

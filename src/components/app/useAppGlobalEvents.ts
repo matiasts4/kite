@@ -105,7 +105,11 @@ export function useAppGlobalEvents({
   useEffect(() => {
     return subscribeDockScopeRemovals((_scopeKey, removedState, reason) => {
       if (reason !== 'lru') return;
-      for (const sid of collectTerminalSessionIds(removedState.tabs)) {
+      const sids = new Set([
+        ...collectTerminalSessionIds(removedState.tabs),
+        ...collectTerminalSessionIds(removedState.bottomDrawerTabs),
+      ]);
+      for (const sid of sids) {
         releaseTerminal(sid);
       }
     });

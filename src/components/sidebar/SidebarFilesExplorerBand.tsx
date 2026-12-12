@@ -13,6 +13,8 @@ import { ensureFilesResource, listFilesDirectory } from '../../lib/ipc/files';
 import { readWorkspaceChanges, type WorkspaceFileChange } from '../../lib/ipc/git';
 import { isTauriEnvironment } from '../../lib/ipc';
 import { OPEN_RIGHT_DOCK_FILE_EVENT } from '../../lib/filePreviewNav';
+import { OPEN_LAYOUT_FILE_EVENT } from '../layout-composer/layoutComposerTypes';
+import { useEffectiveLayoutStructure } from '../../lib/templates/useSurfaceSlot';
 import { useMessages } from '../../lib/i18n/react';
 import { sidebarNavigationMessages } from '../../lib/i18n/messages/sidebarNavigation';
 import type { FilesEntry } from '../../types';
@@ -40,6 +42,8 @@ export const SidebarFilesExplorerBand: React.FC<SidebarFilesExplorerBandProps> =
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const { t } = useMessages(sidebarNavigationMessages);
+  const layoutStructure = useEffectiveLayoutStructure();
+  const hasTopCodeCompanion = layoutStructure.shellComposition?.workspaceCompanion === 'code-editor-top';
 
   const loadRoot = useCallback(async () => {
     if (!workspaceId || !isTauriEnvironment()) {
@@ -87,6 +91,14 @@ export const SidebarFilesExplorerBand: React.FC<SidebarFilesExplorerBandProps> =
   };
 
   const handleSelectFile = (relativePath: string) => {
+    if (hasTopCodeCompanion && typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent(OPEN_LAYOUT_FILE_EVENT, {
+          detail: { relativePath, workspaceId },
+        })
+      );
+      return;
+    }
     if (onOpenFile) {
       onOpenFile(relativePath);
       return;

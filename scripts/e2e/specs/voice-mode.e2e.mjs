@@ -17,6 +17,31 @@ export const meta = {
   title: 'Verify Thread Voice Mode activation, VoiceModeFooterBar controls, consultative draft & subagent timeline order, and teardown',
 };
 
+/**
+ * Locale-agnostic UI labels (`[es, en]`). The desktop shell may boot in either locale
+ * depending on the sandbox profile, so selectors accept both translations.
+ */
+const LABELS = {
+  startVoiceSession: ['Iniciar sesión de voz', 'Start voice session'],
+  muteMic: ['Silenciar micrófono', 'Mute microphone'],
+  unmuteMic: ['Activar micrófono', 'Unmute microphone'],
+  micPaused: ['Micrófono en pausa', 'Mic paused'],
+  muteSpeaker: ['Silenciar voz en altavoz', 'Mute speaker voice'],
+  unmuteSpeaker: ['Activar voz en altavoz', 'Unmute speaker voice'],
+  voicePlaceholder: ['Escribir en la sesión de voz…', 'Type in the voice session…'],
+  sendToVoiceSession: ['Enviar a la sesión de voz', 'Send to voice session'],
+  endVoiceSession: ['Finalizar sesión de voz', 'End voice session'],
+  closeVoicePicker: ['Cerrar selector de voz', 'Close voice picker'],
+  sidebarSettings: ['Configuración', 'Settings'],
+};
+
+/** Builds a CSS `:is()` clause matching any translation of an attribute value. */
+function attrIs(attr, values) {
+  return `:is(${values.map((v) => `[${attr}=${JSON.stringify(v)}]`).join(',')})`;
+}
+
+const ariaIs = (values) => attrIs('aria-label', values);
+
 const SCENARIO = {
   rules: [
     {
@@ -117,7 +142,9 @@ export async function run(ctx) {
   await selectThreadProvider(page, 'Claude Code');
 
   // 2. Activate Thread Voice Mode via the genuine 32px composer trigger button.
-  const startVoiceBtn = page.locator('.chat-surface--thread button.chat-voice-mode-control[aria-label="Iniciar sesión de voz"]').first();
+  const startVoiceBtn = page
+    .locator(`.chat-surface--thread button.chat-voice-mode-control${ariaIs(LABELS.startVoiceSession)}`)
+    .first();
   await assertVisibleAndClickableRect(startVoiceBtn, 'Thread composer Voice Mode trigger');
   await startVoiceBtn.click();
 
@@ -199,38 +226,42 @@ export async function run(ctx) {
   );
 
   // 3. Exercise Mic Mute and Speaker Mute buttons via genuine pointer clicks.
-  const micMuteBtn = page.locator('[data-testid="voice-call-controls"] button[aria-label="Silenciar micrófono"]');
+  const micMuteBtn = page.locator(`[data-testid="voice-call-controls"] button${ariaIs(LABELS.muteMic)}`);
   await assertVisibleAndClickableRect(micMuteBtn, 'VoiceModeFooterBar Mic Mute button');
   await micMuteBtn.click();
 
-  const micUnmuteBtn = page.locator('[data-testid="voice-call-controls"] button[aria-label="Activar micrófono"]');
+  const micUnmuteBtn = page.locator(`[data-testid="voice-call-controls"] button${ariaIs(LABELS.unmuteMic)}`);
   await assertVisibleAndClickableRect(micUnmuteBtn, 'VoiceModeFooterBar Mic Unmute button');
   if ((await micUnmuteBtn.getAttribute('aria-pressed')) !== 'true') {
-    throw new Error('Expected Mic Mute button aria-pressed="true" after clicking Silenciar micrófono');
+    throw new Error('Expected Mic Mute button aria-pressed="true" after clicking mute microphone');
   }
   const mutedStatus = (await statusPill.innerText()).trim();
-  if (!mutedStatus.includes('Micrófono en pausa')) {
-    throw new Error(`Expected muted status pill "Micrófono en pausa", got ${JSON.stringify(mutedStatus)}`);
+  if (!LABELS.micPaused.some((label) => mutedStatus.includes(label))) {
+    throw new Error(`Expected muted status pill ${JSON.stringify(LABELS.micPaused)}, got ${JSON.stringify(mutedStatus)}`);
   }
 
   await micUnmuteBtn.click();
   await micMuteBtn.waitFor({ state: 'visible', timeout: 5_000 });
 
-  const speakerMuteBtn = page.locator('[data-testid="voice-call-controls"] button[aria-label="Silenciar voz en altavoz"]');
+  const speakerMuteBtn = page.locator(`[data-testid="voice-call-controls"] button${ariaIs(LABELS.muteSpeaker)}`);
   await assertVisibleAndClickableRect(speakerMuteBtn, 'VoiceModeFooterBar Speaker Mute button');
   await speakerMuteBtn.click();
 
-  const speakerUnmuteBtn = page.locator('[data-testid="voice-call-controls"] button[aria-label="Activar voz en altavoz"]');
+  const speakerUnmuteBtn = page.locator(`[data-testid="voice-call-controls"] button${ariaIs(LABELS.unmuteSpeaker)}`);
   await assertVisibleAndClickableRect(speakerUnmuteBtn, 'VoiceModeFooterBar Speaker Unmute button');
   if ((await speakerUnmuteBtn.getAttribute('aria-pressed')) !== 'true') {
-    throw new Error('Expected Speaker Mute button aria-pressed="true" after clicking Silenciar voz en altavoz');
+    throw new Error('Expected Speaker Mute button aria-pressed="true" after clicking mute speaker voice');
   }
   await speakerUnmuteBtn.click();
   await speakerMuteBtn.waitFor({ state: 'visible', timeout: 5_000 });
 
   // 3b. Verify call controls remain visible alongside Send when typing, and teleprompter stays agent-only while thinking.
-  const voiceTextarea = page.locator('.chat-surface--thread textarea[placeholder="Escribir en la sesión de voz…"]').first();
-  const sendVoiceTurnBtn = page.locator('.chat-surface--thread button[aria-label="Enviar a la sesión de voz"]').first();
+  const voiceTextarea = page
+    .locator(`.chat-surface--thread textarea${attrIs('placeholder', LABELS.voicePlaceholder)}`)
+    .first();
+  const sendVoiceTurnBtn = page
+    .locator(`.chat-surface--thread button${ariaIs(LABELS.sendToVoiceSession)}`)
+    .first();
   await assertVisibleAndClickableRect(voiceTextarea, 'Voice Mode composer textarea');
   await voiceTextarea.click();
   await voiceTextarea.fill('Verificando eco en voz');
@@ -280,7 +311,8 @@ export async function run(ctx) {
   await captureArtifactScreenshot(page, artifactsDir, '02-consultative-draft-card');
 
   // 5. Confirm the consultative draft via real pointer click -> spawns real claude subagent.
-  const confirmBtn = draftCard.locator('button', { hasText: 'Confirmar' });
+  // `hasText: 'Confirm'` is a case-insensitive substring match covering `Confirm` and `Confirmar`.
+  const confirmBtn = draftCard.locator('button', { hasText: 'Confirm' });
   await assertVisibleAndClickableRect(confirmBtn, 'ConsultativeDraftCard Confirmar button');
   await confirmBtn.click();
 
@@ -290,10 +322,10 @@ export async function run(ctx) {
     () => {
       const userTurns = Array.from(document.querySelectorAll('.chat-turn--user'));
       const assistantTurns = Array.from(document.querySelectorAll('.chat-turn--assistant'));
-      const hasConfirmUser = userTurns.some((el) => (el.textContent || '').toLowerCase().includes('confirmar'));
+      const hasConfirmUser = userTurns.some((el) => (el.textContent || '').toLowerCase().includes('confirm'));
       const hasConfirmReply = assistantTurns.some((el) => {
         const text = el.textContent || '';
-        return text.includes('Confirmado') && text.includes('Auditar modulo auth');
+        return /Confirmad[oa]|Confirmed/i.test(text) && text.includes('Auditar modulo auth');
       });
       return userTurns.length >= 2 && hasConfirmUser && hasConfirmReply;
     },
@@ -309,10 +341,10 @@ export async function run(ctx) {
   const orderingCheck = await page.evaluate(() => {
     const userNodes = Array.from(document.querySelectorAll('.chat-turn--user'));
     const assistantNodes = Array.from(document.querySelectorAll('.chat-turn--assistant'));
-    const confirmUser = userNodes.find((el) => (el.textContent || '').toLowerCase().includes('confirmar'));
+    const confirmUser = userNodes.find((el) => (el.textContent || '').toLowerCase().includes('confirm'));
     const confirmAssistant = assistantNodes.find((el) => {
       const text = el.textContent || '';
-      return text.includes('Confirmado') && text.includes('Auditar modulo auth');
+      return /Confirmad[oa]|Confirmed/i.test(text) && text.includes('Auditar modulo auth');
     });
     if (!confirmUser || !confirmAssistant) {
       return { ok: false, reason: 'missing confirm user or assistant DOM nodes' };
@@ -341,7 +373,7 @@ export async function run(ctx) {
     }
 
     const redundantConfirmWorkRow = Array.from(document.querySelectorAll('.chat-work-entry')).some((el) =>
-      (el.textContent || '').includes('Propuesta confirmada'),
+      /Propuesta confirmada|Proposal confirmed/i.test(el.textContent || ''),
     );
 
     return {
@@ -386,8 +418,8 @@ export async function run(ctx) {
     throw new Error(`Expected at least 1 fake grok operator planner call, got ${grokCalls.length}`);
   }
 
-  // 6. Clean teardown via VoiceModeFooterBar "Finalizar" button.
-  const endBtn = page.locator('[data-testid="voice-call-controls"] button[aria-label="Finalizar sesión de voz"]');
+  // 6. Clean teardown via VoiceModeFooterBar end-session button.
+  const endBtn = page.locator(`[data-testid="voice-call-controls"] button${ariaIs(LABELS.endVoiceSession)}`);
   await assertVisibleAndClickableRect(endBtn, 'VoiceModeFooterBar Finalizar button');
   await endBtn.click();
 
@@ -423,7 +455,7 @@ export async function run(ctx) {
     const workRows = Array.from(document.querySelectorAll('.chat-work-entry')).map((el) =>
       (el.textContent || '').trim()
     );
-    const hasDuplicateSummary = workRows.some((txt) => txt.includes('Resumen de sesión de voz'));
+    const hasDuplicateSummary = workRows.some((txt) => /Resumen de sesión de voz|Voice session summary/i.test(txt));
     return {
       ok: insideTimeline && !hasDuplicateSummary,
       insideTimeline,
@@ -486,7 +518,7 @@ export async function run(ctx) {
   // Verify S8 Settings -> Argos Audio -> VoicePickerModal interactive carousel at 1366x840.
   await page.setViewportSize({ width: 1366, height: 840 });
   await page.waitForTimeout(180);
-  const settingsBtn = page.locator('.sidebar__footer button[aria-label="Settings"]');
+  const settingsBtn = page.locator(`.sidebar__footer button${ariaIs(LABELS.sidebarSettings)}`);
   await assertVisibleAndClickableRect(settingsBtn, 'Sidebar Footer Settings button');
   await settingsBtn.click();
 
@@ -496,7 +528,7 @@ export async function run(ctx) {
   await assertVisibleAndClickableRect(argosTab, 'Settings nav tab "zed"');
   await argosTab.click();
 
-  const argosVoiceSubtab = dialog.getByRole('button', { name: /^Voz$/ });
+  const argosVoiceSubtab = dialog.getByRole('button', { name: /^(Voz|Voice)$/ });
   await assertVisibleAndClickableRect(argosVoiceSubtab, 'Argos Voz subtab');
   await argosVoiceSubtab.click();
 
@@ -512,7 +544,7 @@ export async function run(ctx) {
   await assertNoHorizontalOverflow(page, 'VoicePickerModal (1366x840)', ['[data-testid="voice-picker"]']);
   await captureArtifactScreenshot(page, artifactsDir, '07-voice-picker-modal');
 
-  const closePickerBtn = voicePicker.locator('button[aria-label="Cerrar selector de voz"]');
+  const closePickerBtn = voicePicker.locator(`button${ariaIs(LABELS.closeVoicePicker)}`);
   await assertVisibleAndClickableRect(closePickerBtn, 'VoicePickerModal close button');
   await closePickerBtn.click();
   await voicePicker.waitFor({ state: 'hidden', timeout: 10_000 });

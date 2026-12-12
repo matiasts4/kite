@@ -1,0 +1,491 @@
+/* =============================================================================
+ * Live-Workspace Layout Bands — Zen, Threads, Plans & IDE Status
+ * ============================================================================= */
+
+/* --- 3. Zen Focus Top Bar & Bottom Dots (`zen`) --- */
+.lsc-zen-bar {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 12px;
+  height: 42px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--shell-seam, var(--separator));
+  background: color-mix(in srgb, var(--pane) 86%, var(--bg));
+}
+
+.lsc-zen-bar__left {
+  min-width: 0;
+}
+
+.lsc-zen-bar__context {
+  font-size: var(--text-caption, 12px);
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: block;
+}
+
+.lsc-zen-bar__center {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--text-row, 12.5px);
+}
+
+.lsc-zen-bar__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.lsc-zen-bar__dot--needs-you {
+  background: var(--danger);
+}
+
+.lsc-zen-bar__dot--working {
+  background: var(--accent);
+}
+
+.lsc-zen-bar__dot--done {
+  background: var(--success);
+}
+
+.lsc-zen-bar__agent {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.lsc-zen-bar__sep,
+.lsc-zen-bar__status {
+  color: var(--text-secondary);
+}
+
+.lsc-zen-bar__right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.lsc-zen-bar__needs-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 9px;
+  border: 1px solid color-mix(in srgb, var(--danger) 50%, var(--block-stroke));
+  border-radius: 9999px;
+  background: var(--danger-tint, color-mix(in srgb, var(--danger) 16%, transparent));
+  color: var(--danger);
+  font-size: var(--text-caption, 11.5px);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.lsc-zen-bar__nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.lsc-zen-bar__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 9px;
+  border: 1px solid var(--block-stroke);
+  border-radius: var(--control-radius, 8px);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-caption, 11.5px);
+  cursor: pointer;
+}
+
+.lsc-zen-bar__toggle:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.lsc-zen-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  height: 40px;
+  padding: 0 16px;
+  border-top: 1px solid var(--shell-seam, var(--separator));
+  background: color-mix(in srgb, var(--pane) 86%, var(--bg));
+  position: relative;
+}
+
+.lsc-zen-dots__row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.lsc-zen-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm, 26px);
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  padding: 0;
+}
+
+.lsc-zen-dot:hover {
+  background: var(--hover-fill);
+}
+
+.lsc-zen-dot__pip {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  transition: transform 140ms ease, box-shadow 140ms ease;
+}
+
+.lsc-zen-dot--needs-you .lsc-zen-dot__pip {
+  background: var(--danger);
+  animation: lsc-pulse-bar 1.1s ease-in-out infinite;
+}
+
+.lsc-zen-dot--working .lsc-zen-dot__pip {
+  background: var(--accent);
+}
+
+.lsc-zen-dot--done .lsc-zen-dot__pip {
+  background: var(--success);
+}
+
+.lsc-zen-dot--active .lsc-zen-dot__pip {
+  transform: scale(1.25);
+  box-shadow: 0 0 0 3px var(--accent-tint, color-mix(in srgb, var(--accent) 26%, transparent));
+}
+
+.lsc-zen-dots__caption {
+  position: absolute;
+  right: 16px;
+  font-size: var(--text-micro, 11px);
+  color: var(--text-secondary);
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* --- 4. Threads Inbox Breadcrumb Header (`threads`) --- */
+.lsc-threads-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 40px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--shell-seam, var(--separator));
+  background: color-mix(in srgb, var(--pane) 92%, var(--bg));
+}
+
+.lsc-threads-head__crumbs,
+.lsc-threads-head__actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.lsc-threads-head__ws {
+  font-size: var(--text-caption, 12px);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.lsc-threads-head__slash {
+  color: var(--text-faint);
+}
+
+.lsc-threads-head__title {
+  font-size: var(--text-row, 12.5px);
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lsc-threads-head__branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--vl-radius-xs, 4px);
+  background: var(--chip-fill);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-micro, 10.5px);
+  white-space: nowrap;
+}
+
+/* --- 5. Plans & Specs Top Strip (`plans`) --- */
+.lsc-plans {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 8px 12px 10px;
+  gap: 8px;
+  background: color-mix(in srgb, var(--sidebar-fill, var(--pane)) 94%, var(--bg));
+}
+
+.lsc-plans__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex: 0 0 auto;
+}
+
+.lsc-plans__identity,
+.lsc-plans__filters,
+.lsc-plans__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.lsc-plans__emblem {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm, 26px);
+  border-radius: var(--vl-radius-sm, 6px);
+  background: var(--accent-tint, color-mix(in srgb, var(--accent) 16%, transparent));
+  color: var(--accent);
+}
+
+.lsc-plans__title {
+  font-size: var(--text-body, 13px);
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.lsc-plans__count {
+  font-size: var(--text-caption, 11.5px);
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.lsc-plans__cols {
+  flex: 1 1 0%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.lsc-plans__col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--block-stroke);
+  border-radius: var(--card-radius, 12px);
+  background: color-mix(in srgb, var(--pane) 76%, transparent);
+  overflow: hidden;
+}
+
+.lsc-plans__col-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--separator);
+  flex: 0 0 auto;
+}
+
+.lsc-plans__col-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.lsc-plans__col--accent .lsc-plans__col-dot {
+  background: var(--accent);
+}
+
+.lsc-plans__col--ok .lsc-plans__col-dot {
+  background: var(--success);
+}
+
+.lsc-plans__col-title {
+  font-size: var(--text-caption, 11.5px);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.lsc-plans__col-count {
+  margin-left: auto;
+  font-size: var(--text-micro, 10.5px);
+  color: var(--text-secondary);
+  padding: 1px 6px;
+  border-radius: 9999px;
+  background: var(--chip-fill);
+}
+
+.lsc-plans__col-list {
+  flex: 1 1 0%;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lsc-plans__card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  text-align: left;
+  border: 1px solid var(--block-stroke);
+  border-radius: var(--control-radius, 8px);
+  background: var(--pane);
+  cursor: pointer;
+}
+
+.lsc-plans__card:hover {
+  background: var(--hover-fill);
+}
+
+.lsc-plans__card--active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--pane));
+}
+
+.lsc-plans__card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.lsc-plans__source {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-micro, 10px);
+  color: var(--text-secondary);
+}
+
+.lsc-plans__checks {
+  font-size: var(--text-micro, 10px);
+  font-family: var(--font-mono);
+  color: var(--text-faint);
+}
+
+.lsc-plans__card-title {
+  font-size: var(--text-row, 12px);
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lsc-plans__progress {
+  height: 3px;
+  border-radius: 9999px;
+  background: var(--chip-fill);
+  overflow: hidden;
+}
+
+.lsc-plans__progress-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+/* --- 6. IDE Status Strip (`workbench`) --- */
+.lsc-ide-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 12px;
+  border-top: 1px solid var(--shell-seam, var(--separator));
+  background: color-mix(in srgb, var(--accent) 14%, var(--pane));
+  font-size: var(--text-micro, 11px);
+  color: var(--text-primary);
+}
+
+.lsc-ide-status__left,
+.lsc-ide-status__right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.lsc-ide-status__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.lsc-ide-status__item--brand {
+  color: var(--accent);
+  font-weight: 600;
+  font-family: var(--font-mono);
+}
+
+.lsc-ide-status__item--warn {
+  color: var(--warning, var(--danger));
+  font-weight: 600;
+}
+
+.lsc-ide-status__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--vl-radius-xs, 4px);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--text-micro, 11px);
+  cursor: pointer;
+}
+
+.lsc-ide-status__btn:hover {
+  background: var(--hover-fill);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lsc-zen-dot--needs-you .lsc-zen-dot__pip {
+    animation: none;
+  }
+}
+
+@media (max-width: 1020px) {
+  .lsc-zen-dots__caption,
+  .lsc-threads-head__branch {
+    display: none;
+  }
+}

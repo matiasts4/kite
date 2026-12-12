@@ -670,3 +670,410 @@ fn core_daemon_creation_flags_keeps_create_no_window_effective() {
     assert_ne!(flags & CREATE_NEW_PROCESS_GROUP, 0);
     assert_eq!(flags & DETACHED_PROCESS, 0);
 }
+
+#[test]
+fn reattach_deduplicates_channels_and_recovers_after_credit_depletion_and_resize() {
+    let session_id = test_session("test-core-reattach-recover");
+    let started = start_test_terminal(&session_id, 40, 10);
+    let expected_pid = started["rootPid"].as_u64().unwrap_or(0);
+    assert!(expected_pid > 0);
+    std::thread::sleep(Duration::from_millis(400));
+
+    if let Some(inst) = get_terminals()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&session_id).cloned())
+    {
+        if let Ok(mut vt) = inst.vt_engine.lock() {
+            vt.feed(b"\r\nALIVE-MARKER-1");
+        }
+    }
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    runtime.block_on(async {
+        let (client, server) = tokio::io::duplex(512 * 1024);
+        let token = get_or_create_core_token();
+        let server_task = tokio::spawn(handle_stream_client(server, token.clone()));
+        let (mut reader, mut writer) = tokio::io::split(client);
+
+        let handshake = json!({
+            "protocol": CORE_PROTOCOL_VERSION,
+            "framed": true,
+            "client": "kite-test",
+            "pid": std::process::id(),
+            "authToken": token,
+        });
+        writer
+            .write_all(format!("{}\n", handshake).as_bytes())
+            .await
+            .unwrap();
+        let _ = read_line_async(&mut reader).await.unwrap();
+
+        // 1. First attach via session.attach_rpc (matches GUI TerminalView flow).
+        let attach1 = json!({
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "session.attach_rpc",
+            "params": {
+                "sessionId": session_id,
+                "mode": "snapshot_bin",
+                "columns": 40,
+                "rows": 10,
+                "live": true
+            }
+        });
+        writer
+            .write_all(&encode_rpc_frame(&attach1).encode())
+            .await
+            .unwrap();
+        writer.flush().await.unwrap();
+
+        let mut decoder = FrameStreamDecoder::new();
+        let mut chunk = [0u8; 16384];
+        let mut ch1: Option<u32> = None;
+        let mut got_initial_full = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline && !(ch1.is_some() && got_initial_full) {
+            if let Ok(Ok(n)) =
+                tokio::time::timeout(Duration::from_millis(200), reader.read(&mut chunk)).await
+            {
+                if n == 0 {
+                    break;
+                }
+                decoder.feed(&chunk[..n]);
+            }
+            while let Ok(Some(frame)) = decoder.next_frame() {
+                match frame.kind {
+                    FrameKind::Rpc => {
+                        if let Ok(v) = decode_rpc_payload(&frame.payload) {
+                            if v["id"] == json!(101) {
+                                assert_eq!(v["result"]["attachedToExisting"], json!(true));
+                                assert_eq!(
+                                    v["result"]["rootPid"].as_u64().unwrap_or(0),
+                                    expected_pid,
+                                    "attach_rpc must return live rootPid"
+                                );
+                                ch1 = v["result"]["channelId"].as_u64().map(|x| x as u32);
+                            }
+                        }
+                    }
+                    FrameKind::SnapshotBin => {
+                        if (frame.payload[17] & 0x01) == 0x01 {
+                            got_initial_full = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let ch1 = ch1.expect("first attach_rpc channelId");
+        assert!(got_initial_full, "first attach_rpc must push a full frame");
+
+        // 2. Grant 1 credit then exhaust credits on ch1 and mark hidden (Focus false).
+        writer
+            .write_all(&encode_credit_frame(ch1, 1).encode())
+            .await
+            .unwrap();
+        writer.flush().await.unwrap();
+        for step in 0..3 {
+            if let Some(inst) = get_terminals()
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&session_id).cloned())
+            {
+                if let Ok(mut vt) = inst.vt_engine.lock() {
+                    vt.feed(format!("\r\nSTEP-{step}").as_bytes());
+                }
+            }
+            notify_daemon_activity();
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        let drain_until = tokio::time::Instant::now() + Duration::from_millis(250);
+        while tokio::time::Instant::now() < drain_until {
+            match tokio::time::timeout(Duration::from_millis(50), reader.read(&mut chunk)).await {
+                Ok(Ok(n)) if n > 0 => {
+                    decoder.feed(&chunk[..n]);
+                    while let Ok(Some(_)) = decoder.next_frame() {}
+                }
+                _ => break,
+            }
+        }
+        writer
+            .write_all(&crate::core_wire::encode_focus_frame(ch1, false, false).encode())
+            .await
+            .unwrap();
+        writer.flush().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        // 3. Reattach via session.attach_rpc (returning from Agents tab / another thread).
+        let attach2 = json!({
+            "jsonrpc": "2.0",
+            "id": 102,
+            "method": "session.attach_rpc",
+            "params": {
+                "sessionId": session_id,
+                "mode": "snapshot_bin",
+                "columns": 40,
+                "rows": 10,
+                "live": true
+            }
+        });
+        writer
+            .write_all(&encode_rpc_frame(&attach2).encode())
+            .await
+            .unwrap();
+        writer.flush().await.unwrap();
+
+        let mut ch2: Option<u32> = None;
+        let mut reattach_full: Option<(u32, Vec<u8>)> = None;
+        let mut saw_stale_ch1_frame = false;
+        let deadline2 = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline2
+            && !(ch2.is_some() && reattach_full.is_some())
+        {
+            if let Ok(Ok(n)) =
+                tokio::time::timeout(Duration::from_millis(200), reader.read(&mut chunk)).await
+            {
+                if n == 0 {
+                    break;
+                }
+                decoder.feed(&chunk[..n]);
+            }
+            while let Ok(Some(frame)) = decoder.next_frame() {
+                match frame.kind {
+                    FrameKind::Rpc => {
+                        if let Ok(v) = decode_rpc_payload(&frame.payload) {
+                            if v["id"] == json!(102) {
+                                assert_eq!(v["result"]["attachedToExisting"], json!(true));
+                                assert_eq!(
+                                    v["result"]["rootPid"].as_u64().unwrap_or(0),
+                                    expected_pid
+                                );
+                                ch2 = v["result"]["channelId"].as_u64().map(|x| x as u32);
+                            }
+                        }
+                    }
+                    FrameKind::SnapshotBin => {
+                        if frame.channel_id == ch1 {
+                            saw_stale_ch1_frame = true;
+                        } else if (frame.payload[17] & 0x01) == 0x01 {
+                            reattach_full = Some((frame.channel_id, frame.payload));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let ch2 = ch2.expect("second attach_rpc channelId");
+        assert_ne!(ch1, ch2);
+        assert!(
+            !saw_stale_ch1_frame,
+            "stale channel {ch1} must be deduplicated on reattach"
+        );
+        let (frame_ch, full_bytes) =
+            reattach_full.expect("reattach must immediately deliver a full SNAPSHOT_BIN");
+        assert_eq!(frame_ch, ch2);
+        let (decoded, _, _, _) =
+            crate::vt_engine::decode_render_snapshot_bin(&full_bytes).expect("decode full");
+        assert!(decoded.full);
+
+        // 4. Exhaust remaining credit on ch2, then send RESIZE -> must still push resized full frame.
+        for step in 0..2 {
+            if let Some(inst) = get_terminals()
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&session_id).cloned())
+            {
+                if let Ok(mut vt) = inst.vt_engine.lock() {
+                    vt.feed(format!("\r\nPRE-RESIZE-{step}").as_bytes());
+                }
+            }
+            notify_daemon_activity();
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        let drain2 = tokio::time::Instant::now() + Duration::from_millis(200);
+        while tokio::time::Instant::now() < drain2 {
+            match tokio::time::timeout(Duration::from_millis(50), reader.read(&mut chunk)).await {
+                Ok(Ok(n)) if n > 0 => {
+                    decoder.feed(&chunk[..n]);
+                    while let Ok(Some(_)) = decoder.next_frame() {}
+                }
+                _ => break,
+            }
+        }
+
+        writer
+            .write_all(&crate::core_wire::encode_resize_frame(ch2, 64, 18, 0, 0).encode())
+            .await
+            .unwrap();
+        writer.flush().await.unwrap();
+
+        let mut resized_full = false;
+        let deadline3 = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline3 && !resized_full {
+            if let Ok(Ok(n)) =
+                tokio::time::timeout(Duration::from_millis(200), reader.read(&mut chunk)).await
+            {
+                if n == 0 {
+                    break;
+                }
+                decoder.feed(&chunk[..n]);
+            }
+            while let Ok(Some(frame)) = decoder.next_frame() {
+                if frame.kind == FrameKind::SnapshotBin && frame.channel_id == ch2 {
+                    if let Ok((snap, _, _, _)) =
+                        crate::vt_engine::decode_render_snapshot_bin(&frame.payload)
+                    {
+                        if snap.full && snap.cols == 64 && snap.rows == 18 {
+                            resized_full = true;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            resized_full,
+            "FrameKind::Resize must deliver a full resized SNAPSHOT_BIN even when credit was exhausted"
+        );
+
+        drop(writer);
+        let _ = tokio::time::timeout(Duration::from_secs(2), server_task).await;
+    });
+
+    let _ = crate::terminal::terminate_terminal_sync(json!({ "sessionId": session_id }));
+}
+
+#[test]
+fn full_resync_poll_and_forced_resize_do_not_stall_on_depleted_credit() {
+    let session_id = test_session("test-core-full-resync");
+    let started = start_test_terminal(&session_id, 44, 12);
+    assert!(started["rootPid"].as_u64().unwrap_or(0) > 0);
+    std::thread::sleep(Duration::from_millis(300));
+
+    // Exhaust in-process credit tracker.
+    grant_session_snapshot_credit(&session_id, 1);
+    assert!(try_consume_session_snapshot_credit(&session_id));
+    assert!(!has_session_snapshot_credit(&session_id));
+
+    if let Some(inst) = get_terminals()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&session_id).cloned())
+    {
+        if let Ok(mut vt) = inst.vt_engine.lock() {
+            vt.feed(b"\r\nRESYNC-MARKER");
+        }
+    }
+
+    // Incremental poll still honors backpressure when credit is exhausted.
+    let incremental =
+        crate::terminal::poll_terminal_snapshot_bin_local_bytes(&session_id, Some(1));
+    assert!(
+        incremental.is_empty(),
+        "incremental poll must remain paused while credit is 0"
+    );
+
+    // Explicit full resync (since_seq = 0 / None) must never deadlock on depleted credit.
+    let full = crate::terminal::poll_terminal_snapshot_bin_local_bytes(&session_id, Some(0));
+    assert!(
+        !full.is_empty(),
+        "full resync poll (sinceSeq=0) must never stall on depleted credit"
+    );
+    assert_eq!(full[17] & 0x01, 0x01, "full resync must set the full bit");
+    let seq_before = crate::vt_engine::snapshot_bin_seq(&full).unwrap();
+
+    // Forced same-size resize must mark VT dirty and advance snapshot seq.
+    let res = crate::terminal::resize_terminal_local_sync(json!({
+        "sessionId": session_id,
+        "columns": 44,
+        "rows": 12,
+        "force": true
+    }));
+    assert_eq!(res["ok"], json!(true));
+    let after_force =
+        crate::terminal::poll_terminal_snapshot_bin_local_bytes(&session_id, Some(0));
+    let seq_after = crate::vt_engine::snapshot_bin_seq(&after_force).unwrap();
+    assert!(
+        seq_after > seq_before,
+        "forced resize must bump seq so canvas receives a fresh snapshot ({seq_after} > {seq_before})"
+    );
+
+    let _ = crate::terminal::terminate_terminal_sync(json!({ "sessionId": session_id }));
+}
+
+#[test]
+fn client_routes_deduplicates_channels_and_skips_stale_delta_on_full_resync() {
+    let session_id = test_session("test-client-routes-dedup");
+    let mut routes = ClientRoutes::default();
+
+    // Build synthetic full and delta SNAPSHOT_BIN headers (>= 32 bytes).
+    let mut full_bytes = vec![0u8; crate::vt_engine::SNAPSHOT_BIN_HEADER_LEN];
+    full_bytes[0..8].copy_from_slice(&5u64.to_le_bytes());
+    full_bytes[17] = 0x01; // full = true
+
+    let mut delta_bytes = vec![0u8; crate::vt_engine::SNAPSHOT_BIN_HEADER_LEN];
+    delta_bytes[0..8].copy_from_slice(&6u64.to_le_bytes());
+    delta_bytes[17] = 0x00; // full = false
+
+    // Register channel 10 and cache a delta frame on it.
+    let _ = register_client_session_channel_locked(&mut routes, &session_id, Some(10), 4242);
+    assert!(apply_pushed_channel_frame_locked(
+        &mut routes,
+        &session_id,
+        Frame::new(10, FrameKind::SnapshotBin, delta_bytes.clone()),
+    )
+    .is_some());
+
+    // Full-resync pull (since_seq = Some(0)) must discard a cached delta frame.
+    assert!(
+        take_cached_snapshot_bin_for_seq_locked(&mut routes, &session_id, Some(0)).is_none(),
+        "full resync must not return a cached partial delta frame"
+    );
+
+    // Re-cache a delta and verify incremental pull can consume it.
+    let _ = apply_pushed_channel_frame_locked(
+        &mut routes,
+        &session_id,
+        Frame::new(10, FrameKind::SnapshotBin, delta_bytes.clone()),
+    );
+    assert_eq!(
+        take_cached_snapshot_bin_for_seq_locked(&mut routes, &session_id, Some(5)),
+        Some(delta_bytes.clone())
+    );
+
+    // Re-registering with channel 11 must evict channel 10 and drop stale cached frames.
+    let _ = apply_pushed_channel_frame_locked(
+        &mut routes,
+        &session_id,
+        Frame::new(10, FrameKind::SnapshotBin, delta_bytes.clone()),
+    );
+    let _ = register_client_session_channel_locked(&mut routes, &session_id, Some(11), 4242);
+    assert!(!routes.channels.contains_key(&10));
+    assert_eq!(routes.channels.get(&11).map(String::as_str), Some(session_id.as_str()));
+    assert!(routes.sessions[&session_id].latest_snapshot_bin.is_none());
+
+    // A late frame from superseded channel 10 must be ignored and never clobber channel 11.
+    assert!(apply_pushed_channel_frame_locked(
+        &mut routes,
+        &session_id,
+        Frame::new(10, FrameKind::SnapshotBin, delta_bytes),
+    )
+    .is_none());
+    assert_eq!(routes.sessions[&session_id].channel_id, Some(11));
+
+    // Full frame on channel 11 is returned for since_seq = Some(0).
+    assert!(apply_pushed_channel_frame_locked(
+        &mut routes,
+        &session_id,
+        Frame::new(11, FrameKind::SnapshotBin, full_bytes.clone()),
+    )
+    .is_some());
+    assert_eq!(
+        take_cached_snapshot_bin_for_seq_locked(&mut routes, &session_id, Some(0)),
+        Some(full_bytes)
+    );
+}

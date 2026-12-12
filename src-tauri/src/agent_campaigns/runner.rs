@@ -1,8 +1,9 @@
 use crate::agent_campaigns::debate::{
     arbitrate_debate_round, build_judge_prompt, build_scout_prompt, build_scout_revise_prompt,
-    format_internal_references_block, is_proposal_suppressed, load_verified_evidence_snippets,
-    mine_odd_corpus_with_context, parse_candidate_proposal, parse_judge_verdict,
-    CandidateProposal,
+    diagnostic_preview, format_internal_references_block, is_proposal_suppressed, json_get_f64,
+    json_get_field, json_get_non_empty_string, json_get_string, json_get_string_list,
+    json_has_any_field, load_verified_evidence_snippets, mine_odd_corpus_with_context,
+    parse_candidate_proposal, parse_json_object_matching, parse_judge_verdict, CandidateProposal,
 };
 use crate::agent_campaigns::quota_guard::{
     evaluate_quota_budget, is_within_active_hours, provider_id_for_agent, QuotaDecision,
@@ -276,11 +277,266 @@ pub fn has_before_after_visual_pair(artifacts: &[EvidenceArtifact]) -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BuildOutcome {
+    #[serde(default)]
     pub odd_path: Option<String>,
+    #[serde(default)]
     pub commit_sha: Option<String>,
+    #[serde(default)]
     pub diff_stat: Option<String>,
+    #[serde(default)]
     pub summary: String,
+    #[serde(default)]
     pub needs_you_question: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedVerifyResponse {
+    pub gate_verdict: String,
+    pub verifier_verdict: Option<String>,
+    pub quality_score: Option<u8>,
+    pub refinement_findings: Vec<String>,
+    pub test_summary: Option<String>,
+    pub failure_reason: Option<String>,
+    pub artifacts: Vec<EvidenceArtifact>,
+}
+
+const SCOUT_JSON_SCHEMA_HINT: &str = r#"{"title":"...","focusId":"...","problemEvidence":["path:line - fact"],"proposedChange":"...","expectedUserValue":"...","verificationPlan":"...","tier":"tier1|tier2|tier3","nonGoals":["..."],"focusSolid":false,"codeSnippets":"..."}"#;
+const JUDGE_JSON_SCHEMA_HINT: &str = r#"{"verdict":"APPROVE|REVISE|REJECT","confidence":0.0,"rationale":"...","blockingObjections":["..."],"requiredGuards":["..."]}"#;
+const VERIFY_JSON_SCHEMA_HINT: &str = r#"{"gateVerdict":"PASS|FAST_ONLY|FAILED|INCOMPLETE","verifierVerdict":"APPROVE|REFINE|REJECT","qualityScore":88,"refinementFindings":[],"testSummary":"...","failureReason":null,"artifacts":[{"kind":"png|video|log|diff","label":"...","path":"...","viewport":"1366x840","phase":"before|after"}]}"#;
+
+pub fn parse_with_single_repair<T, P, R>(
+    initial_raw: &str,
+    mut parse: P,
+    repair: R,
+) -> Result<T, String>
+where
+    P: FnMut(&str) -> Result<T, String>,
+    R: FnOnce(&str) -> Result<String, String>,
+{
+    match parse(initial_raw) {
+        Ok(val) => Ok(val),
+        Err(initial_err) => {
+            let repaired_raw = repair(&initial_err).map_err(|repair_err| {
+                format!("{initial_err} (format repair turn failed: {repair_err})")
+            })?;
+            parse(&repaired_raw).map_err(|retry_err| {
+                format!(
+                    "{retry_err} (after 1 JSON format repair attempt; initial error: {initial_err})"
+                )
+            })
+        }
+    }
+}
+
+fn normalize_optional_field(val: Option<String>) -> Option<String> {
+    val.map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("null"))
+}
+
+pub fn parse_build_outcome(raw: &str) -> Result<BuildOutcome, String> {
+    let map = parse_json_object_matching(
+        raw,
+        &[
+            "oddPath",
+            "commitSha",
+            "diffStat",
+            "summary",
+            "needsYouQuestion",
+        ],
+    )
+    .map_err(|e| format!("Failed to parse Build outcome JSON: {e}"))?;
+
+    if !json_has_any_field(
+        &map,
+        &[
+            "oddPath",
+            "commitSha",
+            "diffStat",
+            "summary",
+            "needsYouQuestion",
+        ],
+    ) {
+        return Err(format!(
+            "Failed to parse Build outcome JSON: object is missing BuildOutcome fields (preview: {:?}).",
+            diagnostic_preview(raw)
+        ));
+    }
+
+    Ok(BuildOutcome {
+        odd_path: normalize_optional_field(json_get_string(&map, &["oddPath", "odd_path"])),
+        commit_sha: normalize_optional_field(json_get_string(&map, &["commitSha", "commit_sha"])),
+        diff_stat: normalize_optional_field(json_get_string(&map, &["diffStat", "diff_stat"])),
+        summary: json_get_string(&map, &["summary"])
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
+        needs_you_question: normalize_optional_field(json_get_string(
+            &map,
+            &["needsYouQuestion", "needs_you_question"],
+        )),
+    })
+}
+
+fn normalize_gate_verdict(raw: &str) -> String {
+    let norm = raw
+        .trim()
+        .to_ascii_uppercase()
+        .replace(['-', ' '], "_");
+    match norm.as_str() {
+        "PASS" | "PASSED" | "OK" => "PASS".to_string(),
+        "FAST_ONLY" | "FAST" => "FAST_ONLY".to_string(),
+        "FAILED" | "FAIL" | "ERROR" => "FAILED".to_string(),
+        "INCOMPLETE" | "SKIPPED" | "PARTIAL" => "INCOMPLETE".to_string(),
+        _ => norm,
+    }
+}
+
+fn normalize_verifier_verdict(raw: &str) -> String {
+    let norm = raw
+        .trim()
+        .to_ascii_uppercase()
+        .replace(['-', ' '], "_");
+    match norm.as_str() {
+        "APPROVE" | "APPROVED" | "PASS" | "PASSED" | "ACCEPT" | "ACCEPTED" => "APPROVE".to_string(),
+        "REFINE" | "REFINEMENT" | "NEEDS_REFINEMENT" | "REVISE" | "NEEDS_REVISION" | "POLISH" => {
+            "REFINE".to_string()
+        }
+        "REJECT" | "REJECTED" | "FAIL" | "FAILED" | "DENY" | "DENIED" => "REJECT".to_string(),
+        _ => norm,
+    }
+}
+
+fn infer_artifact_kind(path: &str) -> String {
+    let low = path.trim().to_ascii_lowercase();
+    if low.ends_with(".png") || low.ends_with(".webp") || low.ends_with(".jpg") || low.ends_with(".jpeg") {
+        "png".to_string()
+    } else if low.ends_with(".mp4") || low.ends_with(".webm") || low.ends_with(".mov") {
+        "video".to_string()
+    } else if low.ends_with(".diff") || low.ends_with(".patch") {
+        "diff".to_string()
+    } else {
+        "log".to_string()
+    }
+}
+
+pub fn parse_verify_response(raw: &str) -> Result<ParsedVerifyResponse, String> {
+    let map = parse_json_object_matching(
+        raw,
+        &[
+            "gateVerdict",
+            "verifierVerdict",
+            "qualityScore",
+            "refinementFindings",
+            "testSummary",
+            "failureReason",
+            "artifacts",
+        ],
+    )
+    .map_err(|e| format!("Verifier returned unparseable verdict JSON: {e}"))?;
+
+    let raw_gate = json_get_non_empty_string(&map, &["gateVerdict", "gate_verdict"]).ok_or_else(|| {
+        format!(
+            "Verifier returned unparseable verdict JSON: missing field `gateVerdict` (preview: {:?}).",
+            diagnostic_preview(raw)
+        )
+    })?;
+    let gate_verdict = normalize_gate_verdict(&raw_gate);
+    let verifier_verdict =
+        json_get_non_empty_string(&map, &["verifierVerdict", "verifier_verdict"])
+            .map(|v| normalize_verifier_verdict(&v));
+    let quality_score = json_get_f64(&map, &["qualityScore", "quality_score"])
+        .filter(|v| v.is_finite())
+        .map(|v| v.round().clamp(0.0, 100.0) as u8);
+    let refinement_findings: Vec<String> =
+        json_get_string_list(&map, &["refinementFindings", "refinement_findings"])
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+    let test_summary =
+        normalize_optional_field(json_get_string(&map, &["testSummary", "test_summary"]));
+    let failure_reason =
+        normalize_optional_field(json_get_string(&map, &["failureReason", "failure_reason"]));
+
+    let mut artifacts = Vec::new();
+    if let Some(Value::Array(arr)) = json_get_field(&map, &["artifacts"]) {
+        for item in arr {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            let Some(path) = json_get_non_empty_string(obj, &["path", "file", "artifactPath"]) else {
+                continue;
+            };
+            let kind = json_get_non_empty_string(obj, &["kind", "type"])
+                .map(|k| k.to_ascii_lowercase())
+                .unwrap_or_else(|| infer_artifact_kind(&path));
+            let label = json_get_non_empty_string(obj, &["label", "name", "title"]).unwrap_or_else(|| {
+                Path::new(&path)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| kind.clone())
+            });
+            let viewport = normalize_optional_field(json_get_string(obj, &["viewport"]));
+            let phase = normalize_optional_field(json_get_string(obj, &["phase"]));
+            artifacts.push(EvidenceArtifact {
+                kind,
+                label,
+                path,
+                viewport,
+                phase,
+            });
+        }
+    }
+
+    Ok(ParsedVerifyResponse {
+        gate_verdict,
+        verifier_verdict,
+        quality_score,
+        refinement_findings,
+        test_summary,
+        failure_reason,
+        artifacts,
+    })
+}
+
+/// Resolves `.kite/sanitizer/audit-references.mjs` inside `worktree_dir`, falling back
+/// to the parent git common-dir repository root when `.kite/` is gitignored in worktrees.
+pub fn resolve_worktree_sanitizer_path(worktree_dir: &Path) -> Option<PathBuf> {
+    let local = worktree_dir
+        .join(".kite")
+        .join("sanitizer")
+        .join("audit-references.mjs");
+    if local.is_file() {
+        return Some(local);
+    }
+    let out = crate::hidden_exec::hidden_command("git")
+        .arg("-C")
+        .arg(worktree_dir)
+        .args(["rev-parse", "--git-common-dir"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let raw_common = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if raw_common.is_empty() {
+        return None;
+    }
+    let common_path = {
+        let p = PathBuf::from(&raw_common);
+        if p.is_absolute() {
+            p
+        } else {
+            worktree_dir.join(p)
+        }
+    };
+    let repo_root = common_path.canonicalize().ok()?.parent()?.to_path_buf();
+    let shared = repo_root
+        .join(".kite")
+        .join("sanitizer")
+        .join("audit-references.mjs");
+    shared.is_file().then_some(shared)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -403,29 +659,194 @@ impl Drop for ActiveThreadGuard {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedCampaignStageConfig {
+    pub provider: String,
+    pub mode: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub provider_options: Vec<Value>,
+    pub plan: Option<bool>,
+}
+
+pub(crate) fn find_latest_user_agent_thread_defaults(
+    threads: &[Value],
+    agent_id: &str,
+    provider: &str,
+) -> (Option<String>, Option<String>) {
+    let mut best_ts: i64 = -1;
+    let mut best: (Option<String>, Option<String>) = (None, None);
+    for t in threads {
+        if t.get("profileId").and_then(Value::as_str) != Some(agent_id) {
+            continue;
+        }
+        let is_internal = t.get("sideChat").and_then(Value::as_bool) == Some(true)
+            || t.get("ephemeral").and_then(Value::as_bool) == Some(true)
+            || t.get("startedByAgent").and_then(Value::as_bool) == Some(true)
+            || t.get("campaignId")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+            || t.get("routineId")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+            || t.get("parentThreadId")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+            || t.get("swarmId")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+        if is_internal {
+            continue;
+        }
+        let t_prov = t
+            .get("provider")
+            .and_then(Value::as_str)
+            .and_then(crate::chat::models::canonical_thread_provider_id)
+            .unwrap_or("");
+        if !t_prov.eq_ignore_ascii_case(provider) {
+            continue;
+        }
+        let model = t
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let effort = t
+            .get("effort")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                t.get("providerOptions")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| crate::chat::models::extract_effort_from_provider_options(arr))
+            });
+        if model.is_none() && effort.is_none() {
+            continue;
+        }
+        let ts = t
+            .get("updatedAtUnixMs")
+            .and_then(Value::as_i64)
+            .or_else(|| t.get("createdAtUnixMs").and_then(Value::as_i64))
+            .unwrap_or(0);
+        if ts >= best_ts {
+            best_ts = ts;
+            best = (model, effort);
+        }
+    }
+    best
+}
+
+pub(crate) fn resolve_campaign_stage_config(
+    agent: Option<&crate::persist::AgentProfile>,
+    settings: &crate::subagent_settings::SubagentSettings,
+    recent_thread_model: Option<&str>,
+    recent_thread_effort: Option<&str>,
+) -> ResolvedCampaignStageConfig {
+    let provider = agent
+        .map(|a| crate::agent_playbooks::chat_provider_for_engine(&a.engine))
+        .unwrap_or("antigravity")
+        .to_string();
+
+    let mode = agent
+        .and_then(|a| a.default_mode.as_deref())
+        .and_then(crate::subagent_settings::normalize_access_mode)
+        .unwrap_or_else(|| settings.effective_default_access_mode())
+        .to_string();
+
+    let orch = settings
+        .resolve_default_orchestrator()
+        .filter(|o| o.provider.eq_ignore_ascii_case(&provider));
+
+    let model = agent
+        .and_then(|a| a.default_model.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| orch.as_ref().map(|o| o.model.clone()))
+        .or_else(|| {
+            recent_thread_model
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        });
+
+    let mut provider_options = agent
+        .map(|a| crate::chat::models::sanitize_options(&a.default_provider_options))
+        .unwrap_or_default();
+    let agent_effort = agent.and_then(|a| {
+        crate::chat::models::extract_effort_from_provider_options(&a.default_provider_options)
+    });
+    let orch_effort = orch.as_ref().and_then(|o| o.effort.clone());
+    let recent_effort = recent_thread_effort
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let effort = agent_effort.or(orch_effort).or(recent_effort);
+    if let Some(ref eff) = effort {
+        let has_effort = provider_options
+            .iter()
+            .any(|o| o.get("id").and_then(Value::as_str) == Some("effort"));
+        if !has_effort {
+            provider_options.push(json!({ "id": "effort", "value": eff }));
+        }
+    }
+
+    let plan = agent.and_then(|a| a.default_plan).filter(|p| {
+        if *p && mode == "fullAccess" {
+            false
+        } else {
+            true
+        }
+    });
+
+    ResolvedCampaignStageConfig {
+        provider,
+        mode,
+        model,
+        effort,
+        provider_options,
+        plan,
+    }
+}
+
 impl LiveStageExecutor {
-    fn run_agent_turn(
+    pub(crate) fn create_stage_thread(
         &self,
         campaign: &EvolutionCampaign,
-        slice_id: Option<&str>,
+        stage: &str,
         title: &str,
-        prompt: String,
         worktree_dir: Option<&Path>,
-        read_only_mode: bool,
+        _read_only_stage: bool,
     ) -> Result<String, String> {
         let agent = crate::persist::agents()
             .lock()
             .ok()
             .and_then(|list| list.iter().find(|a| a.id == campaign.agent_id).cloned());
-        let provider = agent
+        let settings = crate::subagent_settings::get_subagent_settings();
+        let base_provider = agent
             .as_ref()
             .map(|a| crate::agent_playbooks::chat_provider_for_engine(&a.engine))
             .unwrap_or("antigravity");
+        let (recent_model, recent_effort) = crate::persist::threads()
+            .lock()
+            .ok()
+            .map(|all| find_latest_user_agent_thread_defaults(&all, &campaign.agent_id, base_provider))
+            .unwrap_or((None, None));
+        let cfg = resolve_campaign_stage_config(
+            agent.as_ref(),
+            &settings,
+            recent_model.as_deref(),
+            recent_effort.as_deref(),
+        );
 
         let thread = crate::chat::create_thread(
             Some(&campaign.agent_id),
             title,
-            provider,
+            &cfg.provider,
             campaign.workspace_id.as_deref(),
         );
         let thread_id = thread
@@ -436,46 +857,70 @@ impl LiveStageExecutor {
             .map(ToString::to_string)
             .ok_or_else(|| format!("Failed to create thread for '{title}'."))?;
 
-        let mut patch = json!({ "provider": provider });
-        if read_only_mode {
-            patch["mode"] = json!("readOnly");
-        } else if let Some(ref ag) = agent {
-            if let Some(mode) = ag.default_mode.as_deref().filter(|s| !s.trim().is_empty()) {
-                patch["mode"] = json!(mode);
-            }
-        }
-        if let Some(ref ag) = agent {
-            if let Some(model) = ag.default_model.as_deref().filter(|s| !s.trim().is_empty()) {
-                patch["model"] = json!(model);
-            }
-        }
-        let _ = crate::chat::configure_thread(&thread_id, &patch);
-
-        if let Some(wt) = worktree_dir {
-            let wt_str = wt.to_string_lossy().to_string();
+        let is_isolated_worktree =
+            matches!(stage, "odd_and_build" | "refine" | "verify_and_evidence");
+        {
+            let wt_str = worktree_dir.map(|wt| wt.to_string_lossy().to_string());
             if let Ok(mut all) = crate::persist::threads().lock() {
                 if let Some(t) = all
                     .iter_mut()
                     .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id.as_str()))
                 {
-                    t["workspaceMode"] = json!("branch");
-                    t["worktreePath"] = json!(wt_str);
-                    t["workingDirectory"] = json!(wt_str);
+                    t["campaignId"] = json!(campaign.id);
+                    t["campaignStage"] = json!(stage);
+                    t["titleOrigin"] = json!("campaign");
+                    if let Some(ref wt_s) = wt_str {
+                        if is_isolated_worktree {
+                            t["workspaceMode"] = json!("branch");
+                            t["worktreePath"] = json!(wt_s);
+                        }
+                        t["workingDirectory"] = json!(wt_s);
+                    }
                     crate::chat::threads::touch(t);
                 }
             }
-            crate::persist::persist();
         }
 
+        let mut patch = json!({
+            "provider": cfg.provider,
+            "mode": cfg.mode,
+            "modeSource": "inherited",
+            "preserveGlobalDefaults": true,
+        });
+        if let Some(ref model) = cfg.model {
+            patch["model"] = json!(model);
+        }
+        if !cfg.provider_options.is_empty() {
+            patch["providerOptions"] = json!(cfg.provider_options);
+        }
+        if let Some(ref effort) = cfg.effort {
+            patch["effort"] = json!(effort);
+        }
+        if let Some(plan) = cfg.plan {
+            patch["plan"] = json!(plan);
+        }
+        let _ = crate::chat::configure_thread(&thread_id, &patch);
+
+        Ok(thread_id)
+    }
+
+    fn execute_turn_on_thread(
+        &self,
+        campaign: &EvolutionCampaign,
+        slice_id: Option<&str>,
+        thread_id: &str,
+        title: &str,
+        prompt: String,
+    ) -> Result<String, String> {
         if let Some(ref slot) = self.active_thread_slot {
             if let Ok(mut g) = slot.lock() {
-                *g = Some(thread_id.clone());
+                *g = Some(thread_id.to_string());
             }
         }
         if let Some(sid) = slice_id {
             if let Ok(conn) = db_connection().lock() {
                 if let Ok(Some(mut s)) = get_slice_in_conn(&conn, sid) {
-                    s.active_thread_id = Some(thread_id.clone());
+                    s.active_thread_id = Some(thread_id.to_string());
                     s.updated_at_unix_ms = now_ms();
                     let _ = upsert_slice_in_conn(&conn, &s);
                 }
@@ -489,7 +934,7 @@ impl LiveStageExecutor {
         };
 
         let started = crate::chat::start_turn(
-            &thread_id,
+            thread_id,
             Some(&campaign.agent_id),
             &prompt,
             Vec::new(),
@@ -507,7 +952,53 @@ impl LiveStageExecutor {
             crate::agents::load_agent_autonomy_config(&campaign.agent_id).max_duration_secs,
             900,
         );
-        crate::agent_playbooks::await_turn_settlement(&thread_id, &run_id, timeout)
+        crate::agent_playbooks::await_turn_settlement(thread_id, &run_id, timeout)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_stage_turn_parsed<T, P>(
+        &self,
+        campaign: &EvolutionCampaign,
+        slice_id: Option<&str>,
+        stage: &str,
+        title: &str,
+        prompt: String,
+        worktree_dir: Option<&Path>,
+        read_only_mode: bool,
+        schema_hint: &str,
+        parse: P,
+    ) -> Result<T, String>
+    where
+        P: FnMut(&str) -> Result<T, String>,
+    {
+        let thread_id =
+            self.create_stage_thread(campaign, stage, title, worktree_dir, read_only_mode)?;
+        let initial_raw =
+            self.execute_turn_on_thread(campaign, slice_id, &thread_id, title, prompt)?;
+        parse_with_single_repair(&initial_raw, parse, |parse_err| {
+            let repair_prompt = format!(
+                "Your previous reply could not be parsed as valid JSON ({parse_err}).\n\
+                Re-emit your exact findings NOW as ONLY a single valid raw JSON object matching:\n\
+                {schema_hint}\n\
+                Rules: no prose outside the JSON object, no markdown code fences inside JSON string values, and valid JSON escaping."
+            );
+            self.execute_turn_on_thread(campaign, slice_id, &thread_id, title, repair_prompt)
+        })
+    }
+
+    fn run_agent_turn(
+        &self,
+        campaign: &EvolutionCampaign,
+        slice_id: Option<&str>,
+        stage: &str,
+        title: &str,
+        prompt: String,
+        worktree_dir: Option<&Path>,
+        read_only_mode: bool,
+    ) -> Result<String, String> {
+        let thread_id =
+            self.create_stage_thread(campaign, stage, title, worktree_dir, read_only_mode)?;
+        self.execute_turn_on_thread(campaign, slice_id, &thread_id, title, prompt)
     }
 }
 
@@ -543,15 +1034,18 @@ impl StageExecutor for LiveStageExecutor {
             })
             .unwrap_or_default();
         let prompt = build_scout_prompt(campaign, focus, &corpus);
-        let raw = self.run_agent_turn(
+        let focus_id = focus.id.clone();
+        self.run_stage_turn_parsed(
             campaign,
             None,
+            "scout",
             &format!("Campaign Scout: {} · {}", campaign.name, focus.title),
             prompt,
             workspace_dir,
             true,
-        )?;
-        parse_candidate_proposal(&raw, &focus.id)
+            SCOUT_JSON_SCHEMA_HINT,
+            |raw| parse_candidate_proposal(raw, &focus_id),
+        )
     }
 
     fn run_scout_revise(
@@ -565,15 +1059,18 @@ impl StageExecutor for LiveStageExecutor {
     ) -> Result<CandidateProposal, String> {
         let prompt =
             build_scout_revise_prompt(campaign, focus, previous, objections, required_guards);
-        let raw = self.run_agent_turn(
+        let focus_id = focus.id.clone();
+        self.run_stage_turn_parsed(
             campaign,
             None,
+            "scout_revise",
             &format!("Campaign Scout Revise: {} · {}", campaign.name, focus.title),
             prompt,
             workspace_dir,
             true,
-        )?;
-        parse_candidate_proposal(&raw, &focus.id)
+            SCOUT_JSON_SCHEMA_HINT,
+            |raw| parse_candidate_proposal(raw, &focus_id),
+        )
     }
 
     fn run_judge(
@@ -597,15 +1094,17 @@ impl StageExecutor for LiveStageExecutor {
             disk_snippets.as_str()
         };
         let prompt = build_judge_prompt(role, focus, proposal, snippets);
-        let raw = self.run_agent_turn(
+        self.run_stage_turn_parsed(
             campaign,
             None,
+            "blind_debate",
             &format!("Blind Judge ({role}): {}", proposal.title),
             prompt,
             None,
             true,
-        )?;
-        parse_judge_verdict(role, &raw)
+            JUDGE_JSON_SCHEMA_HINT,
+            |raw| parse_judge_verdict(role, raw),
+        )
     }
 
     fn run_build(
@@ -654,7 +1153,7 @@ impl StageExecutor for LiveStageExecutor {
             2. Write or update the clean-room ODD spec under odd/tasks/ BEFORE the first source edit (never leaking external reference names/URLs).\n\
             {orchestration_rule}\n\
             4. Commit your verified slice cleanly on branch `{}`. NEVER run `git push` or merge into main/feature branches.{}\n\n\
-            Reply ONLY with valid JSON matching:\n\
+            Reply ONLY with a single valid raw JSON object (no prose outside the JSON, no triple-backtick fences inside string values) matching:\n\
             {{\"oddPath\":\"odd/tasks/...md\",\"commitSha\":\"...\",\"diffStat\":\"...\",\"summary\":\"...\",\"needsYouQuestion\":null}}",
             focus.title,
             slice.branch_name.as_deref().unwrap_or("auto/evolve"),
@@ -684,13 +1183,13 @@ impl StageExecutor for LiveStageExecutor {
         let raw = self.run_agent_turn(
             campaign,
             Some(&slice.id),
+            if round == 0 { "odd_and_build" } else { "refine" },
             &format!("Campaign Build: {}", proposal.title),
             prompt,
             worktree_dir,
             false,
         )?;
-        let json_text = super::debate::extract_json_payload(&raw);
-        let parsed = serde_json::from_str::<BuildOutcome>(&json_text).ok();
+        let parsed = parse_build_outcome(&raw).ok();
         if let Some(ref p) = parsed {
             if p.needs_you_question
                 .as_deref()
@@ -764,6 +1263,10 @@ impl StageExecutor for LiveStageExecutor {
             let _ = fs::create_dir_all(dir);
         }
 
+        let sanitizer_cmd = worktree_dir
+            .and_then(resolve_worktree_sanitizer_path)
+            .map(|p| format!("node \"{}\" --check", p.to_string_lossy().replace('\\', "/")))
+            .unwrap_or_else(|| "node .kite/sanitizer/audit-references.mjs --check (when present)".to_string());
         let refs_block = format_internal_references_block(&focus.references);
         let prompt = format!(
             "Independent Post-Build Blind Verifier — Slice '{}'\n\
@@ -774,13 +1277,13 @@ impl StageExecutor for LiveStageExecutor {
             Verification Plan: {}\n\n\
             Internal Design References (Clean-Room Check):\n{}\n\n\
             Instructions:\n\
-            1. Run `npm run verify:gate` matching the honest tier (never mark verified on FAILED, INCOMPLETE, or FAST_ONLY for tier2/tier3), unit/Cargo tests, and `node .kite/sanitizer/audit-references.mjs --check`.\n\
+            1. Run `npm run verify:gate` matching the honest tier (never mark verified on FAILED, INCOMPLETE, or FAST_ONLY for tier2/tier3), unit/Cargo tests, and `{}`.\n\
             2. For any UI change, capture AFTER PNGs (`after-1366x840.png` & `after-960x680.png`, plus optional video) inside `.kite/campaigns/{}/slices/{}/evidence/`, compare BEFORE vs AFTER screenshots for visual polish, and tag every artifact with `phase: \"before\" | \"after\"`.\n\
             3. Evaluate BOTH correctness (gate, tests, clean-room audit) AND professional craft (`qualityScore` 0-100):\n\
                - `APPROVE`: Gate passes AND implementation meets a high professional craft bar with no meaningful polish gaps.\n\
                - `REFINE`: Gate passes (or minor polish/edge-case/test-depth gaps remain) and another refinement pass can elevate craft — list concrete improvements in `refinementFindings`.\n\
                - `REJECT`: Hard gate failure, failing tests, guardrail violation, or broken behavior — list concrete defects in `failureReason` and `refinementFindings`.\n\n\
-            Reply ONLY with valid JSON:\n\
+            Reply ONLY with a single valid raw JSON object (no prose outside the JSON, no triple-backtick fences inside string values):\n\
             {{\"gateVerdict\":\"PASS|FAST_ONLY|FAILED|INCOMPLETE\",\"verifierVerdict\":\"APPROVE|REFINE|REJECT\",\"qualityScore\":88,\"refinementFindings\":[],\"testSummary\":\"...\",\"failureReason\":null,\"artifacts\":[{{\"kind\":\"png|video|log|diff\",\"label\":\"...\",\"path\":\"...\",\"viewport\":\"1366x840\",\"phase\":\"before|after\"}}]}}",
             proposal.title,
             proposal.tier,
@@ -789,42 +1292,24 @@ impl StageExecutor for LiveStageExecutor {
             build.diff_stat,
             proposal.verification_plan,
             refs_block,
+            sanitizer_cmd,
             campaign.id,
             slice.id
         );
 
-        let raw = self.run_agent_turn(
+        let parsed = self.run_stage_turn_parsed(
             campaign,
             Some(&slice.id),
+            "verify_and_evidence",
             &format!("Campaign Verifier: {}", proposal.title),
             prompt,
             worktree_dir,
             true,
+            VERIFY_JSON_SCHEMA_HINT,
+            parse_verify_response,
         )?;
-        let json_text = super::debate::extract_json_payload(&raw);
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct RawVerify {
-            gate_verdict: String,
-            verifier_verdict: Option<String>,
-            #[serde(default)]
-            quality_score: Option<u8>,
-            #[serde(default)]
-            refinement_findings: Vec<String>,
-            test_summary: Option<String>,
-            failure_reason: Option<String>,
-            #[serde(default)]
-            artifacts: Vec<EvidenceArtifact>,
-        }
-        let parsed: RawVerify = serde_json::from_str(&json_text)
-            .map_err(|e| format!("Verifier returned unparseable verdict JSON: {e}"))?;
         let quality_score = parsed.quality_score.map(|s| s.min(100));
-        let refinement_findings: Vec<String> = parsed
-            .refinement_findings
-            .into_iter()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
+        let refinement_findings = parsed.refinement_findings;
 
         let (sha, stat) = worktree_dir
             .map(read_worktree_git_evidence)
@@ -878,11 +1363,11 @@ impl StageExecutor for LiveStageExecutor {
             }
 
             if deterministic_err.is_none() {
-                let sanitizer = wt.join(".kite").join("sanitizer").join("audit-references.mjs");
-                if sanitizer.is_file() {
+                if let Some(sanitizer) = resolve_worktree_sanitizer_path(wt) {
                     let out = crate::hidden_exec::hidden_command("node")
                         .current_dir(wt)
-                        .args([".kite/sanitizer/audit-references.mjs", "--check"])
+                        .arg(&sanitizer)
+                        .arg("--check")
                         .output();
                     match out {
                         Ok(o) if o.status.success() => {}
@@ -1488,6 +1973,7 @@ pub fn run_campaign_loop_with_store(
                 campaign.focuses[f_idx].status = "active".to_string();
                 campaign.current_focus_id = Some(f.id.clone());
                 campaign.current_slice_id = Some(approved_slice.id.clone());
+                campaign.pause_reason = None;
                 (f_idx, f, approved_slice, prop, guards, b_name)
             } else {
                 // Select next unfinished focus ordered by priority (respecting awaiting_approval quota)
@@ -1565,6 +2051,7 @@ pub fn run_campaign_loop_with_store(
                 if proposal.focus_solid {
                     campaign.focuses[focus_idx].status = "solid".to_string();
                     campaign.current_stage = "idle".to_string();
+                    campaign.pause_reason = None;
                     campaign.updated_at_unix_ms = now_ms();
                     if !save_campaign_preserving_external_pause(store, &mut campaign)? {
                         return Ok(());
@@ -1630,6 +2117,7 @@ pub fn run_campaign_loop_with_store(
                     should_run_blind_debate(&campaign, &proposal, has_matching_open_odd);
 
                 campaign.current_slice_id = Some(slice_id.clone());
+                campaign.pause_reason = None;
                 campaign.current_stage = if run_debate {
                     "blind_debate".to_string()
                 } else {
@@ -1783,6 +2271,7 @@ pub fn run_campaign_loop_with_store(
                     slice.updated_at_unix_ms = now_ms();
                     store.save_slice(&slice)?;
                     campaign.consecutive_failures = 0;
+                    campaign.pause_reason = None;
                     campaign.current_stage = "idle".to_string();
                     campaign.current_slice_id = None;
                     campaign.updated_at_unix_ms = now_ms();
@@ -2082,6 +2571,7 @@ pub fn run_campaign_loop_with_store(
                 snap.slices_in_cycle += 1;
             }
             campaign.consecutive_failures = 0;
+            campaign.pause_reason = None;
             campaign.current_stage = "idle".to_string();
             campaign.current_slice_id = None;
             campaign.updated_at_unix_ms = now_ms();

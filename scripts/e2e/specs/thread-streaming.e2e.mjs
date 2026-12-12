@@ -1,5 +1,6 @@
 import {
   assertNativeTauriShell,
+  assertNoHorizontalOverflow,
   assertNoSiblingOverlap,
   assertVisibleAndClickableRect,
   captureArtifactScreenshot,
@@ -140,6 +141,91 @@ export async function run(ctx) {
 
   // Part 2 — THREAD-SWITCH-01: Switch away during active stream and return to settled Thread A.
   await openNewThreadFromHeader(page);
+  await page.evaluate((promptText) => {
+    const pane = document.querySelector('section.chat-surface--thread');
+    const composer = pane?.querySelector('.kite-composer-shell');
+    const baselineComposerTop = composer ? composer.getBoundingClientRect().top : null;
+    const state = {
+      sawPromptInComposer: false,
+      sawUserBubble: false,
+      blankGaps: [],
+      upwardJumps: [],
+      interactiveExitingHeroes: 0,
+      done: false,
+    };
+    window.__kiteDraftTransitionProbe = state;
+
+    const sample = (phase) => {
+      const activePane = document.querySelector('section.chat-surface--thread');
+      if (!activePane) return;
+      const ta = activePane.querySelector('textarea.kite-composer-textarea');
+      const inComposer = Boolean(ta && typeof ta.value === 'string' && ta.value.includes(promptText));
+      if (inComposer) {
+        state.sawPromptInComposer = true;
+      }
+      if (!state.sawPromptInComposer) return;
+
+      const getEffectiveOpacity = (node) => {
+        let opacity = 1;
+        let cur = node;
+        while (cur && cur !== activePane) {
+          opacity *= Number.parseFloat(window.getComputedStyle(cur).opacity || '1');
+          cur = cur.parentElement;
+        }
+        return opacity;
+      };
+      const bubbles = Array.from(activePane.querySelectorAll('.chat-user-row--bubble'));
+      const visibleBubble = bubbles.find((el) => {
+        if (!(el.textContent || '').includes(promptText)) return false;
+        const opacity = getEffectiveOpacity(el);
+        const rect = el.getBoundingClientRect();
+        return opacity >= 0.9 && rect.height > 4;
+      });
+      if (visibleBubble) {
+        state.sawUserBubble = true;
+      }
+
+      if (!inComposer && !visibleBubble) {
+        const bubbleOpacities = bubbles.map((el) => getEffectiveOpacity(el).toFixed(2));
+        state.blankGaps.push({ phase, bubbleCount: bubbles.length, bubbleOpacities });
+      }
+
+      const exitingHero = activePane.querySelector('.chat-draft-hero[data-motion-present="false"]');
+      if (exitingHero && window.getComputedStyle(exitingHero).pointerEvents !== 'none') {
+        state.interactiveExitingHeroes += 1;
+      }
+
+      if (state.sawUserBubble && baselineComposerTop !== null) {
+        const currentComposer = activePane.querySelector('.kite-composer-shell');
+        if (currentComposer) {
+          const top = currentComposer.getBoundingClientRect().top;
+          if (top < baselineComposerTop - 6) {
+            state.upwardJumps.push({ phase, top, baselineComposerTop });
+          }
+        }
+      }
+    };
+
+    const observer = new MutationObserver(() => {
+      queueMicrotask(() => sample('mutation'));
+    });
+    if (pane) {
+      observer.observe(pane, { childList: true, subtree: true, attributes: true });
+    }
+
+    const start = performance.now();
+    const tick = () => {
+      sample('raf');
+      if (performance.now() - start < 900) {
+        requestAnimationFrame(tick);
+      } else {
+        observer.disconnect();
+        state.done = true;
+      }
+    };
+    requestAnimationFrame(tick);
+  }, 'E2E slow switch stream');
+
   await submitThreadPrompt(page, 'E2E slow switch stream');
 
   await page.waitForFunction(
@@ -150,6 +236,20 @@ export async function run(ctx) {
     null,
     { timeout: 15_000 },
   );
+
+  const transitionProbe = await page.evaluate(() => window.__kiteDraftTransitionProbe || null);
+  if (
+    !transitionProbe ||
+    !transitionProbe.sawPromptInComposer ||
+    !transitionProbe.sawUserBubble ||
+    transitionProbe.blankGaps.length > 0 ||
+    transitionProbe.upwardJumps.length > 0 ||
+    transitionProbe.interactiveExitingHeroes > 0
+  ) {
+    throw new Error(
+      `Draft-to-conversation transition failed frame-0 continuity checks: ${JSON.stringify(transitionProbe)}`,
+    );
+  }
 
   const threadATitle = (
     await page.locator('.chat-thread-row--selected .chat-thread-row__title').first().innerText()
@@ -214,15 +314,17 @@ export async function run(ctx) {
     await settledToggle.click();
   }
 
-  // Once both have settled and been marked read, Thread B (started after Thread A) must remain above Thread A in Settled.
+  // Finished threads in Settled sort newest-completed first (`resolveThreadCompletedTimestamp`):
+  // Thread A ("E2E slow switch stream", 2600ms tail) finishes after Thread B ("E2E fast switch B", 100ms),
+  // so Thread A must sit above Thread B in the expanded Settled shelf.
   const settledTitles = await page
     .locator('.chat-rail__band--settled .chat-thread-row .chat-thread-row__title')
     .allInnerTexts();
   const idxB = settledTitles.indexOf(threadBTitle);
   const idxA = settledTitles.indexOf(threadATitle);
-  if (idxB === -1 || idxA === -1 || idxB >= idxA) {
+  if (idxA === -1 || idxB === -1 || idxA >= idxB) {
     throw new Error(
-      `Expected newer Thread B (${JSON.stringify(threadBTitle)}) above older Thread A (${JSON.stringify(threadATitle)}) after both settled, got: ${JSON.stringify(settledTitles)}`,
+      `Expected newest-completed Thread A (${JSON.stringify(threadATitle)}) above earlier-completed Thread B (${JSON.stringify(threadBTitle)}) after both settled, got: ${JSON.stringify(settledTitles)}`,
     );
   }
 
@@ -232,6 +334,25 @@ export async function run(ctx) {
     throw new Error(
       `Expected at least 3 fake claude CLI invocations (stream, switch-A, switch-B), got ${claudeTurns.length}`,
     );
+  }
+
+  for (const [tag, width, height] of [
+    ['06-settled-1366x840', 1366, 840],
+    ['07-settled-960x680', 960, 680],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(180);
+    await assertNoHorizontalOverflow(page, `${tag} (${width}x${height})`, [
+      '.titlebar',
+      'section.chat-surface--thread',
+      '.kite-composer-shell',
+    ]);
+    await assertNoSiblingOverlap(
+      page.locator('.chat-surface--thread .kite-composer-footer button'),
+      `Composer footer controls at ${tag}`,
+      { minCount: 3 },
+    );
+    await captureArtifactScreenshot(page, artifactsDir, tag);
   }
 
   if (pageErrors.length > 0) {

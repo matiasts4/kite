@@ -644,7 +644,7 @@
 }
 
 .chat-transcript__column:not(.subagent-inspector__transcript-column) {
-  padding-bottom: var(--space-4);
+  padding-bottom: var(--space-7);
 }
 
 .chat-transcript__jump-latest {
@@ -704,7 +704,7 @@
 .chat-assistant-row > div,
 .chat-reasoning-row,
 .chat-reasoning-row > div,
-.chat-user-row > div,
+.chat-user-row > div:not(.chat-turn__actions),
 .chat-user-row .md-body {
   min-width: 0;
   max-width: 100%;
@@ -1100,4 +1100,10 @@ html[data-motion='reduce'] .chat-voice-prompt-chip__arrow {
   font-weight: var(--weight-medium, 500);
   line-height: 1.25;
   overflow-wrap: anywhere;
+}
+
+/* Override legacy chunks.css flex-grow/padding transitions so Motion layout owns draft-to-conversation glide */
+.chat-thread-layout__tail,
+.chat-thread-layout__composer {
+  transition: none;
 }

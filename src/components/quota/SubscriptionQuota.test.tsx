@@ -194,8 +194,8 @@ describe('Subscription Quota UI', () => {
     expect(screen.getAllByText('developer@kite.local').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('Gemini 3.8 Flash (High)')).toBeInTheDocument();
 
-    // Token heatmap button
-    const heatmapBtn = screen.getByRole('button', { name: /token heatmap/i });
+    // Quota usage & agents button
+    const heatmapBtn = screen.getByRole('button', { name: /usage & agents/i });
     await user.click(heatmapBtn);
     expect(onOpenTokenUsage).toHaveBeenCalledTimes(1);
   });

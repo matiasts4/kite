@@ -342,7 +342,12 @@ fn is_learning_curator_thread(thread: &Value) -> bool {
         .is_some_and(|r| {
             r.eq_ignore_ascii_case("learning-curator") || r.eq_ignore_ascii_case("learning_curator")
         });
+    let has_campaign_id = thread
+        .get("campaignId")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
     role_curator
+        || has_campaign_id
         || thread.get("ephemeral").and_then(Value::as_bool) == Some(true)
         || thread.get("sideChat").and_then(Value::as_bool) == Some(true)
         || thread.get("startedByAgent").and_then(Value::as_bool) == Some(true)
@@ -777,9 +782,38 @@ fn execute_review_job_blocking(root: &Path, job: &PendingReviewJob) {
         return;
     }
 
+    let review_mode = crate::persist::agents()
+        .lock()
+        .ok()
+        .and_then(|list| {
+            list.iter()
+                .find(|a| a.id == job.agent_id)
+                .and_then(|a| a.default_mode.as_deref())
+                .and_then(crate::subagent_settings::normalize_access_mode)
+                .map(str::to_string)
+        })
+        .unwrap_or_else(crate::subagent_settings::global_default_access_mode);
+
+    if let Ok(mut all) = crate::persist::threads().lock() {
+        if let Some(t) = all
+            .iter_mut()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(review_tid.as_str()))
+        {
+            t["mode"] = json!(review_mode);
+            t["modeSource"] = json!("inherited");
+            t["subagentRole"] = json!("learning-curator");
+            t["sideChat"] = json!(true);
+            t["ephemeral"] = json!(true);
+            t["startedByAgent"] = json!(true);
+            crate::chat::threads::touch(t);
+        }
+    }
+
     let mut patch = json!({
         "provider": provider,
-        "mode": "readOnly",
+        "mode": review_mode,
+        "modeSource": "inherited",
+        "preserveGlobalDefaults": true,
         "subagentRole": "learning-curator",
         "sideChat": true,
         "ephemeral": true,
@@ -791,21 +825,6 @@ fn execute_review_job_blocking(root: &Path, job: &PendingReviewJob) {
         patch["effort"] = json!(eff);
     }
     let _ = crate::chat::configure_thread(&review_tid, &patch);
-
-    if let Ok(mut all) = crate::persist::threads().lock() {
-        if let Some(t) = all
-            .iter_mut()
-            .find(|t| t.get("id").and_then(Value::as_str) == Some(review_tid.as_str()))
-        {
-            t["mode"] = json!("readOnly");
-            t["subagentRole"] = json!("learning-curator");
-            t["sideChat"] = json!(true);
-            t["ephemeral"] = json!(true);
-            t["startedByAgent"] = json!(true);
-            crate::chat::threads::touch(t);
-        }
-    }
-    crate::persist::persist();
 
     let prompt = build_learning_review_prompt(job);
     let started = crate::chat::start_turn(
@@ -1459,5 +1478,22 @@ mod tests {
         assert!(prompt.contains("Known Environment Facts (do not restate as skills):"));
         assert!(prompt.contains("uv run pytest"));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn campaign_stage_threads_are_excluded_from_learning_review() {
+        let campaign_thread = json!({
+            "id": "t-camp-scout",
+            "campaignId": "camp-cede9b62",
+            "campaignStage": "scout",
+            "title": "Campaign Scout: Test"
+        });
+        assert!(is_learning_curator_thread(&campaign_thread));
+
+        let regular_thread = json!({
+            "id": "t-human-chat",
+            "title": "Regular user chat"
+        });
+        assert!(!is_learning_curator_thread(&regular_thread));
     }
 }

@@ -73,8 +73,9 @@ pub fn agent_usage_snapshot(_request: Option<Value>) -> Value {
     let date_7_days_ago_str = format_date(now - 6 * 86400 * 1000);
     let date_30_days_ago_str = format_date(now - 29 * 86400 * 1000);
 
-    const ENGINES: [&str; 7] = [
+    const ENGINES: [&str; 8] = [
         "claude-code",
+        "antigravity",
         "codex",
         "grok",
         "open-code",
@@ -97,6 +98,7 @@ pub fn agent_usage_snapshot(_request: Option<Value>) -> Value {
         let provider = thread.get("provider").and_then(|v| v.as_str()).unwrap_or("claude");
         let engine = match provider {
             "claude" | "claude-code" => "claude-code",
+            "antigravity" | "agy" => "antigravity",
             "codex" => "codex",
             "grok" => "grok",
             "opencode" | "open-code" => "open-code",
@@ -137,10 +139,9 @@ pub fn agent_usage_snapshot(_request: Option<Value>) -> Value {
                     }
                 }
             }
-            if in_tok == 0 && out_tok == 0 {
-                in_tok = 2400;
-                out_tok = 850;
-            }
+        }
+        if in_tok == 0 && out_tok == 0 {
+            continue;
         }
 
         engine_data

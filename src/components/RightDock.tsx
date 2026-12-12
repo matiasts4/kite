@@ -190,6 +190,7 @@ import {
   useDockScopeState,
 } from './dock/dockScopeStore';
 import { releaseTerminal } from './views/terminal/terminalSessionRegistry';
+import { setTerminalDividerDragging } from '../lib/terminalViewport';
 import {
   type TabBox,
   TAB_GAP,
@@ -239,6 +240,7 @@ interface RightDockPanelRenderContext {
   isOccluded: boolean;
   dragging: boolean;
   isResizingOrGliding: boolean;
+  isFocusedOverride?: boolean;
   workspaces: Workspace[];
   onSelectWorkspace?: (id: string) => void;
   onStartAgent?: () => void;
@@ -322,7 +324,11 @@ const PANEL_VIEW_RENDERERS: Record<
           engine={ctx.tab.terminalEngine?.trim() || 'powershell'}
           workspaceId={ctx.effectiveWorkspaceId}
           workspaceName={activeWorkspace?.displayName ?? null}
-          isFocused={!ctx.isOccluded && !ctx.dragging}
+          isFocused={
+            ctx.isFocusedOverride !== undefined
+              ? ctx.isFocusedOverride && !ctx.isOccluded && !ctx.dragging
+              : !ctx.isOccluded && !ctx.dragging
+          }
           isResizingOrGliding={ctx.isResizingOrGliding}
           onRenameTab={(nextTitle) => ctx.onRenameTerminalTab(ctx.tab.id, nextTitle)}
           onChangeEngine={(nextEngine) =>
@@ -2127,6 +2133,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
     };
 
     setBrowserDragChromeCacheActive(true);
+    setTerminalDividerDragging(true);
     window.dispatchEvent(
       new CustomEvent(BROWSER_DRAG_STATE_EVENT, { detail: { dragging: true } })
     );
@@ -2164,6 +2171,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
       suppressNextWidthGlideRef.current = true;
       setDragging(false);
       setBrowserDragChromeCacheActive(false);
+      setTerminalDividerDragging(false);
       prevSettledWidthRef.current = widthRef.current;
       setDockScopeWidth(dragScopeKey, widthRef.current, window.innerWidth);
       if (effectiveLayoutIdRef.current !== 'default') {
@@ -2242,6 +2250,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
     };
 
     setBrowserDragChromeCacheActive(true);
+    setTerminalDividerDragging(true);
     window.dispatchEvent(
       new CustomEvent(BROWSER_DRAG_STATE_EVENT, { detail: { dragging: true } })
     );
@@ -2283,6 +2292,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
       applyDomSplitRatio(splitRatioRef.current);
       setDraggingSplit(false);
       setBrowserDragChromeCacheActive(false);
+      setTerminalDividerDragging(false);
       setSideDockSplitRatio(dragScopeKey, splitRatioRef.current);
       window.dispatchEvent(
         new CustomEvent(BROWSER_DRAG_STATE_EVENT, { detail: { dragging: false } })
@@ -2552,7 +2562,54 @@ const RightDockInner: React.FC<RightDockProps> = ({
     canSplitDock && scopeState.sideDockSplit.enabled && secondaryTab !== null;
   const effectiveSplitRatioPct = scopeState.sideDockSplit.ratioPct;
 
-  const buildPanelRenderContext = (tab: DockTabItem): RightDockPanelRenderContext => ({
+  const [visitedTerminalState, setVisitedTerminalState] = useState<{
+    scopeKey: DockScopeKey;
+    sessionIds: string[];
+  }>(() => ({ scopeKey: effectiveScopeKey, sessionIds: [] }));
+
+  const activeTerminalSessionId =
+    !isSplitActive && activeTab?.kind === 'terminal'
+      ? activeTab.terminalSessionId?.trim() || null
+      : null;
+
+  useEffect(() => {
+    const validSessionIds = new Set(
+      renderedTabs
+        .filter((t) => t.kind === 'terminal' && Boolean(t.terminalSessionId?.trim()))
+        .map((t) => t.terminalSessionId!.trim())
+    );
+    setVisitedTerminalState((prev) => {
+      const base = prev.scopeKey === effectiveScopeKey ? prev.sessionIds : [];
+      const next = base.filter((sid) => validSessionIds.has(sid));
+      if (activeTerminalSessionId && !next.includes(activeTerminalSessionId)) {
+        next.push(activeTerminalSessionId);
+      }
+      if (
+        prev.scopeKey === effectiveScopeKey &&
+        next.length === prev.sessionIds.length &&
+        next.every((sid, i) => sid === prev.sessionIds[i])
+      ) {
+        return prev;
+      }
+      return { scopeKey: effectiveScopeKey, sessionIds: next };
+    });
+  }, [effectiveScopeKey, activeTerminalSessionId, renderedTabs]);
+
+  const currentScopeVisitedTerminals =
+    visitedTerminalState.scopeKey === effectiveScopeKey ? visitedTerminalState.sessionIds : [];
+  const keepAliveTerminalTabs = !isSplitActive
+    ? renderedTabs.filter((tab) => {
+        if (tab.kind !== 'terminal') return false;
+        const sid = tab.terminalSessionId?.trim();
+        if (!sid) return false;
+        return tab.id === activeTab?.id || currentScopeVisitedTerminals.includes(sid);
+      })
+    : [];
+
+  const buildPanelRenderContext = (
+    tab: DockTabItem,
+    overrides?: { isFocusedOverride?: boolean }
+  ): RightDockPanelRenderContext => ({
     tab,
     effectiveScopeKey,
     scopeKey,
@@ -2561,6 +2618,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
     isOccluded: isOccluded || dockMotionActive,
     dragging: dragging || draggingSplit,
     isResizingOrGliding: dragging || draggingSplit || dockMotionActive,
+    isFocusedOverride: overrides?.isFocusedOverride,
     workspaces,
     onSelectWorkspace,
     onStartAgent,
@@ -3019,11 +3077,45 @@ const RightDockInner: React.FC<RightDockProps> = ({
                   </div>
                 </>
               ) : (
-                activeTab && (
-                  <ErrorBoundary name={`RightDockView:${activeTab.kind}`}>
-                    {renderRegisteredPanelBody(activeTab, buildPanelRenderContext(activeTab))}
-                  </ErrorBoundary>
-                )
+                <>
+                  {activeTab && activeTab.kind !== 'terminal' && (
+                    <ErrorBoundary name={`RightDockView:${activeTab.kind}`}>
+                      {renderRegisteredPanelBody(activeTab, buildPanelRenderContext(activeTab))}
+                    </ErrorBoundary>
+                  )}
+                  {keepAliveTerminalTabs.map((termTab) => {
+                    const sid = termTab.terminalSessionId!.trim();
+                    const isTabActive = activeTab?.id === termTab.id;
+                    return (
+                      <div
+                        key={sid}
+                        className="right-dock-terminal-keepalive"
+                        data-terminal-active={isTabActive ? 'true' : 'false'}
+                        aria-hidden={!isTabActive || undefined}
+                        style={
+                          isTabActive
+                            ? {
+                                display: 'flex',
+                                flexDirection: 'column',
+                                flex: '1 1 auto',
+                                minWidth: 0,
+                                minHeight: 0,
+                                width: '100%',
+                                height: '100%',
+                              }
+                            : { display: 'none' }
+                        }
+                      >
+                        <ErrorBoundary name="RightDockView:terminal">
+                          {renderRegisteredPanelBody(
+                            termTab,
+                            buildPanelRenderContext(termTab, { isFocusedOverride: isTabActive })
+                          )}
+                        </ErrorBoundary>
+                      </div>
+                    );
+                  })}
+                </>
               )}
             </div>
           </div>

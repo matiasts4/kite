@@ -11,6 +11,9 @@ import type { TemplateWireframeDto } from '../../../lib/ipc/templateCatalog';
 import type {
   BottomDrawerVisibility,
   EffectiveLayoutStructure,
+  LayoutBottomBand,
+  LayoutTopBand,
+  LayoutWorkspaceCompanion,
   ReadingMeasure,
   SidebarMode,
   SidebarVariant,
@@ -59,6 +62,10 @@ export interface DerivedWireframeGeometry {
   surfaceStyle: string;
   dockRatioPct: number | null;
   recommendedModsCount: number;
+  topBand: LayoutTopBand;
+  bottomBand: LayoutBottomBand;
+  workspaceCompanion: LayoutWorkspaceCompanion;
+  frameWorkspace: boolean;
 }
 
 export function safeCssColor(value?: string | null): string | undefined {
@@ -173,6 +180,14 @@ export function deriveWireframeGeometry(
   const statusBar: StatusBarMode = layout?.statusBar ?? wireframe.statusBar ?? 'hidden';
   const surfaceStyle = wireframe.surfaceStyle ?? 'islands';
   const recommendedModsCount = (layout?.recommendedMods ?? wireframe.recommendedMods ?? []).length;
+  const topBand: LayoutTopBand = layout?.shellComposition?.topBand ?? wireframe.topBand ?? 'none';
+  const bottomBand: LayoutBottomBand =
+    layout?.shellComposition?.bottomBand ?? wireframe.bottomBand ?? 'none';
+  const workspaceCompanion: LayoutWorkspaceCompanion =
+    layout?.shellComposition?.workspaceCompanion ?? wireframe.workspaceCompanion ?? 'none';
+  const frameWorkspace = Boolean(
+    layout?.shellComposition?.frameWorkspace ?? wireframe.frameWorkspace
+  );
 
   return {
     sidebarPosition,
@@ -190,6 +205,10 @@ export function deriveWireframeGeometry(
     surfaceStyle,
     dockRatioPct,
     recommendedModsCount,
+    topBand,
+    bottomBand,
+    workspaceCompanion,
+    frameWorkspace,
   };
 }
 
@@ -204,11 +223,22 @@ export function getWireframeFeatureChips(
   ) => translate(settingsCustomizationMessages, key, params, locale);
   const geo = deriveWireframeGeometry(wireframe, layout);
   const chips: string[] = [];
-  if (geo.stagePreset === 'agent-board') chips.push('Agent Board');
+  if (geo.topBand === 'agent-board') chips.push('Agent Board');
+  else if (geo.topBand === 'mission-header') chips.push('Mission Control');
+  else if (geo.topBand === 'zen-bar') chips.push('Zen Focus');
+  else if (geo.topBand === 'plans-strip') chips.push('Plans Strip');
+  else if (geo.topBand === 'threads-header') chips.push('Threads Header');
+  else if (geo.stagePreset === 'agent-board') chips.push('Agent Board');
   else if (geo.stagePreset === 'review-studio') chips.push('Review Studio');
   else if (geo.stageArrangement === 'command-center') chips.push('Command Center');
   else if (geo.stageArrangement === 'plans-board') chips.push('Plans Board');
   else if (geo.stageArrangement === 'split-pair') chips.push(tr('chipSplitPair'));
+  if (geo.workspaceCompanion === 'code-editor-top') chips.push('Code + Live Agent');
+  else if (geo.workspaceCompanion === 'review-diff-left') chips.push('Diff + Live Thread');
+  else if (geo.workspaceCompanion === 'spec-preview-right') chips.push('Spec Preview');
+  if (geo.bottomBand === 'mission-array') chips.push('Agent Array');
+  else if (geo.bottomBand === 'zen-dots') chips.push('Agent Dots');
+  else if (geo.bottomBand === 'ide-status-strip') chips.push('IDE Status');
   if (geo.sidebarMode === 'icon-rail') chips.push('Icon Rail');
   else if (geo.sidebarMode === 'triage-inbox') chips.push('Triage Inbox');
   else if (geo.sidebarMode === 'files-first') chips.push(tr('chipFilesFirst'));

@@ -157,6 +157,57 @@ pub enum BottomDrawerVisibility {
     Closed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LayoutTopBand {
+    #[default]
+    None,
+    AgentBoard,
+    MissionHeader,
+    ZenBar,
+    PlansStrip,
+    ThreadsHeader,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LayoutBottomBand {
+    #[default]
+    None,
+    MissionArray,
+    ZenDots,
+    IdeStatusStrip,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LayoutWorkspaceCompanion {
+    #[default]
+    None,
+    CodeEditorTop,
+    ReviewDiffLeft,
+    SpecPreviewRight,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct TemplateShellCompositionSpec {
+    #[serde(default)]
+    pub top_band: Option<LayoutTopBand>,
+    #[serde(default)]
+    pub top_band_height_px: Option<f32>,
+    #[serde(default)]
+    pub bottom_band: Option<LayoutBottomBand>,
+    #[serde(default)]
+    pub bottom_band_height_px: Option<f32>,
+    #[serde(default)]
+    pub workspace_companion: Option<LayoutWorkspaceCompanion>,
+    #[serde(default)]
+    pub companion_ratio_pct: Option<f32>,
+    #[serde(default)]
+    pub frame_workspace: Option<bool>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TemplateOptionKind {
@@ -303,6 +354,14 @@ pub struct TemplateWireframeDescriptor {
     pub dock_ratio_pct: Option<f32>,
     #[serde(default)]
     pub recommended_mods: Option<Vec<String>>,
+    #[serde(default)]
+    pub top_band: Option<LayoutTopBand>,
+    #[serde(default)]
+    pub bottom_band: Option<LayoutBottomBand>,
+    #[serde(default)]
+    pub workspace_companion: Option<LayoutWorkspaceCompanion>,
+    #[serde(default)]
+    pub frame_workspace: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -422,6 +481,8 @@ pub struct TemplateLayoutPatch {
     pub dock_visibility: Option<RegionVisibility>,
     #[serde(default)]
     pub status_bar: Option<StatusBarVisibility>,
+    #[serde(default)]
+    pub shell_composition: Option<TemplateShellCompositionSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -480,6 +541,8 @@ pub struct TemplateLayoutSpec {
     pub recommended_mods: Option<Vec<String>>,
     #[serde(default)]
     pub regions: Option<TemplateRegionsSpec>,
+    #[serde(default)]
+    pub shell_composition: Option<TemplateShellCompositionSpec>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -911,9 +974,37 @@ fn validate_bottom_drawer(label: &str, drawer: &TemplateBottomDrawerSpec) -> Res
     Ok(())
 }
 
+pub fn validate_shell_composition(
+    label: &str,
+    comp: &TemplateShellCompositionSpec,
+) -> Result<(), String> {
+    validate_bounded_f32(
+        &format!("{label}.topBandHeightPx"),
+        comp.top_band_height_px,
+        36.0,
+        420.0,
+    )?;
+    validate_bounded_f32(
+        &format!("{label}.bottomBandHeightPx"),
+        comp.bottom_band_height_px,
+        26.0,
+        320.0,
+    )?;
+    validate_bounded_f32(
+        &format!("{label}.companionRatioPct"),
+        comp.companion_ratio_pct,
+        28.0,
+        65.0,
+    )?;
+    Ok(())
+}
+
 fn validate_layout_patch(label: &str, patch: &TemplateLayoutPatch) -> Result<(), String> {
     if let Some(drawer) = &patch.bottom_drawer {
         validate_bottom_drawer(&format!("{label}.bottomDrawer"), drawer)?;
+    }
+    if let Some(comp) = &patch.shell_composition {
+        validate_shell_composition(&format!("{label}.shellComposition"), comp)?;
     }
     Ok(())
 }
@@ -1179,6 +1270,9 @@ pub fn validate_manifest(
 
     if let Some(drawer) = &manifest.layout.bottom_drawer {
         validate_bottom_drawer("layout.bottomDrawer", drawer)?;
+    }
+    if let Some(comp) = &manifest.layout.shell_composition {
+        validate_shell_composition("layout.shellComposition", comp)?;
     }
     if let Some(options) = manifest.options.as_deref() {
         validate_options(options)?;

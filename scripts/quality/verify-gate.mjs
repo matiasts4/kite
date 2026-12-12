@@ -413,6 +413,10 @@ export function buildVerifierHandoffMarkdown(report) {
   return lines.join('\n');
 }
 
+// Full Vitest / Cargo runs routinely exceed Node's 1 MiB `spawnSync` default, which kills the
+// child with ENOBUFS and reports a false stage failure. Allow generous captured output.
+const STAGE_MAX_BUFFER_BYTES = 256 * 1024 * 1024;
+
 function runShellStage(command, cwd) {
   const startedAt = Date.now();
   const res = spawnSync(command, {
@@ -422,9 +426,11 @@ function runShellStage(command, cwd) {
     encoding: 'utf8',
     stdio: 'pipe',
     windowsHide: true,
+    maxBuffer: STAGE_MAX_BUFFER_BYTES,
   });
   const durationMs = Date.now() - startedAt;
-  const output = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
+  const spawnError = res.error ? `[verify-gate] stage spawn error: ${res.error.message}` : '';
+  const output = `${res.stdout || ''}\n${res.stderr || ''}\n${spawnError}`.trim();
   const tail = output
     .split(/\r?\n/)
     .filter((l) => l.trim().length > 0)

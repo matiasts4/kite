@@ -191,11 +191,15 @@ describe('draftThreadRequest', () => {
 
     it('inherits effort from defaultProviderOptions when defaultEffort is not set', () => {
       resetRememberedSelections();
-      const draft = createDraftConfig('codex', null, null, {
+      const legacyDraft = createDraftConfig('codex', null, null, {
         defaultProviderOptions: [{ provider: 'openai', effort: 'medium' }],
       });
+      expect(legacyDraft.effort).toBe('medium');
 
-      expect(draft.effort).toBe('medium');
+      const canonicalDraft = createDraftConfig('antigravity', null, null, {
+        defaultProviderOptions: [{ id: 'effort', value: 'xhigh' }],
+      });
+      expect(canonicalDraft.effort).toBe('xhigh');
     });
 
     it('sets mode to readOnly when defaultPlan is true and no explicit defaultMode is provided', () => {

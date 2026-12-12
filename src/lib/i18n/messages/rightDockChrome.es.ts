@@ -484,7 +484,7 @@ export const rightDockChromeEs: { readonly [K in keyof typeof rightDockChromeEn]
     aiSubscriptionQuotas: 'Cuotas de suscripción de IA',
     autoDetectActiveAgent: 'Detectar agente activo automáticamente',
     autoDetectLabel: 'Auto-detectar',
-    tokenHeatmap: 'Mapa de tokens',
+    tokenHeatmap: 'Consumo y agentes',
     previousProviders: 'Proveedores anteriores',
     nextProviders: 'Siguientes proveedores',
     providerUnresponsiveTitle: '{label} (Sin respuesta · {lastUpdated})',

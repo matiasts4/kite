@@ -128,8 +128,29 @@ export async function run(ctx) {
   await assertDialogClean(page, quotaDialog, 'SubscriptionQuotaPopover (1366x840)');
   await captureArtifactScreenshot(page, artifactsDir, '04-quota-popover-1366x840');
 
+  // 2b. Quota Consumption & Agent Attribution Modal opened from popover footer (1366x840)
+  const usageFooterBtn = quotaDialog.locator('[data-testid="quota-popover-usage-btn"]');
+  await assertVisibleAndClickableRect(usageFooterBtn, 'Quota Popover Usage & Agents button');
+  await usageFooterBtn.click();
+
+  const usageModal = page.locator('[data-testid="usage-dashboard-modal"]');
+  await assertDialogClean(page, usageModal, 'UsageDashboardModal Overview (1366x840)');
+  await captureArtifactScreenshot(page, artifactsDir, '04b-usage-overview-1366x840');
+
+  const usageAgentsTab = usageModal.locator('[data-testid="usage-tab-btn-agents"]');
+  await assertVisibleAndClickableRect(usageAgentsTab, 'UsageDashboardModal Agents tab');
+  await usageAgentsTab.click();
+  await assertDialogClean(page, usageModal, 'UsageDashboardModal Agents (1366x840)');
+  await captureArtifactScreenshot(page, artifactsDir, '04c-usage-agents-1366x840');
+
+  const usageThreadsTab = usageModal.locator('[data-testid="usage-tab-btn-threads"]');
+  await assertVisibleAndClickableRect(usageThreadsTab, 'UsageDashboardModal Conversations tab');
+  await usageThreadsTab.click();
+  await assertDialogClean(page, usageModal, 'UsageDashboardModal Conversations (1366x840)');
+  await captureArtifactScreenshot(page, artifactsDir, '04d-usage-threads-1366x840');
+
   await page.keyboard.press('Escape');
-  await quotaDialog.waitFor({ state: 'hidden', timeout: 5_000 });
+  await usageModal.waitFor({ state: 'hidden', timeout: 5_000 });
 
   // 3. Notifications Popover at 1366x840
   const notifBell = page.locator('button.notification-bell');
@@ -176,8 +197,13 @@ export async function run(ctx) {
   await quotaBadge.click();
   await assertDialogClean(page, quotaDialog, 'SubscriptionQuotaPopover (960x680)');
   await captureArtifactScreenshot(page, artifactsDir, '08-quota-compact-960x680');
+
+  await assertVisibleAndClickableRect(usageFooterBtn, 'Quota Popover Usage & Agents button (960x680)');
+  await usageFooterBtn.click();
+  await assertDialogClean(page, usageModal, 'UsageDashboardModal (960x680)');
+  await captureArtifactScreenshot(page, artifactsDir, '08b-usage-compact-960x680');
   await page.keyboard.press('Escape');
-  await quotaDialog.waitFor({ state: 'hidden', timeout: 5_000 });
+  await usageModal.waitFor({ state: 'hidden', timeout: 5_000 });
 
   await assertVisibleAndClickableRect(notifBell, 'Notification Bell (960x680)');
   await notifBell.click();

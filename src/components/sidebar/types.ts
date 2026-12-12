@@ -99,7 +99,9 @@ export interface SidebarProps {
   selectedWorkspaceId: string | null;
   onSelectWorkspace: (id: string) => void;
   selectedAgentId: string | null;
+  selectedAgentThreadId?: string | null;
   onSelectAgent: (id: string) => void;
+  onSelectAgentThread?: (agentId: string, threadId: string) => void;
   selectedThreadId?: string | null;
   onSelectThread?: (id: string) => void;
   onNewAgent: () => void;
@@ -172,6 +174,15 @@ export interface AgentRailChildRun {
   title: string;
   status: string;
   threadId?: string | null;
+  attention?: 'approval' | 'input' | 'running' | 'waiting' | 'unread' | string | null;
+  unread?: boolean;
+  pendingApproval?: boolean;
+  pendingUserInput?: boolean;
+  routineId?: string | null;
+  provider?: string | null;
+  createdAtUnixMs?: number | null;
+  updatedAtUnixMs?: number | null;
+  latestActivity?: string | null;
 }
 
 export interface AgentRailActivity {

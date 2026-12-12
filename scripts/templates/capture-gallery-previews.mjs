@@ -23,15 +23,13 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 
 const LAYOUT_PACK_IDS = [
-  'focus-studio',
-  'threads-inbox',
-  'mission-control',
-  'plans-workspace',
-  'swarm-deck',
-  'code-cockpit',
-  'agent-kanban',
-  'ide-workbench',
-  'review-studio',
+  'board',
+  'mission',
+  'threads',
+  'zen',
+  'workbench',
+  'review',
+  'plans',
 ];
 
 const CATALOG_MOD_IDS = [
@@ -414,64 +412,24 @@ async function captureAllLayouts(page, layoutsDir, only, results, workspaceDir) 
   for (const layoutId of LAYOUT_PACK_IDS) {
     if (!shouldRun(only, layoutId)) continue;
 
-    if (layoutId === 'code-cockpit') {
+    if (layoutId === 'workbench') {
       await switchWorkMode(page, 'Thread');
+      await fs.rm(path.join(workspaceDir, 'Microsoft'), { recursive: true, force: true }).catch(() => {});
       await applyLayoutById(page, layoutId);
-      await page.locator(`[data-testid="workspace-status-bar"][data-active-layout="${layoutId}"]`).waitFor({ state: 'visible', timeout: 8_000 });
+      await page
+        .locator(`[data-testid="layout-shell-composer"][data-layout-composer-id="${layoutId}"]`)
+        .waitFor({ state: 'visible', timeout: 10_000 });
+      await page.locator('[data-testid="layout-live-workspace-slot"]').waitFor({ state: 'visible', timeout: 8_000 });
       await seedLiveModHostAndStores(page, workspaceDir);
       await switchToSidebarThread(page, 'Daily quotas rollout analysis').catch(() => {});
-      await openBuiltinDockTab(page, 'show', /^Show$/i, true);
-      await page.locator('[data-testid="show-stats-block"]').first().waitFor({ state: 'visible', timeout: 8_000 }).catch(() => {});
-      await openBottomDrawerTabByKind(page, 'tasks');
-      await page.waitForTimeout(450);
-      results.push(await captureWebp(page, path.join(layoutsDir, `${layoutId}.webp`), { quality: 0.82 }));
-
-      await switchWorkMode(page, 'Code');
-      await ensureActiveCodePaneTab(page);
-      await openBuiltinDockTab(page, 'diffs', /^Diffs$/i, true);
-      await openBottomDrawerTabByKind(page, 'tasks');
-      await page.waitForTimeout(480);
-      results.push(await captureWebp(page, path.join(layoutsDir, `${layoutId}--code.webp`), { quality: 0.82 }));
-      await switchWorkMode(page, 'Thread');
-      continue;
-    }
-
-    await switchWorkMode(page, 'Thread');
-    await applyLayoutById(page, layoutId);
-    await page.locator(`[data-testid="workspace-status-bar"][data-active-layout="${layoutId}"]`).waitFor({ state: 'visible', timeout: 8_000 });
-    await seedLiveModHostAndStores(page, workspaceDir);
-
-    if (layoutId === 'mission-control') {
-      await page.locator('[data-testid="cc-kpi-active-runs"]').first().waitFor({ state: 'visible', timeout: 8_000 });
-      await page.evaluate(async () => {
-        try {
-          const { subscriptionQuotaManager } = await import('/src/lib/quota/quotaManager.ts');
-          await subscriptionQuotaManager.fetchAll(true);
-        } catch {}
-      });
-      await page.locator('.cc-run-card').first().waitFor({ state: 'visible', timeout: 5_000 }).catch(() => {});
-      await page.locator('.cc-quota-ring').first().waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
-    } else if (layoutId === 'plans-workspace') {
-      await page.locator('[data-testid="plans-board-total-badge"]').first().waitFor({ state: 'visible', timeout: 8_000 });
-      const firstCard = page.locator('.plans-board__card').first();
-      await firstCard.waitFor({ state: 'visible', timeout: 5_000 }).catch(() => {});
-      if (await firstCard.isVisible().catch(() => false)) {
-        await firstCard.click().catch(() => {});
-        await page.waitForTimeout(300);
-      }
-      await openBottomDrawerTabByKind(page, 'diffs');
-    } else if (layoutId === 'threads-inbox') {
-      await page.locator('[data-sidebar-mode="triage-inbox"]').first().waitFor({ state: 'visible', timeout: 8_000 });
-    } else if (layoutId === 'focus-studio' || layoutId === 'swarm-deck') {
-      await page.locator('[data-sidebar-mode="icon-rail"]').first().waitFor({ state: 'visible', timeout: 8_000 });
-    } else if (layoutId === 'agent-kanban') {
-      await page.locator('[data-testid="agent-board-stage"]').first().waitFor({ state: 'visible', timeout: 8_000 });
-      await page.locator('[data-testid="agent-board-lane-needs-you"] .ab-card').first().waitFor({ state: 'visible', timeout: 5_000 }).catch(() => {});
-      await openBuiltinDockTab(page, 'agents', /^Agents$/i, true);
-    } else if (layoutId === 'ide-workbench') {
-      await fs.rm(path.join(workspaceDir, 'Microsoft'), { recursive: true, force: true }).catch(() => {});
       await page.locator('[data-testid="sidebar-files-explorer-band"]').first().waitFor({ state: 'visible', timeout: 8_000 });
-      const refreshBtn = page.locator('[data-testid="sidebar-files-explorer-band"] button[aria-label*="Refresh"], [data-testid="sidebar-files-explorer-band"] button[title*="Refresh"], [data-testid="sidebar-files-explorer-band"] button[aria-label*="Actualizar"], [data-testid="sidebar-files-explorer-band"] button[title*="Actualizar"]').first();
+      await page.locator('[data-testid="layout-companion-workbench-editor"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+      await page.locator('[data-testid="layout-band-ide-status"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+      const refreshBtn = page
+        .locator(
+          '[data-testid="sidebar-files-explorer-band"] button[aria-label*="Refresh"], [data-testid="sidebar-files-explorer-band"] button[title*="Refresh"], [data-testid="sidebar-files-explorer-band"] button[aria-label*="Actualizar"], [data-testid="sidebar-files-explorer-band"] button[title*="Actualizar"]'
+        )
+        .first();
       if (await refreshBtn.isVisible().catch(() => false)) {
         await refreshBtn.click().catch(() => {});
         await page.waitForTimeout(260);
@@ -481,15 +439,67 @@ async function captureAllLayouts(page, layoutsDir, only, results, workspaceDir) 
         await srcDirBtn.click().catch(() => {});
         await page.waitForTimeout(260);
       }
-      await openBottomDrawerTabByKind(page, 'diffs');
-    } else if (layoutId === 'review-studio') {
-      await page.locator('[data-testid="review-studio-stage"]').first().waitFor({ state: 'visible', timeout: 8_000 });
-      await page.locator('[data-testid="review-studio-files"] .rs-file-row').first().waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
-      const quotaFile = page.locator('[data-testid="review-studio-files"] button.rs-file-row__trigger', { hasText: 'src/quota.ts' }).first();
-      if (await quotaFile.isVisible().catch(() => false)) {
-        await quotaFile.click().catch(() => {});
+      await page.locator('[data-testid="layout-companion-workbench-editor"] .lsc-editor__line').first().waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
+      await page.waitForTimeout(420);
+      results.push(await captureWebp(page, path.join(layoutsDir, `${layoutId}.webp`), { quality: 0.82 }));
+
+      await switchWorkMode(page, 'Code');
+      await ensureActiveCodePaneTab(page);
+      await page.locator('[data-testid="layout-companion-workbench-editor"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+      await page.waitForTimeout(480);
+      results.push(await captureWebp(page, path.join(layoutsDir, `${layoutId}--code.webp`), { quality: 0.82 }));
+      await switchWorkMode(page, 'Thread');
+      continue;
+    }
+
+    await switchWorkMode(page, 'Thread');
+    await closeRightDockIfOpen(page).catch(() => {});
+    await applyLayoutById(page, layoutId);
+    await page
+      .locator(`[data-testid="layout-shell-composer"][data-layout-composer-id="${layoutId}"]`)
+      .waitFor({ state: 'visible', timeout: 10_000 });
+    await page.locator('[data-testid="layout-live-workspace-slot"]').waitFor({ state: 'visible', timeout: 8_000 });
+    await seedLiveModHostAndStores(page, workspaceDir);
+    await switchToSidebarThread(page, 'Daily quotas rollout analysis').catch(() => {});
+
+    if (layoutId === 'board') {
+      await page.locator('[data-testid="layout-band-agent-board"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+      await page.locator('[data-testid="layout-board-lane-needs-you"] .lsc-board__card').first().waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
+    } else if (layoutId === 'mission') {
+      await page.locator('[data-testid="layout-band-mission-header"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+      await page.locator('[data-testid="layout-band-mission-array"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+      await page.evaluate(async () => {
+        try {
+          const { subscriptionQuotaManager } = await import('/src/lib/quota/quotaManager.ts');
+          await subscriptionQuotaManager.fetchAll(true);
+        } catch {}
+      });
+      await page.locator('.lsc-mission-tile').first().waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
+    } else if (layoutId === 'threads') {
+      await page.locator('[data-sidebar-mode="triage-inbox"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+      await page.locator('[data-testid="layout-band-threads-header"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+    } else if (layoutId === 'zen') {
+      await page.locator('[data-testid="layout-band-zen-bar"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+      await page.locator('[data-testid="layout-band-zen-dots"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+    } else if (layoutId === 'review') {
+      await page.locator('[data-testid="layout-companion-review-diff"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+      const quotaBtn = page
+        .locator('[data-testid="layout-companion-review-diff"] button', { hasText: 'quota.ts' })
+        .first();
+      if (await quotaBtn.isVisible().catch(() => false)) {
+        await quotaBtn.click().catch(() => {});
+        await page.waitForTimeout(260);
       }
-      await page.locator('.rs-diff-split, .rs-diff-unified').first().waitFor({ state: 'visible', timeout: 5_000 }).catch(() => {});
+      await page.locator('[data-testid="layout-companion-review-diff"] .lsc-review__diff-row, [data-testid="layout-companion-review-diff"] .lsc-review__split-row').first().waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
+    } else if (layoutId === 'plans') {
+      await page.locator('[data-testid="layout-band-plans-strip"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+      await page.locator('[data-testid="layout-companion-spec-preview"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+      const firstPlanCard = page.locator('[data-testid="layout-band-plans-strip"] .lsc-plans__card').first();
+      await firstPlanCard.waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
+      if (await firstPlanCard.isVisible().catch(() => false)) {
+        await firstPlanCard.click().catch(() => {});
+        await page.waitForTimeout(320);
+      }
     }
 
     await page.waitForTimeout(440);

@@ -245,5 +245,73 @@ describe('layout structure resolution (surfaceSlotRegistry)', () => {
     expect(document.documentElement.hasAttribute('data-shell-side-dock-split')).toBe(false);
     expect(document.documentElement.hasAttribute('data-shell-sidebar-visibility')).toBe(false);
     expect(document.documentElement.hasAttribute('data-shell-dock-visibility')).toBe(false);
+    expect(document.documentElement.hasAttribute('data-shell-top-band')).toBe(false);
+    expect(document.documentElement.hasAttribute('data-shell-bottom-band')).toBe(false);
+    expect(document.documentElement.hasAttribute('data-shell-workspace-companion')).toBe(false);
+  });
+
+  it('resolves shellComposition, merges option patches, and clears composition attributes on default', () => {
+    const composed = makeCustomLayoutManifest(
+      {
+        stagePreset: 'default',
+        stageArrangement: 'single',
+        sidebarMode: 'hidden',
+        sidebarVisibility: 'hidden',
+        dockVisibility: 'hidden',
+        shellComposition: {
+          topBand: 'agent-board',
+          topBandHeightPx: 280,
+          bottomBand: 'none',
+          workspaceCompanion: 'none',
+          frameWorkspace: true,
+        },
+      },
+      {
+        id: 'board',
+        name: 'Agent Board',
+        options: [
+          {
+            id: 'companion-mode',
+            label: 'Vista',
+            kind: 'choice',
+            defaultValue: 'board-only',
+            choices: [
+              { value: 'board-only', label: 'Board', patch: {} },
+              {
+                value: 'with-spec',
+                label: 'Con Spec',
+                patch: {
+                  shellComposition: { workspaceCompanion: 'spec-preview-right', companionRatioPct: 42 },
+                },
+              },
+            ],
+          },
+        ],
+      }
+    );
+
+    applyTemplateToDocument(composed);
+    const resolved = resolveEffectiveLayoutStructure();
+    expect(resolved.shellComposition).toEqual({
+      topBand: 'agent-board',
+      topBandHeightPx: 280,
+      bottomBand: 'none',
+      workspaceCompanion: 'none',
+      frameWorkspace: true,
+    });
+    expect(document.documentElement.getAttribute('data-shell-top-band')).toBe('agent-board');
+    expect(document.documentElement.hasAttribute('data-shell-workspace-companion')).toBe(false);
+
+    setLayoutOption('board', 'companion-mode', 'with-spec');
+    expect(resolveEffectiveLayoutStructure().shellComposition?.workspaceCompanion).toBe(
+      'spec-preview-right'
+    );
+    expect(document.documentElement.getAttribute('data-shell-workspace-companion')).toBe(
+      'spec-preview-right'
+    );
+
+    applyTemplateToDocument(DEFAULT_KITE_TEMPLATE);
+    expect(document.documentElement.hasAttribute('data-shell-top-band')).toBe(false);
+    expect(document.documentElement.hasAttribute('data-shell-workspace-companion')).toBe(false);
   });
 });

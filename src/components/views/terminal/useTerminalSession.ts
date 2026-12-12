@@ -22,6 +22,7 @@ export interface UseTerminalSessionOptions {
   initialEngine?: string;
   surfaceRef: React.RefObject<HTMLDivElement | null>;
   onStatusChange?: (status: 'idle' | 'connecting' | 'running' | 'exited' | 'terminated') => void;
+  onSessionReady?: (sessionId: string) => void;
 }
 
 export function useTerminalSession(options: UseTerminalSessionOptions) {
@@ -33,6 +34,7 @@ export function useTerminalSession(options: UseTerminalSessionOptions) {
     initialEngine = 'powershell',
     surfaceRef,
     onStatusChange,
+    onSessionReady,
   } = options;
 
   const [sessionId, setSessionId] = useState<string>(propSessionId || '');
@@ -50,6 +52,8 @@ export function useTerminalSession(options: UseTerminalSessionOptions) {
   const generationRef = useRef<number>(1);
   const startGenRef = useRef<number>(0);
   const isMountedRef = useRef<boolean>(true);
+  const onSessionReadyRef = useRef(onSessionReady);
+  onSessionReadyRef.current = onSessionReady;
 
   if (propPaneId && paneIdRef.current !== propPaneId) paneIdRef.current = propPaneId;
   if (propAgentId && agentIdRef.current !== propAgentId) agentIdRef.current = propAgentId;
@@ -199,6 +203,7 @@ export function useTerminalSession(options: UseTerminalSessionOptions) {
 
       if (isMountedRef.current && startGenRef.current === gen) {
         setStatus('running');
+        onSessionReadyRef.current?.(newSessionId);
       }
     } catch (err) {
       console.warn('Terminal session start error:', err);

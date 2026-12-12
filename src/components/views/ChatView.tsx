@@ -394,7 +394,6 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
         onSend={(overridePrompt) => activeThreadId && void session.handleSendPrompt(activeThreadId, overridePrompt)}
         onEnsurePersistedThread={session.ensurePersistedThread}
         onSendInitial={(text) => {
-          session.setPromptMap((prev) => ({ ...prev, [draftKey]: '' }));
           void session.handleStartThreadFromHome(text);
         }}
         onQueuePrompt={(text, atts) =>

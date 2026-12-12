@@ -439,6 +439,52 @@ CREATE INDEX IF NOT EXISTS idx_bg_tasks_owner_status
     ON background_tasks (owner_thread_id, status, updated_at_unix_ms DESC);
 CREATE INDEX IF NOT EXISTS idx_bg_tasks_target
     ON background_tasks (target_kind, target_id);
+CREATE TABLE IF NOT EXISTS turn_usage_ledger (
+    run_id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL,
+    thread_title TEXT NOT NULL DEFAULT '',
+    workspace_id TEXT,
+    agent_id TEXT,
+    agent_name TEXT,
+    routine_id TEXT,
+    origin TEXT NOT NULL DEFAULT 'manual',
+    provider TEXT NOT NULL DEFAULT 'unknown',
+    model TEXT,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0.0,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    is_estimated INTEGER NOT NULL DEFAULT 0,
+    quota_delta_pct REAL NOT NULL DEFAULT 0.0,
+    status TEXT NOT NULL DEFAULT 'completed',
+    started_at_unix_ms INTEGER NOT NULL,
+    finished_at_unix_ms INTEGER NOT NULL,
+    day_utc TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_turn_usage_finished
+    ON turn_usage_ledger (finished_at_unix_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_turn_usage_agent
+    ON turn_usage_ledger (agent_id, finished_at_unix_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_turn_usage_thread
+    ON turn_usage_ledger (thread_id, finished_at_unix_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_turn_usage_provider
+    ON turn_usage_ledger (provider, finished_at_unix_ms DESC);
+CREATE TABLE IF NOT EXISTS quota_delta_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    provider TEXT NOT NULL,
+    window_name TEXT NOT NULL,
+    prev_used_pct REAL NOT NULL,
+    next_used_pct REAL NOT NULL,
+    delta_pct REAL NOT NULL,
+    prev_poll_ms INTEGER NOT NULL,
+    curr_poll_ms INTEGER NOT NULL,
+    attributed_runs INTEGER NOT NULL DEFAULT 0,
+    day_utc TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_quota_delta_provider_poll
+    ON quota_delta_ledger (provider, curr_poll_ms DESC);
 ";
 
 pub(crate) fn configure_sqlite_pragmas(conn: &Connection) -> Result<(), rusqlite::Error> {

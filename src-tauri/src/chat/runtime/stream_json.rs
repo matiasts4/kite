@@ -448,6 +448,7 @@ pub fn handle_stream_json_value(
                     "outputTokens": output_tokens,
                     "durationSeconds": duration_seconds
                 }));
+                crate::usage_ledger::capture_live_run_usage(run_id, &usage_val);
                 {
                     let mut live = live_turns().lock().unwrap();
                     if let Some(run) = live.runs.get_mut(run_id) {

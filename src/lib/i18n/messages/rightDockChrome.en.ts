@@ -461,7 +461,7 @@ export const rightDockChromeEn = {
     aiSubscriptionQuotas: 'AI subscription quotas',
     autoDetectActiveAgent: 'Auto-detect active agent',
     autoDetectLabel: 'Auto-detect',
-    tokenHeatmap: 'Token heatmap',
+    tokenHeatmap: 'Usage & agents',
     previousProviders: 'Previous providers',
     nextProviders: 'Next providers',
     providerUnresponsiveTitle: '{label} (Unresponsive · {lastUpdated})',

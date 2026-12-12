@@ -123,7 +123,7 @@ describe('BottomDrawerHost', () => {
     expect(screen.queryByTestId('bottom-drawer-host')).toBeNull();
   });
 
-  it('resizes via ns-resize grip, persists per-layout override, and resets to layout seed on double-click', () => {
+  it('resizes via ns-resize grip, persists per-layout override, and resets to layout seed on double-click', async () => {
     openBottomDrawerTab('code', 'diffs', { activate: true, openDrawer: true });
 
     render(
@@ -139,9 +139,13 @@ describe('BottomDrawerHost', () => {
     expect(grip).toBeInTheDocument();
 
     // Drag upward by 60px -> height grows from 220 -> 280
+    const { isTerminalDividerDragging } = await import('../../lib/terminalViewport');
+    expect(isTerminalDividerDragging()).toBe(false);
     fireEvent.pointerDown(grip, { button: 0, clientY: 600, pointerId: 1 });
+    expect(isTerminalDividerDragging()).toBe(true);
     fireEvent.pointerMove(window, { clientY: 540 });
     fireEvent.pointerUp(window);
+    expect(isTerminalDividerDragging()).toBe(false);
 
     expect(getDockScopeState('code').bottomDrawerHeightPx).toBe(280);
     expect(getLayoutResizeOverrides('plans-workspace').bottomDrawerHeightPx).toBe(280);

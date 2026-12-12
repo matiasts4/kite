@@ -27,7 +27,8 @@ use crate::preview_images::{
     PreviewImageRoots, MAX_PREVIEW_IMAGE_BYTES,
 };
 use crate::schema::{
-    parse_and_validate_manifest, DEFAULT_TEMPLATE_ID, MAX_MANIFEST_BYTES,
+    parse_and_validate_manifest, LayoutBottomBand, LayoutTopBand, LayoutWorkspaceCompanion,
+    DEFAULT_TEMPLATE_ID, MAX_MANIFEST_BYTES,
 };
 use crate::store::{
     install_template_pack_bytes_at, list_installed_templates_at,
@@ -1775,12 +1776,14 @@ fn catalogs_provide_bundled_offline_fallback_and_store_surfaces_warnings_and_sid
     let offline_templates =
         fetch_template_catalog_at(&templates_root, Some(BUNDLED_OFFLINE_TEMPLATE_SOURCE)).unwrap();
     assert!(offline_templates.offline);
-    assert!(offline_templates.entries.len() >= 9);
-    assert!(offline_templates.entries.iter().any(|e| e.id == "agent-kanban"));
-    assert!(offline_templates.entries.iter().any(|e| e.id == "code-cockpit"));
-    assert!(offline_templates.entries.iter().any(|e| e.id == "ide-workbench"));
-    assert!(offline_templates.entries.iter().any(|e| e.id == "review-studio"));
-    assert!(offline_templates.entries.iter().any(|e| e.id == "swarm-deck"));
+    assert_eq!(offline_templates.entries.len(), 7);
+    assert!(offline_templates.entries.iter().any(|e| e.id == "board"));
+    assert!(offline_templates.entries.iter().any(|e| e.id == "mission"));
+    assert!(offline_templates.entries.iter().any(|e| e.id == "threads"));
+    assert!(offline_templates.entries.iter().any(|e| e.id == "zen"));
+    assert!(offline_templates.entries.iter().any(|e| e.id == "workbench"));
+    assert!(offline_templates.entries.iter().any(|e| e.id == "review"));
+    assert!(offline_templates.entries.iter().any(|e| e.id == "plans"));
     for entry in &offline_templates.entries {
         let preview_url = entry
             .preview_image_url
@@ -2776,4 +2779,161 @@ fn hybrid_release_exe_dir_resolves_webp_previews_offline_without_catalog_json() 
         "previews/mods/agent-pulse.webp"
     )
     .is_some());
+}
+
+#[test]
+fn template_schema_validates_shell_composition_and_rejects_invalid_values() {
+    // 1. Legacy manifest without shellComposition or wireframe composition fields remains valid.
+    let legacy = sample_manifest_value("legacy-shell", "1.0.0", false);
+    let parsed_legacy = parse_and_validate_manifest(&serde_json::to_vec(&legacy).unwrap(), false)
+        .expect("legacy manifest without shellComposition should validate");
+    assert_eq!(parsed_legacy.layout.shell_composition, None);
+    assert_eq!(parsed_legacy.preview.wireframe.top_band, None);
+    assert_eq!(parsed_legacy.preview.wireframe.bottom_band, None);
+    assert_eq!(parsed_legacy.preview.wireframe.workspace_companion, None);
+    assert_eq!(parsed_legacy.preview.wireframe.frame_workspace, None);
+
+    // 2. Valid shellComposition in layout, options[].choices[].patch, and wireframe fields.
+    let mut valid = sample_manifest_value("shell-comp-valid", "2.0.0", false);
+    valid["schemaVersion"] = json!(2);
+    valid["preview"]["wireframe"]["topBand"] = json!("agent-board");
+    valid["preview"]["wireframe"]["bottomBand"] = json!("mission-array");
+    valid["preview"]["wireframe"]["workspaceCompanion"] = json!("review-diff-left");
+    valid["preview"]["wireframe"]["frameWorkspace"] = json!(true);
+    valid["layout"]["shellComposition"] = json!({
+        "topBand": "mission-header",
+        "topBandHeightPx": 120.0,
+        "bottomBand": "zen-dots",
+        "bottomBandHeightPx": 48.0,
+        "workspaceCompanion": "spec-preview-right",
+        "companionRatioPct": 42.0,
+        "frameWorkspace": true
+    });
+    valid["options"] = json!([
+        {
+            "id": "band-preset",
+            "label": "Band Preset",
+            "kind": "choice",
+            "defaultValue": "zen",
+            "choices": [
+                {
+                    "value": "zen",
+                    "label": "Zen",
+                    "patch": {
+                        "shellComposition": {
+                            "topBand": "zen-bar",
+                            "topBandHeightPx": 36.0,
+                            "bottomBand": "ide-status-strip",
+                            "bottomBandHeightPx": 26.0,
+                            "workspaceCompanion": "code-editor-top",
+                            "companionRatioPct": 28.0,
+                            "frameWorkspace": false
+                        }
+                    }
+                },
+                {
+                    "value": "plans",
+                    "label": "Plans",
+                    "patch": {
+                        "shellComposition": {
+                            "topBand": "plans-strip",
+                            "topBandHeightPx": 420.0,
+                            "bottomBand": "none",
+                            "bottomBandHeightPx": 320.0,
+                            "workspaceCompanion": "none",
+                            "companionRatioPct": 65.0
+                        }
+                    }
+                },
+                {
+                    "value": "threads",
+                    "label": "Threads",
+                    "patch": {
+                        "shellComposition": {
+                            "topBand": "threads-header"
+                        }
+                    }
+                }
+            ]
+        }
+    ]);
+
+    let parsed = parse_and_validate_manifest(&serde_json::to_vec(&valid).unwrap(), false)
+        .expect("manifest with valid shellComposition should validate");
+    assert_eq!(parsed.preview.wireframe.top_band, Some(LayoutTopBand::AgentBoard));
+    assert_eq!(parsed.preview.wireframe.bottom_band, Some(LayoutBottomBand::MissionArray));
+    assert_eq!(
+        parsed.preview.wireframe.workspace_companion,
+        Some(LayoutWorkspaceCompanion::ReviewDiffLeft)
+    );
+    assert_eq!(parsed.preview.wireframe.frame_workspace, Some(true));
+
+    let comp = parsed.layout.shell_composition.as_ref().expect("shellComposition present");
+    assert_eq!(comp.top_band, Some(LayoutTopBand::MissionHeader));
+    assert_eq!(comp.top_band_height_px, Some(120.0));
+    assert_eq!(comp.bottom_band, Some(LayoutBottomBand::ZenDots));
+    assert_eq!(comp.bottom_band_height_px, Some(48.0));
+    assert_eq!(comp.workspace_companion, Some(LayoutWorkspaceCompanion::SpecPreviewRight));
+    assert_eq!(comp.companion_ratio_pct, Some(42.0));
+    assert_eq!(comp.frame_workspace, Some(true));
+
+    // 3. Out-of-bounds numeric fields in layout.shellComposition rejected.
+    for (field, bad_val) in [
+        ("topBandHeightPx", 35.9),
+        ("topBandHeightPx", 420.1),
+        ("bottomBandHeightPx", 25.9),
+        ("bottomBandHeightPx", 320.1),
+        ("companionRatioPct", 27.9),
+        ("companionRatioPct", 65.1),
+    ] {
+        let mut bad = valid.clone();
+        bad["layout"]["shellComposition"][field] = json!(bad_val);
+        assert!(
+            parse_and_validate_manifest(&serde_json::to_vec(&bad).unwrap(), false).is_err(),
+            "expected layout.shellComposition.{field}={bad_val} to fail"
+        );
+    }
+
+    // 4. Out-of-bounds numeric fields in options[].choices[].patch.shellComposition rejected.
+    for (field, bad_val) in [
+        ("topBandHeightPx", 10.0),
+        ("bottomBandHeightPx", 500.0),
+        ("companionRatioPct", 80.0),
+    ] {
+        let mut bad = valid.clone();
+        bad["options"][0]["choices"][0]["patch"]["shellComposition"][field] = json!(bad_val);
+        assert!(
+            parse_and_validate_manifest(&serde_json::to_vec(&bad).unwrap(), false).is_err(),
+            "expected patch.shellComposition.{field}={bad_val} to fail"
+        );
+    }
+
+    // 5. Unknown band enum values rejected in shellComposition and wireframe.
+    for (field, bad_enum) in [
+        ("topBand", "unknown-top"),
+        ("bottomBand", "unknown-bottom"),
+        ("workspaceCompanion", "unknown-companion"),
+    ] {
+        let mut bad_layout = valid.clone();
+        bad_layout["layout"]["shellComposition"][field] = json!(bad_enum);
+        assert!(
+            parse_and_validate_manifest(&serde_json::to_vec(&bad_layout).unwrap(), false).is_err(),
+            "expected unknown {field}='{bad_enum}' in shellComposition to fail"
+        );
+
+        let mut bad_wf = valid.clone();
+        bad_wf["preview"]["wireframe"][field] = json!(bad_enum);
+        assert!(
+            parse_and_validate_manifest(&serde_json::to_vec(&bad_wf).unwrap(), false).is_err(),
+            "expected unknown {field}='{bad_enum}' in wireframe to fail"
+        );
+    }
+
+    // 6. Unknown keys inside shellComposition rejected (#[serde(deny_unknown_fields)]).
+    let mut unknown_key = valid.clone();
+    unknown_key["layout"]["shellComposition"]["extraField"] = json!(true);
+    assert!(
+        parse_and_validate_manifest(&serde_json::to_vec(&unknown_key).unwrap(), false).is_err(),
+        "expected unknown key in shellComposition to fail"
+    );
 }

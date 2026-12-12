@@ -2321,9 +2321,38 @@ pub fn list_agent_rail_activity_sync(_request: Option<Value>) -> Vec<Value> {
             let mut at_unix_ms = None;
             let mut needs_you = false;
             let mut running_sources: Vec<&'static str> = Vec::new();
+            let mut child_run_candidates: Vec<(u8, i64, String, Value)> = Vec::new();
+            let mut unread_count: usize = 0;
+
             for thread in &mine {
-                let thread_id = thread.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                if let Some((_, run_line, started)) = running.iter().find(|(id, _, _)| id == thread_id) {
+                let tid = thread.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                let t_status = thread.get("status").and_then(Value::as_str).unwrap_or("idle");
+                let is_child = thread.get("startedByAgent").and_then(Value::as_bool) == Some(true)
+                    || thread.get("sideChat").and_then(Value::as_bool) == Some(true)
+                    || thread
+                        .get("parentThreadId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty());
+                let live_run = running.iter().find(|(id, _, _)| id == tid);
+                let has_pending_approval = thread
+                    .get("pendingApproval")
+                    .map(|value| !value.is_null())
+                    .unwrap_or(false)
+                    || t_status == "pendingApproval";
+                let has_pending_user_input = thread
+                    .get("pendingUserInput")
+                    .map(|value| !value.is_null())
+                    .unwrap_or(false);
+                let is_waiting =
+                    has_pending_approval || has_pending_user_input || t_status == "waiting";
+                let is_running = live_run.is_some() || (!is_child && t_status == "running");
+                let is_unread = !is_child
+                    && !is_running
+                    && !is_waiting
+                    && t_status != "error"
+                    && thread.get("unread").and_then(Value::as_bool) == Some(true);
+
+                if let Some((_, run_line, started)) = live_run {
                     running_count += 1;
                     if !running_sources.contains(&"chat") {
                         running_sources.push("chat");
@@ -2331,13 +2360,84 @@ pub fn list_agent_rail_activity_sync(_request: Option<Value>) -> Vec<Value> {
                     if line.is_none() {
                         line = run_line.clone();
                     }
-                    at_unix_ms = Some(at_unix_ms.map(|current: i64| current.max(*started)).unwrap_or(*started));
+                    at_unix_ms = Some(
+                        at_unix_ms
+                            .map(|current: i64| current.max(*started))
+                            .unwrap_or(*started),
+                    );
+                } else if is_running {
+                    running_count += 1;
+                    if !running_sources.contains(&"chat") {
+                        running_sources.push("chat");
+                    }
                 }
-                if thread.get("pendingApproval").map(|value| !value.is_null()).unwrap_or(false) {
+                if has_pending_approval || (!is_child && is_waiting) {
                     needs_you = true;
                 }
                 if let Some(updated) = thread.get("updatedAtUnixMs").and_then(|v| v.as_i64()) {
-                    at_unix_ms = Some(at_unix_ms.map(|current: i64| current.max(updated)).unwrap_or(updated));
+                    at_unix_ms = Some(
+                        at_unix_ms
+                            .map(|current: i64| current.max(updated))
+                            .unwrap_or(updated),
+                    );
+                }
+                if is_unread {
+                    unread_count += 1;
+                }
+                if !is_child && (is_waiting || is_running || is_unread) {
+                    let (tier, status_str, attention_str) = if is_waiting {
+                        let att = if has_pending_approval {
+                            "approval"
+                        } else if has_pending_user_input {
+                            "input"
+                        } else {
+                            "waiting"
+                        };
+                        (0u8, "waiting", att)
+                    } else if is_running {
+                        (1u8, "running", "running")
+                    } else {
+                        (2u8, "unread", "unread")
+                    };
+                    let title = thread
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Active thread");
+                    let created_at = thread.get("createdAtUnixMs").and_then(Value::as_i64);
+                    let updated_at = thread.get("updatedAtUnixMs").and_then(Value::as_i64);
+                    let sort_ts = created_at
+                        .or_else(|| live_run.map(|(_, _, started)| *started))
+                        .or(updated_at)
+                        .unwrap_or(i64::MAX);
+                    let provider = thread.get("provider").and_then(Value::as_str);
+                    let routine_id = thread
+                        .get("routineId")
+                        .or_else(|| thread.get("routine_id"))
+                        .and_then(Value::as_str);
+                    let latest_activity = live_run.and_then(|(_, run_line, _)| run_line.clone());
+
+                    child_run_candidates.push((
+                        tier,
+                        sort_ts,
+                        tid.to_string(),
+                        json!({
+                            "id": tid,
+                            "title": title,
+                            "status": status_str,
+                            "attention": attention_str,
+                            "threadId": tid,
+                            "unread": thread.get("unread").and_then(Value::as_bool).unwrap_or(false),
+                            "pendingApproval": has_pending_approval,
+                            "pendingUserInput": has_pending_user_input,
+                            "routineId": routine_id,
+                            "provider": provider,
+                            "createdAtUnixMs": created_at,
+                            "updatedAtUnixMs": updated_at,
+                            "latestActivity": latest_activity,
+                        }),
+                    ));
                 }
             }
             if active_autopilot.contains(&agent.id) {
@@ -2369,20 +2469,7 @@ pub fn list_agent_rail_activity_sync(_request: Option<Value>) -> Vec<Value> {
             let runtime_quota = crate::account_switcher::get_auto_switch_runtime_status(&agent.engine);
             let mut usage_limited = runtime_quota.paused;
             let mut usage_limit_reason = runtime_quota.pause_reason.clone();
-            let mut child_runs: Vec<Value> = Vec::new();
-            let mut unread_count: usize = 0;
             for thread in &mine {
-                let tid = thread.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                let t_status = thread.get("status").and_then(Value::as_str).unwrap_or("idle");
-                let is_child = thread.get("startedByAgent").and_then(Value::as_bool) == Some(true)
-                    || thread.get("sideChat").and_then(Value::as_bool) == Some(true)
-                    || thread.get("parentThreadId").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
-                if !is_child
-                    && thread.get("unread").and_then(Value::as_bool) == Some(true)
-                    && !matches!(t_status, "running" | "waiting" | "error")
-                {
-                    unread_count += 1;
-                }
                 if !usage_limited
                     && thread
                         .get("turnFailure")
@@ -2397,19 +2484,13 @@ pub fn list_agent_rail_activity_sync(_request: Option<Value>) -> Vec<Value> {
                         .and_then(Value::as_str)
                         .map(|s| s.chars().take(160).collect());
                 }
-                if running.iter().any(|(id, _, _)| id == tid) && child_runs.len() < 4 {
-                    let title = thread
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Active thread");
-                    child_runs.push(json!({
-                        "id": tid,
-                        "title": title,
-                        "status": "working",
-                        "threadId": tid
-                    }));
-                }
             }
+            child_run_candidates.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+            let child_runs: Vec<Value> = child_run_candidates
+                .into_iter()
+                .take(64)
+                .map(|(_, _, _, value)| value)
+                .collect();
             json!({
                 "agentId": agent.id,
                 "line": line,
@@ -4343,6 +4424,156 @@ mod tests {
             .find(|r| r.get("agentId").and_then(Value::as_str) == Some(aid.as_str()))
             .expect("agent rail row should exist");
         assert_eq!(row["unreadCount"], json!(2));
+
+        threads().lock().unwrap().retain(|t| {
+            t.get("profileId").and_then(Value::as_str) != Some(aid.as_str())
+        });
+        agents().lock().unwrap().retain(|a| a.id != aid);
+        let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&aid));
+    }
+
+    #[test]
+    fn list_agent_rail_activity_surfaces_active_waiting_and_unread_conversations_without_cap_4() {
+        crate::persist::initial_state();
+        let created = create_agent(Some(json!({
+            "name": "Rail Conversations Tester",
+            "engine": "antigravity",
+            "brief": "Tests childRuns conversation projection"
+        })));
+        let aid = created["id"].as_str().unwrap().to_string();
+        let t_wait_apr = format!("t-conv-apr-{}", Uuid::new_v4().simple());
+        let t_wait_inp = format!("t-conv-inp-{}", Uuid::new_v4().simple());
+        let t_run_1 = format!("t-conv-run1-{}", Uuid::new_v4().simple());
+        let t_run_2 = format!("t-conv-run2-{}", Uuid::new_v4().simple());
+        let t_unread_1 = format!("t-conv-unr1-{}", Uuid::new_v4().simple());
+        let t_unread_2 = format!("t-conv-unr2-{}", Uuid::new_v4().simple());
+        let t_idle_read = format!("t-conv-idle-{}", Uuid::new_v4().simple());
+        let t_child_sub = format!("t-conv-sub-{}", Uuid::new_v4().simple());
+        let t_arch = format!("t-conv-arch-{}", Uuid::new_v4().simple());
+
+        {
+            let mut list = threads().lock().unwrap();
+            list.push(json!({
+                "id": t_unread_2,
+                "profileId": aid,
+                "title": "Unread Two",
+                "status": "idle",
+                "unread": true,
+                "createdAtUnixMs": 500,
+                "updatedAtUnixMs": 900,
+                "items": []
+            }));
+            list.push(json!({
+                "id": t_run_2,
+                "profileId": aid,
+                "title": "Running Two",
+                "status": "running",
+                "createdAtUnixMs": 400,
+                "updatedAtUnixMs": 800,
+                "items": []
+            }));
+            list.push(json!({
+                "id": t_wait_apr,
+                "profileId": aid,
+                "title": "Needs Approval Chat",
+                "status": "waiting",
+                "pendingApproval": { "requestId": "req-1", "toolName": "shell" },
+                "createdAtUnixMs": 200,
+                "updatedAtUnixMs": 700,
+                "items": []
+            }));
+            list.push(json!({
+                "id": t_wait_inp,
+                "profileId": aid,
+                "title": "Needs Input Chat",
+                "status": "idle",
+                "pendingUserInput": { "requestId": "inp-1", "questions": [] },
+                "createdAtUnixMs": 250,
+                "updatedAtUnixMs": 750,
+                "items": []
+            }));
+            list.push(json!({
+                "id": t_run_1,
+                "profileId": aid,
+                "title": "Running One",
+                "status": "running",
+                "createdAtUnixMs": 100,
+                "updatedAtUnixMs": 1000,
+                "items": []
+            }));
+            list.push(json!({
+                "id": t_unread_1,
+                "profileId": aid,
+                "title": "Routine: Unread One",
+                "routineId": "rt-1",
+                "status": "idle",
+                "unread": true,
+                "createdAtUnixMs": 300,
+                "updatedAtUnixMs": 600,
+                "items": []
+            }));
+            list.push(json!({
+                "id": t_idle_read,
+                "profileId": aid,
+                "title": "Settled Read Chat",
+                "status": "idle",
+                "unread": false,
+                "createdAtUnixMs": 50,
+                "updatedAtUnixMs": 50,
+                "items": []
+            }));
+            list.push(json!({
+                "id": t_child_sub,
+                "profileId": aid,
+                "parentThreadId": t_run_1,
+                "startedByAgent": true,
+                "title": "Nested Subagent",
+                "status": "running",
+                "unread": true,
+                "createdAtUnixMs": 10,
+                "items": []
+            }));
+            list.push(json!({
+                "id": t_arch,
+                "profileId": aid,
+                "title": "Archived Unread",
+                "status": "idle",
+                "unread": true,
+                "archivedAtUnixMs": 1_700_000_000_000i64,
+                "items": []
+            }));
+        }
+
+        let rows = list_agent_rail_activity_sync(None);
+        let row = rows
+            .iter()
+            .find(|r| r.get("agentId").and_then(Value::as_str) == Some(aid.as_str()))
+            .expect("agent rail row should exist");
+
+        assert_eq!(row["needsYou"], json!(true));
+        let child_runs = row["childRuns"].as_array().expect("childRuns array");
+        assert_eq!(child_runs.len(), 6, "should return all 6 active/waiting/unread conversations without 4-item cap: {child_runs:?}");
+
+        let ids: Vec<&str> = child_runs
+            .iter()
+            .filter_map(|c| c.get("threadId").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                t_wait_apr.as_str(),
+                t_wait_inp.as_str(),
+                t_run_1.as_str(),
+                t_run_2.as_str(),
+                t_unread_1.as_str(),
+                t_unread_2.as_str(),
+            ]
+        );
+        assert_eq!(child_runs[0]["attention"], json!("approval"));
+        assert_eq!(child_runs[1]["attention"], json!("input"));
+        assert_eq!(child_runs[2]["status"], json!("running"));
+        assert_eq!(child_runs[4]["status"], json!("unread"));
+        assert_eq!(child_runs[4]["routineId"], json!("rt-1"));
 
         threads().lock().unwrap().retain(|t| {
             t.get("profileId").and_then(Value::as_str) != Some(aid.as_str())

@@ -59,10 +59,39 @@ export interface CreateDraftConfigOptions {
   defaultMode?: ChatMode | string | null;
   defaultPlan?: boolean | string | null;
   defaultEffort?: string | null;
-  defaultProviderOptions?: Array<{ provider?: string; effort?: string | null; [key: string]: unknown }> | null;
+  defaultProviderOptions?: Array<{
+    id?: string;
+    value?: unknown;
+    provider?: string;
+    effort?: string | null;
+    [key: string]: unknown;
+  }> | null;
   defaultModel?: string | null;
   agentProfile?: Partial<AgentProfile> | null;
   workspaceId?: string | null;
+}
+
+function readEffortFromDefaultProviderOptions(options: unknown): string | null {
+  if (!Array.isArray(options)) return null;
+  for (const entry of options) {
+    if (entry && typeof entry === 'object') {
+      const rec = entry as Record<string, unknown>;
+      if (typeof rec.id === 'string' && rec.id.trim().toLowerCase() === 'effort' && typeof rec.value === 'string') {
+        const val = rec.value.trim();
+        if (val) return val;
+      }
+    }
+  }
+  for (const entry of options) {
+    if (entry && typeof entry === 'object') {
+      const rec = entry as Record<string, unknown>;
+      if (typeof rec.effort === 'string') {
+        const val = rec.effort.trim();
+        if (val) return val;
+      }
+    }
+  }
+  return null;
 }
 
 /**
@@ -107,8 +136,8 @@ export function createDraftConfig(
   const explicitEffort =
     options?.defaultEffort ??
     (options as any)?.agentProfile?.defaultEffort ??
-    options?.defaultProviderOptions?.find((o: any) => o?.effort)?.effort ??
-    (options as any)?.agentProfile?.defaultProviderOptions?.find((o: any) => o?.effort)?.effort ??
+    readEffortFromDefaultProviderOptions(options?.defaultProviderOptions) ??
+    readEffortFromDefaultProviderOptions((options as any)?.agentProfile?.defaultProviderOptions) ??
     null;
 
   const savedEffort = explicitEffort !== null ? explicitEffort : getSavedSelectedEffort(provider, savedModel);

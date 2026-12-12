@@ -244,4 +244,83 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
     // Resolve lingering fire-and-forget promises cleanly.
     for (const resolve of resizeResolvers) resolve();
   });
+
+  it('clamps bounds right of a visible sidebar but allows x=0 when RightDock is fullscreen or sidebar is hidden', async () => {
+    const { clampToSafeWindowBounds, invalidateBrowserChromeRectCache } = await import('./browserGeometry');
+
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const prevDocument = (globalThis as { document?: unknown }).document;
+
+    let dockFullscreen = false;
+    let sidebarVisibility = 'visible';
+    const fakeSidebar = {
+      getBoundingClientRect: () => ({
+        left: 0,
+        top: 40,
+        right: 252,
+        bottom: 840,
+        width: 252,
+        height: 800,
+      }),
+    };
+    const fakeTitlebar = {
+      getBoundingClientRect: () => ({
+        left: 0,
+        top: 0,
+        right: 1366,
+        bottom: 40,
+        width: 1366,
+        height: 40,
+      }),
+    };
+
+    (globalThis as { window?: unknown }).window = {
+      innerWidth: 1366,
+      innerHeight: 840,
+      getComputedStyle: () => ({
+        display: 'flex',
+        visibility: sidebarVisibility,
+        opacity: '1',
+      }),
+    };
+    (globalThis as { document?: unknown }).document = {
+      querySelector: (selector: string) => {
+        if (selector === '.titlebar') return fakeTitlebar;
+        if (selector === '.sidebar') return fakeSidebar;
+        if (selector === '.app-browser-sidebar--fullscreen') return dockFullscreen ? {} : null;
+        return null;
+      },
+    };
+
+    try {
+      invalidateBrowserChromeRectCache();
+      const clampedNormal = clampToSafeWindowBounds({ x: 0, y: 140, width: 1366, height: 700 });
+      expect(clampedNormal).toEqual(expect.objectContaining({ x: 252, width: 1114 }));
+
+      // RightDock fullscreen hides the sidebar visually without display:none; native bounds must fill x=0..1366.
+      dockFullscreen = true;
+      invalidateBrowserChromeRectCache();
+      const clampedFullscreen = clampToSafeWindowBounds({ x: 0, y: 140, width: 1366, height: 700 });
+      expect(clampedFullscreen).toEqual(expect.objectContaining({ x: 0, width: 1366 }));
+
+      // Hidden sidebar (visibility: hidden) must also not clip bounds.
+      dockFullscreen = false;
+      sidebarVisibility = 'hidden';
+      invalidateBrowserChromeRectCache();
+      const clampedHiddenSidebar = clampToSafeWindowBounds({ x: 0, y: 140, width: 1366, height: 700 });
+      expect(clampedHiddenSidebar).toEqual(expect.objectContaining({ x: 0, width: 1366 }));
+    } finally {
+      invalidateBrowserChromeRectCache();
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = prevWindow;
+      }
+      if (prevDocument === undefined) {
+        delete (globalThis as { document?: unknown }).document;
+      } else {
+        (globalThis as { document?: unknown }).document = prevDocument;
+      }
+    }
+  });
 });

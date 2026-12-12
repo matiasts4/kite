@@ -1,11 +1,15 @@
 import {
   BOTTOM_DRAWER_HEIGHT_BOUNDS,
   BOTTOM_DRAWER_VISIBILITIES,
+  LAYOUT_BOTTOM_BANDS,
+  LAYOUT_TOP_BANDS,
+  LAYOUT_WORKSPACE_COMPANIONS,
   MAX_TEMPLATE_OPTION_CHOICES,
   MAX_TEMPLATE_OPTIONS,
   normalizeDockPanelId,
   READING_MEASURES,
   REGION_VISIBILITIES,
+  SHELL_COMPOSITION_BOUNDS,
   SIDEBAR_MODES,
   STAGE_ARRANGEMENTS,
   STATUS_BAR_MODES,
@@ -15,9 +19,19 @@ import {
   type KiteTemplateOptionChoice,
   type TemplateBottomDrawerConfig,
   type TemplateLayoutPatch,
+  type TemplateShellComposition,
 } from './templateTypes';
 
 const BOTTOM_DRAWER_KEYS = new Set(['visibility', 'heightPx', 'defaultPanels']);
+const SHELL_COMPOSITION_KEYS = new Set([
+  'topBand',
+  'topBandHeightPx',
+  'bottomBand',
+  'bottomBandHeightPx',
+  'workspaceCompanion',
+  'companionRatioPct',
+  'frameWorkspace',
+]);
 const LAYOUT_PATCH_KEYS = new Set([
   'sidebarMode',
   'sidebarVisibility',
@@ -27,6 +41,7 @@ const LAYOUT_PATCH_KEYS = new Set([
   'bottomDrawer',
   'dockVisibility',
   'statusBar',
+  'shellComposition',
 ]);
 const OPTION_KEYS = new Set([
   'id',
@@ -153,6 +168,74 @@ export function validateBottomDrawer(
   };
 }
 
+export function validateShellComposition(
+  raw: unknown,
+  path: string,
+  errors: string[]
+): TemplateShellComposition | undefined {
+  if (raw === undefined) return undefined;
+  if (!isPlainObject(raw)) {
+    errors.push(`${path} must be an object`);
+    return undefined;
+  }
+  checkKeys(raw, SHELL_COMPOSITION_KEYS, path, errors);
+
+  const comp: TemplateShellComposition = {};
+  if (raw.topBand !== undefined) {
+    if (!isEnumValue(raw.topBand, LAYOUT_TOP_BANDS)) {
+      errors.push(`${path}.topBand must be one of: ${LAYOUT_TOP_BANDS.join(', ')}`);
+    } else {
+      comp.topBand = raw.topBand;
+    }
+  }
+  if (raw.topBandHeightPx !== undefined) {
+    const b = SHELL_COMPOSITION_BOUNDS.topBandHeightPx;
+    if (typeof raw.topBandHeightPx !== 'number' || !Number.isFinite(raw.topBandHeightPx) || raw.topBandHeightPx < b.min || raw.topBandHeightPx > b.max) {
+      errors.push(`${path}.topBandHeightPx must be between ${b.min} and ${b.max}`);
+    } else {
+      comp.topBandHeightPx = Math.round(raw.topBandHeightPx);
+    }
+  }
+  if (raw.bottomBand !== undefined) {
+    if (!isEnumValue(raw.bottomBand, LAYOUT_BOTTOM_BANDS)) {
+      errors.push(`${path}.bottomBand must be one of: ${LAYOUT_BOTTOM_BANDS.join(', ')}`);
+    } else {
+      comp.bottomBand = raw.bottomBand;
+    }
+  }
+  if (raw.bottomBandHeightPx !== undefined) {
+    const b = SHELL_COMPOSITION_BOUNDS.bottomBandHeightPx;
+    if (typeof raw.bottomBandHeightPx !== 'number' || !Number.isFinite(raw.bottomBandHeightPx) || raw.bottomBandHeightPx < b.min || raw.bottomBandHeightPx > b.max) {
+      errors.push(`${path}.bottomBandHeightPx must be between ${b.min} and ${b.max}`);
+    } else {
+      comp.bottomBandHeightPx = Math.round(raw.bottomBandHeightPx);
+    }
+  }
+  if (raw.workspaceCompanion !== undefined) {
+    if (!isEnumValue(raw.workspaceCompanion, LAYOUT_WORKSPACE_COMPANIONS)) {
+      errors.push(`${path}.workspaceCompanion must be one of: ${LAYOUT_WORKSPACE_COMPANIONS.join(', ')}`);
+    } else {
+      comp.workspaceCompanion = raw.workspaceCompanion;
+    }
+  }
+  if (raw.companionRatioPct !== undefined) {
+    const b = SHELL_COMPOSITION_BOUNDS.companionRatioPct;
+    if (typeof raw.companionRatioPct !== 'number' || !Number.isFinite(raw.companionRatioPct) || raw.companionRatioPct < b.min || raw.companionRatioPct > b.max) {
+      errors.push(`${path}.companionRatioPct must be between ${b.min} and ${b.max}`);
+    } else {
+      comp.companionRatioPct = Math.round(raw.companionRatioPct);
+    }
+  }
+  if (raw.frameWorkspace !== undefined) {
+    if (typeof raw.frameWorkspace !== 'boolean') {
+      errors.push(`${path}.frameWorkspace must be a boolean`);
+    } else {
+      comp.frameWorkspace = raw.frameWorkspace;
+    }
+  }
+  return Object.keys(comp).length > 0 ? comp : {};
+}
+
 export function validateLayoutPatch(
   raw: unknown,
   path: string,
@@ -224,6 +307,10 @@ export function validateLayoutPatch(
     } else {
       patch.statusBar = raw.statusBar;
     }
+  }
+  if (raw.shellComposition !== undefined) {
+    const comp = validateShellComposition(raw.shellComposition, `${path}.shellComposition`, errors);
+    if (comp) patch.shellComposition = comp;
   }
 
   return patch;
@@ -403,6 +490,30 @@ export function sanitizeBottomDrawer(
   };
 }
 
+export function sanitizeShellComposition(raw: unknown): TemplateShellComposition | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const comp: TemplateShellComposition = {};
+  if (isEnumValue(raw.topBand, LAYOUT_TOP_BANDS)) comp.topBand = raw.topBand;
+  if (typeof raw.topBandHeightPx === 'number' && Number.isFinite(raw.topBandHeightPx)) {
+    const b = SHELL_COMPOSITION_BOUNDS.topBandHeightPx;
+    comp.topBandHeightPx = Math.min(b.max, Math.max(b.min, Math.round(raw.topBandHeightPx)));
+  }
+  if (isEnumValue(raw.bottomBand, LAYOUT_BOTTOM_BANDS)) comp.bottomBand = raw.bottomBand;
+  if (typeof raw.bottomBandHeightPx === 'number' && Number.isFinite(raw.bottomBandHeightPx)) {
+    const b = SHELL_COMPOSITION_BOUNDS.bottomBandHeightPx;
+    comp.bottomBandHeightPx = Math.min(b.max, Math.max(b.min, Math.round(raw.bottomBandHeightPx)));
+  }
+  if (isEnumValue(raw.workspaceCompanion, LAYOUT_WORKSPACE_COMPANIONS)) {
+    comp.workspaceCompanion = raw.workspaceCompanion;
+  }
+  if (typeof raw.companionRatioPct === 'number' && Number.isFinite(raw.companionRatioPct)) {
+    const b = SHELL_COMPOSITION_BOUNDS.companionRatioPct;
+    comp.companionRatioPct = Math.min(b.max, Math.max(b.min, Math.round(raw.companionRatioPct)));
+  }
+  if (typeof raw.frameWorkspace === 'boolean') comp.frameWorkspace = raw.frameWorkspace;
+  return Object.keys(comp).length > 0 ? comp : undefined;
+}
+
 export function sanitizeLayoutPatch(
   raw: unknown,
   allowedPanels: ReadonlySet<string>
@@ -426,6 +537,8 @@ export function sanitizeLayoutPatch(
     patch.dockVisibility = raw.dockVisibility;
   }
   if (isEnumValue(raw.statusBar, STATUS_BAR_MODES)) patch.statusBar = raw.statusBar;
+  const comp = sanitizeShellComposition(raw.shellComposition);
+  if (comp) patch.shellComposition = comp;
   return patch;
 }
 

@@ -51,7 +51,9 @@ describe('workspaceMods IPC wrappers', () => {
   });
 
   it('invokes list_workspace_scripts with flat workspacePath param in Tauri runtime', async () => {
-    win.__TAURI_INTERNALS__ = {};
+    win.__TAURI_INTERNALS__ = {
+      invoke: (cmd: string, args?: unknown) => mockTauriInvoke(cmd, args),
+    };
     const expected: WorkspaceScriptsDto = {
       workspacePath: 'C:/repo',
       scripts: [
@@ -75,7 +77,9 @@ describe('workspaceMods IPC wrappers', () => {
   });
 
   it('invokes list_git_timeline_snapshot with flat workspacePath and limit params in Tauri runtime', async () => {
-    win.__TAURI_INTERNALS__ = {};
+    win.__TAURI_INTERNALS__ = {
+      invoke: (cmd: string, args?: unknown) => mockTauriInvoke(cmd, args),
+    };
     const expected: GitTimelineSnapshotDto = {
       workspacePath: 'C:/repo',
       isGitRepo: true,

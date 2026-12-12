@@ -149,6 +149,15 @@ fn bin_polled_seq(session_id: &str) -> u64 {
         .unwrap_or(0)
 }
 
+pub fn clear_bin_polled_seq(session_id: &str) {
+    if session_id.is_empty() {
+        return;
+    }
+    if let Ok(mut map) = last_bin_polled_seq().lock() {
+        map.remove(session_id);
+    }
+}
+
 /// Returns the sequence number of output a binary client has not received yet.
 fn unpolled_bin_seq(session_id: &str) -> Option<u64> {
     let instance = get_terminals()
@@ -186,7 +195,9 @@ pub fn notify_session_credit_restored(session_id: &str) {
 /// way, so a paused channel resumes with one coalesced frame.
 pub fn poll_terminal_snapshot_bin_bytes(session_id: &str, since_seq: Option<u64>) -> Vec<u8> {
     if should_proxy_to_core_daemon(session_id) {
-        if let Some(pushed) = crate::core_daemon::take_client_cached_snapshot_bin(session_id) {
+        if let Some(pushed) =
+            crate::core_daemon::take_client_cached_snapshot_bin_for_seq(session_id, since_seq)
+        {
             bench_record_snapshot_poll(pushed.len() as u64);
             return pushed;
         }
@@ -205,8 +216,25 @@ pub fn poll_terminal_snapshot_bin_bytes(session_id: &str, since_seq: Option<u64>
     poll_terminal_snapshot_bin_local_bytes(session_id, since_seq)
 }
 
-/// In-process `SNAPSHOT_BIN` builder used by the daemon that owns the PTYs.
+/// Builds a `SNAPSHOT_BIN` payload for a daemon stream channel whose flow control
+/// is already metered by its per-channel `ChannelCreditTracker`.
+pub fn poll_terminal_snapshot_bin_channel_bytes(
+    session_id: &str,
+    since_seq: Option<u64>,
+) -> Vec<u8> {
+    poll_terminal_snapshot_bin_local_bytes_inner(session_id, since_seq, false)
+}
+
+/// In-process `SNAPSHOT_BIN` builder used by local IPC polls.
 pub fn poll_terminal_snapshot_bin_local_bytes(session_id: &str, since_seq: Option<u64>) -> Vec<u8> {
+    poll_terminal_snapshot_bin_local_bytes_inner(session_id, since_seq, true)
+}
+
+fn poll_terminal_snapshot_bin_local_bytes_inner(
+    session_id: &str,
+    since_seq: Option<u64>,
+    meter_credit: bool,
+) -> Vec<u8> {
     let instance = {
         let Ok(map) = get_terminals().lock() else {
             return Vec::new();
@@ -227,7 +255,9 @@ pub fn poll_terminal_snapshot_bin_local_bytes(session_id: &str, since_seq: Optio
         (false, None)
     };
 
-    let has_credit = crate::core_daemon::has_session_snapshot_credit(session_id);
+    let is_full_resync = since_seq.unwrap_or(0) == 0;
+    let has_credit =
+        !meter_credit || is_full_resync || crate::core_daemon::has_session_snapshot_credit(session_id);
     let mut pending_replies = Vec::new();
     let mut timeout_notes = Vec::new();
     let mut render_held = false;
@@ -256,8 +286,12 @@ pub fn poll_terminal_snapshot_bin_local_bytes(session_id: &str, since_seq: Optio
     let Some(crate::vt_engine::TerminalSnapshotPollResponse::Snapshot { snapshot, .. }) = response else {
         return Vec::new();
     };
-    if !crate::core_daemon::try_consume_session_snapshot_credit(session_id) {
-        return Vec::new();
+    if meter_credit {
+        if is_full_resync {
+            let _ = crate::core_daemon::try_consume_session_snapshot_credit(session_id);
+        } else if !crate::core_daemon::try_consume_session_snapshot_credit(session_id) {
+            return Vec::new();
+        }
     }
 
     let bench_active = is_bench_active();
@@ -318,6 +352,10 @@ pub fn set_terminal_presentation_local_sync(request: serde_json::Value) -> serde
             vt.set_canvas_active(live);
         }
         if live {
+            crate::core_daemon::ensure_session_snapshot_credit_floor(
+                session_id,
+                crate::core_wire::INITIAL_SNAPSHOT_CREDIT,
+            );
             let seq = inst.vt_engine.lock().ok().map(|vt| vt.seq()).unwrap_or(0);
             emit_terminal_activity(session_id, seq, false, None);
         }

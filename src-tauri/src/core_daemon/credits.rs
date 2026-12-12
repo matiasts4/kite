@@ -206,6 +206,33 @@ pub fn clear_in_process_channels() {
     }
 }
 
+/// Ensures an already-metered in-process session has at least `min_credit` snapshots available.
+/// Unmetered sessions stay unmetered so legacy callers preserve always-emit behavior.
+pub fn ensure_session_snapshot_credit_floor(session_id: &str, min_credit: u32) {
+    if session_id.is_empty() || min_credit == 0 {
+        return;
+    }
+    let Ok(mut trackers) = session_credit_trackers().lock() else {
+        return;
+    };
+    if let Some(tracker) = trackers.get_mut(session_id) {
+        let current = tracker.available_credit();
+        if current < min_credit {
+            tracker.replenish(min_credit - current);
+        }
+    }
+}
+
+/// Removes in-process credit accounting for a terminated terminal session.
+pub fn remove_session_snapshot_credit(session_id: &str) {
+    if session_id.is_empty() {
+        return;
+    }
+    if let Ok(mut trackers) = session_credit_trackers().lock() {
+        trackers.remove(session_id);
+    }
+}
+
 /// Tracks channel state for an attached client connection.
 pub struct AttachedChannelState {
     pub channel_id: u32,

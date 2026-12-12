@@ -476,25 +476,30 @@ export async function run(ctx) {
       await quickModal.waitFor({ state: 'hidden', timeout: 5_000 });
       await page.waitForTimeout(120);
 
-      // Exercise non-occluding LayoutPreviewHud + live applied structural layout (Threads & Review) then cleanly revert to Default
-      const threadsInboxCard = pane.locator('[data-testid="template-marketplace-card-threads-inbox"]');
+      // Exercise non-occluding LayoutPreviewHud + live applied structural layout (Threads Inbox) then cleanly revert to Default
+      const threadsInboxCard = pane.locator('[data-testid="template-marketplace-card-threads"]');
       if (await threadsInboxCard.isVisible().catch(() => false)) {
         await threadsInboxCard.scrollIntoViewIfNeeded();
         await page.waitForTimeout(120);
         const previewActionBtn = threadsInboxCard
           .locator('button[data-action="download-preview"], button[data-action="preview"]')
           .first();
-        await assertVisibleAndClickableRect(previewActionBtn, 'Threads & Review Preview button');
+        await assertVisibleAndClickableRect(previewActionBtn, 'Threads Inbox Preview button');
         await previewActionBtn.click();
 
         const previewHud = page.locator('[data-testid="layout-preview-hud"]');
         await previewHud.waitFor({ state: 'visible', timeout: 15_000 });
         await backdrop.waitFor({ state: 'hidden', timeout: 8_000 });
-        await page.locator('[data-testid="workspace-status-bar"]').waitFor({ state: 'visible', timeout: 8_000 });
+        await page
+          .locator('[data-testid="layout-shell-composer"][data-layout-composer-id="threads"]')
+          .waitFor({ state: 'visible', timeout: 8_000 });
+        await page.locator('[data-testid="layout-band-threads-header"]').waitFor({ state: 'visible', timeout: 8_000 });
+        await page.locator('[data-testid="layout-live-workspace-slot"]').waitFor({ state: 'visible', timeout: 8_000 });
         await page.waitForTimeout(220);
-        await assertNoHorizontalOverflow(page, 'Layout Preview HUD Threads & Review (1366x840)', [
+        await assertNoHorizontalOverflow(page, 'Layout Preview HUD Threads Inbox (1366x840)', [
           '.titlebar',
-          '[data-testid="workspace-status-bar"]',
+          '[data-testid="layout-band-threads-header"]',
+          '[data-testid="layout-live-workspace-slot"]',
           '[data-testid="layout-preview-hud"]',
         ]);
         await captureArtifactScreenshot(page, artifactsDir, '02h-layout-preview-hud-1366x840');
@@ -504,19 +509,18 @@ export async function run(ctx) {
         await revertBtn.click();
         await previewHud.waitFor({ state: 'hidden', timeout: 8_000 });
         await dialog.waitFor({ state: 'visible', timeout: 8_000 });
-        await page.locator('[data-testid="workspace-status-bar"]').waitFor({ state: 'hidden', timeout: 8_000 });
+        await page.locator('[data-testid="layout-shell-composer"]').waitFor({ state: 'hidden', timeout: 8_000 });
         await page.waitForTimeout(140);
 
-        // Apply Threads & Review live, inspect reshaped shell (triage sidebar + status bar), then restore Default cleanly
+        // Apply Threads Inbox live, inspect reshaped shell (triage sidebar + breadcrumb header + live workspace), then restore Default cleanly
         const applyThreadsBtn = threadsInboxCard.locator('button[data-action="apply"]');
         await applyThreadsBtn.waitFor({ state: 'visible', timeout: 8_000 });
         await applyThreadsBtn.scrollIntoViewIfNeeded();
-        await assertVisibleAndClickableRect(applyThreadsBtn, 'Threads & Review Aplicar button');
+        await assertVisibleAndClickableRect(applyThreadsBtn, 'Threads Inbox Aplicar button');
         await applyThreadsBtn.click();
-        await page.locator('[data-testid="workspace-status-bar"][data-active-layout="threads-inbox"]').waitFor({
-          state: 'visible',
-          timeout: 8_000,
-        });
+        await page
+          .locator('[data-testid="layout-shell-composer"][data-layout-composer-id="threads"]')
+          .waitFor({ state: 'visible', timeout: 8_000 });
 
         await page.evaluate(() => {
           const scrollEl = document.querySelector(
@@ -530,23 +534,26 @@ export async function run(ctx) {
         await tempCloseBtn.click();
         await backdrop.waitFor({ state: 'hidden', timeout: 8_000 });
         await page.waitForTimeout(220);
-        await assertNoHorizontalOverflow(page, 'Live Threads & Review structural layout (1366x840)', [
+        await page.locator('[data-sidebar-mode="triage-inbox"]').waitFor({ state: 'visible', timeout: 8_000 });
+        await page.locator('[data-testid="layout-live-workspace-slot"]').waitFor({ state: 'visible', timeout: 8_000 });
+        await assertNoHorizontalOverflow(page, 'Live Threads Inbox structural layout (1366x840)', [
           '.titlebar',
-          '[data-testid="workspace-status-bar"]',
+          '[data-testid="layout-band-threads-header"]',
+          '[data-testid="layout-live-workspace-slot"]',
         ]);
         await captureArtifactScreenshot(page, artifactsDir, '02l-layout-threads-inbox-1366x840');
 
-        // Re-open Settings -> Customizations via status bar layout pill and restore Default layout
-        const statusBarLayoutPill = page.locator('[data-testid="workspace-status-bar-layout-pill"]');
-        await assertVisibleAndClickableRect(statusBarLayoutPill, 'Status bar layout pill');
-        await statusBarLayoutPill.click();
+        // Re-open Settings -> Layouts & Mods via header layout button and restore Default layout
+        const layoutOpenSettingsBtn = page.locator('[data-testid="layout-open-settings-btn"]').first();
+        await assertVisibleAndClickableRect(layoutOpenSettingsBtn, 'Threads header Layouts settings button');
+        await layoutOpenSettingsBtn.click();
         await dialog.waitFor({ state: 'visible', timeout: 8_000 });
         await pane.waitFor({ state: 'visible', timeout: 8_000 });
         const resetDefaultBtn = pane.getByRole('button', { name: /^(Reset to Default|Restablecer a Default)$/i }).first();
         await resetDefaultBtn.scrollIntoViewIfNeeded();
         await assertVisibleAndClickableRect(resetDefaultBtn, 'Reset to Default button');
         await resetDefaultBtn.click();
-        await page.locator('[data-testid="workspace-status-bar"]').waitFor({ state: 'hidden', timeout: 8_000 });
+        await page.locator('[data-testid="layout-shell-composer"]').waitFor({ state: 'hidden', timeout: 8_000 });
         await page.waitForTimeout(140);
       }
 
@@ -1339,7 +1346,7 @@ export async function run(ctx) {
   const mktLayoutsGrid = marketplaceView.locator('[data-testid="marketplace-layouts-grid"]');
   await mktLayoutsGrid.waitFor({ state: 'visible', timeout: 18_000 });
 
-  for (const newLayoutId of ['agent-kanban', 'ide-workbench', 'review-studio']) {
+  for (const newLayoutId of ['board', 'mission', 'threads', 'zen', 'workbench', 'review', 'plans']) {
     const tile = mktLayoutsGrid.locator(`[data-testid="marketplace-layout-tile-${newLayoutId}"]`);
     await tile.waitFor({ state: 'visible', timeout: 12_000 });
     await tile.scrollIntoViewIfNeeded();
@@ -1424,14 +1431,14 @@ export async function run(ctx) {
     'Marketplace Layouts grid real WebP thumbnails after Actualizar'
   );
 
-  // 8b. Split Marketplace Detail Modal (S3) on Layout (agent-kanban)
-  const agentKanbanTrigger = mktLayoutsGrid
-    .locator('[data-testid="marketplace-layout-tile-agent-kanban"] .mkt-tile__trigger')
+  // 8b. Split Marketplace Detail Modal (S3) on Layout (board)
+  const agentBoardTrigger = mktLayoutsGrid
+    .locator('[data-testid="marketplace-layout-tile-board"] .mkt-tile__trigger')
     .first();
-  await agentKanbanTrigger.scrollIntoViewIfNeeded();
+  await agentBoardTrigger.scrollIntoViewIfNeeded();
   await page.waitForTimeout(120);
-  await assertVisibleAndClickableRect(agentKanbanTrigger, 'Marketplace agent-kanban tile');
-  await agentKanbanTrigger.click();
+  await assertVisibleAndClickableRect(agentBoardTrigger, 'Marketplace board tile');
+  await agentBoardTrigger.click();
 
   await mktDetailModal.waitFor({ state: 'visible', timeout: 8_000 });
   await mktDetailModal.locator('[data-testid="gallery-detail-inspector-layout"]').waitFor({
@@ -1442,7 +1449,7 @@ export async function run(ctx) {
     page,
     '[data-testid="gallery-quick-preview-modal"]',
     'img[data-testid="layout-real-preview-img"]',
-    'Marketplace Detail Modal Layout (agent-kanban) real image (09c)'
+    'Marketplace Detail Modal Layout (board) real image (09c)'
   );
   await page.waitForTimeout(160);
   await assertNoHorizontalOverflow(page, 'Marketplace Detail Modal Layout (1366x840)', [
@@ -1617,38 +1624,35 @@ export async function run(ctx) {
   await mktDetailModal.waitFor({ state: 'hidden', timeout: 5_000 });
   await page.waitForTimeout(140);
 
-  // 8d. Install & apply live new structural layout (agent-kanban) -> verify AgentBoardStage (S4) -> restore default cleanly
+  // 8d. Install & apply live rebuilt layout (board) -> verify AgentBoardBand + live workspace -> restore default cleanly
   const mktLayoutsPillarBtn = marketplaceView.locator('[data-testid="marketplace-pillar-layouts"]');
   await mktLayoutsPillarBtn.scrollIntoViewIfNeeded();
   await assertVisibleAndClickableRect(mktLayoutsPillarBtn, 'Marketplace Layouts pillar tab (reopen)');
   await mktLayoutsPillarBtn.click();
   await mktLayoutsGrid.waitFor({ state: 'visible', timeout: 12_000 });
 
-  await agentKanbanTrigger.scrollIntoViewIfNeeded();
+  await agentBoardTrigger.scrollIntoViewIfNeeded();
   await page.waitForTimeout(120);
-  await assertVisibleAndClickableRect(agentKanbanTrigger, 'Marketplace agent-kanban tile (install & apply)');
-  await agentKanbanTrigger.click();
+  await assertVisibleAndClickableRect(agentBoardTrigger, 'Marketplace board tile (install & apply)');
+  await agentBoardTrigger.click();
   await mktDetailModal.waitFor({ state: 'visible', timeout: 8_000 });
 
-  const applyAgentKanbanBtn = mktDetailModal.locator('[data-testid="gallery-preview-action-apply"]');
-  if (!(await applyAgentKanbanBtn.isVisible().catch(() => false))) {
-    const downloadAgentKanbanBtn = mktDetailModal.locator('[data-testid="gallery-preview-action-download"]');
+  const applyBoardBtn = mktDetailModal.locator('[data-testid="gallery-preview-action-apply"]');
+  if (!(await applyBoardBtn.isVisible().catch(() => false))) {
+    const downloadBoardBtn = mktDetailModal.locator('[data-testid="gallery-preview-action-download"]');
     await assertVisibleAndClickableRect(
-      downloadAgentKanbanBtn,
-      'Marketplace detail modal Descargar button (agent-kanban)'
+      downloadBoardBtn,
+      'Marketplace detail modal Descargar button (board)'
     );
-    await downloadAgentKanbanBtn.click();
-    await applyAgentKanbanBtn.waitFor({ state: 'visible', timeout: 15_000 });
+    await downloadBoardBtn.click();
+    await applyBoardBtn.waitFor({ state: 'visible', timeout: 15_000 });
   }
   await assertVisibleAndClickableRect(
-    applyAgentKanbanBtn,
-    'Marketplace detail modal Aplicar button (agent-kanban)'
+    applyBoardBtn,
+    'Marketplace detail modal Aplicar button (board)'
   );
-  await applyAgentKanbanBtn.click();
-  await page.locator('[data-testid="workspace-status-bar"][data-active-layout="agent-kanban"]').waitFor({
-    state: 'visible',
-    timeout: 10_000,
-  });
+  await applyBoardBtn.click();
+  await page.waitForTimeout(220);
 
   await page.keyboard.press('Escape');
   await mktDetailModal.waitFor({ state: 'hidden', timeout: 5_000 });
@@ -1659,12 +1663,11 @@ export async function run(ctx) {
   await mktBackBtn.click();
   await marketplaceView.waitFor({ state: 'hidden', timeout: 8_000 });
 
-  const agentBoardStage = page.locator('[data-testid="agent-board-stage"]');
-  await agentBoardStage.waitFor({ state: 'visible', timeout: 10_000 });
-  await agentBoardStage.locator('[data-testid="agent-board-lanes"]').waitFor({
-    state: 'visible',
-    timeout: 8_000,
-  });
+  const boardComposer = page.locator('[data-testid="layout-shell-composer"][data-layout-composer-id="board"]');
+  await boardComposer.waitFor({ state: 'visible', timeout: 10_000 });
+  await page.locator('[data-testid="layout-band-agent-board"]').waitFor({ state: 'visible', timeout: 8_000 });
+  await page.locator('[data-testid="layout-board-columns"]').waitFor({ state: 'visible', timeout: 8_000 });
+  await page.locator('[data-testid="layout-live-workspace-slot"]').waitFor({ state: 'visible', timeout: 8_000 });
   await page.waitForTimeout(200);
 
   const titlebarToggleCheck = await page.evaluate(() => {
@@ -1687,22 +1690,33 @@ export async function run(ctx) {
     titlebarToggleCheck.height > 36
   ) {
     throw new Error(
-      `TitleBar .mode-toggle--stadium geometry unexpected under agent-kanban: ${JSON.stringify(titlebarToggleCheck)}`
+      `TitleBar .mode-toggle--stadium geometry unexpected under board: ${JSON.stringify(titlebarToggleCheck)}`
     );
   }
-  await assertNoHorizontalOverflow(page, 'Agent Board Stage (agent-kanban 1366x840)', [
+  await assertNoHorizontalOverflow(page, 'Agent Board Live Workspace (board 1366x840)', [
     '.titlebar',
-    '[data-testid="workspace-stage-layer"]',
-    '[data-testid="agent-board-stage"]',
-    '[data-testid="agent-board-lanes"]',
-    '[data-testid="workspace-status-bar"]',
+    '[data-testid="layout-shell-composer"]',
+    '[data-testid="layout-band-agent-board"]',
+    '[data-testid="layout-live-workspace-slot"]',
   ]);
   await captureArtifactScreenshot(page, artifactsDir, '09f-agent-board-stage-1366x840');
 
-  // Cleanly restore default layout via status bar pill -> Settings -> Layouts y Mods -> Restablecer a Default
-  const restoreStatusPill = page.locator('[data-testid="workspace-status-bar-layout-pill"]');
-  await assertVisibleAndClickableRect(restoreStatusPill, 'Status bar layout pill (restore default)');
-  await restoreStatusPill.click();
+  await page.setViewportSize({ width: 960, height: 680 });
+  await page.waitForTimeout(200);
+  await assertNoHorizontalOverflow(page, 'Agent Board Live Workspace compact (board 960x680)', [
+    '.titlebar',
+    '[data-testid="layout-shell-composer"]',
+    '[data-testid="layout-band-agent-board"]',
+    '[data-testid="layout-live-workspace-slot"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '09h-agent-board-stage-960x680');
+  await page.setViewportSize({ width: 1366, height: 840 });
+  await page.waitForTimeout(160);
+
+  // Cleanly restore default layout via AgentBoardBand Layouts button -> Settings -> Layouts y Mods -> Restablecer a Default
+  const restoreLayoutsBtn = page.locator('[data-testid="layout-open-settings-btn"]').first();
+  await assertVisibleAndClickableRect(restoreLayoutsBtn, 'Agent Board Layouts settings button (restore default)');
+  await restoreLayoutsBtn.click();
   await dialog.waitFor({ state: 'visible', timeout: 8_000 });
   const restoreCustPane = dialog.locator('section.application-settings-pane[data-settings-tab="layouts-mods"]');
   await restoreCustPane.waitFor({ state: 'visible', timeout: 8_000 });
@@ -1712,8 +1726,7 @@ export async function run(ctx) {
   await restoreDefaultBtn.scrollIntoViewIfNeeded();
   await assertVisibleAndClickableRect(restoreDefaultBtn, 'Reset to Default button (teardown)');
   await restoreDefaultBtn.click();
-  await page.locator('[data-testid="workspace-status-bar"][data-active-layout="agent-kanban"]').waitFor({ state: 'hidden', timeout: 8_000 });
-  await page.locator('[data-testid="workspace-stage-layer"]').waitFor({ state: 'hidden', timeout: 8_000 });
+  await page.locator('[data-testid="layout-shell-composer"]').waitFor({ state: 'hidden', timeout: 8_000 });
   await page.evaluate(() => {
     const scrollEl = document.querySelector('.application-settings-pane .application-settings');
     if (scrollEl) scrollEl.scrollTop = 0;

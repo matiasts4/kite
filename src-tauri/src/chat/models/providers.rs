@@ -340,8 +340,41 @@ pub fn option_value_ok(text: &str) -> bool {
         .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
 }
 
+/// Extracts an explicit reasoning effort value from `providerOptions` / `defaultProviderOptions`.
+/// Supports both canonical `{ "id": "effort", "value": "<level>" }` entries and legacy
+/// UI `{ "provider": "...", "effort": "<level>" }` / `{ "effort": "<level>" }` entries.
+pub fn extract_effort_from_provider_options(options: &[Value]) -> Option<String> {
+    for option in options {
+        if option
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.trim().eq_ignore_ascii_case("effort"))
+        {
+            if let Some(val) = option
+                .get("value")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && option_value_ok(s))
+            {
+                return Some(val.to_string());
+            }
+        }
+    }
+    for option in options {
+        if let Some(val) = option
+            .get("effort")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && option_value_ok(s))
+        {
+            return Some(val.to_string());
+        }
+    }
+    None
+}
+
 pub fn sanitize_options(options: &[Value]) -> Vec<Value> {
-    options
+    let mut out: Vec<Value> = options
         .iter()
         .filter_map(|option| {
             let id = option.get("id").and_then(|v| v.as_str())?;
@@ -356,7 +389,16 @@ pub fn sanitize_options(options: &[Value]) -> Vec<Value> {
             Some(json!({ "id": id, "value": text }))
         })
         .take(16)
-        .collect()
+        .collect();
+    let has_effort = out
+        .iter()
+        .any(|o| o.get("id").and_then(Value::as_str) == Some("effort"));
+    if !has_effort && out.len() < 16 {
+        if let Some(legacy_effort) = extract_effort_from_provider_options(options) {
+            out.push(json!({ "id": "effort", "value": legacy_effort }));
+        }
+    }
+    out
 }
 
 pub fn validate_provider_connection_with_status(

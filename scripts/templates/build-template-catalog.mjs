@@ -207,6 +207,20 @@ function buildCatalogWireframe(manifest) {
     if (wf.recommendedMods === undefined && Array.isArray(layout.recommendedMods) && layout.recommendedMods.length > 0) {
       wf.recommendedMods = [...layout.recommendedMods];
     }
+    if (layout.shellComposition && typeof layout.shellComposition === 'object') {
+      if (wf.topBand === undefined && layout.shellComposition.topBand) {
+        wf.topBand = layout.shellComposition.topBand;
+      }
+      if (wf.bottomBand === undefined && layout.shellComposition.bottomBand) {
+        wf.bottomBand = layout.shellComposition.bottomBand;
+      }
+      if (wf.workspaceCompanion === undefined && layout.shellComposition.workspaceCompanion) {
+        wf.workspaceCompanion = layout.shellComposition.workspaceCompanion;
+      }
+      if (wf.frameWorkspace === undefined && typeof layout.shellComposition.frameWorkspace === 'boolean') {
+        wf.frameWorkspace = layout.shellComposition.frameWorkspace;
+      }
+    }
   }
   if (wf.surfaceStyle === undefined) {
     const surfaceStyle = typeof manifest.surfaceStyle === 'string'

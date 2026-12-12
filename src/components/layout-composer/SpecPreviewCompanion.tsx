@@ -1,0 +1,191 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { FileText, MessageSquarePlus, X } from 'lucide-react';
+import { useModHostSlice } from '../../lib/mods/useModHostSlice';
+import {
+  SELECT_LAYOUT_SPEC_EVENT,
+  type SelectLayoutSpecDetail,
+} from './layoutComposerTypes';
+import { readWorkspaceRelativeFile } from './readWorkspaceRelativeFile';
+
+export interface SpecPreviewCompanionProps {
+  workspaceId: string | null;
+  onCollapse?: () => void;
+}
+
+export const SpecPreviewCompanion: React.FC<SpecPreviewCompanionProps> = ({
+  workspaceId,
+  onCollapse,
+}) => {
+  const oddSpecs = useModHostSlice('oddSpecs');
+  const [selected, setSelected] = useState<SelectLayoutSpecDetail | null>(null);
+  const [content, setContent] = useState<string>('');
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onSelectSpec = (event: Event) => {
+      const detail = (event as CustomEvent<SelectLayoutSpecDetail | undefined>).detail;
+      if (!detail) return;
+      setSelected(detail);
+    };
+    window.addEventListener(SELECT_LAYOUT_SPEC_EVENT, onSelectSpec);
+    return () => window.removeEventListener(SELECT_LAYOUT_SPEC_EVENT, onSelectSpec);
+  }, []);
+
+  // Fallback to first ODD spec slice item when nothing selected yet
+  const effectiveSpec = useMemo<SelectLayoutSpecDetail | null>(() => {
+    if (selected) return selected;
+    const first = oddSpecs[0] as
+      | (typeof oddSpecs[number] & { path?: string; completedCount?: number; totalCount?: number })
+      | undefined;
+    if (!first) return null;
+    const specPath = first.relativePath || first.path || null;
+    return {
+      id: first.slug || specPath || first.title,
+      title: first.title,
+      path: specPath,
+      source: 'spec',
+      completedChecks: first.completedTasks ?? first.completedCount ?? 0,
+      totalChecks: first.totalTasks ?? first.totalCount ?? 0,
+    };
+  }, [selected, oddSpecs]);
+
+  useEffect(() => {
+    const specPath = effectiveSpec?.path?.trim();
+    if (!workspaceId || !specPath) {
+      setContent('');
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    void readWorkspaceRelativeFile(workspaceId, specPath)
+      .then((res) => {
+        if (!cancelled) setContent(res?.text ?? '');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceId, effectiveSpec?.path]);
+
+  const lines = useMemo(() => (content ? content.split(/\r?\n/).slice(0, 180) : []), [content]);
+
+  const handleContinueInThread = () => {
+    if (!effectiveSpec || typeof window === 'undefined') return;
+    const target = effectiveSpec.path || effectiveSpec.title;
+    window.dispatchEvent(
+      new CustomEvent('kite:insert-composer-text', {
+        detail: { text: `Continue working on \`${target}\` and complete the next pending task.` },
+      })
+    );
+  };
+
+  return (
+    <aside
+      aria-label="Specification preview"
+      className="lsc-spec"
+      data-testid="layout-companion-spec-preview"
+    >
+      <header className="lsc-spec__head">
+        <div className="lsc-spec__titles">
+          <FileText size={13} aria-hidden="true" />
+          <span className="lsc-spec__title" title={effectiveSpec?.title || 'Spec Preview'}>
+            {effectiveSpec?.title || 'Spec Preview'}
+          </span>
+        </div>
+        <div className="lsc-spec__actions">
+          {effectiveSpec && (
+            <button
+              className="lsc-action-btn lsc-action-btn--primary"
+              onClick={handleContinueInThread}
+              type="button"
+            >
+              <MessageSquarePlus size={12} aria-hidden="true" />
+              <span>Continue</span>
+            </button>
+          )}
+          {onCollapse && (
+            <button
+              aria-label="Hide spec preview"
+              className="lsc-icon-btn"
+              onClick={onCollapse}
+              type="button"
+            >
+              <X size={12} />
+            </button>
+          )}
+        </div>
+      </header>
+
+      {effectiveSpec?.path && (
+        <div className="lsc-spec__meta">
+          <span className="lsc-spec__path">{effectiveSpec.path}</span>
+          {typeof effectiveSpec.totalChecks === 'number' && effectiveSpec.totalChecks > 0 && (
+            <span className="lsc-chip">
+              {effectiveSpec.completedChecks ?? 0}/{effectiveSpec.totalChecks} done
+            </span>
+          )}
+        </div>
+      )}
+
+      <div className="lsc-spec__body">
+        {loading ? (
+          <div className="lsc-editor__empty">Loading spec...</div>
+        ) : !effectiveSpec ? (
+          <div className="lsc-editor__empty">
+            Select a spec or task above to inspect it beside your live thread.
+          </div>
+        ) : lines.length === 0 ? (
+          <div className="lsc-editor__empty">
+            No markdown file linked to &ldquo;{effectiveSpec.title}&rdquo;.
+          </div>
+        ) : (
+          <div className="lsc-spec__md">
+            {lines.map((line, idx) => {
+              if (line.startsWith('# ')) {
+                return (
+                  <h2 key={idx} className="lsc-spec__h1">
+                    {line.slice(2)}
+                  </h2>
+                );
+              }
+              if (line.startsWith('## ')) {
+                return (
+                  <h3 key={idx} className="lsc-spec__h2">
+                    {line.slice(3)}
+                  </h3>
+                );
+              }
+              if (/^\s*-\s*\[[xX]\]\s*/.test(line)) {
+                return (
+                  <div key={idx} className="lsc-spec__check lsc-spec__check--done">
+                    <span aria-hidden="true">✓</span>
+                    <span>{line.replace(/^\s*-\s*\[[xX]\]\s*/, '')}</span>
+                  </div>
+                );
+              }
+              if (/^\s*-\s*\[\s\]\s*/.test(line)) {
+                return (
+                  <div key={idx} className="lsc-spec__check">
+                    <span aria-hidden="true">○</span>
+                    <span>{line.replace(/^\s*-\s*\[\s\]\s*/, '')}</span>
+                  </div>
+                );
+              }
+              if (!line.trim()) {
+                return <div key={idx} className="lsc-spec__spacer" />;
+              }
+              return (
+                <p key={idx} className="lsc-spec__p">
+                  {line}
+                </p>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+};

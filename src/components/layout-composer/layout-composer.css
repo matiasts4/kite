@@ -1,0 +1,426 @@
+/* ==========================================================================
+   Kite Code — Layout Shell Composer Core & Shared Controls
+   100% passthrough on `default` (display: contents, zero DOM/layout drift).
+   ========================================================================== */
+
+.lsc-root--passthrough,
+.lsc-middle--passthrough,
+.lsc-workspace-slot--passthrough,
+.lsc-workspace-slot__passthrough {
+  display: contents;
+}
+
+.lsc-root--active {
+  grid-area: main-stage;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.lsc-slot-top,
+.lsc-slot-bottom {
+  flex: 0 0 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.lsc-slot-top--agent-board {
+  max-height: 46vh;
+}
+
+.lsc-slot-top--plans-strip {
+  max-height: 44vh;
+}
+
+.lsc-slot-bottom--mission-array {
+  max-height: 34vh;
+}
+
+/* Middle composition container (Live Workspace + optional Companion) */
+.lsc-middle {
+  flex: 1 1 0%;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  container-type: inline-size;
+  container-name: lsc-middle;
+}
+
+.lsc-middle--split-left,
+.lsc-middle--split-right {
+  flex-direction: row;
+}
+
+.lsc-middle--split-top {
+  flex-direction: column;
+}
+
+.lsc-middle--split-top-collapsed {
+  flex-direction: column;
+}
+
+.lsc-companion {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.lsc-companion--top {
+  flex: 0 0 var(--lsc-companion-pct, 46%);
+  max-height: 62%;
+}
+
+.lsc-middle--split-top-collapsed > .lsc-companion--top {
+  flex: 0 0 auto;
+  max-height: none;
+}
+
+.lsc-companion--left,
+.lsc-companion--right {
+  flex: 0 0 var(--lsc-companion-pct, 50%);
+  max-width: 66%;
+}
+
+.lsc-workspace-slot {
+  flex: 1 1 0%;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.lsc-workspace-slot--framed {
+  padding: 6px 10px 8px;
+  gap: 6px;
+}
+
+.lsc-workspace-slot--framed > .lsc-workspace-slot__body {
+  border: 1px solid var(--shell-seam, var(--block-stroke));
+  border-radius: var(--card-radius, 12px);
+  background: var(--pane);
+  overflow: hidden;
+}
+
+.lsc-workspace-slot__body {
+  flex: 1 1 0%;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.lsc-workspace-slot__body > .main-pane {
+  flex: 1 1 0%;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Live workspace context rail */
+.lsc-workspace-rail {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: var(--control-row, 28px);
+  min-height: var(--control-row, 28px);
+  padding: 0 8px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--shell-seam, var(--block-stroke));
+  background: color-mix(in srgb, var(--surface-elevated, var(--pane)) 82%, transparent);
+  flex: 0 0 auto;
+}
+
+.lsc-workspace-rail__left,
+.lsc-workspace-rail__right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.lsc-workspace-rail__badge {
+  font-size: var(--text-micro, 10.5px);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.lsc-workspace-rail__path {
+  font-size: var(--text-caption, 11.5px);
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Resizable drag grips */
+.lsc-grip {
+  position: relative;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  z-index: 4;
+  touch-action: none;
+}
+
+.lsc-grip--ns {
+  height: 6px;
+  width: 100%;
+  cursor: ns-resize;
+}
+
+.lsc-grip--ns::after {
+  content: '';
+  width: 100%;
+  height: 1px;
+  background: var(--shell-seam, var(--separator));
+  transition: background-color 120ms ease, height 120ms ease;
+}
+
+.lsc-grip--ew {
+  width: 6px;
+  height: 100%;
+  cursor: ew-resize;
+}
+
+.lsc-grip--ew::after {
+  content: '';
+  height: 100%;
+  width: 1px;
+  background: var(--shell-seam, var(--separator));
+  transition: background-color 120ms ease, width 120ms ease;
+}
+
+.lsc-grip:hover::after,
+.lsc-grip[data-dragging='true']::after,
+.lsc-grip:focus-visible::after {
+  background: var(--accent);
+}
+
+.lsc-grip--ns[data-dragging='true']::after {
+  height: 2px;
+}
+
+.lsc-grip--ew[data-dragging='true']::after {
+  width: 2px;
+}
+
+.lsc-drag-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  user-select: none;
+}
+
+.lsc-drag-overlay--ns {
+  cursor: ns-resize;
+}
+
+.lsc-drag-overlay--ew {
+  cursor: ew-resize;
+}
+
+/* Shared compact controls adhering strictly to 4-tier radii & 3-tier heights */
+.lsc-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  font-size: var(--text-micro, 11px);
+  font-weight: 600;
+  white-space: nowrap;
+  background: var(--chip-fill);
+  color: var(--text-secondary);
+}
+
+.lsc-pill--danger {
+  background: var(--danger-tint, color-mix(in srgb, var(--danger) 16%, transparent));
+  color: var(--danger);
+}
+
+.lsc-pill--accent {
+  background: var(--accent-tint, color-mix(in srgb, var(--accent) 16%, transparent));
+  color: var(--accent);
+}
+
+.lsc-pill--ok {
+  background: var(--success-tint, color-mix(in srgb, var(--success) 16%, transparent));
+  color: var(--success);
+}
+
+.lsc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border: 1px solid var(--block-stroke);
+  border-radius: var(--vl-radius-sm, 6px);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-caption, 11.5px);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.lsc-chip:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.lsc-chip--active {
+  background: var(--accent-tint, color-mix(in srgb, var(--accent) 16%, transparent));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--block-stroke));
+  color: var(--text-primary);
+}
+
+.lsc-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 9px;
+  border: 1px solid var(--block-stroke);
+  border-radius: var(--control-radius, 8px);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-caption, 11.5px);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.lsc-action-btn:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.lsc-action-btn--active,
+.lsc-action-btn--primary {
+  background: var(--accent-tint, color-mix(in srgb, var(--accent) 16%, transparent));
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--block-stroke));
+  color: var(--text-primary);
+}
+
+.lsc-action-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.lsc-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm, 26px);
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--control-radius, 8px);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.lsc-icon-btn:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.lsc-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.lsc-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border: 1px solid var(--block-stroke);
+  border-radius: var(--control-radius, 8px);
+  background: color-mix(in srgb, var(--surface, var(--pane)) 85%, transparent);
+  color: var(--text-secondary);
+  width: 150px;
+}
+
+.lsc-search--full {
+  width: 100%;
+}
+
+.lsc-search__input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--text-caption, 11.5px);
+  outline: none;
+}
+
+.lsc-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--block-stroke);
+  border-radius: var(--control-radius, 8px);
+  background: color-mix(in srgb, var(--surface, var(--pane)) 75%, transparent);
+  gap: 2px;
+}
+
+.lsc-seg__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-caption, 11.5px);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.lsc-seg__btn--active {
+  background: var(--selected-fill);
+  color: var(--text-primary);
+}
+
+@media (max-height: 720px) {
+  .lsc-slot-top--agent-board {
+    max-height: 38vh;
+  }
+
+  .lsc-slot-top--plans-strip {
+    max-height: 36vh;
+  }
+
+  .lsc-slot-bottom--mission-array {
+    max-height: 26vh;
+  }
+}

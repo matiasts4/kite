@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, act, waitFor, within } from '@testing-library/react';
 import { RightDock } from './RightDock';
 import { computeResponsiveDockWidth } from './dock/dockConfig';
 import { OPEN_RIGHT_DOCK_BROWSER_EVENT } from '../lib/terminalLinkNav';
@@ -73,6 +73,7 @@ vi.mock('./views/DockTerminalView', () => ({
     title,
     engine,
     workspaceId,
+    isFocused,
     onRenameTab,
     onChangeEngine,
     onNewTerminalTab,
@@ -82,6 +83,7 @@ vi.mock('./views/DockTerminalView', () => ({
     title: string;
     engine: string;
     workspaceId: string | null;
+    isFocused?: boolean;
     onRenameTab: (nextTitle: string) => void;
     onChangeEngine: (nextEngine: string) => void;
     onNewTerminalTab: () => void;
@@ -93,6 +95,7 @@ vi.mock('./views/DockTerminalView', () => ({
       data-title={title}
       data-engine={engine}
       data-workspace-id={workspaceId ?? ''}
+      data-focused={String(Boolean(isFocused))}
     >
       Dock Terminal: {title}
       <button type="button" onClick={() => onRenameTab('Renamed Shell')}>
@@ -1122,11 +1125,22 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
     expect(firstView).toHaveAttribute('data-title', 'Terminal');
     expect(firstView).toHaveAttribute('data-workspace-id', 'ws-term');
 
-    // Open second Terminal via + New tab menu -> Terminal 2
+    // Open second Terminal via + New tab menu -> Terminal 2 (Terminal 1 stays mounted & hidden)
     fireEvent.click(screen.getByRole('button', { name: 'New tab' }));
     fireEvent.click(screen.getByRole('menuitem', { name: /Terminal/i }));
 
-    const secondView = await screen.findByTestId('mock-dock-terminal-view');
+    const getFocusedTerminalView = async () => {
+      let found: HTMLElement | undefined;
+      await waitFor(() => {
+        found = screen
+          .getAllByTestId('mock-dock-terminal-view')
+          .find((el) => el.getAttribute('data-focused') === 'true');
+        expect(found).toBeTruthy();
+      });
+      return found!;
+    };
+
+    const secondView = await getFocusedTerminalView();
     const secondSessionId = secondView.getAttribute('data-session-id');
     expect(secondSessionId).toBeTruthy();
     expect(secondSessionId).not.toBe(firstSessionId);
@@ -1139,7 +1153,7 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
 
     // Ctrl+Alt+T focuses existing Terminal 2 without spawning a third terminal
     fireEvent.keyDown(window, { key: 't', ctrlKey: true, altKey: true });
-    expect(await screen.findByTestId('mock-dock-terminal-view')).toHaveAttribute(
+    expect(await getFocusedTerminalView()).toHaveAttribute(
       'data-session-id',
       secondSessionId!
     );
@@ -1170,15 +1184,16 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
         scopeKey="thread:thread-term-1"
       />
     );
-    expect(await screen.findByTestId('mock-dock-terminal-view')).toHaveAttribute(
+    expect(await getFocusedTerminalView()).toHaveAttribute(
       'data-session-id',
       secondSessionId!
     );
 
     // Switching engine releases the previous PTY and assigns a fresh sessionId
-    fireEvent.click(screen.getByText('mock-switch-engine'));
+    const activeBeforeSwitch = await getFocusedTerminalView();
+    fireEvent.click(within(activeBeforeSwitch).getByText('mock-switch-engine'));
     expect(releaseTerminalMock).toHaveBeenCalledWith(secondSessionId);
-    const switchedView = await screen.findByTestId('mock-dock-terminal-view');
+    const switchedView = await getFocusedTerminalView();
     const switchedSessionId = switchedView.getAttribute('data-session-id');
     expect(switchedSessionId).toBeTruthy();
     expect(switchedSessionId).not.toBe(secondSessionId);
@@ -1189,10 +1204,54 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close Terminal 2' }));
     expect(releaseTerminalMock).toHaveBeenCalledTimes(1);
     expect(releaseTerminalMock).toHaveBeenCalledWith(switchedSessionId);
-    expect(await screen.findByTestId('mock-dock-terminal-view')).toHaveAttribute(
-      'data-session-id',
-      firstSessionId!
+    expect(await getFocusedTerminalView()).toHaveAttribute('data-session-id', firstSessionId!);
+  });
+
+  it('keeps visited Terminal tabs mounted in hidden keep-alive wrappers on tab switch and gates divider drag during RightDock resize', async () => {
+    localStorage.clear();
+    const { resetDockScopeStoreForTest } = await import('./dock/dockScopeStore');
+    const { isTerminalDividerDragging } = await import('../lib/terminalViewport');
+    resetDockScopeStoreForTest();
+
+    render(
+      <RightDock
+        visible={true}
+        onClose={vi.fn()}
+        workspaceId="ws-keep"
+        selectedThreadId="thread-keep-1"
+        scopeKey="thread:thread-keep-1"
+      />
     );
+
+    fireEvent.click(screen.getByRole('button', { name: 'New tab' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Terminal/i }));
+
+    const termNode = await screen.findByTestId('mock-dock-terminal-view');
+    const sessionId = termNode.getAttribute('data-session-id');
+    expect(termNode).toHaveAttribute('data-focused', 'true');
+
+    // Switch to Agents tab: terminal stays mounted (exact same DOM node) inside aria-hidden wrapper.
+    fireEvent.click(screen.getByRole('tab', { name: /Agents/i }));
+    expect(screen.getByTestId('mock-subagent-inspector-view')).toBeInTheDocument();
+    expect(screen.getByTestId('mock-dock-terminal-view')).toBe(termNode);
+    expect(termNode).toHaveAttribute('data-focused', 'false');
+    expect(termNode.closest('[aria-hidden="true"]')).not.toBeNull();
+
+    // Switch back to Terminal: exact same DOM node becomes visible and focused immediately.
+    fireEvent.click(screen.getByRole('tab', { name: /^Terminal$/i }));
+    expect(screen.getByTestId('mock-dock-terminal-view')).toBe(termNode);
+    expect(termNode).toHaveAttribute('data-session-id', sessionId!);
+    expect(termNode).toHaveAttribute('data-focused', 'true');
+    expect(termNode.closest('[aria-hidden="true"]')).toBeNull();
+
+    // RightDock horizontal resize grip brackets setTerminalDividerDragging(true/false).
+    const grip = screen.getByLabelText('Resize side panel');
+    expect(isTerminalDividerDragging()).toBe(false);
+    fireEvent.pointerDown(grip, { button: 0, clientX: 900, pointerId: 1 });
+    expect(isTerminalDividerDragging()).toBe(true);
+    fireEvent.pointerMove(window, { clientX: 820 });
+    fireEvent.pointerUp(window);
+    expect(isTerminalDividerDragging()).toBe(false);
   });
 
   it('wires onInsertTrigger on SkillsLauncherPanel so clicking Use dispatches kite:insert-prompt', async () => {

@@ -146,6 +146,9 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     initialEngine,
     surfaceRef,
     onStatusChange,
+    onSessionReady: () => {
+      surfaceHandleRef.current?.resync();
+    },
   });
 
   const agentIdRef = useRef<string>(agentId || globalThis.crypto.randomUUID());
@@ -276,7 +279,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
           })
             .then(() => {
               setStatus('running');
-              surfaceHandleRef.current?.fit();
+              surfaceHandleRef.current?.resync();
             })
             .catch(() => {
               void startSession(engine);
@@ -289,7 +292,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         surfaceHandleRef.current?.clear();
       }
       if (detail.command === 'refresh' || detail.command === 'redraw') {
-        surfaceHandleRef.current?.fit();
+        surfaceHandleRef.current?.resync();
         return;
       }
       if (detail.command === 'restart') {

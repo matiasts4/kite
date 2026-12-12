@@ -9,6 +9,9 @@ export const LAYOUT_SIGNATURE_AXES = [
   'sideDockMode',
   'bottomDrawerVisibility',
   'readingMeasure',
+  'topBand',
+  'bottomBand',
+  'workspaceCompanion',
 ];
 
 export const DEFAULT_LAYOUT_SIGNATURE = Object.freeze({
@@ -19,6 +22,9 @@ export const DEFAULT_LAYOUT_SIGNATURE = Object.freeze({
   sideDockMode: 'single',
   bottomDrawerVisibility: 'closed',
   readingMeasure: 'fluid',
+  topBand: 'none',
+  bottomBand: 'none',
+  workspaceCompanion: 'none',
 });
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
@@ -56,6 +62,9 @@ export function computeLayoutStructuralSignature(manifest) {
     sideDockMode,
     bottomDrawerVisibility: layout.bottomDrawer?.visibility ?? 'closed',
     readingMeasure: layout.readingMeasure ?? 'fluid',
+    topBand: layout.shellComposition?.topBand ?? 'none',
+    bottomBand: layout.shellComposition?.bottomBand ?? 'none',
+    workspaceCompanion: layout.shellComposition?.workspaceCompanion ?? 'none',
   };
 }
 
@@ -95,15 +104,24 @@ export function assertDistinctLayoutCatalog(manifests, options = {}) {
 
   const stagePresetCounts = new Map();
   const sidebarModeCounts = new Map();
+  const topBandCounts = new Map();
+  const bottomBandCounts = new Map();
+  const companionCounts = new Map();
   for (const entry of entries) {
     stagePresetCounts.set(entry.sig.stagePreset, (stagePresetCounts.get(entry.sig.stagePreset) ?? 0) + 1);
     sidebarModeCounts.set(entry.sig.sidebarMode, (sidebarModeCounts.get(entry.sig.sidebarMode) ?? 0) + 1);
+    topBandCounts.set(entry.sig.topBand, (topBandCounts.get(entry.sig.topBand) ?? 0) + 1);
+    bottomBandCounts.set(entry.sig.bottomBand, (bottomBandCounts.get(entry.sig.bottomBand) ?? 0) + 1);
+    companionCounts.set(entry.sig.workspaceCompanion, (companionCounts.get(entry.sig.workspaceCompanion) ?? 0) + 1);
   }
 
   const hasUniquePresetOrMode = (sig) => {
     const uniqueStagePreset = sig.stagePreset !== 'default' && stagePresetCounts.get(sig.stagePreset) === 1;
     const uniqueSidebarMode = sig.sidebarMode !== 'workspace-tree' && sidebarModeCounts.get(sig.sidebarMode) === 1;
-    return uniqueStagePreset || uniqueSidebarMode;
+    const uniqueTopBand = sig.topBand !== 'none' && topBandCounts.get(sig.topBand) === 1;
+    const uniqueBottomBand = sig.bottomBand !== 'none' && bottomBandCounts.get(sig.bottomBand) === 1;
+    const uniqueCompanion = sig.workspaceCompanion !== 'none' && companionCounts.get(sig.workspaceCompanion) === 1;
+    return uniqueStagePreset || uniqueSidebarMode || uniqueTopBand || uniqueBottomBand || uniqueCompanion;
   };
 
   const pairs = [];

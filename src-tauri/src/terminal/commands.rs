@@ -8,7 +8,8 @@ use crate::session_resolver::{
     PersistedTerminalSession,
 };
 use crate::terminal::{
-    capture_terminal_lifecycle, delete_scrollback_file, extract_pane_id, extract_workspace_id,
+    capture_terminal_lifecycle, delete_scrollback_file, emit_terminal_activity, extract_pane_id,
+    extract_workspace_id,
     get_globally_claimed_provider_ids, get_session_resolve_lock, get_terminals,
     is_agent_cli_engine, log_dec2026_timeouts, now_unix_ms, raw_argv_from_request,
     read_scrollback_file, should_proxy_to_core_daemon, snapshot_scrollback_for_attach,
@@ -419,12 +420,13 @@ pub fn attach_terminal_local_sync(request: serde_json::Value) -> serde_json::Val
         .get("rows")
         .and_then(|value| value.as_u64())
         .unwrap_or(0) as u16;
+    let live = req.get("live").and_then(|v| v.as_bool()).unwrap_or(true);
 
     // If this pane was quiesced in background during account rotation, materialize it now
     // with its preserved divider scrollback and fresh agent credentials before attaching.
     crate::terminal::maybe_respawn_deferred_terminal_local(&session_id);
 
-    let (attached_to_existing, initial_scrollback, screen_seed) = {
+    let (attached_to_existing, initial_scrollback, screen_seed, reattached_live_seq) = {
         let mut map = get_terminals().lock().unwrap();
         if let Some(inst) = map.get(&session_id) {
             let is_alive = if let Ok(mut child) = inst.child.lock() {
@@ -441,6 +443,13 @@ pub fn attach_terminal_local_sync(request: serde_json::Value) -> serde_json::Val
                     req_cols,
                     req_rows,
                 );
+                inst.presentation_live.store(live, Ordering::Relaxed);
+                let live_seq = if let Ok(mut vt) = inst.vt_engine.lock() {
+                    vt.set_canvas_active(live);
+                    live.then(|| vt.seq())
+                } else {
+                    None
+                };
                 let sb = snapshot_scrollback_for_attach(&session_id, inst, preserve_unread_buffer);
                 // A fresh attach or renderer switch must not replay the raw byte tail
                 // into the other engine when the session is on the alternate screen:
@@ -462,15 +471,23 @@ pub fn attach_terminal_local_sync(request: serde_json::Value) -> serde_json::Val
                 } else {
                     None
                 };
-                (true, sb, seed)
+                (true, sb, seed, live_seq)
             } else {
                 map.remove(&session_id);
-                (false, None, None)
+                (false, None, None, None)
             }
         } else {
-            (false, None, None)
+            (false, None, None, None)
         }
     };
+
+    if let Some(seq) = reattached_live_seq {
+        crate::core_daemon::ensure_session_snapshot_credit_floor(
+            &session_id,
+            crate::core_wire::INITIAL_SNAPSHOT_CREDIT,
+        );
+        emit_terminal_activity(&session_id, seq, false, None);
+    }
 
     let mut scrollback_byte_len = initial_scrollback.as_ref().map(Vec::len);
     let scrollback_base64 = if let Some(seed) = screen_seed.as_deref() {
@@ -647,17 +664,23 @@ pub fn attach_terminal_local_sync(request: serde_json::Value) -> serde_json::Val
         scrollback_byte_len,
     );
 
-    let (effective_engine, fallback_shell) = get_terminals()
+    let (root_pid, effective_engine, fallback_shell) = get_terminals()
         .lock()
         .ok()
-        .and_then(|map| map.get(&session_id).map(|inst| instance_effective_engine(inst)))
-        .unwrap_or_else(|| (requested_engine.unwrap_or("powershell").to_string(), false));
+        .and_then(|map| {
+            map.get(&session_id).map(|inst| {
+                let (eff, fb) = instance_effective_engine(inst);
+                (inst.root_pid, eff, fb)
+            })
+        })
+        .unwrap_or_else(|| (0, requested_engine.unwrap_or("powershell").to_string(), false));
 
     serde_json::json!({
         "sessionId": session_id,
         "attachedToExisting": attached_to_existing,
         "scrollbackBase64": scrollback_base64,
         "screenSeed": screen_seed.is_some(),
+        "rootPid": root_pid,
         "effectiveEngine": effective_engine,
         "fallbackShell": fallback_shell,
         "host": { "backend": "conpty", "buildNumber": 22631 },
@@ -892,7 +915,8 @@ pub fn resize_terminal_local_sync(request: serde_json::Value) -> serde_json::Val
     {
         let prev_cols = inst.cols.swap(cols, Ordering::Relaxed);
         let prev_rows = inst.rows.swap(rows, Ordering::Relaxed);
-        if force || prev_cols != cols || prev_rows != rows {
+        let dims_changed = prev_cols != cols || prev_rows != rows;
+        if force || dims_changed {
             let _ = inst.master.lock().unwrap().resize(PtySize {
                 rows,
                 cols,
@@ -902,16 +926,22 @@ pub fn resize_terminal_local_sync(request: serde_json::Value) -> serde_json::Val
             let mut pending_replies = Vec::new();
             let mut alt_screen = false;
             let mut timeout_notes = Vec::new();
+            let mut updated_seq = 0u64;
             if let Ok(mut vt) = inst.vt_engine.lock() {
                 alt_screen = vt.alternate_screen();
-                vt.resize(cols, rows);
+                if dims_changed {
+                    vt.resize(cols, rows);
+                } else {
+                    vt.mark_dirty();
+                }
+                updated_seq = vt.seq();
                 timeout_notes = vt.take_dec2026_timeouts();
                 if vt.is_canvas_active() {
                     pending_replies = vt.take_replies();
                 }
             }
             log_trace(&format!(
-                "resize_terminal: session_id={session_id}, from={prev_cols}x{prev_rows}, to={cols}x{rows}, alt_screen={alt_screen}"
+                "resize_terminal: session_id={session_id}, from={prev_cols}x{prev_rows}, to={cols}x{rows}, force={force}, alt_screen={alt_screen}"
             ));
             log_dec2026_timeouts(session_id, timeout_notes);
             if !pending_replies.is_empty() {
@@ -919,6 +949,10 @@ pub fn resize_terminal_local_sync(request: serde_json::Value) -> serde_json::Val
                     let _ = w.write_all(&pending_replies);
                     let _ = w.flush();
                 }
+            }
+            if inst.presentation_live.load(Ordering::Relaxed) {
+                crate::core_daemon::ensure_session_snapshot_credit_floor(session_id, 1);
+                emit_terminal_activity(session_id, updated_seq, false, None);
             }
         }
     }
@@ -993,6 +1027,10 @@ pub fn terminate_terminal_local_sync(request: serde_json::Value) -> serde_json::
         });
     }
 
+    if !session_id.is_empty() {
+        crate::core_daemon::remove_session_snapshot_credit(session_id);
+        crate::terminal::clear_bin_polled_seq(session_id);
+    }
     if !session_id.is_empty() && !preserve_state {
         delete_scrollback_file(session_id);
         remove_persisted_terminal_session(session_id);

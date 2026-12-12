@@ -946,4 +946,65 @@ describe('Sidebar Phase 1 structural modes (right-edge resize, per-layout persis
     fireEvent.click(railNavBtn);
     expect(onOpenRooms).toHaveBeenCalledTimes(2);
   });
+
+  it('surfaces active/waiting/unread agent conversations from list_agent_rail_activity in SidebarAgentsBand and forwards onSelectAgentThread', async () => {
+    mockInvokeCommand.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_agent_availability') {
+        return { hasProbed: true, phase: 'ready', teammates: [{ engine: 'claude', installed: true }] };
+      }
+      if (cmd === 'list_agent_rail_activity') {
+        return [
+          {
+            agentId: 'a-1',
+            runningCount: 1,
+            unreadCount: 1,
+            childRuns: [
+              {
+                id: 't-agent-run',
+                threadId: 't-agent-run',
+                title: 'Inspect workspace hooks',
+                status: 'running',
+                attention: 'running',
+                provider: 'claude',
+              },
+              {
+                id: 't-agent-unread',
+                threadId: 't-agent-unread',
+                title: 'Routine: Daily summary',
+                status: 'unread',
+                attention: 'unread',
+                unread: true,
+                provider: 'claude',
+              },
+            ],
+          },
+        ];
+      }
+      return null;
+    });
+
+    const onSelectAgentThread = vi.fn();
+    render(
+      <Sidebar
+        {...makeProps()}
+        activeThreadSurface="agent"
+        selectedAgentThreadId="t-agent-run"
+        onSelectAgentThread={onSelectAgentThread}
+      />,
+    );
+
+    const toggleBtn = await screen.findByRole('button', {
+      name: 'Expand conversations for Architect',
+    });
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(toggleBtn).toHaveTextContent('2');
+
+    fireEvent.click(toggleBtn);
+    const activeConv = screen.getByRole('button', { name: /Inspect workspace hooks/i });
+    expect(activeConv).toHaveAttribute('aria-current', 'page');
+
+    const unreadConv = screen.getByRole('button', { name: /Routine: Daily summary/i });
+    fireEvent.click(unreadConv);
+    expect(onSelectAgentThread).toHaveBeenCalledWith('a-1', 't-agent-unread');
+  });
 });

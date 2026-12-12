@@ -118,8 +118,20 @@ pub struct WakeupNotice {
 #[cfg(test)]
 mod test_wakeup_sink {
     use super::WakeupNotice;
+    use std::cell::Cell;
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
+
+    thread_local! {
+        /// Number of live `TestWakeupGuard`s on the current test thread. While non-zero, live
+        /// thread presence reconciliation is disabled so synthetic watch targets are not
+        /// re-evaluated against process-global stores initialized by unrelated tests.
+        static OFFLINE_PRESENCE_DEPTH: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub fn live_presence_offline() -> bool {
+        OFFLINE_PRESENCE_DEPTH.with(|depth| depth.get() > 0)
+    }
 
     fn sinks() -> &'static Mutex<HashMap<String, Vec<WakeupNotice>>> {
         static CELL: OnceLock<Mutex<HashMap<String, Vec<WakeupNotice>>>> = OnceLock::new();
@@ -136,6 +148,7 @@ mod test_wakeup_sink {
             if let Ok(mut map) = sinks().lock() {
                 map.insert(clean.clone(), Vec::new());
             }
+            OFFLINE_PRESENCE_DEPTH.with(|depth| depth.set(depth.get() + 1));
             Self {
                 owner_thread_id: clean,
             }
@@ -156,6 +169,7 @@ mod test_wakeup_sink {
             if let Ok(mut map) = sinks().lock() {
                 map.remove(&self.owner_thread_id);
             }
+            OFFLINE_PRESENCE_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
         }
     }
 
@@ -410,6 +424,10 @@ where
 }
 
 fn can_inspect_live_threads() -> bool {
+    #[cfg(test)]
+    if test_wakeup_sink::live_presence_offline() {
+        return false;
+    }
     !cfg!(test) || crate::persist::stores_initialized()
 }
 

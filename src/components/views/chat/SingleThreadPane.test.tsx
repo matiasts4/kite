@@ -1457,6 +1457,75 @@ describe('SingleThreadPane component', () => {
       resetAppLocaleForTests();
     }
   });
+
+  it('keeps incoming transcript and user bubble at opacity 1 on frame 0 of draft-to-conversation transition', async () => {
+    const { MotionProvider } = await import('../../../motion/standard/context');
+    const prevMotion = document.documentElement.dataset.motion;
+    document.documentElement.dataset.motion = 'full';
+    try {
+      const draftThread = createThread({ id: 'draft-instant-1', title: 'New Chat', items: [], status: 'idle' });
+      const view = render(
+        createElement(
+          MotionProvider,
+          null,
+          createElement(SingleThreadPane, {
+            ...defaultProps,
+            thread: draftThread,
+            prompt: 'Keep me visible on enter',
+          })
+        )
+      );
+
+      const startedThread = createThread({
+        id: 'draft-instant-1',
+        title: 'New Chat',
+        status: 'running',
+        items: [
+          {
+            id: 'u-instant-1',
+            kind: 'user',
+            text: 'Keep me visible on enter',
+            title: null,
+            detail: null,
+            status: 'completed',
+            streaming: false,
+            exitCode: null,
+            createdAtUnixMs: 1,
+            attachments: [],
+          },
+        ],
+      });
+
+      view.rerender(
+        createElement(
+          MotionProvider,
+          null,
+          createElement(SingleThreadPane, {
+            ...defaultProps,
+            thread: startedThread,
+            prompt: '',
+            running: true,
+          })
+        )
+      );
+
+      const transcript = view.container.querySelector('.chat-transcript') as HTMLElement | null;
+      const transcriptMotionWrapper = transcript?.parentElement as HTMLElement | null;
+      const userBubble = view.container.querySelector('[data-turn-user-id="u-instant-1"]') as HTMLElement | null;
+      const exitingHero = view.container.querySelector('.chat-draft-hero') as HTMLElement | null;
+
+      expect(transcript).not.toBeNull();
+      expect(userBubble).not.toBeNull();
+      expect(transcriptMotionWrapper?.style.opacity).not.toBe('0');
+      expect(userBubble?.style.opacity).not.toBe('0');
+      if (exitingHero) {
+        expect(exitingHero.style.pointerEvents).toBe('none');
+      }
+    } finally {
+      if (prevMotion === undefined) delete document.documentElement.dataset.motion;
+      else document.documentElement.dataset.motion = prevMotion;
+    }
+  });
 });
 
 describe('threadTurnHelpers', () => {

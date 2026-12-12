@@ -96,6 +96,7 @@ import {
   useTranscriptLiveEdge,
   useTranscriptMotion,
 } from '../../../motion/useTranscriptMotion';
+import { DraftHeroMotion, useEnteredFromDraft } from './DraftTransitionMotion';
 import { ThreadTurnRail } from './ThreadTurnRail';
 import {
   buildComposerChangedFilesProps,
@@ -1135,6 +1136,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   }, [thread.id, transcriptItems.length, voiceTurns.length, running, onNewThread, onEnsurePersistedThread, boundAgentMeta]);
 
   const isDraft = timelineItems.length === 0 && !running;
+  const enteredFromDraft = useEnteredFromDraft(isDraft);
   const [toolVisibility, setToolVisibility] = useState<ToolVisibilityMode>(() => readToolVisibility());
   const [queuedRuns, setQueuedRuns] = useState<QueuedRunRow[]>(thread.queuedRuns ?? []);
   const [queueExpanded, setQueueExpanded] = useState(false);
@@ -1490,7 +1492,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                 {isDraft ? null : (
                   <motion.div
                     key="thread-transcript"
-                    initial={reduceMotion ? false : { opacity: 0, y: shift.handoff }}
+                    initial={reduceMotion || enteredFromDraft ? false : { opacity: 0, y: shift.handoff }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={
                       reduceMotion
@@ -1565,16 +1567,9 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
             {/* Draft hero rendered when empty */}
             <AnimatePresence initial={false} mode="popLayout">
               {isDraft ? (
-                <motion.div
+                <DraftHeroMotion
                   key="thread-draft-hero"
-                  initial={reduceMotion ? false : { opacity: 0, y: shift.handoff }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={
-                    reduceMotion
-                      ? { opacity: 0, transition: tweens.instant }
-                      : { opacity: 0, y: -10, scale: 0.98, transition: tweens.swap }
-                  }
-                  transition={reduceMotion ? tweens.instant : tweens.fade}
+                  reducedMotion={reduceMotion}
                   className={`${agentName ? 'chat-draft-hero agent-chat-hero' : 'chat-draft-hero'}${
                     isVoiceActiveHere ? ' chat-draft-hero--voice' : ''
                   } scroll-quiet`}
@@ -1700,7 +1695,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                     <span>{t('addAFolder')}</span>
                   </button>
                 )}
-                </motion.div>
+                </DraftHeroMotion>
               ) : null}
             </AnimatePresence>
 

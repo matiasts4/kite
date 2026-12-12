@@ -28,6 +28,9 @@ vi.mock('./lib/ipc', () => ({
   listChatSummaries: mockListChatSummaries,
   listArchivedChats: mockListArchivedChats,
   markChatThreadRead: mockMarkChatThreadRead,
+  windowApi: {
+    ready: vi.fn().mockResolvedValue(undefined),
+  },
   isTauriEnvironment: () => true,
   invokeCommand: vi.fn().mockResolvedValue(null),
   subscribeEvent: vi.fn().mockResolvedValue(() => {}),
@@ -56,6 +59,7 @@ vi.mock('./components/Sidebar', () => ({
     onOpenRoutines,
     onShowModeHome,
     onSelectAgent,
+    onSelectAgentThread,
     onSelectWorkspace,
     onSelectThread,
     threads,
@@ -66,6 +70,7 @@ vi.mock('./components/Sidebar', () => ({
     onOpenRoutines?: () => void;
     onShowModeHome?: () => void;
     onSelectAgent?: (id: string) => void;
+    onSelectAgentThread?: (agentId: string, threadId: string) => void;
     onSelectWorkspace?: (id: string) => void;
     onSelectThread?: (id: string) => void;
     threads?: Array<{ id: string; unread?: boolean }>;
@@ -82,6 +87,7 @@ vi.mock('./components/Sidebar', () => ({
       <button type="button" onClick={onOpenRoutines}>Sidebar Routines</button>
       <button type="button" onClick={onShowModeHome}>Sidebar Home</button>
       <button type="button" onClick={() => onSelectAgent?.('agent-1')}>Sidebar Agent</button>
+      <button type="button" onClick={() => onSelectAgentThread?.('agent-1', 'agent-thr-2')}>Sidebar Agent Thread</button>
       <button type="button" onClick={() => onSelectWorkspace?.('ws-1')}>Sidebar Workspace</button>
       <button type="button" onClick={() => onSelectThread?.('thread-1')}>Sidebar Thread</button>
       <button type="button" onClick={() => onSelectThread?.('thread-2')}>Sidebar Thread 2</button>
@@ -97,11 +103,15 @@ vi.mock('./components/app/AppMainStage', () => ({
   AppMainStage: ({
     workMode,
     threadSurface,
+    selectedAgentId,
+    selectedAgentThreadId,
     hasOpenedChat,
     routinesOpen,
   }: {
     workMode: string;
     threadSurface?: string;
+    selectedAgentId?: string | null;
+    selectedAgentThreadId?: string | null;
     hasOpenedChat: boolean;
     routinesOpen?: boolean;
   }) => (
@@ -109,6 +119,8 @@ vi.mock('./components/app/AppMainStage', () => ({
       data-testid="mock-main-stage"
       data-work-mode={workMode}
       data-thread-surface={threadSurface ?? 'thread'}
+      data-selected-agent={selectedAgentId ?? ''}
+      data-selected-agent-thread={selectedAgentThreadId ?? ''}
       data-has-opened-chat={String(hasOpenedChat)}
       data-routines-open={String(Boolean(routinesOpen))}
     />
@@ -349,5 +361,23 @@ describe('App startup workMode persistence and single bootstrap', () => {
     } finally {
       focusSpy.mockRestore();
     }
+  });
+
+  it('routes Sidebar agent conversation clicks directly to that agent and thread and marks it read', async () => {
+    localStorage.setItem('kite.workMode', 'chat');
+    render(<App />);
+
+    await waitFor(() => {
+      expect(mockGetBootstrap).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.click(screen.getByText('Sidebar Agent Thread'));
+
+    const stage = screen.getByTestId('mock-main-stage');
+    expect(stage.getAttribute('data-work-mode')).toBe('chat');
+    expect(stage.getAttribute('data-thread-surface')).toBe('agent');
+    expect(stage.getAttribute('data-selected-agent')).toBe('agent-1');
+    expect(stage.getAttribute('data-selected-agent-thread')).toBe('agent-thr-2');
+    expect(mockMarkChatThreadRead).toHaveBeenCalledWith('agent-thr-2');
   });
 });

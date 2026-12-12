@@ -48,8 +48,9 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
       />
     );
 
-    // All 25 templates visible initially (including 5 Proactive templates, Project Guardian, and Evolution Architect)
-    expect(screen.getAllByRole('option')).toHaveLength(25);
+    // All 26 templates visible initially (including 6 Proactive templates with Argos, Project Guardian, and Evolution Architect)
+    expect(screen.getAllByRole('option')).toHaveLength(26);
+    expect(screen.getByRole('option', { name: /Argos/i })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: /Workspace Chief of Staff/i })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: /Project Guardian/i })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: /Evolution Architect/i })).toBeInTheDocument();
@@ -152,7 +153,7 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
     ]);
 
     await user.click(screen.getByRole('button', { name: 'Proactive' }));
-    expect(screen.getAllByRole('option')).toHaveLength(5);
+    expect(screen.getAllByRole('option')).toHaveLength(6);
     expect(screen.getByRole('option', { name: /Workspace Chief of Staff/i })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: /Product & Spec Scout/i })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: /Hygiene & Commit Steward/i })).toBeInTheDocument();
@@ -160,6 +161,7 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
       screen.getByRole('option', { name: /Autonomous Delivery Watchdog/i }),
     ).toBeInTheDocument();
     expect(screen.getByRole('option', { name: /Product Owner/i })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Argos/i })).toBeInTheDocument();
 
     // Posture badges render on Proactive & Autonomous cards and detail pane
     expect(screen.getByTestId('template-card-posture-workspace-chief-of-staff')).toHaveTextContent('Proactive');
@@ -255,6 +257,7 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
       'hygiene-commit-steward',
       'autonomous-delivery-watchdog',
       'product-owner',
+      'argos',
     ]);
     const productOwner = proactiveTemplates.find((t) => t.id === 'product-owner');
     expect(productOwner?.bundledSkills.map((s) => s.id)).toEqual([
@@ -534,7 +537,7 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
   });
 
   it('enforces S3 template parity, skill <=80 char limits, missedRunPolicy, and preset single source of truth', () => {
-    expect(FALLBACK_AGENT_TEMPLATES).toHaveLength(25);
+    expect(FALLBACK_AGENT_TEMPLATES).toHaveLength(26);
 
     const uniqueSkills = new Map(
       FALLBACK_AGENT_TEMPLATES.flatMap((tpl) => tpl.bundledSkills).map((skill) => [skill.id, skill])

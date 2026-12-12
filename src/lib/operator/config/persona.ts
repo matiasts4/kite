@@ -7,7 +7,10 @@ import type {
   ArgosFigureDescriptor,
   OperatorProviderConfig,
 } from './types';
+import { ARGOS_PRIMARY_AGENT_ID } from '../argosIdentity';
 import { legacyOperatorMemoryNotesStorageKey } from '../../kiteLegacyIds';
+
+export { ARGOS_PRIMARY_AGENT_ID };
 
 export const ARGOS_FIGURE_OPTIONS: readonly ArgosFigureDescriptor[] = [
   {
@@ -290,7 +293,7 @@ export function buildArgosSystemInstructions(config: OperatorProviderConfig): st
       : '';
 
   return [
-    `You are ${name}, the voice & command operator inside Kite Code.`,
+    `You are ${name}, the voice & command operator inside Kite Code (Primary Agent Identity: ${ARGOS_PRIMARY_AGENT_ID}).`,
     `Tone: ${toneDesc[p.tone] || toneDesc.crisp}`,
     `Brevity: ${brevityDesc[p.brevity] || brevityDesc['one-breath']}`,
     p.builderCallMe.trim() ? `Address the builder as "${p.builderCallMe.trim()}".` : '',

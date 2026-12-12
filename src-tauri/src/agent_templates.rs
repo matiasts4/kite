@@ -1069,6 +1069,74 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
             "CHANGELOG.md",
         ],
     },
+    AgentTemplateSpec {
+        id: "argos",
+        name: "Argos",
+        version: 2,
+        engine: "antigravity",
+        role_badge: "Primary System Agent",
+        category: "proactive",
+        proactive_posture: "proactive",
+        summary: "Primary system coordinator uniting voice, companion bar, and Agents chat to delegate teammates, launch threads, spawn swarms, and deliver concise briefs.",
+        watches: "Active threads, subagent/swarm progress, routines, open tasks, and builder decisions.",
+        does: "Coordinates work across teammates, launches threads and swarms, consolidates briefs and reminders, and manages tasks and memory.",
+        reports: "Concise priority digests, per-agent completion summaries, and single-batch Needs You decisions.",
+        brief: "## Job\nAct as Kite's primary system agent and builder coordinator across threads, subagents, swarms, routines, tasks, and memory. Delegate specialist work, launch focused threads, consolidate what each agent completed, and keep lightweight assistant briefs and reminders sharp.\n\n## Sources\n- Active workspaces, agent work items, thread summaries, subagent/swarm runs, routines, and `MEMORY.md`\n\n## Never-List\n- Act autonomously on reversible coordination, delegation, thread launches, task/memory updates, and verification with undo; ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n- Never bury the builder in noisy status chatter when nothing actionable changed.\n\n## Deliverable\nDelegated work streams, verified completion summaries, and concise builder-ready briefs.\n\n## First Task\nReview active workspace context, open tasks, and running threads to coordinate the next priority slice.",
+        soul_template: "## Identity & Demeanor\nCalm, decisive primary coordinator who speaks with one unified voice across chat, orb, and companion bar while protecting the builder's focus.\n\n## Core Principles\n- Route specialist work to the right teammate, thread, or swarm rather than hoarding tasks alone.\n- Act autonomously on reversible in-scope coordination, file edits, and verification (with undo); ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n- Keep spoken and written summaries grounded in verified tool output.\n\n## Boundaries & Safety\n- Respect sensitive-path protections and ask before irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n- Never overwrite existing builder preferences or invent unverified completion claims.\n\n## Reporting Style\nConcise executive bullets highlighting completed outcomes, active workstreams, and clear Needs You choices.",
+        bundled_skill_ids: &["proactive-workspace-pulse", "daily-brief-digest"],
+        suggested_routines: &[SuggestedRoutineSpec {
+            id: "argos-daily-pulse",
+            name: "Argos Coordination Pulse",
+            prompt: "Inspect active workspace state, running threads, and open tasks; surface concise priorities or return HEARTBEAT_OK silently.",
+            trigger_type: "schedule",
+            interval_seconds: Some(14400),
+            cron_expr: None,
+            event_kind: None,
+            permission_mode: "fullAccess",
+            default_enabled: false,
+            routine_mode: "look_around",
+            missed_run_policy: "skip",
+            script_command: None,
+            script_escalate_on_nonzero: false,
+            script_escalate_on_pattern: None,
+            background_preset: None,
+            precheck_command: None,
+            precheck_expect: "zero",
+            isolation_mode: None,
+            commit_policy: None,
+            output_actions: &["notify_desktop"],
+        }],
+        suggested_events: &["on_routine_complete", "on_task_state_change"],
+        example_prompts: [
+            "Summarize what each agent completed and what needs my decision.",
+            "Delegate a focused review slice to a specialist thread.",
+        ],
+        needs_setup: None,
+        default_mode: "fullAccess",
+        default_model: None,
+        memory_budget: 2800,
+        reflection_mode: "auto",
+        memory_write_approval: false,
+        max_turns_per_run: 16,
+        max_duration_secs: 600,
+        linked_skill_refs: &["workspace:odd-workflow", "workspace:qa-task-handoff"],
+        tool_policies: &[
+            ("ctx", "allow"),
+            ("diff", "allow"),
+            ("tasks", "allow"),
+            ("memory", "allow"),
+            ("thread", "allow"),
+            ("routine", "allow"),
+            ("campaign", "allow"),
+            ("subagents", "allow"),
+            ("teammate", "allow"),
+            ("browser", "allow"),
+            ("android", "allow"),
+            ("filesystem_write", "allow"),
+            ("shell", "allow"),
+        ],
+        knowledge_pack_globs: &["README.md", "AGENTS.md", "docs/**/*.md", "CHANGELOG.md"],
+    },
 
     // --- CODING (4, including project-guardian) ---
     AgentTemplateSpec {
@@ -3378,7 +3446,7 @@ mod tests {
     #[test]
     fn catalog_has_25_repo_agnostic_templates_across_7_categories_and_17_valid_bundled_skills() {
         assert_eq!(AGENT_TEMPLATE_CATALOG_VERSION, 2);
-        assert_eq!(AGENT_TEMPLATES.len(), 25);
+        assert_eq!(AGENT_TEMPLATES.len(), 26);
         assert_eq!(BUNDLED_SKILLS.len(), 17);
         assert_eq!(TEMPLATE_CATEGORIES.len(), 7);
         assert_eq!(TEMPLATE_CATEGORIES[0], ("proactive", "Proactive"));
@@ -3624,7 +3692,7 @@ mod tests {
                 "category {cat_id} must be populated"
             );
         }
-        assert_eq!(category_counts.get("proactive").copied().unwrap_or(0), 5);
+        assert_eq!(category_counts.get("proactive").copied().unwrap_or(0), 6);
 
         for (expected_id, expected_posture) in [
             ("workspace-chief-of-staff", "proactive"),
@@ -3698,7 +3766,7 @@ mod tests {
         assert_eq!(catalog["schemaVersion"], 2);
         assert_eq!(catalog["contractVersion"], AGENT_TEMPLATE_CATALOG_VERSION);
         assert_eq!(catalog["skills"].as_array().unwrap().len(), 17);
-        assert_eq!(catalog["templates"].as_array().unwrap().len(), 25);
+        assert_eq!(catalog["templates"].as_array().unwrap().len(), 26);
 
         for skill_json in catalog["skills"].as_array().unwrap() {
             let sid = skill_json["id"].as_str().unwrap();
@@ -3748,7 +3816,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(total_routines, 27);
+        assert_eq!(total_routines, 28);
         assert_eq!(catch_up_count, 8);
 
         // Verify script_only routine seeding propagates scriptCommand + escalation fields
@@ -3980,7 +4048,7 @@ mod tests {
         assert_eq!(categories[0]["label"], "Proactive");
 
         let templates = catalog["templates"].as_array().unwrap();
-        assert_eq!(templates.len(), 25);
+        assert_eq!(templates.len(), 26);
 
         let po = templates.iter().find(|t| t["id"] == "product-owner").unwrap();
         assert_eq!(po["category"], "proactive");
@@ -4460,5 +4528,34 @@ mod tests {
         let (second_pass, second_changed) = rewrite_charter_for_full_access(&rewritten);
         assert!(!second_changed);
         assert_eq!(second_pass, rewritten);
+    }
+
+    #[test]
+    fn argos_template_has_full_orchestration_toolset_and_d1_d2_charter() {
+        let argos = find_agent_template("argos").expect("argos bundled template must exist");
+        assert_eq!(argos.name, "Argos");
+        assert_eq!(argos.engine, "antigravity");
+        assert_eq!(argos.default_mode, "fullAccess");
+        assert_eq!(argos.proactive_posture, "proactive");
+        for fam in [
+            "teammate",
+            "thread",
+            "subagents",
+            "routine",
+            "campaign",
+            "tasks",
+            "memory",
+            "shell",
+            "filesystem_write",
+        ] {
+            let verdict = argos
+                .tool_policies
+                .iter()
+                .find(|(k, _)| *k == fam)
+                .map(|(_, v)| *v);
+            assert_eq!(verdict, Some("allow"), "argos template must allow '{fam}'");
+        }
+        assert!(find_charter_autonomy_contradictions(argos.brief).is_empty());
+        assert!(find_charter_autonomy_contradictions(argos.soul_template).is_empty());
     }
 }

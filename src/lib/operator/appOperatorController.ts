@@ -21,6 +21,7 @@ import { runLedger } from './runLedger';
 import { planTurnHeuristic, detectEngineFromText } from './planner/heuristic';
 import { suppressProactiveAnnouncement } from './proactiveWatcher';
 import { createDispatchRequestId } from './executor/actions/dispatchId';
+import { ARGOS_PRIMARY_AGENT_ID, resolveArgosVoiceRouteAgentId } from './argosIdentity';
 import { pulseZedOrb } from '../../motion/contract';
 
 function inNativeApp(): boolean {
@@ -80,6 +81,12 @@ export interface OperatorExecutionResult {
 }
 
 class AppOperatorController {
+  public readonly primaryAgentId = ARGOS_PRIMARY_AGENT_ID;
+
+  public getPrimaryAgentId(boundAgentId?: string | null): string {
+    return resolveArgosVoiceRouteAgentId(boundAgentId);
+  }
+
   /**
    * Determines whether an input can be executed deterministically without an LLM round trip.
    */

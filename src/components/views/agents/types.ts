@@ -1,5 +1,21 @@
 import type { AgentProfile } from '../../../types';
 
+export const ARGOS_PRIMARY_AGENT_ID = 'a1111111-1111-4111-8111-111111111111';
+
+export interface PrimaryAgentFlags {
+  isPrimary?: boolean;
+  nonDeletable?: boolean;
+}
+
+export type RosterAgentProfile = AgentProfile & PrimaryAgentFlags;
+
+export function isArgosPrimaryAgent(
+  agent?: { id?: string | null; isPrimary?: boolean | null } | null,
+): boolean {
+  if (!agent) return false;
+  return agent.id === ARGOS_PRIMARY_AGENT_ID || Boolean(agent.isPrimary);
+}
+
 export interface LearnedSkillSummary {
   id: string;
   name: string;

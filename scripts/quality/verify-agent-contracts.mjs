@@ -40,6 +40,37 @@ const PEM_HEADER_RE = /-*BEGIN\s+(?:[A-Z0-9 ]+\s+)?PRIVATE\s+KEY-*/i;
 
 const AUTONOMY_HEADING_RE = /(?:^|\r?\n)##\s+Autonomy\b/i;
 const KITE_COUPLED_PRESET_RE = /\bTauri\s+IPC\s+commands\b/i;
+const CHARTER_ASK_DIRECTIVE_RE = /\b(?:shell|filesystem_write|tasks)\s*:\s*ask\b|keep\s+shell\s+execution\s+on\s+ask/i;
+const CHARTER_APPROVAL_RE =
+  /\bwithout\s+(?:explicit\s+)?(?:builder|user)\s+(?:approval|authorization|acceptance)\b/i;
+const CHARTER_REVERSIBLE_ACTION_RE =
+  /\b(?:execute\s+shell|mutate\s+repository\s+files|edit(?:ing)?\s+(?:roadmap|spec|files)|authoring\s+or\s+updating|rewrite\s+lockfiles|install\s+unrequested\s+packages|delete\s+files)\b/i;
+const CHARTER_D2_IRREVERSIBLE_RE =
+  /\b(?:git\s+push|push|force-push|force\s+push|force-reset|reset\s+--hard|delete\s+(?:remote|remotes|branch|branches)|branch\s+deletion|history\s+rewrites?|rewrite\s+history|auto-merge|external\s+deploys?|deploys?|publish(?:ing)?|sensitive\s+(?:paths?|secrets?|modules?)|sensitive-modules?|protected\s+shell|protected\s+branch(?:es)?|irreversible|external\s+actions?|destructive)\b/i;
+const CHARTER_UNASKED_MUTATION_RE =
+  /\b(?:ask\s+before\s+authoring\s+or\s+updating|request\s+approval\b[^.\r\n]*\bbefore\s+editing|never\s+edit\s+files\s+unasked|never\s+launch\s+mutations\s+unasked)\b/i;
+
+export function findCharterAutonomyContradictions(text) {
+  const findings = [];
+  for (const rawLine of String(text || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (CHARTER_ASK_DIRECTIVE_RE.test(line)) {
+      findings.push(line);
+      continue;
+    }
+    if (CHARTER_UNASKED_MUTATION_RE.test(line)) {
+      findings.push(line);
+      continue;
+    }
+    if (CHARTER_APPROVAL_RE.test(line)) {
+      if (CHARTER_REVERSIBLE_ACTION_RE.test(line) || !CHARTER_D2_IRREVERSIBLE_RE.test(line)) {
+        findings.push(line);
+      }
+    }
+  }
+  return findings;
+}
 
 function charCount(text) {
   return Array.from(String(text || '')).length;
@@ -1129,6 +1160,40 @@ function auditPresetsSource(agentPresetsSource, errors) {
     });
   }
 
+  const presetArrayInit = extractTsConstInitializer(clean, 'SPECIALIST_AGENT_PRESETS');
+  if (presetArrayInit) {
+    const parsedPresets = parseJsExpr(presetArrayInit, {
+      consts: new Map(),
+      routineDefaults: {},
+    });
+    if (Array.isArray(parsedPresets)) {
+      for (const preset of parsedPresets) {
+        if (!preset || typeof preset !== 'object') continue;
+        const pid = String(preset.id ?? '(unknown)');
+        const brief = String(preset.brief ?? '');
+        if (AUTONOMY_HEADING_RE.test(brief)) {
+          errors.push({
+            code: 'preset-hardcoded-autonomy',
+            severity: 'error',
+            scope: 'agentPresets',
+            id: pid,
+            message: `Specialist preset '${pid}' brief contains hardcoded '## Autonomy' section.`,
+          });
+        }
+        const contradictions = findCharterAutonomyContradictions(brief);
+        if (contradictions.length > 0) {
+          errors.push({
+            code: 'preset-charter-autonomy-contradiction',
+            severity: 'error',
+            scope: 'agentPresets',
+            id: pid,
+            message: `Specialist preset '${pid}' brief contradicts D1/D2 autonomy: ${contradictions[0].slice(0, 140)}`,
+          });
+        }
+      }
+    }
+  }
+
   const recMatch = /(?:^|\n)\s*(?:export\s+)?const\s+RECOMMENDED_SPECIALIST_TEMPLATES\b[^=]*=\s*/m.exec(clean);
   if (!recMatch) {
     errors.push({
@@ -1207,6 +1272,7 @@ export function auditAgentContracts({
   tsSkills = [],
   tsTemplates = [],
   agentPresetsSource = null,
+  requireConsolidatedTeam = false,
 }) {
   const errors = [];
   const warnings = [];
@@ -1382,6 +1448,16 @@ export function auditAgentContracts({
         fixHint: `Remove '## Autonomy' from brief; agent runtime compiles autonomy dynamically from policies/config.`,
       });
     }
+    if (AUTONOMY_HEADING_RE.test(tpl.soulTemplate)) {
+      errors.push({
+        code: 'template-hardcoded-autonomy-in-soul',
+        severity: 'error',
+        scope: 'rust:template',
+        id: tpl.id,
+        message: `Template '${tpl.id}' soul_template contains hardcoded '## Autonomy' section.`,
+        fixHint: `Remove '## Autonomy' from soul_template; agent runtime compiles autonomy dynamically.`,
+      });
+    }
 
     const policies = tpl.toolPolicies || {};
     for (const requiredFam of ['memory', 'routine']) {
@@ -1394,6 +1470,40 @@ export function auditAgentContracts({
           message: `Template '${tpl.id}' tool_policies must explicitly declare '${requiredFam}'.`,
           fixHint: `Add ("${requiredFam}", "allow" | "ask" | "deny") to tool_policies for '${tpl.id}'.`,
         });
+      }
+    }
+
+    if (tpl.defaultMode === 'fullAccess') {
+      const askFams = Object.entries(policies)
+        .filter(([, verdict]) => verdict === 'ask')
+        .map(([fam]) => fam);
+      if (askFams.length > 0) {
+        errors.push({
+          code: 'template-full-access-ask-policy',
+          severity: 'error',
+          scope: 'rust:template',
+          id: tpl.id,
+          message: `Full-access template '${tpl.id}' still declares 'ask' tool policy on: ${askFams.join(', ')}.`,
+          fixHint: `Replace 'ask' with 'allow' (or 'deny' for strictly read-only families) in '${tpl.id}' tool_policies.`,
+        });
+      }
+      for (const [fieldName, fieldVal] of [
+        ['brief', tpl.brief],
+        ['soul_template', tpl.soulTemplate],
+        ['does', tpl.does],
+        ['needs_setup', tpl.needsSetup || ''],
+      ]) {
+        const contradictions = findCharterAutonomyContradictions(fieldVal);
+        if (contradictions.length > 0) {
+          errors.push({
+            code: 'template-charter-autonomy-contradiction',
+            severity: 'error',
+            scope: 'rust:template',
+            id: tpl.id,
+            message: `Full-access template '${tpl.id}' ${fieldName} contradicts D1/D2 autonomy: ${contradictions[0].slice(0, 140)}`,
+            fixHint: `Rewrite contradictory clause to D1/D2 wording (autonomous on reversible work; ask only for irreversible/external actions).`,
+          });
+        }
       }
     }
   }
@@ -1479,6 +1589,46 @@ export function auditAgentContracts({
         id: tpl.id,
         message: `TS template '${tpl.id}' brief contains hardcoded '## Autonomy' section.`,
       });
+    }
+    if (AUTONOMY_HEADING_RE.test(tpl.soulTemplate)) {
+      errors.push({
+        code: 'ts-template-hardcoded-autonomy-in-soul',
+        severity: 'error',
+        scope: 'ts:template',
+        id: tpl.id,
+        message: `TS template '${tpl.id}' soulTemplate contains hardcoded '## Autonomy' section.`,
+      });
+    }
+    if (tpl.defaultMode === 'fullAccess') {
+      const tsAskFams = Object.entries(tpl.toolPolicies || {})
+        .filter(([, verdict]) => verdict === 'ask')
+        .map(([fam]) => fam);
+      if (tsAskFams.length > 0) {
+        errors.push({
+          code: 'ts-template-full-access-ask-policy',
+          severity: 'error',
+          scope: 'ts:template',
+          id: tpl.id,
+          message: `TS full-access template '${tpl.id}' still declares 'ask' tool policy on: ${tsAskFams.join(', ')}.`,
+        });
+      }
+      for (const [fieldName, fieldVal] of [
+        ['brief', tpl.brief],
+        ['soulTemplate', tpl.soulTemplate],
+        ['does', tpl.does],
+        ['needsSetup', tpl.needsSetup || ''],
+      ]) {
+        const contradictions = findCharterAutonomyContradictions(fieldVal);
+        if (contradictions.length > 0) {
+          errors.push({
+            code: 'ts-template-charter-autonomy-contradiction',
+            severity: 'error',
+            scope: 'ts:template',
+            id: tpl.id,
+            message: `TS full-access template '${tpl.id}' ${fieldName} contradicts D1/D2 autonomy: ${contradictions[0].slice(0, 140)}`,
+          });
+        }
+      }
     }
   }
 
@@ -1650,6 +1800,103 @@ export function auditAgentContracts({
     auditPresetsSource(agentPresetsSource, errors);
   }
 
+  // 7. S6 consolidated team contract
+  if (requireConsolidatedTeam) {
+    const requiredIds = [
+      'argos',
+      'git-steward',
+      'spec-keeper',
+      'verifier',
+      'product-owner',
+      'evolution-architect',
+    ];
+    for (const reqId of requiredIds) {
+      if (!rustTemplateMap.has(reqId)) {
+        errors.push({
+          code: 'consolidated-team-missing-template',
+          severity: 'error',
+          scope: 's6:consolidated-team',
+          id: reqId,
+          message: `Consolidated team template '${reqId}' is missing from AGENT_TEMPLATES.`,
+        });
+      }
+      if (!tsTemplateMap.has(reqId)) {
+        errors.push({
+          code: 'consolidated-team-missing-ts-template',
+          severity: 'error',
+          scope: 's6:consolidated-team',
+          id: reqId,
+          message: `Consolidated team template '${reqId}' is missing from TS FALLBACK_AGENT_TEMPLATES.`,
+        });
+      }
+    }
+
+    for (const retiredId of ['ship-guard', 'odd-architect', 'discovery-architect']) {
+      if (rustTemplateMap.has(retiredId) || tsTemplateMap.has(retiredId)) {
+        errors.push({
+          code: 'consolidated-team-retired-template-present',
+          severity: 'error',
+          scope: 's6:consolidated-team',
+          id: retiredId,
+          message: `Retired template '${retiredId}' must be consolidated into git-steward/spec-keeper instead of remaining in catalog.`,
+        });
+      }
+    }
+
+    const verifier = rustTemplateMap.get('verifier');
+    if (verifier && verifier.defaultModel !== 'gemini-4-neon') {
+      errors.push({
+        code: 'verifier-pinned-model-mismatch',
+        severity: 'error',
+        scope: 's6:consolidated-team',
+        id: 'verifier',
+        message: `Verifier template must pin default_model to 'gemini-4-neon' (got ${JSON.stringify(verifier.defaultModel ?? null)}).`,
+      });
+    }
+
+    const po = rustTemplateMap.get('product-owner');
+    if (po) {
+      if (po.proactivePosture !== 'on_demand') {
+        errors.push({
+          code: 'product-owner-must-be-reactive',
+          severity: 'error',
+          scope: 's6:consolidated-team',
+          id: 'product-owner',
+          message: `Product Owner must have proactive_posture 'on_demand' (got '${po.proactivePosture}').`,
+        });
+      }
+      if ((po.suggestedRoutines || []).some((r) => r.defaultEnabled)) {
+        errors.push({
+          code: 'product-owner-has-active-starter-routines',
+          severity: 'error',
+          scope: 's6:consolidated-team',
+          id: 'product-owner',
+          message: `Product Owner must not ship enabled overlapping starter routines.`,
+        });
+      }
+    }
+
+    const argos = rustTemplateMap.get('argos');
+    if (argos) {
+      const argosRoutineIds = new Set((argos.suggestedRoutines || []).map((r) => r.id));
+      for (const expectedRoutineId of [
+        'argos-heartbeat',
+        'argos-morning-brief',
+        'argos-evening-brief',
+      ]) {
+        if (!argosRoutineIds.has(expectedRoutineId)) {
+          errors.push({
+            code: 'argos-missing-consolidated-routine',
+            severity: 'error',
+            scope: 's6:consolidated-team',
+            id: `argos/${expectedRoutineId}`,
+            message: `Argos template is missing consolidated starter routine '${expectedRoutineId}'.`,
+          });
+        }
+      }
+    }
+  }
+
   return {
     ok: errors.length === 0,
     stats: {
@@ -1815,6 +2062,7 @@ export function verifyAgentContractsWorkspace(repoRoot = REPO_ROOT, options = {}
     tsSkills: tsCatalog.skills,
     tsTemplates: tsCatalog.templates,
     agentPresetsSource: tsPresetsSrc,
+    requireConsolidatedTeam: true,
   });
 
   if (rustSkills.length === 0) {

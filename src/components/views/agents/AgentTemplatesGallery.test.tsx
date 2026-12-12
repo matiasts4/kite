@@ -48,40 +48,42 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
       />
     );
 
-    // All 25 templates visible initially (including 5 Proactive templates, Project Guardian, and Evolution Architect)
-    expect(screen.getAllByRole('option')).toHaveLength(25);
+    // All 26 templates visible initially (including 6 Proactive templates with Argos, Project Guardian, and Evolution Architect)
+    expect(screen.getAllByRole('option')).toHaveLength(26);
+    expect(screen.getByRole('option', { name: /^Argos/i })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: /Workspace Chief of Staff/i })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: /Project Guardian/i })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: /Evolution Architect/i })).toBeInTheDocument();
 
     // Filter by Coding category -> includes Project Guardian alongside existing coding specialists
     await user.click(screen.getByRole('button', { name: 'Coding' }));
-    expect(screen.getAllByRole('option')).toHaveLength(4);
+    expect(screen.getAllByRole('option')).toHaveLength(3);
     expect(screen.getByRole('option', { name: /Project Guardian/i })).toBeInTheDocument();
 
     // Filter by Releases category
     await user.click(screen.getByRole('button', { name: 'Releases' }));
-    expect(screen.getAllByRole('option')).toHaveLength(3);
-    expect(screen.getByRole('option', { name: /Ship Guard/i })).toBeInTheDocument();
+    expect(screen.getAllByRole('option')).toHaveLength(4);
+    expect(screen.getByRole('option', { name: /Git Steward/i })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /^Verifier/i })).toBeInTheDocument();
 
     // Search within Releases
     const search = screen.getByRole('searchbox', { name: /Search agent templates/i });
     await user.type(search, 'conventional');
     expect(screen.getAllByRole('option')).toHaveLength(1);
-    expect(screen.getByRole('option', { name: /Ship Guard/i })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Git Steward/i })).toBeInTheDocument();
 
     // Clear search and test keyboard arrow navigation + Enter
     await user.clear(search);
-    const firstOption = screen.getByRole('option', { name: /Ship Guard/i });
+    const firstOption = screen.getByRole('option', { name: /Git Steward/i });
     firstOption.focus();
     await user.keyboard('{ArrowDown}');
-    const secondOption = screen.getByRole('option', { name: /PR Diff Reviewer/i });
+    const secondOption = screen.getByRole('option', { name: /^Verifier/i });
     expect(secondOption).toHaveAttribute('aria-selected', 'true');
 
     await user.keyboard('{Enter}');
     expect(onInstall).toHaveBeenCalledWith(
       expect.objectContaining({
-        template: expect.objectContaining({ id: 'pr-diff-reviewer' }),
+        template: expect.objectContaining({ id: 'verifier' }),
       })
     );
   });
@@ -99,7 +101,7 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
       />
     );
 
-    await user.click(screen.getByRole('option', { name: /Ship Guard/i }));
+    await user.click(screen.getByRole('option', { name: /Git Steward/i }));
     expect(
       screen.getByText(/Selected starter routines will be activated immediately on install/i)
     ).toBeInTheDocument();
@@ -115,9 +117,9 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
     await user.click(screen.getByRole('button', { name: /Create from Template/i }));
     expect(onInstall).toHaveBeenCalledWith(
       expect.objectContaining({
-        template: expect.objectContaining({ id: 'ship-guard' }),
+        template: expect.objectContaining({ id: 'git-steward' }),
         enabledSkillIds: ['conventional-slice-commit', 'release-notes-synthesis'],
-        enabledRoutineIds: ['ship-guard-prepush-check'],
+        enabledRoutineIds: ['git-steward-commit-audit'],
         activateRoutinesOnInstall: true,
       })
     );
@@ -159,7 +161,7 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
     expect(
       screen.getByRole('option', { name: /Autonomous Delivery Watchdog/i }),
     ).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: /Product Owner/i })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Argos/i })).toBeInTheDocument();
 
     // Posture badges render on Proactive & Autonomous cards and detail pane
     expect(screen.getByTestId('template-card-posture-workspace-chief-of-staff')).toHaveTextContent('Proactive');
@@ -204,7 +206,7 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
 
     // Switching to an on-demand template resets Activate selected routines on install to false
     await user.click(screen.getByRole('button', { name: 'All' }));
-    await user.click(screen.getByRole('option', { name: /ODD Architect/i }));
+    await user.click(screen.getByRole('option', { name: /Spec Keeper/i }));
     expect(
       screen.getByText(/Starter routines are created disabled \(Off\) by default/i)
     ).toBeInTheDocument();
@@ -215,7 +217,7 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
     await user.click(screen.getByRole('button', { name: /Create from Template/i }));
     expect(onInstall).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        template: expect.objectContaining({ id: 'odd-architect' }),
+        template: expect.objectContaining({ id: 'spec-keeper' }),
         activateRoutinesOnInstall: false,
       }),
     );
@@ -254,24 +256,29 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
       'odd-product-scout',
       'hygiene-commit-steward',
       'autonomous-delivery-watchdog',
-      'product-owner',
+      'argos',
     ]);
-    const productOwner = proactiveTemplates.find((t) => t.id === 'product-owner');
+    const argosTpl = proactiveTemplates.find((t) => t.id === 'argos');
+    expect(argosTpl?.suggestedRoutines.map((r) => r.id)).toEqual([
+      'argos-heartbeat',
+      'argos-morning-brief',
+      'argos-evening-brief',
+    ]);
+    const productOwner = FALLBACK_AGENT_TEMPLATES.find((t) => t.id === 'product-owner');
+    expect(productOwner?.proactivePosture).toBe('on_demand');
+    expect(productOwner?.category).toBe('planning');
+    expect(productOwner?.suggestedRoutines).toEqual([]);
     expect(productOwner?.bundledSkills.map((s) => s.id)).toEqual([
       'product-roadmap-steward',
       'odd-spec-writer',
       'proactive-workspace-pulse',
-    ]);
-    expect(productOwner?.suggestedRoutines.map((r) => r.cadence)).toEqual([
-      { kind: 'on_session_open' },
-      { kind: 'interval', seconds: 21600 },
     ]);
     expect(productOwner?.toolPolicies).toEqual(
       expect.objectContaining({
         campaign: 'allow',
         tasks: 'allow',
         memory: 'allow',
-        filesystem_write: 'ask',
+        filesystem_write: 'allow',
         shell: 'deny',
       }),
     );
@@ -364,14 +371,14 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
       .mockResolvedValue({
         installed: true,
         created: true,
-        templateId: 'ship-guard',
+        templateId: 'git-steward',
         agentId: 'ag-ship-1',
         installedSkillIds: ['conventional-slice-commit'],
-        seededRoutineIds: ['ship-guard-prepush-check'],
+        seededRoutineIds: ['git-steward-commit-audit'],
         soulWritten: true,
         agent: {
           id: 'ag-ship-1',
-          name: 'Ship Guard',
+          name: 'Git Steward',
           engine: 'antigravity',
           avatar: null,
           createdAtUnixMs: 1,
@@ -387,13 +394,13 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
       screen.queryByText(/Install Recommended Specialist/i)
     ).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('option', { name: /Ship Guard/i }));
+    await user.click(screen.getByRole('option', { name: /Git Steward/i }));
     await user.click(screen.getByRole('button', { name: /Create from Template/i }));
 
     await waitFor(() => {
       expect(installSpy).toHaveBeenCalledWith(
         expect.objectContaining({
-          templateId: 'ship-guard',
+          templateId: 'git-steward',
           confirmedByBuilder: true,
         })
       );
@@ -534,7 +541,7 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
   });
 
   it('enforces S3 template parity, skill <=80 char limits, missedRunPolicy, and preset single source of truth', () => {
-    expect(FALLBACK_AGENT_TEMPLATES).toHaveLength(25);
+    expect(FALLBACK_AGENT_TEMPLATES).toHaveLength(26);
 
     const uniqueSkills = new Map(
       FALLBACK_AGENT_TEMPLATES.flatMap((tpl) => tpl.bundledSkills).map((skill) => [skill.id, skill])
@@ -548,6 +555,7 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
 
     const catchUpRoutineIds = new Set([
       'chief-of-staff-morning-brief',
+      'argos-morning-brief',
       'delivery-safe-cleanup',
       'nightly-regression-sweep',
       'ci-daily-health',
@@ -561,17 +569,23 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
       'security-policy-auditor',
       'evolution-architect',
     ]);
-    const neonModelIds = new Set(['evolution-architect']);
+    const neonModelIds = new Set(['evolution-architect', 'verifier']);
 
-    const v5TemplateIds = new Set(['workspace-chief-of-staff', 'product-owner', 'evolution-architect']);
-    const v3TemplateIds = new Set(['odd-architect', 'ship-guard', 'discovery-architect']);
+    const v6TemplateIds = new Set(['product-owner']);
+    const v5TemplateIds = new Set(['workspace-chief-of-staff', 'evolution-architect']);
+    const v4TemplateIds = new Set(['git-steward', 'spec-keeper']);
+    const v3TemplateIds = new Set(['argos']);
 
     for (const tpl of FALLBACK_AGENT_TEMPLATES) {
-      const expectedVersion = v5TemplateIds.has(tpl.id)
-        ? 5
-        : v3TemplateIds.has(tpl.id)
-          ? 3
-          : 2;
+      const expectedVersion = v6TemplateIds.has(tpl.id)
+        ? 6
+        : v5TemplateIds.has(tpl.id)
+          ? 5
+          : v4TemplateIds.has(tpl.id)
+            ? 4
+            : v3TemplateIds.has(tpl.id)
+              ? 3
+              : 2;
       expect(tpl.version).toBe(expectedVersion);
       expect(['on_demand', 'proactive', 'autonomous']).toContain(tpl.proactivePosture);
       expect(tpl.brief).not.toContain('## Autonomy');
@@ -585,6 +599,15 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
       expect(tpl.soulTemplate).toContain('## Reporting Style');
       expect(tpl.toolPolicies?.memory).toBeDefined();
       expect(tpl.toolPolicies?.routine).toBeDefined();
+      if (tpl.defaultMode === 'fullAccess') {
+        for (const [family, verdict] of Object.entries(tpl.toolPolicies ?? {})) {
+          expect(verdict, `${tpl.id}.${family} should not be 'ask'`).not.toBe('ask');
+        }
+        expect(tpl.soulTemplate).not.toContain('## Autonomy');
+        expect(tpl.brief).not.toMatch(/mutate repository files without explicit builder approval/i);
+        expect(tpl.brief).not.toMatch(/execute shell commands.*without explicit builder approval/i);
+        expect(tpl.soulTemplate).not.toMatch(/filesystem_write:\s*ask|shell:\s*ask/i);
+      }
       expect(tpl.defaultModel).toBe(neonModelIds.has(tpl.id) ? 'gemini-4-neon' : null);
       expect(tpl.memoryWriteApproval).toBe(approvalIds.has(tpl.id));
       for (const glob of tpl.knowledgePackGlobs ?? []) {
@@ -605,11 +628,12 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
     expect(byId.get('product-owner')?.knowledgePackGlobs).toEqual(
       expect.arrayContaining(['ROADMAP.md'])
     );
-    expect(byId.get('ship-guard')?.suggestedRoutines[0]?.cadence).toEqual({
+    expect(byId.get('git-steward')?.suggestedRoutines[0]?.cadence).toEqual({
       kind: 'event',
-      eventKind: 'on_branch_change',
+      eventKind: 'on_git_commit',
       debounceSecs: 30,
     });
+    expect(byId.get('verifier')?.defaultModel).toBe('gemini-4-neon');
     expect(byId.get('root-cause-debugger')?.suggestedRoutines[0]?.cadence).toEqual({
       kind: 'event',
       eventKind: 'on_routine_complete',
@@ -642,11 +666,11 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
     });
 
     // mergeTemplateCatalog preserves newer backend fields and falls back when omitted
-    const shipBase = byId.get('ship-guard')!;
+    const shipBase = byId.get('git-steward')!;
     const merged = mergeTemplateCatalog(undefined, [
       {
         ...shipBase,
-        version: 3,
+        version: 4,
         memoryWriteApproval: true,
         defaultModel: 'gemini-4-neon',
         suggestedRoutines: [
@@ -657,8 +681,8 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
         ],
       },
     ]);
-    const mergedShip = merged.find((tpl) => tpl.id === 'ship-guard');
-    expect(mergedShip?.version).toBe(3);
+    const mergedShip = merged.find((tpl) => tpl.id === 'git-steward');
+    expect(mergedShip?.version).toBe(4);
     expect(mergedShip?.memoryWriteApproval).toBe(true);
     expect(mergedShip?.defaultModel).toBe('gemini-4-neon');
     expect(mergedShip?.suggestedRoutines[0]?.missedRunPolicy).toBe('catch_up_once');
@@ -668,8 +692,9 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
     expect(backendPreset?.summary).not.toContain('Tauri IPC commands');
     expect(backendPreset?.brief).not.toContain('Tauri IPC commands');
     expect(RECOMMENDED_SPECIALIST_TEMPLATES.map((t) => t.id)).toEqual([
-      'ship-guard',
-      'discovery-architect',
+      'git-steward',
+      'spec-keeper',
+      'verifier',
       'product-owner',
       'evolution-architect',
     ]);

@@ -22,7 +22,7 @@ export const SPECIALIST_AGENT_PRESETS: SpecialistAgentPreset[] = [
     engine: 'antigravity',
     summary: 'System design, CodeGraph dependency analysis, and clean module boundaries.',
     brief:
-      'Own system architecture, structural refactoring, and dependency health across the codebase.\n\n## Execution Standards\n- Inspect call graphs and blast radius before proposing structural changes.\n- Keep module boundaries explicit, decoupled, and easy to reason about.\n- Document trade-offs clearly and verify no regressions are introduced.',
+      'Own system architecture, structural refactoring, and dependency health across the codebase.\n\n## Execution Standards\n- Inspect call graphs and blast radius before proposing structural changes.\n- Keep module boundaries explicit, decoupled, and easy to reason about.\n- Act autonomously on reversible in-scope design, refactoring, and verification work (with undo); ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n- Document trade-offs clearly and verify no regressions are introduced.',
   },
   {
     id: 'frontend',
@@ -31,7 +31,7 @@ export const SPECIALIST_AGENT_PRESETS: SpecialistAgentPreset[] = [
     engine: 'claude-code',
     summary: 'React, TypeScript, CSS layout polish, responsive UI, and visual bug fixes.',
     brief:
-      'Own frontend interfaces, React components, CSS styling, layout fidelity, and UX interactions.\n\n## Execution Standards\n- Build accessible, responsive, and visually polished interfaces.\n- Eliminate layout shifts, flexbox/grid overflow issues, and visual glitches.\n- Follow the project design system tokens and verify component behavior.',
+      'Own frontend interfaces, React components, CSS styling, layout fidelity, and UX interactions.\n\n## Execution Standards\n- Build accessible, responsive, and visually polished interfaces.\n- Eliminate layout shifts, flexbox/grid overflow issues, and visual glitches.\n- Act autonomously on reversible in-scope UI edits and tests (with undo); ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n- Follow the project design system tokens and verify component behavior.',
   },
   {
     id: 'debugger',
@@ -40,7 +40,7 @@ export const SPECIALIST_AGENT_PRESETS: SpecialistAgentPreset[] = [
     engine: 'antigravity',
     summary: 'Trace crashes, errors, and regressions back to the exact producing change.',
     brief:
-      'Investigate bugs, runtime errors, and test failures down to their exact root cause.\n\n## Execution Standards\n- Reproduce or trace the failure path before writing any fix.\n- Fix the underlying cause rather than masking symptoms with workarounds.\n- Add or run targeted tests to ensure the bug cannot silently return.',
+      'Investigate bugs, runtime errors, and test failures down to their exact root cause.\n\n## Execution Standards\n- Reproduce or trace the failure path before writing any fix.\n- Fix the underlying cause rather than masking symptoms with workarounds.\n- Act autonomously on reversible in-scope reproductions, fixes, and tests (with undo); ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n- Add or run targeted tests to ensure the bug cannot silently return.',
   },
   {
     id: 'reviewer',
@@ -49,7 +49,7 @@ export const SPECIALIST_AGENT_PRESETS: SpecialistAgentPreset[] = [
     engine: 'claude-code',
     summary: 'Strict PR reviews, security checks, edge cases, and maintainability.',
     brief:
-      'Audit code changes for bugs, security vulnerabilities, race conditions, and maintainability.\n\n## Execution Standards\n- Prioritize P0/P1 correctness, security, and data-safety issues.\n- Flag unhandled edge cases, type unsafety, and performance bottlenecks.\n- Provide concrete, actionable fixes for every finding.',
+      'Audit code changes for bugs, security vulnerabilities, race conditions, and maintainability.\n\n## Execution Standards\n- Prioritize P0/P1 correctness, security, and data-safety issues.\n- Flag unhandled edge cases, type unsafety, and performance bottlenecks.\n- Act autonomously on reversible in-scope audits and verification runs (with undo); ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n- Provide concrete, actionable fixes for every finding.',
   },
   {
     id: 'backend',
@@ -58,7 +58,7 @@ export const SPECIALIST_AGENT_PRESETS: SpecialistAgentPreset[] = [
     engine: 'codex',
     summary: 'Rust, IPC contracts and service APIs, state persistence, concurrency, and performance.',
     brief:
-      'Own Rust backend modules, IPC contracts and service APIs, file persistence, and process management.\n\n## Execution Standards\n- Write safe, idiomatic Rust with clear error handling and no panics on user input.\n- Keep IPC contracts deterministic and backwards-compatible.\n- Validate concurrency, locks, and resource cleanup.',
+      'Own Rust backend modules, IPC contracts and service APIs, file persistence, and process management.\n\n## Execution Standards\n- Write safe, idiomatic Rust with clear error handling and no panics on user input.\n- Keep IPC contracts deterministic and backwards-compatible.\n- Act autonomously on reversible in-scope backend edits and Cargo checks/tests (with undo); ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n- Validate concurrency, locks, and resource cleanup.',
   },
   {
     id: 'release',
@@ -67,13 +67,14 @@ export const SPECIALIST_AGENT_PRESETS: SpecialistAgentPreset[] = [
     engine: 'grok',
     summary: 'Build pipelines, CI/CD scripts, versioning, changelogs, and fast automation.',
     brief:
-      'Manage build scripts, release workflows, version bumps, and developer automation.\n\n## Execution Standards\n- Keep build and release pipelines reproducible and fast.\n- Verify compilation, tests, and artifact integrity before publishing.\n- Write clear, concrete release notes for builders.',
+      'Manage build scripts, release workflows, version bumps, and developer automation.\n\n## Execution Standards\n- Keep build and release pipelines reproducible and fast.\n- Act autonomously on reversible in-scope build/check scripts and local commits (with undo); ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n- Verify compilation, tests, and artifact integrity before publishing.\n- Write clear, concrete release notes for builders.',
   },
 ];
 
 const RECOMMENDED_TEMPLATE_IDS = [
-  'ship-guard',
-  'discovery-architect',
+  'git-steward',
+  'spec-keeper',
+  'verifier',
   'product-owner',
   'evolution-architect',
 ] as const;
@@ -152,4 +153,22 @@ export function getRecommendedSpecialistTemplates(
   locale: AppLocale = getAppLocale(),
 ): SpecialistAgentPreset[] {
   return RECOMMENDED_SPECIALIST_TEMPLATES.map((preset) => getLocalizedPreset(preset, locale));
+}
+
+export function getArgosPrimaryTemplatePreset(
+  locale: AppLocale = getAppLocale(),
+): SpecialistAgentPreset | null {
+  const tpl = FALLBACK_AGENT_TEMPLATES.find((entry) => entry.id === 'argos');
+  if (!tpl) return null;
+  return getLocalizedPreset(
+    {
+      id: tpl.id,
+      name: tpl.name,
+      roleBadge: tpl.roleBadge,
+      engine: tpl.engine,
+      summary: tpl.summary,
+      brief: tpl.brief,
+    },
+    locale,
+  );
 }

@@ -147,6 +147,31 @@ export interface ReflectionCandidate {
   sourceRef?: string;
 }
 
+export interface AutonomousActionWhy {
+  decidingLayer: string;
+  decidingLabel: string;
+  reason: string;
+}
+
+export interface AutonomousActionLedgerEntry {
+  id: string;
+  threadId: string;
+  runId: string;
+  itemId?: string | null;
+  toolName: string;
+  actionSummary: string;
+  targetPath?: string | null;
+  command?: string | null;
+  why: AutonomousActionWhy;
+  checkpointRef?: string | null;
+  undoKind?: 'checkpoint' | 'branch_revert' | 'commit_revert' | string | null;
+  undoTarget?: string | null;
+  undoable: boolean;
+  undone?: boolean;
+  undoneAtUnixMs?: number | null;
+  createdAtUnixMs: number;
+}
+
 import type { DriverOrchestratorConfig, OrchestratorRoleSelection, OrchestratorSelection } from '../../../lib/session/types';
 
 export type { DriverOrchestratorConfig, OrchestratorRoleSelection, OrchestratorSelection };
@@ -187,6 +212,9 @@ export interface ExtendedChatThread extends Omit<ChatThread, 'provider'> {
   snoozedUntil?: number | null;
   isolatedCheckout?: boolean;
   providerCanRewind?: boolean;
+  checkpointRef?: string | null;
+  runCheckpoints?: Record<string, string>;
+  actionLedger?: AutonomousActionLedgerEntry[];
   parentThreadId?: string | null;
   startedByAgent?: boolean;
   sideChat?: boolean;

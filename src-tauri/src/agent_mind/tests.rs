@@ -3444,4 +3444,69 @@ use std::time::{SystemTime, UNIX_EPOCH};
         let _ = fs::remove_dir_all(&ws_new_dir);
     }
 
+    #[test]
+    fn compile_envelope_includes_bounded_brief_mandates_and_reminders_sections_cache_friendly() {
+        let root = TempRoot::new();
+        let app_data = root.0.join("appdata");
+        let mind_root = app_data.join("agents");
+        let db_path = app_data.join("kite.sqlite");
+        fs::create_dir_all(&mind_root).unwrap();
+
+        let argos_id = crate::agents::ARGOS_PRIMARY_AGENT_ID;
+        fs::create_dir_all(mind_root.join(argos_id)).unwrap();
+
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        crate::mandates::ensure_mandates_schema(&conn).unwrap();
+        let long_scope = "Scope detail ".repeat(80);
+        let m = crate::mandates::create_builder_mandate_with_conn(
+            &conn,
+            crate::mandates::CreateMandateInput {
+                title: "Consolidate team routines".to_string(),
+                scope: long_scope,
+                worktree_branch: Some("mandate/consolidate-s6".to_string()),
+                ..Default::default()
+            },
+            1_700_000_000_000,
+        )
+        .unwrap();
+        drop(conn);
+
+        crate::background_tasks::create_time_reminder_at(
+            &db_path,
+            "thread-argos",
+            Some(argos_id),
+            "Verify release gate",
+            Some("Run verify:gate before merge"),
+            1_700_000_060_000,
+            Some("digest"),
+        )
+        .unwrap();
+
+        let env = crate::agent_mind::memory::compile_snapshot_envelope_with_turn_context_at(
+            &mind_root,
+            argos_id,
+            "Primary System Coordinator",
+            "Keep briefs crisp.",
+            "Builder prefers Spanish chat.",
+            &[],
+            &[],
+            &[],
+            &app_data,
+            Some(1),
+        );
+
+        assert!(env.stable_prefix.contains("## Argos Single-Voice Brief Protocol"));
+        assert_eq!(env.footprint.volatile_findings, 0, "brief section in stable_prefix must stay cache-friendly");
+        assert!(env.volatile_suffix.contains("## Active Mandates & Work Lanes"));
+        assert!(env.volatile_suffix.contains(&m.title));
+        assert!(env.volatile_suffix.contains("mandate/consolidate-s6"));
+        assert!(env.volatile_suffix.contains("## Reactive Reminders"));
+        assert!(env.volatile_suffix.contains("Verify release gate"));
+        assert!(env.footprint.mandates_chars > 0);
+        assert!(env.footprint.mandates_chars <= crate::agent_mind::types::MANDATES_PROMPT_MAX_CHARS);
+        assert!(env.footprint.reminders_chars > 0);
+        assert!(env.footprint.reminders_chars <= crate::agent_mind::types::REMINDERS_PROMPT_MAX_CHARS);
+    }
+
+
 

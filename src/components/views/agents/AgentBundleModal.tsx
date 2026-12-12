@@ -13,7 +13,13 @@ export interface AgentBundleModalProps {
   onImported?: () => void;
 }
 
-const RECOMMENDED_IDS = new Set(['ship-guard', 'discovery-architect']);
+const RECOMMENDED_IDS = new Set([
+  'git-steward',
+  'spec-keeper',
+  'verifier',
+  'ship-guard',
+  'discovery-architect',
+]);
 
 export const AgentBundleModal: React.FC<AgentBundleModalProps> = ({
   isOpen,

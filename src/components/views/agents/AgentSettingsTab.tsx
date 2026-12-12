@@ -7,7 +7,7 @@ import type { AvatarChoice } from '../../AgentAvatar';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { AgentAvatarCustomizer } from './AgentAvatarCustomizer';
 import { isPlaceResolved, matchWorkspaceForPlace } from './agentWorkspace';
-import type { DryRunEvalReport } from './types';
+import { isArgosPrimaryAgent, type DryRunEvalReport } from './types';
 import {
   BrandLogo,
   TEAMMATE_ENGINE_IDS,
@@ -396,15 +396,28 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
     }
   };
 
+  const isPrimaryAgent =
+    isArgosPrimaryAgent({
+      id: resolvedAgentId || agentId,
+      isPrimary: Boolean(settingsDraft.isPrimary),
+    }) || Boolean(settingsDraft.nonDeletable);
+
   const handleDelete = async () => {
-    if (readOnly || saving || deleting) return;
+    if (readOnly || saving || deleting || isPrimaryAgent) return;
     setDeleting(true);
     setDeleteError(null);
     try {
       if (onDeleteAgent) {
         await onDeleteAgent();
       } else if (resolvedAgentId) {
-        await invokeCommand('delete_agent_profile', { agentId: resolvedAgentId });
+        const res = await invokeCommand<{ deleted?: boolean; error?: string } | null>(
+          'delete_agent_profile',
+          { agentId: resolvedAgentId },
+        );
+        if (res && res.deleted === false) {
+          setDeleteError(res.error || t('deleteProfileFailed'));
+          return;
+        }
       }
       window.dispatchEvent(new CustomEvent('kite:agent-deleted', { detail: { agentId: resolvedAgentId } }));
       window.dispatchEvent(new CustomEvent('kite:agents-changed'));
@@ -1093,27 +1106,35 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
           {/* Delete */}
           <section className="agent-setting-group">
             <h2 className="agent-setting-label">{t('deleteHeading')}</h2>
-            <button
-              type="button"
-              className="secondary-button action-button--row agent-settings__delete"
-              disabled={readOnly || saving || deleting}
-              onClick={() => void handleDelete()}
-              title={t('deleteAgentTitle', {
-                name: settingsDraft.name || t('thisAgentFallback'),
-              })}
-            >
-              <span aria-hidden="true" className="action-button__icon">
-                <TrashIcon size={14} />
-              </span>
-              {deleting
-                ? t('deleteAgentWaiting')
-                : t('deleteAgentButton', {
-                    name: settingsDraft.name || t('deleteAgentFallback'),
+            {isPrimaryAgent ? (
+              <p className="agent-setting-hint" data-testid="agent-primary-protected-notice">
+                Primary system agent — Argos stays pinned across voice and chat and cannot be deleted.
+              </p>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="secondary-button action-button--row agent-settings__delete"
+                  disabled={readOnly || saving || deleting}
+                  onClick={() => void handleDelete()}
+                  title={t('deleteAgentTitle', {
+                    name: settingsDraft.name || t('thisAgentFallback'),
                   })}
-            </button>
-            <p className="agent-setting-hint">
-              {t('deleteAgentHint')}
-            </p>
+                >
+                  <span aria-hidden="true" className="action-button__icon">
+                    <TrashIcon size={14} />
+                  </span>
+                  {deleting
+                    ? t('deleteAgentWaiting')
+                    : t('deleteAgentButton', {
+                        name: settingsDraft.name || t('deleteAgentFallback'),
+                      })}
+                </button>
+                <p className="agent-setting-hint">
+                  {t('deleteAgentHint')}
+                </p>
+              </>
+            )}
           </section>
         </div>
       </div>

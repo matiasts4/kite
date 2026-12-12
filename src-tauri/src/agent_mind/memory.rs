@@ -5,8 +5,9 @@ use crate::agent_mind::skills::{
 };
 use crate::agent_mind::types::{
     AgentMindError, CompiledAgentEnvelope, PromptFootprint, PromptSectionFootprint, TextRecord,
-    MAX_INLINE_SKILL_CHARS, MEMORY_BYTE_LIMIT, MEMORY_CHAR_BUDGET, PROMPT_MEMORY_DISPLAY_BUDGET,
-    PROMPT_USER_DISPLAY_BUDGET, SKILL_INDEX_DESC_MAX_CHARS, USER_CHAR_BUDGET,
+    MANDATES_PROMPT_MAX_CHARS, MAX_INLINE_SKILL_CHARS, MEMORY_BYTE_LIMIT, MEMORY_CHAR_BUDGET,
+    PROMPT_MEMORY_DISPLAY_BUDGET, PROMPT_USER_DISPLAY_BUDGET, REMINDERS_PROMPT_MAX_CHARS,
+    SKILL_INDEX_DESC_MAX_CHARS, USER_CHAR_BUDGET,
 };
 use crate::agent_mind::utils::{
     agents_root, empty_revision, ensure_agent_id, get_agent_home_dir,
@@ -1941,6 +1942,17 @@ fn compile_snapshot_envelope_with_options_at(
     });
     stable_prefix.push_str(watch_block);
 
+    let brief_protocol = render_brief_protocol_section(agent_id);
+    if !brief_protocol.is_empty() {
+        sections.push(PromptSectionFootprint {
+            id: "brief-protocol".to_string(),
+            label: "Argos single-voice brief protocol".to_string(),
+            chars: brief_protocol.chars().count(),
+            layer: "stable".to_string(),
+        });
+        stable_prefix.push_str(&brief_protocol);
+    }
+
     // === Volatile Suffix (strictly placed after PromptCacheBoundary) ===
     let mut volatile_suffix = String::new();
 
@@ -1965,6 +1977,30 @@ fn compile_snapshot_envelope_with_options_at(
             layer: "volatile".to_string(),
         });
         volatile_suffix.push_str(&pending_suggestions_hygiene);
+    }
+
+    let mandates_block = render_mandates_section_at(root, 5, MANDATES_PROMPT_MAX_CHARS);
+    let mandates_chars = mandates_block.chars().count();
+    if !mandates_block.is_empty() {
+        sections.push(PromptSectionFootprint {
+            id: "active-mandates".to_string(),
+            label: "Active mandates & work lanes".to_string(),
+            chars: mandates_chars,
+            layer: "volatile".to_string(),
+        });
+        volatile_suffix.push_str(&mandates_block);
+    }
+
+    let reminders_block = render_reminders_section_at(root, 6, REMINDERS_PROMPT_MAX_CHARS);
+    let reminders_chars = reminders_block.chars().count();
+    if !reminders_block.is_empty() {
+        sections.push(PromptSectionFootprint {
+            id: "reactive-reminders".to_string(),
+            label: "Reactive reminders".to_string(),
+            chars: reminders_chars,
+            layer: "volatile".to_string(),
+        });
+        volatile_suffix.push_str(&reminders_block);
     }
 
     let skill_deltas = if consume_skill_deltas {
@@ -2047,6 +2083,8 @@ fn compile_snapshot_envelope_with_options_at(
         guardrails_chars,
         project_memory_chars,
         indexed_project_records,
+        mandates_chars,
+        reminders_chars,
         skill_count,
         inlined_skill_count,
         volatile_findings,
@@ -2688,6 +2726,172 @@ pub(crate) fn render_repo_env_facts_section_with_store(
         return String::new();
     }
     block
+}
+
+fn clip_prompt_section_chars(mut text: String, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    if text.chars().count() <= max_chars {
+        return text;
+    }
+    let keep = max_chars.saturating_sub(4);
+    text = text.chars().take(keep).collect();
+    if !text.ends_with('\n') {
+        text.push_str("...\n");
+    }
+    text
+}
+
+pub(crate) fn render_brief_protocol_section(agent_id: &str) -> String {
+    if crate::agents::is_argos_primary_agent_id(agent_id) {
+        "## Argos Single-Voice Brief Protocol\n\n\
+        - You are the single proactive voice to the builder across chat, voice, and companion bar.\n\
+        - Consolidate per-agent completions, ready-to-review mandate branches, batched `Needs You` decisions, pending items, and spend into concise morning/evening briefs.\n\
+        - Respect notification tiers (`silent` = ledger only, `digest` = brief, `now` = push) and return `HEARTBEAT_OK` silently when nothing actionable changed.\n\n"
+            .to_string()
+    } else {
+        "## Single-Voice Brief Routing\n\n\
+        - Argos is the single proactive voice to the builder. Route completions, proposals, and `Needs You` escalations to Argos/work items for batching rather than emitting unprompted status chatter.\n\n"
+            .to_string()
+    }
+}
+
+fn resolve_runtime_db_path_for_mind_root(root: &Path) -> Option<PathBuf> {
+    if root.file_name().and_then(|n| n.to_str()) == Some("agents") {
+        if let Some(candidate) = root.parent().map(|p| p.join("kite.sqlite")) {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    if crate::persist::stores_initialized() {
+        let p = crate::persist::db_path();
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+pub(crate) fn render_mandates_section_at(
+    root: &Path,
+    max_entries: usize,
+    max_chars: usize,
+) -> String {
+    if max_entries == 0 || max_chars == 0 {
+        return String::new();
+    }
+    let records = if let Some(db_path) = resolve_runtime_db_path_for_mind_root(root) {
+        match rusqlite::Connection::open(&db_path) {
+            Ok(conn) => {
+                if crate::mandates::ensure_mandates_schema(&conn).is_err() {
+                    return String::new();
+                }
+                crate::mandates::list_mandates_with_conn(&conn, None).unwrap_or_default()
+            }
+            Err(_) => return String::new(),
+        }
+    } else if crate::persist::stores_initialized() {
+        crate::mandates::list_mandates_store(None).unwrap_or_default()
+    } else {
+        return String::new();
+    };
+
+    let active: Vec<_> = records
+        .into_iter()
+        .filter(|m| {
+            matches!(
+                m.status,
+                crate::mandates::MandateStatus::Active
+                    | crate::mandates::MandateStatus::Proposed
+                    | crate::mandates::MandateStatus::Ready
+                    | crate::mandates::MandateStatus::PausedBudget
+            )
+        })
+        .take(max_entries)
+        .collect();
+    if active.is_empty() {
+        return String::new();
+    }
+
+    let mut out = String::from("## Active Mandates & Work Lanes\n\n");
+    for m in active {
+        let branch_part = m
+            .worktree_branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+            .map(|b| format!(", branch: `{b}`"))
+            .unwrap_or_default();
+        let scope_clip = clip_single_line(&m.scope, 100);
+        out.push_str(&format!(
+            "- [{}] **{}** (`{}`{}, spend: {}/{} tok | ${:.2}/${:.2}) — {}\n",
+            m.status.as_str(),
+            clip_single_line(&m.title, 80),
+            m.lane.as_str(),
+            branch_part,
+            m.spent_tokens,
+            m.budget_tokens,
+            m.spent_usd,
+            m.budget_usd,
+            scope_clip,
+        ));
+    }
+    out.push('\n');
+    clip_prompt_section_chars(out, max_chars)
+}
+
+pub(crate) fn render_reminders_section_at(
+    root: &Path,
+    max_entries: usize,
+    max_chars: usize,
+) -> String {
+    if max_entries == 0 || max_chars == 0 {
+        return String::new();
+    }
+    let Some(db_path) = resolve_runtime_db_path_for_mind_root(root) else {
+        return String::new();
+    };
+    let reminders = crate::background_tasks::list_reminders_at(&db_path, None, None)
+        .unwrap_or_default();
+    let active: Vec<_> = reminders
+        .into_iter()
+        .filter(|r| r.status == "pending" || r.status == "triggered")
+        .take(max_entries)
+        .collect();
+    if active.is_empty() {
+        return String::new();
+    }
+
+    let mut out = String::from("## Reactive Reminders\n\n");
+    for r in active {
+        let msg = r
+            .message
+            .as_deref()
+            .map(|m| clip_single_line(m, 90))
+            .filter(|m| !m.is_empty())
+            .map(|m| format!(" — {m}"))
+            .unwrap_or_default();
+        let cond = r
+            .condition_label
+            .as_deref()
+            .map(|c| clip_single_line(c, 50))
+            .filter(|c| !c.is_empty())
+            .map(|c| format!(" ({c})"))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "- [{}/{}, tier: {}] **{}**{}{}\n",
+            r.status,
+            r.kind,
+            r.tier,
+            clip_single_line(&r.title, 80),
+            cond,
+            msg,
+        ));
+    }
+    out.push('\n');
+    clip_prompt_section_chars(out, max_chars)
 }
 
 #[cfg(test)]

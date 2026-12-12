@@ -196,8 +196,40 @@ pub fn seed_workspaces() -> Vec<Workspace> {
     vec![]
 }
 
+pub const ARGOS_PRIMARY_AGENT_ID: &str = "a1111111-1111-4111-8111-111111111111";
+
+pub fn is_argos_primary_agent_id(id: &str) -> bool {
+    id.trim() == ARGOS_PRIMARY_AGENT_ID
+}
+
+pub fn default_argos_primary_agent() -> AgentProfile {
+    AgentProfile {
+        id: ARGOS_PRIMARY_AGENT_ID.into(),
+        name: "Argos".into(),
+        engine: "antigravity".into(),
+        purpose: "Primary system coordinator, voice & thread assistant, and multi-agent orchestrator".into(),
+        brief: "Act as Kite's primary system agent and builder coordinator across threads, subagents, swarms, routines, tasks, and memory.".into(),
+        avatar: None,
+        created_at_unix_ms: 1791770226543,
+        pinned: true,
+        order: 0,
+        memory_budget: Some(2800),
+        reflection_mode: Some("auto".into()),
+        allow_agent_scheduling: Some(true),
+        allow_agent_messaging: Some(true),
+        default_mode: Some("fullAccess".into()),
+        default_plan: None,
+        default_model: None,
+        default_provider_options: vec![],
+        place_display_names: vec![],
+        disabled_plugin_ids: vec![],
+        proactive_posture: Some("proactive".into()),
+    }
+}
+
 pub fn seed_agents() -> Vec<AgentProfile> {
     vec![
+        default_argos_primary_agent(),
         AgentProfile {
             id: "c3333333-3333-4333-8333-333333333333".into(),
             name: "Orion".into(),
@@ -207,7 +239,7 @@ pub fn seed_agents() -> Vec<AgentProfile> {
             avatar: None,
             created_at_unix_ms: 1791770226543,
             pinned: true,
-            order: 0,
+            order: 1,
             memory_budget: Some(2200),
             reflection_mode: Some("ask".into()),
             allow_agent_scheduling: Some(true),
@@ -229,7 +261,7 @@ pub fn seed_agents() -> Vec<AgentProfile> {
             avatar: None,
             created_at_unix_ms: 1791770226543,
             pinned: false,
-            order: 1,
+            order: 2,
             memory_budget: Some(2200),
             reflection_mode: Some("ask".into()),
             allow_agent_scheduling: Some(true),

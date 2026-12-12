@@ -3,6 +3,7 @@
 // so SETH accurately answers "¿qué está haciendo Nova?" and "continúa lo de ayer" across sessions.
 
 import { invokeCommand, isTauriEnvironment } from '../../ipc';
+import { ARGOS_PRIMARY_AGENT_ID } from '../argosIdentity';
 import type { ActionReceipt, TurnContext } from '../contract';
 import { loadOperatorConfig } from '../operatorConfig';
 import { voiceSessionStore, type VoiceTurnRecord } from '../voice/voiceSessionStore';
@@ -38,6 +39,7 @@ export interface SessionMemoryRecord {
 
 export interface WorkspaceEpisodicMemory {
   workspaceId: string;
+  primaryAgentId?: string;
   delegations: DelegationRecord[];
   sessions: SessionMemoryRecord[];
 }
@@ -53,7 +55,7 @@ function normalizeWorkspaceKey(workspaceId?: string | null): string {
 }
 
 function emptyMemory(workspaceId: string): WorkspaceEpisodicMemory {
-  return { workspaceId, delegations: [], sessions: [] };
+  return { workspaceId, primaryAgentId: ARGOS_PRIMARY_AGENT_ID, delegations: [], sessions: [] };
 }
 
 function readLocalMemory(wsKey: string): WorkspaceEpisodicMemory {
@@ -64,6 +66,10 @@ function readLocalMemory(wsKey: string): WorkspaceEpisodicMemory {
     const parsed = JSON.parse(raw) as Partial<WorkspaceEpisodicMemory>;
     return {
       workspaceId: wsKey,
+      primaryAgentId:
+        typeof parsed.primaryAgentId === 'string' && parsed.primaryAgentId.trim()
+          ? parsed.primaryAgentId
+          : ARGOS_PRIMARY_AGENT_ID,
       delegations: Array.isArray(parsed.delegations) ? parsed.delegations : [],
       sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
     };
@@ -95,6 +101,10 @@ export async function loadWorkspaceEpisodicMemory(
       if (res && typeof res === 'object') {
         loaded = {
           workspaceId: wsKey,
+          primaryAgentId:
+            typeof res.primaryAgentId === 'string' && res.primaryAgentId.trim()
+              ? res.primaryAgentId
+              : ARGOS_PRIMARY_AGENT_ID,
           delegations: Array.isArray(res.delegations) ? res.delegations : [],
           sessions: Array.isArray(res.sessions) ? res.sessions : [],
         };
@@ -126,6 +136,7 @@ async function persistWorkspaceEpisodicMemory(
 ): Promise<void> {
   const bounded: WorkspaceEpisodicMemory = {
     workspaceId: wsKey,
+    primaryAgentId: mem.primaryAgentId || ARGOS_PRIMARY_AGENT_ID,
     delegations: mem.delegations.slice(-MAX_DELEGATIONS_PER_WS),
     sessions: mem.sessions.slice(-MAX_SESSIONS_PER_WS),
   };

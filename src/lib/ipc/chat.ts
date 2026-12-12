@@ -547,6 +547,26 @@ export async function restoreThreadCheckpoint(
   return invokeCommand('restore_thread_checkpoint', { threadId });
 }
 
+export interface UndoAutonomousActionResult {
+  restored: boolean;
+  thread?: ExtendedChatThread | null;
+  undoneEntryId?: string | null;
+  checkpointRef?: string | null;
+  error: string | null;
+}
+
+export async function undoAutonomousAction(
+  threadId: string,
+  entryId?: string | null,
+  checkpointRef?: string | null
+): Promise<UndoAutonomousActionResult> {
+  return invokeCommand<UndoAutonomousActionResult>('undo_autonomous_action', {
+    threadId,
+    ...(entryId ? { entryId } : {}),
+    ...(checkpointRef ? { checkpointRef } : {}),
+  });
+}
+
 export async function getThreadSubagentDetail(
   threadId: string,
   subagentId: string

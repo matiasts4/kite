@@ -1581,6 +1581,33 @@ test('verify-agent-contracts rejects hardcoded ## Autonomy in brief, missing mem
   assert.ok(badPresets.errors.some((e) => e.code === 'preset-not-derived-from-catalog'));
 });
 
+test('verify-agent-contracts rejects full-access ask policies and contradictory reversible-approval clauses while allowing D2-only rules', () => {
+  const askPolicyRes = runSyntheticAudit({
+    rustPolicies: `("ctx", "allow"), ("memory", "allow"), ("routine", "allow"), ("shell", "ask"), ("filesystem_write", "ask")`,
+    tsPolicies: `ctx: 'allow', memory: 'allow', routine: 'allow', shell: 'ask', filesystem_write: 'ask'`,
+  });
+  assert.equal(askPolicyRes.ok, false);
+  assert.ok(askPolicyRes.errors.some((e) => e.code === 'template-full-access-ask-policy'));
+  assert.ok(askPolicyRes.errors.some((e) => e.code === 'ts-template-full-access-ask-policy'));
+
+  const charterContradiction = runSyntheticAudit({
+    rustBrief:
+      '## Job\nCoordinate specs.\n\n## Never-List\n- Never execute shell commands or mutate repository files without explicit builder approval.\n',
+  });
+  assert.equal(charterContradiction.ok, false);
+  assert.ok(
+    charterContradiction.errors.some((e) => e.code === 'template-charter-autonomy-contradiction'),
+  );
+
+  const d2Allowed = runSyntheticAudit({
+    rustBrief:
+      '## Job\nCoordinate specs.\n\n## Never-List\n- Never run git push or touch sensitive paths without explicit builder approval.\n',
+    rustPolicies: `("ctx", "allow"), ("memory", "allow"), ("routine", "allow"), ("shell", "allow")`,
+    tsPolicies: `ctx: 'allow', memory: 'allow', routine: 'allow', shell: 'allow'`,
+  });
+  assert.equal(d2Allowed.ok, true, `unexpected errors: ${JSON.stringify(d2Allowed.errors)}`);
+});
+
 test('verify-agent-contracts detects Rust vs TS routine cadence, posture, model, approval, and skill-description mismatches', () => {
   const cadenceMismatch = runSyntheticAudit({ tsCronExpr: '0 18 * * 1-5' });
   assert.equal(cadenceMismatch.ok, false);

@@ -25,6 +25,7 @@ import {
   getNodeStatusLabel,
   isThreadDetailRunning,
 } from './remoteWorkspaceUtils';
+import './remote-workspace.css';
 
 export interface RemoteNodeWorkspaceViewProps {
   nodeId: string;
@@ -134,19 +135,19 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
     return (
       <section
         data-testid="remote-workspace-no-nodes"
-        className="flex-1 min-w-0 min-h-0 flex flex-col items-center justify-center p-6 bg-[var(--pane)] text-[var(--text-primary)] gap-3 text-center"
+        className="remote-ws remote-ws--empty"
       >
-        <div className="w-12 h-12 rounded-card border border-[var(--block-stroke)] bg-[var(--block-fill)] flex items-center justify-center text-[var(--accent)]">
+        <div className="remote-ws__empty-icon remote-ws__empty-icon--accent">
           <Server size={22} aria-hidden="true" />
         </div>
-        <h2 className="text-base font-semibold">{t('noNodesPaired')}</h2>
-        <p className="text-xs text-[var(--text-secondary)] max-w-md">{t('noNodesDescription')}</p>
-        <div className="flex flex-wrap items-center justify-center gap-2 mt-1">
+        <h2 className="remote-ws__empty-title">{t('noNodesPaired')}</h2>
+        <p className="remote-ws__empty-desc">{t('noNodesDescription')}</p>
+        <div className="remote-ws__empty-actions">
           <button
             type="button"
             onClick={() => openSettingsTab('remote')}
             data-testid="remote-empty-manage-nodes"
-            className="h-[var(--vl-control-md)] px-3.5 rounded-control bg-[var(--accent)] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-90 cursor-pointer"
+            className="remote-ws__btn remote-ws__btn--primary"
           >
             <Settings2 size={13} aria-hidden="true" />
             <span>{t('manageNodesButton')}</span>
@@ -155,7 +156,7 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
             type="button"
             onClick={onClose}
             data-testid="remote-empty-back-local"
-            className="h-[var(--vl-control-md)] px-3.5 rounded-control border border-[var(--control-stroke)] bg-[var(--control-fill)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 hover:bg-[var(--hover-fill)] cursor-pointer"
+            className="remote-ws__btn"
           >
             <ArrowLeft size={13} aria-hidden="true" />
             <span>{t('backToLocalButton')}</span>
@@ -181,7 +182,7 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
   return (
     <section
       data-testid="remote-node-workspace-view"
-      className="flex-1 min-w-0 min-h-0 flex flex-col bg-[var(--pane)] text-[var(--text-primary)] overflow-hidden"
+      className="remote-ws"
     >
       <RemoteWorkspaceHeader
         nodes={nodes}
@@ -202,7 +203,7 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
       {lastSync && !lastSync.dryRun && (
         <div
           data-testid="remote-sync-summary-banner"
-          className="px-4 py-1.5 border-b border-[var(--separator)] bg-[var(--block-fill)] text-[11px] text-[var(--text-secondary)]"
+          className="remote-ws__sync-banner"
         >
           {t('syncResultSummary', {
             agents:
@@ -226,17 +227,17 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
         <div
           role="alert"
           data-testid="remote-disconnected-banner"
-          className="mx-4 mt-3 rounded-card border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+          className="remote-ws__alert remote-ws__alert--error"
         >
-          <div className="flex items-start gap-2 min-w-0">
-            <AlertTriangle size={15} aria-hidden="true" className="text-rose-400 flex-none mt-0.5" />
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-rose-300">
+          <div className="remote-ws__alert-content">
+            <AlertTriangle size={15} aria-hidden="true" className="remote-ws__alert-icon" />
+            <div className="remote-ws__alert-copy">
+              <div className="remote-ws__alert-title">
                 {t('disconnectedBannerTitle', {
                   status: getNodeStatusLabel(activeStatus, t),
                 })}
               </div>
-              <div className="text-[11px] text-[var(--text-secondary)] break-words">
+              <div className="remote-ws__alert-desc">
                 {activeNode?.lastError || session.error || nodesError || t('disconnectedBannerDesc')}
               </div>
             </div>
@@ -246,7 +247,7 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
             disabled={!effectiveNodeId || isConnectBusy}
             onClick={() => void handleReconnect()}
             data-testid="remote-banner-connect-btn"
-            className="h-[var(--vl-control-sm)] px-3 rounded-control bg-[var(--accent)] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-50 cursor-pointer flex-none"
+            className="remote-ws__btn remote-ws__btn--sm remote-ws__btn--primary"
           >
             <Plug size={12} aria-hidden="true" />
             <span>{isConnectBusy ? t('reconnectingButton') : t('reconnectButton')}</span>
@@ -258,14 +259,14 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
         <div
           role="alert"
           data-testid="remote-action-error-banner"
-          className="mx-4 mt-2 rounded-control border border-amber-500/35 bg-amber-500/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200"
+          className="remote-ws__alert remote-ws__alert--warning"
         >
-          <span className="min-w-0 break-words">{session.actionError}</span>
+          <span className="remote-ws__alert-message">{session.actionError}</span>
           <button
             type="button"
             onClick={session.clearError}
             data-testid="remote-dismiss-error-btn"
-            className="h-[var(--vl-control-sm)] px-2 rounded-control border border-[var(--control-stroke)] bg-[var(--control-fill)] text-[11px] text-[var(--text-primary)] inline-flex items-center gap-1 hover:bg-[var(--hover-fill)] cursor-pointer"
+            className="remote-ws__btn remote-ws__btn--sm"
           >
             <X size={11} aria-hidden="true" />
             <span>{t('dismissError')}</span>
@@ -273,7 +274,7 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
         </div>
       )}
 
-      <div className="flex-1 min-h-0 flex flex-col sm:flex-row overflow-hidden">
+      <div className="remote-ws__body">
         <RemoteWorkspaceRail
           workspaces={session.workspaces}
           agents={session.agents}
@@ -294,11 +295,11 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
           t={t}
         />
 
-        <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+        <main className="remote-ws__main">
           <div
             role="tablist"
             aria-label={t('viewTitle')}
-            className="flex flex-wrap items-center gap-1.5 px-4 py-2 border-b border-[var(--separator)] bg-[var(--pane)]"
+            className="remote-ws__tabs"
           >
             <button
               type="button"
@@ -306,11 +307,7 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
               aria-selected={activeTab === 'thread'}
               onClick={() => handleSwitchTab('thread')}
               data-testid="remote-tab-thread"
-              className={`h-[var(--control-row)] px-3 rounded-control border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
-                activeTab === 'thread'
-                  ? 'border-[var(--accent)]/50 bg-[var(--selected-fill)] text-[var(--text-primary)]'
-                  : 'border-[var(--control-stroke)] bg-[var(--control-fill)] text-[var(--text-secondary)] hover:bg-[var(--hover-fill)]'
-              }`}
+              className={activeTab === 'thread' ? 'remote-ws__tab is-active' : 'remote-ws__tab'}
             >
               <MessageSquare size={12} aria-hidden="true" />
               <span>{t('tabThread')}</span>
@@ -322,18 +319,15 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
               aria-selected={activeTab === 'approvals'}
               onClick={() => handleSwitchTab('approvals')}
               data-testid="remote-tab-approvals"
-              className={`h-[var(--control-row)] px-3 rounded-control border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
-                activeTab === 'approvals'
-                  ? 'border-[var(--accent)]/50 bg-[var(--selected-fill)] text-[var(--text-primary)]'
-                  : 'border-[var(--control-stroke)] bg-[var(--control-fill)] text-[var(--text-secondary)] hover:bg-[var(--hover-fill)]'
-              }`}
+              className={activeTab === 'approvals' ? 'remote-ws__tab is-active' : 'remote-ws__tab'}
             >
               <ShieldAlert size={12} aria-hidden="true" />
-              <span>
-                {session.pendingApprovals.length > 0
-                  ? t('tabApprovalsCount', { count: session.pendingApprovals.length })
-                  : t('tabApprovals')}
-              </span>
+              <span>{t('tabApprovals')}</span>
+              {session.pendingApprovals.length > 0 && (
+                <span className="remote-ws__tab-badge remote-ws__tab-badge--amber">
+                  {session.pendingApprovals.length}
+                </span>
+              )}
             </button>
 
             <button
@@ -342,18 +336,13 @@ export const RemoteNodeWorkspaceView: React.FC<RemoteNodeWorkspaceViewProps> = (
               aria-selected={activeTab === 'changes'}
               onClick={() => handleSwitchTab('changes')}
               data-testid="remote-tab-changes"
-              className={`h-[var(--control-row)] px-3 rounded-control border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
-                activeTab === 'changes'
-                  ? 'border-[var(--accent)]/50 bg-[var(--selected-fill)] text-[var(--text-primary)]'
-                  : 'border-[var(--control-stroke)] bg-[var(--control-fill)] text-[var(--text-secondary)] hover:bg-[var(--hover-fill)]'
-              }`}
+              className={activeTab === 'changes' ? 'remote-ws__tab is-active' : 'remote-ws__tab'}
             >
               <FileDiff size={12} aria-hidden="true" />
-              <span>
-                {session.changes.length > 0
-                  ? t('tabChangesCount', { count: session.changes.length })
-                  : t('tabChanges')}
-              </span>
+              <span>{t('tabChanges')}</span>
+              {session.changes.length > 0 && (
+                <span className="remote-ws__tab-badge">{session.changes.length}</span>
+              )}
             </button>
           </div>
 

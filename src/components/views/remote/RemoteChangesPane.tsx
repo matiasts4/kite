@@ -29,35 +29,35 @@ export interface RemoteChangesPaneProps {
 
 function getStatusBadgeInfo(entry: RemoteWorkspaceChangeEntry): {
   code: string;
-  className: string;
+  dataChange: 'untracked' | 'added' | 'deleted' | 'modified';
 } {
   const raw = (entry.status || '').toLowerCase();
   if (entry.untracked || raw === 'untracked' || raw === '?') {
-    return { code: '?', className: 'bg-sky-500/15 text-sky-400' };
+    return { code: '?', dataChange: 'untracked' };
   }
   if (raw === 'added' || raw === 'a') {
-    return { code: 'A', className: 'bg-emerald-500/15 text-emerald-400' };
+    return { code: 'A', dataChange: 'added' };
   }
   if (raw === 'deleted' || raw === 'd') {
-    return { code: 'D', className: 'bg-rose-500/15 text-rose-400' };
+    return { code: 'D', dataChange: 'deleted' };
   }
-  return { code: 'M', className: 'bg-amber-500/15 text-amber-400' };
+  return { code: 'M', dataChange: 'modified' };
 }
 
-function getDiffLineClass(line: string): string {
+function getDiffLineKind(line: string): 'meta' | 'add' | 'del' | 'hunk' | 'ctx' {
   if (line.startsWith('+++') || line.startsWith('---')) {
-    return 'text-[var(--text-secondary)] font-semibold';
+    return 'meta';
   }
   if (line.startsWith('+')) {
-    return 'bg-emerald-500/10 text-emerald-300';
+    return 'add';
   }
   if (line.startsWith('-')) {
-    return 'bg-rose-500/10 text-rose-300';
+    return 'del';
   }
   if (line.startsWith('@@')) {
-    return 'bg-[var(--selected-fill)] text-[var(--accent)]';
+    return 'hunk';
   }
-  return 'text-[var(--text-secondary)]';
+  return 'ctx';
 }
 
 export const RemoteChangesPane: React.FC<RemoteChangesPaneProps> = ({
@@ -91,16 +91,16 @@ export const RemoteChangesPane: React.FC<RemoteChangesPaneProps> = ({
     return (
       <div
         data-testid="remote-changes-pick-workspace"
-        className="flex-1 min-h-0 flex flex-col items-center justify-center p-6 text-center gap-3"
+        className="remote-ws remote-ws--empty"
       >
-        <div className="w-10 h-10 rounded-card border border-[var(--block-stroke)] bg-[var(--block-fill)] flex items-center justify-center text-[var(--text-secondary)]">
+        <div className="remote-ws__empty-icon">
           <FolderGit2 size={18} aria-hidden="true" />
         </div>
-        <div className="text-xs text-[var(--text-secondary)] max-w-sm">
+        <div className="remote-ws__empty-desc">
           {t('changesSelectWorkspaceHint')}
         </div>
         {workspaces.length > 0 && (
-          <div className="flex flex-wrap items-center justify-center gap-2">
+          <div className="remote-ws__changes-pick-list">
             {workspaces.map((ws) => (
               <button
                 key={ws.id}
@@ -109,7 +109,7 @@ export const RemoteChangesPane: React.FC<RemoteChangesPaneProps> = ({
                   void onSelectWorkspace(ws.id);
                 }}
                 data-testid={`changes-pick-workspace-${ws.id}`}
-                className="h-[var(--control-row)] px-3 rounded-control border border-[var(--control-stroke)] bg-[var(--control-fill)] text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--hover-fill)] cursor-pointer"
+                className="remote-ws__btn remote-ws__btn--row"
               >
                 {ws.displayName || ws.name}
               </button>
@@ -145,24 +145,24 @@ export const RemoteChangesPane: React.FC<RemoteChangesPaneProps> = ({
   };
 
   return (
-    <div data-testid="remote-changes-pane" className="flex-1 min-h-0 flex flex-col">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-[var(--separator)]">
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
-          <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+    <div data-testid="remote-changes-pane" className="remote-ws__pane">
+      <div className="remote-ws__pane-head">
+        <div className="remote-ws__changes-pull-bar">
+          <span className="remote-ws__pull-label">
             {t('diffPullHintLabel')}
           </span>
-          <code className="px-2 py-0.5 rounded-xs bg-[var(--chip-fill)] text-[11px] font-mono text-[var(--text-primary)] truncate max-w-[280px]">
+          <code className="remote-ws__pull-code">
             {gitPullCommand}
           </code>
           <button
             type="button"
             onClick={() => void handleCopyPull()}
             data-testid="changes-copy-git-pull"
-            className="h-[var(--vl-control-sm)] px-2 rounded-control border border-[var(--control-stroke)] bg-[var(--control-fill)] text-[11px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1 hover:bg-[var(--hover-fill)] cursor-pointer"
+            className="remote-ws__btn remote-ws__btn--sm"
           >
             {copiedPull ? (
               <>
-                <Check size={11} aria-hidden="true" className="text-emerald-400" />
+                <Check size={11} aria-hidden="true" className="remote-ws__check-icon" />
                 <span>{t('copiedGitPull')}</span>
               </>
             ) : (
@@ -179,12 +179,12 @@ export const RemoteChangesPane: React.FC<RemoteChangesPaneProps> = ({
           disabled={refreshing}
           onClick={() => void handleRefresh()}
           data-testid="changes-refresh-btn"
-          className="h-[var(--vl-control-sm)] px-2.5 rounded-control border border-[var(--control-stroke)] bg-[var(--control-fill)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 hover:bg-[var(--hover-fill)] disabled:opacity-50 cursor-pointer"
+          className="remote-ws__btn remote-ws__btn--sm"
         >
           <RefreshCw
             size={12}
             aria-hidden="true"
-            className={refreshing ? 'animate-spin' : undefined}
+            className={refreshing ? 'remote-ws__icon--spin' : undefined}
           />
           <span>{t('changesRefreshButton')}</span>
         </button>
@@ -193,23 +193,23 @@ export const RemoteChangesPane: React.FC<RemoteChangesPaneProps> = ({
       {changes.length === 0 ? (
         <div
           data-testid="remote-changes-empty"
-          className="flex-1 min-h-0 flex flex-col items-center justify-center p-6 text-center gap-2"
+          className="remote-ws remote-ws--empty"
         >
-          <div className="w-10 h-10 rounded-card border border-[var(--block-stroke)] bg-[var(--block-fill)] flex items-center justify-center text-[var(--text-secondary)]">
+          <div className="remote-ws__empty-icon">
             <FileDiff size={18} aria-hidden="true" />
           </div>
-          <div className="text-sm font-semibold text-[var(--text-primary)]">
+          <div className="remote-ws__empty-subtitle">
             {t('changesEmptyTitle')}
           </div>
-          <div className="text-xs text-[var(--text-secondary)] max-w-sm">
+          <div className="remote-ws__empty-desc">
             {t('changesEmptyDesc')}
           </div>
         </div>
       ) : (
-        <div className="flex-1 min-h-0 flex flex-col xl:flex-row">
+        <div className="remote-ws__changes-split">
           <div
             data-testid="remote-changes-file-list"
-            className="w-full xl:w-64 shrink-0 border-b xl:border-b-0 xl:border-r border-[var(--separator)] overflow-y-auto scroll-quiet p-2 flex flex-col gap-1 max-h-56 xl:max-h-none"
+            className="remote-ws__changes-files scroll-quiet"
           >
             {changes.map((entry) => {
               const badge = getStatusBadgeInfo(entry);
@@ -222,35 +222,30 @@ export const RemoteChangesPane: React.FC<RemoteChangesPaneProps> = ({
                   onClick={() => void onSelectDiffFile(entry.path, entry.untracked)}
                   data-testid={`remote-change-file-${entry.path}`}
                   title={entry.path}
-                  className={`w-full min-w-0 rounded-control px-2.5 py-2 text-left flex flex-col gap-1 border cursor-pointer ${
-                    isSelected
-                      ? 'border-[var(--accent)]/45 bg-[var(--selected-fill)]'
-                      : 'border-transparent hover:bg-[var(--hover-fill)]'
-                  }`}
+                  className={isSelected ? 'remote-ws__file-row is-active' : 'remote-ws__file-row'}
                 >
-                  <div className="flex items-center justify-between gap-2 min-w-0">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span
-                        className={`px-1.5 py-0.5 rounded-xs text-[10px] font-bold flex-none ${badge.className}`}
-                      >
-                        {badge.code}
-                      </span>
-                      <span className="text-xs font-mono text-[var(--text-primary)] truncate">
-                        {entry.path}
-                      </span>
-                    </div>
+                  <div className="remote-ws__file-row-top">
+                    <span
+                      data-change={badge.dataChange}
+                      className="remote-ws__file-badge"
+                    >
+                      {badge.code}
+                    </span>
+                    <span className="remote-ws__file-path">
+                      {entry.path}
+                    </span>
                   </div>
-                  <div className="flex items-center gap-2 text-[10px] tabular-nums text-[var(--text-secondary)]">
+                  <div className="remote-ws__file-meta">
                     {entry.untracked && <span>{t('changesUntrackedBadge')}</span>}
                     {entry.staged && <span>{t('changesStagedBadge')}</span>}
                     {entry.unstaged && <span>{t('changesUnstagedBadge')}</span>}
                     {(entry.additions !== undefined || entry.deletions !== undefined) && (
-                      <span className="ml-auto flex items-center gap-1.5">
+                      <span className="remote-ws__file-counts">
                         {entry.additions !== undefined && (
-                          <span className="text-emerald-400">+{entry.additions}</span>
+                          <span className="remote-ws__count-add">+{entry.additions}</span>
                         )}
                         {entry.deletions !== undefined && (
-                          <span className="text-rose-400">-{entry.deletions}</span>
+                          <span className="remote-ws__count-del">-{entry.deletions}</span>
                         )}
                       </span>
                     )}
@@ -262,32 +257,36 @@ export const RemoteChangesPane: React.FC<RemoteChangesPaneProps> = ({
 
           <div
             data-testid="remote-changes-diff-viewer"
-            className="flex-1 min-w-0 min-h-0 overflow-auto scroll-quiet p-3 bg-[var(--pane)]"
+            className="remote-ws__diff-viewer scroll-quiet"
           >
             {diffLoading ? (
-              <div className="text-xs text-[var(--text-secondary)] p-4">{t('diffLoading')}</div>
+              <div className="remote-ws__threads-empty">{t('diffLoading')}</div>
             ) : !selectedDiffPath ? (
-              <div className="text-xs text-[var(--text-secondary)] p-4">
+              <div className="remote-ws__threads-empty">
                 {t('diffSelectFilePrompt')}
               </div>
             ) : diffBinary ? (
-              <div className="rounded-control border border-[var(--block-stroke)] bg-[var(--block-fill)] p-3 text-xs text-[var(--text-secondary)]">
+              <div className="remote-ws__diff-notice">
                 {t('diffBinaryNotice')}
               </div>
             ) : !activeDiff ? (
-              <div className="rounded-control border border-[var(--block-stroke)] bg-[var(--block-fill)] p-3 text-xs text-[var(--text-secondary)]">
+              <div className="remote-ws__diff-notice">
                 {t('diffEmptyContent')}
               </div>
             ) : (
-              <div className="flex flex-col gap-2">
+              <div>
                 {diffTruncated && (
-                  <div className="rounded-control border border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-300">
+                  <div className="remote-ws__diff-notice remote-ws__diff-notice--warning">
                     {t('diffTruncatedNotice')}
                   </div>
                 )}
-                <pre className="rounded-card border border-[var(--block-stroke)] bg-[var(--block-fill)] p-3 text-[11px] font-mono leading-relaxed overflow-x-auto">
+                <pre className="remote-ws__diff-pre">
                   {activeDiff.split('\n').map((line, index) => (
-                    <div key={`${index}-${line.slice(0, 12)}`} className={`px-1 ${getDiffLineClass(line)}`}>
+                    <div
+                      key={`${index}-${line.slice(0, 12)}`}
+                      data-diff={getDiffLineKind(line)}
+                      className="remote-ws__diff-line"
+                    >
                       {line || ' '}
                     </div>
                   ))}

@@ -66,23 +66,6 @@ function getItemText(item: RemoteThreadItem): string {
   return '';
 }
 
-function getItemCardClass(kind: NormalizedItemKind): string {
-  switch (kind) {
-    case 'user':
-      return 'border-[var(--accent)]/35 bg-[var(--selected-fill)] ml-4';
-    case 'tool':
-      return 'border-[var(--block-stroke)] bg-[var(--chip-fill)] font-mono';
-    case 'reasoning':
-      return 'border-[var(--separator)] bg-[var(--block-fill)] opacity-85';
-    case 'error':
-      return 'border-rose-500/35 bg-rose-500/10 text-rose-300';
-    case 'system':
-      return 'border-[var(--separator)] bg-[var(--chip-fill)]';
-    default:
-      return 'border-[var(--block-stroke)] bg-[var(--block-fill)]';
-  }
-}
-
 export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
   activeThread,
   pendingApprovals,
@@ -146,7 +129,7 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
     return (
       <div
         data-testid="remote-thread-loading"
-        className="flex-1 min-h-0 flex items-center justify-center p-6 text-xs text-[var(--text-secondary)]"
+        className="remote-ws__transcript-empty"
       >
         {t('threadLoading')}
       </div>
@@ -157,15 +140,15 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
     return (
       <div
         data-testid="remote-thread-empty"
-        className="flex-1 min-h-0 flex flex-col items-center justify-center p-6 text-center gap-2"
+        className="remote-ws remote-ws--empty"
       >
-        <div className="w-10 h-10 rounded-card border border-[var(--block-stroke)] bg-[var(--block-fill)] flex items-center justify-center text-[var(--text-secondary)]">
+        <div className="remote-ws__empty-icon">
           <MessageSquare size={18} aria-hidden="true" />
         </div>
-        <div className="text-sm font-semibold text-[var(--text-primary)]">
+        <div className="remote-ws__empty-subtitle">
           {t('threadEmptySelectionTitle')}
         </div>
-        <div className="text-xs text-[var(--text-secondary)] max-w-sm">
+        <div className="remote-ws__empty-desc">
           {t('threadEmptySelectionDesc')}
         </div>
       </div>
@@ -176,19 +159,19 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
   const hasStream = streamingDelta.length > 0;
 
   return (
-    <div data-testid="remote-thread-pane" className="flex-1 min-h-0 flex flex-col">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-[var(--separator)]">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="text-sm font-semibold text-[var(--text-primary)] truncate">
+    <div data-testid="remote-thread-pane" className="remote-ws__pane">
+      <div className="remote-ws__pane-head">
+        <div className="remote-ws__pane-title-group">
+          <span className="remote-ws__pane-title">
             {activeThread.title || activeThread.id}
           </span>
           {activeThread.provider && (
-            <span className="px-2 py-0.5 rounded-xs bg-[var(--chip-fill)] text-[11px] font-medium text-[var(--text-secondary)]">
+            <span className="remote-ws__meta-pill">
               {activeThread.provider}
             </span>
           )}
           {activeThread.model && (
-            <span className="px-2 py-0.5 rounded-xs bg-[var(--chip-fill)] text-[11px] font-mono text-[var(--text-secondary)] truncate max-w-[200px]">
+            <span className="remote-ws__meta-pill remote-ws__meta-pill--mono">
               {activeThread.model}
             </span>
           )}
@@ -196,9 +179,13 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
         {isRunning && (
           <span
             data-testid="remote-thread-live-badge"
-            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 text-[11px] font-semibold"
+            className="remote-ws__live-badge"
           >
-            <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+            <span
+              aria-hidden="true"
+              data-status="connected"
+              className="remote-ws__status-dot remote-ws__status-dot--sm"
+            />
             {t('threadLiveBadge')}
           </span>
         )}
@@ -206,10 +193,10 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
 
       <div
         data-testid="remote-thread-transcript"
-        className="flex-1 min-h-0 overflow-y-auto scroll-quiet p-4 flex flex-col gap-3"
+        className="remote-ws__transcript scroll-quiet"
       >
         {items.length === 0 && !hasStream ? (
-          <div className="flex-1 flex items-center justify-center text-xs text-[var(--text-secondary)] text-center py-8">
+          <div className="remote-ws__transcript-empty">
             {t('threadEmptyTranscript')}
           </div>
         ) : (
@@ -236,10 +223,10 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
                 key={item.id}
                 data-testid={`remote-thread-item-${item.id}`}
                 data-kind={kind}
-                className={`rounded-card border p-3 flex flex-col gap-1.5 ${getItemCardClass(kind)}`}
+                className="remote-ws__msg"
               >
-                <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[var(--text-secondary)]">
-                  <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                <div className="remote-ws__msg-head">
+                  <span className="remote-ws__msg-role">
                     {kind === 'user' ? (
                       <User size={12} aria-hidden="true" />
                     ) : kind === 'tool' ? (
@@ -249,16 +236,16 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
                     ) : (
                       <Bot size={12} aria-hidden="true" />
                     )}
-                    <span className="truncate">{roleLabel}</span>
+                    <span className="remote-ws__truncate">{roleLabel}</span>
                   </span>
                   {item.status && (
-                    <span className="text-[10px] font-medium uppercase tracking-wide opacity-80">
+                    <span className="remote-ws__msg-status">
                       {item.status}
                     </span>
                   )}
                 </div>
                 {body && (
-                  <div className="text-xs leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words">
+                  <div className="remote-ws__msg-body">
                     {body}
                   </div>
                 )}
@@ -270,16 +257,19 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
         {hasStream && (
           <div
             data-testid="remote-thread-streaming-delta"
-            className="rounded-card border border-[var(--accent)]/40 bg-[var(--block-fill)] p-3 flex flex-col gap-1.5"
+            className="remote-ws__msg remote-ws__msg--streaming"
           >
-            <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[var(--accent)]">
-              <span className="inline-flex items-center gap-1.5">
+            <div className="remote-ws__msg-head">
+              <span className="remote-ws__msg-role">
                 <Bot size={12} aria-hidden="true" />
                 <span>{t('roleAssistant')}</span>
               </span>
-              <span>{t('streamingIndicator')}</span>
+              <span className="remote-ws__streaming-status">
+                <span aria-hidden="true" className="remote-ws__streaming-dot" />
+                <span>{t('streamingIndicator')}</span>
+              </span>
             </div>
-            <div className="text-xs leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words">
+            <div className="remote-ws__msg-body">
               {streamingDelta}
             </div>
           </div>
@@ -291,33 +281,33 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
           role="region"
           aria-label={t('approvalBannerTitle')}
           data-testid="remote-thread-inline-approval"
-          className="mx-4 mb-3 rounded-card border border-amber-500/40 bg-amber-500/10 p-3 flex flex-col gap-2"
+          className="remote-ws__approval-banner"
         >
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-start gap-2 min-w-0">
-              <ShieldAlert size={15} aria-hidden="true" className="text-amber-400 flex-none mt-0.5" />
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-amber-300">
+          <div className="remote-ws__approval-head">
+            <div className="remote-ws__approval-info">
+              <ShieldAlert size={15} aria-hidden="true" className="remote-ws__approval-icon" />
+              <div className="remote-ws__approval-copy">
+                <div className="remote-ws__approval-kicker">
                   {t('approvalBannerTitle')}
                 </div>
-                <div className="text-xs font-medium text-[var(--text-primary)] break-words">
+                <div className="remote-ws__approval-title">
                   {parsedApproval.title}
                 </div>
                 {parsedApproval.detail && (
-                  <div className="mt-1 text-[11px] font-mono text-[var(--text-secondary)] break-all">
+                  <div className="remote-ws__approval-detail">
                     {parsedApproval.detail}
                   </div>
                 )}
               </div>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="remote-ws__approval-actions">
             <button
               type="button"
               disabled={resolvingDecision !== null}
               onClick={() => void handleApprovalClick('allowOnce')}
               data-testid="inline-approval-allow-once"
-              className="h-[var(--vl-control-sm)] px-3 rounded-control bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-500 disabled:opacity-50 cursor-pointer"
+              className="remote-ws__btn remote-ws__btn--sm remote-ws__btn--approve"
             >
               {t('approvalAllowOnce')}
             </button>
@@ -326,7 +316,7 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
               disabled={resolvingDecision !== null}
               onClick={() => void handleApprovalClick('allowForSession')}
               data-testid="inline-approval-allow-session"
-              className="h-[var(--vl-control-sm)] px-3 rounded-control border border-[var(--control-stroke)] bg-[var(--control-fill)] text-[var(--text-primary)] text-xs font-medium hover:bg-[var(--hover-fill)] disabled:opacity-50 cursor-pointer"
+              className="remote-ws__btn remote-ws__btn--sm"
             >
               {t('approvalAllowSession')}
             </button>
@@ -335,7 +325,7 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
               disabled={resolvingDecision !== null}
               onClick={() => void handleApprovalClick('deny')}
               data-testid="inline-approval-deny"
-              className="h-[var(--vl-control-sm)] px-3 rounded-control border border-rose-500/40 bg-rose-500/15 text-rose-300 text-xs font-medium hover:bg-rose-500/25 disabled:opacity-50 cursor-pointer"
+              className="remote-ws__btn remote-ws__btn--sm remote-ws__btn--danger"
             >
               {t('approvalDeny')}
             </button>
@@ -345,7 +335,7 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
 
       <form
         onSubmit={(e) => void handleSubmit(e)}
-        className="border-t border-[var(--separator)] p-3 flex flex-col gap-2 bg-[var(--pane)]"
+        className="remote-ws__composer"
       >
         <textarea
           value={draft}
@@ -355,15 +345,15 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
           aria-label={t('composerPlaceholder')}
           data-testid="remote-thread-composer"
           rows={2}
-          className="w-full min-w-0 resize-none rounded-control border border-[var(--control-stroke)] bg-[var(--control-fill)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none focus:border-[var(--accent)]"
+          className="remote-ws__textarea"
         />
-        <div className="flex items-center justify-end gap-2">
+        <div className="remote-ws__composer-actions">
           {isRunning && (
             <button
               type="button"
               onClick={() => void onCancelActiveRun()}
               data-testid="remote-thread-stop-btn"
-              className="h-[var(--vl-control-md)] px-3 rounded-control border border-rose-500/40 bg-rose-500/15 text-rose-300 text-xs font-medium inline-flex items-center gap-1.5 hover:bg-rose-500/25 cursor-pointer"
+              className="remote-ws__btn remote-ws__btn--danger"
             >
               <Square size={12} aria-hidden="true" />
               <span>{t('composerStop')}</span>
@@ -373,7 +363,7 @@ export const RemoteThreadPane: React.FC<RemoteThreadPaneProps> = ({
             type="submit"
             disabled={!draft.trim() || sending}
             data-testid="remote-thread-send-btn"
-            className="h-[var(--vl-control-md)] px-3.5 rounded-control bg-[var(--accent)] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-45 cursor-pointer"
+            className="remote-ws__btn remote-ws__btn--primary"
           >
             <Send size={12} aria-hidden="true" />
             <span>{sending ? t('composerSending') : t('composerSend')}</span>

@@ -1,0 +1,470 @@
+/* Kite Code — Sidebar Remote Node Pill & Popover (token-backed, zero hardcoded hex) */
+
+.remote-node-pill-host {
+  position: relative;
+  margin-bottom: 6px;
+  width: 100%;
+}
+
+.remote-node-pill {
+  width: 100%;
+  height: var(--control-row, 28px);
+  min-height: var(--control-row, 28px);
+  padding: 0 var(--space-2, 8px);
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--shell-seam, var(--vl-stroke));
+  background: var(--chip-fill, color-mix(in srgb, var(--text-primary) 5%, transparent));
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-family: inherit;
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-medium, 500);
+  cursor: pointer;
+  appearance: none;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.remote-node-pill:hover {
+  background: var(--hover-fill);
+  border-color: var(--vl-stroke-strong);
+}
+
+.remote-node-pill:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--accent));
+  outline-offset: 1px;
+}
+
+.remote-node-pill__lead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.remote-node-pill__trail {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.remote-node-pill__server-icon {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.remote-node-pill__name {
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-medium, 500);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.remote-node-pill__extra {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: var(--vl-radius-xs, 4px);
+  background: var(--selected-fill, color-mix(in srgb, var(--text-primary) 10%, transparent));
+  color: var(--text-secondary);
+  font-size: var(--text-badge, 10.5px);
+  font-weight: var(--weight-semibold, 600);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.remote-node-pill__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--pill-radius, 9999px);
+  flex: none;
+  background: var(--text-tertiary, var(--text-faint));
+}
+
+.remote-node-pill__dot[data-status='connected'] {
+  background: var(--status-running);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--status-running) 22%, transparent);
+}
+
+.remote-node-pill__dot[data-status='reconnecting'],
+.remote-node-pill__dot[data-status='connecting'] {
+  background: var(--warning-text);
+}
+
+.remote-node-pill__dot[data-status='error'] {
+  background: var(--status-failed);
+}
+
+.remote-node-pill__dot[data-status='disconnected'] {
+  background: var(--text-tertiary, var(--text-faint));
+}
+
+.remote-node-pill__latency {
+  font-size: var(--text-badge, 10.5px);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.remote-node-pill__counter {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: var(--pill-radius, 9999px);
+  font-size: var(--text-badge, 10.5px);
+  font-weight: var(--weight-semibold, 600);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.remote-node-pill__counter--approvals {
+  background: color-mix(in srgb, var(--warning-text) 16%, transparent);
+  color: var(--warning-text);
+}
+
+.remote-node-pill__counter--runs {
+  background: color-mix(in srgb, var(--status-running) 16%, transparent);
+  color: var(--status-running);
+}
+
+.remote-node-pill__popover {
+  position: fixed;
+  z-index: 960;
+  width: min(316px, calc(100vw - 16px));
+  box-sizing: border-box;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--glass-border, var(--vl-stroke-strong));
+  background: var(--glass-popover-bg, var(--menu-plate, var(--pane)));
+  -webkit-backdrop-filter: var(--glass-overlay-blur, blur(20px));
+  backdrop-filter: var(--glass-overlay-blur, blur(20px));
+  box-shadow: var(--vl-shadow-overlay), var(--vl-inset);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--text-primary);
+  overflow: hidden;
+}
+
+.remote-node-pill__popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2, 8px);
+  padding-bottom: var(--space-2, 8px);
+  border-bottom: 1px solid var(--separator);
+}
+
+.remote-node-pill__popover-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.remote-node-pill__popover-icon {
+  flex: none;
+  color: var(--accent);
+}
+
+.remote-node-pill__popover-title {
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-semibold, 600);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-node-pill__popover-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.remote-node-pill__popover-count {
+  font-size: var(--text-badge, 10.5px);
+  font-weight: var(--weight-medium, 500);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.remote-node-pill__close-btn {
+  width: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm, 26px);
+  min-height: var(--vl-control-sm, 26px);
+  padding: 0;
+  border: 0;
+  border-radius: var(--control-radius, 8px);
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  appearance: none;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.remote-node-pill__close-btn:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.remote-node-pill__close-btn:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--accent));
+  outline-offset: 1px;
+}
+
+.remote-node-pill__error {
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid color-mix(in srgb, var(--status-failed) 40%, transparent);
+  background: var(--danger-fill, color-mix(in srgb, var(--status-failed) 12%, transparent));
+  padding: 6px var(--space-2, 8px);
+  font-size: var(--text-meta, 11.5px);
+  color: var(--danger-ink, var(--status-failed));
+  overflow-wrap: anywhere;
+}
+
+.remote-node-pill__list {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.remote-node-pill__card {
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--glass-card-border, var(--vl-stroke));
+  background: var(--glass-elevated-bg, var(--block-fill));
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.remote-node-pill__card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.remote-node-pill__card-identity {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.remote-node-pill__card-name {
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-medium, 500);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-node-pill__card-status-wrap {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.remote-node-pill__badge {
+  border-radius: var(--vl-radius-xs, 4px);
+  padding: 2px 6px;
+  font-size: var(--text-badge, 10.5px);
+  font-weight: var(--weight-semibold, 600);
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.remote-node-pill__badge[data-status='connected'] {
+  background: color-mix(in srgb, var(--status-running) 16%, transparent);
+  color: var(--status-running);
+}
+
+.remote-node-pill__badge[data-status='reconnecting'],
+.remote-node-pill__badge[data-status='connecting'] {
+  background: color-mix(in srgb, var(--warning-text) 16%, transparent);
+  color: var(--warning-text);
+}
+
+.remote-node-pill__badge[data-status='error'] {
+  background: color-mix(in srgb, var(--status-failed) 16%, transparent);
+  color: var(--danger-ink, var(--status-failed));
+}
+
+.remote-node-pill__badge[data-status='disconnected'] {
+  background: var(--chip-fill, color-mix(in srgb, var(--text-primary) 6%, transparent));
+  color: var(--text-secondary);
+}
+
+.remote-node-pill__host {
+  font-size: var(--text-meta, 11.5px);
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-node-pill__node-error {
+  font-size: var(--text-meta, 11.5px);
+  color: var(--danger-ink, var(--status-failed));
+  overflow-wrap: anywhere;
+}
+
+.remote-node-pill__metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 10px;
+  padding: 6px var(--space-2, 8px);
+  border-radius: var(--vl-radius-sm, 6px);
+  background: var(--chip-fill, color-mix(in srgb, var(--text-primary) 4%, transparent));
+  font-size: var(--text-meta, 11.5px);
+  font-variant-numeric: tabular-nums;
+}
+
+.remote-node-pill__metric {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.remote-node-pill__metric-label {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-node-pill__metric-value {
+  font-weight: var(--weight-semibold, 600);
+  color: var(--text-primary);
+  flex: none;
+}
+
+.remote-node-pill__sync-summary {
+  font-size: var(--text-badge, 10.5px);
+  font-weight: var(--weight-medium, 500);
+  color: var(--status-running);
+}
+
+.remote-node-pill__actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.remote-node-pill__action-btn {
+  height: var(--vl-control-sm, 26px);
+  min-height: var(--vl-control-sm, 26px);
+  padding: 0 var(--space-2, 8px);
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--vl-stroke);
+  background: var(--control-fill, color-mix(in srgb, var(--text-primary) 6%, transparent));
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--text-meta, 11.5px);
+  font-weight: var(--weight-medium, 500);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  appearance: none;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.remote-node-pill__action-btn svg {
+  flex: none;
+}
+
+.remote-node-pill__action-btn span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.remote-node-pill__action-btn:hover:not(:disabled) {
+  background: var(--control-fill-hover, var(--hover-fill));
+  border-color: var(--vl-stroke-strong);
+}
+
+.remote-node-pill__action-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.remote-node-pill__action-btn:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--accent));
+  outline-offset: 1px;
+}
+
+.remote-node-pill__action-btn--primary {
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--vl-stroke));
+  background: var(--accent-tint, color-mix(in srgb, var(--accent) 14%, transparent));
+}
+
+.remote-node-pill__action-btn--primary:hover:not(:disabled) {
+  background: var(--accent-tint-strong, color-mix(in srgb, var(--accent) 22%, transparent));
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--vl-stroke));
+}
+
+.remote-node-pill__manage-btn {
+  width: 100%;
+  height: var(--vl-control-md, 32px);
+  min-height: var(--vl-control-md, 32px);
+  padding: 0 10px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--control-stroke, var(--vl-stroke));
+  background: var(--control-fill, color-mix(in srgb, var(--text-primary) 6%, transparent));
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-medium, 500);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  appearance: none;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.remote-node-pill__manage-btn:hover {
+  background: var(--control-fill-hover, var(--hover-fill));
+  border-color: var(--vl-stroke-strong);
+}
+
+.remote-node-pill__manage-btn:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--accent));
+  outline-offset: 1px;
+}
+
+html[data-theme='light'] .remote-node-pill__counter--runs,
+html[data-theme='light'] .remote-node-pill__badge[data-status='connected'] {
+  background: color-mix(in srgb, var(--status-running) 10%, transparent);
+  color: color-mix(in srgb, var(--status-running) 78%, var(--text-primary));
+}

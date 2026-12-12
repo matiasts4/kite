@@ -99,35 +99,31 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
   return (
     <aside
       data-testid="remote-left-rail"
-      className="w-full sm:w-64 lg:w-72 shrink-0 border-b sm:border-b-0 sm:border-r border-[var(--separator)] flex flex-col min-h-0 bg-[var(--pane)]"
+      className="remote-ws__rail"
     >
-      <div className="p-3 border-b border-[var(--separator)] flex flex-col gap-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+      <div className="remote-ws__rail-head">
+        <div className="remote-ws__rail-title-row">
+          <span className="remote-ws__eyebrow">
             {t('workspacesRailTitle')}
           </span>
           <button
             type="button"
             onClick={() => onSetCreatorOpen((prev) => !prev)}
             data-testid="remote-new-thread-btn"
-            className="h-[var(--vl-control-md)] px-3 rounded-control bg-[var(--accent)] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-90 cursor-pointer flex-none"
+            className="remote-ws__btn remote-ws__btn--primary"
           >
             <Plus size={13} aria-hidden="true" />
             <span>{t('newThreadButton')}</span>
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="remote-ws__chip-row">
           <button
             type="button"
             onClick={() => void onSelectWorkspace('all')}
             data-testid="workspace-filter-all"
             aria-pressed={selectedWorkspaceId === 'all'}
-            className={`h-[var(--vl-control-sm)] px-2.5 rounded-control border text-[11px] font-medium cursor-pointer ${
-              selectedWorkspaceId === 'all'
-                ? 'border-[var(--accent)]/50 bg-[var(--selected-fill)] text-[var(--text-primary)]'
-                : 'border-[var(--control-stroke)] bg-[var(--control-fill)] text-[var(--text-secondary)] hover:bg-[var(--hover-fill)]'
-            }`}
+            className={selectedWorkspaceId === 'all' ? 'remote-ws__chip-btn is-active' : 'remote-ws__chip-btn'}
           >
             {t('workspaceFilterAll')}
           </button>
@@ -140,29 +136,21 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
                 onClick={() => void onSelectWorkspace(ws.id)}
                 data-testid={`workspace-filter-${ws.id}`}
                 aria-pressed={selected}
-                className={`h-[var(--vl-control-sm)] px-2.5 rounded-control border text-[11px] font-medium truncate max-w-[140px] cursor-pointer ${
-                  selected
-                    ? 'border-[var(--accent)]/50 bg-[var(--selected-fill)] text-[var(--text-primary)]'
-                    : 'border-[var(--control-stroke)] bg-[var(--control-fill)] text-[var(--text-secondary)] hover:bg-[var(--hover-fill)]'
-                }`}
+                className={selected ? 'remote-ws__chip-btn is-active' : 'remote-ws__chip-btn'}
               >
-                {ws.displayName || ws.name}
+                <span className="remote-ws__chip-label">{ws.displayName || ws.name}</span>
               </button>
             );
           })}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="remote-ws__chip-row">
           <button
             type="button"
             onClick={() => void onSetThreadFilter('all')}
             data-testid="thread-filter-all"
             aria-pressed={threadFilter === 'all'}
-            className={`h-[var(--vl-control-sm)] px-2.5 rounded-control border text-[11px] font-medium cursor-pointer ${
-              threadFilter === 'all'
-                ? 'border-[var(--accent)]/50 bg-[var(--selected-fill)] text-[var(--text-primary)]'
-                : 'border-[var(--control-stroke)] bg-[var(--control-fill)] text-[var(--text-secondary)] hover:bg-[var(--hover-fill)]'
-            }`}
+            className={threadFilter === 'all' ? 'remote-ws__chip-btn is-active' : 'remote-ws__chip-btn'}
           >
             {t('threadFilterAll')}
           </button>
@@ -171,11 +159,7 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
             onClick={() => void onSetThreadFilter('agents')}
             data-testid="thread-filter-agents"
             aria-pressed={threadFilter === 'agents'}
-            className={`h-[var(--vl-control-sm)] px-2.5 rounded-control border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
-              threadFilter === 'agents'
-                ? 'border-[var(--accent)]/50 bg-[var(--selected-fill)] text-[var(--text-primary)]'
-                : 'border-[var(--control-stroke)] bg-[var(--control-fill)] text-[var(--text-secondary)] hover:bg-[var(--hover-fill)]'
-            }`}
+            className={threadFilter === 'agents' ? 'remote-ws__chip-btn is-active' : 'remote-ws__chip-btn'}
           >
             <Bot size={11} aria-hidden="true" />
             <span>{t('threadFilterAgents')}</span>
@@ -187,16 +171,16 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
         <form
           onSubmit={(e) => void handleCreateSubmit(e)}
           data-testid="remote-new-thread-creator"
-          className="p-3 border-b border-[var(--separator)] bg-[var(--block-fill)] flex flex-col gap-2.5"
+          className="remote-ws__creator"
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-[var(--text-primary)]">
+          <div className="remote-ws__creator-head">
+            <span className="remote-ws__creator-title">
               {t('newThreadTitle')}
             </span>
             <button
               type="button"
               onClick={() => onSetCreatorOpen(false)}
-              className="h-[var(--vl-control-sm)] w-[var(--vl-control-sm)] rounded-control inline-flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--hover-fill)] cursor-pointer"
+              className="remote-ws__btn remote-ws__btn--icon"
               aria-label={t('newThreadCancel')}
             >
               <X size={12} aria-hidden="true" />
@@ -204,40 +188,32 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
           </div>
 
           {workspaces.length > 0 && (
-            <div className="flex flex-col gap-1">
-              <span className="text-[11px] text-[var(--text-secondary)]">
+            <div className="remote-ws__creator-field">
+              <span className="remote-ws__creator-label">
                 {t('newThreadWorkspaceLabel')}
               </span>
-              <div className="flex flex-wrap gap-1">
+              <div className="remote-ws__chip-row">
                 {workspaces.map((ws) => (
                   <button
                     key={ws.id}
                     type="button"
                     onClick={() => setCreatorWorkspaceId(ws.id)}
                     data-testid={`creator-workspace-${ws.id}`}
-                    className={`h-[var(--vl-control-sm)] px-2 rounded-control border text-[11px] font-medium truncate max-w-[120px] cursor-pointer ${
-                      creatorWorkspaceId === ws.id
-                        ? 'border-[var(--accent)]/50 bg-[var(--selected-fill)] text-[var(--text-primary)]'
-                        : 'border-[var(--control-stroke)] bg-[var(--control-fill)] text-[var(--text-secondary)] hover:bg-[var(--hover-fill)]'
-                    }`}
+                    className={creatorWorkspaceId === ws.id ? 'remote-ws__chip-btn is-active' : 'remote-ws__chip-btn'}
                   >
-                    {ws.displayName || ws.name}
+                    <span className="remote-ws__chip-label">{ws.displayName || ws.name}</span>
                   </button>
                 ))}
               </div>
             </div>
           )}
 
-          <div className="flex items-center gap-1.5">
+          <div className="remote-ws__chip-row">
             <button
               type="button"
               onClick={() => setCreatorKind('general')}
               data-testid="creator-kind-general"
-              className={`h-[var(--vl-control-sm)] px-2.5 rounded-control border text-[11px] font-medium cursor-pointer ${
-                creatorKind === 'general'
-                  ? 'border-[var(--accent)]/50 bg-[var(--selected-fill)] text-[var(--text-primary)]'
-                  : 'border-[var(--control-stroke)] bg-[var(--control-fill)] text-[var(--text-secondary)] hover:bg-[var(--hover-fill)]'
-              }`}
+              className={creatorKind === 'general' ? 'remote-ws__chip-btn is-active' : 'remote-ws__chip-btn'}
             >
               {t('newThreadKindGeneral')}
             </button>
@@ -245,35 +221,27 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
               type="button"
               onClick={() => setCreatorKind('agent')}
               data-testid="creator-kind-agent"
-              className={`h-[var(--vl-control-sm)] px-2.5 rounded-control border text-[11px] font-medium cursor-pointer ${
-                creatorKind === 'agent'
-                  ? 'border-[var(--accent)]/50 bg-[var(--selected-fill)] text-[var(--text-primary)]'
-                  : 'border-[var(--control-stroke)] bg-[var(--control-fill)] text-[var(--text-secondary)] hover:bg-[var(--hover-fill)]'
-              }`}
+              className={creatorKind === 'agent' ? 'remote-ws__chip-btn is-active' : 'remote-ws__chip-btn'}
             >
               {t('newThreadKindAgent')}
             </button>
           </div>
 
           {creatorKind === 'agent' && agents.length > 0 && (
-            <div className="flex flex-col gap-1">
-              <span className="text-[11px] text-[var(--text-secondary)]">
+            <div className="remote-ws__creator-field">
+              <span className="remote-ws__creator-label">
                 {t('newThreadAgentLabel')}
               </span>
-              <div className="flex flex-wrap gap-1">
+              <div className="remote-ws__chip-row">
                 {agents.map((ag) => (
                   <button
                     key={ag.id}
                     type="button"
                     onClick={() => setCreatorAgentId(ag.id)}
                     data-testid={`creator-agent-${ag.id}`}
-                    className={`h-[var(--vl-control-sm)] px-2 rounded-control border text-[11px] font-medium truncate max-w-[130px] cursor-pointer ${
-                      creatorAgentId === ag.id
-                        ? 'border-[var(--accent)]/50 bg-[var(--selected-fill)] text-[var(--text-primary)]'
-                        : 'border-[var(--control-stroke)] bg-[var(--control-fill)] text-[var(--text-secondary)] hover:bg-[var(--hover-fill)]'
-                    }`}
+                    className={creatorAgentId === ag.id ? 'remote-ws__chip-btn is-active' : 'remote-ws__chip-btn'}
                   >
-                    {ag.name}
+                    <span className="remote-ws__chip-label">{ag.name}</span>
                   </button>
                 ))}
               </div>
@@ -281,22 +249,18 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
           )}
 
           {providerIds.length > 0 && (
-            <div className="flex flex-col gap-1">
-              <span className="text-[11px] text-[var(--text-secondary)]">
+            <div className="remote-ws__creator-field">
+              <span className="remote-ws__creator-label">
                 {t('newThreadProviderLabel')}
               </span>
-              <div className="flex flex-wrap gap-1">
+              <div className="remote-ws__chip-row">
                 {providerIds.map((pid) => (
                   <button
                     key={pid}
                     type="button"
                     onClick={() => setCreatorProvider((prev) => (prev === pid ? '' : pid))}
                     data-testid={`creator-provider-${pid}`}
-                    className={`h-[var(--vl-control-sm)] px-2 rounded-control border text-[11px] font-medium cursor-pointer ${
-                      creatorProvider === pid
-                        ? 'border-[var(--accent)]/50 bg-[var(--selected-fill)] text-[var(--text-primary)]'
-                        : 'border-[var(--control-stroke)] bg-[var(--control-fill)] text-[var(--text-secondary)] hover:bg-[var(--hover-fill)]'
-                    }`}
+                    className={creatorProvider === pid ? 'remote-ws__chip-btn is-active' : 'remote-ws__chip-btn'}
                   >
                     {pid}
                   </button>
@@ -305,11 +269,11 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-1.5">
+          <div className="remote-ws__creator-actions">
             <button
               type="button"
               onClick={() => onSetCreatorOpen(false)}
-              className="h-[var(--vl-control-sm)] px-2.5 rounded-control border border-[var(--control-stroke)] bg-[var(--control-fill)] text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--hover-fill)] cursor-pointer"
+              className="remote-ws__btn remote-ws__btn--sm"
             >
               {t('newThreadCancel')}
             </button>
@@ -317,7 +281,7 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
               type="submit"
               disabled={creatingThread || (creatorKind === 'agent' && !creatorAgentId)}
               data-testid="creator-submit-btn"
-              className="h-[var(--vl-control-sm)] px-3 rounded-control bg-[var(--accent)] text-white text-[11px] font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
+              className="remote-ws__btn remote-ws__btn--sm remote-ws__btn--primary"
             >
               {t('newThreadCreateSubmit')}
             </button>
@@ -327,14 +291,14 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
 
       <div
         data-testid="remote-threads-list"
-        className="flex-1 min-h-0 overflow-y-auto scroll-quiet p-2 flex flex-col gap-1"
+        className="remote-ws__threads scroll-quiet"
       >
-        <div className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+        <div className="remote-ws__eyebrow remote-ws__threads-label">
           {t('threadsListTitle')}
         </div>
 
         {threads.length === 0 ? (
-          <div className="px-2 py-4 text-xs text-[var(--text-secondary)]">
+          <div className="remote-ws__threads-empty">
             {t('threadsEmpty')}
           </div>
         ) : (
@@ -356,14 +320,10 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
                 }}
                 data-testid={`remote-thread-row-${thread.id}`}
                 aria-current={selected ? 'true' : undefined}
-                className={`w-full min-w-0 rounded-control px-2.5 py-2 text-left flex flex-col gap-1 border cursor-pointer ${
-                  selected
-                    ? 'border-[var(--accent)]/45 bg-[var(--selected-fill)]'
-                    : 'border-transparent hover:bg-[var(--hover-fill)]'
-                }`}
+                className={selected ? 'remote-ws__thread-row is-active' : 'remote-ws__thread-row'}
               >
-                <div className="flex items-center justify-between gap-1.5 min-w-0">
-                  <span className="text-xs font-medium text-[var(--text-primary)] truncate">
+                <div className="remote-ws__thread-row-top">
+                  <span className="remote-ws__thread-row-title">
                     {thread.title || thread.id}
                   </span>
                   {hasApproval && (
@@ -371,20 +331,24 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
                       title={t('threadApprovalDotTitle')}
                       aria-label={t('threadApprovalDotTitle')}
                       data-testid={`thread-approval-badge-${thread.id}`}
-                      className="w-2 h-2 rounded-full bg-amber-500 flex-none"
+                      className="remote-ws__approval-dot"
                     />
                   )}
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--text-secondary)]">
+                <div className="remote-ws__thread-row-meta">
                   {live && (
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-xs bg-emerald-500/15 text-emerald-400 font-semibold">
-                      <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                    <span className="remote-ws__live-badge remote-ws__live-badge--compact">
+                      <span
+                        aria-hidden="true"
+                        data-status="connected"
+                        className="remote-ws__status-dot remote-ws__status-dot--sm"
+                      />
                       {t('threadLiveBadge')}
                     </span>
                   )}
-                  {thread.provider && <span className="truncate">{thread.provider}</span>}
+                  {thread.provider && <span className="remote-ws__truncate">{thread.provider}</span>}
                   {filesCount > 0 && (
-                    <span className="ml-auto px-1.5 py-0.5 rounded-xs bg-[var(--chip-fill)] tabular-nums">
+                    <span className="remote-ws__files-badge">
                       {t('threadChangedFilesBadge', { count: filesCount })}
                     </span>
                   )}

@@ -13,8 +13,7 @@ import {
   buildGitPullCommand,
   copyTextToClipboard,
   getNodeStatusLabel,
-  STATUS_BADGE_CLASS,
-  STATUS_DOT_CLASS,
+  normalizeNodeStatus,
   type TranslateFn,
 } from './remoteWorkspaceUtils';
 
@@ -60,8 +59,7 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
     };
   }, []);
 
-  const statusDotClass = STATUS_DOT_CLASS[activeStatus] ?? STATUS_DOT_CLASS.disconnected;
-  const statusBadgeClass = STATUS_BADGE_CLASS[activeStatus] ?? STATUS_BADGE_CLASS.disconnected;
+  const canonicalStatus = normalizeNodeStatus(activeStatus);
 
   const handleCopyBranchPull = async () => {
     const cmd = buildGitPullCommand(currentBranch);
@@ -77,16 +75,16 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
   };
 
   return (
-    <header className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-[var(--separator)] bg-[var(--pane)]">
-      <div className="flex flex-wrap items-center gap-2 min-w-0">
+    <header className="remote-ws__header">
+      <div className="remote-ws__header-left">
         <div
           role="group"
           aria-label={t('nodeSwitcherLabel')}
-          className="flex flex-wrap items-center gap-1.5 min-w-0"
+          className="remote-ws__node-switcher"
         >
           {nodes.map((node) => {
             const selected = node.id === effectiveNodeId;
-            const dotClass = STATUS_DOT_CLASS[node.status] ?? STATUS_DOT_CLASS.disconnected;
+            const nodeStatus = normalizeNodeStatus(node.status);
             return (
               <button
                 key={node.id}
@@ -94,32 +92,37 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
                 onClick={() => onSelectNode(node.id)}
                 data-testid={`remote-node-switcher-${node.id}`}
                 aria-pressed={selected}
-                className={`h-[var(--control-row)] px-2.5 rounded-control border text-xs font-medium inline-flex items-center gap-1.5 min-w-0 max-w-[190px] cursor-pointer ${
-                  selected
-                    ? 'border-[var(--accent)]/50 bg-[var(--selected-fill)] text-[var(--text-primary)]'
-                    : 'border-[var(--control-stroke)] bg-[var(--control-fill)] text-[var(--text-secondary)] hover:bg-[var(--hover-fill)] hover:text-[var(--text-primary)]'
-                }`}
+                className={selected ? 'remote-ws__node-pill is-active' : 'remote-ws__node-pill'}
               >
-                <span aria-hidden="true" className={`w-2 h-2 rounded-full flex-none ${dotClass}`} />
-                <span className="truncate">{node.name}</span>
+                <span
+                  aria-hidden="true"
+                  data-status={nodeStatus}
+                  className="remote-ws__status-dot"
+                />
+                <span className="remote-ws__node-name">{node.name}</span>
               </button>
             );
           })}
         </div>
 
-        <div className="flex items-center gap-1.5 flex-none">
+        <div className="remote-ws__status-group">
           <span
             data-testid="remote-active-status-badge"
-            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-xs text-[11px] font-semibold ${statusBadgeClass}`}
+            data-status={canonicalStatus}
+            className="remote-ws__status-badge"
           >
-            <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${statusDotClass}`} />
+            <span
+              aria-hidden="true"
+              data-status={canonicalStatus}
+              className="remote-ws__status-dot remote-ws__status-dot--sm"
+            />
             <span>{getNodeStatusLabel(activeStatus, t)}</span>
           </span>
 
           {activeNode?.latencyMs != null && (
             <span
               data-testid="remote-active-latency"
-              className="px-2 py-0.5 rounded-xs bg-[var(--chip-fill)] text-[11px] tabular-nums text-[var(--text-secondary)]"
+              className="remote-ws__latency"
             >
               {t('latencyBadge', { ms: activeNode.latencyMs })}
             </span>
@@ -127,23 +130,23 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
         </div>
 
         {currentBranch && (
-          <div className="flex items-center gap-1.5 min-w-0">
+          <div className="remote-ws__branch-group">
             <span
               data-testid="remote-active-branch-badge"
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs bg-[var(--chip-fill)] text-[11px] font-mono text-[var(--text-primary)] max-w-[180px]"
+              className="remote-ws__branch-chip"
             >
-              <GitBranch size={11} aria-hidden="true" className="text-[var(--accent)] flex-none" />
-              <span className="truncate">{currentBranch}</span>
+              <GitBranch size={11} aria-hidden="true" className="remote-ws__branch-icon" />
+              <span className="remote-ws__truncate">{currentBranch}</span>
             </span>
             <button
               type="button"
               onClick={() => void handleCopyBranchPull()}
               data-testid="remote-header-copy-git-pull"
-              className="h-[var(--vl-control-sm)] px-2 rounded-control border border-[var(--control-stroke)] bg-[var(--control-fill)] text-[11px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1 hover:bg-[var(--hover-fill)] cursor-pointer flex-none"
+              className="remote-ws__btn remote-ws__btn--sm"
             >
               {copiedBranchPull ? (
                 <>
-                  <Check size={11} aria-hidden="true" className="text-emerald-400" />
+                  <Check size={11} aria-hidden="true" className="remote-ws__check-icon" />
                   <span>{t('copiedGitPull')}</span>
                 </>
               ) : (
@@ -157,13 +160,13 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
         )}
       </div>
 
-      <div className="flex flex-wrap items-center gap-1.5 flex-none">
+      <div className="remote-ws__header-actions">
         <button
           type="button"
           disabled={!effectiveNodeId || isSyncBusy}
           onClick={() => void onSyncConfig()}
           data-testid="remote-sync-config-btn"
-          className="h-[var(--control-row)] px-2.5 rounded-control border border-[var(--control-stroke)] bg-[var(--control-fill)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 hover:bg-[var(--hover-fill)] disabled:opacity-50 cursor-pointer"
+          className="remote-ws__btn remote-ws__btn--row"
         >
           <ArrowLeftRight size={12} aria-hidden="true" />
           <span>{isSyncBusy ? t('syncingConfig') : t('syncConfigButton')}</span>
@@ -174,12 +177,12 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
           disabled={!effectiveNodeId || sessionLoading}
           onClick={() => void onRefresh()}
           data-testid="remote-refresh-btn"
-          className="h-[var(--control-row)] px-2.5 rounded-control border border-[var(--control-stroke)] bg-[var(--control-fill)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 hover:bg-[var(--hover-fill)] disabled:opacity-50 cursor-pointer"
+          className="remote-ws__btn remote-ws__btn--row"
         >
           <RefreshCw
             size={12}
             aria-hidden="true"
-            className={sessionLoading ? 'animate-spin' : undefined}
+            className={sessionLoading ? 'remote-ws__icon--spin' : undefined}
           />
           <span>{sessionLoading ? t('refreshingButton') : t('refreshButton')}</span>
         </button>
@@ -188,7 +191,7 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
           type="button"
           onClick={onManageNodes}
           data-testid="remote-manage-nodes-btn"
-          className="h-[var(--control-row)] px-2.5 rounded-control border border-[var(--control-stroke)] bg-[var(--control-fill)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 hover:bg-[var(--hover-fill)] cursor-pointer"
+          className="remote-ws__btn remote-ws__btn--row"
         >
           <Settings2 size={12} aria-hidden="true" />
           <span>{t('manageNodesButton')}</span>
@@ -198,7 +201,7 @@ export const RemoteWorkspaceHeader: React.FC<RemoteWorkspaceHeaderProps> = ({
           type="button"
           onClick={onClose}
           data-testid="remote-back-to-local-btn"
-          className="h-[var(--control-row)] px-2.5 rounded-control border border-[var(--control-stroke)] bg-[var(--control-fill)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 hover:bg-[var(--hover-fill)] cursor-pointer"
+          className="remote-ws__btn remote-ws__btn--row"
         >
           <ArrowLeft size={12} aria-hidden="true" />
           <span>{t('backToLocalButton')}</span>

@@ -45,8 +45,12 @@
 .remote-tab__hint {
   margin: 0;
   font-size: var(--text-caption);
-  color: var(--text-muted);
+  color: var(--text-secondary);
   line-height: 1.45;
+}
+
+.remote-tab__hint[data-tone='warning'] {
+  color: var(--warning-text);
 }
 
 .remote-tab__group-head {
@@ -288,6 +292,143 @@
   font-size: var(--text-caption);
 }
 
+/* Remote Nodes (BYO VPS / Tailscale) */
+.remote-tab__nodes-head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+}
+
+.remote-tab__nodes-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2, 8px);
+  flex-wrap: wrap;
+}
+
+.remote-tab__nodes-form-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+}
+
+.remote-tab__nodes-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1, 4px);
+}
+
+.remote-tab__nodes-field-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2, 8px);
+}
+
+.remote-tab__nodes-input {
+  width: 100%;
+  height: var(--vl-control-md, 32px);
+  padding: 0 var(--space-3, 12px);
+  border-radius: var(--control-radius, 8px);
+  font-size: var(--text-caption, 12px);
+}
+
+.remote-tab__nodes-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2, 8px);
+  padding-top: var(--space-1, 4px);
+}
+
+.remote-tab__nodes-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4, 14px);
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+.remote-tab__nodes-card-top > .settings-row__copy {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.remote-tab__nodes-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2, 8px);
+  flex-wrap: wrap;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: none;
+}
+
+.remote-tab__nodes-card-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4, 14px);
+  width: 100%;
+  flex-wrap: wrap;
+  padding-top: var(--space-1, 4px);
+}
+
+.remote-tab__nodes-autoconnect {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3, 12px);
+}
+
+.remote-tab__nodes-autoconnect-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.remote-tab__nodes-label {
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-medium, 500);
+  color: var(--text-primary);
+}
+
+.remote-tab__nodes-sync-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  flex-wrap: wrap;
+}
+
+.remote-tab__nodes-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-2, 8px);
+}
+
+.remote-tab__nodes-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.remote-tab__nodes-metric-value {
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-semibold, 600);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.remote-tab__nodes-sync-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2, 8px);
+  flex-wrap: wrap;
+}
+
 @container settings (width <= 640px) {
   .remote-tab__pairing-panel {
     grid-template-columns: 1fr;
@@ -295,5 +436,17 @@
 
   .remote-tab__qr-frame {
     justify-self: start;
+  }
+
+  .remote-tab__nodes-field-pair {
+    grid-template-columns: 1fr;
+  }
+
+  .remote-tab__nodes-metrics-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .remote-tab__nodes-card-actions {
+    justify-content: flex-start;
   }
 }

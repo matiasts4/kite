@@ -344,19 +344,38 @@ pub fn sanitize_options(options: &[Value]) -> Vec<Value> {
     options
         .iter()
         .filter_map(|option| {
-            let id = option.get("id").and_then(|v| v.as_str())?;
-            if !option_id_ok(id) {
-                return None;
+            if let Some(id) = option.get("id").and_then(|v| v.as_str()) {
+                if !option_id_ok(id) {
+                    return None;
+                }
+                let value = option.get("value")?;
+                if value.as_bool().is_some() {
+                    return Some(json!({ "id": id, "value": value }));
+                }
+                let text = value.as_str().filter(|text| option_value_ok(text))?;
+                return Some(json!({ "id": id, "value": text }));
             }
-            let value = option.get("value")?;
-            if value.as_bool().is_some() {
-                return Some(json!({ "id": id, "value": value }));
-            }
-            let text = value.as_str().filter(|text| option_value_ok(text))?;
-            Some(json!({ "id": id, "value": text }))
+            let effort = option
+                .get("effort")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|text| option_value_ok(text))?;
+            Some(json!({ "id": "effort", "value": effort }))
         })
         .take(16)
         .collect()
+}
+
+pub fn extract_effort_from_provider_options(options: &[Value]) -> Option<String> {
+    sanitize_options(options).into_iter().find_map(|opt| {
+        if opt.get("id").and_then(Value::as_str) == Some("effort") {
+            opt.get("value")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        } else {
+            None
+        }
+    })
 }
 
 pub fn validate_provider_connection_with_status(

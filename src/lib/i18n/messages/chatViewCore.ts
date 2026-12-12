@@ -143,6 +143,7 @@ export const chatViewCoreMessages = defineMessages({
     allowForSessionHint: 'Auto-approve this tool in this chat',
     alwaysAllow: 'Always allow',
     alwaysAllowHint: 'Remember permission for future chats',
+    approvalWhyEyebrow: 'Why:',
 
     // ChatCitationChip
     editCommentAria: 'Edit comment',
@@ -538,6 +539,7 @@ export const chatViewCoreMessages = defineMessages({
     allowForSessionHint: 'Aprobar automáticamente esta herramienta en este chat',
     alwaysAllow: 'Permitir siempre',
     alwaysAllowHint: 'Recordar permiso para futuros chats',
+    approvalWhyEyebrow: 'Motivo:',
 
     // ChatCitationChip
     editCommentAria: 'Editar comentario',

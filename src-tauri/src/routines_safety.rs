@@ -500,6 +500,54 @@ fn ensure_conventional_subject(raw: &str) -> Result<String, String> {
     }
 }
 
+/// Reads the checked-out Git branch name (`None` on detached HEAD or error).
+pub(crate) fn current_git_branch(dir: &Path) -> Option<String> {
+    let out = crate::hidden_exec::hidden_command("git")
+        .current_dir(dir)
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let branch = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!branch.is_empty() && branch != "HEAD").then_some(branch)
+}
+
+/// Normalizes routine `permissionMode` strings into canonical autonomy modes,
+/// preserving routine-specific `"auto"` (`acceptEdits`) semantics.
+pub fn normalize_routine_autonomy_mode(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => Some("acceptEdits"),
+        _ => crate::autonomy::canonical_autonomy_mode(raw),
+    }
+}
+
+/// Evaluates whether a routine's local commit/merge settlement may auto-proceed
+/// under the unified autonomy resolver.
+pub fn should_auto_proceed_routine_local_commit_merge(
+    effective_mode: &str,
+    provider: Option<&str>,
+    branch: Option<&str>,
+    commit_policy: &str,
+    workspace_auto_commit_enabled: bool,
+) -> crate::autonomy::AutonomyResolution {
+    let normalized_mode = normalize_routine_autonomy_mode(effective_mode);
+    let ctx = crate::autonomy::AutonomyContext {
+        provider,
+        routine_mode: normalized_mode,
+        workspace_routine_auto_commit: workspace_auto_commit_enabled,
+        ..Default::default()
+    };
+    crate::autonomy::resolve_effective_autonomy(
+        &ctx,
+        &crate::autonomy::AutonomyAction::RoutineLocalCommitMerge {
+            branch: branch.map(str::to_string),
+            commit_policy: commit_policy.to_string(),
+        },
+    )
+}
+
 /// Deterministically validates explicit paths, runs clean-room & hygiene scans, stages ONLY
 /// `explicit_paths` (`git add -- <files...>`), verifies staged diff contains no secrets/trailers,
 /// and commits locally. NEVER runs `git push` or `git add -A`.
@@ -509,6 +557,20 @@ pub fn execute_guarded_local_commit(
     subject: &str,
     custom_sensitive_rules: &[String],
 ) -> Result<String, String> {
+    match current_git_branch(repo_dir) {
+        None => {
+            return Err(
+                "Guarded local commit blocked: detached HEAD or unknown branch cannot be committed autonomously."
+                    .to_string(),
+            );
+        }
+        Some(current_branch) if crate::autonomy::is_protected_git_branch(&current_branch) => {
+            return Err(format!(
+                "Guarded local commit blocked: protected branch '{current_branch}' cannot be committed autonomously."
+            ));
+        }
+        Some(_) => {}
+    }
     if explicit_paths.is_empty() {
         return Err("Guarded local commit requires at least one explicit file path.".to_string());
     }
@@ -852,6 +914,13 @@ mod tests {
             )
             .is_err()
         );
+        let checkout_feat = crate::hidden_exec::hidden_command("git")
+            .current_dir(&repo)
+            .args(["checkout", "-b", "feat/guarded-commit"])
+            .output()
+            .unwrap();
+        assert!(checkout_feat.status.success());
+
         assert!(
             execute_guarded_local_commit(
                 &repo,
@@ -1039,5 +1108,107 @@ mod tests {
             }
             other => panic!("expected NeedsApprovalDot for sensitive file, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn execute_guarded_local_commit_blocks_protected_main_and_master_branches() {
+        let repo = init_temp_git_repo();
+        let _cleanup = CleanupDir(repo.clone());
+
+        fs::create_dir_all(repo.join("docs")).unwrap();
+        fs::write(repo.join("docs/safe.md"), "Clean note\n").unwrap();
+
+        for branch in ["main", "master"] {
+            let co = crate::hidden_exec::hidden_command("git")
+                .current_dir(&repo)
+                .args(["checkout", "-B", branch])
+                .output()
+                .unwrap();
+            assert!(co.status.success());
+
+            let err = execute_guarded_local_commit(
+                &repo,
+                &["docs/safe.md".to_string()],
+                "docs: clean note",
+                &[],
+            )
+            .expect_err("protected branch must block autonomous guarded local commit");
+            assert!(
+                err.contains("protected branch") && err.contains(branch),
+                "expected protected branch error for '{branch}', got: {err}"
+            );
+        }
+
+        // Feature branch succeeds cleanly.
+        let feat = crate::hidden_exec::hidden_command("git")
+            .current_dir(&repo)
+            .args(["checkout", "-b", "feat/routine-safe-commit"])
+            .output()
+            .unwrap();
+        assert!(feat.status.success());
+        let sha = execute_guarded_local_commit(
+            &repo,
+            &["docs/safe.md".to_string()],
+            "docs: clean note on feature branch",
+            &[],
+        )
+        .unwrap();
+        assert!(!sha.is_empty());
+    }
+
+    #[test]
+    fn should_auto_proceed_routine_local_commit_merge_respects_workspace_branch_and_mode() {
+        // 1. Opted-in + fullAccess + feature branch + local_only_guarded -> Allow
+        let allow_res = should_auto_proceed_routine_local_commit_merge(
+            "fullAccess",
+            Some("antigravity"),
+            Some("feat/routine-hygiene"),
+            "local_only_guarded",
+            true,
+        );
+        assert_eq!(allow_res.outcome, crate::autonomy::AutonomyOutcome::Allow);
+
+        // 2. Workspace not opted in -> Ask (WorkspacePolicy)
+        let ws_off = should_auto_proceed_routine_local_commit_merge(
+            "fullAccess",
+            Some("antigravity"),
+            Some("feat/routine-hygiene"),
+            "local_only_guarded",
+            false,
+        );
+        assert_eq!(ws_off.outcome, crate::autonomy::AutonomyOutcome::Ask);
+        assert_eq!(
+            ws_off.deciding_layer,
+            crate::autonomy::AutonomyDecisionLayer::WorkspacePolicy
+        );
+
+        // 3. Protected branch -> Ask (HardVetoProtectedBranch)
+        let main_veto = should_auto_proceed_routine_local_commit_merge(
+            "fullAccess",
+            Some("antigravity"),
+            Some("main"),
+            "local_only_guarded",
+            true,
+        );
+        assert_eq!(main_veto.outcome, crate::autonomy::AutonomyOutcome::Ask);
+        assert_eq!(
+            main_veto.deciding_layer,
+            crate::autonomy::AutonomyDecisionLayer::HardVetoProtectedBranch
+        );
+
+        // 4. Routine "auto" (acceptEdits) -> Ask (RoutinePolicy), never treated as fullAccess
+        let auto_mode = should_auto_proceed_routine_local_commit_merge(
+            "auto",
+            Some("antigravity"),
+            Some("feat/routine-hygiene"),
+            "local_only_guarded",
+            true,
+        );
+        assert_eq!(auto_mode.outcome, crate::autonomy::AutonomyOutcome::Ask);
+        assert_eq!(auto_mode.effective_mode, "acceptEdits");
+        assert_eq!(
+            auto_mode.deciding_layer,
+            crate::autonomy::AutonomyDecisionLayer::RoutinePolicy
+        );
     }
 }

@@ -1,7 +1,9 @@
 use crate::agent_mind::home::{
     set_mind_baseline_hash_at, write_agent_memory_topic_at, write_agent_soul_at,
 };
-use crate::agent_mind::memory::{sync_agent_instructions, write_agent_memory_at_with_budget};
+use crate::agent_mind::memory::{
+    memory_path, sync_agent_instructions, write_agent_memory_at_with_budget,
+};
 use crate::agent_mind::skills::apply_approved_skill_write_at;
 use crate::agent_mind::types::AgentMindError;
 use crate::agent_mind::utils::{ensure_agent_id, prepare_file, read_regular, sha256_hex};
@@ -556,6 +558,216 @@ pub fn batch_review_pending_writes_at(
         "errors": errors,
         "pendingCount": remaining,
     }))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoAppliedMindWriteRecord {
+    pub id: String,
+    pub agent_id: String,
+    pub target_kind: String,
+    pub previous_content: String,
+    pub new_content: String,
+    pub appended_text: String,
+    pub effective_mode: String,
+    pub deciding_layer: String,
+    pub reason: String,
+    pub applied_at_unix_ms: i64,
+    #[serde(default)]
+    pub undone_at_unix_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewAutoAppliedMindWrite {
+    pub target_kind: String,
+    pub previous_content: String,
+    pub new_content: String,
+    pub appended_text: String,
+    pub effective_mode: String,
+    pub deciding_layer: String,
+    pub reason: String,
+}
+
+pub(crate) fn auto_apply_audit_path(root: &Path, agent_id: &str) -> Result<PathBuf, AgentMindError> {
+    ensure_agent_id(agent_id)?;
+    Ok(root.join(agent_id).join("auto_apply_audit.jsonl"))
+}
+
+fn load_auto_apply_audit_unlocked(
+    root: &Path,
+    agent_id: &str,
+) -> Result<Vec<AutoAppliedMindWriteRecord>, AgentMindError> {
+    let path = auto_apply_audit_path(root, agent_id)?;
+    match read_regular(&path) {
+        Ok(None) => Ok(Vec::new()),
+        Ok(Some(bytes)) => {
+            let text = String::from_utf8_lossy(&bytes);
+            let mut out = Vec::new();
+            for line in text.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Ok(rec) = serde_json::from_str::<AutoAppliedMindWriteRecord>(trimmed) {
+                    out.push(rec);
+                }
+            }
+            Ok(out)
+        }
+        Err(_) => Err(AgentMindError::new(
+            "agent_data_unreadable",
+            "Auto-apply audit log could not be read.",
+        )),
+    }
+}
+
+fn save_auto_apply_audit_unlocked(
+    root: &Path,
+    agent_id: &str,
+    records: &[AutoAppliedMindWriteRecord],
+) -> Result<(), AgentMindError> {
+    let path = auto_apply_audit_path(root, agent_id)?;
+    prepare_file(root, &path)?;
+    let mut buf = String::new();
+    for rec in records {
+        let line = serde_json::to_string(rec).map_err(|_| {
+            AgentMindError::new(
+                "agent_data_failed",
+                "Could not serialize auto-apply audit record.",
+            )
+        })?;
+        buf.push_str(&line);
+        buf.push('\n');
+    }
+    let tmp = path.with_extension("jsonl.tmp");
+    fs::write(&tmp, buf.as_bytes()).map_err(|_| {
+        AgentMindError::new("agent_data_failed", "Could not write auto-apply audit log.")
+    })?;
+    if fs::rename(&tmp, &path).is_err() {
+        let _ = fs::remove_file(&path);
+        fs::rename(&tmp, &path).map_err(|_| {
+            let _ = fs::remove_file(&tmp);
+            AgentMindError::new(
+                "agent_data_failed",
+                "Could not persist auto-apply audit log.",
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// Records an auto-applied low-risk mind write in `<agent_mind>/auto_apply_audit.jsonl`
+/// with its prior content snapshot so the builder can inspect or undo it.
+pub fn record_auto_applied_write_at(
+    root: &Path,
+    agent_id: &str,
+    input: NewAutoAppliedMindWrite,
+) -> Result<AutoAppliedMindWriteRecord, AgentMindError> {
+    ensure_agent_id(agent_id)?;
+    let _guard = store_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut records = load_auto_apply_audit_unlocked(root, agent_id)?;
+    let record = AutoAppliedMindWriteRecord {
+        id: Uuid::new_v4().to_string(),
+        agent_id: agent_id.to_string(),
+        target_kind: input.target_kind,
+        previous_content: input.previous_content,
+        new_content: input.new_content,
+        appended_text: input.appended_text,
+        effective_mode: input.effective_mode,
+        deciding_layer: input.deciding_layer,
+        reason: input.reason,
+        applied_at_unix_ms: now_unix_ms(),
+        undone_at_unix_ms: None,
+    };
+    records.push(record.clone());
+    if records.len() > MAX_PENDING_WRITES_PER_AGENT {
+        let drain = records.len() - MAX_PENDING_WRITES_PER_AGENT;
+        records.drain(..drain);
+    }
+    save_auto_apply_audit_unlocked(root, agent_id, &records)?;
+    Ok(record)
+}
+
+/// Lists recorded auto-applied mind writes for `agent_id` (most recent first).
+pub fn list_auto_applied_writes_at(
+    root: &Path,
+    agent_id: &str,
+) -> Result<Vec<AutoAppliedMindWriteRecord>, AgentMindError> {
+    ensure_agent_id(agent_id)?;
+    let _guard = store_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut records = load_auto_apply_audit_unlocked(root, agent_id)?;
+    records.reverse();
+    Ok(records)
+}
+
+/// Restores `previous_content` for a previously auto-applied low-risk mind write
+/// and marks its audit entry with `undone_at_unix_ms`.
+pub fn undo_auto_applied_write_at(
+    root: &Path,
+    agent_id: &str,
+    record_id: &str,
+) -> Result<AutoAppliedMindWriteRecord, AgentMindError> {
+    ensure_agent_id(agent_id)?;
+    let clean_id = record_id.trim();
+    if clean_id.is_empty() {
+        return Err(AgentMindError::new("agent_data_failed", "recordId is required."));
+    }
+    let _guard = store_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut records = load_auto_apply_audit_unlocked(root, agent_id)?;
+    let Some(idx) = records.iter().position(|r| r.id == clean_id) else {
+        return Err(AgentMindError::new(
+            "agent_data_failed",
+            "Auto-applied mind write record not found.",
+        ));
+    };
+    if records[idx].undone_at_unix_ms.is_some() {
+        return Err(AgentMindError::new(
+            "agent_data_failed",
+            "Auto-applied mind write was already undone.",
+        ));
+    }
+    let target_kind = records[idx].target_kind.clone();
+    let previous_content = records[idx].previous_content.clone();
+    if target_kind != "memory" && target_kind != "user" {
+        return Err(AgentMindError::new(
+            "agent_data_failed",
+            "Only low-risk 'memory' and 'user' auto-applied writes can be undone.",
+        ));
+    }
+    let path = memory_path(root, agent_id, &target_kind)?;
+    let rev_path = if target_kind == "user" && !path.exists() {
+        let legacy = root.join(agent_id).join("user.txt");
+        if legacy.exists() {
+            legacy
+        } else {
+            path
+        }
+    } else {
+        path
+    };
+    let current_rev = match read_regular(&rev_path) {
+        Ok(Some(bytes)) => Some(sha256_hex(&bytes)),
+        Ok(None) => None,
+        Err(_) => {
+            return Err(AgentMindError::new(
+                "agent_data_unreadable",
+                "Current mind file could not be read for undo.",
+            ))
+        }
+    };
+    let _ = write_agent_memory_at_with_budget(
+        root,
+        agent_id,
+        &target_kind,
+        &previous_content,
+        "structured",
+        current_rev.as_deref(),
+        None,
+    )?;
+    records[idx].undone_at_unix_ms = Some(now_unix_ms());
+    let updated = records[idx].clone();
+    save_auto_apply_audit_unlocked(root, agent_id, &records)?;
+    Ok(updated)
 }
 
 #[cfg(test)]

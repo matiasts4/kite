@@ -178,6 +178,10 @@ export const ChatApprovalCard: React.FC<ChatApprovalCardProps> = ({
 
   const activePlacement: ApprovalPlacement =
     placement ?? (variant === 'docked' ? 'docked' : 'inline');
+  const decidingBadgeText = approval.decidingLabel || approval.decidingLayer;
+  const hasWhyStrip = Boolean(
+    approval.decisionReason || decidingBadgeText || approval.providerClampNotice,
+  );
   const riskKey = RISK_LABEL_KEYS[approval.risk as keyof typeof RISK_LABEL_KEYS] ?? 'riskApprovalNeeded';
   const riskLabel = isSensitive
     ? t('sensitiveGate')
@@ -376,6 +380,28 @@ export const ChatApprovalCard: React.FC<ChatApprovalCardProps> = ({
         <div className="chat-approval-card__body">
           <strong className="chat-approval-card__title">{titleText}</strong>
           {approval.impact ? <p className="chat-approval-card__impact">{approval.impact}</p> : null}
+
+          {hasWhyStrip ? (
+            <div className="chat-approval__why" data-testid="approval-why-reason">
+              {decidingBadgeText || approval.decisionReason ? (
+                <div className="chat-approval__why-row">
+                  <span className="chat-approval__why-eyebrow">{t('approvalWhyEyebrow')}</span>
+                  {decidingBadgeText ? (
+                    <span className="chat-approval__why-badge">{decidingBadgeText}</span>
+                  ) : null}
+                  {approval.decisionReason ? (
+                    <span className="chat-approval__why-text">{approval.decisionReason}</span>
+                  ) : null}
+                </div>
+              ) : null}
+              {approval.providerClampNotice ? (
+                <div className="chat-approval__why--clamp" data-testid="approval-provider-clamp">
+                  <ShieldAlert size={12} strokeWidth={2.2} aria-hidden="true" />
+                  <span>{approval.providerClampNotice}</span>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
           {approval.detail ? (
             detailsExpanded ? (

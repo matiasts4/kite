@@ -3,7 +3,7 @@ import type {
   LiveChatRun,
 } from '../../components/views/chat/types';
 import type { ChatThreadSummary } from '../../components/sidebar/types';
-import type { RoutineCollection, NotificationsSnapshot } from '../../types';
+import type { RoutineCollection, NotificationsSnapshot, Workspace } from '../../types';
 import { invokeCommand, invokeFlatCommand } from './core';
 
 export async function loadChatThread(threadId: string): Promise<ExtendedChatThread> {
@@ -1205,6 +1205,69 @@ export async function getRuntimeTransportMetrics(): Promise<RuntimeTransportMetr
     console.warn('[IPC] Failed to load runtime transport metrics:', err);
     return null;
   }
+}
+
+export interface WorkspaceAutonomyPolicy {
+  allowRoutineAutoLocalCommitMerge: boolean;
+}
+
+export interface WorkspaceAutonomyPolicyStore {
+  workspaces: Record<string, WorkspaceAutonomyPolicy>;
+}
+
+export interface AutonomyGateDiagnostics {
+  asksByLayer: Record<string, number>;
+  deniesByLayer: Record<string, number>;
+  allowsByLayer: Record<string, number>;
+  providerClampsByProvider: Record<string, number>;
+}
+
+export async function listWorkspaces(): Promise<Workspace[]> {
+  const res = await invokeCommand<{ workspaces?: Workspace[] } | null>('bootstrap');
+  return Array.isArray(res?.workspaces) ? res.workspaces : [];
+}
+
+export async function getWorkspaceAutonomyPolicies(): Promise<WorkspaceAutonomyPolicyStore> {
+  const res = await invokeCommand<WorkspaceAutonomyPolicyStore | null>(
+    'get_workspace_autonomy_policies'
+  );
+  const workspaces =
+    res && typeof res === 'object' && res.workspaces && typeof res.workspaces === 'object'
+      ? res.workspaces
+      : {};
+  return { workspaces };
+}
+
+export async function setWorkspaceRoutineAutoCommit(
+  workspaceId: string,
+  enabled: boolean
+): Promise<WorkspaceAutonomyPolicyStore> {
+  const res = await invokeFlatCommand<WorkspaceAutonomyPolicyStore | null>(
+    'set_workspace_routine_auto_commit',
+    { workspaceId, enabled }
+  );
+  const workspaces =
+    res && typeof res === 'object' && res.workspaces && typeof res.workspaces === 'object'
+      ? res.workspaces
+      : {};
+  return { workspaces };
+}
+
+export async function getAutonomyGateDiagnostics(): Promise<AutonomyGateDiagnostics> {
+  const res = await invokeCommand<Partial<AutonomyGateDiagnostics> | null>(
+    'get_autonomy_gate_diagnostics'
+  );
+  return {
+    asksByLayer: res?.asksByLayer && typeof res.asksByLayer === 'object' ? res.asksByLayer : {},
+    deniesByLayer:
+      res?.deniesByLayer && typeof res.deniesByLayer === 'object' ? res.deniesByLayer : {},
+    allowsByLayer:
+      res?.allowsByLayer && typeof res.allowsByLayer === 'object' ? res.allowsByLayer : {},
+    providerClampsByProvider:
+      res?.providerClampsByProvider && typeof res.providerClampsByProvider === 'object'
+        ? res.providerClampsByProvider
+        : {},
+  };
 }
 
 export async function saveRuntimeResourceSettings(

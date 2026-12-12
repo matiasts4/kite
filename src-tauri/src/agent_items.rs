@@ -95,6 +95,14 @@ pub struct AgentWorkItem {
     pub worktree_branch: Option<String>,
     #[serde(default)]
     pub worktree_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deciding_layer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deciding_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_clamp_notice: Option<String>,
     pub version: u64,
     pub created_at_unix_ms: i64,
     pub updated_at_unix_ms: i64,
@@ -628,6 +636,22 @@ pub fn create_agent_work_item_at(root: &Path, req: &Value) -> Result<Value, Stri
             get_field(req, "worktreePath", "worktree_path").and_then(Value::as_str),
             1024,
         ),
+        deciding_layer: clamp_optional(
+            get_field(req, "decidingLayer", "deciding_layer").and_then(Value::as_str),
+            96,
+        ),
+        deciding_label: clamp_optional(
+            get_field(req, "decidingLabel", "deciding_label").and_then(Value::as_str),
+            160,
+        ),
+        decision_reason: clamp_optional(
+            get_field(req, "decisionReason", "decision_reason").and_then(Value::as_str),
+            1024,
+        ),
+        provider_clamp_notice: clamp_optional(
+            get_field(req, "providerClampNotice", "provider_clamp_notice").and_then(Value::as_str),
+            512,
+        ),
         version: 1,
         created_at_unix_ms: now,
         updated_at_unix_ms: now,
@@ -1106,6 +1130,29 @@ pub fn answer_agent_work_item(request: Option<Value>) -> Result<Value, String> {
     Ok(result)
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct ApprovalGateDecisionMeta {
+    pub deciding_layer: Option<String>,
+    pub deciding_label: Option<String>,
+    pub decision_reason: Option<String>,
+    pub provider_clamp_notice: Option<String>,
+}
+
+impl ApprovalGateDecisionMeta {
+    pub fn from_resolution(resolution: &crate::autonomy::AutonomyResolution) -> Self {
+        Self {
+            deciding_layer: Some(resolution.deciding_layer.as_str().to_string()),
+            deciding_label: Some(resolution.deciding_label.clone()),
+            decision_reason: Some(resolution.reason.clone()),
+            provider_clamp_notice: if resolution.provider_clamped {
+                resolution.provider_clamp_notice.clone()
+            } else {
+                None
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SensitiveApprovalWorkItemRequest {
     pub agent_id: String,
@@ -1201,6 +1248,20 @@ pub fn upsert_sensitive_approval_work_item_at_with_options(
     req: SensitiveApprovalWorkItemRequest,
     allow_risky_commands_for_session: bool,
 ) -> Result<Value, String> {
+    upsert_sensitive_approval_work_item_at_with_gate_meta(
+        root,
+        req,
+        allow_risky_commands_for_session,
+        None,
+    )
+}
+
+pub fn upsert_sensitive_approval_work_item_at_with_gate_meta(
+    root: &Path,
+    req: SensitiveApprovalWorkItemRequest,
+    allow_risky_commands_for_session: bool,
+    gate_meta: Option<&ApprovalGateDecisionMeta>,
+) -> Result<Value, String> {
     let agent_id = validate_agent_id(&req.agent_id)?;
     let gate_kind = normalize_gate_kind(&req.gate_kind)?;
     let title = clamp_trimmed(&req.title, MAX_TITLE_CHARS);
@@ -1213,6 +1274,14 @@ pub fn upsert_sensitive_approval_work_item_at_with_options(
     let clean_routine = clamp_optional(req.linked_routine_id.as_deref(), 128);
     let clean_branch = clamp_optional(req.worktree_branch.as_deref(), 160);
     let clean_wt_path = clamp_optional(req.worktree_path.as_deref(), 1024);
+    let clean_deciding_layer = gate_meta
+        .and_then(|m| clamp_optional(m.deciding_layer.as_deref(), 96));
+    let clean_deciding_label = gate_meta
+        .and_then(|m| clamp_optional(m.deciding_label.as_deref(), 160));
+    let clean_decision_reason = gate_meta
+        .and_then(|m| clamp_optional(m.decision_reason.as_deref(), 1024));
+    let clean_provider_clamp_notice = gate_meta
+        .and_then(|m| clamp_optional(m.provider_clamp_notice.as_deref(), 512));
 
     let mut clean_modules = Vec::new();
     for m in req.sensitive_modules {
@@ -1272,6 +1341,10 @@ pub fn upsert_sensitive_approval_work_item_at_with_options(
             entry.diff_stat = clamp_optional(req.diff_stat.as_deref(), 512);
             entry.worktree_branch = clean_branch;
             entry.worktree_path = clean_wt_path;
+            entry.deciding_layer = clean_deciding_layer;
+            entry.deciding_label = clean_deciding_label;
+            entry.decision_reason = clean_decision_reason;
+            entry.provider_clamp_notice = clean_provider_clamp_notice;
             entry.snooze_until_unix_ms = None;
             entry.updated_at_unix_ms = now;
             entry.version += 1;
@@ -1302,6 +1375,10 @@ pub fn upsert_sensitive_approval_work_item_at_with_options(
                 diff_stat: clamp_optional(req.diff_stat.as_deref(), 512),
                 worktree_branch: clean_branch,
                 worktree_path: clean_wt_path,
+                deciding_layer: clean_deciding_layer,
+                deciding_label: clean_deciding_label,
+                decision_reason: clean_decision_reason,
+                provider_clamp_notice: clean_provider_clamp_notice,
                 version: 1,
                 created_at_unix_ms: now,
                 updated_at_unix_ms: now,
@@ -1370,6 +1447,10 @@ fn notify_sensitive_approval(item: &AgentWorkItem) {
             "commandPreview": item.command_preview,
             "diffStat": item.diff_stat,
             "worktreeBranch": item.worktree_branch,
+            "decidingLayer": item.deciding_layer,
+            "decidingLabel": item.deciding_label,
+            "decisionReason": item.decision_reason,
+            "providerClampNotice": item.provider_clamp_notice,
             "waitingForInput": true,
         }),
     );
@@ -1387,11 +1468,24 @@ pub fn upsert_sensitive_approval_work_item_with_options(
     req: SensitiveApprovalWorkItemRequest,
     allow_risky_commands_for_session: bool,
 ) -> Result<Value, String> {
+    upsert_sensitive_approval_work_item_with_gate_meta(
+        req,
+        allow_risky_commands_for_session,
+        None,
+    )
+}
+
+pub fn upsert_sensitive_approval_work_item_with_gate_meta(
+    req: SensitiveApprovalWorkItemRequest,
+    allow_risky_commands_for_session: bool,
+    gate_meta: Option<&ApprovalGateDecisionMeta>,
+) -> Result<Value, String> {
     let root = crate::agent_mind::agents_root();
-    let result = upsert_sensitive_approval_work_item_at_with_options(
+    let result = upsert_sensitive_approval_work_item_at_with_gate_meta(
         &root,
         req,
         allow_risky_commands_for_session,
+        gate_meta,
     )?;
     if let Ok(item) = serde_json::from_value::<AgentWorkItem>(result["item"].clone()) {
         if item.status == "needs_you" {
@@ -2833,6 +2927,10 @@ mod tests {
             diff_stat: None,
             worktree_branch: None,
             worktree_path: None,
+            deciding_layer: None,
+            deciding_label: None,
+            decision_reason: None,
+            provider_clamp_notice: None,
         };
         let prompt_pos = build_answer_resume_prompt(&item);
         assert!(prompt_pos.contains("Builder approved this macro decision"));
@@ -2888,6 +2986,10 @@ mod tests {
             diff_stat: None,
             worktree_branch: None,
             worktree_path: None,
+            deciding_layer: None,
+            deciding_label: None,
+            decision_reason: None,
+            provider_clamp_notice: None,
         };
 
         let (display, meta) = build_answer_display_and_meta(&item);
@@ -2973,5 +3075,55 @@ mod tests {
         assert_eq!(answered["campaignStarted"], json!(false));
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn live_tool_approval_work_item_persists_autonomy_decision_metadata() {
+        let root = temp_root();
+        let meta = ApprovalGateDecisionMeta {
+            deciding_layer: Some("provider_clamp".to_string()),
+            deciding_label: Some("provider clamp".to_string()),
+            decision_reason: Some(
+                "Provider 'fx' does not support 'fullAccess'; clamped to 'supervised'.".to_string(),
+            ),
+            provider_clamp_notice: Some(
+                "Provider 'fx' does not support 'fullAccess'; clamped to 'supervised'.".to_string(),
+            ),
+        };
+        let res = upsert_sensitive_approval_work_item_at_with_gate_meta(
+            &root,
+            SensitiveApprovalWorkItemRequest {
+                agent_id: "agent-why".to_string(),
+                gate_kind: "live_tool_approval".to_string(),
+                title: "Approval required".to_string(),
+                description: None,
+                question: Some("Allow bash?".to_string()),
+                linked_thread_id: Some("thr-why-1".to_string()),
+                approval_request_id: Some("req-why-1".to_string()),
+                linked_routine_id: None,
+                sensitive_modules: vec![],
+                target_paths: vec![],
+                command_preview: Some("ls".to_string()),
+                diff_stat: None,
+                worktree_branch: None,
+                worktree_path: None,
+            },
+            false,
+            Some(&meta),
+        )
+        .unwrap();
+
+        assert_eq!(res["item"]["decidingLayer"], json!("provider_clamp"));
+        assert_eq!(res["item"]["decidingLabel"], json!("provider clamp"));
+        assert!(res["item"]["decisionReason"]
+            .as_str()
+            .unwrap()
+            .contains("clamped to 'supervised'"));
+        assert!(res["item"]["providerClampNotice"]
+            .as_str()
+            .unwrap()
+            .contains("fx"));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

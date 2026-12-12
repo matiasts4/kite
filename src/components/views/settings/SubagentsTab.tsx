@@ -2,12 +2,17 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   DEFAULT_RUNTIME_RESOURCE_SETTINGS,
   deleteSubagentRole,
+  getAutonomyGateDiagnostics,
   getRuntimeTransportMetrics,
   getSubagentSettings,
+  getWorkspaceAutonomyPolicies,
   listChatProviderModels,
+  listWorkspaces,
   saveRuntimeResourceSettings,
   saveSubagentRole,
   saveSubagentSettings,
+  setWorkspaceRoutineAutoCommit,
+  type AutonomyGateDiagnostics,
   type ChatProviderModelOption,
   type DiscoveredSubagentProvider,
   type GlobalDefaultAccessMode,
@@ -17,7 +22,9 @@ import {
   type SubagentRoleRecord,
   type SubagentSettings,
   type SubagentStackEntry,
+  type WorkspaceAutonomyPolicyStore,
 } from '../../../lib/ipc/chat';
+import type { Workspace } from '../../../types';
 import { SelectMenu, type SelectMenuRow } from '../../ui/SelectMenu';
 import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
 import { BrandLogo, getEngineDisplayName } from '../agents/engineMetadata';
@@ -82,11 +89,17 @@ interface CachedSubagentSnapshot {
 
 let cachedSnapshot: CachedSubagentSnapshot | null = null;
 let cachedRuntimeSettings: RuntimeResourceSettings | null = null;
+let cachedWorkspaces: Workspace[] | null = null;
+let cachedWorkspacePolicies: WorkspaceAutonomyPolicyStore | null = null;
+let cachedGateDiagnostics: AutonomyGateDiagnostics | null = null;
 const cachedModelsByProvider = new Map<string, ChatProviderModelOption[]>();
 
 export function resetSubagentsTabCacheForTest(): void {
   cachedSnapshot = null;
   cachedRuntimeSettings = null;
+  cachedWorkspaces = null;
+  cachedWorkspacePolicies = null;
+  cachedGateDiagnostics = null;
   cachedModelsByProvider.clear();
 }
 
@@ -117,7 +130,16 @@ export const SubagentsTab: React.FC = () => {
     () => cachedRuntimeSettings ?? DEFAULT_RUNTIME_RESOURCE_SETTINGS
   );
   const [savingRuntime, setSavingRuntime] = useState(false);
+  const [workspaces, setWorkspaces] = useState<Workspace[]>(() => cachedWorkspaces ?? []);
+  const [workspacePolicies, setWorkspacePolicies] = useState<WorkspaceAutonomyPolicyStore>(
+    () => cachedWorkspacePolicies ?? { workspaces: {} }
+  );
+  const [savingWorkspaceId, setSavingWorkspaceId] = useState<string | null>(null);
+  const [gateDiagnostics, setGateDiagnostics] = useState<AutonomyGateDiagnostics | null>(
+    () => cachedGateDiagnostics
+  );
   const runtimeEditedRef = useRef(false);
+  const workspacePoliciesEditedRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   const [selectedProvider, setSelectedProvider] = useState(() => {
@@ -199,6 +221,33 @@ export const SubagentsTab: React.FC = () => {
       })
       .catch((err) => {
         console.warn('[SubagentsTab] Failed to load runtime transport metrics:', err);
+      });
+    void Promise.resolve(listWorkspaces())
+      .then((list) => {
+        if (!active) return;
+        cachedWorkspaces = list;
+        setWorkspaces(list);
+      })
+      .catch((err) => {
+        console.warn('[SubagentsTab] Failed to list workspaces:', err);
+      });
+    void Promise.resolve(getWorkspaceAutonomyPolicies())
+      .then((store) => {
+        if (!active || workspacePoliciesEditedRef.current) return;
+        cachedWorkspacePolicies = store;
+        setWorkspacePolicies(store);
+      })
+      .catch((err) => {
+        console.warn('[SubagentsTab] Failed to load workspace autonomy policies:', err);
+      });
+    void Promise.resolve(getAutonomyGateDiagnostics())
+      .then((diag) => {
+        if (!active) return;
+        cachedGateDiagnostics = diag;
+        setGateDiagnostics(diag);
+      })
+      .catch((err) => {
+        console.warn('[SubagentsTab] Failed to load autonomy gate diagnostics:', err);
       });
     return () => {
       active = false;
@@ -363,6 +412,38 @@ export const SubagentsTab: React.FC = () => {
       { applyAccessModeToExisting: true }
     );
   };
+
+  const handleToggleWorkspaceAutoCommit = async (wsId: string, nextEnabled: boolean) => {
+    if (savingWorkspaceId) return;
+    workspacePoliciesEditedRef.current = true;
+    setSavingWorkspaceId(wsId);
+    setError(null);
+    try {
+      const updated = await setWorkspaceRoutineAutoCommit(wsId, nextEnabled);
+      cachedWorkspacePolicies = updated;
+      setWorkspacePolicies(updated);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : translate(settingsRuntimeMessages, 'subagentsWorkspaceAutoCommitSaveError')
+      );
+    } finally {
+      setSavingWorkspaceId(null);
+    }
+  };
+
+  const gateDiagnosticSummary = useMemo(() => {
+    if (!gateDiagnostics) return null;
+    const askEntries = Object.entries(gateDiagnostics.asksByLayer).filter(([, count]) => count > 0);
+    const clampEntries = Object.entries(gateDiagnostics.providerClampsByProvider).filter(
+      ([, count]) => count > 0
+    );
+    const totalAsks = askEntries.reduce((sum, [, count]) => sum + count, 0);
+    const totalClamps = clampEntries.reduce((sum, [, count]) => sum + count, 0);
+    if (totalAsks === 0 && totalClamps === 0) return null;
+    return { askEntries, clampEntries, totalAsks, totalClamps };
+  }, [gateDiagnostics]);
 
   const resolvedModelInput =
     selectedModel === CUSTOM_MODEL_SENTINEL ? customModel.trim() : selectedModel.trim();
@@ -1086,6 +1167,108 @@ export const SubagentsTab: React.FC = () => {
                 )}
             </div>
           </div>
+        </div>
+      </section>
+
+      {/* 1b. Per-Workspace Routine Local Commit & Merge Opt-In */}
+      <section
+        className="settings-group"
+        aria-labelledby="settings-subagents-workspace-autonomy-title"
+      >
+        <h2
+          id="settings-subagents-workspace-autonomy-title"
+          className="settings-group__title"
+        >
+          {t('subagentsWorkspaceAutoCommitGroupTitle')}
+        </h2>
+        <div className="ui-card">
+          <div className="ui-card__row settings-row">
+            <div className="settings-row__copy">
+              <p>{t('subagentsWorkspaceAutoCommitDesc')}</p>
+            </div>
+          </div>
+
+          {workspaces.length === 0 ? (
+            <div className="ui-card__row settings-row">
+              <div className="settings-row__copy">
+                <p>{t('subagentsWorkspaceAutoCommitEmpty')}</p>
+              </div>
+            </div>
+          ) : (
+            workspaces.map((ws) => {
+              const enabled = Boolean(
+                workspacePolicies.workspaces[ws.id]?.allowRoutineAutoLocalCommitMerge
+              );
+              const isBusy = savingWorkspaceId !== null;
+              return (
+                <div key={ws.id} className="ui-card__row settings-row">
+                  <div className="settings-row__copy">
+                    <h3 className="settings-row__title">
+                      <span>{ws.displayName || ws.id}</span>
+                      {!ws.available && (
+                        <span className="subagent-settings__chip">
+                          {t('subagentsWorkspaceUnavailableBadge')}
+                        </span>
+                      )}
+                    </h3>
+                    <p>
+                      {enabled
+                        ? t('subagentsWorkspaceAutoCommitEnabled')
+                        : t('subagentsWorkspaceAutoCommitDisabled')}
+                    </p>
+                  </div>
+                  <div className="settings-row__control">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={enabled}
+                      aria-label={t('subagentsWorkspaceAutoCommitToggleAria', {
+                        name: ws.displayName || ws.id,
+                      })}
+                      data-testid={`workspace-auto-commit-toggle-${ws.id}`}
+                      className="ui-switch"
+                      disabled={isBusy}
+                      onClick={() => void handleToggleWorkspaceAutoCommit(ws.id, !enabled)}
+                    >
+                      <span aria-hidden="true" className="ui-switch__knob" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+
+          {gateDiagnosticSummary && (
+            <div
+              className="ui-card__row settings-row settings-row--stacked"
+              data-testid="autonomy-gate-diagnostics"
+            >
+              <div className="subagent-settings__section-head">
+                <h3 className="settings-row__title">{t('subagentsGateDiagnosticsTitle')}</h3>
+                <span className="subagent-settings__hint">
+                  {t('subagentsGateDiagnosticsSummary', {
+                    asks: gateDiagnosticSummary.totalAsks,
+                    clamps: gateDiagnosticSummary.totalClamps,
+                  })}
+                </span>
+              </div>
+              <div className="subagent-settings__builder">
+                {gateDiagnosticSummary.askEntries.map(([layer, count]) => (
+                  <span key={`ask-${layer}`} className="subagent-settings__chip">
+                    {t('subagentsGateDiagnosticsAskChip', {
+                      layer: layer.replace(/_/g, ' '),
+                      count,
+                    })}
+                  </span>
+                ))}
+                {gateDiagnosticSummary.clampEntries.map(([provider, count]) => (
+                  <span key={`clamp-${provider}`} className="subagent-settings__chip">
+                    {t('subagentsGateDiagnosticsClampChip', { provider, count })}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </section>
 

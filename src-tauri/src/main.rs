@@ -29,6 +29,7 @@ pub mod agent_playbooks;
 pub mod agent_reconcile;
 pub mod agent_suggestions;
 pub mod agent_templates;
+pub mod autonomy;
 pub mod estop;
 pub mod workspaces;
 pub mod chat;
@@ -851,6 +852,9 @@ fn main() {
             swarm_get_role_analytics,
             get_subagent_settings,
             save_subagent_settings,
+            autonomy::get_autonomy_gate_diagnostics,
+            autonomy::get_workspace_autonomy_policies,
+            autonomy::set_workspace_routine_auto_commit,
             list_subagent_roles,
             save_subagent_role,
             delete_subagent_role,

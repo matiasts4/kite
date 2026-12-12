@@ -80,6 +80,10 @@ export interface ApprovalRequest {
   risk: string;
   impact: string;
   sensitiveGate?: ApprovalSensitiveGate | null;
+  decidingLayer?: string;
+  decidingLabel?: string;
+  decisionReason?: string;
+  providerClampNotice?: string;
 }
 
 export interface DiffLine {

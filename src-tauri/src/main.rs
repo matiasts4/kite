@@ -90,6 +90,7 @@ pub mod native_agent;
 pub mod workspace_mods_ipc;
 pub mod host_events;
 pub mod headless_server;
+pub mod mandates;
 
 use logger::{log_fatal, log_trace};
 use tauri::Manager;
@@ -1360,6 +1361,15 @@ fn main() {
             draft_campaign_from_roadmap,
             upsert_campaign_focus,
             request_campaign_launch,
+            mandates::list_mandates,
+            mandates::create_mandate,
+            mandates::approve_mandate,
+            mandates::reject_mandate,
+            mandates::update_mandate_status,
+            mandates::record_mandate_spend,
+            mandates::classify_work_lane_cmd,
+            mandates::get_free_lane_budget,
+            mandates::set_free_lane_budget,
         ]);
         let mut context = tauri::generate_context!();
         if cfg!(debug_assertions) {

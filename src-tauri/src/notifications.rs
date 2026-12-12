@@ -195,6 +195,16 @@ pub fn resolve_notification_tier_with_cap(
         .evaluate_and_record(source_id, requested, now_unix_ms, daily_cap, is_argos)
 }
 
+#[cfg(test)]
+pub(crate) fn clear_now_push_count_for_test(source_id: &str, now_unix_ms: i64) {
+    let day_key = utc_day_key_from_ms(now_unix_ms);
+    if let Ok(mut tracker) = now_push_tracker().lock() {
+        tracker
+            .counts
+            .remove(&(day_key, source_id.trim().to_string()));
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResolvedNotificationMeta {
     pub actor_name: Option<String>,
@@ -1395,7 +1405,33 @@ pub fn upsert_agent_proactive_notification_with_tier(
     waiting_for_input: bool,
     requested_tier: NotificationTier,
 ) -> (Option<Value>, TierRoutingOutcome) {
-    let record_id = format!("agent_proactive_{event_kind}_{dedup_key}");
+    upsert_agent_proactive_notification_with_tier_routing(
+        dedup_key,
+        agent_id,
+        agent_name,
+        event_kind,
+        title,
+        body_text,
+        waiting_for_input,
+        requested_tier,
+        true,
+    )
+}
+
+/// Same as `upsert_agent_proactive_notification_with_tier`, allowing callers that already
+/// routed the item to Argos directly (such as `agent_items::notify_needs_you`) to skip
+/// writing a duplicate entry to `routed_proactive.json`.
+pub fn upsert_agent_proactive_notification_with_tier_routing(
+    dedup_key: &str,
+    agent_id: &str,
+    agent_name: &str,
+    event_kind: &str,
+    title: &str,
+    body_text: &str,
+    waiting_for_input: bool,
+    requested_tier: NotificationTier,
+    route_to_argos: bool,
+) -> (Option<Value>, TierRoutingOutcome) {
     let now = now_ms();
     let outcome = resolve_notification_tier_with_cap(
         agent_id,
@@ -1403,6 +1439,34 @@ pub fn upsert_agent_proactive_notification_with_tier(
         now,
         DEFAULT_NOW_PUSH_DAILY_CAP_PER_SOURCE,
     );
+    upsert_agent_proactive_notification_with_resolved_tier(
+        dedup_key,
+        agent_id,
+        agent_name,
+        event_kind,
+        title,
+        body_text,
+        waiting_for_input,
+        outcome,
+        route_to_argos,
+    )
+}
+
+/// Inserts or updates a proactive agent notification using a pre-resolved `TierRoutingOutcome`
+/// without re-consuming a `NowPushDailyTracker` slot.
+pub fn upsert_agent_proactive_notification_with_resolved_tier(
+    dedup_key: &str,
+    agent_id: &str,
+    agent_name: &str,
+    event_kind: &str,
+    title: &str,
+    body_text: &str,
+    waiting_for_input: bool,
+    outcome: TierRoutingOutcome,
+    route_to_argos: bool,
+) -> (Option<Value>, TierRoutingOutcome) {
+    let record_id = format!("agent_proactive_{event_kind}_{dedup_key}");
+    let now = now_ms();
     let is_argos = is_argos_primary_agent_id(agent_id);
 
     record_notification_tier_ledger(json!({
@@ -1420,7 +1484,7 @@ pub fn upsert_agent_proactive_notification_with_tier(
         "createdAtUnixMs": now,
     }));
 
-    if !is_argos && (!cfg!(test) || crate::persist::stores_initialized()) {
+    if route_to_argos && !is_argos && (!cfg!(test) || crate::persist::stores_initialized()) {
         let _ = crate::argos_brief::route_proactive_item_to_argos(
             crate::argos_brief::RouteProactiveItemInput {
                 source_agent_id: agent_id.to_string(),

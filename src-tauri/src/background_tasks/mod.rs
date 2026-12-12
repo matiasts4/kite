@@ -2900,7 +2900,7 @@ fn deliver_triggered_reminder_at(
     };
 
     if can_inspect_live_threads() {
-        let _ = crate::notifications::upsert_agent_proactive_notification_with_tier(
+        let _ = crate::notifications::upsert_agent_proactive_notification_with_resolved_tier(
             &reminder.id,
             crate::persist::ARGOS_PRIMARY_AGENT_ID,
             "Argos",
@@ -2908,7 +2908,8 @@ fn deliver_triggered_reminder_at(
             &reminder.title,
             &body_text,
             false,
-            requested_tier,
+            outcome.clone(),
+            false,
         );
     }
 

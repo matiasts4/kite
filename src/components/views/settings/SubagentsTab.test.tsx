@@ -109,6 +109,19 @@ describe('SubagentsTab', () => {
     allowsByLayer: {} as Record<string, number>,
     providerClampsByProvider: {} as Record<string, number>,
   };
+  let freeLaneBudgetState = {
+    config: { dailyTokens: 200000, dailyMinutes: 30, dailyUsd: 2.0 },
+    today: {
+      dateUtc: '2026-12-12',
+      spentTokens: 12000,
+      spentMinutes: 5,
+      spentUsd: 0.25,
+    },
+    remainingTokens: 188000,
+    remainingMinutes: 25,
+    remainingUsd: 1.75,
+    exhausted: false,
+  };
 
   beforeEach(() => {
     resetSubagentsTabCacheForTest();
@@ -145,6 +158,19 @@ describe('SubagentsTab', () => {
       deniesByLayer: {},
       allowsByLayer: {},
       providerClampsByProvider: {},
+    };
+    freeLaneBudgetState = {
+      config: { dailyTokens: 200000, dailyMinutes: 30, dailyUsd: 2.0 },
+      today: {
+        dateUtc: '2026-12-12',
+        spentTokens: 12000,
+        spentMinutes: 5,
+        spentUsd: 0.25,
+      },
+      remainingTokens: 188000,
+      remainingMinutes: 25,
+      remainingUsd: 1.75,
+      exhausted: false,
     };
     mockInvoke.mockReset();
     mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, any>) => {
@@ -265,6 +291,21 @@ describe('SubagentsTab', () => {
       }
       if (cmd === 'get_autonomy_gate_diagnostics') {
         return structuredClone(gateDiagnosticsState);
+      }
+      if (cmd === 'get_free_lane_budget') {
+        return structuredClone(freeLaneBudgetState);
+      }
+      if (cmd === 'set_free_lane_budget') {
+        const req = args?.request ?? args ?? {};
+        freeLaneBudgetState = {
+          ...freeLaneBudgetState,
+          config: {
+            dailyTokens: Number(req.dailyTokens ?? freeLaneBudgetState.config.dailyTokens),
+            dailyMinutes: Number(req.dailyMinutes ?? freeLaneBudgetState.config.dailyMinutes),
+            dailyUsd: Number(req.dailyUsd ?? freeLaneBudgetState.config.dailyUsd),
+          },
+        };
+        return structuredClone(freeLaneBudgetState);
       }
       return { ok: true };
     });
@@ -709,5 +750,36 @@ describe('SubagentsTab', () => {
     expect(diag).toHaveTextContent('provider clamp: 2 ask');
     expect(diag).toHaveTextContent('workspace policy: 1 ask');
     expect(diag).toHaveTextContent('fx clamped: 2');
+  });
+
+  it('loads and updates the free-lane daily budget in Settings', async () => {
+    const user = userEvent.setup();
+    render(<SubagentsTab />);
+
+    const summary = await screen.findByTestId('free-lane-budget-summary');
+    expect(summary).toHaveTextContent('12,000 / 200,000 tok');
+    expect(summary).toHaveTextContent('$0.25 / $2.00');
+
+    const tokensInput = screen.getByLabelText('Daily tokens');
+    const minutesInput = screen.getByLabelText('Daily minutes');
+    const usdInput = screen.getByLabelText('Daily USD ($)');
+
+    await user.clear(tokensInput);
+    await user.type(tokensInput, '120000');
+    await user.clear(minutesInput);
+    await user.type(minutesInput, '20');
+    await user.clear(usdInput);
+    await user.type(usdInput, '1.5');
+
+    await user.click(screen.getByRole('button', { name: 'Save Free-Lane Budget' }));
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('set_free_lane_budget', {
+        dailyTokens: 120000,
+        dailyMinutes: 20,
+        dailyUsd: 1.5,
+      });
+    });
+    expect(await screen.findByText('Free-lane daily budget saved.')).toBeInTheDocument();
   });
 });

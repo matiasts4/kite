@@ -24,6 +24,12 @@ import {
   type SubagentStackEntry,
   type WorkspaceAutonomyPolicyStore,
 } from '../../../lib/ipc/chat';
+import {
+  DEFAULT_FREE_LANE_BUDGET_CONFIG,
+  getFreeLaneBudget,
+  setFreeLaneBudget,
+  type FreeLaneBudgetSnapshot,
+} from '../../../lib/ipc/mandates';
 import type { Workspace } from '../../../types';
 import { SelectMenu, type SelectMenuRow } from '../../ui/SelectMenu';
 import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
@@ -92,6 +98,7 @@ let cachedRuntimeSettings: RuntimeResourceSettings | null = null;
 let cachedWorkspaces: Workspace[] | null = null;
 let cachedWorkspacePolicies: WorkspaceAutonomyPolicyStore | null = null;
 let cachedGateDiagnostics: AutonomyGateDiagnostics | null = null;
+let cachedFreeLaneBudget: FreeLaneBudgetSnapshot | null = null;
 const cachedModelsByProvider = new Map<string, ChatProviderModelOption[]>();
 
 export function resetSubagentsTabCacheForTest(): void {
@@ -100,6 +107,7 @@ export function resetSubagentsTabCacheForTest(): void {
   cachedWorkspaces = null;
   cachedWorkspacePolicies = null;
   cachedGateDiagnostics = null;
+  cachedFreeLaneBudget = null;
   cachedModelsByProvider.clear();
 }
 
@@ -138,8 +146,23 @@ export const SubagentsTab: React.FC = () => {
   const [gateDiagnostics, setGateDiagnostics] = useState<AutonomyGateDiagnostics | null>(
     () => cachedGateDiagnostics
   );
+  const [freeLaneBudget, setFreeLaneBudgetState] = useState<FreeLaneBudgetSnapshot | null>(
+    () => cachedFreeLaneBudget
+  );
+  const [freeTokensInput, setFreeTokensInput] = useState<string>(() =>
+    String(cachedFreeLaneBudget?.config.dailyTokens ?? DEFAULT_FREE_LANE_BUDGET_CONFIG.dailyTokens)
+  );
+  const [freeMinutesInput, setFreeMinutesInput] = useState<string>(() =>
+    String(cachedFreeLaneBudget?.config.dailyMinutes ?? DEFAULT_FREE_LANE_BUDGET_CONFIG.dailyMinutes)
+  );
+  const [freeUsdInput, setFreeUsdInput] = useState<string>(() =>
+    String(cachedFreeLaneBudget?.config.dailyUsd ?? DEFAULT_FREE_LANE_BUDGET_CONFIG.dailyUsd)
+  );
+  const [savingFreeBudget, setSavingFreeBudget] = useState(false);
+  const [freeBudgetStatus, setFreeBudgetStatus] = useState<string | null>(null);
   const runtimeEditedRef = useRef(false);
   const workspacePoliciesEditedRef = useRef(false);
+  const freeBudgetEditedRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   const [selectedProvider, setSelectedProvider] = useState(() => {
@@ -248,6 +271,20 @@ export const SubagentsTab: React.FC = () => {
       })
       .catch((err) => {
         console.warn('[SubagentsTab] Failed to load autonomy gate diagnostics:', err);
+      });
+    void Promise.resolve(getFreeLaneBudget())
+      .then((snap) => {
+        if (!active || !snap?.config) return;
+        cachedFreeLaneBudget = snap;
+        setFreeLaneBudgetState(snap);
+        if (!freeBudgetEditedRef.current) {
+          setFreeTokensInput(String(snap.config.dailyTokens));
+          setFreeMinutesInput(String(snap.config.dailyMinutes));
+          setFreeUsdInput(String(snap.config.dailyUsd));
+        }
+      })
+      .catch((err) => {
+        console.warn('[SubagentsTab] Failed to load free-lane daily budget:', err);
       });
     return () => {
       active = false;
@@ -1849,6 +1886,153 @@ export const SubagentsTab: React.FC = () => {
                   );
                 })}
               </fieldset>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 5. Free-Lane Daily Budget */}
+      <section className="settings-group" aria-labelledby="settings-subagents-free-budget-title">
+        <h2 id="settings-subagents-free-budget-title" className="settings-group__title">
+          Free-Lane Daily Budget
+        </h2>
+        <div className="ui-card">
+          <div className="ui-card__row settings-row">
+            <div className="settings-row__copy">
+              <h3 className="settings-row__title">Automatic housekeeping cap</h3>
+              <p>
+                Small, reversible housekeeping runs without authorization within this daily cap.
+                Larger or costlier work is proposed as a mandate.
+              </p>
+              {freeLaneBudget && (
+                <p className="settings-note" data-testid="free-lane-budget-summary">
+                  Today ({freeLaneBudget.today.dateUtc}):{' '}
+                  {freeLaneBudget.today.spentTokens.toLocaleString('en-US')} /{' '}
+                  {freeLaneBudget.config.dailyTokens.toLocaleString('en-US')} tok ·{' '}
+                  {freeLaneBudget.today.spentMinutes} / {freeLaneBudget.config.dailyMinutes} min · $
+                  {freeLaneBudget.today.spentUsd.toFixed(2)} / $
+                  {freeLaneBudget.config.dailyUsd.toFixed(2)}
+                </p>
+              )}
+              {freeBudgetStatus && <p className="settings-note">{freeBudgetStatus}</p>}
+            </div>
+          </div>
+
+          <div className="ui-card__row settings-row">
+            <div className="subagent-settings__role-form">
+              <div className="subagent-settings__role-row">
+                <div className="subagent-settings__field-group">
+                  <label className="subagent-settings__label" htmlFor="free-lane-daily-tokens">
+                    Daily tokens
+                  </label>
+                  <input
+                    id="free-lane-daily-tokens"
+                    type="number"
+                    min={0}
+                    step={1000}
+                    className="ui-field subagent-settings__input"
+                    value={freeTokensInput}
+                    disabled={savingFreeBudget}
+                    onChange={(e) => {
+                      freeBudgetEditedRef.current = true;
+                      setFreeBudgetStatus(null);
+                      setFreeTokensInput(e.target.value);
+                    }}
+                  />
+                </div>
+
+                <div className="subagent-settings__field-group">
+                  <label className="subagent-settings__label" htmlFor="free-lane-daily-minutes">
+                    Daily minutes
+                  </label>
+                  <input
+                    id="free-lane-daily-minutes"
+                    type="number"
+                    min={0}
+                    step={5}
+                    className="ui-field subagent-settings__input"
+                    value={freeMinutesInput}
+                    disabled={savingFreeBudget}
+                    onChange={(e) => {
+                      freeBudgetEditedRef.current = true;
+                      setFreeBudgetStatus(null);
+                      setFreeMinutesInput(e.target.value);
+                    }}
+                  />
+                </div>
+
+                <div className="subagent-settings__field-group">
+                  <label className="subagent-settings__label" htmlFor="free-lane-daily-usd">
+                    Daily USD ($)
+                  </label>
+                  <input
+                    id="free-lane-daily-usd"
+                    type="number"
+                    min={0}
+                    step={0.25}
+                    className="ui-field subagent-settings__input"
+                    value={freeUsdInput}
+                    disabled={savingFreeBudget}
+                    onChange={(e) => {
+                      freeBudgetEditedRef.current = true;
+                      setFreeBudgetStatus(null);
+                      setFreeUsdInput(e.target.value);
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className="subagent-settings__role-actions">
+                <button
+                  type="button"
+                  className="primary-button"
+                  disabled={savingFreeBudget}
+                  onClick={async () => {
+                    const dailyTokens = Number(freeTokensInput);
+                    const dailyMinutes = Number(freeMinutesInput);
+                    const dailyUsd = Number(freeUsdInput);
+                    if (
+                      !Number.isFinite(dailyTokens) ||
+                      dailyTokens < 0 ||
+                      !Number.isFinite(dailyMinutes) ||
+                      dailyMinutes < 0 ||
+                      !Number.isFinite(dailyUsd) ||
+                      dailyUsd < 0
+                    ) {
+                      setError('Enter valid non-negative numbers for the free-lane daily budget.');
+                      return;
+                    }
+                    setSavingFreeBudget(true);
+                    setError(null);
+                    setFreeBudgetStatus(null);
+                    try {
+                      const updated = await setFreeLaneBudget({
+                        dailyTokens: Math.floor(dailyTokens),
+                        dailyMinutes: Math.floor(dailyMinutes),
+                        dailyUsd,
+                      });
+                      cachedFreeLaneBudget = updated;
+                      setFreeLaneBudgetState(updated);
+                      freeBudgetEditedRef.current = false;
+                      setFreeTokensInput(String(updated.config.dailyTokens));
+                      setFreeMinutesInput(String(updated.config.dailyMinutes));
+                      setFreeUsdInput(String(updated.config.dailyUsd));
+                      setFreeBudgetStatus('Free-lane daily budget saved.');
+                    } catch (err) {
+                      console.warn('[SubagentsTab] Failed to save free-lane daily budget:', err);
+                      setError(
+                        err instanceof Error
+                          ? err.message
+                          : 'Failed to save free-lane daily budget.'
+                      );
+                    } finally {
+                      setSavingFreeBudget(false);
+                    }
+                  }}
+                >
+                  Save Free-Lane Budget
+                </button>
+              </div>
             </div>
           </div>
         </div>

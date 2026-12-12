@@ -121,6 +121,8 @@ pub async fn dispatch_method(ctx: &RpcContext, method: &str, params: Value) -> R
         handle_routines_rpc(method, params).await
     } else if method.starts_with("campaign.") {
         handle_campaigns(method, params).await
+    } else if method.starts_with("mandates.") {
+        handle_mandates(method, params).await
     } else if method.starts_with("voice.") {
         handle_voice(ctx, method, params).await
     } else if method.starts_with("context.")
@@ -1713,6 +1715,78 @@ async fn handle_config_sync(method: &str, params: Value) -> Result<Value, RpcErr
             .await?
             .map_err(RpcError::internal)?;
             serde_json::to_value(result).map_err(|e| RpcError::internal(e.to_string()))
+        }
+        _ => Err(RpcError::new(
+            "method_not_found",
+            format!("Unknown method '{method}'."),
+        )),
+    }
+}
+
+async fn handle_mandates(method: &str, params: Value) -> Result<Value, RpcError> {
+    match method {
+        "mandates.list" => {
+            blocking(move || {
+                crate::mandates::list_mandates(Some(params))
+                    .map_err(|e| RpcError::new("mandate_error", e))
+            })
+            .await?
+        }
+        "mandates.create" => {
+            blocking(move || {
+                crate::mandates::create_mandate(Some(params))
+                    .map_err(|e| RpcError::new("mandate_error", e))
+            })
+            .await?
+        }
+        "mandates.approve" => {
+            blocking(move || {
+                crate::mandates::approve_mandate(Some(params))
+                    .map_err(|e| RpcError::new("mandate_error", e))
+            })
+            .await?
+        }
+        "mandates.reject" => {
+            blocking(move || {
+                crate::mandates::reject_mandate(Some(params))
+                    .map_err(|e| RpcError::new("mandate_error", e))
+            })
+            .await?
+        }
+        "mandates.update_status" => {
+            blocking(move || {
+                crate::mandates::update_mandate_status(Some(params))
+                    .map_err(|e| RpcError::new("mandate_error", e))
+            })
+            .await?
+        }
+        "mandates.record_spend" => {
+            blocking(move || {
+                crate::mandates::record_mandate_spend(Some(params))
+                    .map_err(|e| RpcError::new("mandate_error", e))
+            })
+            .await?
+        }
+        "mandates.classify" => {
+            blocking(move || {
+                crate::mandates::classify_work_lane_cmd(Some(params))
+                    .map_err(|e| RpcError::new("mandate_error", e))
+            })
+            .await?
+        }
+        "mandates.free_budget.get" => {
+            blocking(move || {
+                crate::mandates::get_free_lane_budget(Some(params))
+                    .map_err(|e| RpcError::new("mandate_error", e))
+            })
+            .await?
+        }
+        "mandates.free_budget.set" => {
+            blocking(move || {
+                crate::mandates::set_free_lane_budget(Some(params))
+                    .map_err(|e| RpcError::new("mandate_error", e))
+            })
+            .await?
         }
         _ => Err(RpcError::new(
             "method_not_found",

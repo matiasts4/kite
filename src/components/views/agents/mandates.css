@@ -1,0 +1,192 @@
+/* Mandate Approval & Budget Progress Card
+   Adheres to AGENTS.md §1 (4-tier radii), §2 (3-tier heights), and CSS semantic tokens. */
+
+.mandate-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--card-radius);
+  border: 1px solid var(--glass-border, var(--separator));
+  background: var(--glass-elevated-bg, var(--pane));
+  color: var(--text-primary);
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.mandate-card--paused_budget {
+  border-color: color-mix(in srgb, var(--warning) 44%, var(--separator));
+}
+
+.mandate-card--active {
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--separator));
+}
+
+.mandate-card__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mandate-card__badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mandate-card__badge {
+  display: inline-flex;
+  align-items: center;
+  height: var(--vl-control-sm);
+  padding: 0 8px;
+  border-radius: var(--pill-radius);
+  border: 1px solid var(--block-stroke);
+  background: var(--chip-fill);
+  color: var(--text-secondary);
+  font-size: var(--text-meta);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+
+.mandate-card__badge--lane-proposal {
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+
+.mandate-card__badge--lane-builder {
+  border-color: color-mix(in srgb, var(--status-running) 40%, transparent);
+  color: var(--status-running);
+}
+
+.mandate-card__badge--lane-free {
+  border-color: color-mix(in srgb, var(--text-secondary) 32%, transparent);
+  color: var(--text-secondary);
+}
+
+.mandate-card__badge--status-paused_budget {
+  border-color: color-mix(in srgb, var(--warning) 42%, transparent);
+  background: var(--warning-tint);
+  color: var(--warning-text);
+}
+
+.mandate-card__badge--status-active,
+.mandate-card__badge--status-ready,
+.mandate-card__badge--status-merged {
+  border-color: color-mix(in srgb, var(--status-running) 38%, transparent);
+  color: var(--status-running);
+}
+
+.mandate-card__badge--status-canceled {
+  border-color: color-mix(in srgb, var(--status-failed) 38%, transparent);
+  background: var(--danger-fill);
+  color: var(--danger-ink);
+}
+
+.mandate-card__title {
+  margin: 0;
+  font-size: var(--text-row);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.mandate-card__scope {
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.mandate-card__meta-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 8px 10px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--glass-inner-border, var(--separator));
+  background: var(--block-fill, color-mix(in srgb, var(--text-primary) 4%, transparent));
+  font-size: var(--text-meta);
+  color: var(--text-secondary);
+}
+
+.mandate-card__meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mandate-card__meta-label {
+  color: var(--text-tertiary);
+}
+
+.mandate-card__meta-value {
+  color: var(--text-primary);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.mandate-card__progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.mandate-card__progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--text-meta);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.mandate-card__progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: var(--pill-radius);
+  background: var(--chip-fill);
+  overflow: hidden;
+}
+
+.mandate-card__progress-fill {
+  height: 100%;
+  width: var(--mandate-progress, 0%);
+  border-radius: var(--pill-radius);
+  background: var(--accent);
+  transition: width 180ms ease;
+}
+
+.mandate-card__progress-fill--paused {
+  background: var(--warning);
+}
+
+.mandate-card__error {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: var(--control-radius);
+  border: 1px solid color-mix(in srgb, var(--status-failed) 38%, transparent);
+  background: var(--danger-fill);
+  color: var(--danger-ink);
+  font-size: var(--text-caption);
+}
+
+.mandate-card__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mandate-card__action-btn {
+  height: var(--vl-control-md);
+  min-height: var(--vl-control-md);
+  border-radius: var(--control-radius);
+  padding: 0 12px;
+}

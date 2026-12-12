@@ -6,6 +6,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.126] - 2026-12-12
+
+> Native Semantic Styling for Remote Nodes & VPS Workspace
+
+### Changed
+- Upgraded Remote Node Workspace primary buttons and light-mode status badges to WCAG AA contrast, fixed Settings card action wrapping and container-query cascade order, and improved narrow-viewport (960x680) header wrapping and unified diff height.
+
+### Fixed
+- Migrated the sidebar Remote Node status pill and popover (remote-node-pill.css), Settings Remote Nodes cards (remote-tab.css), and the Remote Node Workspace execution view (remote-workspace.css) from uncompiled Tailwind utility classes to native token-backed semantic CSS stylesheets.
+- Portaled the sidebar Remote Nodes popover into document.body with viewport-clamped fixed positioning so node cards and action buttons never clip inside the sidebar or truncate EN/ES labels.
+
+---
+
 ## [0.1.125] - 2026-12-12
 
 > Linux Port, Persistent Remote Nodes & Live Desktop Execution Surface

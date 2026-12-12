@@ -21,7 +21,26 @@ import { runLedger } from './runLedger';
 import { planTurnHeuristic, detectEngineFromText } from './planner/heuristic';
 import { suppressProactiveAnnouncement } from './proactiveWatcher';
 import { createDispatchRequestId } from './executor/actions/dispatchId';
-import { ARGOS_PRIMARY_AGENT_ID, resolveArgosVoiceRouteAgentId } from './argosIdentity';
+import {
+  ARGOS_PRIMARY_AGENT_ID,
+  loadArgosMindContext,
+  resolveArgosVoiceRouteAgentId,
+  syncArgosMemoryToAgentMind,
+  type ArgosMemorySyncResult,
+  type ArgosMindContext,
+} from './argosIdentity';
+import { buildArgosSystemInstructionsWithMind } from './config/persona';
+import {
+  authorizeMandateFromVoice,
+  createArgosReminderFromVoice,
+  declineMandateFromVoice,
+  detectVoiceBriefOrReminderIntent,
+  detectVoiceMandateIntent,
+  fetchArgosBriefForVoice,
+  fetchPendingMandatesForVoice,
+  parseVoiceBriefPeriod,
+  parseVoiceReminderRequest,
+} from './executor/actions/oddBrief';
 import { pulseZedOrb } from '../../motion/contract';
 
 function inNativeApp(): boolean {
@@ -87,6 +106,21 @@ class AppOperatorController {
     return resolveArgosVoiceRouteAgentId(boundAgentId);
   }
 
+  public async loadArgosVoiceMindContext(): Promise<ArgosMindContext> {
+    return loadArgosMindContext();
+  }
+
+  public async syncVoiceMemoryNote(
+    note: string,
+    workspaceId?: string
+  ): Promise<ArgosMemorySyncResult> {
+    return syncArgosMemoryToAgentMind(note, workspaceId);
+  }
+
+  public async buildVoiceSystemInstructions(): Promise<string> {
+    return buildArgosSystemInstructionsWithMind(loadOperatorConfig());
+  }
+
   /**
    * Determines whether an input can be executed deterministically without an LLM round trip.
    */
@@ -135,6 +169,11 @@ class AppOperatorController {
 
     // Browser
     if (/^(?:abre|abrir|navega|navegar)\s+(?:a\s+)?(?:https?:\/\/|\w+\.\w+)/i.test(norm)) {
+      return true;
+    }
+
+    // Argos brief, reactive reminders, and mandate authorization/listing
+    if (detectVoiceBriefOrReminderIntent(input) !== null || detectVoiceMandateIntent(input) !== null) {
       return true;
     }
 
@@ -793,6 +832,12 @@ class AppOperatorController {
     const runId = options?.runId || runLedger.startRun(input, { taskType: 'deterministic' });
     const norm = input.trim().toLowerCase();
 
+    try {
+      await this.loadArgosVoiceMindContext();
+    } catch (err) {
+      console.warn('[AppOperatorController] Failed hydrating Argos mind context:', err);
+    }
+
     // Stop speaking
     if (
       norm === 'para' ||
@@ -818,6 +863,88 @@ class AppOperatorController {
       const message = count === 0 ? 'No hay terminales activas.' : `Hay ${count} terminales activas en el sistema.`;
       runLedger.completeRun(runId, { reply: message, outcome: 'success' });
       return { success: true, message, data: summaries };
+    }
+
+    // Argos mandate voice listing / authorization / rejection
+    const mandateIntent = detectVoiceMandateIntent(input);
+    if (mandateIntent) {
+      const actionName =
+        mandateIntent.kind === 'approve'
+          ? 'approve_mandate'
+          : mandateIntent.kind === 'reject'
+            ? 'reject_mandate'
+            : 'list_mandates';
+      runLedger.recordToolStart(runId, { name: actionName, actionIdx: 0 });
+      try {
+        if (mandateIntent.kind === 'list') {
+          const res = await fetchPendingMandatesForVoice();
+          runLedger.recordToolEnd(runId, { name: actionName, ok: true });
+          runLedger.completeRun(runId, { reply: res.spokenSummary, outcome: 'success' });
+          return { success: true, message: res.spokenSummary, data: res.mandates };
+        }
+        const res =
+          mandateIntent.kind === 'approve'
+            ? await authorizeMandateFromVoice(mandateIntent.targetQuery)
+            : await declineMandateFromVoice(mandateIntent.targetQuery);
+        const ok = Boolean(res.mandate);
+        runLedger.recordToolEnd(runId, {
+          name: actionName,
+          ok,
+          ...(ok ? {} : { error: res.spokenConfirmation }),
+        });
+        runLedger.completeRun(runId, {
+          reply: res.spokenConfirmation,
+          outcome: ok ? 'success' : 'failure',
+        });
+        return { success: ok, message: res.spokenConfirmation, data: res.mandate };
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn('[AppOperatorController] Mandate voice action failed:', err);
+        runLedger.recordToolEnd(runId, { name: actionName, ok: false, error: msg });
+        const reply = `No pude procesar el mandato: ${msg}`;
+        runLedger.completeRun(runId, { reply, outcome: 'failure', errorCategory: 'mandate_error' });
+        return { success: false, message: reply };
+      }
+    }
+
+    // Argos brief & reactive reminders
+    const briefOrReminder = detectVoiceBriefOrReminderIntent(input);
+    if (briefOrReminder === 'brief') {
+      runLedger.recordToolStart(runId, { name: 'argos_brief', actionIdx: 0 });
+      try {
+        const period = parseVoiceBriefPeriod(input);
+        const res = await fetchArgosBriefForVoice(period);
+        runLedger.recordToolEnd(runId, { name: 'argos_brief', ok: true });
+        runLedger.completeRun(runId, { reply: res.spokenSummary, outcome: 'success' });
+        return { success: true, message: res.spokenSummary, data: res.brief };
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn('[AppOperatorController] Failed loading Argos brief for voice:', err);
+        runLedger.recordToolEnd(runId, { name: 'argos_brief', ok: false, error: msg });
+        const reply = `No pude obtener el resumen de Argos: ${msg}`;
+        runLedger.completeRun(runId, { reply, outcome: 'failure', errorCategory: 'argos_brief_error' });
+        return { success: false, message: reply };
+      }
+    }
+    if (briefOrReminder === 'reminder') {
+      runLedger.recordToolStart(runId, { name: 'argos_reminder', actionIdx: 0 });
+      try {
+        const parsed = parseVoiceReminderRequest(input);
+        const res = await createArgosReminderFromVoice({
+          ...parsed,
+          ownerThreadId: options?.workspaceId || 'argos-voice',
+        });
+        runLedger.recordToolEnd(runId, { name: 'argos_reminder', ok: true });
+        runLedger.completeRun(runId, { reply: res.spokenConfirmation, outcome: 'success' });
+        return { success: true, message: res.spokenConfirmation, data: res.reminder };
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn('[AppOperatorController] Failed creating Argos reminder from voice:', err);
+        runLedger.recordToolEnd(runId, { name: 'argos_reminder', ok: false, error: msg });
+        const reply = `No pude agendar el recordatorio: ${msg}`;
+        runLedger.completeRun(runId, { reply, outcome: 'failure', errorCategory: 'argos_reminder_error' });
+        return { success: false, message: reply };
+      }
     }
 
     // Fast-path heuristic plan

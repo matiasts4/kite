@@ -1,5 +1,6 @@
 import { isTauriEnvironment } from '../ipc';
 import { loadAgentMind, writeAgentMemory } from '../ipc/agents';
+import { loadAgentSoul } from '../ipc/agentHome';
 
 export const ARGOS_PRIMARY_AGENT_ID = 'a1111111-1111-4111-8111-111111111111';
 
@@ -19,10 +20,22 @@ export interface ArgosPrimaryIdentity {
 export interface ArgosMindContext {
   agentId: string;
   source: 'agent_mind' | 'local';
+  soulText: string;
   memoryText: string;
   userText: string;
+  soulRevision?: string | null;
   memoryRevision: string | null;
   userRevision: string | null;
+}
+
+let cachedArgosMindContext: ArgosMindContext | null = null;
+
+export function getCachedArgosMindContext(): ArgosMindContext | null {
+  return cachedArgosMindContext;
+}
+
+export function resetArgosMindCacheForTests(): void {
+  cachedArgosMindContext = null;
 }
 
 export interface ArgosMemorySyncResult {
@@ -112,29 +125,59 @@ function appendLocalNote(cleanNote: string, workspace?: string): void {
 }
 
 export async function loadArgosMindContext(): Promise<ArgosMindContext> {
-  const localFallback = (): ArgosMindContext => ({
-    agentId: ARGOS_PRIMARY_AGENT_ID,
-    source: 'local',
-    memoryText: readLocalNotesText(),
-    userText: '',
-    memoryRevision: null,
-    userRevision: null,
-  });
+  const localFallback = (): ArgosMindContext => {
+    const ctx: ArgosMindContext = {
+      agentId: ARGOS_PRIMARY_AGENT_ID,
+      source: 'local',
+      soulText: '',
+      memoryText: readLocalNotesText(),
+      userText: '',
+      soulRevision: null,
+      memoryRevision: null,
+      userRevision: null,
+    };
+    cachedArgosMindContext = ctx;
+    return ctx;
+  };
 
   if (!inTauriRuntime() || typeof loadAgentMind !== 'function') {
     return localFallback();
   }
 
   try {
-    const snapshot = await loadAgentMind(ARGOS_PRIMARY_AGENT_ID);
-    return {
+    const [snapshot, homeSnapshot] = await Promise.all([
+      loadAgentMind(ARGOS_PRIMARY_AGENT_ID),
+      typeof loadAgentSoul === 'function'
+        ? loadAgentSoul(ARGOS_PRIMARY_AGENT_ID).catch((err: unknown) => {
+            console.warn('[argosIdentity] Failed loading Argos SOUL.md:', err);
+            return null;
+          })
+        : Promise.resolve(null),
+    ]);
+    const snapshotRecord = snapshot as unknown as Record<string, unknown> | null;
+    const soulFromMind =
+      typeof snapshotRecord?.soul === 'string'
+        ? snapshotRecord.soul
+        : typeof snapshotRecord?.soulContent === 'string'
+          ? snapshotRecord.soulContent
+          : '';
+    const soulText =
+      typeof homeSnapshot?.soul === 'string' && homeSnapshot.soul.trim()
+        ? homeSnapshot.soul
+        : soulFromMind;
+
+    const ctx: ArgosMindContext = {
       agentId: ARGOS_PRIMARY_AGENT_ID,
       source: 'agent_mind',
+      soulText,
       memoryText: typeof snapshot?.memory === 'string' ? snapshot.memory : '',
       userText: typeof snapshot?.user === 'string' ? snapshot.user : '',
+      soulRevision: homeSnapshot?.revision ?? null,
       memoryRevision: snapshot?.memoryRevision ?? null,
       userRevision: snapshot?.userRevision ?? null,
     };
+    cachedArgosMindContext = ctx;
+    return ctx;
   } catch (err) {
     console.warn('[argosIdentity] Failed loading Argos agent mind; using local fallback:', err);
     return localFallback();
@@ -185,6 +228,14 @@ export async function syncArgosMemoryToAgentMind(
       current?.memoryRevision ?? null,
       true,
     );
+    if (cachedArgosMindContext) {
+      cachedArgosMindContext = {
+        ...cachedArgosMindContext,
+        source: 'agent_mind',
+        memoryText: typeof updated?.memory === 'string' ? updated.memory : nextText,
+        memoryRevision: updated?.memoryRevision ?? null,
+      };
+    }
     return {
       agentId: ARGOS_PRIMARY_AGENT_ID,
       syncedToBackend: true,

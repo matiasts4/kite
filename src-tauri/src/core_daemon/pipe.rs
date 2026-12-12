@@ -52,6 +52,38 @@ pub fn core_pipe_stem() -> &'static str {
     }
 }
 
+#[cfg(any(not(windows), test))]
+fn parse_proc_status_uid(status: &str) -> Option<u32> {
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("Uid:") {
+            if let Some(first) = rest.split_whitespace().next() {
+                if let Ok(uid) = first.parse::<u32>() {
+                    return Some(uid);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(any(not(windows), test))]
+fn resolve_unix_uid_with(proc_status: Option<&str>, env_uid: Option<&str>) -> u32 {
+    if let Some(uid) = proc_status.and_then(parse_proc_status_uid) {
+        return uid;
+    }
+    if let Some(uid) = env_uid.and_then(|v| v.trim().parse::<u32>().ok()) {
+        return uid;
+    }
+    0
+}
+
+#[cfg(not(windows))]
+fn current_unix_uid() -> u32 {
+    let proc_status = std::fs::read_to_string("/proc/self/status").ok();
+    let env_uid = std::env::var("UID").ok();
+    resolve_unix_uid_with(proc_status.as_deref(), env_uid.as_deref())
+}
+
 pub fn get_core_pipe_name() -> String {
     if let Ok(custom) = std::env::var("KITE_CORE_PIPE") {
         let trimmed = custom.trim();
@@ -67,10 +99,14 @@ pub fn get_core_pipe_name() -> String {
     }
     #[cfg(not(windows))]
     {
-        if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
+        if let Some(xdg) = std::env::var("XDG_RUNTIME_DIR")
+            .ok()
+            .map(|v| v.trim().trim_end_matches('/').to_string())
+            .filter(|v| !v.is_empty())
+        {
             format!("{xdg}/{stem}.sock")
         } else {
-            let uid = unsafe { libc::getuid() };
+            let uid = current_unix_uid();
             format!("/tmp/{stem}-{uid}.sock")
         }
     }
@@ -133,4 +169,37 @@ pub(crate) fn child_exit_state(inst: &crate::terminal::TerminalInstance) -> (boo
         }
     }
     (false, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_proc_self_status_uid_and_fallbacks() {
+        let sample = "\
+Name:\tkite-code
+Umask:\t0022
+State:\tS (sleeping)
+Tgid:\t4210
+Pid:\t4210
+Uid:\t1001\t1001\t1001\t1001
+Gid:\t1001\t1001\t1001\t1001
+";
+        assert_eq!(parse_proc_status_uid(sample), Some(1001));
+        assert_eq!(parse_proc_status_uid("Name:\tkite\nUid:\tnot-a-num\n"), None);
+        assert_eq!(parse_proc_status_uid("Name:\tkite\n"), None);
+
+        assert_eq!(resolve_unix_uid_with(Some(sample), Some("2000")), 1001);
+        assert_eq!(resolve_unix_uid_with(None, Some(" 1002 ")), 1002);
+        assert_eq!(resolve_unix_uid_with(Some("Uid:\tbad\n"), Some("bad")), 0);
+        assert_eq!(resolve_unix_uid_with(None, None), 0);
+    }
+
+    #[test]
+    fn core_pipe_name_is_non_empty() {
+        let name = get_core_pipe_name();
+        assert!(!name.trim().is_empty());
+        assert!(name.contains(core_pipe_stem()));
+    }
 }

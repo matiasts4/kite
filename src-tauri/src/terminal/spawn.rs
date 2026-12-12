@@ -5,8 +5,8 @@ use crate::session_resolver::{
 };
 use crate::terminal::codec::now_unix_ms;
 use crate::terminal::launcher::{
-    build_agent_cli_args_ext, build_agent_command, is_agent_cli_engine, program_names,
-    resolve_engine_program, sanitize_cli_system_prompt, AGENT_TERMINAL_TERM,
+    build_agent_cli_args_ext, build_agent_command, default_interactive_shell, is_agent_cli_engine,
+    program_names, resolve_engine_program, sanitize_cli_system_prompt, AGENT_TERMINAL_TERM,
 };
 use crate::terminal::lifecycle::{spawn_pty_reader, spawn_terminal_lifecycle};
 use crate::terminal::scrollback::{delete_scrollback_file, read_scrollback_file};
@@ -82,6 +82,39 @@ pub fn compose_terminal_context_env(
         env.push(("KITE_PROJECT".to_string(), ws.to_string()));
     }
     env
+}
+
+fn build_interactive_shell_command(
+    cwd: &std::path::Path,
+    missing_engine: Option<(&str, String)>,
+) -> CommandBuilder {
+    let shell = default_interactive_shell();
+    let mut c = CommandBuilder::new(&shell);
+    c.cwd(cwd);
+    #[cfg(windows)]
+    {
+        if let Some((engine, looked_for)) = missing_engine {
+            let hint = format!(
+                "Write-Host '{engine} was not found ({looked_for}).' -ForegroundColor Yellow"
+            );
+            c.args(["-NoLogo", "-NoExit", "-Command", &hint]);
+        } else {
+            c.args(["-NoLogo"]);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some((engine, looked_for)) = missing_engine {
+            let safe_engine = engine.replace('\'', "");
+            let safe_looked = looked_for.replace('\'', "");
+            let safe_shell = shell.replace('\'', "");
+            let script = format!(
+                "printf '\\033[33m%s was not found (%s).\\033[0m\\n' '{safe_engine}' '{safe_looked}'; exec '{safe_shell}'"
+            );
+            c.args(["-c", &script]);
+        }
+    }
+    c
 }
 
 pub fn spawn_session_with_options(
@@ -160,7 +193,7 @@ pub fn spawn_session_with_options(
 
     let mut agent_terminal = false;
     let mut fallback_shell = false;
-    let mut launcher = "powershell";
+    let mut launcher = if cfg!(windows) { "powershell" } else { "shell" };
     let mut resolved_program_path: Option<String> = None;
     let mut cmd = if let Some(argv) = options.raw_argv.as_ref().filter(|argv| !argv.is_empty()) {
         let mut c = CommandBuilder::new(&argv[0]);
@@ -171,7 +204,7 @@ pub fn spawn_session_with_options(
         launcher = "raw";
         c
     } else if let Some(ref hybrid_agent) = hybrid_agent_opt {
-        // Hybrid shell resume: open PowerShell in the saved CWD and automatically invoke the agent's resume command
+        // Hybrid shell resume: open interactive shell in the saved CWD and automatically invoke the agent's resume command
         let (agent_args, bound_id) = build_agent_cli_args_ext(
             hybrid_agent,
             session_id,
@@ -192,10 +225,7 @@ pub fn spawn_session_with_options(
             built
         } else {
             fallback_shell = true;
-            let mut c = CommandBuilder::new("powershell.exe");
-            c.cwd(&target_dir);
-            c.args(["-NoLogo"]);
-            c
+            build_interactive_shell_command(&target_dir, None)
         }
     } else if let Some(program) = resolve_engine_program(engine) {
         resolved_program_path = Some(program.clone());
@@ -215,25 +245,11 @@ pub fn spawn_session_with_options(
         launcher = kind;
         built
     } else if is_generic_shell_engine(engine) {
-        let mut c = CommandBuilder::new("powershell.exe");
-        c.cwd(&target_dir);
-        c.args(["-NoLogo"]);
-        c
+        build_interactive_shell_command(&target_dir, None)
     } else {
         fallback_shell = true;
-        let mut c = CommandBuilder::new("powershell.exe");
-        c.cwd(&target_dir);
         let looked_for = program_names(engine).join(", ");
-        let hint = format!(
-            "Write-Host '{engine} was not found ({looked_for}).' -ForegroundColor Yellow"
-        );
-        c.args([
-            "-NoLogo",
-            "-NoExit",
-            "-Command",
-            &hint,
-        ]);
-        c
+        build_interactive_shell_command(&target_dir, Some((engine, looked_for)))
     };
 
     cmd.env("KITE_ENV", "1");
@@ -448,4 +464,37 @@ pub fn spawn_session_with_options(
     }
 
     instance
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interactive_shell_command_uses_platform_default_shell() {
+        let cwd = std::env::temp_dir();
+        let plain = build_interactive_shell_command(&cwd, None);
+        let fallback =
+            build_interactive_shell_command(&cwd, Some(("claude", "claude".to_string())));
+        let plain_argv: Vec<String> = plain
+            .get_argv()
+            .iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        let fallback_argv: Vec<String> = fallback
+            .get_argv()
+            .iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        if cfg!(windows) {
+            assert_eq!(plain_argv[0], "powershell.exe");
+            assert_eq!(plain_argv[1..], ["-NoLogo"]);
+            assert_eq!(fallback_argv[0], "powershell.exe");
+            assert_eq!(fallback_argv[1..3], ["-NoLogo", "-NoExit"]);
+        } else {
+            assert!(!plain_argv[0].is_empty());
+            assert_eq!(plain_argv.len(), 1);
+            assert_eq!(fallback_argv[1], "-c");
+        }
+    }
 }

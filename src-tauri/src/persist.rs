@@ -113,11 +113,7 @@ impl AgentProfile {
 }
 
 pub fn app_data_folder() -> &'static str {
-    if cfg!(debug_assertions) {
-        "Kite Code Dev"
-    } else {
-        "Kite Code"
-    }
+    kite_cli_core::user_path::app_data_folder_name(cfg!(windows), cfg!(debug_assertions))
 }
 
 #[cfg(test)]
@@ -137,7 +133,7 @@ pub(crate) fn is_isolated_test_appdata(raw: &str) -> bool {
         || norm_trimmed.contains("f5-routines-test")
         || norm_trimmed.contains("kite-test")
         || norm_trimmed.contains("kite-cargo-test")
-        || !norm_trimmed.ends_with("/appdata/roaming")
+        || (!norm_trimmed.ends_with("/appdata/roaming") && !norm_trimmed.ends_with("/.local/share"))
 }
 
 #[cfg(test)]
@@ -161,24 +157,19 @@ pub fn roaming_app_dir() -> PathBuf {
             let _ = fs::create_dir_all(&dir);
             dir
         });
-        let appdata = std::env::var("APPDATA").ok();
-        return resolve_test_roaming_app_dir(appdata.as_deref(), fallback);
+        let override_dir = if cfg!(windows) {
+            std::env::var("APPDATA").ok()
+        } else {
+            std::env::var("XDG_DATA_HOME")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .or_else(|| std::env::var("APPDATA").ok())
+        };
+        return resolve_test_roaming_app_dir(override_dir.as_deref(), fallback);
     }
     #[cfg(not(test))]
     {
-        let base = std::env::var("APPDATA")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                std::env::var("USERPROFILE")
-                    .or_else(|_| std::env::var("HOME"))
-                    .ok()
-                    .filter(|v| !v.trim().is_empty())
-                    .map(|home| PathBuf::from(home).join("AppData").join("Roaming"))
-                    .unwrap_or_else(|| std::env::temp_dir().join("kite-appdata"))
-            });
-        base.join(app_data_folder())
+        kite_cli_core::user_path::kite_app_data_dir(cfg!(debug_assertions))
     }
 }
 

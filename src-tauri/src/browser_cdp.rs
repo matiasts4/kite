@@ -898,11 +898,599 @@ fn sha256_short(data: &str) -> String {
 }
 
 // ============================================================================
-// Native In-Process Windows WebView2 COM CDP Bridge
+// Pluggable CDP Transport (Windows WebView2 In-Process + Cross-Platform WS)
 // ============================================================================
 
+const DEFAULT_EXTERNAL_CDP_URL: &str = "http://127.0.0.1:9222";
+static NEXT_CDP_RPC_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CdpEndpoint {
+    /// Direct WebSocket debugger URL (`ws://...` or `wss://...`).
+    WebSocket(String),
+    /// HTTP DevTools discovery base URL (e.g. `http://127.0.0.1:9222`).
+    HttpBase(String),
+}
+
+/// Normalizes a user/env CDP endpoint string into either a direct WebSocket URL
+/// or an HTTP `/json/list` discovery base URL.
+pub fn normalize_cdp_endpoint(raw: &str) -> Option<CdpEndpoint> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("ws://") || lower.starts_with("wss://") {
+        return Some(CdpEndpoint::WebSocket(trimmed.to_string()));
+    }
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        let base = strip_cdp_json_suffix(trimmed);
+        return (!base.is_empty()).then_some(CdpEndpoint::HttpBase(base));
+    }
+    let port_candidate = trimmed.strip_prefix(':').unwrap_or(trimmed);
+    if !port_candidate.is_empty() && port_candidate.bytes().all(|b| b.is_ascii_digit()) {
+        if let Ok(port) = port_candidate.parse::<u16>() {
+            if port > 0 {
+                return Some(CdpEndpoint::HttpBase(format!("http://127.0.0.1:{port}")));
+            }
+        }
+        return None;
+    }
+    if !trimmed.contains("://") && (trimmed.contains(':') || trimmed.contains('.')) {
+        let with_scheme = format!("http://{trimmed}");
+        let base = strip_cdp_json_suffix(&with_scheme);
+        return (!base.is_empty()).then_some(CdpEndpoint::HttpBase(base));
+    }
+    None
+}
+
+fn strip_cdp_json_suffix(url: &str) -> String {
+    let mut base = url.trim_end_matches('/').to_string();
+    for suffix in ["/json/list", "/json/version", "/json/protocol", "/json"] {
+        if base.to_ascii_lowercase().ends_with(suffix) {
+            let keep = base.len().saturating_sub(suffix.len());
+            base.truncate(keep);
+            base = base.trim_end_matches('/').to_string();
+            break;
+        }
+    }
+    base
+}
+
+fn valid_cdp_ws_url(target: &Value) -> Option<String> {
+    let ws = target
+        .get("webSocketDebuggerUrl")
+        .and_then(Value::as_str)?
+        .trim();
+    let lower = ws.to_ascii_lowercase();
+    if lower.starts_with("ws://") || lower.starts_with("wss://") {
+        Some(ws.to_string())
+    } else {
+        None
+    }
+}
+
+/// Selects the best `webSocketDebuggerUrl` from a Chromium `/json/list` JSON array.
+pub fn pick_cdp_page_target(targets: &Value) -> Result<String, String> {
+    let list = targets
+        .as_array()
+        .ok_or_else(|| "CDP /json/list response is not a JSON array".to_string())?;
+
+    // 1. Active non-blank, non-devtools page target
+    for item in list {
+        let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+        let page_url = item.get("url").and_then(Value::as_str).unwrap_or("");
+        if kind == "page"
+            && !page_url.is_empty()
+            && page_url != "about:blank"
+            && !page_url.starts_with("devtools://")
+        {
+            if let Some(ws) = valid_cdp_ws_url(item) {
+                return Ok(ws);
+            }
+        }
+    }
+
+    // 2. Any page target
+    for item in list {
+        if item.get("type").and_then(Value::as_str) == Some("page") {
+            if let Some(ws) = valid_cdp_ws_url(item) {
+                return Ok(ws);
+            }
+        }
+    }
+
+    // 3. Any non-worker target with a WebSocket URL
+    for item in list {
+        let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+        if kind != "service_worker" && kind != "background_page" {
+            if let Some(ws) = valid_cdp_ws_url(item) {
+                return Ok(ws);
+            }
+        }
+    }
+
+    // 4. Last-resort any target with a WebSocket URL
+    for item in list {
+        if let Some(ws) = valid_cdp_ws_url(item) {
+            return Ok(ws);
+        }
+    }
+
+    Err("No CDP target with webSocketDebuggerUrl found in /json/list".to_string())
+}
+
+/// Pluggable CDP transport abstraction implemented by both Windows WebView2 in-process COM
+/// and cross-platform external Chromium WebSocket CDP.
+pub trait CdpTransport: Send + Sync {
+    fn call_method<'a>(
+        &'a self,
+        method: &'a str,
+        params: Value,
+        timeout_ms: u64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + Send + 'a>>;
+}
+
 #[cfg(windows)]
+pub struct WebView2CdpTransport<'a>(pub &'a tauri::Webview);
+
+#[cfg(windows)]
+impl CdpTransport for WebView2CdpTransport<'_> {
+    fn call_method<'a>(
+        &'a self,
+        method: &'a str,
+        params: Value,
+        timeout_ms: u64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + Send + 'a>> {
+        Box::pin(call_webview2_in_process_cdp(self.0, method, params, timeout_ms))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ExternalWsCdpTransport {
+    endpoint: CdpEndpoint,
+    client: reqwest::Client,
+}
+
+impl ExternalWsCdpTransport {
+    pub fn from_endpoint(endpoint: CdpEndpoint) -> Self {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(3000))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self { endpoint, client }
+    }
+
+    pub fn from_url(raw: &str) -> Result<Self, String> {
+        let endpoint = normalize_cdp_endpoint(raw)
+            .ok_or_else(|| format!("Invalid CDP endpoint URL: `{raw}`"))?;
+        Ok(Self::from_endpoint(endpoint))
+    }
+
+    pub fn from_ws_url(ws_url: impl Into<String>) -> Result<Self, String> {
+        let raw = ws_url.into();
+        match normalize_cdp_endpoint(&raw) {
+            Some(ep @ CdpEndpoint::WebSocket(_)) => Ok(Self::from_endpoint(ep)),
+            _ => Err(format!("Expected ws:// or wss:// CDP URL, got `{raw}`")),
+        }
+    }
+
+    pub fn endpoint(&self) -> &CdpEndpoint {
+        &self.endpoint
+    }
+
+    pub async fn resolve_ws_url(&self, timeout_ms: u64) -> Result<String, String> {
+        match &self.endpoint {
+            CdpEndpoint::WebSocket(ws) => Ok(ws.clone()),
+            CdpEndpoint::HttpBase(base) => {
+                fetch_cdp_page_ws_url(&self.client, base, timeout_ms).await
+            }
+        }
+    }
+
+    pub async fn call_method(
+        &self,
+        method: &str,
+        params: Value,
+        timeout_ms: u64,
+    ) -> Result<Value, String> {
+        let ws_url = self.resolve_ws_url(timeout_ms).await?;
+        let mut results = execute_ws_cdp_batch(&ws_url, vec![(method, params)], timeout_ms).await?;
+        results
+            .pop()
+            .unwrap_or_else(|| Err(format!("CDP {method} returned empty response batch")))
+    }
+
+    pub async fn call_sequence(
+        &self,
+        calls: Vec<(&str, Value)>,
+        timeout_ms: u64,
+    ) -> Result<Vec<Result<Value, String>>, String> {
+        if calls.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ws_url = self.resolve_ws_url(timeout_ms).await?;
+        execute_ws_cdp_batch(&ws_url, calls, timeout_ms).await
+    }
+}
+
+impl CdpTransport for ExternalWsCdpTransport {
+    fn call_method<'a>(
+        &'a self,
+        method: &'a str,
+        params: Value,
+        timeout_ms: u64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + Send + 'a>> {
+        Box::pin(self.call_method(method, params, timeout_ms))
+    }
+}
+
+pub enum CdpBackend<'a> {
+    #[cfg(windows)]
+    WebView2InProcess(WebView2CdpTransport<'a>),
+    ExternalWs(ExternalWsCdpTransport, std::marker::PhantomData<&'a ()>),
+}
+
+struct ManagedHeadlessChromium {
+    child: std::process::Child,
+    base_url: String,
+    user_data_dir: std::path::PathBuf,
+}
+
+impl Drop for ManagedHeadlessChromium {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.user_data_dir);
+    }
+}
+
+fn managed_chromium_slot() -> &'static Mutex<Option<ManagedHeadlessChromium>> {
+    static CELL: OnceLock<Mutex<Option<ManagedHeadlessChromium>>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(None))
+}
+
+/// Terminates any auto-launched headless Chromium process and removes its temporary profile directory.
+pub fn shutdown_managed_headless_chromium() {
+    if let Ok(mut guard) = managed_chromium_slot().lock() {
+        let _ = guard.take();
+    }
+}
+
+async fn fetch_cdp_page_ws_url(
+    client: &reqwest::Client,
+    base_url: &str,
+    timeout_ms: u64,
+) -> Result<String, String> {
+    let list_url = format!("{}/json/list", base_url.trim_end_matches('/'));
+    let resp = tokio::time::timeout(
+        Duration::from_millis(timeout_ms.clamp(300, 5000)),
+        client.get(&list_url).send(),
+    )
+    .await
+    .map_err(|_| format!("Timed out querying CDP targets at {list_url}"))?
+    .map_err(|err| format!("Failed to reach CDP endpoint {list_url}: {err}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!(
+            "CDP discovery {list_url} returned HTTP {}",
+            resp.status()
+        ));
+    }
+    let body: Value = resp
+        .json()
+        .await
+        .map_err(|err| format!("Invalid JSON from CDP discovery {list_url}: {err}"))?;
+    pick_cdp_page_target(&body)
+}
+
+async fn execute_ws_cdp_batch(
+    ws_url: &str,
+    calls: Vec<(&str, Value)>,
+    timeout_ms: u64,
+) -> Result<Vec<Result<Value, String>>, String> {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    if calls.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let total = calls.len();
+    let deadline = Duration::from_millis(timeout_ms.max(500));
+
+    tokio::time::timeout(deadline, async move {
+        let (mut ws_stream, _) = tokio_tungstenite::connect_async(ws_url)
+            .await
+            .map_err(|err| format!("CDP WebSocket connect failed ({ws_url}): {err}"))?;
+
+        let base_id = NEXT_CDP_RPC_ID.fetch_add(total as u64, Ordering::Relaxed) + 1;
+        let mut pending: HashMap<u64, (usize, String)> = HashMap::with_capacity(total);
+        let mut results: Vec<Option<Result<Value, String>>> = vec![None; total];
+
+        for (idx, (method, params)) in calls.into_iter().enumerate() {
+            let rpc_id = base_id + idx as u64;
+            let payload = serde_json::to_string(&json!({
+                "id": rpc_id,
+                "method": method,
+                "params": params,
+            }))
+            .map_err(|err| format!("Failed to serialize CDP request {method}: {err}"))?;
+            pending.insert(rpc_id, (idx, method.to_string()));
+            ws_stream
+                .send(Message::Text(payload))
+                .await
+                .map_err(|err| format!("Failed to send CDP request {method}: {err}"))?;
+        }
+
+        while !pending.is_empty() {
+            match ws_stream.next().await {
+                Some(Ok(Message::Text(txt))) => {
+                    let Ok(resp) = serde_json::from_str::<Value>(&txt) else {
+                        continue;
+                    };
+                    let Some(id) = resp.get("id").and_then(Value::as_u64) else {
+                        continue;
+                    };
+                    let Some((idx, method_name)) = pending.remove(&id) else {
+                        continue;
+                    };
+                    if let Some(err_obj) = resp.get("error") {
+                        let code = err_obj
+                            .get("code")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(-32000);
+                        let msg = err_obj
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown CDP error");
+                        results[idx] = Some(Err(format!("CDP {method_name} error ({code}): {msg}")));
+                    } else {
+                        let result_val = resp.get("result").cloned().unwrap_or_else(|| json!({}));
+                        results[idx] = Some(Ok(result_val));
+                    }
+                }
+                Some(Ok(Message::Ping(payload))) => {
+                    let _ = ws_stream.send(Message::Pong(payload)).await;
+                }
+                Some(Ok(Message::Close(_))) | None => {
+                    for (_, (idx, method_name)) in pending.drain() {
+                        results[idx] = Some(Err(format!(
+                            "CDP {method_name} aborted: WebSocket closed before response"
+                        )));
+                    }
+                    break;
+                }
+                Some(Ok(_)) => {}
+                Some(Err(err)) => {
+                    return Err(format!("CDP WebSocket read error: {err}"));
+                }
+            }
+        }
+
+        let _ = ws_stream.close(None).await;
+
+        Ok(results
+            .into_iter()
+            .map(|slot| slot.unwrap_or_else(|| Err("CDP response missing".to_string())))
+            .collect())
+    })
+    .await
+    .map_err(|_| format!("CDP WebSocket call timed out after {timeout_ms}ms"))?
+}
+
+fn find_chromium_binary() -> Option<String> {
+    if let Ok(explicit) = std::env::var("KITE_BROWSER_CHROMIUM_BIN") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    #[cfg(windows)]
+    let candidates = [
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        "chrome.exe",
+        "msedge.exe",
+    ];
+    #[cfg(not(windows))]
+    let candidates = [
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+        "/usr/bin/google-chrome",
+        "/usr/bin/google-chrome-stable",
+        "chromium",
+        "chromium-browser",
+        "google-chrome",
+    ];
+    for candidate in candidates {
+        if candidate.contains('/') || candidate.contains('\\') {
+            if std::path::Path::new(candidate).exists() {
+                return Some(candidate.to_string());
+            }
+        } else {
+            let probe = crate::hidden_exec::hidden_command(candidate)
+                .arg("--version")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            if probe.is_ok() {
+                return Some(candidate.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn should_auto_launch_headless_chromium() -> bool {
+    match std::env::var("KITE_BROWSER_AUTO_LAUNCH")
+        .ok()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("1" | "true" | "yes") => true,
+        Some("0" | "false" | "no") => false,
+        _ => cfg!(target_os = "linux"),
+    }
+}
+
+fn launch_managed_headless_chromium() -> Result<String, String> {
+    let mut guard = managed_chromium_slot()
+        .lock()
+        .map_err(|_| "Managed Chromium mutex poisoned".to_string())?;
+    if let Some(existing) = guard.as_mut() {
+        if matches!(existing.child.try_wait(), Ok(None)) {
+            return Ok(existing.base_url.clone());
+        }
+    }
+    *guard = None;
+
+    let bin = find_chromium_binary().ok_or_else(|| {
+        "external_cdp_unavailable: set KITE_BROWSER_CDP_URL, start Chromium with --remote-debugging-port=9222, or install chromium".to_string()
+    })?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")
+        .map_err(|err| format!("Failed to allocate ephemeral CDP port: {err}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|err| format!("Failed to read ephemeral CDP port: {err}"))?
+        .port();
+    drop(listener);
+
+    let user_data_dir = std::env::temp_dir().join(format!(
+        "kite-headless-cdp-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    let _ = std::fs::create_dir_all(&user_data_dir);
+
+    let mut cmd = crate::hidden_exec::hidden_command(&bin);
+    cmd.arg("--headless=new")
+        .arg("--disable-gpu")
+        .arg("--no-first-run")
+        .arg("--no-default-browser-check")
+        .arg(format!("--remote-debugging-port={port}"))
+        .arg(format!("--user-data-dir={}", user_data_dir.display()))
+        .arg("about:blank")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(target_os = "linux")]
+    {
+        cmd.arg("--no-sandbox");
+    }
+
+    let child = cmd
+        .spawn()
+        .map_err(|err| format!("Failed to spawn headless Chromium `{bin}`: {err}"))?;
+    let base_url = format!("http://127.0.0.1:{port}");
+    *guard = Some(ManagedHeadlessChromium {
+        child,
+        base_url: base_url.clone(),
+        user_data_dir,
+    });
+    Ok(base_url)
+}
+
+async fn resolve_external_ws_transport() -> Result<ExternalWsCdpTransport, String> {
+    if let Ok(explicit) = std::env::var("KITE_BROWSER_CDP_URL") {
+        if !explicit.trim().is_empty() {
+            return ExternalWsCdpTransport::from_url(&explicit);
+        }
+    }
+
+    if let Ok(mut guard) = managed_chromium_slot().lock() {
+        if let Some(existing) = guard.as_mut() {
+            if matches!(existing.child.try_wait(), Ok(None)) {
+                return ExternalWsCdpTransport::from_url(&existing.base_url);
+            }
+        }
+    }
+
+    let default_transport = ExternalWsCdpTransport::from_url(DEFAULT_EXTERNAL_CDP_URL)?;
+    if default_transport.resolve_ws_url(600).await.is_ok() {
+        return Ok(default_transport);
+    }
+
+    if should_auto_launch_headless_chromium() {
+        let base_url = tokio::task::spawn_blocking(launch_managed_headless_chromium)
+            .await
+            .map_err(|err| format!("Headless Chromium launch task failed: {err}"))??;
+        let launched = ExternalWsCdpTransport::from_url(&base_url)?;
+        for _ in 0..15 {
+            if launched.resolve_ws_url(300).await.is_ok() {
+                return Ok(launched);
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        return Err(format!(
+            "Headless Chromium launched at {base_url} but CDP /json/list did not become ready"
+        ));
+    }
+
+    Err(
+        "external_cdp_unavailable: set KITE_BROWSER_CDP_URL or start Chromium with --remote-debugging-port=9222 (or set KITE_BROWSER_AUTO_LAUNCH=1)"
+            .to_string(),
+    )
+}
+
+fn explicit_external_cdp_url() -> Option<String> {
+    std::env::var("KITE_BROWSER_CDP_URL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn explicit_auto_launch_enabled() -> bool {
+    matches!(
+        std::env::var("KITE_BROWSER_AUTO_LAUNCH")
+            .ok()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("1" | "true" | "yes")
+    )
+}
+
+async fn resolve_cdp_backend<'a>(
+    #[allow(unused_variables)] webview: &'a tauri::Webview,
+) -> Result<CdpBackend<'a>, String> {
+    if explicit_external_cdp_url().is_some() || explicit_auto_launch_enabled() {
+        return Ok(CdpBackend::ExternalWs(
+            resolve_external_ws_transport().await?,
+            std::marker::PhantomData,
+        ));
+    }
+    #[cfg(windows)]
+    {
+        Ok(CdpBackend::WebView2InProcess(WebView2CdpTransport(webview)))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(CdpBackend::ExternalWs(
+            resolve_external_ws_transport().await?,
+            std::marker::PhantomData,
+        ))
+    }
+}
+
 pub async fn call_cdp(
+    webview: &tauri::Webview,
+    method: &str,
+    params: Value,
+    timeout_ms: u64,
+) -> Result<Value, String> {
+    match resolve_cdp_backend(webview).await? {
+        #[cfg(windows)]
+        CdpBackend::WebView2InProcess(transport) => {
+            transport.call_method(method, params, timeout_ms).await
+        }
+        CdpBackend::ExternalWs(transport, _) => {
+            transport.call_method(method, params, timeout_ms).await
+        }
+    }
+}
+
+#[cfg(windows)]
+async fn call_webview2_in_process_cdp(
     webview: &tauri::Webview,
     method: &str,
     params: Value,
@@ -985,22 +1573,27 @@ pub async fn call_cdp(
         .map_err(|err| format!("CDP {method} returned invalid JSON: {err}"))
 }
 
-#[cfg(not(windows))]
-pub async fn call_cdp(
-    _webview: &tauri::Webview,
-    method: &str,
-    _params: Value,
-    _timeout_ms: u64,
-) -> Result<Value, String> {
-    Err(format!(
-        "in_process_cdp_unsupported_platform: {method} requires Windows WebView2"
-    ))
+/// Executes a sequence of CDP calls inside ONE `webview.with_webview` Win32 STA dispatch on Windows,
+/// or pipelined over a single WebSocket batch when using `ExternalWsCdpTransport`.
+pub async fn call_cdp_sequence_on_sta(
+    webview: &tauri::Webview,
+    calls: Vec<(&str, Value)>,
+    timeout_ms: u64,
+) -> Result<Vec<Result<Value, String>>, String> {
+    if calls.is_empty() {
+        return Ok(Vec::new());
+    }
+    match resolve_cdp_backend(webview).await? {
+        #[cfg(windows)]
+        CdpBackend::WebView2InProcess(_) => {
+            call_webview2_sequence_on_sta(webview, calls, timeout_ms).await
+        }
+        CdpBackend::ExternalWs(transport, _) => transport.call_sequence(calls, timeout_ms).await,
+    }
 }
 
-/// Executes a sequence of CDP calls inside ONE `webview.with_webview` Win32 STA dispatch,
-/// collapsing N main-thread hops into 1.
 #[cfg(windows)]
-pub async fn call_cdp_sequence_on_sta(
+async fn call_webview2_sequence_on_sta(
     webview: &tauri::Webview,
     calls: Vec<(&str, Value)>,
     timeout_ms: u64,
@@ -1140,25 +1733,12 @@ pub async fn call_cdp_sequence_on_sta(
         .collect())
 }
 
-#[cfg(not(windows))]
-pub async fn call_cdp_sequence_on_sta(
-    _webview: &tauri::Webview,
-    calls: Vec<(&str, Value)>,
-    _timeout_ms: u64,
-) -> Result<Vec<Result<Value, String>>, String> {
-    Ok(calls
-        .into_iter()
-        .map(|(m, _)| {
-            Err(format!(
-                "in_process_cdp_unsupported_platform: {m} requires Windows WebView2"
-            ))
-        })
-        .collect())
-}
-
 /// Attaches CDP console & network event listeners once per surface and enables required domains.
 #[cfg(windows)]
 pub async fn ensure_telemetry_attached(surface_id: &str, webview: &tauri::Webview) -> Result<(), String> {
+    if explicit_external_cdp_url().is_some() || explicit_auto_launch_enabled() {
+        return enable_external_cdp_domains(surface_id, webview).await;
+    }
     use webview2_com::DevToolsProtocolEventReceivedEventHandler;
     use windows::core::{HSTRING, PCWSTR, PWSTR};
 
@@ -1262,9 +1842,50 @@ pub async fn ensure_telemetry_attached(surface_id: &str, webview: &tauri::Webvie
 
 #[cfg(not(windows))]
 pub async fn ensure_telemetry_attached(
-    _surface_id: &str,
-    _webview: &tauri::Webview,
+    surface_id: &str,
+    webview: &tauri::Webview,
 ) -> Result<(), String> {
+    enable_external_cdp_domains(surface_id, webview).await
+}
+
+async fn enable_external_cdp_domains(
+    surface_id: &str,
+    webview: &tauri::Webview,
+) -> Result<(), String> {
+    {
+        let mut map = telemetry_map().lock().unwrap();
+        let entry = map.entry(surface_id.to_string()).or_default();
+        if entry.attached {
+            return Ok(());
+        }
+        entry.attached = true;
+    }
+
+    if call_cdp_sequence_on_sta(
+        webview,
+        vec![
+            ("Runtime.enable", json!({})),
+            ("Runtime.addBinding", json!({ "name": "__kiteAgentControl" })),
+            ("Runtime.addBinding", json!({ "name": "__kiteElementPicker" })),
+            (
+                "Network.enable",
+                json!({ "maxTotalBufferSize": 4_194_304, "maxResourceBufferSize": 262_144 }),
+            ),
+            ("Page.enable", json!({})),
+            ("Accessibility.enable", json!({})),
+            ("DOM.enable", json!({})),
+        ],
+        3000,
+    )
+    .await
+    .is_err()
+    {
+        if let Ok(mut map) = telemetry_map().lock() {
+            if let Some(entry) = map.get_mut(surface_id) {
+                entry.attached = false;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -7719,5 +8340,244 @@ mod tests {
             std::env::remove_var(kite_ctx::ENV_DB_PATH);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalize_cdp_endpoint_handles_http_ws_host_port_and_invalid() {
+        assert_eq!(
+            normalize_cdp_endpoint("http://127.0.0.1:9222/"),
+            Some(CdpEndpoint::HttpBase("http://127.0.0.1:9222".to_string()))
+        );
+        assert_eq!(
+            normalize_cdp_endpoint("http://127.0.0.1:9222/json/list"),
+            Some(CdpEndpoint::HttpBase("http://127.0.0.1:9222".to_string()))
+        );
+        assert_eq!(
+            normalize_cdp_endpoint("https://cdp.internal:9443/json"),
+            Some(CdpEndpoint::HttpBase("https://cdp.internal:9443".to_string()))
+        );
+        assert_eq!(
+            normalize_cdp_endpoint("ws://127.0.0.1:9222/devtools/page/PAGE1"),
+            Some(CdpEndpoint::WebSocket(
+                "ws://127.0.0.1:9222/devtools/page/PAGE1".to_string()
+            ))
+        );
+        assert_eq!(
+            normalize_cdp_endpoint("9222"),
+            Some(CdpEndpoint::HttpBase("http://127.0.0.1:9222".to_string()))
+        );
+        assert_eq!(
+            normalize_cdp_endpoint(":9333"),
+            Some(CdpEndpoint::HttpBase("http://127.0.0.1:9333".to_string()))
+        );
+        assert_eq!(
+            normalize_cdp_endpoint("127.0.0.1:9222"),
+            Some(CdpEndpoint::HttpBase("http://127.0.0.1:9222".to_string()))
+        );
+        assert_eq!(normalize_cdp_endpoint(""), None);
+        assert_eq!(normalize_cdp_endpoint("   "), None);
+        assert_eq!(normalize_cdp_endpoint("http://127.0.0.1:9222 bad"), None);
+    }
+
+    #[test]
+    fn pick_cdp_page_target_prefers_active_page_and_falls_back() {
+        let mixed = json!([
+            {
+                "type": "service_worker",
+                "url": "https://app.local/sw.js",
+                "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/SW1"
+            },
+            {
+                "type": "page",
+                "url": "devtools://devtools/bundled/inspector.html",
+                "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/DT1"
+            },
+            {
+                "type": "page",
+                "url": "about:blank",
+                "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/BLANK"
+            },
+            {
+                "type": "page",
+                "url": "http://localhost:5173/dashboard",
+                "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/ACTIVE"
+            }
+        ]);
+        assert_eq!(
+            pick_cdp_page_target(&mixed).unwrap(),
+            "ws://127.0.0.1:9222/devtools/page/ACTIVE"
+        );
+
+        let blank_only = json!([
+            {
+                "type": "page",
+                "url": "about:blank",
+                "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/BLANK"
+            }
+        ]);
+        assert_eq!(
+            pick_cdp_page_target(&blank_only).unwrap(),
+            "ws://127.0.0.1:9222/devtools/page/BLANK"
+        );
+
+        let missing_ws = json!([
+            { "type": "page", "url": "http://localhost:5173" }
+        ]);
+        assert!(pick_cdp_page_target(&missing_ws).is_err());
+    }
+
+    async fn spawn_mock_cdp_ws_server() -> (String, tokio::task::JoinHandle<()>) {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let ws_url = format!("ws://{addr}/devtools/page/MOCK1");
+
+        let handle = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+                        return;
+                    };
+                    while let Some(Ok(msg)) = ws.next().await {
+                        let Message::Text(txt) = msg else { continue };
+                        let Ok(req) = serde_json::from_str::<Value>(&txt) else {
+                            continue;
+                        };
+                        let id = req.get("id").and_then(Value::as_u64).unwrap_or(0);
+                        let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                        match method {
+                            "Page.navigate" => {
+                                // Emit an async event frame first to verify the client ignores it.
+                                let evt = json!({
+                                    "method": "Page.frameStartedLoading",
+                                    "params": { "frameId": "F1" }
+                                });
+                                let _ = ws.send(Message::Text(evt.to_string())).await;
+                                let resp = json!({
+                                    "id": id,
+                                    "result": { "frameId": "F1", "loaderId": "L1" }
+                                });
+                                let _ = ws.send(Message::Text(resp.to_string())).await;
+                            }
+                            "Runtime.evaluate" => {
+                                let resp = json!({
+                                    "id": id,
+                                    "error": {
+                                        "code": -32000,
+                                        "message": "Execution context was destroyed"
+                                    }
+                                });
+                                let _ = ws.send(Message::Text(resp.to_string())).await;
+                            }
+                            other => {
+                                let resp = json!({
+                                    "id": id,
+                                    "result": { "echoMethod": other }
+                                });
+                                let _ = ws.send(Message::Text(resp.to_string())).await;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        (ws_url, handle)
+    }
+
+    #[tokio::test]
+    async fn external_ws_cdp_transport_round_trip_success_and_error() {
+        let (ws_url, server_handle) = spawn_mock_cdp_ws_server().await;
+        let transport = ExternalWsCdpTransport::from_ws_url(&ws_url).unwrap();
+
+        let nav_res = CdpTransport::call_method(
+            &transport,
+            "Page.navigate",
+            json!({ "url": "https://example.com" }),
+            3000,
+        )
+        .await
+        .expect("Page.navigate should succeed");
+        assert_eq!(nav_res["frameId"], "F1");
+        assert_eq!(nav_res["loaderId"], "L1");
+
+        let eval_err = CdpTransport::call_method(
+            &transport,
+            "Runtime.evaluate",
+            json!({ "expression": "1+1" }),
+            3000,
+        )
+        .await
+        .expect_err("CDP error payload must surface as Err");
+        assert!(eval_err.contains("Runtime.evaluate"));
+        assert!(eval_err.contains("-32000"));
+        assert!(eval_err.contains("Execution context was destroyed"));
+
+        let batch = transport
+            .call_sequence(
+                vec![
+                    ("DOM.enable", json!({})),
+                    ("Page.navigate", json!({ "url": "https://example.org" })),
+                ],
+                3000,
+            )
+            .await
+            .expect("batched sequence should succeed");
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[0].as_ref().unwrap()["echoMethod"], "DOM.enable");
+        assert_eq!(batch[1].as_ref().unwrap()["frameId"], "F1");
+
+        server_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn external_ws_cdp_transport_discovers_target_over_http_json_list() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let (ws_url, ws_handle) = spawn_mock_cdp_ws_server().await;
+        let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http_addr = http_listener.local_addr().unwrap();
+
+        let targets_body = json!([
+            {
+                "id": "MOCK1",
+                "type": "page",
+                "title": "Mock Page",
+                "url": "http://localhost:5173/",
+                "webSocketDebuggerUrl": ws_url
+            }
+        ])
+        .to_string();
+
+        let http_handle = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = http_listener.accept().await {
+                let body = targets_body.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        let transport = ExternalWsCdpTransport::from_url(&format!("http://{http_addr}")).unwrap();
+        let res = transport
+            .call_method("Page.getNavigationHistory", json!({}), 3000)
+            .await
+            .expect("HTTP discovery + WS CDP call should succeed");
+        assert_eq!(res["echoMethod"], "Page.getNavigationHistory");
+
+        http_handle.abort();
+        ws_handle.abort();
     }
 }

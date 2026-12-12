@@ -19,6 +19,54 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.128',
+    tag: 'v0.1.128',
+    date: 'Dec 12, 2026',
+    title: 'Argos Primary Agent, Mandates, Live Layouts & Pipeline Hardening',
+    items: [
+      {
+        kind: 'added',
+        description: 'Promote Argos to the pinned, non-deletable primary agent with shared voice/agent mind identity, daemon residency, and full orchestration toolset',
+      },
+      {
+        kind: 'added',
+        description: 'Add Free, Proposal, and Builder work lanes with persisted SQLite mandates, budget auto-pause, approval cards, and configurable Free-Lane Daily Budget in Settings',
+      },
+      {
+        kind: 'added',
+        description: 'Add per-mandate isolated worktrees, serialized persistent kite/integration auto-merge worktree with conflict attribution, remote branch fetch, and shared Cargo build cache',
+      },
+      {
+        kind: 'added',
+        description: 'Add single-voice Argos morning/evening briefs, per-agent work digests, batched Needs You decisions, notification tiers with daily Now caps, and reactive time/condition reminders',
+      },
+      {
+        kind: 'added',
+        description: 'Consolidate agent team templates (Argos, Git Steward, Spec Keeper, Verifier on Gemini 4 Neon, on-demand Product Owner, Evolution Architect) and upgrade reconciliation contract to v7 preserving memory and SOUL',
+      },
+      {
+        kind: 'added',
+        description: 'Auto-checkpoint full-access turns with structured action ledger and one-click Undo while keeping irreversible actions gated',
+      },
+      {
+        kind: 'added',
+        description: 'Add Live Layout Composer, Right-Dock Terminal tab, usage attribution ledger, and smooth draft-to-conversation transition motion',
+      },
+      {
+        kind: 'changed',
+        description: 'Align all bundled full-access charters and tool policies with D1/D2 autonomy and add charter_autonomy_contradiction Doctor auto-fix',
+      },
+      {
+        kind: 'security',
+        description: 'Narrow the built-in .kite/** sensitive-path veto to allow safe internal directories while continuing to block .env*, .kite/vps/**, private keys, sanitizer writes, and cwd traversal escapes',
+      },
+      {
+        kind: 'fixed',
+        description: 'Harden build/test/ctx pipelines with scalar-only .cargo/config.toml, worktree cache hygiene, Job-Object ctx exec, and scoped verification gates',
+      },
+    ],
+  },
+  {
     version: '0.1.127',
     tag: 'v0.1.127',
     date: 'Dec 12, 2026',

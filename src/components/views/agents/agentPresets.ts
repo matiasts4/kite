@@ -72,8 +72,9 @@ export const SPECIALIST_AGENT_PRESETS: SpecialistAgentPreset[] = [
 ];
 
 const RECOMMENDED_TEMPLATE_IDS = [
-  'ship-guard',
-  'discovery-architect',
+  'git-steward',
+  'spec-keeper',
+  'verifier',
   'product-owner',
   'evolution-architect',
 ] as const;

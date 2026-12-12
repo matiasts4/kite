@@ -35,7 +35,10 @@ import {
   parseTsCatalog,
   auditAgentContracts,
   checkContractDiff,
+  verifyAgentContractsWorkspace,
 } from './verify-agent-contracts.mjs';
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
 
 const CONFIG_PATH = path.resolve(import.meta.dirname, 'gate.config.json');
 const GATE_CONFIG = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
@@ -1495,6 +1498,7 @@ function runSyntheticAudit(overrides = {}) {
     tsSkills: tsCatalog.skills,
     tsTemplates: tsCatalog.templates,
     agentPresetsSource: fx.tsPresetsTs,
+    requireConsolidatedTeam: Boolean(overrides.requireConsolidatedTeam),
   });
 }
 
@@ -1743,4 +1747,16 @@ test('verify-gate schedules agent-contracts stage for agent/routine/dispatch cha
     { profile: 'full' },
   );
   assert.equal(fullPlan.shouldRunAgentContracts, true);
+});
+
+test('verify-agent-contracts validates S6 consolidated team contract (argos, git-steward, spec-keeper, verifier, product-owner, evolution-architect)', () => {
+  const singleRes = runSyntheticAudit({ requireConsolidatedTeam: true });
+  assert.equal(singleRes.ok, false);
+  assert.ok(
+    singleRes.errors.some((e) => e.code === 'consolidated-team-missing-template'),
+    `expected consolidated-team-missing-template, got: ${JSON.stringify(singleRes.errors)}`,
+  );
+
+  const repoResult = verifyAgentContractsWorkspace(REPO_ROOT);
+  assert.equal(repoResult.ok, true, `repo verify-agent-contracts failed: ${JSON.stringify(repoResult.errors)}`);
 });

@@ -19,6 +19,7 @@ import {
   BROWSER_DRAG_STATE_EVENT,
   fitDeviceBounds,
   getDeviceDimensions,
+  invalidateBrowserChromeRectCache,
 } from './browser/browserGeometry';
 import {
   getBrowserSurfaceSession,
@@ -27,6 +28,7 @@ import {
   surfaceMatchesBrowserScope,
 } from './browser/browserSurfaceRegistry';
 import { threadIdFromDockScopeKey, type DockScopeKey } from '../dock/dockScopeStore';
+import { upsertSurfaceList } from './browser/browserSurfaceSession';
 import { useBrowserAttachAndBackdrop } from './browser/useBrowserAttachAndBackdrop';
 import { useBrowserContextActions } from './browser/useBrowserContextActions';
 import { BrowserTabBar } from './browser/BrowserTabBar';
@@ -77,17 +79,6 @@ function transportOf(displayUrl: string): 'secure' | 'local' | 'insecure' {
   } catch {
     return 'insecure';
   }
-}
-
-function upsertSurfaceList(
-  prev: BrowserSurfaceView[],
-  incoming: BrowserSurfaceView
-): BrowserSurfaceView[] {
-  const idx = prev.findIndex((item) => item.surfaceId === incoming.surfaceId);
-  if (idx === -1) return [...prev, incoming];
-  const next = prev.slice();
-  next[idx] = incoming;
-  return next;
 }
 
 export const BrowserView: React.FC<BrowserViewProps> = ({
@@ -194,6 +185,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
     if (!view) return;
     setSurfaces((prev) => {
       const next = upsertSurfaceList(prev, view);
+      if (next === prev) return prev;
       setCachedScopeSurfaces(workspaceId, scopeKey, next);
       return next;
     });
@@ -255,6 +247,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
         }
         setSurfaces((prev) => {
           const next = upsertSurfaceList(prev, updated);
+          if (next === prev) return prev;
           setCachedScopeSurfaces(workspaceId, scopeKey, next);
           return next;
         });
@@ -342,64 +335,112 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
     const element = anchorRef.current;
     if (!element) return;
 
-    let rafId: number | null = null;
+    let frameFlushId: number | null = null;
+    let postDragSettleRafId: number | null = null;
+    let windowResizeSettleTimer: ReturnType<typeof setTimeout> | null = null;
+    let syncedThisFrame = false;
+    let trailingNeeded = false;
     let draggingNow = false;
-    const syncNow = () => {
-      session.refreshPresentation();
-      if (isDeviceMode) {
-        const rect = element.getBoundingClientRect();
-        setAnchorBox((prev) =>
-          prev && prev.width === rect.width && prev.height === rect.height
-            ? prev
-            : { width: rect.width, height: rect.height },
-        );
-      }
-    };
-    const update = () => {
-      if (draggingNow) {
-        if (rafId !== null) {
-          cancelAnimationFrame(rafId);
-          rafId = null;
-        }
-        syncNow();
-        return;
-      }
-      if (rafId !== null) cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(() => {
-        rafId = null;
-        syncNow();
-      });
-    };
-    const onDragState = (event: Event) => {
-      const detail = (event as CustomEvent<{ dragging?: boolean }>).detail;
-      draggingNow = Boolean(detail?.dragging);
-      if (!draggingNow) {
-        syncNow();
-      }
-    };
-    const onDragBounds = () => {
-      syncNow();
-    };
 
-    if (isDeviceMode) {
+    const syncAnchorBox = () => {
+      if (!isDeviceMode) return;
       const rect = element.getBoundingClientRect();
       setAnchorBox((prev) =>
         prev && prev.width === rect.width && prev.height === rect.height
           ? prev
           : { width: rect.width, height: rect.height },
       );
-    }
+    };
+    const syncNow = (forceFullPresent = false) => {
+      session.refreshPresentation(forceFullPresent);
+      syncAnchorBox();
+    };
+    const onObservedResize = () => {
+      if (draggingNow) {
+        syncNow(false);
+        return;
+      }
+      if (!syncedThisFrame) {
+        syncedThisFrame = true;
+        syncNow(false);
+        if (typeof requestAnimationFrame === 'function') {
+          frameFlushId = requestAnimationFrame(() => {
+            frameFlushId = null;
+            syncedThisFrame = false;
+            if (trailingNeeded) {
+              trailingNeeded = false;
+              syncNow(false);
+            }
+          });
+        } else {
+          syncedThisFrame = false;
+        }
+      } else {
+        trailingNeeded = true;
+      }
+    };
+    const onWindowResize = () => {
+      invalidateBrowserChromeRectCache();
+      syncNow(false);
+      if (windowResizeSettleTimer !== null) {
+        window.clearTimeout(windowResizeSettleTimer);
+      }
+      windowResizeSettleTimer = window.setTimeout(() => {
+        windowResizeSettleTimer = null;
+        invalidateBrowserChromeRectCache();
+        session.refreshPresentation(true);
+      }, 120);
+    };
+    const onDragState = (event: Event) => {
+      const detail = (event as CustomEvent<{ dragging?: boolean }>).detail;
+      draggingNow = Boolean(detail?.dragging);
+      session.setLiveDragging(draggingNow);
+      if (postDragSettleRafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(postDragSettleRafId);
+        postDragSettleRafId = null;
+      }
+      if (!draggingNow) {
+        syncNow(false);
+        if (typeof requestAnimationFrame === 'function') {
+          postDragSettleRafId = requestAnimationFrame(() => {
+            postDragSettleRafId = null;
+            if (!draggingNow) {
+              session.refreshPresentation(true);
+            }
+          });
+        } else {
+          session.refreshPresentation(true);
+        }
+      }
+    };
+    const onDragBounds = (event: Event) => {
+      const detail = (event as CustomEvent<{ forceFullPresent?: boolean }> | undefined)?.detail;
+      syncNow(Boolean(detail?.forceFullPresent));
+    };
 
-    const observer = new ResizeObserver(update);
+    syncAnchorBox();
+
+    const observer = new ResizeObserver(onObservedResize);
     observer.observe(element);
-    window.addEventListener('resize', update);
+    window.addEventListener('resize', onWindowResize);
     window.addEventListener(BROWSER_DRAG_STATE_EVENT, onDragState);
     window.addEventListener(BROWSER_DRAG_BOUNDS_EVENT, onDragBounds);
 
     return () => {
-      if (rafId !== null) cancelAnimationFrame(rafId);
+      if (frameFlushId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(frameFlushId);
+      }
+      if (postDragSettleRafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(postDragSettleRafId);
+      }
+      if (windowResizeSettleTimer !== null) {
+        window.clearTimeout(windowResizeSettleTimer);
+      }
+      if (draggingNow) {
+        session.setLiveDragging(false);
+      }
       observer.disconnect();
-      window.removeEventListener('resize', update);
+      window.removeEventListener('resize', onWindowResize);
       window.removeEventListener(BROWSER_DRAG_STATE_EVENT, onDragState);
       window.removeEventListener(BROWSER_DRAG_BOUNDS_EVENT, onDragBounds);
     };

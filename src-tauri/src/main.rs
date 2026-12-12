@@ -708,11 +708,28 @@ fn main() {
                     }
                     tauri::WindowEvent::Resized(_) => {
                         use tauri::Emitter;
+                        let _ = crate::browser::refresh_main_window_scale_factor(Some(
+                            window.app_handle(),
+                        ));
                         let minimized = window.is_minimized().unwrap_or(false);
                         let focused = window.is_focused().unwrap_or(!minimized);
                         let _ = window.emit(
                             "kite:window-state",
                             serde_json::json!({ "minimized": minimized, "focused": focused }),
+                        );
+                    }
+                    tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                        use tauri::Emitter;
+                        crate::browser::set_cached_window_scale_factor(*scale_factor);
+                        let minimized = window.is_minimized().unwrap_or(false);
+                        let focused = window.is_focused().unwrap_or(!minimized);
+                        let _ = window.emit(
+                            "kite:window-state",
+                            serde_json::json!({
+                                "minimized": minimized,
+                                "focused": focused,
+                                "scaleFactor": *scale_factor
+                            }),
                         );
                     }
                     _ => {}

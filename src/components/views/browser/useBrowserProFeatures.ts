@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import * as ipc from '../../../lib/ipc';
 import { isTauriEnvironment } from '../../../lib/ipc';
@@ -73,6 +73,11 @@ export function useBrowserProFeatures(activeSurfaceId: string | null) {
   const [agentStepsBySurface, setAgentStepsBySurface] = useState<
     Record<string, BrowserAgentStepEntry[]>
   >({});
+  const agentStepsRef = useRef<Record<string, BrowserAgentStepEntry[]>>({});
+  const inspectorOpenRef = useRef<boolean>(inspectorOpen);
+  inspectorOpenRef.current = inspectorOpen;
+  const activeSurfaceIdRef = useRef<string | null>(activeSurfaceId);
+  activeSurfaceIdRef.current = activeSurfaceId;
   const [downloads, setDownloads] = useState<BrowserDownloadItem[]>([]);
 
   useEffect(() => {
@@ -140,15 +145,16 @@ export function useBrowserProFeatures(activeSurfaceId: string | null) {
           status: p.status ?? 'running',
           elapsedMs: p.elapsedMs,
         };
-        setAgentStepsBySurface((prev) => {
-          const existing = prev[sid] ?? [];
-          const idx = existing.findIndex((item) => item.id === entry.id);
-          const next =
-            idx >= 0
-              ? [...existing.slice(0, idx), entry, ...existing.slice(idx + 1)]
-              : [...existing, entry].slice(-MAX_AGENT_STEPS_PER_SURFACE);
-          return { ...prev, [sid]: next };
-        });
+        const existing = agentStepsRef.current[sid] ?? [];
+        const idx = existing.findIndex((item) => item.id === entry.id);
+        const next =
+          idx >= 0
+            ? [...existing.slice(0, idx), entry, ...existing.slice(idx + 1)]
+            : [...existing, entry].slice(-MAX_AGENT_STEPS_PER_SURFACE);
+        agentStepsRef.current = { ...agentStepsRef.current, [sid]: next };
+        if (inspectorOpenRef.current && sid === activeSurfaceIdRef.current) {
+          setAgentStepsBySurface((prev) => ({ ...prev, [sid]: next }));
+        }
       }),
       'browser:agent-step',
     );
@@ -202,6 +208,11 @@ export function useBrowserProFeatures(activeSurfaceId: string | null) {
       console.warn('[useBrowserProFeatures] Failed to fetch browser diagnostics:', err);
     }
   }, []);
+
+  useEffect(() => {
+    if (!inspectorOpen) return;
+    setAgentStepsBySurface({ ...agentStepsRef.current });
+  }, [inspectorOpen, activeSurfaceId]);
 
   useEffect(() => {
     if (!inspectorOpen || !activeSurfaceId) return undefined;
@@ -259,6 +270,7 @@ export function useBrowserProFeatures(activeSurfaceId: string | null) {
       if (tab === 'console') setConsoleEntries([]);
       else if (tab === 'network') setNetworkEntries([]);
       else if (activeSurfaceId) {
+        agentStepsRef.current = { ...agentStepsRef.current, [activeSurfaceId]: [] };
         setAgentStepsBySurface((prev) => ({ ...prev, [activeSurfaceId]: [] }));
       }
     },

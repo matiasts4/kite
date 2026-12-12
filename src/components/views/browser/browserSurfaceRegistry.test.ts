@@ -168,4 +168,80 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
     await session.setOccluded(true);
     expect(present).toHaveBeenCalledTimes(2);
   });
+
+  it('pushes live drag bounds fire-and-forget without stalling behind in-flight IPC and honors forceFullPresent settle flush', async () => {
+    const { BrowserSurfaceSession } = await import('./browserSurfaceSession');
+
+    const initialView = makeSurface({ surfaceId: 'surf-drag', descriptorId: 'desc-drag', revision: 1 });
+    let width = 600;
+    const present = vi.fn(async () => ({ ...initialView, revision: 2 }));
+    // Keep resizeBounds promises unresolved to prove live drag never stalls behind awaiting prior IPCs.
+    const resizeResolvers: Array<() => void> = [];
+    const resizeBounds = vi.fn(
+      () =>
+        new Promise<{ ok: boolean }>((resolve) => {
+          resizeResolvers.push(() => resolve({ ok: true }));
+        })
+    );
+
+    const session = new BrowserSurfaceSession(
+      { workspaceId: 'ws-1', paneId: 'pane-1', descriptorId: 'desc-drag', ownerThreadId: null },
+      {
+        create: vi.fn(async () => initialView),
+        navigate: vi.fn(async () => initialView),
+        control: vi.fn(async () => initialView),
+        read: vi.fn(async () => initialView),
+        present,
+        resizeBounds,
+        close: vi.fn(async () => ({ closed: true })),
+      },
+      () => ({ x: 400, y: 80, width, height: 700 }),
+      () => true
+    );
+
+    const el = {} as Element;
+    session.setAnchor(el, true);
+    await session.attachSurface(initialView);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(present).toHaveBeenCalledTimes(1);
+    present.mockClear();
+
+    // Enter live dragging mode and fire 3 distinct widths back-to-back with all resizeBounds promises pending.
+    session.setLiveDragging(true);
+    width = 650;
+    session.refreshPresentation();
+    width = 700;
+    session.refreshPresentation();
+    width = 740;
+    session.refreshPresentation();
+    // Duplicate identical bounds must be skipped.
+    session.refreshPresentation();
+
+    expect(resizeBounds).toHaveBeenCalledTimes(3);
+    expect(
+      resizeBounds.mock.calls.map(
+        (call) => (call as unknown as [{ bounds: { width: number } }])[0]?.bounds.width
+      )
+    ).toEqual([650, 700, 740]);
+    expect(present).not.toHaveBeenCalled();
+
+    // End live drag and run authoritative settle flush even though bounds match lastAppliedPresentation (740).
+    session.setLiveDragging(false);
+    session.refreshPresentation(true);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(present).toHaveBeenCalledTimes(1);
+    expect(present).toHaveBeenCalledWith(
+      expect.objectContaining({
+        visible: true,
+        bounds: expect.objectContaining({ width: 740 }),
+      })
+    );
+
+    // Resolve lingering fire-and-forget promises cleanly.
+    for (const resolve of resizeResolvers) resolve();
+  });
 });

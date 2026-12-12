@@ -72,6 +72,7 @@ interface PresentationRequest {
   bounds: BrowserBounds;
   visible: boolean;
   generation: number;
+  forceFullPresent?: boolean;
 }
 
 function initialState(viewport: BrowserViewport): BrowserSessionState {
@@ -115,6 +116,40 @@ function sameNavigationError(
     left.url === right.url &&
     left.occurredAtMs === right.occurredAtMs
   );
+}
+
+export function sameSurfaceListEntry(a: BrowserSurfaceView, b: BrowserSurfaceView): boolean {
+  return (
+    a.surfaceId === b.surfaceId &&
+    a.descriptorId === b.descriptorId &&
+    a.displayUrl === b.displayUrl &&
+    a.title === b.title &&
+    a.loading === b.loading &&
+    a.visible === b.visible &&
+    a.ownerKind === b.ownerKind &&
+    a.agentActive === b.agentActive &&
+    a.statusPill === b.statusPill &&
+    a.pausedForAuth === b.pausedForAuth &&
+    a.takeoverRequested === b.takeoverRequested &&
+    (a.faviconUrl ?? null) === (b.faviconUrl ?? null) &&
+    (a.zoomFactor ?? 1) === (b.zoomFactor ?? 1) &&
+    a.designMode === b.designMode &&
+    a.canGoBack === b.canGoBack &&
+    a.canGoForward === b.canGoForward &&
+    sameNavigationError(a.navigationError, b.navigationError)
+  );
+}
+
+export function upsertSurfaceList(
+  prev: BrowserSurfaceView[],
+  incoming: BrowserSurfaceView
+): BrowserSurfaceView[] {
+  const idx = prev.findIndex((item) => item.surfaceId === incoming.surfaceId);
+  if (idx === -1) return [...prev, incoming];
+  if (sameSurfaceListEntry(prev[idx], incoming)) return prev;
+  const next = prev.slice();
+  next[idx] = incoming;
+  return next;
 }
 
 function sameView(left: BrowserSurfaceView, right: BrowserSurfaceView): boolean {
@@ -193,6 +228,7 @@ export class BrowserSurfaceSession {
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private pollInFlight = false;
   private occluded = false;
+  private liveDragging = false;
   private disposed = false;
   private pendingCloseTarget: BrowserTargetRef | null = null;
   private retirement: Promise<boolean> | null = null;
@@ -224,8 +260,14 @@ export class BrowserSurfaceSession {
     this.updatePolling();
   };
 
+  /** Toggles fire-and-forget live drag bounds pushes that bypass sequential IPC queue stalls. */
+  setLiveDragging = (dragging: boolean): void => {
+    if (this.disposed) return;
+    this.liveDragging = dragging;
+  };
+
   /** Recomputes bounds and visibility from the anchor and queues a presentation update if needed. */
-  refreshPresentation = (): void => {
+  refreshPresentation = (forceFullPresent = false): void => {
     const view = this.state.view;
     if (this.disposed || this.closing !== null || view === null) return;
     const anchor = this.anchor;
@@ -238,7 +280,62 @@ export class BrowserSurfaceSession {
       bounds: this.lastBounds,
       visible: measured !== null && anchor !== null && anchor.visible && !this.occluded,
       generation: this.generation,
+      forceFullPresent,
     };
+
+    // Zero-stall live drag fast path: push each rAF geometry change directly to Rust's
+    // latest-wins Win32 coalescer without waiting on an in-flight IPC promise.
+    if (
+      !forceFullPresent &&
+      this.liveDragging &&
+      request.visible &&
+      typeof this.api.resizeBounds === 'function' &&
+      this.lastAppliedPresentation !== null &&
+      this.lastAppliedPresentation.visible &&
+      this.lastAppliedPresentation.generation === request.generation &&
+      this.lastAppliedPresentation.target.surfaceId === request.target.surfaceId &&
+      this.lastAppliedPresentation.target.descriptorId === request.target.descriptorId
+    ) {
+      if (sameBounds(this.lastAppliedPresentation.bounds, request.bounds)) {
+        return;
+      }
+      this.lastAppliedPresentation = request;
+      if (
+        this.presentationPending !== null &&
+        this.presentationPending.visible &&
+        !this.presentationPending.forceFullPresent &&
+        this.presentationPending.generation === request.generation &&
+        this.presentationPending.target.surfaceId === request.target.surfaceId
+      ) {
+        this.presentationPending = null;
+      }
+      void this.api
+        .resizeBounds({ target: request.target, bounds: request.bounds })
+        .catch(() => undefined);
+      return;
+    }
+
+    if (forceFullPresent) {
+      if (
+        this.presentationInFlight !== null &&
+        this.presentationInFlight.forceFullPresent &&
+        samePresentation(this.presentationInFlight, request)
+      ) {
+        this.presentationPending = null;
+        return;
+      }
+      if (
+        this.presentationPending !== null &&
+        this.presentationPending.forceFullPresent &&
+        samePresentation(this.presentationPending, request)
+      ) {
+        return;
+      }
+      this.presentationPending = request;
+      void this.flushPresentation();
+      return;
+    }
+
     if (this.presentationInFlight !== null && samePresentation(this.presentationInFlight, request)) {
       this.presentationPending = null;
       return;
@@ -390,6 +487,7 @@ export class BrowserSurfaceSession {
       return;
     }
     this.generation += 1;
+    this.liveDragging = false;
     this.presentationPending = null;
     this.presentationInFlight = null;
     this.lastAppliedPresentation = null;
@@ -425,6 +523,7 @@ export class BrowserSurfaceSession {
     if (this.disposed) return;
     const prev = this.state.view;
     this.generation += 1;
+    this.liveDragging = false;
     this.presentationPending = null;
     this.presentationInFlight = null;
     this.lastAppliedPresentation = null;
@@ -497,6 +596,7 @@ export class BrowserSurfaceSession {
       return;
     }
     this.generation += 1;
+    this.liveDragging = false;
     this.presentationPending = null;
     this.presentationInFlight = null;
     this.lastAppliedPresentation = null;
@@ -531,6 +631,7 @@ export class BrowserSurfaceSession {
     if (this.disposed) return;
     if (this.state.view?.surfaceId !== closedSurfaceId) return;
     this.generation += 1;
+    this.liveDragging = false;
     this.presentationPending = null;
     this.presentationInFlight = null;
     this.lastAppliedPresentation = null;
@@ -578,6 +679,7 @@ export class BrowserSurfaceSession {
       this.presentationInFlight = request;
       try {
         const canFastResize =
+          !request.forceFullPresent &&
           request.visible &&
           typeof this.api.resizeBounds === 'function' &&
           this.lastAppliedPresentation !== null &&
@@ -637,6 +739,7 @@ export class BrowserSurfaceSession {
 
     const view = this.state.view;
     this.generation += 1;
+    this.liveDragging = false;
     this.presentationPending = null;
     this.presentationInFlight = null;
     this.lastAppliedPresentation = null;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import type {
   BrowserApprovalDecision,
@@ -13,6 +13,10 @@ import {
   resolveBrowserApproval,
 } from '../../../lib/ipc';
 
+const COST_OPEN_DEBOUNCE_MS = 1500;
+const COST_CLOSED_THROTTLE_MS = 5000;
+const INITIAL_HYDRATION_GRACE_MS = 1000;
+
 export function useBrowserApprovalsAndCost(
   surfaces: BrowserSurfaceView[],
   flashNotice: (message: string) => void
@@ -22,11 +26,38 @@ export function useBrowserApprovalsAndCost(
   const [costSummary, setCostSummary] = useState<BrowserCostSummaryView | null>(null);
   const [costStripMode, setCostStripMode] = useState<'open' | 'closed'>('closed');
 
+  const mountedRef = useRef<boolean>(true);
+  const mountedAtMsRef = useRef<number>(Date.now());
+  const costTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastCostFetchMsRef = useRef<number>(0);
+
+  const clearCostTimer = useCallback(() => {
+    if (costTimerRef.current !== null) {
+      clearTimeout(costTimerRef.current);
+      costTimerRef.current = null;
+    }
+  }, []);
+
+  const fetchCostMetricsSilent = useCallback(async () => {
+    if (typeof getBrowserCostMetrics !== 'function') return;
+    lastCostFetchMsRef.current = Date.now();
+    try {
+      const cost = await getBrowserCostMetrics({ limit: 10 });
+      if (mountedRef.current && cost && cost.ok !== false && cost.lifetime) {
+        setCostSummary(cost);
+      }
+    } catch (err) {
+      console.warn('[BrowserView] Failed to refresh browser cost metrics:', err);
+    }
+  }, []);
+
   const refreshCostSummary = useCallback(async () => {
+    clearCostTimer();
     try {
       if (typeof getBrowserCostMetrics === 'function') {
+        lastCostFetchMsRef.current = Date.now();
         const next = await getBrowserCostMetrics({ limit: 10 });
-        if (next && next.ok !== false && next.lifetime) {
+        if (mountedRef.current && next && next.ok !== false && next.lifetime) {
           setCostSummary(next);
         }
       }
@@ -34,9 +65,11 @@ export function useBrowserApprovalsAndCost(
       console.warn('[BrowserView] Failed to refresh browser cost summary:', err);
       flashNotice('Could not refresh browser cost metrics.');
     }
-  }, [flashNotice]);
+  }, [clearCostTimer, flashNotice]);
 
   useEffect(() => {
+    mountedRef.current = true;
+    mountedAtMsRef.current = Date.now();
     let active = true;
     const loadInitial = async () => {
       try {
@@ -51,6 +84,7 @@ export function useBrowserApprovalsAndCost(
       }
       try {
         if (typeof getBrowserCostMetrics === 'function') {
+          lastCostFetchMsRef.current = Date.now();
           const cost = await getBrowserCostMetrics({ limit: 10 });
           if (active && cost && cost.ok !== false && cost.lifetime) {
             setCostSummary(cost);
@@ -97,34 +131,90 @@ export function useBrowserApprovalsAndCost(
 
     return () => {
       active = false;
+      mountedRef.current = false;
+      clearCostTimer();
       unlistenReq?.();
       unlistenRes?.();
     };
-  }, []);
+  }, [clearCostTimer]);
 
-  // Re-fetch browser cost whenever surface count / agent activity updates.
-  const surfaceSignature = surfaces
-    .map((s) => `${s.surfaceId}:${s.revision}:${s.agentActive ? 1 : 0}`)
-    .join('|');
+  const costStripVisible = costStripMode === 'open';
+  const surfaceCount = surfaces.length;
+  const activeAgentCount = surfaces.reduce((acc, s) => acc + (s.agentActive ? 1 : 0), 0);
+  const openActivitySignature = costStripVisible
+    ? surfaces.map((s) => `${s.surfaceId}:${s.revision}:${s.agentActive ? 1 : 0}`).join('|')
+    : '';
 
+  const hasSyncedSurfacesRef = useRef<boolean>(false);
+  const prevSurfaceCountRef = useRef<number>(surfaceCount);
+  const prevActiveAgentCountRef = useRef<number>(activeAgentCount);
+  const prevOpenActivitySigRef = useRef<string>(openActivitySignature);
+  const prevCostStripVisibleRef = useRef<boolean>(costStripVisible);
+
+  // Gate cost SQLite IPC: debounce 1500ms when cost strip is open; when collapsed, ignore
+  // revision churn and throttle to at most once per 5000ms on agent completion or tab count change.
   useEffect(() => {
-    if (!surfaceSignature) return;
-    let active = true;
-    if (typeof getBrowserCostMetrics === 'function') {
-      void getBrowserCostMetrics({ limit: 10 })
-        .then((cost) => {
-          if (active && cost && cost.ok !== false && cost.lifetime) {
-            setCostSummary(cost);
-          }
-        })
-        .catch((err) => {
-          console.warn('[BrowserView] Failed to refresh browser cost metrics:', err);
-        });
+    const prevCount = prevSurfaceCountRef.current;
+    const prevActive = prevActiveAgentCountRef.current;
+    const prevOpenSig = prevOpenActivitySigRef.current;
+    const wasVisible = prevCostStripVisibleRef.current;
+
+    prevSurfaceCountRef.current = surfaceCount;
+    prevActiveAgentCountRef.current = activeAgentCount;
+    prevOpenActivitySigRef.current = openActivitySignature;
+    prevCostStripVisibleRef.current = costStripVisible;
+
+    if (!hasSyncedSurfacesRef.current) {
+      hasSyncedSurfacesRef.current = true;
+      return;
     }
-    return () => {
-      active = false;
-    };
-  }, [surfaceSignature]);
+
+    if (costStripVisible) {
+      if (!wasVisible) {
+        clearCostTimer();
+        return;
+      }
+      if (!openActivitySignature || openActivitySignature === prevOpenSig) {
+        return;
+      }
+      if (costTimerRef.current !== null) return;
+      costTimerRef.current = setTimeout(() => {
+        costTimerRef.current = null;
+        void fetchCostMetricsSilent();
+      }, COST_OPEN_DEBOUNCE_MS);
+      return;
+    }
+
+    if (wasVisible) {
+      clearCostTimer();
+      return;
+    }
+
+    if (prevCount === 0 && Date.now() - mountedAtMsRef.current < INITIAL_HYDRATION_GRACE_MS) {
+      return;
+    }
+
+    const agentFinished = activeAgentCount < prevActive;
+    const countChanged = surfaceCount !== prevCount;
+    if (!agentFinished && !countChanged) {
+      return;
+    }
+
+    if (costTimerRef.current !== null) return;
+    const elapsed = Date.now() - lastCostFetchMsRef.current;
+    const delay = Math.max(COST_CLOSED_THROTTLE_MS - elapsed, 250);
+    costTimerRef.current = setTimeout(() => {
+      costTimerRef.current = null;
+      void fetchCostMetricsSilent();
+    }, delay);
+  }, [
+    costStripVisible,
+    surfaceCount,
+    activeAgentCount,
+    openActivitySignature,
+    clearCostTimer,
+    fetchCostMetricsSilent,
+  ]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -170,8 +260,6 @@ export function useBrowserApprovalsAndCost(
       setApprovalBusy(false);
     }
   };
-
-  const costStripVisible = costStripMode === 'open';
 
   const toggleCostStrip = () => {
     setCostStripMode((prev) => (prev === 'open' ? 'closed' : 'open'));

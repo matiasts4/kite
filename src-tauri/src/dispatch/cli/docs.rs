@@ -317,8 +317,8 @@ description: \"Trigger: browser, web UI, test web app, localhost, kite_browser, 
 ## 2. Low-Cost Execution Loop (`kite-ctx`)
 1. `discover`: locate active localhost dev servers (`knownRoutes`, `recipeCount`) and already-open `surfaceId`s before opening a new URL.
 2. `open`: pass `surface_id` on subsequent visits/actions to reuse an open tab instead of cloning tabs. Pass `wait_until: \"load\"` (or `\"networkidle\"` for SPAs) and `include_snapshot: true` to receive the compressed AX tree, `availableRecipes`, and `originAtlas` in **one turn**.
-   - `background: false` (default): reveals RightDock's Browser tab and auto-attaches safely inside pane bounds with soft edge glow, live animated cursor, input lock, and floating bottom-center `Stop` button so the user can watch.
-   - `background: true`: silent headless check without opening RightDock.
+   - `background: true`: preferred for parallel multi-agent fan-outs and silent checks — screenshots, AX snapshots, and interactions still work cleanly via on-demand wake without hijacking RightDock or burning idle GPU.
+   - `background: false` (default): use when live visual observation in RightDock is needed (reveals the Browser tab with soft edge glow, live animated cursor, input lock, and floating bottom-center `Stop` button).
    - `isolated: true`: clean InPrivate profile (no inherited cookies/storage).
 3. `replay`: if `availableRecipes` lists a matching `intent`, replay first (~0 LLM DOM tokens) with `params` for any `paramSlots` listed; failed locators auto-heal from the refreshed AX tree.
 4. `snapshot`: prefer `mode: \"auto\"` (semantic AX diff / unchanged stub); use `mode: \"interactive_only\"` for action-heavy forms/tables, `mode: \"summary\"` for quick orientation, and `scope` (`'main'`|`'dialog'`|`'@eN'`), `viewport_only: true`, `query`, or `max_nodes` on dense pages.
@@ -327,6 +327,7 @@ description: \"Trigger: browser, web UI, test web app, localhost, kite_browser, 
 7. `errors` / `network` / `console`: prefer `errors` or `network` (`only_errors: true`, headers omitted by default unless `include_headers: true`); `kite_browser` returns compact unescaped plain text by default (`raw_json: true` opts into raw JSON diagnostics).
 8. `screenshot`: cost-capped (`max_edge: 1024`, `format: \"jpeg\"`). Pass `annotate: true` for Set-of-Mark `@eN` boxes ONLY when visual layout/alignment inspection is needed. Live overlay elements auto-hide during capture.
 9. `receipt`: cite ONLY host-verified `hostFacts` (`visitedOrigins`, `blockedOrigins`, `navigationError`, `spawnedPopups`, error counts, screenshot SHA-256). Never claim unvisited routes passed.
+10. `close`: close disposable tabs you opened once your `receipt` is captured unless the user asked to keep them open or they are paused for sign-in/takeover.
 
 ## 3. Interactive Approvals & Safety Gates
 - Keep `wait_for_approval: true` when navigating restricted origins or running `eval`: Kite automatically surfaces the approval banner (`Allow Once`, `Allow Domain`, `Deny`) in RightDock and waits for the person. Download guardrails auto-block executables/active markup under agent control and prompt for unallowlisted origins or `blob:`/`data:` URLs (configurable in `Settings -> Navegador`).
@@ -490,6 +491,15 @@ mod tests {
         assert!(manual.contains("<<ccr:HASH>>"));
         assert!(manual.contains("kite_batch_search"));
         assert!(manual.contains("kite_read_slices"));
+    }
+
+    #[test]
+    fn browser_skill_documents_parallel_background_wake_and_tab_close_hygiene() {
+        let skill = compose_browser_skill();
+        assert!(skill.contains("background: true"));
+        assert!(skill.contains("parallel multi-agent fan-outs"));
+        assert!(skill.contains("on-demand wake"));
+        assert!(skill.contains("10. `close`: close disposable tabs"));
     }
 }
 

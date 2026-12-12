@@ -126,4 +126,61 @@ describe('AgentProactiveBriefing', () => {
       expect(screen.getByTestId('briefing-suggestion-sug-2')).toBeInTheDocument();
     });
   });
+
+  it('hides completely when inspectorVisible is true and stays collapsed by default on non-draft chats (S3)', async () => {
+    mockInvokeCommand.mockImplementation(async (cmd: string) => {
+      if (cmd === 'list_agent_work_items') {
+        return { agentId: 'agent-1', items: [] };
+      }
+      if (cmd === 'list_agent_suggestions') {
+        return {
+          agentId: 'agent-1',
+          suggestions: [
+            {
+              id: 'sug-calmer',
+              agentId: 'agent-1',
+              title: 'Quiet proposal',
+              why: 'Avoids duplicate side panel noise.',
+              ask: 'Run quiet task.',
+              status: 'pending',
+              createdAtUnixMs: Date.now() - 60_000,
+            },
+          ],
+          dismissedTitles: [],
+          pendingCount: 1,
+        };
+      }
+      return null;
+    });
+
+    const { rerender } = render(
+      <AgentProactiveBriefing
+        agentId="agent-1"
+        agentName="Sentinel"
+        isDraft={true}
+        inspectorVisible={true}
+        onStartPrompt={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mockInvokeCommand).toHaveBeenCalledWith('list_agent_suggestions', expect.anything());
+    });
+    expect(screen.queryByTestId('agent-proactive-briefing')).not.toBeInTheDocument();
+
+    // Closing Inbox on a non-draft chat renders the briefing collapsed by default
+    rerender(
+      <AgentProactiveBriefing
+        agentId="agent-1"
+        agentName="Sentinel"
+        isDraft={false}
+        inspectorVisible={false}
+        onStartPrompt={vi.fn()}
+      />,
+    );
+
+    const toggle = await screen.findByTestId('agent-proactive-briefing-toggle');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('briefing-suggestion-sug-calmer')).not.toBeInTheDocument();
+  });
 });

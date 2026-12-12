@@ -66,10 +66,25 @@ const CARGO_DEPS_FILE_RE = /^(.+)-([0-9a-f]{16})(?:\.(.+))?$/;
 
 const TEMP_STALE_RULES = [
   { id: 'temp-updater', pattern: /^Kite Code-[\d.]+-updater-/, maxAgeMs: 1 * HOUR_MS },
+  {
+    id: 'temp-video-rec',
+    pattern: /^kite-(?:(?:v\d+-)?(?:rec|stage|trailer-stage|mix-chk|browser)(?:-[a-z0-9_-]+)?)-[A-Za-z0-9]{6}$/i,
+    maxAgeMs: 24 * HOUR_MS,
+  },
   { id: 'temp-e2e-sandbox', pattern: /^kite-e2e-(?!build$).+/, maxAgeMs: 2 * HOUR_MS },
   {
     id: 'temp-test-leftover',
     pattern: /^(?:kite-ui-cmd-|kite-cargo-test-|kite-wire-|kite_as_|kite_diff_|kite_eval_|kite_fb_|kite_preflight_|kite_rank_|kite_tpl_)/,
+    maxAgeMs: 2 * HOUR_MS,
+  },
+  {
+    id: 'temp-test-leftover',
+    pattern: /^kite_(?:runtime_|ctx_|camp_|browser_cdp_)[a-z0-9_]+(?:\.sqlite(?:-wal|-shm)?)?$/i,
+    maxAgeMs: 2 * HOUR_MS,
+  },
+  {
+    id: 'temp-test-leftover',
+    pattern: /^kite-(?:cli-wire-endpoint|gui-wait-bridge|load-heal|async-invoke)-[0-9a-f]{8,}(?:-[0-9a-f]{4,}){0,4}(?:\.json)?$/i,
     maxAgeMs: 2 * HOUR_MS,
   },
   {

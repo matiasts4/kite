@@ -46,7 +46,7 @@ export interface IconProps {
 function createCodeIcon(
   iconComponent: LucideIcon,
   defaultSize: number,
-  defaultStrokeWidth = 1.75
+  defaultStrokeWidth?: number
 ): React.FC<IconProps> {
   return ({
     size = defaultSize,
@@ -66,39 +66,39 @@ function createCodeIcon(
   );
 }
 
-export const GripDotsIcon = createCodeIcon(Grip, 14);
+export const GripDotsIcon = createCodeIcon(Grip, 15);
 export const SquareTerminalIcon = createCodeIcon(SquareTerminal, 15);
-export const FolderIcon = createCodeIcon(Folder, 14);
-export const FolderPlusIcon = createCodeIcon(FolderPlus, 14);
-export const FolderGitIcon = createCodeIcon(FolderGit2, 14);
-export const PlusIcon = createCodeIcon(Plus, 14, 2);
-export const CloseIcon = createCodeIcon(X, 12, 2);
-export const MoreHorizontalIcon = createCodeIcon(MoreHorizontal, 14, 2);
-export const SplitVerticalIcon = createCodeIcon(Columns2, 13);
-export const SplitHorizontalIcon = createCodeIcon(Rows2, 13);
-export const MaximizeIcon = createCodeIcon(Maximize, 12, 2);
-export const MinimizeIcon = createCodeIcon(Minimize2, 12, 2);
-export const CopyIcon = createCodeIcon(Copy, 12);
-export const CheckIcon = createCodeIcon(Check, 12, 2.2);
-export const PinIcon = createCodeIcon(Pin, 12);
-export const TrashIcon = createCodeIcon(Trash2, 12);
-export const EditIcon = createCodeIcon(Pencil, 12);
-export const SearchIcon = createCodeIcon(Search, 13, 2);
-export const GitBranchIcon = createCodeIcon(GitBranch, 12);
-export const RefreshIcon = createCodeIcon(RefreshCw, 13, 1.8);
-export const ChevronDownIcon = createCodeIcon(ChevronDown, 12, 2);
-export const ChevronUpIcon = createCodeIcon(ChevronUp, 12, 2);
-export const FilesIcon = createCodeIcon(Files, 13);
-export const LayoutGridIcon = createCodeIcon(LayoutGrid, 14);
+export const FolderIcon = createCodeIcon(Folder, 15);
+export const FolderPlusIcon = createCodeIcon(FolderPlus, 15);
+export const FolderGitIcon = createCodeIcon(FolderGit2, 15);
+export const PlusIcon = createCodeIcon(Plus, 15, 2);
+export const CloseIcon = createCodeIcon(X, 14, 2);
+export const MoreHorizontalIcon = createCodeIcon(MoreHorizontal, 15, 2);
+export const SplitVerticalIcon = createCodeIcon(Columns2, 15);
+export const SplitHorizontalIcon = createCodeIcon(Rows2, 15);
+export const MaximizeIcon = createCodeIcon(Maximize, 14, 2);
+export const MinimizeIcon = createCodeIcon(Minimize2, 14, 2);
+export const CopyIcon = createCodeIcon(Copy, 14);
+export const CheckIcon = createCodeIcon(Check, 14, 2.2);
+export const PinIcon = createCodeIcon(Pin, 14);
+export const TrashIcon = createCodeIcon(Trash2, 14);
+export const EditIcon = createCodeIcon(Pencil, 14);
+export const SearchIcon = createCodeIcon(Search, 15, 2);
+export const GitBranchIcon = createCodeIcon(GitBranch, 14);
+export const RefreshIcon = createCodeIcon(RefreshCw, 15, 1.8);
+export const ChevronDownIcon = createCodeIcon(ChevronDown, 14, 2);
+export const ChevronUpIcon = createCodeIcon(ChevronUp, 14, 2);
+export const FilesIcon = createCodeIcon(Files, 15);
+export const LayoutGridIcon = createCodeIcon(LayoutGrid, 15);
 
 // Additional workbench & code icons
-export const Columns2Icon = createCodeIcon(Columns2, 13);
-export const Rows2Icon = createCodeIcon(Rows2, 13);
-export const FileDiffIcon = createCodeIcon(FileDiff, 13);
-export const FolderTreeIcon = createCodeIcon(FolderTree, 13);
-export const BookmarkIcon = createCodeIcon(Bookmark, 13);
-export const CheckCircle2Icon = createCodeIcon(CheckCircle2, 13);
-export const PlayIcon = createCodeIcon(Play, 13);
-export const SparklesIcon = createCodeIcon(Sparkles, 13);
-export const RefreshCwIcon = createCodeIcon(RefreshCw, 13, 1.8);
-export const ExternalLinkIcon = createCodeIcon(ExternalLink, 13);
+export const Columns2Icon = createCodeIcon(Columns2, 15);
+export const Rows2Icon = createCodeIcon(Rows2, 15);
+export const FileDiffIcon = createCodeIcon(FileDiff, 15);
+export const FolderTreeIcon = createCodeIcon(FolderTree, 15);
+export const BookmarkIcon = createCodeIcon(Bookmark, 15);
+export const CheckCircle2Icon = createCodeIcon(CheckCircle2, 15);
+export const PlayIcon = createCodeIcon(Play, 15);
+export const SparklesIcon = createCodeIcon(Sparkles, 15);
+export const RefreshCwIcon = createCodeIcon(RefreshCw, 15, 1.8);
+export const ExternalLinkIcon = createCodeIcon(ExternalLink, 15);

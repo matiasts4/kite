@@ -701,4 +701,62 @@ describe('resolve_proactive_item (S2)', () => {
     expect(staleReceipt.errorCode).toBe('NOT_FOUND');
     expect(ipc.respondChatApproval).not.toHaveBeenCalled();
   });
+
+  it('supports campaign_launch_approval in answer_needs_you with two-step confirmed: true guard', async () => {
+    vi.mocked(ipc.listAgentProfiles).mockResolvedValue([
+      { id: 'agent-1', name: 'Evolution Architect' } as any,
+    ]);
+    vi.mocked(ipc.listAgentWorkItems).mockResolvedValue({
+      agentId: 'agent-1',
+      items: [
+        {
+          id: 'item-camp-launch',
+          agentId: 'agent-1',
+          title: 'Campaña Roadmap Auth',
+          status: 'needs_you',
+          gateKind: 'campaign_launch_approval',
+          linkedCampaignId: 'camp-99',
+          options: [
+            { id: 'approve_and_start', label: 'Aprobar e iniciar', recommended: true },
+            { id: 'discard', label: 'Descartar', recommended: false },
+          ],
+          version: 3,
+          createdAtUnixMs: 1,
+          updatedAtUnixMs: 2,
+        },
+      ],
+      summary: {} as any,
+    });
+
+    const step1 = await executeResolveProactiveAction({
+      type: 'resolve_proactive_item',
+      operation: 'answer_needs_you',
+      targetQuery: 'Campaña Roadmap Auth',
+      optionId: 'approve_and_start',
+      confirmed: false,
+    });
+
+    expect(step1.ok).toBe(true);
+    expect((step1.data as any).needsConfirmation).toBe(true);
+    expect((step1.data as any).gateKind).toBe('campaign_launch_approval');
+    expect((step1.data as any).linkedCampaignId).toBe('camp-99');
+    expect(ipc.answerAgentWorkItem).not.toHaveBeenCalled();
+
+    const step2 = await executeResolveProactiveAction({
+      type: 'resolve_proactive_item',
+      operation: 'answer_needs_you',
+      targetQuery: 'Campaña Roadmap Auth',
+      optionId: 'approve_and_start',
+      confirmed: true,
+    });
+
+    expect(step2.ok).toBe(true);
+    expect(ipc.answerAgentWorkItem).toHaveBeenCalledWith({
+      agentId: 'agent-1',
+      itemId: 'item-camp-launch',
+      expectedVersion: 3,
+      optionId: 'approve_and_start',
+      answer: 'Aprobar e iniciar',
+    });
+  });
 });

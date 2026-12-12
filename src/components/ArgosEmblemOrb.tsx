@@ -1,4 +1,17 @@
-import React, { useId } from 'react';
+import React from 'react';
+import { getPackPixelSpriteDataUri } from '../lib/pack/packPixelPack';
+import type { PackPixelState } from '../lib/packCharacters';
+import {
+  toPixelFxSpriteBudgetMode,
+  usePixelFxBudget,
+} from '../lib/pixelfx/pixelFxPrefs';
+import {
+  PixelCharacterV2Sprite,
+  mapArgosStateToPixelFx,
+  type ArgosPixelFxState,
+} from './pixelfx/PixelFxCharacterStage';
+import { PixelFxSprite } from './pixelfx/PixelFxSprite';
+import { usePackPixelPreset } from './ui/PackCharacterAvatar';
 
 export interface ArgosEmblemOrbProps {
   state?: string;
@@ -6,9 +19,6 @@ export interface ArgosEmblemOrbProps {
   /** Render as a crisp zero-animation static thumbnail (used inside Settings picker grid). */
   thumbnail?: boolean;
 }
-
-const EYE_SOCKET_PATH = 'M56.2 48.0L65.4 45.2L73.6 49.6L65.0 50.8Z';
-const VOICE_BAR_XS = [59.0, 62.0, 65.0, 68.0, 71.0] as const;
 
 function resolveEmblemTone(state: string): string {
   switch (state) {
@@ -30,25 +40,68 @@ function resolveEmblemTone(state: string): string {
   }
 }
 
+function resolveEmblemPixelState(state: string): PackPixelState {
+  switch (state) {
+    case 'error':
+      return 'issue';
+    case 'muted':
+      return 'retired';
+    case 'connecting':
+      return 'needs_you';
+    case 'idle':
+      return 'waiting';
+    default:
+      return 'working';
+  }
+}
+
+function resolveArgosPixelFxState(state: string): ArgosPixelFxState {
+  switch (state) {
+    case 'listening':
+      return 'listening';
+    case 'thinking':
+      return 'thinking';
+    case 'speaking':
+      return 'speaking';
+    case 'connecting':
+      return 'connecting';
+    case 'error':
+      return 'error';
+    case 'idle':
+    case 'muted':
+    case 'connected':
+    default:
+      return 'idle';
+  }
+}
+
 /**
- * Canonical sculptural Argos Hound emblem renderer for the floating assistant,
+ * Canonical Argos Emblem renderer for the floating assistant,
  * HeroCard preview, VoicePickerModal, and Settings thumbnail tile.
- * Uses zero WebGL contexts: couples the pixel-calibrated obsidian-gold hound silhouette
- * with a live SVG optical visor driven by ArgosOrb's CSS variables (--orb-level, --orb-shift-x/y).
+ * Uses zero WebGL contexts and zero JS rAF loops: pairs the 40x40 3/4-view
+ * Pack V2 Alpha sprite (or alternate user pixel preset) with depth-layered
+ * 12-fps baked PixelFX driven by ArgosOrb's CSS variables (--orb-level, --orb-shift-x/y).
  */
 export const ArgosEmblemOrb: React.FC<ArgosEmblemOrbProps> = ({
   state = 'connected',
   size = 72,
   thumbnail = false,
 }) => {
-  const uid = useId().replace(/:/g, '');
-  const clipId = `argos-emblem-eye-${uid}`;
-  const glowId = `argos-emblem-glow-${uid}`;
+  const [pixelPreset] = usePackPixelPreset();
+  const [pixelFxBudget] = usePixelFxBudget();
   const tone = resolveEmblemTone(state);
-  const isListening = state === 'listening';
-  const isThinking = state === 'thinking' || state === 'connecting';
-  const isSpeaking = state === 'speaking';
-  const isError = state === 'error';
+  const pixelState = resolveEmblemPixelState(state);
+  const fxState = resolveArgosPixelFxState(state);
+  const { fxId } = mapArgosStateToPixelFx(fxState);
+
+  const useV2Sculpted = pixelPreset === 'pack';
+  const effectiveBudget = thumbnail ? 'reduced' : toPixelFxSpriteBudgetMode(pixelFxBudget);
+  const showPixelFx = pixelFxBudget !== 'off' && state !== 'muted';
+  const fxSize = Math.round(size * 0.96);
+  const actorSize = useV2Sculpted ? Math.round(size * 0.66) : Math.round(size * 0.56);
+  const legacySpriteUri = useV2Sculpted
+    ? ''
+    : getPackPixelSpriteDataUri('coordinator', pixelState, pixelPreset);
 
   return (
     <span
@@ -56,132 +109,63 @@ export const ArgosEmblemOrb: React.FC<ArgosEmblemOrbProps> = ({
         'argos-emblem',
         `argos-emblem--${state}`,
         thumbnail ? 'argos-emblem--thumbnail' : '',
+        useV2Sculpted ? 'argos-emblem--v2' : '',
       ]
         .filter(Boolean)
         .join(' ')}
       style={{ '--argos-emblem-tone': tone } as React.CSSProperties}
       data-emblem-state={state}
+      data-pack-render="pixel"
+      data-pack-preset={pixelPreset}
+      data-pack-engine={useV2Sculpted ? 'v2-sculpted' : 'preset-svg'}
+      data-pixelfx-budget={pixelFxBudget}
       aria-hidden="true"
     >
       <span className="argos-emblem__plate" />
       <span className="argos-emblem__rim" />
-      {!thumbnail && isThinking && (
-        <svg
-          className="argos-emblem__orbit"
-          viewBox="0 0 120 120"
-          fill="none"
-          aria-hidden="true"
-          focusable="false"
-        >
-          <circle
-            cx="60"
-            cy="60"
-            r="56"
-            stroke="var(--argos-emblem-tone)"
-            strokeWidth="2.2"
-            strokeLinecap="round"
-            strokeDasharray="62 290"
-          />
-        </svg>
-      )}
       {!thumbnail && <span className="argos-emblem__ripple" />}
 
-      <span className="argos-emblem__stage">
-        <img
-          src="/assets/argos/argos-hound-profile.png"
-          alt=""
-          width={size}
-          height={size}
-          className="argos-emblem__img"
-          decoding="async"
-          draggable={false}
-        />
-
-        <svg
-          className="argos-emblem__optics"
-          viewBox="0 0 120 120"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
-          aria-hidden="true"
-          focusable="false"
-        >
-          <defs>
-            <clipPath id={clipId}>
-              <path d={EYE_SOCKET_PATH} />
-            </clipPath>
-            <radialGradient id={glowId} cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stopColor="#FFFFFF" stopOpacity="1" />
-              <stop offset="45%" stopColor={tone} stopOpacity="0.96" />
-              <stop offset="100%" stopColor={tone} stopOpacity="0" />
-            </radialGradient>
-          </defs>
-
-          <ellipse
-            className="argos-emblem__eye-halo"
-            cx="65.2"
-            cy="48.2"
-            rx="11.5"
-            ry="5.2"
-            fill={tone}
-            fillOpacity={isError ? '0.58' : isSpeaking || isListening ? '0.44' : '0.3'}
+      <span className="argos-emblem__stage argos-emblem__stage--pixelfx">
+        {showPixelFx && (
+          <PixelFxSprite
+            fxId={fxId}
+            layer="back"
+            size={fxSize}
+            budgetMode={effectiveBudget}
           />
+        )}
 
-          {!thumbnail && isListening && !isError && (
-            <g className="argos-emblem__sonar">
-              <circle cx="65.2" cy="48.1" r="7.5" stroke={tone} strokeWidth="1.25" strokeOpacity="0.72" />
-              <circle cx="65.2" cy="48.1" r="13.5" stroke={tone} strokeWidth="1.05" strokeOpacity="0.45" />
-            </g>
-          )}
-
-          <g clipPath={`url(#${clipId})`}>
-            <path
-              d={EYE_SOCKET_PATH}
-              fill={tone}
-              fillOpacity={isError ? '0.94' : isThinking ? '0.48' : '0.88'}
+        <span className="argos-emblem__actor">
+          {useV2Sculpted ? (
+            <PixelCharacterV2Sprite
+              archetype="coordinator"
+              state={pixelState}
+              size={actorSize}
+              budgetMode={effectiveBudget}
             />
+          ) : (
+            <img
+              src={legacySpriteUri}
+              alt=""
+              width={actorSize}
+              height={actorSize}
+              className="argos-emblem__img argos-emblem__img--pixel"
+              data-pack-render="pixel"
+              data-pack-preset={pixelPreset}
+              decoding="async"
+              draggable={false}
+            />
+          )}
+        </span>
 
-            {isSpeaking ? (
-              <g className="argos-emblem__voice-bars">
-                {VOICE_BAR_XS.map((x, idx) => {
-                  const mid = (VOICE_BAR_XS.length - 1) / 2;
-                  const dist = Math.abs(idx - mid) / mid;
-                  const h = Math.max(2.4, 5.2 * (1 - dist * 0.45));
-                  return (
-                    <rect
-                      key={x}
-                      className={`argos-emblem__voice-bar argos-emblem__voice-bar--${idx}`}
-                      x={x - 0.95}
-                      y={48.2 - h / 2}
-                      width="1.9"
-                      height={h}
-                      rx="0.95"
-                      fill={dist < 0.45 ? '#FFFFFF' : tone}
-                    />
-                  );
-                })}
-              </g>
-            ) : !isError ? (
-              <g
-                className={
-                  thumbnail
-                    ? undefined
-                    : isThinking
-                      ? 'argos-emblem__scan'
-                      : 'argos-emblem__gaze'
-                }
-              >
-                <ellipse cx="65.2" cy="48.1" rx="6.4" ry="3.2" fill={`url(#${glowId})`} />
-                <path
-                  d="M65.2 46.2L68.4 48.1L65.2 50.0L62.0 48.1Z"
-                  fill="#FFFFFF"
-                  fillOpacity="0.96"
-                />
-              </g>
-            ) : (
-              <rect x="57.5" y="47.2" width="15.0" height="2.0" rx="1" fill="#FFFFFF" fillOpacity="0.92" />
-            )}
-          </g>
-        </svg>
+        {showPixelFx && (
+          <PixelFxSprite
+            fxId={fxId}
+            layer="front"
+            size={fxSize}
+            budgetMode={effectiveBudget}
+          />
+        )}
       </span>
     </span>
   );

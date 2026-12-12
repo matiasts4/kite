@@ -377,4 +377,52 @@ describe('ContextTab', () => {
       resetAppLocaleForTests();
     }
   });
+
+  it('renders mechanism overhead, economy badge, fallback pricing note, and Audits & QA economy summary', async () => {
+    const user = userEvent.setup();
+    if (online.status !== 'online') throw new Error('Expected online fixture');
+
+    const withEconomy = {
+      status: 'online' as const,
+      view: {
+        ...online.view,
+        lifetime: {
+          ...online.view.lifetime,
+          effectiveTokens: 25000,
+          mechanismOverheadTokens: 1200,
+          mechanismOverheadFrac: 0.05,
+          fallbackPricedSessions: 2,
+        },
+        session: {
+          ...online.view.session,
+          mechanismOverheadTokens: 400,
+          mechanismOverheadFrac: 0.04,
+        },
+        economy: {
+          activeEnvFacts: 3,
+          candidateEnvFacts: 1,
+          prunedToolsCount: 2,
+          pendingPruneCount: 0,
+          loopNudges: 1,
+          loopAborts: 0,
+          fallbackPricedSessions: 2,
+        },
+      },
+    };
+
+    render(<ContextTab load={vi.fn().mockResolvedValue(withEconomy)} intervalMs={0} />);
+
+    const breakdown = await screen.findByTestId('ctx-hero-breakdown');
+    expect(breakdown.textContent).toContain('Overhead');
+    expect(breakdown.textContent).toContain(formatTokenCount(1200));
+    expect(screen.getByText('Mechanism overhead')).toBeInTheDocument();
+
+    const econBadge = screen.getByTestId('ctx-badge-economy');
+    await user.click(econBadge);
+    expect(screen.getByTestId('ctx-fallback-pricing-note')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: 'Audits & QA' }));
+    expect(screen.getByTestId('ctx-economy-summary')).toBeInTheDocument();
+    expect(screen.getByText('Cross-Session Economy')).toBeInTheDocument();
+  });
 });

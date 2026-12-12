@@ -28,6 +28,8 @@ import {
 export const CHAT_GRID_STORAGE_KEY = 'kite.chat.grid.v1';
 export const CHAT_SUMMARIES_STORAGE_KEY = 'kite.chat.summaries.v1';
 export const CHAT_THREAD_STORAGE_PREFIX = 'kite.chat.thread.';
+export const AGENT_SELECTED_THREAD_STORAGE_KEY = 'kite.agent.selectedThread.v1';
+const MAX_SAVED_AGENT_THREAD_SELECTIONS = 64;
 export const MAX_CACHED_THREADS_IN_MEMORY = 16;
 export const THREAD_LOCAL_PERSIST_DEBOUNCE_MS = 350;
 export const MAX_LOCAL_HYDRATION_STUB_ITEMS = 25;
@@ -325,6 +327,84 @@ export interface InitialChatHydration {
  * Reads previously persisted Thread summaries, grid layout, and pane snapshots
  * synchronously so reopening Thread renders immediately while IPC reconciles.
  */
+export function isRoutineThreadSummary(row: unknown): boolean {
+  if (!row || typeof row !== 'object') return false;
+  const rec = row as { routineId?: string | null; routine_id?: string | null };
+  return Boolean(rec.routineId ?? rec.routine_id);
+}
+
+function readAgentSelectedThreadMap(): Record<string, string> {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(AGENT_SELECTED_THREAD_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [key, val] of Object.entries(parsed)) {
+      if (typeof key === 'string' && key && typeof val === 'string' && val && !isEphemeralDraftId(val)) {
+        out[key] = val;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function readLastSelectedAgentThread(agentId?: string | null): string | null {
+  const cleanAgentId = typeof agentId === 'string' ? agentId.trim() : '';
+  if (!cleanAgentId) return null;
+  const map = readAgentSelectedThreadMap();
+  return map[cleanAgentId] ?? null;
+}
+
+export function writeLastSelectedAgentThread(
+  agentId?: string | null,
+  threadId?: string | null
+): void {
+  const cleanAgentId = typeof agentId === 'string' ? agentId.trim() : '';
+  if (!cleanAgentId || typeof localStorage === 'undefined') return;
+  if (typeof threadId === 'string' && isEphemeralDraftId(threadId.trim())) return;
+  const cleanThreadId =
+    typeof threadId === 'string' && threadId.trim() ? threadId.trim() : null;
+  try {
+    const map = readAgentSelectedThreadMap();
+    if (!cleanThreadId) {
+      if (!(cleanAgentId in map)) return;
+      delete map[cleanAgentId];
+    } else {
+      delete map[cleanAgentId];
+      map[cleanAgentId] = cleanThreadId;
+      const keys = Object.keys(map);
+      if (keys.length > MAX_SAVED_AGENT_THREAD_SELECTIONS) {
+        for (const staleKey of keys.slice(0, keys.length - MAX_SAVED_AGENT_THREAD_SELECTIONS)) {
+          delete map[staleKey];
+        }
+      }
+    }
+    localStorage.setItem(AGENT_SELECTED_THREAD_STORAGE_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+export function pickPreferredAgentThread(
+  summaries: ExtendedChatThread[],
+  agentId: string,
+  initialThreadId?: string | null
+): ExtendedChatThread | undefined {
+  if (summaries.length === 0) return undefined;
+  if (initialThreadId && !isEphemeralDraftId(initialThreadId)) {
+    const byInitial = summaries.find((s) => s.id === initialThreadId);
+    if (byInitial) return byInitial;
+  }
+  const savedThreadId = readLastSelectedAgentThread(agentId);
+  if (savedThreadId) {
+    const bySaved = summaries.find((s) => s.id === savedThreadId);
+    if (bySaved) return bySaved;
+  }
+  return summaries.find((s) => !isRoutineThreadSummary(s)) ?? summaries[0];
+}
+
 export const hydrateInitialChatState = (
   agentId?: string | null,
   initialThreadId?: string | null
@@ -333,8 +413,7 @@ export const hydrateInitialChatState = (
   const threadsMap: Record<string, ExtendedChatThread> = {};
 
   if (agentId) {
-    const preferred =
-      (initialThreadId ? summaries.find((s) => s.id === initialThreadId) : undefined) ?? summaries[0];
+    const preferred = pickPreferredAgentThread(summaries, agentId, initialThreadId);
     const rawCached = preferred?.id ? readCachedThread(preferred.id) : null;
     const cached = threadMatchesAgentScope(rawCached, agentId) ? rawCached : null;
     if (cached) {

@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import { CampaignsView } from '../CampaignsView';
 import * as campaignsIpc from '../../../lib/ipc/agentCampaigns';
+import * as roadmapIpc from '../../../lib/ipc/projectRoadmap';
 import type { AgentProfile, Workspace } from '../../../types';
 import type { CampaignSlice, EvolutionCampaign } from '../../../lib/ipc/agentCampaigns';
 
@@ -21,7 +22,19 @@ vi.mock('../../../lib/ipc/agentCampaigns', async () => {
     resumeAgentCampaign: vi.fn(),
     approveCampaignProposal: vi.fn(),
     acceptCampaignSlice: vi.fn(),
+    acceptAllReadyCampaignSlices: vi.fn(),
     rejectCampaignSlice: vi.fn(),
+    draftCampaignFromRoadmap: vi.fn(),
+  };
+});
+
+vi.mock('../../../lib/ipc/projectRoadmap', async () => {
+  const actual = await vi.importActual<typeof import('../../../lib/ipc/projectRoadmap')>(
+    '../../../lib/ipc/projectRoadmap',
+  );
+  return {
+    ...actual,
+    scanProjectRoadmap: vi.fn(),
   };
 });
 
@@ -194,6 +207,41 @@ describe('CampaignsView', () => {
       slice: { ...SAMPLE_SLICE, status: 'approved_for_build' },
       started: true,
     });
+    vi.mocked(campaignsIpc.draftCampaignFromRoadmap).mockResolvedValue({
+      campaign: { ...SAMPLE_CAMPAIGN, id: 'camp-roadmap', name: 'Roadmap Evolution' },
+      workItem: null,
+      started: false,
+    });
+    vi.mocked(campaignsIpc.acceptAllReadyCampaignSlices).mockResolvedValue({
+      accepted: [SAMPLE_SLICE],
+      failed: [],
+      acceptedCount: 1,
+      failedCount: 0,
+    });
+    vi.mocked(roadmapIpc.scanProjectRoadmap).mockResolvedValue({
+      ...roadmapIpc.createEmptyProjectRoadmapSnapshot('c:/repo/kite'),
+      hasRoadmapFile: true,
+      modules: [
+        {
+          slug: 'autonomous-agents',
+          title: 'Autonomous Agents',
+          status: 'active',
+          priority: 'P1',
+          inActiveFocus: true,
+          definitionOfDone: 'Zero-config campaigns and autonomous handoffs',
+          nextMilestone: 'Ship S3 UI',
+          totalOdds: 1,
+          completedOdds: 0,
+          openOdds: 1,
+          supersededOdds: 0,
+          totalOddTasks: 6,
+          completedOddTasks: 0,
+          progressPct: 0,
+          linkedOdds: [],
+          taskSummary: { total: 6, open: 6, inProgress: 0, review: 0, done: 0 },
+        },
+      ],
+    });
   });
 
   afterEach(() => {
@@ -255,19 +303,30 @@ describe('CampaignsView', () => {
       );
     });
 
-    // Create new campaign
+    // Create new campaign with 1-step zero-config (goal-only, without opening Advanced)
     fireEvent.click(screen.getByRole('button', { name: 'New campaign' }));
-    const nameInput = screen.getByPlaceholderText(/Overnight Thread/i);
-    fireEvent.change(nameInput, { target: { value: 'New Nightly Focus' } });
-    const focusTitle = screen.getByPlaceholderText(/Thread Composer/i);
-    fireEvent.change(focusTitle, { target: { value: 'Routines UX' } });
+    expect(screen.getByTestId('campaign-advanced-toggle')).toHaveAttribute('aria-expanded', 'false');
+    const goalInput = screen.getByTestId('campaign-goal-input');
+    fireEvent.change(goalInput, { target: { value: 'Polish thread composer UX' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Campaign' }));
     await waitFor(() => {
       expect(campaignsIpc.saveAgentCampaign).toHaveBeenCalledWith(
         expect.objectContaining({
-          name: 'New Nightly Focus',
+          name: 'Polish thread composer UX',
+          goal: 'Polish thread composer UX',
           agentId: 'agent-evo',
-          quotaPolicy: expect.objectContaining({ weeklyPausePercent: 20 }),
+          debateMode: 'adaptive',
+          requireVisualPair: false,
+          quotaPolicy: expect.objectContaining({
+            weeklyPausePercent: 20,
+            fallbackMaxSlicesPerCycle: 8,
+          }),
+          focuses: [
+            expect.objectContaining({
+              title: 'Polish thread composer UX',
+              scopePaths: [],
+            }),
+          ],
         }),
       );
     });
@@ -338,12 +397,13 @@ describe('CampaignsView', () => {
       expect(campaignsIpc.approveCampaignProposal).toHaveBeenCalledWith('slice-await-1', true);
     });
 
-    // Editor supports internal clean-room references
+    // Editor supports internal clean-room references inside Advanced disclosure
     fireEvent.click(screen.getByRole('button', { name: 'New campaign' }));
     fireEvent.change(screen.getByPlaceholderText(/Overnight Thread/i), {
       target: { value: 'Referenced Polish' },
     });
-    fireEvent.change(screen.getByPlaceholderText(/Thread Composer/i), {
+    fireEvent.click(screen.getByTestId('campaign-advanced-toggle'));
+    fireEvent.change(screen.getByPlaceholderText(/Thread Composer & Streaming Polish/i), {
       target: { value: 'Dock Toolbar' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Add Reference' }));
@@ -396,8 +456,10 @@ describe('CampaignsView', () => {
     expect(screen.queryByRole('dialog', { name: 'New Evolution Campaign' })).not.toBeInTheDocument();
     expect(onBack).not.toHaveBeenCalled();
 
-    // Re-open, apply Canary preset, enable Dry-Run, and save
+    // Re-open, expand Advanced, apply Canary preset, enable Dry-Run, and save
     fireEvent.click(screen.getByRole('button', { name: 'New campaign' }));
+    fireEvent.click(screen.getByTestId('campaign-advanced-toggle'));
+    expect(screen.getByTestId('campaign-advanced-toggle')).toHaveAttribute('aria-expanded', 'true');
     fireEvent.click(screen.getByRole('button', { name: 'Apply Canary Preset' }));
 
     // Every SelectMenu trigger must render a visible selected label (never blank)
@@ -410,13 +472,16 @@ describe('CampaignsView', () => {
     expect(screen.getByRole('combobox', { name: 'Campaign execution mode' })).toHaveTextContent(
       'Propose First (approval gate)',
     );
+    expect(screen.getByRole('combobox', { name: 'Campaign debate mode' })).toHaveTextContent(
+      'Adaptive (smart)',
+    );
     expect(screen.getByRole('combobox', { name: 'Focus execution mode' })).toHaveTextContent(
       'Inherit campaign mode',
     );
     fireEvent.change(screen.getByPlaceholderText(/Overnight Thread/i), {
       target: { value: 'Canary Smoke' },
     });
-    fireEvent.change(screen.getByPlaceholderText(/Thread Composer/i), {
+    fireEvent.change(screen.getByPlaceholderText(/Thread Composer & Streaming Polish/i), {
       target: { value: 'Canary Focus' },
     });
 
@@ -558,6 +623,7 @@ describe('CampaignsView', () => {
     expect(
       screen.getByRole('dialog', { name: 'Nueva campaña de evolución' }),
     ).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('campaign-advanced-toggle'));
     expect(screen.getByRole('button', { name: 'Aplicar perfil Canary' })).toBeInTheDocument();
 
     act(() => {
@@ -567,5 +633,148 @@ describe('CampaignsView', () => {
     expect(
       screen.getByRole('dialog', { name: 'New Evolution Campaign' }),
     ).toBeInTheDocument();
+  });
+
+  it('supports Roadmap quick-pick chips, 1-click Draft from Roadmap, batch Accept all ready, and kite:open-campaigns event', async () => {
+    const secondReadySlice: CampaignSlice = {
+      ...SAMPLE_SLICE,
+      id: 'slice-2',
+      title: 'Add keyboard shortcut hint',
+    };
+    const secondCampaign: EvolutionCampaign = {
+      ...SAMPLE_CAMPAIGN,
+      id: 'camp-2',
+      name: 'Second Campaign',
+      goal: 'Improve onboarding clarity',
+      debateMode: 'always',
+    };
+    vi.mocked(campaignsIpc.listAgentCampaigns).mockResolvedValue({
+      campaigns: [SAMPLE_CAMPAIGN, secondCampaign],
+    });
+    vi.mocked(campaignsIpc.listCampaignSlices).mockResolvedValue({
+      slices: [SAMPLE_SLICE, secondReadySlice],
+    });
+    vi.mocked(campaignsIpc.acceptAllReadyCampaignSlices).mockResolvedValueOnce({
+      accepted: [SAMPLE_SLICE],
+      failed: [{ sliceId: 'slice-2', title: 'Add keyboard shortcut hint', error: 'Merge conflict' }],
+      acceptedCount: 1,
+      failedCount: 1,
+    });
+
+    render(<CampaignsView agents={SAMPLE_AGENTS} workspaces={SAMPLE_WORKSPACES} />);
+    await screen.findByRole('heading', { name: 'Overnight Thread Evolution' });
+
+    // Batch Accept all ready (2)
+    const acceptAllBtn = screen.getByTestId('campaigns-accept-all-ready');
+    expect(acceptAllBtn).toHaveTextContent('Accept all ready (2)');
+    fireEvent.click(acceptAllBtn);
+    await waitFor(() => {
+      expect(campaignsIpc.acceptAllReadyCampaignSlices).toHaveBeenCalledWith('camp-1');
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Merge conflict/);
+
+    // 1-click Draft from Roadmap
+    fireEvent.click(screen.getByTestId('campaigns-draft-roadmap-btn'));
+    await waitFor(() => {
+      expect(campaignsIpc.draftCampaignFromRoadmap).toHaveBeenCalledWith({
+        workspaceId: 'c:/repo/kite',
+        requestApproval: false,
+      });
+    });
+
+    // Roadmap quick-pick chip inside CampaignEditorDrawer
+    fireEvent.click(screen.getByRole('button', { name: 'New campaign' }));
+    const chip = await screen.findByTestId('roadmap-chip-autonomous-agents');
+    fireEvent.click(chip);
+    expect(screen.getByTestId('campaign-goal-input')).toHaveValue(
+      'Zero-config campaigns and autonomous handoffs',
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Save Campaign' }));
+    await waitFor(() => {
+      expect(campaignsIpc.saveAgentCampaign).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'Autonomous Agents',
+          goal: 'Zero-config campaigns and autonomous handoffs',
+        }),
+      );
+    });
+
+    // Custom event kite:open-campaigns selects target campaign
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('kite:open-campaigns', { detail: { campaignId: 'camp-2' } }),
+      );
+    });
+    expect(
+      await screen.findByRole('heading', { name: 'Second Campaign' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Improve onboarding clarity')).toBeInTheDocument();
+  });
+
+  it('renders Refine stage, slice refinement pass badge & history, and maxRefinementPasses in editor', async () => {
+    const refinedSlice: CampaignSlice = {
+      ...SAMPLE_SLICE,
+      refinementPass: 2,
+      maxRefinementPasses: 4,
+      refinementHistory: [
+        {
+          pass: 1,
+          phase: 'verify_and_evidence',
+          verdict: 'REFINE',
+          qualityScore: 76,
+          findings: ['Increase contrast on hint badge'],
+          summary: 'Needs contrast polish',
+          recordedAtUnixMs: 1600,
+        },
+        {
+          pass: 2,
+          phase: 'verify_and_evidence',
+          verdict: 'APPROVE',
+          qualityScore: 94,
+          findings: [],
+          summary: 'Contrast and layout approved',
+          recordedAtUnixMs: 1800,
+        },
+      ],
+    };
+    vi.mocked(campaignsIpc.listAgentCampaigns).mockResolvedValue({
+      campaigns: [{ ...SAMPLE_CAMPAIGN, currentStage: 'refine', maxRefinementPasses: 4 }],
+    });
+    vi.mocked(campaignsIpc.listCampaignSlices).mockResolvedValue({
+      slices: [refinedSlice],
+    });
+
+    render(<CampaignsView agents={SAMPLE_AGENTS} workspaces={SAMPLE_WORKSPACES} />);
+    await screen.findByRole('heading', { name: 'Overnight Thread Evolution' });
+
+    expect(screen.getByText('Refine')).toBeInTheDocument();
+    expect(screen.getByTestId('slice-pass-badge-slice-1')).toHaveTextContent('Pass 2/4');
+
+    fireEvent.click(screen.getByTestId('slice-refinement-toggle-slice-1'));
+    expect(screen.getByText('Pass 1 · REFINE')).toBeInTheDocument();
+    expect(screen.getByText('Score 76')).toBeInTheDocument();
+    expect(screen.getByText('Increase contrast on hint badge')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'New campaign' }));
+    fireEvent.click(screen.getByTestId('campaign-advanced-toggle'));
+    const passesInput = screen.getByTestId('campaign-max-refinement-passes');
+    expect(passesInput).toHaveValue(3);
+    fireEvent.change(passesInput, { target: { value: '5' } });
+    fireEvent.change(screen.getByTestId('campaign-goal-input'), {
+      target: { value: 'Multi-pass polish' },
+    });
+    fireEvent.change(
+      screen.getByPlaceholderText('e.g. Thread Composer & Streaming Polish'),
+      { target: { value: 'Composer polish scope' } },
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Save Campaign' }));
+
+    await waitFor(() => {
+      expect(campaignsIpc.saveAgentCampaign).toHaveBeenCalledWith(
+        expect.objectContaining({
+          maxRefinementPasses: 5,
+        }),
+      );
+    });
   });
 });

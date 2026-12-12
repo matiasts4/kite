@@ -108,6 +108,7 @@ fn git_err<T: serde::Serialize>(res: Result<T, crate::git::GitError>) -> Result<
 }
 
 pub async fn dispatch_method(ctx: &RpcContext, method: &str, params: Value) -> Result<Value, RpcError> {
+    ctx.events.ensure_governance_event_bridge();
     if method.starts_with("system.") || method.starts_with("workspace.") {
         handle_system_workspace(ctx, method, params).await
     } else if method.starts_with("thread.") {
@@ -115,7 +116,9 @@ pub async fn dispatch_method(ctx: &RpcContext, method: &str, params: Value) -> R
     } else if method.starts_with("provider.") {
         handle_provider(method, params).await
     } else if method.starts_with("agent.") || method.starts_with("subagent.") || method.starts_with("swarm.") {
-        handle_agents_swarms(method, params).await
+        handle_agents_swarms(ctx, method, params).await
+    } else if method.starts_with("routine.") {
+        handle_routines_rpc(method, params).await
     } else if method.starts_with("campaign.") {
         handle_campaigns(method, params).await
     } else if method.starts_with("voice.") {
@@ -173,6 +176,36 @@ async fn handle_system_workspace(ctx: &RpcContext, method: &str, params: Value) 
                 json!({ "locale": normalized, "source": "remote" }),
             );
             Ok(json!({ "ok": true, "locale": normalized }))
+        }
+        "system.estop.status" => {
+            blocking(|| {
+                let snap = crate::estop::get_estop_status_snapshot();
+                serde_json::to_value(snap).map_err(|e| RpcError::internal(e.to_string()))
+            })
+            .await?
+        }
+        "system.estop.activate" => {
+            if let Some(raw_reason) = params.get("reason") {
+                if !raw_reason.is_null() && !raw_reason.is_string() {
+                    return Err(RpcError::invalid_params("reason must be a string."));
+                }
+            }
+            let reason = opt_str(&params, "reason");
+            let activated_by = opt_str(&params, "activatedBy")
+                .or_else(|| opt_str(&params, "activated_by"))
+                .or_else(|| Some("mobile".to_string()));
+            let snap = blocking(move || crate::estop::activate_estop_inner(reason, activated_by)).await?;
+            if crate::get_app_handle().is_none() {
+                ctx.events.publish_estop_changed(&snap);
+            }
+            serde_json::to_value(snap).map_err(|e| RpcError::internal(e.to_string()))
+        }
+        "system.estop.resume" => {
+            let snap = blocking(crate::estop::resume_estop_inner).await?;
+            if crate::get_app_handle().is_none() {
+                ctx.events.publish_estop_changed(&snap);
+            }
+            serde_json::to_value(snap).map_err(|e| RpcError::internal(e.to_string()))
         }
         "workspace.list" => Ok(json!({ "workspaces": blocking(crate::persist::list_workspaces_snapshot).await? })),
         "workspace.branches" => { let _ = req_str(&params, "workspaceId")?; git_err(crate::git::list_workspace_branches(Some(params)).await) }
@@ -233,6 +266,7 @@ fn build_bootstrap_payload(live_runs: Vec<Value>) -> Value {
         "providerModels": Value::Object(provider_models),
         "liveRuns": live_runs,
         "pendingApprovals": pending_approvals,
+        "estop": crate::estop::get_estop_status_snapshot(),
         "voiceCapabilities": {
             "cloudSttConfigured": grok_stt_configured || openai_stt_configured,
             "grokSttConfigured": grok_stt_configured,
@@ -302,7 +336,7 @@ fn resolve_thread_workspace_id(thread_id: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-fn normalize_thread_send_params(mut params: Value) -> Result<Value, RpcError> {
+pub(crate) fn normalize_thread_send_params(mut params: Value) -> Result<Value, RpcError> {
     let tid = opt_str(&params, "threadId").unwrap_or_default();
     let workspace_id = opt_str(&params, "workspaceId").or_else(|| resolve_thread_workspace_id(&tid));
 
@@ -415,7 +449,195 @@ fn normalize_thread_send_params(mut params: Value) -> Result<Value, RpcError> {
         }
     }
 
+    if let Some(client_msg_id) = opt_str(&params, "clientMessageId") {
+        if opt_str(&params, "userItemId").is_none() {
+            if let Some(obj) = params.as_object_mut() {
+                obj.insert("userItemId".to_string(), json!(client_msg_id));
+            }
+        }
+    }
+
     Ok(params)
+}
+
+fn active_non_finished_run_id(thread_id: &str) -> Option<String> {
+    let live = crate::chat::runtime::state::live_turns()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let run_id = live.by_thread.get(thread_id)?;
+    let run = live.runs.get(run_id)?;
+    if run.finished {
+        None
+    } else {
+        Some(run_id.clone())
+    }
+}
+
+fn has_user_item_with_id(thread_id: &str, item_id: &str) -> bool {
+    let items = crate::persist::threads()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    items
+        .iter()
+        .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))
+        .and_then(|t| t.get("items").and_then(Value::as_array))
+        .is_some_and(|arr| {
+            arr.iter().any(|item| {
+                item.get("kind").and_then(Value::as_str) == Some("user")
+                    && item.get("id").and_then(Value::as_str) == Some(item_id)
+            })
+        })
+}
+
+fn enqueue_thread_run_blocking(
+    tid: &str,
+    norm_params: &Value,
+    client_msg_id: Option<&str>,
+) -> (Value, Value) {
+    let prompt_text = opt_str(norm_params, "prompt").unwrap_or_default();
+    let attachments = crate::chat::parse_attachments(Some(norm_params));
+    let queue_id = client_msg_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("q-{}", uuid::Uuid::new_v4()));
+
+    let existing_queue: Vec<Value> = {
+        let items = crate::persist::threads()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        items
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(tid))
+            .and_then(|t| t.get("queuedRuns").and_then(Value::as_array))
+            .cloned()
+            .unwrap_or_default()
+    };
+
+    if let Some(existing_row) = existing_queue
+        .iter()
+        .find(|row| row.get("id").and_then(Value::as_str) == Some(queue_id.as_str()))
+        .cloned()
+    {
+        let thread = crate::chat::load_thread(tid, None, "Chat Thread");
+        return (existing_row, thread);
+    }
+
+    let now_unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let mut queued_row = json!({
+        "id": queue_id,
+        "text": prompt_text,
+        "createdAtUnixMs": now_unix_ms,
+    });
+    if !attachments.is_empty() {
+        queued_row["attachments"] = Value::Array(attachments);
+    }
+
+    let mut next_queue = existing_queue;
+    next_queue.push(queued_row.clone());
+    let patch = json!({
+        "threadId": tid,
+        "queuedRuns": next_queue,
+    });
+    let updated = crate::chat::configure_thread(tid, &patch);
+    (queued_row, updated)
+}
+
+fn remove_queued_run_blocking(tid: &str, queued_run_id: &str) {
+    let existing_queue: Vec<Value> = {
+        let items = crate::persist::threads()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        items
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(tid))
+            .and_then(|t| t.get("queuedRuns").and_then(Value::as_array))
+            .cloned()
+            .unwrap_or_default()
+    };
+    let filtered: Vec<Value> = existing_queue
+        .into_iter()
+        .filter(|row| row.get("id").and_then(Value::as_str) != Some(queued_run_id))
+        .collect();
+    let patch = json!({
+        "threadId": tid,
+        "queuedRuns": filtered,
+    });
+    let _ = crate::chat::configure_thread(tid, &patch);
+}
+
+async fn execute_thread_queue(
+    ctx: &RpcContext,
+    tid: String,
+    norm_params: Value,
+    client_msg_id: Option<String>,
+) -> Result<Value, RpcError> {
+    let tid_c = tid.clone();
+    let cmid_c = client_msg_id.clone();
+    let (queued_row, updated_thread) = blocking(move || {
+        enqueue_thread_run_blocking(&tid_c, &norm_params, cmid_c.as_deref())
+    })
+    .await?;
+    let projected = project_thread(updated_thread).await?;
+    ctx.events.publish_for_thread(
+        &tid,
+        "thread.snapshot",
+        json!({ "threadId": tid, "thread": projected }),
+    );
+    let tid_c2 = tid.clone();
+    let cursor = blocking(move || crate::remote::events::active_run_cursor(&tid_c2)).await?;
+    ctx.subscribe_thread(&tid, cursor);
+    let mut res = json!({
+        "ok": true,
+        "queued": true,
+        "queuedRun": queued_row,
+        "thread": projected,
+    });
+    if let Some(cmid) = client_msg_id {
+        res["clientMessageId"] = json!(cmid);
+    }
+    Ok(res)
+}
+
+async fn execute_thread_steer(
+    ctx: &RpcContext,
+    tid: String,
+    norm_params: Value,
+    client_msg_id: Option<String>,
+    queued_run_id: Option<String>,
+) -> Result<Value, RpcError> {
+    let cancel_payload = json!({ "threadId": tid, "preserveChildren": true });
+    if opt_str(&norm_params, "agentId").is_some() {
+        let _ = crate::chat_commands::cancel_agent_chat_turn(Some(cancel_payload)).await;
+    } else {
+        let _ = crate::chat_commands::cancel_chat_turn(Some(cancel_payload)).await;
+    }
+    if let Some(qrid) = queued_run_id {
+        let tid_c = tid.clone();
+        blocking(move || remove_queued_run_blocking(&tid_c, &qrid)).await?;
+    }
+    let mut res = if opt_str(&norm_params, "agentId").is_some() {
+        crate::chat_commands::start_agent_chat_turn(Some(norm_params)).await
+    } else {
+        crate::chat_commands::start_chat_turn(Some(norm_params)).await
+    };
+    if let Some(err) = res.get("error").and_then(Value::as_str) {
+        return Err(RpcError::internal(err));
+    }
+    if let Some(t) = res.get("thread").cloned() {
+        res["thread"] = project_thread(t).await?;
+    }
+    res["ok"] = json!(true);
+    if let Some(cmid) = client_msg_id {
+        res["clientMessageId"] = json!(cmid);
+    }
+    let run_id = res.get("runId").and_then(Value::as_str).map(str::to_string);
+    let cursor = run_id.map(|r| (r, 0u64));
+    ctx.subscribe_thread(&tid, cursor);
+    Ok(res)
 }
 
 async fn handle_thread(ctx: &RpcContext, method: &str, params: Value) -> Result<Value, RpcError> {
@@ -547,7 +769,49 @@ async fn handle_thread(ctx: &RpcContext, method: &str, params: Value) -> Result<
         "thread.send" => {
             let tid = req_str(&params, "threadId")?;
             let client_msg_id = opt_str(&params, "clientMessageId");
+            let when_running = opt_str(&params, "whenRunning");
+            let queued_run_id = opt_str(&params, "queuedRunId");
             let params = blocking(move || normalize_thread_send_params(params)).await??;
+
+            let tid_check = tid.clone();
+            let cmid_check = client_msg_id.clone();
+            let (active_run, is_dup_inflight) = blocking(move || {
+                let active = active_non_finished_run_id(&tid_check);
+                let dup = active.is_some()
+                    && cmid_check
+                        .as_deref()
+                        .is_some_and(|cmid| has_user_item_with_id(&tid_check, cmid));
+                (active, dup)
+            })
+            .await?;
+
+            if is_dup_inflight {
+                let run_id = active_run.unwrap_or_default();
+                let tid_c = tid.clone();
+                let raw = blocking(move || crate::chat::load_thread(&tid_c, None, "Chat Thread")).await?;
+                let projected = project_thread(raw).await?;
+                ctx.subscribe_thread(&tid, Some((run_id.clone(), 0u64)));
+                let mut res = json!({
+                    "ok": true,
+                    "runId": run_id,
+                    "thread": projected,
+                    "deduplicated": true,
+                });
+                if let Some(cmid) = client_msg_id {
+                    res["clientMessageId"] = json!(cmid);
+                }
+                return Ok(res);
+            }
+
+            if active_run.is_some() {
+                if when_running.as_deref() == Some("steer") {
+                    return execute_thread_steer(ctx, tid, params, client_msg_id, queued_run_id).await;
+                }
+                if when_running.as_deref() != Some("start") {
+                    return execute_thread_queue(ctx, tid, params, client_msg_id).await;
+                }
+            }
+
             let mut res = if opt_str(&params, "agentId").is_some() {
                 crate::chat_commands::start_agent_chat_turn(Some(params)).await
             } else {
@@ -561,13 +825,38 @@ async fn handle_thread(ctx: &RpcContext, method: &str, params: Value) -> Result<
             ctx.subscribe_thread(&tid, cursor);
             Ok(res)
         }
+        "thread.queue" => {
+            let tid = req_str(&params, "threadId")?;
+            let client_msg_id = opt_str(&params, "clientMessageId");
+            let params = blocking(move || normalize_thread_send_params(params)).await??;
+            execute_thread_queue(ctx, tid, params, client_msg_id).await
+        }
+        "thread.steer" => {
+            let tid = req_str(&params, "threadId")?;
+            let client_msg_id = opt_str(&params, "clientMessageId");
+            let queued_run_id = opt_str(&params, "queuedRunId");
+            let params = blocking(move || normalize_thread_send_params(params)).await??;
+            execute_thread_steer(ctx, tid, params, client_msg_id, queued_run_id).await
+        }
         "thread.cancel" => {
             let tid = req_str(&params, "threadId")?;
             if opt_str(&params, "agentId").is_some() { let _ = crate::chat_commands::cancel_agent_chat_turn(Some(params)).await; }
             else { let _ = crate::chat_commands::cancel_chat_turn(Some(params)).await; }
             Ok(json!({ "ok": true, "threadId": tid }))
         }
-        "thread.configure" => { let _ = req_str(&params, "threadId")?; project_thread(crate::chat_commands::update_chat_configuration(Some(params)).await).await }
+        "thread.configure" => {
+            let tid = req_str(&params, "threadId")?;
+            let has_queued_runs = params.get("queuedRuns").is_some();
+            let projected = project_thread(crate::chat_commands::update_chat_configuration(Some(params)).await).await?;
+            if has_queued_runs {
+                ctx.events.publish_for_thread(
+                    &tid,
+                    "thread.snapshot",
+                    json!({ "threadId": tid, "thread": projected }),
+                );
+            }
+            Ok(projected)
+        }
         "thread.approve" => {
             let (tid, decision) = (req_str(&params, "threadId")?, req_str(&params, "decision")?);
             if crate::chat::approval::parse_decision(&decision).is_none() {
@@ -692,7 +981,111 @@ pub fn normalize_subagent_snapshot_runs(mut snap: Value, filter_tid: Option<&str
     snap
 }
 
-async fn handle_agents_swarms(method: &str, params: Value) -> Result<Value, RpcError> {
+fn opt_bool_param(params: &Value, key: &str, snake_key: Option<&str>) -> Result<Option<bool>, RpcError> {
+    let val = params
+        .get(key)
+        .or_else(|| snake_key.and_then(|sk| params.get(sk)));
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_bool()
+            .map(Some)
+            .ok_or_else(|| RpcError::invalid_params(format!("{key} must be a boolean."))),
+    }
+}
+
+fn routine_err_to_rpc(err: crate::routines::RoutineCommandError) -> RpcError {
+    if err.code == "invalid_request" {
+        RpcError::invalid_params(err.message)
+    } else {
+        RpcError::new(err.code, err.message)
+    }
+}
+
+fn resolve_routine_request_defaults(mut req: Value, routine_id: &str, with_request_id: bool) -> Value {
+    let need_agent = opt_str(&req, "agentId").is_none();
+    let need_rev = opt_str(&req, "expectedRevision").is_none();
+    if need_agent || need_rev {
+        let snap = crate::routines::list_routines(None);
+        let resolved_aid = opt_str(&req, "agentId").or_else(|| {
+            snap.get("routines")
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|r| r.get("id").and_then(Value::as_str) == Some(routine_id))
+                        .and_then(|r| r.get("agentId").and_then(Value::as_str))
+                        .map(str::to_string)
+                })
+        });
+        if let Some(aid) = resolved_aid {
+            if need_agent {
+                req["agentId"] = json!(aid);
+            }
+            if need_rev {
+                if let Some(rev) = snap
+                    .get("agentRevisions")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| {
+                        arr.iter()
+                            .find(|r| r.get("agentId").and_then(Value::as_str) == Some(aid.as_str()))
+                            .and_then(|r| r.get("revision").and_then(Value::as_str))
+                    })
+                {
+                    req["expectedRevision"] = json!(rev);
+                }
+            }
+        }
+    }
+    if with_request_id && opt_str(&req, "requestId").is_none() {
+        req["requestId"] = json!(uuid::Uuid::new_v4().to_string());
+    }
+    req
+}
+
+async fn handle_routines_rpc(method: &str, params: Value) -> Result<Value, RpcError> {
+    match method {
+        "routine.list" => {
+            let agent_filter = opt_str(&params, "agentId").or_else(|| opt_str(&params, "agent_id"));
+            blocking(move || {
+                let mut snap = crate::routines::list_routines(Some(params));
+                if let Some(ref aid) = agent_filter {
+                    if let Some(arr) = snap.get_mut("routines").and_then(Value::as_array_mut) {
+                        arr.retain(|r| r.get("agentId").and_then(Value::as_str) == Some(aid.as_str()));
+                    }
+                }
+                snap
+            })
+            .await
+        }
+        "routine.run" => {
+            let routine_id = req_str(&params, "routineId")?;
+            blocking(move || {
+                let req = resolve_routine_request_defaults(params, &routine_id, true);
+                crate::routines::run_routine_now(Some(req)).map_err(routine_err_to_rpc)
+            })
+            .await?
+        }
+        "routine.toggle" => {
+            let routine_id = req_str(&params, "routineId")?;
+            let enabled = params
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| RpcError::invalid_params("enabled boolean is required."))?;
+            blocking(move || {
+                let mut req = resolve_routine_request_defaults(params, &routine_id, false);
+                req["enabled"] = json!(enabled);
+                crate::routines::set_routine_enabled(Some(req)).map_err(routine_err_to_rpc)
+            })
+            .await?
+        }
+        _ => Err(RpcError::new(
+            "method_not_found",
+            format!("Unknown method '{method}'."),
+        )),
+    }
+}
+
+async fn handle_agents_swarms(ctx: &RpcContext, method: &str, params: Value) -> Result<Value, RpcError> {
     match method {
         "agent.list" => blocking(|| json!({ "agents": crate::persist::list_agents_snapshot(), "availability": crate::agents::get_agent_availability(None) })).await,
         "agent.playbooks.list" => {
@@ -735,6 +1128,13 @@ async fn handle_agents_swarms(method: &str, params: Value) -> Result<Value, RpcE
             })
             .await?
         }
+        "agent.suggestions.dismiss_all" => {
+            blocking(move || {
+                crate::agent_suggestions::dismiss_all_agent_suggestions(Some(params))
+                    .map_err(|e| RpcError::new("agent_error", e))
+            })
+            .await?
+        }
         "agent.items.list" => {
             blocking(move || {
                 crate::agent_items::list_agent_work_items(Some(params))
@@ -748,6 +1148,222 @@ async fn handle_agents_swarms(method: &str, params: Value) -> Result<Value, RpcE
                     .map_err(|e| RpcError::new("agent_error", e))
             })
             .await?
+        }
+        "agent.skills.list" => {
+            let agent_id = req_str(&params, "agentId")?;
+            blocking(move || {
+                let root = crate::agent_mind::agents_root();
+                let mut result = crate::agent_mind::skills::list_agent_skills_at(&root, &agent_id)
+                    .map_err(|e| RpcError::new(e.code, e.message))?;
+                let skills_dir = crate::agent_mind::skills::agent_skills_dir(&root, &agent_id);
+                if let Ok(entries) = kite_ctx::list_skill_ledger(&skills_dir, None, 50) {
+                    if let Some(obj) = result.as_object_mut() {
+                        let mut latest_by_skill: std::collections::HashMap<String, Value> =
+                            std::collections::HashMap::new();
+                        for entry in &entries {
+                            if !latest_by_skill.contains_key(&entry.skill_id) {
+                                if let Ok(val) = serde_json::to_value(entry) {
+                                    latest_by_skill.insert(entry.skill_id.clone(), val);
+                                }
+                            }
+                        }
+                        if let Some(skills_arr) = obj.get_mut("skills").and_then(Value::as_array_mut) {
+                            for skill in skills_arr {
+                                if let Some(sid) = skill.get("id").and_then(Value::as_str).map(str::to_string) {
+                                    if let Some(latest) = latest_by_skill.get(&sid) {
+                                        if let Some(skill_obj) = skill.as_object_mut() {
+                                            skill_obj.insert("latestLedgerEntry".to_string(), latest.clone());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Ok(entries_val) = serde_json::to_value(&entries) {
+                            obj.insert("ledgerEntries".to_string(), entries_val);
+                        }
+                    }
+                }
+                Ok(result)
+            })
+            .await?
+        }
+        "agent.skills.toggle" => {
+            let agent_id = req_str(&params, "agentId")?;
+            let skill_id = req_str(&params, "skillId")?;
+            let enabled = params
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| RpcError::invalid_params("enabled boolean is required."))?;
+            blocking(move || {
+                crate::agent_mind::skills::set_agent_skill_enabled_at(
+                    &crate::agent_mind::agents_root(),
+                    &agent_id,
+                    &skill_id,
+                    enabled,
+                )
+                .map_err(|e| RpcError::new(e.code, e.message))
+            })
+            .await?
+        }
+        "agent.skills.set_flags" => {
+            let agent_id = req_str(&params, "agentId")?;
+            let skill_id = req_str(&params, "skillId")?;
+            let locked = opt_bool_param(&params, "locked", None)?;
+            let pinned = opt_bool_param(&params, "pinned", None)?;
+            let always_inline = opt_bool_param(&params, "alwaysInline", Some("always_inline"))?;
+            if let Some(raw_state) = params.get("state") {
+                if !raw_state.is_null() && !raw_state.is_string() {
+                    return Err(RpcError::invalid_params("state must be a string."));
+                }
+            }
+            let state = opt_str(&params, "state");
+            if locked.is_none() && pinned.is_none() && always_inline.is_none() && state.is_none() {
+                return Err(RpcError::invalid_params(
+                    "At least one flag (locked, pinned, alwaysInline, or state) is required.",
+                ));
+            }
+            blocking(move || {
+                let skill = crate::agent_mind::skills::set_skill_flags_at(
+                    &crate::agent_mind::agents_root(),
+                    &agent_id,
+                    &skill_id,
+                    locked,
+                    pinned,
+                    always_inline,
+                    state.as_deref(),
+                )
+                .map_err(|e| RpcError::new(e.code, e.message))?;
+                Ok(json!({ "ok": true, "agentId": agent_id, "skill": skill }))
+            })
+            .await?
+        }
+        "agent.skills.rollback" => {
+            let agent_id = req_str(&params, "agentId")?;
+            let entry_id = opt_str(&params, "entryId")
+                .or_else(|| opt_str(&params, "entry_id"))
+                .ok_or_else(|| RpcError::invalid_params("entryId is required."))?;
+            if let Some(raw_mode) = params.get("mode") {
+                if !raw_mode.is_null() && !raw_mode.is_string() {
+                    return Err(RpcError::invalid_params("mode must be a string."));
+                }
+            }
+            let mode = match opt_str(&params, "mode").as_deref() {
+                None | Some("revert_entry_change") | Some("revert") => {
+                    kite_ctx::RollbackMode::RevertEntryChange
+                }
+                Some("restore_entry_snapshot") | Some("snapshot") => {
+                    kite_ctx::RollbackMode::RestoreEntrySnapshot
+                }
+                Some(other) => {
+                    return Err(RpcError::invalid_params(format!(
+                        "Unsupported rollback mode '{other}'."
+                    )))
+                }
+            };
+            blocking(move || {
+                crate::agent_mind::skills::rollback_skill_ledger_entry_at(
+                    &crate::agent_mind::agents_root(),
+                    &agent_id,
+                    &entry_id,
+                    mode,
+                    "user",
+                )
+                .map_err(|e| RpcError::new(e.code, e.message))
+            })
+            .await?
+        }
+        "agent.pending_writes.list" => {
+            let agent_id = req_str(&params, "agentId")?;
+            if let Some(raw_status) = params.get("status") {
+                if !raw_status.is_null() && !raw_status.is_string() {
+                    return Err(RpcError::invalid_params("status must be a string."));
+                }
+            }
+            let status = opt_str(&params, "status");
+            if let Some(ref st) = status {
+                if !matches!(st.as_str(), "pending" | "approved" | "rejected") {
+                    return Err(RpcError::invalid_params(format!(
+                        "Unsupported pending write status '{st}'."
+                    )));
+                }
+            }
+            blocking(move || {
+                let entries = crate::agent_mind::pending_writes::list_pending_writes_at(
+                    &crate::agent_mind::agents_root(),
+                    &agent_id,
+                    status.as_deref(),
+                )
+                .map_err(|e| RpcError::new(e.code, e.message))?;
+                let pending_count = entries.iter().filter(|e| e.status == "pending").count();
+                Ok(json!({
+                    "agentId": agent_id,
+                    "entries": entries,
+                    "pendingCount": pending_count,
+                }))
+            })
+            .await?
+        }
+        "agent.pending_writes.approve" => {
+            let agent_id = req_str(&params, "agentId")?;
+            let write_id = opt_str(&params, "writeId")
+                .or_else(|| opt_str(&params, "write_id"))
+                .or_else(|| opt_str(&params, "id"))
+                .ok_or_else(|| RpcError::invalid_params("writeId is required."))?;
+            let agent_id_c = agent_id.clone();
+            let (entry, pending_count) = blocking(move || {
+                let root = crate::agent_mind::agents_root();
+                let entry = crate::agent_mind::pending_writes::approve_pending_write_at(
+                    &root,
+                    &agent_id_c,
+                    &write_id,
+                )
+                .map_err(|e| RpcError::new(e.code, e.message))?;
+                let pending_count = crate::agent_mind::pending_writes::list_pending_writes_at(
+                    &root,
+                    &agent_id_c,
+                    Some("pending"),
+                )
+                .map(|list| list.len())
+                .unwrap_or(0);
+                Ok::<_, RpcError>((entry, pending_count))
+            })
+            .await??;
+            if crate::get_app_handle().is_none() {
+                ctx.events
+                    .publish_agent_pending_writes_changed(&agent_id, pending_count);
+            }
+            Ok(json!({ "ok": true, "entry": entry, "pendingCount": pending_count }))
+        }
+        "agent.pending_writes.reject" => {
+            let agent_id = req_str(&params, "agentId")?;
+            let write_id = opt_str(&params, "writeId")
+                .or_else(|| opt_str(&params, "write_id"))
+                .or_else(|| opt_str(&params, "id"))
+                .ok_or_else(|| RpcError::invalid_params("writeId is required."))?;
+            let agent_id_c = agent_id.clone();
+            let (entry, pending_count) = blocking(move || {
+                let root = crate::agent_mind::agents_root();
+                let entry = crate::agent_mind::pending_writes::reject_pending_write_at(
+                    &root,
+                    &agent_id_c,
+                    &write_id,
+                )
+                .map_err(|e| RpcError::new(e.code, e.message))?;
+                let pending_count = crate::agent_mind::pending_writes::list_pending_writes_at(
+                    &root,
+                    &agent_id_c,
+                    Some("pending"),
+                )
+                .map(|list| list.len())
+                .unwrap_or(0);
+                Ok::<_, RpcError>((entry, pending_count))
+            })
+            .await??;
+            if crate::get_app_handle().is_none() {
+                ctx.events
+                    .publish_agent_pending_writes_changed(&agent_id, pending_count);
+            }
+            Ok(json!({ "ok": true, "entry": entry, "pendingCount": pending_count }))
         }
         "subagent.list" => {
             let (tid, sid, wid) = (opt_str(&params, "threadId"), opt_str(&params, "subagentId"), opt_str(&params, "workspaceId"));
@@ -805,6 +1421,14 @@ async fn handle_campaigns(method: &str, params: Value) -> Result<Value, RpcError
     blocking(move || {
         let res = match method_owned.as_str() {
             "campaign.list" => crate::agent_campaigns::list_agent_campaigns(Some(params)),
+            "campaign.save" => crate::agent_campaigns::save_agent_campaign(Some(params)),
+            "campaign.draft_from_roadmap" => {
+                crate::agent_campaigns::draft_campaign_from_roadmap(Some(params))
+            }
+            "campaign.upsert_focus" => crate::agent_campaigns::upsert_campaign_focus(Some(params)),
+            "campaign.request_launch" => {
+                crate::agent_campaigns::request_campaign_launch(Some(params))
+            }
             "campaign.digest" => crate::agent_campaigns::get_campaign_review_digest(Some(params)),
             "campaign.start" => crate::agent_campaigns::start_agent_campaign(Some(params)),
             "campaign.pause" => crate::agent_campaigns::pause_agent_campaign(Some(params)),
@@ -813,6 +1437,9 @@ async fn handle_campaigns(method: &str, params: Value) -> Result<Value, RpcError
                 crate::agent_campaigns::approve_campaign_proposal(Some(params))
             }
             "campaign.slice.accept" => crate::agent_campaigns::accept_campaign_slice(Some(params)),
+            "campaign.slice.accept_all" => {
+                crate::agent_campaigns::accept_all_ready_campaign_slices(Some(params))
+            }
             "campaign.slice.reject" => crate::agent_campaigns::reject_campaign_slice(Some(params)),
             other => {
                 return Err(RpcError::new(

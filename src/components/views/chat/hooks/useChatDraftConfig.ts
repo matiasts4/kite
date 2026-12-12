@@ -28,6 +28,7 @@ export interface ChatDraftConfig {
   orchestrator?: OrchestratorSelection | null;
   agent?: string | null;
   plan?: boolean;
+  workspaceId?: string | null;
 }
 
 export interface ChatConfigPatch {
@@ -38,6 +39,7 @@ export interface ChatConfigPatch {
   orchestrator?: OrchestratorSelection | null;
   agent?: string | null;
   plan?: boolean;
+  workspaceId?: string | null;
 }
 
 /** Arguments that create a thread from the draft instead of the agent engine. */
@@ -60,6 +62,7 @@ export interface CreateDraftConfigOptions {
   defaultProviderOptions?: Array<{ provider?: string; effort?: string | null; [key: string]: unknown }> | null;
   defaultModel?: string | null;
   agentProfile?: Partial<AgentProfile> | null;
+  workspaceId?: string | null;
 }
 
 /**
@@ -110,6 +113,8 @@ export function createDraftConfig(
 
   const savedEffort = explicitEffort !== null ? explicitEffort : getSavedSelectedEffort(provider, savedModel);
   const savedOrchestrator = provider === 'antigravity' ? getSavedOrchestratorSelection() : null;
+  const savedWorkspaceId =
+    options && 'workspaceId' in options ? options.workspaceId : undefined;
 
   return {
     provider,
@@ -119,6 +124,7 @@ export function createDraftConfig(
     ...(savedOrchestrator ? { orchestrator: savedOrchestrator } : {}),
     ...(savedAgent !== null && savedAgent !== undefined ? { agent: savedAgent } : {}),
     ...(plan !== undefined ? { plan } : {}),
+    ...(savedWorkspaceId !== undefined ? { workspaceId: savedWorkspaceId } : {}),
   };
 }
 
@@ -182,6 +188,8 @@ export function applyDraftPatch(
     return current.orchestrator ?? null;
   })();
 
+  const workspaceId = patch.workspaceId !== undefined ? patch.workspaceId : current.workspaceId;
+
   return {
     provider,
     mode,
@@ -200,6 +208,7 @@ export function applyDraftPatch(
     ...(nextOrchestrator ? { orchestrator: nextOrchestrator } : {}),
     ...(agent !== null && agent !== undefined ? { agent } : {}),
     ...(plan !== undefined ? { plan } : {}),
+    ...(workspaceId !== undefined ? { workspaceId } : {}),
   };
 }
 
@@ -217,5 +226,6 @@ export function draftThreadRequest(
     ...(draft.orchestrator ? { orchestrator: draft.orchestrator } : {}),
     ...(draft.agent ? { agent: draft.agent } : {}),
     ...(draft.plan !== undefined ? { plan: draft.plan } : {}),
+    ...(draft.workspaceId !== undefined ? { workspaceId: draft.workspaceId } : {}),
   };
 }

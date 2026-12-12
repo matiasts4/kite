@@ -260,6 +260,57 @@ describe('AgentSettingsTab - Plugin & MCP Integration', () => {
       expect(currentDraft.placeDisplayNames).toEqual(['Project Kite']);
     });
 
+    it('renders Primary and Unresolved badges and adds folder via Browse folder picker', async () => {
+      const user = userEvent.setup();
+      let currentDraft: AgentSettingsDraft = {
+        ...defaultDraft,
+        placeDisplayNames: ['C:\\Repos\\kite', 'UnmappedLabel'],
+      };
+      const setSettingsDraft = vi.fn((updater) => {
+        currentDraft = typeof updater === 'function' ? updater(currentDraft) : updater;
+      });
+      const setSettingsDirty = vi.fn();
+      vi.spyOn(ipc, 'invokeCommand').mockImplementation(async (cmd: string) => {
+        if (cmd === 'pick_agent_place_folder') {
+          return 'C:\\Repos\\kite-docs';
+        }
+        return { allServers: [] };
+      });
+
+      render(
+        <AgentSettingsTab
+          settingsDraft={currentDraft}
+          setSettingsDraft={setSettingsDraft}
+          settingsDirty={false}
+          setSettingsDirty={setSettingsDirty}
+          onSaveSettings={vi.fn()}
+          onRevertSettings={vi.fn()}
+          workspaces={[
+            {
+              id: 'ws-kite',
+              displayName: 'kite',
+              path: 'C:\\Repos\\kite',
+            } as any,
+          ]}
+        />
+      );
+
+      expect(screen.getByText('Primary')).toBeInTheDocument();
+      expect(screen.getByText('Unresolved')).toBeInTheDocument();
+      expect(
+        screen.getByText(/One or more Places do not match a registered workspace/i)
+      ).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: /Browse folder for agent Places/i }));
+      expect(ipc.invokeCommand).toHaveBeenCalledWith('pick_agent_place_folder');
+      expect(setSettingsDirty).toHaveBeenCalledWith(true);
+      expect(currentDraft.placeDisplayNames).toEqual([
+        'C:\\Repos\\kite',
+        'UnmappedLabel',
+        'C:\\Repos\\kite-docs',
+      ]);
+    });
+
     it('renders Readiness Score (0-100) and 8-pillar checklist via dry_run_agent_eval', async () => {
       const user = userEvent.setup();
       vi.spyOn(ipc, 'invokeCommand').mockImplementation(async (cmd: string) => {
@@ -891,6 +942,75 @@ describe('AgentSettingsTab - Plugin & MCP Integration', () => {
 
       expect(screen.getByText('Proactive Posture')).toBeInTheDocument();
       expect(screen.getByText('On Demand')).toBeInTheDocument();
+    });
+  });
+
+  describe('Continuous Evolution capability toggle', () => {
+    it('renders the toggle, flips aria-checked, and submits continuousEvolutionEnabled on save', async () => {
+      const user = userEvent.setup();
+      vi.spyOn(pluginHook, 'usePluginConnections').mockReturnValue({
+        connections: [],
+        ready: true,
+        error: null,
+        pending: false,
+        action: vi.fn(),
+        refresh: vi.fn(),
+      });
+      const invokeSpy = vi.spyOn(ipc, 'invokeCommand').mockResolvedValue({});
+
+      let currentDraft: AgentSettingsDraft = {
+        ...defaultDraft,
+        continuousEvolutionEnabled: false,
+      };
+      const setSettingsDraft = vi.fn((updater) => {
+        currentDraft = typeof updater === 'function' ? updater(currentDraft) : updater;
+      });
+      const setSettingsDirty = vi.fn();
+
+      const { rerender } = render(
+        <AgentSettingsTab
+          agentId="agent-evo-1"
+          settingsDraft={currentDraft}
+          setSettingsDraft={setSettingsDraft}
+          settingsDirty={false}
+          setSettingsDirty={setSettingsDirty}
+          onSaveSettings={undefined as unknown as () => Promise<void>}
+          onRevertSettings={vi.fn()}
+        />
+      );
+
+      const toggle = screen.getByTestId('agent-evolution-toggle');
+      expect(toggle).toHaveAttribute('aria-checked', 'false');
+
+      await user.click(toggle);
+
+      expect(setSettingsDirty).toHaveBeenCalledWith(true);
+      expect(currentDraft.continuousEvolutionEnabled).toBe(true);
+
+      rerender(
+        <AgentSettingsTab
+          agentId="agent-evo-1"
+          settingsDraft={currentDraft}
+          setSettingsDraft={setSettingsDraft}
+          settingsDirty={true}
+          setSettingsDirty={setSettingsDirty}
+          onSaveSettings={undefined as unknown as () => Promise<void>}
+          onRevertSettings={vi.fn()}
+        />
+      );
+
+      expect(screen.getByTestId('agent-evolution-toggle')).toHaveAttribute('aria-checked', 'true');
+
+      const saveButton = screen.getByRole('button', { name: 'Save' });
+      await user.click(saveButton);
+
+      expect(invokeSpy).toHaveBeenCalledWith(
+        'update_agent_profile',
+        expect.objectContaining({
+          agentId: 'agent-evo-1',
+          continuousEvolutionEnabled: true,
+        })
+      );
     });
   });
 });

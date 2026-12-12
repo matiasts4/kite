@@ -42,8 +42,9 @@ import {
   writeSidebarAgentVisibilityMode,
   type SidebarAgentVisibilityMode,
 } from '../../../lib/sidebarAgentPrefs';
-import type { AgentProfile } from '../../../types';
+import type { AgentProfile, Workspace } from '../../../types';
 import { AgentAvatar } from '../../AgentAvatar';
+import { AgentReconcileBanner } from './sections/AgentReconcileBanner';
 import {
   AgentTemplatesGallery,
   type CustomizeTemplatePayload,
@@ -67,6 +68,8 @@ export type AgentRosterFilter = 'all' | 'pinned' | 'hidden';
 
 export interface AgentsEnvironmentHubProps {
   agents: AgentProfile[];
+  workspaces?: Workspace[];
+  workspaceId?: string | null;
   tab?: AgentsHubTab;
   initialTab?: AgentsHubTab;
   onTabChange?: (tab: AgentsHubTab) => void;
@@ -79,6 +82,7 @@ export interface AgentsEnvironmentHubProps {
   onCustomizeTemplate?: (payload: CustomizeTemplatePayload) => void;
   onOpenRooms?: () => void;
   onOpenRoutines?: () => void;
+  onReconciled?: () => void;
   onClose?: () => void;
 }
 
@@ -90,6 +94,8 @@ interface AvailabilityResponse {
 
 export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
   agents,
+  workspaces = [],
+  workspaceId = null,
   tab,
   initialTab = 'agents',
   onTabChange,
@@ -102,6 +108,7 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
   onCustomizeTemplate,
   onOpenRooms,
   onOpenRoutines,
+  onReconciled,
   onClose,
 }) => {
   const { t } = useMessages(agentShellHubMessages);
@@ -279,6 +286,7 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
         templateId: submission.template.id,
         customName: submission.customName,
         engine: submission.engine,
+        ...(submission.workspacePath !== undefined ? { workspacePath: submission.workspacePath } : {}),
         enabledSkillIds: submission.enabledSkillIds,
         enabledRoutineIds: submission.enabledRoutineIds,
         activateRoutinesOnInstall: submission.activateRoutinesOnInstall,
@@ -517,6 +525,8 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
             )}
           </div>
 
+          <AgentReconcileBanner onReconciled={onReconciled} />
+
           {filteredAgents.length === 0 ? (
             <div className="agents-hub__empty">
               <p>
@@ -664,6 +674,8 @@ export const AgentsEnvironmentHub: React.FC<AgentsEnvironmentHubProps> = ({
         >
           <AgentTemplatesGallery
             templates={catalogTemplates}
+            workspaces={workspaces}
+            workspaceId={workspaceId}
             installing={installingTemplate}
             error={templateError}
             onInstallTemplate={(submission) => void handleInstallTemplate(submission)}

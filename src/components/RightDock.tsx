@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import type { PendingBrowserApproval } from '../types';
 import { listBrowserApprovals, setBrowserDragPassthrough } from '../lib/ipc/browser';
 import {
+  BROWSER_DRAG_BOUNDS_EVENT,
   BROWSER_DRAG_STATE_EVENT,
   setBrowserDragChromeCacheActive,
 } from './views/browser/browserGeometry';
@@ -94,11 +95,24 @@ import { OPEN_SHOW_PANE_EVENT, subscribeShowUpdated } from '../lib/ipc/showCanva
 import { TicketsView } from './views/TicketsView';
 import { PromptsView } from './views/PromptsView';
 import { SidecarPanelView } from './views/SidecarPanelView';
-const SubagentInspectorView = React.lazy(() =>
-  import('./views/subagents/SubagentInspectorView').then((m) => ({
-    default: m.SubagentInspectorView,
-  }))
-);
+let subagentInspectorModulePromise: Promise<{
+  default: typeof import('./views/subagents/SubagentInspectorView').SubagentInspectorView;
+}> | null = null;
+
+const loadSubagentInspectorView = () => {
+  if (!subagentInspectorModulePromise) {
+    subagentInspectorModulePromise = import('./views/subagents/SubagentInspectorView')
+      .then((m) => ({
+        default: m.SubagentInspectorView,
+      }))
+      .catch((err) => {
+        subagentInspectorModulePromise = null;
+        throw err;
+      });
+  }
+  return subagentInspectorModulePromise;
+};
+const SubagentInspectorView = React.lazy(loadSubagentInspectorView);
 import { VoiceTranscriptPane } from './views/voice/VoiceTranscriptPane';
 import {
   consumePendingVoiceTranscriptRequest,
@@ -111,6 +125,7 @@ import {
   consumePendingSubagentRequest,
   type OpenRightDockSubagentDetail,
 } from '../lib/subagentNav';
+import '../lib/sessionThreadActivity';
 import {
   OPEN_RIGHT_DOCK_SIDECAR_EVENT,
   consumePendingSidecarRequest,
@@ -240,12 +255,18 @@ interface RightDockPanelRenderContext {
   mcpAppNotConfiguredText: string;
 }
 
+const DockPanelLoadingFallback: React.FC = () => (
+  <div className="app-browser-sidebar__loading" data-testid="right-dock-panel-loading">
+    <div className="loading-spinner app-browser-sidebar__loading-spinner" />
+  </div>
+);
+
 const PANEL_VIEW_RENDERERS: Record<
   BuiltInPanelId,
   (ctx: RightDockPanelRenderContext) => React.ReactNode
 > = {
   agents: (ctx) => (
-    <React.Suspense fallback={null}>
+    <React.Suspense fallback={<DockPanelLoadingFallback />}>
       <SubagentInspectorView
         workspaceId={ctx.effectiveWorkspaceId}
         workspaces={ctx.workspaces}
@@ -264,7 +285,7 @@ const PANEL_VIEW_RENDERERS: Record<
     />
   ),
   files: (ctx) => (
-    <React.Suspense fallback={null}>
+    <React.Suspense fallback={<DockPanelLoadingFallback />}>
       <FilesView
         key={ctx.effectiveScopeKey}
         scopeKey={ctx.effectiveScopeKey}
@@ -275,7 +296,7 @@ const PANEL_VIEW_RENDERERS: Record<
     </React.Suspense>
   ),
   diffs: (ctx) => (
-    <React.Suspense fallback={null}>
+    <React.Suspense fallback={<DockPanelLoadingFallback />}>
       <DiffsView
         key={ctx.effectiveScopeKey}
         scopeKey={ctx.effectiveScopeKey}
@@ -291,7 +312,7 @@ const PANEL_VIEW_RENDERERS: Record<
     if (!sessionId) return null;
     const activeWorkspace = ctx.workspaces.find((w) => w.id === ctx.effectiveWorkspaceId);
     return (
-      <React.Suspense fallback={null}>
+      <React.Suspense fallback={<DockPanelLoadingFallback />}>
         <DockTerminalView
           key={sessionId}
           tabId={ctx.tab.id}
@@ -331,12 +352,12 @@ const PANEL_VIEW_RENDERERS: Record<
     />
   ),
   quotas: (ctx) => (
-    <React.Suspense fallback={null}>
+    <React.Suspense fallback={<DockPanelLoadingFallback />}>
       <QuotasTelemetryPanel workspaceId={ctx.effectiveWorkspaceId} />
     </React.Suspense>
   ),
   skills: (ctx) => (
-    <React.Suspense fallback={null}>
+    <React.Suspense fallback={<DockPanelLoadingFallback />}>
       <SkillsLauncherPanel
         workspaceId={ctx.effectiveWorkspaceId}
         onInsertTrigger={(triggerText, skill) => {
@@ -356,7 +377,7 @@ const PANEL_VIEW_RENDERERS: Record<
     </React.Suspense>
   ),
   'odd-tracker': (ctx) => (
-    <React.Suspense fallback={null}>
+    <React.Suspense fallback={<DockPanelLoadingFallback />}>
       <OddTrackerPanel
         workspaceId={ctx.effectiveWorkspaceId}
         onOpenFile={ctx.onOpenFileInEditor}
@@ -364,7 +385,7 @@ const PANEL_VIEW_RENDERERS: Record<
     </React.Suspense>
   ),
   'project-roadmap': (ctx) => (
-    <React.Suspense fallback={null}>
+    <React.Suspense fallback={<DockPanelLoadingFallback />}>
       <ProjectRoadmapPanel
         workspaceId={ctx.effectiveWorkspaceId}
         onOpenFile={ctx.onOpenFileInEditor}
@@ -372,7 +393,7 @@ const PANEL_VIEW_RENDERERS: Record<
     </React.Suspense>
   ),
   show: (ctx) => (
-    <React.Suspense fallback={null}>
+    <React.Suspense fallback={<DockPanelLoadingFallback />}>
       <ShowPanel
         threadId={ctx.selectedThreadId}
         onOpenBrowserUrl={(url) => ctx.onOpenBrowserUrl(url)}
@@ -575,6 +596,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
   const selectedThreadIdRef = useRef<string | null>(selectedThreadId);
   selectedThreadIdRef.current = selectedThreadId;
   const autoOpenedNativeSwarmsRef = useRef<Set<string>>(new Set());
+  const materializedScopePairsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (prevSelectedThreadIdRef.current === selectedThreadId) return;
@@ -591,6 +613,12 @@ const RightDockInner: React.FC<RightDockProps> = ({
       const draftId = detail?.draftId;
       const realId = detail?.realId;
       if (!draftId || !realId) return;
+      const pairKey = `${resolveDockScopeKey('chat', draftId)}->${resolveDockScopeKey('chat', realId)}`;
+      materializedScopePairsRef.current.add(pairKey);
+      if (materializedScopePairsRef.current.size > 32) {
+        const oldest = materializedScopePairsRef.current.values().next().value;
+        if (oldest) materializedScopePairsRef.current.delete(oldest);
+      }
       setRequestedSubagentTarget((prev) =>
         prev && prev.threadId === draftId ? { ...prev, threadId: realId } : prev
       );
@@ -733,6 +761,10 @@ const RightDockInner: React.FC<RightDockProps> = ({
 
   const lastSidecarsWorkspaceRef = useRef<string | null | undefined>(undefined);
   const lastReportedSubagentThreadRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    void loadSubagentInspectorView().catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!visible) return;
@@ -2046,10 +2078,14 @@ const RightDockInner: React.FC<RightDockProps> = ({
     );
   };
 
+  const activeDragCleanupRef = useRef<(() => void) | null>(null);
+  const suppressNextWidthGlideRef = useRef<boolean>(false);
+
   const onGripDown = (event: React.PointerEvent<HTMLElement>) => {
     if (event.button !== 0 || isFullScreen) return;
     event.preventDefault();
     event.stopPropagation();
+    activeDragCleanupRef.current?.();
     const gripEl = event.currentTarget;
     if (typeof gripEl.setPointerCapture === 'function') {
       try {
@@ -2062,6 +2098,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
     const startWidth = widthRef.current;
     const dragScopeKey = effectiveScopeKeyRef.current;
     let dragRafId: number | null = null;
+    let finished = false;
 
     const applyDomWidth = (px: number) => {
       const asideEl = asideRef.current;
@@ -2071,6 +2108,8 @@ const RightDockInner: React.FC<RightDockProps> = ({
         asideEl.style.minWidth = `${px}px`;
       }
       gripEl.setAttribute('aria-valuenow', String(px));
+      // Push live WebView2 bounds in the exact same animation frame (zero double-rAF lag).
+      window.dispatchEvent(new Event(BROWSER_DRAG_BOUNDS_EVENT));
     };
 
     setBrowserDragChromeCacheActive(true);
@@ -2098,10 +2137,17 @@ const RightDockInner: React.FC<RightDockProps> = ({
       }
     };
     const onUp = () => {
+      if (finished) return;
+      finished = true;
+      if (activeDragCleanupRef.current === onUp) {
+        activeDragCleanupRef.current = null;
+      }
       if (dragRafId !== null && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(dragRafId);
         dragRafId = null;
       }
+      applyDomWidth(widthRef.current);
+      suppressNextWidthGlideRef.current = true;
       setDragging(false);
       setBrowserDragChromeCacheActive(false);
       window.dispatchEvent(
@@ -2127,10 +2173,13 @@ const RightDockInner: React.FC<RightDockProps> = ({
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('blur', onUp);
     };
+    activeDragCleanupRef.current = onUp;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
+    window.addEventListener('blur', onUp);
   };
 
   const onGripDoubleClick = () => {
@@ -2168,6 +2217,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
     });
     setDraggingSplit(true);
     setDraggingSplitRatio(startRatio);
+    let finished = false;
     const onMove = (ev: PointerEvent) => {
       const height = rect && rect.height > 0 ? rect.height : 500;
       const deltaPct = ((ev.clientY - startY) / height) * 100;
@@ -2179,6 +2229,11 @@ const RightDockInner: React.FC<RightDockProps> = ({
       splitRatioRef.current = next;
     };
     const onUp = () => {
+      if (finished) return;
+      finished = true;
+      if (activeDragCleanupRef.current === onUp) {
+        activeDragCleanupRef.current = null;
+      }
       setDraggingSplit(false);
       setDraggingSplitRatio(null);
       setBrowserDragChromeCacheActive(false);
@@ -2202,10 +2257,13 @@ const RightDockInner: React.FC<RightDockProps> = ({
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('blur', onUp);
     };
+    activeDragCleanupRef.current = onUp;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
+    window.addEventListener('blur', onUp);
   };
 
   const onSplitDividerDoubleClick = () => {
@@ -2235,11 +2293,42 @@ const RightDockInner: React.FC<RightDockProps> = ({
   const widthGlideTimerRef = useRef<number | null>(null);
   const prevSettledWidthRef = useRef<number>(effectivePanelWidth);
   const prevGlideViewportWidthRef = useRef<number>(viewportWidth);
+  const prevPhaseScopeKeyRef = useRef<DockScopeKey>(effectiveScopeKey);
+  const prevGlideScopeKeyRef = useRef<DockScopeKey>(effectiveScopeKey);
   const lastVisibleWidthRef = useRef<number>(effectivePanelWidth);
   const lastVisibleTabsRef = useRef<DockTabItem[]>(tabs);
   const lastVisibleActiveTabRef = useRef<DockTabItem | undefined>(
     tabs.find((t) => t.id === activeTabId) || tabs[0]
   );
+
+  const cancelOpenSchedule = useCallback(() => {
+    if (openRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(openRafRef.current);
+    }
+    openRafRef.current = null;
+    if (openFallbackTimerRef.current !== null) {
+      window.clearTimeout(openFallbackTimerRef.current);
+      openFallbackTimerRef.current = null;
+    }
+    if (openSettlingTimerRef.current !== null) {
+      window.clearTimeout(openSettlingTimerRef.current);
+      openSettlingTimerRef.current = null;
+    }
+  }, []);
+
+  const cancelCloseSchedule = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  const cancelWidthGlide = useCallback(() => {
+    if (widthGlideTimerRef.current !== null) {
+      window.clearTimeout(widthGlideTimerRef.current);
+      widthGlideTimerRef.current = null;
+    }
+  }, []);
 
   if (visible) {
     lastVisibleWidthRef.current = effectivePanelWidth;
@@ -2248,26 +2337,23 @@ const RightDockInner: React.FC<RightDockProps> = ({
   }
 
   useLayoutEffect(() => {
-    const cancelOpenSchedule = () => {
-      if (openRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(openRafRef.current);
-      }
-      openRafRef.current = null;
-      if (openFallbackTimerRef.current !== null) {
-        window.clearTimeout(openFallbackTimerRef.current);
-        openFallbackTimerRef.current = null;
-      }
-      if (openSettlingTimerRef.current !== null) {
-        window.clearTimeout(openSettlingTimerRef.current);
-        openSettlingTimerRef.current = null;
-      }
-    };
-    const cancelCloseSchedule = () => {
-      if (closeTimerRef.current !== null) {
-        window.clearTimeout(closeTimerRef.current);
-        closeTimerRef.current = null;
-      }
-    };
+    const prevScope = prevPhaseScopeKeyRef.current;
+    prevPhaseScopeKeyRef.current = effectiveScopeKey;
+    const isMaterializedPair =
+      prevScope !== effectiveScopeKey &&
+      materializedScopePairsRef.current.has(`${prevScope}->${effectiveScopeKey}`);
+    const scopeSwitched = prevScope !== effectiveScopeKey && !isMaterializedPair;
+
+    if (scopeSwitched) {
+      cancelOpenSchedule();
+      cancelCloseSchedule();
+      cancelWidthGlide();
+      const immediatePhase: DockMotionPhase = visible ? 'open' : 'closed';
+      dockPhaseRef.current = immediatePhase;
+      setDockPhase(immediatePhase);
+      setIsWidthGliding(false);
+      return;
+    }
 
     const reduced = prefersReducedMotion();
 
@@ -2306,6 +2392,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
           openFallbackTimerRef.current = window.setTimeout(commitOpen, 60);
         }
       } else if (phase === 'closing') {
+        cancelOpenSchedule();
         dockPhaseRef.current = 'open';
         setDockPhase('open');
         if (!reduced) {
@@ -2319,7 +2406,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
     } else {
       cancelOpenSchedule();
       const phase = dockPhaseRef.current;
-      if (phase !== 'closed') {
+      if (phase !== 'closed' && phase !== 'closing') {
         if (reduced) {
           dockPhaseRef.current = 'closed';
           setDockPhase('closed');
@@ -2336,18 +2423,29 @@ const RightDockInner: React.FC<RightDockProps> = ({
         }
       }
     }
-
-    return () => {
-      cancelOpenSchedule();
-      cancelCloseSchedule();
-    };
-  }, [visible]);
+  }, [visible, effectiveScopeKey, cancelOpenSchedule, cancelCloseSchedule, cancelWidthGlide]);
 
   useLayoutEffect(() => {
+    const prevScope = prevGlideScopeKeyRef.current;
+    prevGlideScopeKeyRef.current = effectiveScopeKey;
     const prevWidth = prevSettledWidthRef.current;
     const prevViewport = prevGlideViewportWidthRef.current;
     prevSettledWidthRef.current = effectivePanelWidth;
     prevGlideViewportWidthRef.current = viewportWidth;
+    const isMaterializedPair =
+      prevScope !== effectiveScopeKey &&
+      materializedScopePairsRef.current.has(`${prevScope}->${effectiveScopeKey}`);
+    if (prevScope !== effectiveScopeKey && !isMaterializedPair) {
+      cancelWidthGlide();
+      setIsWidthGliding(false);
+      return;
+    }
+    if (suppressNextWidthGlideRef.current) {
+      suppressNextWidthGlideRef.current = false;
+      cancelWidthGlide();
+      setIsWidthGliding(false);
+      return;
+    }
     if (
       !visible ||
       dragging ||
@@ -2360,22 +2458,29 @@ const RightDockInner: React.FC<RightDockProps> = ({
       return;
     }
     setIsWidthGliding(true);
-    if (widthGlideTimerRef.current !== null) {
-      window.clearTimeout(widthGlideTimerRef.current);
-    }
+    cancelWidthGlide();
     widthGlideTimerRef.current = window.setTimeout(() => {
       widthGlideTimerRef.current = null;
       setIsWidthGliding(false);
     }, DOCK_WIDTH_TRANSITION_MS + 30);
-  }, [effectivePanelWidth, viewportWidth, visible, dragging, isFullScreen]);
+  }, [
+    effectivePanelWidth,
+    viewportWidth,
+    visible,
+    dragging,
+    isFullScreen,
+    effectiveScopeKey,
+    cancelWidthGlide,
+  ]);
 
   useEffect(() => {
     return () => {
-      if (widthGlideTimerRef.current !== null) {
-        window.clearTimeout(widthGlideTimerRef.current);
-      }
+      activeDragCleanupRef.current?.();
+      cancelOpenSchedule();
+      cancelCloseSchedule();
+      cancelWidthGlide();
     };
-  }, []);
+  }, [cancelOpenSchedule, cancelCloseSchedule, cancelWidthGlide]);
 
   const dockMounted = dockPhase !== 'closed';
   const isClosing = dockPhase === 'closing';
@@ -2439,7 +2544,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
     asideEl.style.setProperty('--app-browser-width', `${renderedPanelWidth}px`);
     asideEl.style.width = `${renderedPanelWidth}px`;
     asideEl.style.minWidth = `${renderedPanelWidth}px`;
-  }, [dragging, isFullScreen, isEntering, isClosing, renderedPanelWidth]);
+  }, [dragging, isFullScreen, isEntering, isClosing, dockMounted, renderedPanelWidth]);
 
   const asideInlineStyle: React.CSSProperties | undefined = isFullScreen
     ? undefined

@@ -1506,3 +1506,328 @@ fn mcp_tool_name_normalization_allows_trusted_readonly_and_blocks_spoof_or_deny(
     crate::persist::agents().lock().unwrap().retain(|a| a.id != aid);
     let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&aid));
 }
+
+#[test]
+fn full_access_risky_commands_opt_in_bypasses_only_risky_commands_and_fails_closed_outside_full_access() {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let full_tid = format!("thr-risky-full-{suffix}");
+    let child_tid = format!("thr-risky-child-{suffix}");
+    let ro_child_tid = format!("thr-risky-ro-child-{suffix}");
+    let accept_tid = format!("thr-risky-accept-{suffix}");
+    let routine_tid = format!("thr-risky-routine-{suffix}");
+    let run_id = format!("run-risky-{suffix}");
+
+    {
+        let mut list = crate::persist::threads().lock().unwrap();
+        let mut full = crate::chat::threads::blank_thread(
+            &full_tid,
+            None,
+            "Full Access Risky Chat",
+            "antigravity",
+            None,
+        );
+        full["mode"] = json!("fullAccess");
+        full["status"] = json!("running");
+
+        let mut child = crate::chat::threads::blank_thread(
+            &child_tid,
+            None,
+            "Full Access Child",
+            "antigravity",
+            None,
+        );
+        child["mode"] = json!("fullAccess");
+        child["parentThreadId"] = json!(full_tid);
+        child["status"] = json!("running");
+
+        let mut ro_child = crate::chat::threads::blank_thread(
+            &ro_child_tid,
+            None,
+            "ReadOnly Child",
+            "antigravity",
+            None,
+        );
+        ro_child["mode"] = json!("readOnly");
+        ro_child["parentThreadId"] = json!(full_tid);
+        ro_child["status"] = json!("running");
+
+        let mut accept = crate::chat::threads::blank_thread(
+            &accept_tid,
+            None,
+            "Accept Edits Chat",
+            "antigravity",
+            None,
+        );
+        accept["mode"] = json!("acceptEdits");
+        accept["status"] = json!("running");
+
+        let mut routine = crate::chat::threads::blank_thread(
+            &routine_tid,
+            None,
+            "Routine Full Access",
+            "antigravity",
+            None,
+        );
+        routine["mode"] = json!("fullAccess");
+        routine["routineId"] = json!("rtn-risky-guard");
+        routine["status"] = json!("running");
+
+        list.push(full);
+        list.push(child);
+        list.push(ro_child);
+        list.push(accept);
+        list.push(routine);
+    }
+
+    // 1. First `.env` command in fullAccess MUST still warn and offer `allowRiskyCommandsForSession: true`.
+    crate::chat::runtime::pipeline::project_approval_with_meta(
+        &full_tid,
+        &run_id,
+        "req-env-1",
+        true,
+        "bash",
+        "Inspect .env config",
+        Some("cat .env"),
+        Some("cat .env"),
+        None,
+        Some("command"),
+        &json!({ "command": "cat .env" }),
+        &[],
+    );
+    {
+        let list = crate::persist::threads().lock().unwrap();
+        let t = list.iter().find(|t| t["id"] == full_tid).unwrap();
+        assert_eq!(t["status"], json!("waiting"));
+        assert_eq!(t["pendingApproval"]["id"], json!("req-env-1"));
+        assert_eq!(
+            t["pendingApproval"]["sensitiveGate"]["allowRiskyCommandsForSession"],
+            json!(true)
+        );
+    }
+
+    // 2. Approving once clears the prompt, and a second `.env` command STILL asks.
+    crate::chat::respond_approval(&full_tid, "req-env-1", ApprovalDecision::AllowOnce);
+    crate::chat::runtime::pipeline::project_approval_with_meta(
+        &full_tid,
+        &run_id,
+        "req-env-2",
+        true,
+        "bash",
+        "Inspect .env again",
+        Some("cat .env.local"),
+        Some("cat .env.local"),
+        None,
+        Some("command"),
+        &json!({ "command": "cat .env.local" }),
+        &[],
+    );
+    {
+        let list = crate::persist::threads().lock().unwrap();
+        let t = list.iter().find(|t| t["id"] == full_tid).unwrap();
+        assert_eq!(t["pendingApproval"]["id"], json!("req-env-2"));
+        assert_eq!(
+            t["pendingApproval"]["sensitiveGate"]["allowRiskyCommandsForSession"],
+            json!(true)
+        );
+    }
+
+    // 3. Opting in via `AllowRiskyCommandsForSession` persists on thread and auto-approves
+    //    subsequent `.env` and dangerous commands in this chat and its fullAccess child.
+    crate::chat::respond_approval(
+        &full_tid,
+        "req-env-2",
+        ApprovalDecision::AllowRiskyCommandsForSession,
+    );
+    assert!(crate::chat::runtime::pipeline::is_thread_risky_commands_approved(&full_tid));
+    // Simulate process restart by clearing RAM cache; persisted flag must keep working.
+    crate::chat::runtime::pipeline::clear_thread_risky_commands_approval_ram(&full_tid);
+    assert!(crate::chat::runtime::pipeline::is_thread_risky_commands_approved(&full_tid));
+
+    for (req_id, cmd) in [
+        ("req-env-3", "cat .env"),
+        ("req-push-1", "git push origin feat/test"),
+    ] {
+        crate::chat::runtime::pipeline::project_approval_with_meta(
+            &full_tid,
+            &run_id,
+            req_id,
+            true,
+            "bash",
+            cmd,
+            Some(cmd),
+            Some(cmd),
+            None,
+            Some("command"),
+            &json!({ "command": cmd }),
+            &[],
+        );
+        let list = crate::persist::threads().lock().unwrap();
+        let t = list.iter().find(|t| t["id"] == full_tid).unwrap();
+        assert!(
+            t["pendingApproval"].is_null(),
+            "{cmd} must auto-approve after AllowRiskyCommandsForSession"
+        );
+    }
+
+    // Full-access child inherits risky-command opt-in; readOnly child MUST NOT.
+    crate::chat::runtime::pipeline::project_approval_with_meta(
+        &child_tid,
+        &run_id,
+        "req-child-env",
+        true,
+        "bash",
+        "Child .env",
+        Some("cat .env"),
+        Some("cat .env"),
+        None,
+        Some("command"),
+        &json!({ "command": "cat .env" }),
+        &[],
+    );
+    crate::chat::runtime::pipeline::project_approval_with_meta(
+        &ro_child_tid,
+        &run_id,
+        "req-ro-child-env",
+        true,
+        "bash",
+        "RO Child .env",
+        Some("cat .env"),
+        Some("cat .env"),
+        None,
+        Some("command"),
+        &json!({ "command": "cat .env" }),
+        &[],
+    );
+    {
+        let list = crate::persist::threads().lock().unwrap();
+        let child = list.iter().find(|t| t["id"] == child_tid).unwrap();
+        assert!(child["pendingApproval"].is_null());
+        let ro_child = list.iter().find(|t| t["id"] == ro_child_tid).unwrap();
+        assert_eq!(ro_child["pendingApproval"]["id"], json!("req-ro-child-env"));
+        assert_eq!(
+            ro_child["pendingApproval"]["sensitiveGate"]["allowRiskyCommandsForSession"],
+            json!(false)
+        );
+    }
+
+    // 4. Protected Shell (`TitleBar.tsx`) and non-command sensitive file edits (Swarm) MUST remain vetoed.
+    crate::chat::runtime::pipeline::project_approval_with_meta(
+        &full_tid,
+        &run_id,
+        "req-titlebar-cmd",
+        true,
+        "bash",
+        "Overwrite TitleBar",
+        Some("echo x > src/components/TitleBar.tsx"),
+        Some("echo x > src/components/TitleBar.tsx"),
+        None,
+        Some("command"),
+        &json!({ "command": "echo x > src/components/TitleBar.tsx" }),
+        &[],
+    );
+    {
+        let list = crate::persist::threads().lock().unwrap();
+        let t = list.iter().find(|t| t["id"] == full_tid).unwrap();
+        assert_eq!(t["pendingApproval"]["id"], json!("req-titlebar-cmd"));
+        assert_eq!(
+            t["pendingApproval"]["sensitiveGate"]["allowRiskyCommandsForSession"],
+            json!(false),
+            "Protected Shell must never expose chat-wide bypass"
+        );
+    }
+    crate::chat::respond_approval(&full_tid, "req-titlebar-cmd", ApprovalDecision::Deny);
+
+    crate::chat::runtime::pipeline::project_approval_with_meta(
+        &full_tid,
+        &run_id,
+        "req-swarm-edit",
+        true,
+        "edit_file",
+        "Edit Swarm",
+        None,
+        None,
+        Some("src-tauri/src/chat/swarm/state.rs"),
+        Some("fileChange"),
+        &json!({ "Path": "src-tauri/src/chat/swarm/state.rs" }),
+        &[],
+    );
+    {
+        let list = crate::persist::threads().lock().unwrap();
+        let t = list.iter().find(|t| t["id"] == full_tid).unwrap();
+        assert_eq!(t["pendingApproval"]["id"], json!("req-swarm-edit"));
+        assert_eq!(
+            t["pendingApproval"]["sensitiveGate"]["allowRiskyCommandsForSession"],
+            json!(false),
+            "Non-command file edit on Swarm must not be bypassed by risky-commands opt-in"
+        );
+    }
+    crate::chat::respond_approval(&full_tid, "req-swarm-edit", ApprovalDecision::Deny);
+
+    // 5. Downgrading thread mode away from fullAccess immediately revokes riskyCommandsApproved.
+    let downgraded = crate::chat::threads::configure_thread(
+        &full_tid,
+        &json!({ "mode": "acceptEdits" }),
+    );
+    assert!(downgraded["riskyCommandsApproved"].is_null());
+    assert!(!crate::chat::runtime::pipeline::is_thread_risky_commands_approved(&full_tid));
+
+    // 6. `acceptEdits` and background routines fail closed: no opt-in button, no grant, no mode upgrade.
+    for (tid, req_id) in [(&accept_tid, "req-accept-env"), (&routine_tid, "req-routine-env")] {
+        crate::chat::runtime::pipeline::project_approval_with_meta(
+            tid,
+            &run_id,
+            req_id,
+            true,
+            "bash",
+            "Read .env",
+            Some("cat .env"),
+            Some("cat .env"),
+            None,
+            Some("command"),
+            &json!({ "command": "cat .env" }),
+            &[],
+        );
+        {
+            let list = crate::persist::threads().lock().unwrap();
+            let t = list.iter().find(|t| t["id"] == tid.as_str()).unwrap();
+            assert_eq!(t["pendingApproval"]["id"], json!(req_id));
+            assert_eq!(
+                t["pendingApproval"]["sensitiveGate"]["allowRiskyCommandsForSession"],
+                json!(false)
+            );
+        }
+        let updated = crate::chat_commands::respond_chat_approval_sync(Some(json!({
+            "threadId": tid,
+            "requestId": req_id,
+            "decision": "allowRiskyCommandsForSession"
+        })));
+        assert!(
+            !crate::chat::runtime::pipeline::is_thread_risky_commands_approved(tid),
+            "non-fullAccess or routine thread {tid} must fail closed"
+        );
+        if tid == &accept_tid {
+            assert_eq!(
+                updated["mode"],
+                json!("acceptEdits"),
+                "allowRiskyCommandsForSession must never elevate acceptEdits to fullAccess"
+            );
+        }
+    }
+
+    // Cleanup test threads + notifications.
+    for id in [&full_tid, &child_tid, &ro_child_tid, &accept_tid, &routine_tid] {
+        crate::chat::runtime::pipeline::clear_thread_risky_commands_approval(id);
+    }
+    crate::persist::threads().lock().unwrap().retain(|t| {
+        let id = t.get("id").and_then(Value::as_str).unwrap_or("");
+        ![&full_tid, &child_tid, &ro_child_tid, &accept_tid, &routine_tid]
+            .iter()
+            .any(|k| k.as_str() == id)
+    });
+    crate::persist::notifications().lock().unwrap().retain(|n| {
+        let tid = n.pointer("/target/id").and_then(Value::as_str).unwrap_or("");
+        ![&full_tid, &child_tid, &ro_child_tid, &accept_tid, &routine_tid]
+            .iter()
+            .any(|k| k.as_str() == tid)
+    });
+}

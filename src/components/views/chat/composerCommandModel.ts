@@ -197,6 +197,15 @@ function buildBuiltInCommands(
       immediate: false,
     },
     {
+      id: 'builtin:/learn',
+      kind: 'command',
+      label: '/learn',
+      insertText: '/learn',
+      description: t('cmdLearnDesc'),
+      hint: t('cmdLearnHint'),
+      immediate: false,
+    },
+    {
       id: 'builtin:/swarm',
       kind: 'command',
       label: '/swarm',

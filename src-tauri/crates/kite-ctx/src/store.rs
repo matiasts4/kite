@@ -10,7 +10,7 @@ use crate::error::Result;
 pub const ENV_DB_PATH: &str = "KITE_CTX_DB_PATH";
 
 /// Current SQLite schema revision tracked via `PRAGMA user_version` to skip redundant DDL.
-pub const CURRENT_SCHEMA_VERSION: i64 = 6;
+pub const CURRENT_SCHEMA_VERSION: i64 = 7;
 
 /// Default path under `~/.kite/ctx/store.db`.
 pub fn default_db_path() -> PathBuf {
@@ -180,6 +180,30 @@ fn migrate_schema(conn: &Connection, prior_version: i64) -> Result<()> {
             [],
         )?;
     }
+    if !has_column(conn, "model_pricing", "cache_write_5m_usd_per_1m") {
+        conn.execute(
+            "ALTER TABLE model_pricing ADD COLUMN cache_write_5m_usd_per_1m REAL NOT NULL DEFAULT 0.0",
+            [],
+        )?;
+    }
+    if !has_column(conn, "model_pricing", "cache_write_1h_usd_per_1m") {
+        conn.execute(
+            "ALTER TABLE model_pricing ADD COLUMN cache_write_1h_usd_per_1m REAL NOT NULL DEFAULT 0.0",
+            [],
+        )?;
+    }
+    if !has_column(conn, "ledger_events", "effective_tokens") {
+        conn.execute(
+            "ALTER TABLE ledger_events ADD COLUMN effective_tokens REAL",
+            [],
+        )?;
+    }
+    if !has_column(conn, "ledger_events", "overhead_kind") {
+        conn.execute(
+            "ALTER TABLE ledger_events ADD COLUMN overhead_kind TEXT",
+            [],
+        )?;
+    }
     if prior_version > 0 && prior_version < 5 {
         let mut to_index: Vec<(String, String)> = Vec::new();
         {
@@ -319,6 +343,8 @@ fn init_schema(conn: &Connection) -> Result<()> {
             tokens_saved INTEGER NOT NULL,
             cache_hit INTEGER NOT NULL,
             overhead_ms INTEGER NOT NULL,
+            effective_tokens REAL,
+            overhead_kind TEXT,
             created_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_ledger_created ON ledger_events(created_at DESC);
@@ -381,6 +407,8 @@ fn init_schema(conn: &Connection) -> Result<()> {
             cached_input_usd_per_1m REAL NOT NULL,
             output_usd_per_1m REAL NOT NULL,
             image_tokens_per_shot INTEGER NOT NULL DEFAULT 1300,
+            cache_write_5m_usd_per_1m REAL NOT NULL DEFAULT 0.0,
+            cache_write_1h_usd_per_1m REAL NOT NULL DEFAULT 0.0,
             updated_at INTEGER NOT NULL
         );
 
@@ -512,6 +540,177 @@ fn init_schema(conn: &Connection) -> Result<()> {
             sha256 TEXT NOT NULL,
             synced_at INTEGER NOT NULL,
             PRIMARY KEY (project_key, source_key)
+        );
+
+        CREATE TABLE IF NOT EXISTS ctx_economy_config (
+            scope_key TEXT NOT NULL,
+            key TEXT NOT NULL,
+            value_json TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (scope_key, key)
+        );
+
+        CREATE TABLE IF NOT EXISTS turn_guard_state (
+            session_id TEXT PRIMARY KEY,
+            host TEXT NOT NULL,
+            repo_key TEXT NOT NULL,
+            turn_key TEXT NOT NULL,
+            segment INTEGER NOT NULL,
+            cum_turns INTEGER NOT NULL,
+            nudges_done INTEGER NOT NULL,
+            aborted INTEGER NOT NULL,
+            abort_delivered INTEGER NOT NULL,
+            st_json TEXT NOT NULL,
+            whole_json TEXT NOT NULL,
+            events_json TEXT NOT NULL,
+            judge_last INTEGER NOT NULL,
+            judge_gap INTEGER NOT NULL,
+            judge_calls INTEGER NOT NULL,
+            judge_tokens REAL NOT NULL,
+            writer_tokens REAL NOT NULL,
+            last_edit INTEGER NOT NULL,
+            last_verify INTEGER NOT NULL,
+            last_verify_failed INTEGER NOT NULL,
+            edits INTEGER NOT NULL,
+            verifications INTEGER NOT NULL,
+            judge_pending_json TEXT,
+            nudge_ready TEXT,
+            held_json TEXT,
+            cursor_offset INTEGER NOT NULL DEFAULT 0,
+            cursor_step_index INTEGER NOT NULL DEFAULT -1,
+            turn_seq INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS repo_envelopes (
+            repo_key TEXT NOT NULL,
+            host TEXT NOT NULL,
+            level TEXT NOT NULL,
+            resolved_turns_json TEXT NOT NULL,
+            resolved_snaps_json TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (repo_key, host)
+        );
+
+        CREATE TABLE IF NOT EXISTS loop_guard_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            host TEXT NOT NULL,
+            repo_key TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            tool_calls INTEGER NOT NULL,
+            envelope REAL,
+            shadow INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_loop_guard_events_repo
+            ON loop_guard_events(repo_key, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS repo_env_facts (
+            repo_key TEXT NOT NULL,
+            host TEXT NOT NULL,
+            fact_id TEXT NOT NULL,
+            layer TEXT NOT NULL,
+            family TEXT NOT NULL,
+            state TEXT NOT NULL,
+            high_stakes INTEGER NOT NULL,
+            drift INTEGER NOT NULL,
+            params_json TEXT NOT NULL,
+            confirms_json TEXT NOT NULL,
+            contradicts_json TEXT NOT NULL,
+            fire_num INTEGER NOT NULL,
+            fire_den INTEGER NOT NULL,
+            seq_now INTEGER NOT NULL,
+            promoted_at INTEGER,
+            retired_at INTEGER,
+            detector_json TEXT,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (repo_key, host, fact_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS forgotten_env_facts (
+            repo_key TEXT NOT NULL,
+            host TEXT NOT NULL,
+            fact_id TEXT NOT NULL,
+            layer TEXT NOT NULL,
+            claim TEXT NOT NULL,
+            record_json TEXT NOT NULL,
+            evidence_json TEXT,
+            forgotten_at INTEGER NOT NULL,
+            PRIMARY KEY (repo_key, host, fact_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS folded_sessions (
+            session_id TEXT NOT NULL,
+            host TEXT NOT NULL,
+            repo_key TEXT NOT NULL,
+            transcript_path TEXT,
+            status TEXT NOT NULL,
+            imported INTEGER NOT NULL DEFAULT 0,
+            prompts INTEGER,
+            effective_tokens REAL,
+            priced_by TEXT,
+            optimizer_tokens REAL NOT NULL DEFAULT 0,
+            folded_at INTEGER NOT NULL,
+            PRIMARY KEY (session_id, host)
+        );
+
+        CREATE TABLE IF NOT EXISTS session_injections (
+            session_id TEXT NOT NULL,
+            host TEXT NOT NULL,
+            repo_key TEXT NOT NULL,
+            injected_ids_json TEXT NOT NULL,
+            rendered_block TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (session_id, host)
+        );
+
+        CREATE TABLE IF NOT EXISTS tool_prune_evidence (
+            repo_key TEXT NOT NULL,
+            scope_target TEXT NOT NULL,
+            role TEXT NOT NULL,
+            tool_name TEXT NOT NULL,
+            tool_desc TEXT NOT NULL DEFAULT '',
+            ever_used INTEGER NOT NULL DEFAULT 0,
+            used_count INTEGER NOT NULL DEFAULT 0,
+            unused_sessions INTEGER NOT NULL DEFAULT 0,
+            unused_prompts INTEGER NOT NULL DEFAULT 0,
+            live_unused_sessions INTEGER NOT NULL DEFAULT 0,
+            live_unused_prompts INTEGER NOT NULL DEFAULT 0,
+            high_risk INTEGER NOT NULL DEFAULT 0,
+            last_seen_at INTEGER NOT NULL,
+            PRIMARY KEY (repo_key, scope_target, role, tool_name)
+        );
+
+        CREATE TABLE IF NOT EXISTS tool_prune_pending (
+            repo_key TEXT NOT NULL,
+            scope_target TEXT NOT NULL,
+            role TEXT NOT NULL,
+            items_json TEXT NOT NULL,
+            target_root TEXT NOT NULL,
+            proposed_at INTEGER NOT NULL,
+            refused_reason TEXT,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (repo_key, scope_target, role)
+        );
+
+        CREATE TABLE IF NOT EXISTS tool_prune_applied (
+            repo_key TEXT NOT NULL,
+            scope_target TEXT NOT NULL,
+            role TEXT NOT NULL,
+            target_path TEXT NOT NULL,
+            item_name TEXT NOT NULL,
+            status TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (repo_key, scope_target, role, target_path, item_name)
+        );
+
+        CREATE TABLE IF NOT EXISTS repo_activity (
+            repo_key TEXT NOT NULL,
+            scope_target TEXT NOT NULL,
+            last_activity_at INTEGER NOT NULL,
+            PRIMARY KEY (repo_key, scope_target)
         );
         ",
     )?;
@@ -801,7 +1000,7 @@ mod tests {
             .with_conn(|conn| {
                 let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
                 assert_eq!(version, CURRENT_SCHEMA_VERSION);
-                assert_eq!(version, 6);
+                assert!(version >= 6);
 
                 let ccr_text: String = conn.query_row(
                     "SELECT original_text FROM ccr_entries WHERE hash = 'v5keep0011223344'",
@@ -888,5 +1087,137 @@ mod tests {
             )
             .unwrap();
         assert_eq!(pm_count, 0, "failed migration must roll back DDL tables");
+    }
+
+    #[test]
+    fn migrates_v6_database_to_v7_preserving_all_existing_data_and_adding_economy_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("legacy_v6.db");
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "
+                PRAGMA user_version = 6;
+                CREATE TABLE ccr_entries (
+                    hash TEXT PRIMARY KEY,
+                    original_text TEXT NOT NULL,
+                    compressed_preview TEXT NOT NULL,
+                    strategy TEXT NOT NULL,
+                    tool_name TEXT NOT NULL,
+                    original_tokens INTEGER NOT NULL,
+                    compressed_tokens INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    last_accessed_at INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL
+                );
+                INSERT INTO ccr_entries VALUES (
+                    'v6keep0011223344', 'existing v6 payload', 'preview', 'auto_ccr', 'cargo', 120, 15, 10, 10, 9999999999
+                );
+                CREATE TABLE kv_sessions (
+                    session_id TEXT PRIMARY KEY,
+                    provider TEXT NOT NULL,
+                    frozen_message_count INTEGER NOT NULL,
+                    last_prefix_hash TEXT NOT NULL,
+                    last_turn_at INTEGER NOT NULL,
+                    total_cached_tokens INTEGER NOT NULL,
+                    prefix_hits INTEGER NOT NULL DEFAULT 0
+                );
+                INSERT INTO kv_sessions VALUES ('sess-v6', 'anthropic', 5, 'prefix-v6', 500, 2400, 4);
+                CREATE TABLE model_pricing (
+                    model_pattern TEXT PRIMARY KEY,
+                    input_usd_per_1m REAL NOT NULL,
+                    cached_input_usd_per_1m REAL NOT NULL,
+                    output_usd_per_1m REAL NOT NULL,
+                    image_tokens_per_shot INTEGER NOT NULL DEFAULT 1300,
+                    updated_at INTEGER NOT NULL
+                );
+                INSERT INTO model_pricing VALUES ('custom-v6', 2.0, 0.2, 8.0, 1024, 42);
+                CREATE TABLE ledger_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    agent TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    command_or_tool TEXT NOT NULL,
+                    raw_tokens INTEGER NOT NULL,
+                    compressed_tokens INTEGER NOT NULL,
+                    tokens_saved INTEGER NOT NULL,
+                    cache_hit INTEGER NOT NULL,
+                    overhead_ms INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                INSERT INTO ledger_events (
+                    session_id, agent, provider, model, category, command_or_tool,
+                    raw_tokens, compressed_tokens, tokens_saved, cache_hit, overhead_ms, created_at
+                ) VALUES (
+                    'sess-v6', 'kite', 'anthropic', 'sonnet', 'cmd_filter', 'cargo test',
+                    1000, 200, 800, 1, 5, 12345
+                );
+                ",
+            )
+            .unwrap();
+        }
+
+        let store = ContextStore::open(&db_path).unwrap();
+        store
+            .with_conn(|conn| {
+                let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+                assert_eq!(version, CURRENT_SCHEMA_VERSION);
+                assert_eq!(version, 7);
+
+                let ccr_text: String = conn.query_row(
+                    "SELECT original_text FROM ccr_entries WHERE hash = 'v6keep0011223344'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(ccr_text, "existing v6 payload");
+
+                let prefix_hits: i64 = conn.query_row(
+                    "SELECT prefix_hits FROM kv_sessions WHERE session_id = 'sess-v6'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(prefix_hits, 4);
+
+                let (cw5, cw1h): (f64, f64) = conn.query_row(
+                    "SELECT cache_write_5m_usd_per_1m, cache_write_1h_usd_per_1m FROM model_pricing WHERE model_pattern = 'custom-v6'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                assert_eq!(cw5, 0.0);
+                assert_eq!(cw1h, 0.0);
+
+                let (eff, kind): (Option<f64>, Option<String>) = conn.query_row(
+                    "SELECT effective_tokens, overhead_kind FROM ledger_events WHERE session_id = 'sess-v6'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                assert!(eff.is_none());
+                assert!(kind.is_none());
+
+                let economy_tables: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN (
+                        'ctx_economy_config', 'turn_guard_state', 'repo_envelopes',
+                        'loop_guard_events', 'repo_env_facts', 'forgotten_env_facts',
+                        'folded_sessions', 'session_injections', 'tool_prune_evidence',
+                        'tool_prune_pending', 'tool_prune_applied', 'repo_activity'
+                    )",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(economy_tables, 12);
+
+                let loop_idx: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_loop_guard_events_repo'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(loop_idx, 1);
+
+                Ok(())
+            })
+            .unwrap();
     }
 }

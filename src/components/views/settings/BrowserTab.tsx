@@ -16,6 +16,7 @@ import { useMessages } from '../../../lib/i18n';
 import { settingsRuntimeMessages } from '../../../lib/i18n/messages/settingsRuntime';
 import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
 import { ModelPricingSection } from './ModelPricingSection';
+import { ContextEconomySection } from './ContextEconomySection';
 import './browser-settings.css';
 
 const DEFAULT_POLICY: BrowserActuationPolicy = {
@@ -506,6 +507,9 @@ export const BrowserTab: React.FC = () => {
 
       {/* 6. Model pricing rates (Browser & Android QA economics) */}
       <ModelPricingSection />
+
+      {/* 7. Cross-Session Context Economy */}
+      <ContextEconomySection />
     </div>
   );
 };

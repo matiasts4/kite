@@ -76,6 +76,7 @@ export function sameBounds(left: BrowserBounds, right: BrowserBounds): boolean {
 }
 
 export const BROWSER_DRAG_STATE_EVENT = 'kite:browser-drag-state';
+export const BROWSER_DRAG_BOUNDS_EVENT = 'kite:browser-drag-bounds';
 
 let dragChromeCacheActive = false;
 let cachedSafeChromeInsets: { safeTop: number; safeLeft: number } | null = null;

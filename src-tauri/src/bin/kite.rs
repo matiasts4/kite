@@ -111,6 +111,45 @@ mod agent_campaigns {
     pub fn reject_campaign_slice(_request: Option<Value>) -> Result<Value, String> {
         Err(UNSUPPORTED.to_string())
     }
+    pub fn save_agent_campaign(_request: Option<Value>) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+    pub fn draft_campaign_from_roadmap(_request: Option<Value>) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+    pub fn upsert_campaign_focus(_request: Option<Value>) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+    pub fn request_campaign_launch(_request: Option<Value>) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+    pub fn accept_all_ready_campaign_slices(_request: Option<Value>) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+    pub fn remove_campaign_focus(_campaign_id: &str, _focus_id: &str) -> Result<Value, String> {
+        Err(UNSUPPORTED.to_string())
+    }
+}
+
+#[allow(dead_code)]
+mod agents {
+    use std::path::{Path, PathBuf};
+
+    pub fn resolve_agent_authorized_roots(
+        _agent_id: Option<&str>,
+        _fallback_workspace: Option<&Path>,
+    ) -> Vec<PathBuf> {
+        Vec::new()
+    }
+}
+
+#[allow(dead_code)]
+mod agent_playbooks {
+    use std::path::PathBuf;
+
+    pub fn resolve_workspace_dir(_workspace_id: Option<&str>) -> Option<PathBuf> {
+        None
+    }
 }
 
 #[allow(dead_code)]
@@ -143,6 +182,16 @@ mod agent_mind {
             Err(ERR)
         }
 
+        pub struct StagedWriteStub {
+            pub id: String,
+            pub summary: String,
+        }
+
+        pub enum AgentTopicWriteOutcome {
+            Committed(Value),
+            Staged(StagedWriteStub),
+        }
+
         pub fn write_agent_memory_topic_at(
             _root: &Path,
             _agent_id: &str,
@@ -153,12 +202,175 @@ mod agent_mind {
             Err(ERR)
         }
 
+        pub fn write_agent_memory_topic_from_agent_at(
+            _root: &Path,
+            _agent_id: &str,
+            _slug: &str,
+            _content: &str,
+        ) -> Result<AgentTopicWriteOutcome, AgentMindError> {
+            Err(ERR)
+        }
+
         pub fn list_agent_memory_topics_at(
             _root: &Path,
             _agent_id: &str,
         ) -> Result<Vec<Value>, AgentMindError> {
             Err(ERR)
         }
+    }
+
+    pub mod skills {
+        use serde::Serialize;
+        use serde_json::Value;
+        use std::path::{Path, PathBuf};
+
+        pub struct SkillError {
+            pub code: &'static str,
+            pub message: &'static str,
+        }
+
+        const ERR: SkillError = SkillError {
+            code: "unsupported_in_cli",
+            message: "This kite_skill action requires the Kite Code desktop runtime.",
+        };
+
+        #[derive(Serialize)]
+        pub struct LedgerEntryStub {
+            pub entry_id: String,
+        }
+
+        #[derive(Serialize)]
+        pub struct GuardFindingStub {
+            pub code: String,
+        }
+
+        #[derive(Serialize)]
+        pub struct PendingWriteStub {
+            pub id: String,
+            pub summary: String,
+        }
+
+        #[derive(Serialize)]
+        #[serde(tag = "status", rename_all = "camelCase")]
+        pub enum SkillWriteOutcome {
+            Committed {
+                skill_id: String,
+                summary: Value,
+                entry: LedgerEntryStub,
+                warnings: Vec<GuardFindingStub>,
+            },
+            Staged {
+                skill_id: String,
+                pending: PendingWriteStub,
+                warnings: Vec<GuardFindingStub>,
+            },
+        }
+
+        pub fn agent_skills_dir(root: &Path, agent_id: &str) -> PathBuf {
+            root.join(agent_id).join("skills")
+        }
+
+        pub fn list_agent_skills_at(_root: &Path, _agent_id: &str) -> Result<Value, SkillError> {
+            Err(ERR)
+        }
+
+        pub fn view_skill_at(
+            _root: &Path,
+            _agent_id: &str,
+            _skill_id_or_ref: &str,
+            _workspace_roots: &[PathBuf],
+            _home: &Path,
+        ) -> Result<Value, SkillError> {
+            Err(ERR)
+        }
+
+        pub fn create_skill_package_at(
+            _root: &Path,
+            _agent_id: &str,
+            _skill_id: &str,
+            _source: &str,
+            _actor: &str,
+            _reason: Option<&str>,
+        ) -> Result<SkillWriteOutcome, SkillError> {
+            Err(ERR)
+        }
+
+        pub fn patch_skill_package_at(
+            _root: &Path,
+            _agent_id: &str,
+            _skill_id: &str,
+            _new_source: &str,
+            _actor: &str,
+            _reason: Option<&str>,
+        ) -> Result<SkillWriteOutcome, SkillError> {
+            Err(ERR)
+        }
+
+        pub fn archive_skill_at(
+            _root: &Path,
+            _agent_id: &str,
+            _skill_id: &str,
+            _actor: &str,
+            _reason: Option<&str>,
+        ) -> Result<Value, SkillError> {
+            Err(ERR)
+        }
+
+        pub fn rollback_skill_ledger_entry_at(
+            _root: &Path,
+            _agent_id: &str,
+            _entry_id: &str,
+            _mode: kite_ctx::RollbackMode,
+            _actor: &str,
+        ) -> Result<Value, SkillError> {
+            Err(ERR)
+        }
+
+        pub fn record_thread_skill_viewed(_thread_id: &str, _skill_id: &str) {}
+    }
+}
+
+#[allow(dead_code)]
+mod routines {
+    use serde_json::Value;
+    use std::path::Path;
+
+    const ERR: &str = "This kite_routine notepad action requires the Kite Code desktop runtime.";
+
+    pub fn routine_notepad_get_at(
+        _root: &Path,
+        _agent_id: &str,
+        _routine_id: &str,
+        _key: &str,
+    ) -> Result<Value, String> {
+        Err(ERR.to_string())
+    }
+
+    pub fn routine_notepad_set_at(
+        _root: &Path,
+        _agent_id: &str,
+        _routine_id: &str,
+        _key: &str,
+        _value: &str,
+    ) -> Result<Value, String> {
+        Err(ERR.to_string())
+    }
+
+    pub fn routine_notepad_delete_at(
+        _root: &Path,
+        _agent_id: &str,
+        _routine_id: &str,
+        _key: &str,
+    ) -> Result<Value, String> {
+        Err(ERR.to_string())
+    }
+
+    pub fn routine_notepad_list_at(
+        _root: &Path,
+        _agent_id: &str,
+        _routine_id: &str,
+    ) -> Result<Value, String> {
+        Err(ERR.to_string())
     }
 }
 

@@ -210,6 +210,7 @@ export interface SingleThreadPaneProps {
     reqId: string
   ): void;
   embedded?: boolean;
+  showRightDockToggle?: boolean;
 }
 
 const VOICE_STAGE_QUICK_PROMPTS = [
@@ -276,6 +277,7 @@ function renderVoiceQuickPromptIcon(id: VoiceQuickPromptId) {
 
 interface SingleThreadTranscriptProps {
   threadId: string;
+  threadMode?: ExtendedChatThread['mode'];
   activeWsId: string | null;
   timelineItems: ExtendedChatThread['items'];
   displayedRows: ReturnType<typeof groupTranscriptRows>;
@@ -313,6 +315,7 @@ interface SingleThreadTranscriptProps {
 /** Memoized transcript and turn-rail subtree so composer typing never re-renders message rows. */
 const SingleThreadTranscript = React.memo(function SingleThreadTranscript({
   threadId,
+  threadMode,
   activeWsId,
   timelineItems,
   displayedRows,
@@ -454,6 +457,7 @@ const SingleThreadTranscript = React.memo(function SingleThreadTranscript({
             <div className="chat-inline-approval-slot" data-testid="thread-inline-approval-slot">
               <ChatApprovalCard
                 approval={inlineApproval}
+                threadMode={threadMode}
                 variant="inline"
                 placement={approvalPlacement}
                 onChangePlacement={onChangeApprovalPlacement}
@@ -519,6 +523,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   isFocused,
   isMulti,
   embedded = false,
+  showRightDockToggle = true,
   running,
   prompt,
   attachments,
@@ -795,9 +800,12 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
 
   useEffect(() => {
     const vs = voiceSessionStore.getSnapshot();
+    const canClaimThreadSurface =
+      vs.boundThreadId === thread.id ||
+      (!vs.boundThreadId && !vs.directorMode);
     if (
       (vs.phase === 'active' || vs.phase === 'starting') &&
-      (!vs.boundThreadId || vs.boundThreadId === thread.id)
+      canClaimThreadSurface
     ) {
       voiceSessionStore.setActiveSurface('thread');
     }
@@ -810,7 +818,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
         voiceSessionStore.setActiveSurface('orb');
       }
     };
-  }, [thread.id, voice.phase, voice.boundThreadId]);
+  }, [thread.id, voice.phase, voice.boundThreadId, voice.directorMode]);
 
   useEffect(() => {
     setVoiceTurns(voice.getThreadVoiceTurns(thread.id));
@@ -963,7 +971,8 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
 
   const isVoiceActiveHere =
     (voice.phase === 'active' || voice.phase === 'starting') &&
-    (voice.boundThreadId === thread.id || (voice.activeSurface === 'thread' && !voice.boundThreadId));
+    (voice.boundThreadId === thread.id ||
+      (voice.activeSurface === 'thread' && !voice.boundThreadId && !voice.directorMode));
 
   const voiceHeroState: 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'muted' = voice.micMuted
     ? 'muted'
@@ -1451,6 +1460,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
           usageCard={usageCardNode}
           running={running}
           onNewThread={onNewThread}
+          showRightDockToggle={showRightDockToggle}
           isMulti={isMulti}
           canSplit={canSplit}
           isMaximized={isMaximized}
@@ -1506,6 +1516,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                       running={running}
                       pendingApproval={effectivePendingApproval}
                       inlineApproval={approvalPlacement === 'inline' ? effectivePendingApproval : null}
+                      threadMode={thread.mode}
                       inlineChildApprovals={approvalPlacement === 'inline' ? activeChildApprovals : undefined}
                       approvalPlacement={approvalPlacement}
                       onChangeApprovalPlacement={setApprovalPlacement}
@@ -1790,10 +1801,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
             ) : null}
             {failureBanner}
 
-            <BackgroundTasksPill
-              threadId={thread.id}
-              subagentRuns={thread.subagentRuns}
-            />
+            <BackgroundTasksPill threadId={thread.id} />
 
             <QueuedRunsControl
               rows={queuedRuns}

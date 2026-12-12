@@ -1,4 +1,4 @@
-import React, { useId, useRef, useState, useEffect, useLayoutEffect } from 'react';
+import React, { useCallback, useId, useMemo, useRef, useState, useEffect, useLayoutEffect } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import './composer/composer.css';
 import { useMessages } from '../../../lib/i18n/react';
@@ -81,11 +81,19 @@ import {
 } from './threadInteraction';
 import { pasteBecomesFile } from './threadInteraction';
 import { consumeFreshContext, resolveSessionCommand } from './sessionCommands';
+import { askThreadSideQuestion } from '../../../lib/ipc/learningGovernance';
 import { ComposerContextStrip } from './composer/ComposerContextStrip';
 import { AttachMenuPopover } from './composer/AttachMenuPopover';
 import { isPlainKey } from './composer/composerTextHelpers';
 import { CitationDraftEditor } from './composer/CitationDraftEditor';
 import { ComposerAttachments } from './composer/ComposerAttachments';
+import { BrowserContextPills } from './composer/BrowserContextPills';
+import {
+  appendBrowserContextToDraft,
+  expandBrowserContext,
+  removeBrowserContextAt,
+  splitBrowserContextFromDraft,
+} from './browserContextChip';
 import { ComposerDictationButton } from './composer/ComposerDictationButton';
 import { ComposerPrimaryActionButton } from './composer/ComposerPrimaryActionButton';
 import { resolvePrimaryAction, useDefaultFollowUp } from './composerPrimaryAction';
@@ -271,27 +279,44 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const voice = useVoiceSession();
   const isVoiceModeActive =
     (voice.phase === 'active' || voice.phase === 'starting') &&
-    (voice.boundThreadId === threadId || (voice.activeSurface === 'thread' && !voice.boundThreadId));
+    (voice.boundThreadId === threadId ||
+      (voice.activeSurface === 'thread' && !voice.boundThreadId && !voice.directorMode));
   const liveInterim = isVoiceModeActive ? (voice.interimTranscript ?? '').trim() : '';
   const [holdLiveSpeech, setHoldLiveSpeech] = useState(false);
   useEffect(() => {
     if (!liveInterim) setHoldLiveSpeech(false);
   }, [liveInterim]);
+  const {
+    items: browserContextSpans,
+    prose: draftProse,
+    tokenPrefix: browserContextPrefix,
+  } = useMemo(() => splitBrowserContextFromDraft(prompt), [prompt]);
+  const browserContextItems = useMemo(
+    () => browserContextSpans.map((span) => span.context),
+    [browserContextSpans],
+  );
   const showLiveSpeech = isVoiceModeActive && !voice.isPausedForDictation && !holdLiveSpeech && liveInterim.length > 0;
-  const composerValue = composerTextWithLiveSpeech(prompt, liveInterim, showLiveSpeech);
-  const commitComposerValue = (display: string) => {
-    const next = typedDraftFromComposer(display, prompt, liveInterim, showLiveSpeech);
-    if (next.holdLive) setHoldLiveSpeech(true);
-    if (next.typed !== prompt) onChangePrompt(next.typed);
-  };
+  const composerValue = composerTextWithLiveSpeech(draftProse, liveInterim, showLiveSpeech);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const caretRef = useRef({ start: 0, end: 0 });
   const isVoiceMutedOrPaused = Boolean(voice.micMuted || voice.isPausedForDictation);
   const isVoiceSpeaking = Boolean(voice.isSpeaking);
   const promptRef = useRef(prompt);
   promptRef.current = prompt;
+  const draftProseRef = useRef(draftProse);
+  draftProseRef.current = draftProse;
+  const browserContextPrefixRef = useRef(browserContextPrefix);
+  browserContextPrefixRef.current = browserContextPrefix;
   const onChangePromptRef = useRef(onChangePrompt);
   onChangePromptRef.current = onChangePrompt;
+  const onChangeProse = useCallback((nextProse: string) => {
+    onChangePromptRef.current(`${browserContextPrefixRef.current}${nextProse}`);
+  }, []);
+  const commitComposerValue = (display: string) => {
+    const next = typedDraftFromComposer(display, draftProse, liveInterim, showLiveSpeech);
+    if (next.holdLive) setHoldLiveSpeech(true);
+    if (next.typed !== draftProse) onChangeProse(next.typed);
+  };
   const onHeightChangeRef = useRef(onHeightChange);
   onHeightChangeRef.current = onHeightChange;
   const prevTextareaHeightRef = useRef<number | null>(null);
@@ -300,6 +325,9 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const [stashes, setStashes] = useState<StashEntry[]>(initialStashes ?? []);
   const [stashFileNotice, setStashFileNotice] = useState<ReturnType<typeof stashFileRestorable>>(null);
   const [sideQuestion, setSideQuestion] = useState<string | null>(null);
+  const [sideAnswer, setSideAnswer] = useState<string | null>(null);
+  const [sideBusy, setSideBusy] = useState(false);
+  const [sideError, setSideError] = useState<string | null>(null);
   const [newSessionArmed, setNewSessionArmed] = useState(false);
   const [compactNoticeUnsupported, setCompactNoticeUnsupported] = useState(false);
   const [commandNoticeModel, setCommandNoticeModel] = useState<string | null>(null);
@@ -310,6 +338,14 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   onSendVoiceTurnRef.current = onSendVoiceTurn;
   const onSendRef = useRef(onSend);
   onSendRef.current = onSend;
+  const onFreshContextRef = useRef(onFreshContext);
+  onFreshContextRef.current = onFreshContext;
+  const newSessionArmedRef = useRef(newSessionArmed);
+  newSessionArmedRef.current = newSessionArmed;
+  const pendingLearnSendRef = useRef<string | null>(null);
+  const pendingLearnTimerRef = useRef<number | null>(null);
+  const learnSeqRef = useRef(0);
+  const sideSeqRef = useRef(0);
   const lastVoiceSubmitAtRef = useRef(0);
   const inCallTextBatcherRef = useRef<InCallTextSyncBatcher | null>(null);
 
@@ -340,12 +376,63 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     saveOperatorConfig({ ttsRate: next });
   };
 
+  const dispatchNormalSend = useCallback(() => {
+    const fresh = consumeFreshContext(newSessionArmedRef.current);
+    setNewSessionArmed(fresh.armed);
+    if (fresh.freshContext && onFreshContextRef.current) {
+      const result = onFreshContextRef.current();
+      if (result != null && typeof (result as PromiseLike<unknown>).then === 'function') {
+        void Promise.resolve(result).then(
+          () => {
+            onSendRef.current();
+          },
+          (err) => {
+            console.warn('[ChatComposer] onFreshContext failed before send:', err);
+            onSendRef.current();
+          },
+        );
+        return;
+      }
+    }
+    onSendRef.current();
+  }, []);
+
   useEffect(() => {
     setNewSessionArmed(false);
     setCompactNoticeUnsupported(false);
     setCommandNoticeModel(null);
+    setSideQuestion(null);
+    setSideAnswer(null);
+    setSideBusy(false);
+    setSideError(null);
+    sideSeqRef.current += 1;
+    pendingLearnSendRef.current = null;
+    if (pendingLearnTimerRef.current !== null) {
+      window.clearTimeout(pendingLearnTimerRef.current);
+      pendingLearnTimerRef.current = null;
+    }
     prevTextareaHeightRef.current = null;
   }, [threadId]);
+
+  useEffect(() => {
+    if (pendingLearnSendRef.current !== null && prompt === pendingLearnSendRef.current) {
+      pendingLearnSendRef.current = null;
+      if (pendingLearnTimerRef.current !== null) {
+        window.clearTimeout(pendingLearnTimerRef.current);
+        pendingLearnTimerRef.current = null;
+      }
+      dispatchNormalSend();
+    }
+  }, [prompt, dispatchNormalSend]);
+
+  useEffect(() => {
+    return () => {
+      if (pendingLearnTimerRef.current !== null) {
+        window.clearTimeout(pendingLearnTimerRef.current);
+        pendingLearnTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!commandNoticeModel) return;
@@ -403,24 +490,24 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const { handleHistoryKey, resetPromptHistory } = usePromptHistory({
     threadId,
     threadItems,
-    prompt,
+    prompt: draftProse,
     caretRef,
-    onChangePrompt,
+    onChangePrompt: onChangeProse,
   });
 
   useEffect(() => {
     const onCite = (event: Event) => {
       const detail = (event as CustomEvent<CitationInput>).detail;
       if (typeof detail !== 'string' && (detail === null || typeof detail !== 'object')) return;
-      const currentPrompt = promptRef.current;
+      const currentProse = draftProseRef.current;
       const area = textareaRef.current;
-      const usingField = Boolean(area) && !draftHasCitation(currentPrompt);
-      const start = usingField ? (area?.selectionStart ?? currentPrompt.length) : caretRef.current.start;
+      const usingField = Boolean(area) && !draftHasCitation(currentProse);
+      const start = usingField ? (area?.selectionStart ?? currentProse.length) : caretRef.current.start;
       const end = usingField ? (area?.selectionEnd ?? start) : caretRef.current.end;
-      const next = insertQuoteAtCaret(currentPrompt, start, end, detail);
+      const next = insertQuoteAtCaret(currentProse, start, end, detail);
       caretRef.current = { start: next.caret, end: next.caret };
       setPendingCaret(next.caret);
-      onChangePromptRef.current(next.text);
+      onChangeProse(next.text);
       window.requestAnimationFrame(() => {
         const field = textareaRef.current;
         if (!field || draftHasCitation(next.text)) return;
@@ -430,26 +517,26 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     };
     window.addEventListener('kite:cite', onCite);
     return () => window.removeEventListener('kite:cite', onCite);
-  }, []);
+  }, [onChangeProse]);
 
   useEffect(() => {
     const onExcerpt = (event: Event) => {
       const mention = mentionFromTerminalExcerpt((event as CustomEvent).detail);
       if (!mention) return;
-      const currentPrompt = promptRef.current;
+      const currentProse = draftProseRef.current;
       const area = textareaRef.current;
-      const plain = Boolean(area) && !draftHasCitation(currentPrompt) && !draftHasMention(currentPrompt);
+      const plain = Boolean(area) && !draftHasCitation(currentProse) && !draftHasMention(currentProse);
       const start = plain ? (area?.selectionStart ?? caretRef.current.start) : caretRef.current.start;
       const end = plain ? (area?.selectionEnd ?? start) : caretRef.current.end;
-      const next = insertMentionAtCaret(currentPrompt, start, end, mention);
+      const next = insertMentionAtCaret(currentProse, start, end, mention);
       caretRef.current = { start: next.caret, end: next.caret };
       setDraftCaret(next.caret);
       setPendingCaret(next.caret);
-      onChangePromptRef.current(next.text);
+      onChangeProse(next.text);
     };
     window.addEventListener('kite:terminal-excerpt', onExcerpt);
     return () => window.removeEventListener('kite:terminal-excerpt', onExcerpt);
-  }, []);
+  }, [onChangeProse]);
 
   useEffect(() => {
     const onBrowserScreenshot = (event: Event) => {
@@ -481,62 +568,29 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
   useEffect(() => {
     const onBrowserContext = (event: Event) => {
-      const detail = (
-        event as CustomEvent<{
-          kind?: 'element' | 'quote';
-          url?: string;
-          selector?: string;
-          tag?: string;
-          text?: string;
-          outerHtml?: string;
-          rect?: { x: number; y: number; width: number; height: number } | null;
-        }>
-      ).detail;
-      if (!detail || !detail.kind) return;
-      let snippet = '';
-      if (detail.kind === 'quote') {
-        const clean = (detail.text || '').trim();
-        if (!clean) return;
-        const quoted = clean
-          .split(/\r?\n/)
-          .map((line) => `> ${line}`)
-          .join('\n');
-        snippet = `${quoted}\n— Quoted from browser${detail.url ? ` (${detail.url})` : ''}`;
-      } else {
-        const label = detail.selector || `<${detail.tag || 'element'}>`;
-        const lines = [`[Browser Element: \`${label}\`${detail.url ? ` on \`${detail.url}\`` : ''}]`];
-        if (detail.text) lines.push(`- Text: "${detail.text}"`);
-        if (detail.rect && detail.rect.width > 0 && detail.rect.height > 0) {
-          lines.push(`- Box: ${detail.rect.width}x${detail.rect.height}px`);
-        }
-        if (detail.outerHtml) {
-          lines.push('```html', detail.outerHtml, '```');
-        }
-        snippet = lines.join('\n');
-      }
-      if (!snippet) return;
+      const detail = (event as CustomEvent).detail;
       const currentPrompt = promptRef.current;
-      const separator = currentPrompt.trim().length > 0 ? '\n\n' : '';
-      const nextText = `${currentPrompt}${separator}${snippet}\n`;
-      const caret = nextText.length;
-      caretRef.current = { start: caret, end: caret };
-      setDraftCaret(caret);
-      setPendingCaret(caret);
+      const nextText = appendBrowserContextToDraft(currentPrompt, detail);
+      if (nextText === currentPrompt) return;
       onChangePromptRef.current(nextText);
+      window.requestAnimationFrame(() => {
+        const field = textareaRef.current;
+        if (field) field.focus();
+      });
     };
     window.addEventListener('kite:attach-browser-context', onBrowserContext);
     return () => window.removeEventListener('kite:attach-browser-context', onBrowserContext);
   }, []);
 
   useLayoutEffect(() => {
-    if (draftHasCitation(prompt) || draftHasMention(prompt) || pendingCaret === null) return;
+    if (draftHasCitation(draftProse) || draftHasMention(draftProse) || pendingCaret === null) return;
     const field = textareaRef.current;
     if (!field) return;
     const caret = Math.min(pendingCaret, field.value.length);
     field.focus();
     field.setSelectionRange(caret, caret);
     setPendingCaret(null);
-  }, [pendingCaret, prompt]);
+  }, [pendingCaret, draftProse]);
 
   // Dynamic textarea height: lock the host container during measurement so collapsing to 'auto'
   // never expands the sibling flex transcript or clamps its scrollTop, and sync live-edge on real height changes.
@@ -599,19 +653,19 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       onHeightChangeRef.current?.();
     }
     prevTextareaHeightRef.current = nextHeight;
-  }, [prompt, composerValue, showLiveSpeech]);
+  }, [draftProse, composerValue, showLiveSpeech]);
 
   const insertAtCursor = (insertion: string, isMention: boolean = false) => {
     const target = textareaRef.current;
     const start = target?.selectionStart ?? caretRef.current.start;
     const end = target?.selectionEnd ?? caretRef.current.end;
-    const before = prompt.slice(0, start);
+    const before = draftProse.slice(0, start);
     const formatted = isMention
       ? `${before.length === 0 || /\s$/u.test(before) ? '' : ' '}@${insertion} `
       : insertion;
-    const next = `${before}${formatted}${prompt.slice(end)}`;
+    const next = `${before}${formatted}${draftProse.slice(end)}`;
     const nextCaret = start + formatted.length;
-    onChangePrompt(next);
+    onChangeProse(next);
     requestAnimationFrame(() => {
       target?.focus();
       target?.setSelectionRange(nextCaret, nextCaret);
@@ -636,7 +690,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       // Skip if the composer textarea is already the focused element (direct input insertion already handled it),
       // unless dispatched explicitly from a mod intent chip.
       if (target && document.activeElement === target && !detail?.sourceModId) return;
-      const prefix = prompt.length > 0 && !prompt.endsWith('\n') && !prompt.endsWith(' ') ? '\n' : '';
+      const prefix = draftProse.length > 0 && !draftProse.endsWith('\n') && !draftProse.endsWith(' ') ? '\n' : '';
       insertAtCursorRef.current(`${prefix}${text}`, false);
       if (detail) {
         detail.handled = true;
@@ -646,7 +700,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     return () => {
       window.removeEventListener('kite:insert-prompt', handleInsertPromptEvent);
     };
-  }, [prompt, threadId]);
+  }, [draftProse, threadId]);
 
   const getDropKind = (event: React.DragEvent): 'attach' | 'mention' | 'prompt' | null => {
     const types = event.dataTransfer?.types ?? [];
@@ -675,15 +729,15 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       const mime = threadRaw ? KITE_THREAD_MIME : KITE_FILES_MIME;
       const raw = threadRaw || event.dataTransfer.getData(KITE_FILES_MIME);
       const area = textareaRef.current;
-      const plain = Boolean(area) && !draftHasCitation(prompt) && !draftHasMention(prompt);
+      const plain = Boolean(area) && !draftHasCitation(draftProse) && !draftHasMention(draftProse);
       const start = plain ? (area?.selectionStart ?? caretRef.current.start) : caretRef.current.start;
       const end = plain ? (area?.selectionEnd ?? start) : caretRef.current.end;
-      const next = insertDropAtCaret(prompt, start, end, mime, raw);
+      const next = insertDropAtCaret(draftProse, start, end, mime, raw);
       if (!next) return;
       caretRef.current = { start: next.caret, end: next.caret };
       setDraftCaret(next.caret);
       setPendingCaret(next.caret);
-      onChangePrompt(next.text);
+      onChangeProse(next.text);
       return;
     }
 
@@ -698,9 +752,11 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     }
   };
 
-  const measuredLength = citationSendLength(prompt);
+  const measuredLength = citationSendLength(expandBrowserContext(prompt));
   const draftOverLimit = measuredLength > 120_000;
-  const canSend = !draftOverLimit && Boolean(prompt.trim() || attachments.length > 0);
+  const hasBrowserContext = browserContextItems.length > 0;
+  const canSend =
+    !draftOverLimit && Boolean(draftProse.trim() || hasBrowserContext || attachments.length > 0);
 
   const composerPlaceholder = isVoiceModeActive
     ? t('placeholderVoiceMode')
@@ -720,10 +776,10 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
   const onComposerCopy = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const field = event.currentTarget;
-    const fullField = field.value === prompt;
+    const fullField = field.value === draftProse;
     const start = fullField ? (field.selectionStart ?? 0) : caretRef.current.start;
     const end = fullField ? (field.selectionEnd ?? start) : caretRef.current.end;
-    const selected = prompt.slice(start, end);
+    const selected = draftProse.slice(start, end);
     if (draftHasMention(selected)) {
       event.preventDefault();
       writeMentionClipboard(event.clipboardData, selected);
@@ -757,14 +813,14 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     if (kite) {
       event.preventDefault();
       const field = event.currentTarget;
-      const fullField = !draftHasCitation(prompt) || field.value === prompt;
-      const start = fullField ? (field.selectionStart ?? prompt.length) : caretRef.current.start;
+      const fullField = !draftHasCitation(draftProse) || field.value === draftProse;
+      const start = fullField ? (field.selectionStart ?? draftProse.length) : caretRef.current.start;
       const end = fullField ? (field.selectionEnd ?? start) : caretRef.current.end;
-      const next = `${prompt.slice(0, start)}${kite}${prompt.slice(end)}`;
+      const next = `${draftProse.slice(0, start)}${kite}${draftProse.slice(end)}`;
       const caret = start + kite.length;
       caretRef.current = { start: caret, end: caret };
       setPendingCaret(caret);
-      onChangePrompt(next);
+      onChangeProse(next);
       return;
     }
 
@@ -780,8 +836,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   };
 
   const deliverDraft = (mode: 'send' | 'queue' | 'steer') => {
-    if (isVoiceModeActive && prompt.trim()) {
-      const text = expandMentions(expandCitations(prompt)).trim();
+    if (isVoiceModeActive && (draftProse.trim() || hasBrowserContext)) {
+      const text = expandBrowserContext(expandMentions(expandCitations(prompt))).trim();
       const mappedAttachments = attachments.map((att) => ({
         id: att.resourceId,
         name: att.path ?? att.resourceId,
@@ -810,7 +866,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       return normalized?.toLowerCase() === '/compact';
     });
 
-    const command = resolveSessionCommand(prompt, threadProvider);
+    const command = resolveSessionCommand(draftProse, threadProvider);
     if (command.kind === 'compact') {
       onChangePrompt('');
       onCompact?.();
@@ -826,7 +882,46 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       onChangePrompt('');
       return;
     }
-    const trimmedPrompt = prompt.trim();
+    if (command.kind === 'learn') {
+      if (mode === 'steer' && (onSteer || onQueue)) {
+        const steerTarget = onSteer ?? onQueue!;
+        const result = steerTarget(command.prompt, attachments);
+        if (result != null && typeof (result as PromiseLike<unknown>).then === 'function') {
+          void Promise.resolve(result).then(
+            (ok) => {
+              if (ok !== false) onChangePrompt('');
+            },
+            (err) => {
+              console.warn('[ChatComposer] /learn steer failed:', err);
+            },
+          );
+        } else if ((result as unknown) !== false) {
+          onChangePrompt('');
+        }
+        return;
+      }
+      if (mode === 'queue' && onQueue) {
+        onQueue(command.prompt, attachments);
+        onChangePrompt('');
+        return;
+      }
+      if (pendingLearnTimerRef.current !== null) {
+        window.clearTimeout(pendingLearnTimerRef.current);
+        pendingLearnTimerRef.current = null;
+      }
+      const seq = ++learnSeqRef.current;
+      pendingLearnSendRef.current = command.prompt;
+      onChangePrompt(command.prompt);
+      pendingLearnTimerRef.current = window.setTimeout(() => {
+        pendingLearnTimerRef.current = null;
+        if (learnSeqRef.current === seq && pendingLearnSendRef.current === command.prompt) {
+          pendingLearnSendRef.current = null;
+          dispatchNormalSend();
+        }
+      }, 0);
+      return;
+    }
+    const trimmedPrompt = draftProse.trim();
     if (/^\/model(?:\s|$)/i.test(trimmedPrompt)) {
       const arg = trimmedPrompt.replace(/^\/model\s*/i, '').trim();
       if (arg) {
@@ -849,34 +944,65 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       openModelPicker();
       return;
     }
-    if (slashIntent(prompt, threadProvider) === 'side') {
-      const question = trimmedPrompt.replace(/^\/(side|btw)\s*/i, '').trim() || trimmedPrompt;
+    if (slashIntent(draftProse, threadProvider) === 'side') {
+      const rawQuestion = trimmedPrompt.replace(/^\/(side|btw)\s*/i, '').trim();
+      const question = rawQuestion || trimmedPrompt;
       setSideQuestion(question);
+      setSideAnswer(null);
+      setSideError(null);
       window.dispatchEvent(new CustomEvent('kite:side-chat', { detail: { threadId, question } }));
       onChangePrompt('');
+      if (rawQuestion && threadId) {
+        const seq = ++sideSeqRef.current;
+        setSideBusy(true);
+        void askThreadSideQuestion(threadId, rawQuestion)
+          .then((res) => {
+            if (sideSeqRef.current !== seq) return;
+            const answerText = typeof res?.answer === 'string' ? res.answer.trim() : '';
+            if (answerText) {
+              setSideAnswer(answerText);
+            }
+          })
+          .catch((err: unknown) => {
+            if (sideSeqRef.current !== seq) return;
+            const msg =
+              err instanceof Error && err.message.trim()
+                ? err.message
+                : typeof err === 'string' && err.trim()
+                  ? err
+                  : 'Side question query failed.';
+            console.warn('[ChatComposer] askThreadSideQuestion failed:', err);
+            setSideError(msg);
+          })
+          .finally(() => {
+            if (sideSeqRef.current === seq) {
+              setSideBusy(false);
+            }
+          });
+      }
       return;
     }
-    if (isNativeSwarmCommand(prompt, threadProvider)) {
+    if (isNativeSwarmCommand(draftProse, threadProvider)) {
       openSidecarInRightDock({
         sidecarId: NATIVE_SWARM_SIDECAR_ID,
         title: t('swarmTitle'),
         workspaceId: threadWorkspaceId ?? null,
       });
-    } else if (isCrossProviderSwarmCommand(prompt, threadProvider) && threadId) {
+    } else if (isCrossProviderSwarmCommand(draftProse, threadProvider) && threadId) {
       openSubagentInRightDock({
         threadId,
         mode: 'swarm',
         workspaceId: threadWorkspaceId ?? null,
       });
     }
-    const hasDraftPayload = Boolean(prompt.trim() || attachments.length > 0);
+    const hasDraftPayload = Boolean(draftProse.trim() || hasBrowserContext || attachments.length > 0);
     if (editingQueuedId && onQueue && hasDraftPayload) {
-      onQueue(expandMentions(expandCitations(prompt)), attachments);
+      onQueue(expandBrowserContext(expandMentions(expandCitations(prompt))), attachments);
       return;
     }
     if (mode === 'steer' && (onSteer || onQueue) && hasDraftPayload) {
       const steerTarget = onSteer ?? onQueue!;
-      const result = steerTarget(expandMentions(expandCitations(prompt)), attachments);
+      const result = steerTarget(expandBrowserContext(expandMentions(expandCitations(prompt))), attachments);
       if (result != null && typeof (result as PromiseLike<unknown>).then === 'function') {
         void Promise.resolve(result).then(
           (ok) => {
@@ -890,7 +1016,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       return;
     }
     if (mode === 'queue' && onQueue && hasDraftPayload) {
-      onQueue(expandMentions(expandCitations(prompt)), attachments);
+      onQueue(expandBrowserContext(expandMentions(expandCitations(prompt))), attachments);
       onChangePrompt('');
       return;
     }
@@ -921,7 +1047,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const [mentionActiveIdx, setMentionActiveIdx] = useState(0);
   const [dismissedMentionKey, setDismissedMentionKey] = useState<string | null>(null);
 
-  const mentionQuery = mentionQueryAt(prompt, draftCaret);
+  const mentionQuery = mentionQueryAt(draftProse, draftCaret);
   const mentionKey = mentionQuery ? `${mentionQuery.start}:${mentionQuery.query}` : null;
   const mentionRows = mentionQuery
     ? filterMentionMenu(mentionQuery.query, { files, threads, models, agents })
@@ -940,7 +1066,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const [commandActiveIdx, setCommandActiveIdx] = useState(0);
   const [dismissedCommandKey, setDismissedCommandKey] = useState<string | null>(null);
 
-  const commandTrigger = commandQueryAt(prompt, draftCaret);
+  const commandTrigger = commandQueryAt(draftProse, draftCaret);
   const commandKey = commandTrigger
     ? `${commandTrigger.trigger}:${commandTrigger.start}:${commandTrigger.position}:${commandTrigger.query}`
     : null;
@@ -976,10 +1102,10 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   };
 
   const pickCommand = (item: CommandMenuItem, source: 'enter' | 'tab' | 'click') => {
-    const range = commandTrigger ?? { start: 0, end: prompt.length };
+    const range = commandTrigger ?? { start: 0, end: draftProse.length };
     if (source === 'tab') {
       const insertion = item.immediate ? item.insertText : `${item.insertText} `;
-      const next = replaceCommandToken(prompt, range, insertion);
+      const next = replaceCommandToken(draftProse, range, insertion);
       setCommandActiveIdx(0);
       let nextDismissedKey: string | null = null;
       if (item.immediate) {
@@ -990,7 +1116,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       }
       setDismissedCommandKey(nextDismissedKey);
       restoreEditorFocus(next.nextCaret);
-      onChangePrompt(next.nextText);
+      onChangeProse(next.nextText);
       return;
     }
 
@@ -1013,21 +1139,21 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     }
 
     if (item.kind === 'command' && item.insertText === '/model') {
-      const next = replaceCommandToken(prompt, range, '');
+      const next = replaceCommandToken(draftProse, range, '');
       setCommandActiveIdx(0);
       setDismissedCommandKey(null);
       caretRef.current = { start: next.nextCaret, end: next.nextCaret };
       setDraftCaret(next.nextCaret);
-      onChangePrompt(next.nextText);
+      onChangeProse(next.nextText);
       openModelPicker();
       return;
     }
 
-    const next = replaceCommandToken(prompt, range, `${item.insertText} `);
+    const next = replaceCommandToken(draftProse, range, `${item.insertText} `);
     setCommandActiveIdx(0);
     setDismissedCommandKey(null);
     restoreEditorFocus(next.nextCaret);
-    onChangePrompt(next.nextText);
+    onChangeProse(next.nextText);
   };
 
   const activeMenuControlsId = commandOpen
@@ -1043,7 +1169,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
   const pickMention = (row: (typeof mentionRows)[number]) => {
     if (!mentionQuery) return;
-    const next = insertMentionAtCaret(prompt, mentionQuery.start, draftCaret, {
+    const next = insertMentionAtCaret(draftProse, mentionQuery.start, draftCaret, {
       kind: row.kind,
       id: row.id,
       label: row.label,
@@ -1053,16 +1179,16 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     setPendingCaret(next.caret);
     setMentionActiveIdx(0);
     setDismissedMentionKey(null);
-    onChangePrompt(next.text);
+    onChangeProse(next.text);
   };
 
   const onComposerKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if ((event.nativeEvent as { isComposing?: boolean }).isComposing) return;
     const field = event.currentTarget;
-    const fullField = field.value === prompt;
+    const fullField = field.value === draftProse;
     if (fullField && (event.key === 'Backspace' || event.key === 'Delete') && isPlainKey(event)) {
       const deleted = deleteComposerChipKey(
-        prompt,
+        draftProse,
         field.selectionStart ?? 0,
         field.selectionEnd ?? 0,
         event.key,
@@ -1071,13 +1197,13 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         event.preventDefault();
         caretRef.current = { start: deleted.caret, end: deleted.caret };
         setPendingCaret(deleted.caret);
-        onChangePrompt(deleted.text);
+        onChangeProse(deleted.text);
         return;
       }
     }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
       event.preventDefault();
-      if (prompt.trim()) {
+      if (draftProse.trim() || hasBrowserContext) {
         const next = stashDraft(stashes, prompt, Date.now());
         setStashes(next.entries);
         setStashFileNotice(null);
@@ -1158,7 +1284,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     if (
       event.altKey &&
       event.key === 'ArrowUp' &&
-      !prompt.trim() &&
+      !draftProse.trim() &&
+      !hasBrowserContext &&
       attachments.length === 0 &&
       onEditLastQueued
     ) {
@@ -1168,15 +1295,22 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     }
     if (handleHistoryKey(event)) return;
 
-    if (event.key === 'Backspace' && !prompt && !composerValue && attachments.length > 0 && isPlainKey(event)) {
-      event.preventDefault();
-      onRemoveAttachment(attachments[attachments.length - 1].resourceId);
-      return;
+    if (event.key === 'Backspace' && !draftProse && !composerValue && isPlainKey(event)) {
+      if (browserContextItems.length > 0) {
+        event.preventDefault();
+        onChangePrompt(removeBrowserContextAt(prompt, browserContextItems.length - 1));
+        return;
+      }
+      if (attachments.length > 0) {
+        event.preventDefault();
+        onRemoveAttachment(attachments[attachments.length - 1].resourceId);
+        return;
+      }
     }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       if (isVoiceModeActive) {
-        if (!prompt.trim()) return;
+        if (!draftProse.trim() && !hasBrowserContext) return;
         deliverDraft('send');
         return;
       }
@@ -1184,7 +1318,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       resetPromptHistory();
       const keyAction = resolvePrimaryAction({
         running,
-        draftEmpty: !prompt.trim() && attachments.length === 0,
+        draftEmpty: !draftProse.trim() && !hasBrowserContext && attachments.length === 0,
         paused,
         steerSupported: Boolean(onSteer),
         defaultFollowUp,
@@ -1212,6 +1346,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         <div className="kite-composer-top-strip-wrap">
           <ChatApprovalCard
             approval={pendingApproval}
+            threadMode={threadMode}
             variant="docked"
             flushTop={changedFiles.length === 0}
             placement={approvalPlacement}
@@ -1322,6 +1457,13 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         }}
         onDrop={handleDrop}
       >
+        {/* Browser context pills */}
+        <BrowserContextPills
+          variant="composer"
+          items={browserContextItems}
+          onRemove={(index) => onChangePrompt(removeBrowserContextAt(prompt, index))}
+        />
+
         {/* Attachment chips */}
         <ComposerAttachments
           attachments={attachments}
@@ -1377,12 +1519,75 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             {t('sideLabel', { question: sideQuestion })}
           </p>
         ) : null}
+        {sideBusy ? (
+          <p className="chat-note-row" role="status">
+            Checking thread context...
+          </p>
+        ) : null}
+        {sideError ? (
+          <div
+            className="chat-note-row"
+            role="alert"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+              color: 'var(--danger-ink, var(--status-failed))',
+            }}
+          >
+            <span>{sideError}</span>
+            <button
+              type="button"
+              className="px-2"
+              style={{
+                height: 'var(--vl-control-sm)',
+                borderRadius: 'var(--control-radius)',
+              }}
+              onClick={() => setSideError(null)}
+            >
+              {t('dismiss')}
+            </button>
+          </div>
+        ) : null}
+        {sideAnswer ? (
+          <div
+            className="rounded-card px-2.5 py-2 mb-1.5 border border-[var(--block-stroke)]"
+            role="status"
+            aria-label="Ephemeral side answer"
+            style={{
+              background: 'var(--glass-field-bg, var(--chip-fill))',
+              display: 'flex',
+              alignItems: 'flex-start',
+              justifyContent: 'space-between',
+              gap: '8px',
+              fontSize: 'var(--text-caption, 12px)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <span style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{sideAnswer}</span>
+            <button
+              type="button"
+              className="px-2 shrink-0"
+              style={{
+                height: 'var(--vl-control-sm)',
+                borderRadius: 'var(--control-radius)',
+              }}
+              onClick={() => {
+                setSideQuestion(null);
+                setSideAnswer(null);
+              }}
+            >
+              {t('close')}
+            </button>
+          </div>
+        ) : null}
 
         {/* Textarea Input */}
-        {draftHasCitation(prompt) || draftHasMention(prompt) ? (
+        {draftHasCitation(draftProse) || draftHasMention(draftProse) ? (
           <CitationDraftEditor
-            prompt={prompt}
-            onChange={onChangePrompt}
+            prompt={draftProse}
+            onChange={onChangeProse}
             onKeyDown={onComposerKeyDown}
             onPaste={onComposerPaste}
             onCopy={onComposerCopy}
@@ -1411,8 +1616,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             onChange={(event) => {
               const rawStart = event.target.selectionStart ?? event.target.value.length;
               const rawEnd = event.target.selectionEnd ?? rawStart;
-              const start = showLiveSpeech ? Math.min(rawStart, prompt.length) : rawStart;
-              const end = showLiveSpeech ? Math.min(rawEnd, prompt.length) : rawEnd;
+              const start = showLiveSpeech ? Math.min(rawStart, draftProse.length) : rawStart;
+              const end = showLiveSpeech ? Math.min(rawEnd, draftProse.length) : rawEnd;
               caretRef.current = { start, end };
               setDraftCaret(start);
               commitComposerValue(event.target.value);
@@ -1421,8 +1626,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             onSelect={(event) => {
               const rawStart = event.currentTarget.selectionStart ?? 0;
               const rawEnd = event.currentTarget.selectionEnd ?? rawStart;
-              const start = showLiveSpeech ? Math.min(rawStart, prompt.length) : rawStart;
-              const end = showLiveSpeech ? Math.min(rawEnd, prompt.length) : rawEnd;
+              const start = showLiveSpeech ? Math.min(rawStart, draftProse.length) : rawStart;
+              const end = showLiveSpeech ? Math.min(rawEnd, draftProse.length) : rawEnd;
               caretRef.current = { start, end };
               setDraftCaret(start);
             }}
@@ -1452,7 +1657,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         {isVoiceModeActive ? (
           <VoiceModeFooterBar
             threadId={threadId}
-            hasDraftText={Boolean(prompt.trim())}
+            hasDraftText={Boolean(draftProse.trim() || hasBrowserContext)}
             onSendDraft={() => deliverDraft('send')}
             onEndSession={() => voice.stopSession()}
             startedAt={voice.startedAt}
@@ -1502,8 +1707,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               {/* Dictation Button */}
               <ComposerDictationButton
                 running={running}
-                prompt={prompt}
-                onChangePrompt={onChangePrompt}
+                prompt={draftProse}
+                onChangePrompt={onChangeProse}
                 voice={voice}
               />
 
@@ -1586,8 +1791,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               {/* Send / Interrupt / Queue / Steer / Resume */}
               <ComposerPrimaryActionButton
                 running={running}
-                prompt={prompt}
-                attachmentsCount={attachments.length}
+                prompt={draftProse}
+                attachmentsCount={attachments.length + browserContextItems.length}
                 paused={paused}
                 threadProvider={threadProvider}
                 followUpFlip={followUpFlip}

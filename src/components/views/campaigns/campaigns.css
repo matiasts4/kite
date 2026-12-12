@@ -232,7 +232,7 @@
 
 .campaigns-pipeline {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -485,12 +485,12 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: 48px 20px 20px;
 }
 
 .campaigns-modal {
   width: min(680px, 100%);
-  max-height: min(86vh, 760px);
+  max-height: min(calc(100vh - 72px), 760px);
   overflow-y: auto;
   border-radius: var(--dialog-radius, 14px);
   background: var(--glass-overlay-bg, var(--menu-plate));
@@ -507,6 +507,16 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+
+.campaigns-modal > .campaigns-modal__header {
+  position: sticky;
+  top: -18px;
+  z-index: 3;
+  background: var(--menu-plate, var(--pane));
+  margin: -18px -18px 0;
+  padding: 14px 18px 10px;
+  border-bottom: 1px solid var(--vl-stroke);
 }
 
 .campaigns-form-grid {
@@ -669,6 +679,9 @@
   color: var(--text-secondary);
   padding: 0 8px;
   font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   cursor: pointer;
 }
 
@@ -676,4 +689,75 @@
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--text-primary);
+}
+
+.campaigns-hero-card__goal {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.campaigns-digest-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.campaigns-advanced-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.campaigns-advanced-toggle {
+  align-self: flex-start;
+}
+
+.campaigns-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--vl-stroke);
+  background: color-mix(in srgb, var(--text-primary) 2%, transparent);
+}
+
+.campaigns-field--grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.campaigns-refinement-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.campaigns-refinement-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--vl-stroke);
+  background: color-mix(in srgb, var(--text-primary) 2%, transparent);
+}
+
+.campaigns-refinement-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.campaigns-refinement-findings {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }

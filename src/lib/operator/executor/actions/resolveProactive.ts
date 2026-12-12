@@ -535,6 +535,7 @@ async function handleAnswerNeedsYou(
 
   const requiresSensitiveConfirmation =
     freshItem.gateKind === 'live_tool_approval' ||
+    freshItem.gateKind === 'campaign_launch_approval' ||
     sensitiveModules.length > 0 ||
     isSensitiveApprovalItem(freshItem);
 
@@ -545,7 +546,10 @@ async function handleAnswerNeedsYou(
   ) {
     const modList =
       sensitiveModules.length > 0 ? sensitiveModules.join(', ') : 'un módulo sensible';
-    const summaryEs = `Esta aprobación modifica ${modList} ("${cleanTitle(freshItem.title)}"). ¿Confirmas que la apruebe?`;
+    const summaryEs =
+      freshItem.gateKind === 'campaign_launch_approval'
+        ? `Iniciar la campaña "${cleanTitle(freshItem.title)}" consumirá cuota de construcción. ¿Confirmas que la apruebe?`
+        : `Esta aprobación modifica ${modList} ("${cleanTitle(freshItem.title)}"). ¿Confirmas que la apruebe?`;
     return {
       actionIdx,
       type: 'resolve_proactive_item',
@@ -558,6 +562,7 @@ async function handleAnswerNeedsYou(
         agentId: chosen.agentId,
         itemId: freshItem.id,
         gateKind: freshItem.gateKind ?? null,
+        ...(freshItem.linkedCampaignId ? { linkedCampaignId: freshItem.linkedCampaignId } : {}),
         sensitiveModules,
         targetPaths: freshItem.targetPaths ?? [],
         optionId: selection.optionId ?? null,

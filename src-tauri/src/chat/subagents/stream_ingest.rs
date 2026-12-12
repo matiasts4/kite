@@ -282,37 +282,60 @@ pub fn ingest_nested_subagent_frame(
 
 pub fn build_subagent_detail(thread_id: &str, subagent_id: &str) -> Option<Value> {
     crate::persist::hydrate_thread(thread_id);
+    if subagent_id != thread_id {
+        crate::persist::hydrate_thread(subagent_id);
+    }
     let (mut run, child_tid, uri, initial_prompt) = {
         let all_threads = threads().lock().unwrap();
-        let parent = all_threads
+        let parent_run = all_threads
             .iter()
-            .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))?;
-        let run = parent
-            .get("subagentRuns")
-            .and_then(Value::as_array)
-            .and_then(|runs| {
-                runs.iter().find(|r| {
-                    r.get("subagentId").and_then(Value::as_str) == Some(subagent_id)
-                        || r.get("parentToolCallId").and_then(Value::as_str) == Some(subagent_id)
-                        || r.get("childThreadId").and_then(Value::as_str) == Some(subagent_id)
-                })
-            })
-            .cloned()?;
-        let child_tid = run
-            .get("childThreadId")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let uri = run
-            .get("transcriptUri")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        let initial_prompt = run
-            .get("prompt")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        (run, child_tid, uri, initial_prompt)
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))
+            .and_then(|parent| {
+                parent
+                    .get("subagentRuns")
+                    .and_then(Value::as_array)
+                    .and_then(|runs| {
+                        runs.iter().find(|r| {
+                            r.get("subagentId").and_then(Value::as_str) == Some(subagent_id)
+                                || r.get("parentToolCallId").and_then(Value::as_str)
+                                    == Some(subagent_id)
+                                || r.get("childThreadId").and_then(Value::as_str)
+                                    == Some(subagent_id)
+                        })
+                    })
+                    .cloned()
+            });
+
+        if let Some(run) = parent_run {
+            let child_tid = run
+                .get("childThreadId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let uri = run
+                .get("transcriptUri")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let initial_prompt = run
+                .get("prompt")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            (run, child_tid, uri, initial_prompt)
+        } else {
+            let child = all_threads.iter().find(|t| {
+                let tid = t.get("id").and_then(Value::as_str);
+                (tid == Some(subagent_id) || tid == Some(thread_id))
+                    && is_standalone_subagent_thread(t)
+            })?;
+            let cid = child.get("id").and_then(Value::as_str)?.to_string();
+            let run = build_standalone_subagent_run(child);
+            let initial_prompt = run
+                .get("prompt")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            (run, Some(cid), None, initial_prompt)
+        }
     };
 
     if let Some(ref cid) = child_tid {

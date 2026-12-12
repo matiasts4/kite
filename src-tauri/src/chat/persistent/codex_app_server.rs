@@ -602,7 +602,11 @@ pub fn codex_rpc_error_reply(id: &Value, code: i64, message: &str) -> Result<Str
 #[allow(dead_code)]
 pub fn codex_approval_reply(id: &Value, decision: &str) -> Result<String, String> {
     let mapped = match decision.trim().to_ascii_lowercase().as_str() {
-        "allowonce" | "allow_once" | "accept" => "accept",
+        "allowonce"
+        | "allow_once"
+        | "accept"
+        | "allowriskycommandsforsession"
+        | "allow_risky_commands_for_session" => "accept",
         "allowforsession" | "allow_for_session" | "alwaysallow" | "always_allow"
         | "acceptforsession" | "accept_for_session" => "acceptForSession",
         "deny" | "decline" => "decline",
@@ -2256,6 +2260,13 @@ JSON-RPC Requests:
         assert_eq!(reply_str["id"], json!("42"));
         assert!(reply_str["id"].is_string());
         assert_eq!(reply_str["result"]["decision"], "acceptForSession");
+
+        let reply_risky: Value = serde_json::from_str(
+            &codex_approval_reply(&json!(43), "allowRiskyCommandsForSession").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(reply_risky["id"], json!(43));
+        assert_eq!(reply_risky["result"]["decision"], "accept");
 
         let input_reply: Value = serde_json::from_str(
             &codex_user_input_reply(&json!("q-7"), json!({ "q1": { "answers": ["yes"] } }))

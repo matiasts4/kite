@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo, useCallback } from 'react';
 import {
   type SystemMetricsSnapshot,
   formatBytes,
@@ -14,7 +14,7 @@ import {
   SearchIcon,
   TerminalIcon,
 } from '../../titlebar/TopbarPopoverIcons';
-import { translate, useMessages } from '../../../lib/i18n';
+import { useMessages } from '../../../lib/i18n';
 import { rightDockChromeMessages } from '../../../lib/i18n/messages/rightDockChrome';
 
 export interface MemoryProcessTabProps {
@@ -30,22 +30,35 @@ export interface MemoryProcessTabProps {
   setExpandedSections: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
 }
 
-function resolveWorkspaceName(workspaceId?: string | null): string {
-  if (!workspaceId) return translate(rightDockChromeMessages, 'generalWorkspaceFallback');
+function readCachedWorkspaceNameMap(): Record<string, string> {
+  const map: Record<string, string> = {};
+  if (typeof window === 'undefined') return map;
   try {
-    const raw = typeof window !== 'undefined'
-      ? (localStorage.getItem('kite.cached_workspaces'))
-      : null;
+    const raw = localStorage.getItem('kite.cached_workspaces');
     if (raw) {
       const list = JSON.parse(raw);
       if (Array.isArray(list)) {
-        const found = list.find((w: any) => w.id === workspaceId);
-        if (found?.displayName) return found.displayName;
+        for (const w of list) {
+          if (w && typeof w.id === 'string' && typeof w.displayName === 'string' && w.displayName) {
+            map[w.id] = w.displayName;
+          }
+        }
       }
     }
   } catch (err) {
     console.warn('[MemoryProcessTab] Failed to resolve cached workspace name:', err);
   }
+  return map;
+}
+
+function resolveWorkspaceNameFromMap(
+  workspaceId: string | null | undefined,
+  cachedWorkspaceNames: Record<string, string>,
+  fallbackLabel: string,
+): string {
+  if (!workspaceId) return fallbackLabel;
+  const cached = cachedWorkspaceNames[workspaceId];
+  if (cached) return cached;
   if (workspaceId.includes('\\') || workspaceId.includes('/')) {
     const parts = workspaceId.split(/[\/\\]/).filter(Boolean);
     if (parts.length > 0) return parts[parts.length - 1];
@@ -82,6 +95,13 @@ export const MemoryProcessTab: React.FC<MemoryProcessTabProps> = React.memo(({
   setExpandedSections,
 }) => {
   const { t } = useMessages(rightDockChromeMessages);
+  const fallbackWorkspaceLabel = t('generalWorkspaceFallback');
+  const cachedWorkspaceNames = useMemo(() => readCachedWorkspaceNameMap(), [snapshot]);
+  const resolveWorkspaceName = useCallback(
+    (workspaceId?: string | null) =>
+      resolveWorkspaceNameFromMap(workspaceId, cachedWorkspaceNames, fallbackWorkspaceLabel),
+    [cachedWorkspaceNames, fallbackWorkspaceLabel],
+  );
 
   const toggleSection = (id: string) => {
     setExpandedSections((prev) => ({ ...prev, [id]: !prev[id] }));

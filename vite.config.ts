@@ -6,7 +6,11 @@ import react from '@vitejs/plugin-react';
 
 function resolveFsAllowRoots(): string[] {
   const cwd = process.cwd();
-  const roots = new Set<string>([searchForWorkspaceRoot(cwd), cwd]);
+  const roots = new Set<string>([
+    searchForWorkspaceRoot(cwd),
+    cwd,
+    path.resolve(cwd, '../canto-ui'),
+  ]);
   try {
     const nmReal = fs.realpathSync(path.join(cwd, 'node_modules'));
     roots.add(nmReal);
@@ -95,6 +99,9 @@ function stripUnusedShikiPlugin(): Plugin {
 export default defineConfig(({ command, mode }) => ({
   plugins: [react(), ...(command === 'build' ? [stripUnusedShikiPlugin()] : [])],
   clearScreen: false,
+  resolve: {
+    dedupe: ['react', 'react-dom', 'motion'],
+  },
   worker: {
     format: 'es',
     plugins: () => (command === 'build' ? [stripUnusedShikiPlugin()] : []),
@@ -148,6 +155,15 @@ export default defineConfig(({ command, mode }) => ({
           if (id.includes('vite/preload-helper') || id.includes('commonjsHelpers')) {
             return 'vendor-runtime';
           }
+          const lazyPixelPackMatch = id.match(
+            /[\\/]pixel-packs[\\/](?:packs[\\/])?(?!core\.|pack\.|index\.|types\.|canvas\.|registry\.)([a-z0-9-]+)\.(?:js|mjs|cjs|ts)$/i,
+          );
+          if (lazyPixelPackMatch) {
+            return `pixel-pack-${lazyPixelPackMatch[1].toLowerCase()}`;
+          }
+          if (id.includes('@canto-ui') || /[\\/]canto-ui[\\/]packages[\\/]/.test(id)) {
+            return 'vendor-canto';
+          }
           if (!id.includes('node_modules')) return;
           if (id.includes('@xterm')) {
             return 'vendor-xterm';
@@ -169,6 +185,11 @@ export default defineConfig(({ command, mode }) => ({
   test: {
     globals: true,
     environment: 'jsdom',
+    server: {
+      deps: {
+        inline: [/@canto-ui/, /@base-ui/],
+      },
+    },
     environmentMatchGlobs: [
       ['src/lib/operator/planner/**/*.test.ts', 'node'],
       ['src/lib/operator/providers/resolvePlanner.test.ts', 'node'],

@@ -146,23 +146,23 @@ pub fn is_agent_core_name(name: &str) -> bool {
 pub fn infer_process_label(name: &str) -> &'static str {
     let lower = name.to_lowercase();
     if lower.contains("engram") {
-        "Servidor MCP (engram)"
+        "MCP Server (engram)"
     } else if lower.contains("codegraph") {
-        "Servidor MCP (codegraph)"
+        "MCP Server (codegraph)"
     } else if lower.contains("headroom") {
-        "Servidor MCP (headroom)"
+        "MCP Server (headroom)"
     } else if lower.contains("symdex") || lower.contains("uvx") {
-        "Servidor MCP (symdex)"
+        "MCP Server (symdex)"
     } else if lower.contains("rustc") {
-        "Compilador Rust (rustc)"
+        "Rust Compiler (rustc)"
     } else if lower.contains("cargo") {
-        "Gestor de paquetes Cargo"
+        "Cargo Package Manager"
     } else if lower.contains("powershell") {
         "PowerShell Shell"
     } else if lower.contains("cmd") {
-        "CMD Símbolo del Sistema"
+        "Command Prompt (CMD)"
     } else if lower.contains("conhost") {
-        "Host de consola Windows (ConPTY)"
+        "Windows Console Host (ConPTY)"
     } else if lower.contains("agy") {
         "Antigravity CLI Agent"
     } else if lower.contains("claude") {
@@ -174,19 +174,19 @@ pub fn infer_process_label(name: &str) -> &'static str {
     } else if lower.contains("gemini") {
         "Gemini Agent CLI"
     } else if lower.contains("python") {
-        "Herramienta / Servidor MCP (Python)"
+        "MCP Tool / Server (Python)"
     } else if lower.contains("node") {
-        "Node.js Runtime / Herramienta MCP"
+        "Node.js Runtime / MCP Tool"
     } else if lower.contains("git") {
-        "Control de versiones Git"
+        "Git Version Control"
     } else if lower.contains("esbuild") || lower.contains("vite") || lower.contains("webpack") {
         "Bundler / Dev Server"
     } else if lower.contains("msedgewebview2") || lower.contains("webview") {
-        "Motor UI (WebView2)"
+        "UI Engine (WebView2)"
     } else if lower.contains("kite") {
-        "Núcleo Kite Code (Tauri Host)"
+        "Kite Code Core (Tauri Host)"
     } else {
-        "Subproceso PTY / Agente"
+        "PTY / Agent Subprocess"
     }
 }
 

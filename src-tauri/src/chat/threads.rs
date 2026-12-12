@@ -779,6 +779,14 @@ pub fn configure_thread(thread_id: &str, patch: &Value) -> Value {
         }
         thread["provider"] = json!(provider);
         thread["mode"] = json!(mode);
+        let clear_risky_bypass = fresh_context || mode != "fullAccess";
+        if clear_risky_bypass
+            && thread
+                .get("riskyCommandsApproved")
+                .is_some_and(|v| !v.is_null())
+        {
+            thread["riskyCommandsApproved"] = Value::Null;
+        }
         if let Some(queue) = patch.get("queuedRuns").and_then(|value| value.as_array()) {
             let rows: Vec<Value> = queue
                 .iter()
@@ -810,20 +818,49 @@ pub fn configure_thread(thread_id: &str, patch: &Value) -> Value {
                 .collect();
             thread["queuedRuns"] = Value::Array(rows);
         }
+        let mut switched_workspace = false;
         if let Some(ws) = patch.get("workspaceId") {
-            thread["workspaceId"] = if ws.is_null() {
+            let next_ws = if ws.is_null() {
                 Value::Null
             } else if let Some(ws_str) = ws.as_str() {
-                if ws_str.is_empty() { Value::Null } else { json!(ws_str) }
+                let trimmed = ws_str.trim();
+                if trimmed.is_empty() { Value::Null } else { json!(trimmed) }
             } else {
                 ws.clone()
             };
+            let prev_ws = thread
+                .get("workspaceId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let next_ws_opt = next_ws
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            if prev_ws != next_ws_opt {
+                switched_workspace = true;
+                thread["workspaceId"] = next_ws;
+                let is_worktree = thread
+                    .get("worktreePath")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty());
+                if !is_worktree {
+                    thread["workingDirectory"] = Value::Null;
+                }
+                thread["providerSessionId"] = Value::Null;
+            }
         }
         let updated_provider = thread["provider"].as_str().unwrap_or("antigravity").to_string();
         touch(thread);
         let cloned = thread.clone();
         drop(items);
-        if fresh_context || switched_provider {
+        if clear_risky_bypass {
+            crate::chat::runtime::pipeline::clear_thread_risky_commands_approval_ram(thread_id);
+        }
+        if fresh_context || switched_provider || switched_workspace {
             if let Ok(mut manager) = crate::chat::runtime::session_manager().lock() {
                 manager.invalidate_session(thread_id);
             }
@@ -1345,6 +1382,7 @@ pub fn summary_of(thread: &Value) -> Option<Value> {
         "id": thread_id,
         "revision": thread.get("revision").cloned().unwrap_or(Value::Null),
         "profileId": thread.get("profileId").cloned().unwrap_or(Value::Null),
+        "routineId": thread.get("routineId").cloned().unwrap_or(Value::Null),
         "title": display_title,
         "titleOrigin": thread.get("titleOrigin").cloned().unwrap_or(Value::Null),
         "provider": thread.get("provider").cloned().unwrap_or(json!("antigravity")),
@@ -2732,5 +2770,85 @@ mod rewind {
             .lock()
             .unwrap()
             .retain(|r| r.get("id").and_then(Value::as_str) != Some(rid.as_str()));
+    }
+
+    #[test]
+    fn summary_of_preserves_routine_id_and_null_for_manual_chats() {
+        let aid = format!("agent-sum-{}", uuid::Uuid::new_v4().simple());
+        let manual_tid = format!("manual-sum-{}", uuid::Uuid::new_v4().simple());
+        let routine_tid = format!("routine-sum-{}", uuid::Uuid::new_v4().simple());
+        let rid = format!("r-sum-{}", uuid::Uuid::new_v4().simple());
+        let _cleanup_manual = RemoveThread(manual_tid.clone());
+        let _cleanup_routine = RemoveThread(routine_tid.clone());
+
+        let manual = blank_thread(&manual_tid, Some(&aid), "Direct Chat", "antigravity", None);
+        let mut routine = blank_thread(&routine_tid, Some(&aid), "Routine Run", "antigravity", None);
+        routine["routineId"] = json!(rid);
+
+        replace_thread(&manual);
+        replace_thread(&routine);
+
+        let manual_summary = summary_of(&manual).expect("manual summary");
+        let routine_summary = summary_of(&routine).expect("routine summary");
+        assert_eq!(manual_summary["routineId"], Value::Null);
+        assert_eq!(routine_summary["routineId"], json!(rid));
+
+        let hist = history(Some(&aid));
+        let rows = hist["summaries"].as_array().expect("summaries array");
+        let listed_manual = rows
+            .iter()
+            .find(|r| r.get("id").and_then(Value::as_str) == Some(manual_tid.as_str()))
+            .expect("manual listed");
+        let listed_routine = rows
+            .iter()
+            .find(|r| r.get("id").and_then(Value::as_str) == Some(routine_tid.as_str()))
+            .expect("routine listed");
+        assert_eq!(listed_manual["routineId"], Value::Null);
+        assert_eq!(listed_routine["routineId"], json!(rid));
+    }
+
+    #[test]
+    fn configure_thread_workspace_switch_clears_stale_cwd_and_invalidates_warm_session() {
+        let tid = format!("ws-switch-{}", uuid::Uuid::new_v4().simple());
+        let _cleanup = RemoveThread(tid.clone());
+
+        let mut thread = blank_thread(&tid, None, "Workspace Switch Test", "antigravity", Some("ws-old"));
+        thread["workingDirectory"] = json!("C:/old-repo");
+        thread["providerSessionId"] = json!("provider-sess-old");
+        replace_thread(&thread);
+
+        {
+            let mut mgr = crate::chat::runtime::session_manager().lock().unwrap();
+            let spec = crate::chat::session::SessionSpec {
+                thread_id: tid.clone(),
+                driver: "antigravity".to_string(),
+                connection_id: None,
+                working_directory: Some("C:/old-repo".to_string()),
+                mode: crate::chat::session::SessionMode::Persistent,
+                recipe: None,
+                resume_handle: Some("provider-sess-old".to_string()),
+                extra_env: Vec::new(),
+            };
+            let transport = Box::new(
+                crate::chat::session::ScriptedTransport::new()
+                    .with_resume_handle("provider-sess-old"),
+            );
+            mgr.attach(spec, transport).unwrap();
+            mgr.start(&tid).unwrap();
+            assert!(mgr.status(&tid).is_some());
+        }
+
+        let updated = configure_thread(&tid, &json!({ "workspaceId": "ws-new" }));
+        assert_eq!(updated["workspaceId"], json!("ws-new"));
+        assert_eq!(updated["workingDirectory"], Value::Null);
+        assert_eq!(updated["providerSessionId"], Value::Null);
+        assert!(
+            crate::chat::runtime::session_manager()
+                .lock()
+                .unwrap()
+                .status(&tid)
+                .is_none(),
+            "switching workspaceId must invalidate warm persistent session"
+        );
     }
 }

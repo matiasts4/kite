@@ -4,7 +4,9 @@ use crate::agent_mind::skills::{
     resolve_skill_file,
 };
 use crate::agent_mind::types::{
-    AgentMindError, TextRecord, MEMORY_BYTE_LIMIT, MEMORY_CHAR_BUDGET, USER_CHAR_BUDGET,
+    AgentMindError, CompiledAgentEnvelope, PromptFootprint, PromptSectionFootprint, TextRecord,
+    MAX_INLINE_SKILL_CHARS, MEMORY_BYTE_LIMIT, MEMORY_CHAR_BUDGET, PROMPT_MEMORY_DISPLAY_BUDGET,
+    PROMPT_USER_DISPLAY_BUDGET, SKILL_INDEX_DESC_MAX_CHARS, USER_CHAR_BUDGET,
 };
 use crate::agent_mind::utils::{
     agents_root, empty_revision, ensure_agent_id, get_agent_home_dir,
@@ -12,10 +14,12 @@ use crate::agent_mind::utils::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 pub(crate) fn clamp_memory_budget(configured: Option<i64>) -> usize {
     match configured {
@@ -309,6 +313,14 @@ pub(crate) fn write_agent_memory_at_with_budget(
             ));
         }
     }
+    let scan = kite_ctx::scan_and_sanitize_memory_text(text);
+    if scan.blocked {
+        return Err(AgentMindError::new(
+            "agent_data_unsafe",
+            "Memory edit blocked by security scan (prompt injection or exfiltration pattern).",
+        ));
+    }
+    let safe_text = scan.sanitized_text;
     if target == "memory" {
         let _ = crate::agent_mind::home::sync_memory_files_at(root, agent_id);
     }
@@ -325,7 +337,7 @@ pub(crate) fn write_agent_memory_at_with_budget(
     };
     revision_matches(&revision_path, expected_revision)?;
     prepare_file(root, &path)?;
-    fs::write(&path, text).map_err(|_| {
+    fs::write(&path, safe_text.as_bytes()).map_err(|_| {
         AgentMindError::new(
             "agent_data_failed",
             "Kite could not store this agent data.",
@@ -334,7 +346,7 @@ pub(crate) fn write_agent_memory_at_with_budget(
     if target == "memory" {
         let md_path = crate::agent_mind::home::memory_markdown_path(root, agent_id);
         prepare_file(root, &md_path)?;
-        fs::write(&md_path, text).map_err(|_| {
+        fs::write(&md_path, safe_text.as_bytes()).map_err(|_| {
             AgentMindError::new(
                 "agent_data_failed",
                 "Kite could not store MEMORY.md.",
@@ -345,6 +357,80 @@ pub(crate) fn write_agent_memory_at_with_budget(
     load_agent_mind_at(root, agent_id)
 }
 
+pub enum AgentMemoryWriteOutcome {
+    Committed(Value),
+    Staged(crate::agent_mind::pending_writes::PendingMindWrite),
+}
+
+pub fn write_agent_memory_from_agent_at(
+    root: &Path,
+    agent_id: &str,
+    target: &str,
+    append_text: &str,
+    expected_revision: Option<&str>,
+) -> Result<AgentMemoryWriteOutcome, AgentMindError> {
+    ensure_agent_id(agent_id)?;
+    if target != "memory" && target != "user" {
+        return Err(AgentMindError::new(
+            "agent_data_failed",
+            "That memory target is not available.",
+        ));
+    }
+    let scan = kite_ctx::scan_and_sanitize_memory_text(append_text);
+    if scan.blocked {
+        return Err(AgentMindError::new(
+            "agent_data_unsafe",
+            "Memory edit blocked by security scan (prompt injection or exfiltration pattern).",
+        ));
+    }
+    let clean_append = scan.sanitized_text.trim().to_string();
+    if clean_append.is_empty() {
+        return Err(AgentMindError::new(
+            "agent_data_failed",
+            "Memory content cannot be empty.",
+        ));
+    }
+    let mind = load_agent_mind_at(root, agent_id)?;
+    let current = if target == "user" {
+        mind.get("user").and_then(Value::as_str).unwrap_or("")
+    } else {
+        mind.get("memory").and_then(Value::as_str).unwrap_or("")
+    };
+    let updated = if current.trim().is_empty() {
+        clean_append.clone()
+    } else {
+        format!("{}\n{}", current.trim_end(), clean_append)
+    };
+    let requires_approval = crate::persist::stores_initialized()
+        && crate::agents::load_agent_autonomy_config(agent_id).memory_write_approval == Some(true);
+    if requires_approval {
+        let staged = crate::agent_mind::pending_writes::stage_pending_write_at(
+            root,
+            agent_id,
+            crate::agent_mind::pending_writes::NewPendingMindWrite {
+                target_kind: target.to_string(),
+                target_id: target.to_string(),
+                action: "append".to_string(),
+                summary: format!("Add {target} note: {}", clean_append.chars().take(80).collect::<String>()),
+                diff_preview: format!("+ {clean_append}"),
+                proposed_content: updated,
+                origin: "agent".to_string(),
+                reason: Some("memoryWriteApproval is enabled for this agent".to_string()),
+            },
+        )?;
+        return Ok(AgentMemoryWriteOutcome::Staged(staged));
+    }
+    let saved = write_agent_memory_at_with_budget(
+        root,
+        agent_id,
+        target,
+        &updated,
+        "structured",
+        expected_revision,
+        None,
+    )?;
+    Ok(AgentMemoryWriteOutcome::Committed(saved))
+}
 
 /// One skill as it appears in an instruction document.
 pub(crate) struct InstructionSkill<'a> {
@@ -355,6 +441,9 @@ pub(crate) struct InstructionSkill<'a> {
     pub(crate) description: &'a str,
     pub(crate) body: Option<&'a str>,
     pub(crate) context_mode: Option<&'a str>,
+    pub(crate) always_inline: bool,
+    pub(crate) locked: bool,
+    pub(crate) uses: u64,
 }
 
 /// The recipe fields an instruction document is built from.
@@ -498,7 +587,7 @@ pub fn render_proactive_initiative_contract(posture: &str) -> String {
 - **Active Posture**: `{normalized}`
 {posture_behavior}
 - **Silent Heartbeat (`HEARTBEAT_OK`)**: During background checks, scheduled routines, or look-arounds, if everything is healthy and nothing actionable is found, respond **solely** with `HEARTBEAT_OK` (no filler prose).
-- **Structured Suggestions (`:::suggestion` & `kite_agent_suggest`)**: Surface safe proactive improvements, open task completions, or hygiene proposals via `kite_agent_suggest` or by emitting a `:::suggestion` block so Kite extracts and tracks them (write `title`, `why`, and `ask` in the builder's language; keep technical identifiers and paths exact):
+- **Structured Suggestions (`:::suggestion` & `kite_agent_suggest`)**: Surface safe proactive improvements, open task completions, or hygiene proposals via `kite_agent_suggest` or by emitting a `:::suggestion` block so Kite extracts and tracks them, and maintain proposal integrity with `kite_agent_suggest` (`list`, `update`, `resolve`, `delete` without polluting user `dismissed_titles`) whenever pending proposals become stale, superseded, or completed (write `title`, `why`, and `ask` in the builder's language; keep technical identifiers and paths exact):
 ```markdown
 :::suggestion
 {{\"title\": \"Short actionable title\", \"why\": \"Concrete evidence observed\", \"ask\": \"Prompt to execute if accepted\", \"link\": \"optional/relative/path\"}}
@@ -602,8 +691,29 @@ fn render_autonomy_macro_policy_section(agent_id: &str) -> String {
     }
     out.push_str(&format!("- **Authorized Places**: {places_summary}\n"));
     out.push_str(
-        "- **Macro-Approval Rule**: Reserve `Needs You` (`kite_agent_items`) ONLY for **macro decisions** (major feature proposals, architectural forks, Focus Charters, destructive/push gates, or genuinely missing external prerequisites like an unauthorized repo Place). Never interrupt the builder for small tactical steps, routine tool calls, or asking permission again to delegate/coordinate with teammates or subagents once a proposal has been approved or when `fullAccess` / allowed tool policies apply.\n\n",
+        "- **Macro-Approval Rule**: Reserve `Needs You` (`kite_agent_items`) ONLY for **macro decisions** (major feature proposals, architectural forks, Focus Charters, destructive/push gates, or genuinely missing external prerequisites like an unauthorized repo Place). Never interrupt the builder for small tactical steps, routine tool calls, or asking permission again to delegate/coordinate with teammates or subagents once a proposal has been approved or when `fullAccess` / allowed tool policies apply.\n",
     );
+    out.push_str(
+        "- **High-Signal Suggestions & Behavior-First Summaries (`kite_agent_suggest`)**: Default to silence (`HEARTBEAT_OK`) in routines when nothing material crosses your role's action bar—never emit granular nitpicks, style tweaks, or insignificant churn (max 1–2 high-signal proposals per run, 5 active pending max). Write `title` and `summary` in plain, behavior-focused language (what improves for the builder, with NO raw file paths or code internals); place technical evidence, affected modules/paths, and constraints in `technical_details` and the full technical specification in `ask`.\n",
+    );
+    if allowed_families.contains(&"campaign") {
+        out.push_str(
+            "- **Campaign Autonomy (`kite_campaign`)**: You can autonomously create, modify, or roadmap-draft Evolution Campaigns via `kite_campaign` (`create`, `update`, `upsert_focus`, `draft_from_roadmap`) instead of asking the builder to fill UI forms, and use `kite_campaign(action=\"request_launch\")` to emit a 1-click macro `Needs You` launch approval card before spending build quota (or start directly when already authorized).\n",
+        );
+        out.push_str(
+            "- **Continuous Evolution & 2-Tier Orchestration**:\n",
+        );
+        out.push_str(
+            "  - **Iterative Refinement**: Evolution cycles run in isolated worktrees via `kite_campaign` (`maxRefinementPasses`, default `3`), iterating automatically on `REFINE` feedback until an independent verifier approves the professional quality bar.\n",
+        );
+        out.push_str(
+            "  - **Swarm-First Execution**: Inside an Evolution cycle, orchestrate `kite_swarm` (La Manada roles `tracker`/`architect`/`hunter`/`frontend`/`backend`/`tester`/`sentinel`/`scout`) in the isolated worktree (1 owner, 1 branch, 0 chatter).\n",
+        );
+        out.push_str(
+            "  - **Bounded 1-Hop Teammate Consultation**: Use `kite_teammate(action=\"delegate\", wait=true)` strictly for 1-hop domain/priority consultations with roster specialists (`Product Owner`, `Workspace Chief of Staff`); never form nested teammate loops or co-edit code across persistent teammates.\n",
+        );
+    }
+    out.push('\n');
     out
 }
 
@@ -638,7 +748,7 @@ pub(crate) fn instruction_document(source: &InstructionSource<'_>) -> String {
     doc.push_str("## Proposal & Builder Language\n\n");
     doc.push_str(&format!("- **Builder Language**: `{builder_lang}`\n"));
     doc.push_str(&format!(
-        "- Write ALL user-facing chat replies, Work Items / `Needs You` (`kite_agent_items`: `title`, `description`, `question`, `options[].label`, `options[].description`), Look-Around suggestions (`kite_agent_suggest`: `title`, `why`, `ask`), and Evolution Campaign proposals (`title`, `summary`, `why`) in **{builder_lang}**.\n"
+        "- Write ALL user-facing chat replies, Work Items / `Needs You` (`kite_agent_items`: `title`, `description`, `question`, `options[].label`, `options[].description`), Look-Around suggestions (`kite_agent_suggest`: `title`, `summary`, `why`, `ask`), and Evolution Campaign proposals (`title`, `summary`, `why`) in **{builder_lang}**.\n"
     ));
     doc.push_str("- Keep source code, symbol identifiers, file paths, and clean-room technical ODD specs in English.\n\n");
 
@@ -646,39 +756,93 @@ pub(crate) fn instruction_document(source: &InstructionSource<'_>) -> String {
     let posture = resolve_effective_proactive_posture(source.agent_id);
     doc.push_str(&render_proactive_initiative_contract(&posture));
 
-    if !source.memory.trim().is_empty() {
-        doc.push_str("## Long-Term Memory (memory.txt)\n\n");
-        doc.push_str(source.memory.trim());
-        doc.push_str("\n\n");
-    }
-    if !source.user.trim().is_empty() {
-        doc.push_str("## Builder Context & Preferences (user.txt)\n\n");
-        doc.push_str(source.user.trim());
-        doc.push_str("\n\n");
+    let mem_trimmed = source.memory.trim();
+    let usr_trimmed = source.user.trim();
+    if !mem_trimmed.is_empty() || !usr_trimmed.is_empty() {
+        let mem_chars = mem_trimmed.chars().count();
+        let usr_chars = usr_trimmed.chars().count();
+        let fenced = kite_ctx::wrap_memory_context(&[
+            kite_ctx::MemoryFenceBlock {
+                label: "MEMORY (Agent Notes)",
+                used_chars: mem_chars,
+                budget_chars: Some(PROMPT_MEMORY_DISPLAY_BUDGET),
+                body: mem_trimmed,
+            },
+            kite_ctx::MemoryFenceBlock {
+                label: "USER (Builder Profile)",
+                used_chars: usr_chars,
+                budget_chars: Some(PROMPT_USER_DISPLAY_BUDGET),
+                body: usr_trimmed,
+            },
+        ]);
+        doc.push_str(&fenced);
     }
     if !source.skills.is_empty() {
-        doc.push_str("## Learned Skills\n\n");
+        doc.push_str("## Available Skills (Progressive Disclosure)\n\n");
+        doc.push_str(
+            "Load full instructions on demand via `kite_skill(action=\"view\", id=\"<id>\")` instead of guessing:\n\n",
+        );
+        let mut inline_blocks: Vec<String> = Vec::new();
         for skill in source.skills {
             match skill.name {
                 Some(name) => {
-                    doc.push_str(&format!("### {name} (`{}`)\n", skill.id));
+                    let mut badges = Vec::new();
                     if skill.context_mode == Some("fork") {
-                        doc.push_str("Context: `fork` (run in an isolated subagent context).\n\n");
+                        badges.push("context: fork".to_string());
                     }
-                    if !skill.description.is_empty() {
-                        doc.push_str(&format!("{}\n\n", skill.description));
+                    if skill.uses > 0 {
+                        badges.push(format!("uses: {}", skill.uses));
                     }
-                    if let Some(body) = skill.body.filter(|body| !body.is_empty()) {
-                        doc.push_str("```markdown\n");
-                        doc.push_str(body);
-                        doc.push_str("\n```\n\n");
+                    if skill.always_inline {
+                        badges.push("always_inline".to_string());
+                    }
+                    if skill.locked {
+                        badges.push("locked".to_string());
+                    }
+                    let badge_str = if badges.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" [{}]", badges.join(", "))
+                    };
+                    let desc_clean = skill.description.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let desc_clipped = clip_single_line(&desc_clean, SKILL_INDEX_DESC_MAX_CHARS);
+                    if desc_clipped.is_empty() {
+                        doc.push_str(&format!("- **{name}** (`{}`){badge_str}\n", skill.id));
+                    } else {
+                        doc.push_str(&format!(
+                            "- **{name}** (`{}`){badge_str} — {desc_clipped}\n",
+                            skill.id
+                        ));
+                    }
+                    if skill.always_inline {
+                        if let Some(body) = skill.body.filter(|b| !b.trim().is_empty()) {
+                            let clipped_body: String = body.trim().chars().take(MAX_INLINE_SKILL_CHARS).collect();
+                            inline_blocks.push(format!(
+                                "### {name} (`{}`)\n\n```markdown\n{clipped_body}\n```\n\n",
+                                skill.id
+                            ));
+                        }
                     }
                 }
-                None => doc.push_str(&format!("- `{}`\n\n", skill.id)),
+                None => doc.push_str(&format!("- `{}`\n", skill.id)),
             }
+        }
+        doc.push('\n');
+        for block in inline_blocks {
+            doc.push_str(&block);
         }
     }
     doc
+}
+
+fn clip_single_line(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
 
 /// A skill summary plus the body read from the agent home or linked skill root.
@@ -688,6 +852,9 @@ struct SkillRecord {
     description: String,
     body: Option<String>,
     context_mode: String,
+    always_inline: bool,
+    locked: bool,
+    uses: u64,
 }
 
 /// A manual-only skill listed as a lightweight catalog entry without injecting its body.
@@ -717,21 +884,14 @@ pub(crate) fn resolve_agent_workspace_roots(
 
     if let Some(agent) = agent_opt {
         for raw in &agent.place_display_names {
-            let place = raw.trim();
-            if place.is_empty() {
-                continue;
-            }
-            if let Some(ws) = workspaces
-                .iter()
-                .find(|w| w.display_name.eq_ignore_ascii_case(place) || w.id == place)
-            {
-                if let Some(path) = crate::persist::workspace_path(&ws.id) {
-                    push_unique_dir(&mut roots, PathBuf::from(path));
-                }
-            } else {
-                push_unique_dir(&mut roots, PathBuf::from(place));
+            if let Some(resolved) = crate::agents::resolve_place_entry_path(&workspaces, raw) {
+                push_unique_dir(&mut roots, resolved);
             }
         }
+    }
+
+    if !roots.is_empty() {
+        return roots;
     }
 
     let thread_ws_ids: Vec<String> = crate::persist::threads()
@@ -739,7 +899,10 @@ pub(crate) fn resolve_agent_workspace_roots(
         .map(|list| {
             let mut entries: Vec<(i64, String)> = list
                 .iter()
-                .filter(|t| t.get("profileId").and_then(Value::as_str) == Some(agent_id))
+                .filter(|t| {
+                    t.get("profileId").and_then(Value::as_str) == Some(agent_id)
+                        && crate::chat::threads::archived_at_ms(t).is_none()
+                })
                 .filter_map(|t| {
                     let ws_id = t.get("workspaceId").and_then(Value::as_str)?.trim();
                     if ws_id.is_empty() {
@@ -850,27 +1013,28 @@ pub fn compile_snapshot_instructions_with_context_at(
     )
 }
 
-pub const SHARED_PROJECT_MEMORY_MAX_CHARS: usize = 1400;
+pub const SHARED_PROJECT_MEMORY_MAX_CHARS: usize = 800;
 
-/// Renders a bounded `## Shared Project Memory` section from `kite-ctx` `ProjectMemoryStore`
-/// across unique `workspace_roots`, returning an empty string when `entry_count == 0`.
-pub fn render_shared_project_memory_section_with_engine(
+/// Renders a pull-first bounded `## Shared Project Memory` section from `kite-ctx` `ProjectMemoryStore`
+/// across unique `workspace_roots`, also returning total indexed records available via `kite_memory`.
+pub fn render_shared_project_memory_section_and_count_with_engine(
     engine: &kite_ctx::ContextEngine,
     workspace_roots: &[PathBuf],
     max_chars: usize,
-) -> String {
+) -> (String, usize) {
     if max_chars < 64 || workspace_roots.is_empty() {
-        return String::new();
+        return (String::new(), 0);
     }
     let header = "## Shared Project Memory\n\n";
     let footer = "\n\n";
     let overhead = header.chars().count() + footer.chars().count();
     if max_chars <= overhead {
-        return String::new();
+        return (String::new(), 0);
     }
     let mut remaining_body = max_chars - overhead;
     let mut seen_keys = HashSet::new();
     let mut chunks: Vec<String> = Vec::new();
+    let mut total_indexed = 0usize;
     let pm = engine.project_memory();
 
     for ws_root in workspace_roots {
@@ -878,12 +1042,13 @@ pub fn render_shared_project_memory_section_with_engine(
         if !seen_keys.insert(project_key.clone()) {
             continue;
         }
-        if remaining_body < 80 {
+        if remaining_body < 64 {
             break;
         }
-        if let Ok(digest) = pm.get_project_context(&project_key, remaining_body) {
+        if let Ok(digest) = pm.get_pull_first_project_digest(&project_key, remaining_body) {
             if digest.entry_count > 0 && !digest.markdown.trim().is_empty() {
-                let body = digest.markdown.trim().to_string();
+                total_indexed = total_indexed.saturating_add(digest.entry_count);
+                let body = kite_ctx::sanitize_memory_fence_tags(digest.markdown.trim());
                 let used = body.chars().count();
                 chunks.push(body);
                 remaining_body = remaining_body.saturating_sub(used + 1);
@@ -892,19 +1057,407 @@ pub fn render_shared_project_memory_section_with_engine(
     }
 
     if chunks.is_empty() {
-        return String::new();
+        return (String::new(), 0);
     }
     let joined = chunks.join("\n");
     let section = format!("{header}{joined}{footer}");
-    if section.chars().count() <= max_chars {
+    let final_section = if section.chars().count() <= max_chars {
         section
     } else {
         let clipped: String = joined.chars().take(max_chars - overhead).collect();
         format!("{header}{clipped}{footer}")
+    };
+    (final_section, total_indexed)
+}
+
+/// Renders a bounded `## Shared Project Memory` section from `kite-ctx` `ProjectMemoryStore`
+/// across unique `workspace_roots`, returning an empty string when `entry_count == 0`.
+pub fn render_shared_project_memory_section_with_engine(
+    engine: &kite_ctx::ContextEngine,
+    workspace_roots: &[PathBuf],
+    max_chars: usize,
+) -> String {
+    render_shared_project_memory_section_and_count_with_engine(engine, workspace_roots, max_chars).0
+}
+
+const RECENT_CONVERSATION_SUMMARY_MAX_CHARS: usize = 140;
+const RECENT_CONVERSATION_TITLE_MAX_CHARS: usize = 80;
+
+fn thread_belongs_to_agent(thread: &Value, agent_id: &str) -> bool {
+    ["profileId", "agentId", "profile_id", "agent_id"]
+        .iter()
+        .find_map(|key| {
+            thread
+                .get(*key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        == Some(agent_id)
+}
+
+fn is_thread_excluded_from_recent_conversations(thread: &Value) -> bool {
+    let archived = thread.get("archived").and_then(Value::as_bool) == Some(true)
+        || thread.get("archivedAtUnixMs").and_then(Value::as_i64).is_some()
+        || thread
+            .get("archived_at_unix_ms")
+            .and_then(Value::as_i64)
+            .is_some();
+    if archived {
+        return true;
+    }
+    if thread.get("sideChat").and_then(Value::as_bool) == Some(true)
+        || thread.get("startedByAgent").and_then(Value::as_bool) == Some(true)
+    {
+        return true;
+    }
+    ["routineId", "routine_id"]
+        .iter()
+        .any(|key| match thread.get(*key) {
+            Some(Value::String(s)) => !s.trim().is_empty(),
+            Some(Value::Number(_)) => true,
+            _ => false,
+        })
+}
+
+fn thread_recency_timestamp(thread: &Value) -> i64 {
+    [
+        "updatedAtUnixMs",
+        "updated_at_unix_ms",
+        "updatedAt",
+        "updated_at",
+        "createdAtUnixMs",
+        "created_at_unix_ms",
+        "createdAt",
+        "created_at",
+    ]
+    .iter()
+    .find_map(|key| thread.get(*key).and_then(Value::as_i64))
+    .unwrap_or(0)
+}
+
+fn strip_conversation_noise(raw: &str) -> String {
+    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let mut kept_lines: Vec<String> = Vec::new();
+    let mut in_colon_block = false;
+    let mut fence_state: Option<(char, usize)> = None;
+
+    for raw_line in normalized.lines() {
+        let trimmed = raw_line.trim();
+        if in_colon_block {
+            if trimmed == ":::" || trimmed.ends_with(":::") {
+                in_colon_block = false;
+            }
+            continue;
+        }
+        if let Some((ch, min_len)) = fence_state {
+            let count = trimmed.chars().take_while(|&c| c == ch).count();
+            if count >= min_len && trimmed.chars().skip(count).all(char::is_whitespace) {
+                fence_state = None;
+            }
+            continue;
+        }
+
+        if let Some(ch @ ('`' | '~')) = trimmed.chars().next() {
+            let count = trimmed.chars().take_while(|&c| c == ch).count();
+            if count >= 3 {
+                let closing: String = std::iter::repeat(ch).take(count).collect();
+                let after_open: String = trimmed.chars().skip(count).collect();
+                let trimmed_after = after_open.trim_end();
+                let inline_closed = !trimmed_after.is_empty()
+                    && trimmed_after.ends_with(&closing)
+                    && trimmed_after.len() > closing.len()
+                    && !trimmed_after[..trimmed_after.len() - closing.len()].contains(ch);
+                if !inline_closed {
+                    fence_state = Some((ch, count));
+                }
+                continue;
+            }
+        }
+
+        if trimmed.starts_with(":::") {
+            let after_colons = trimmed[3..].trim();
+            let lower = after_colons.to_ascii_lowercase();
+            if lower.starts_with("suggestion") || lower.starts_with("kite-agent-offer") {
+                let single_line = after_colons.trim_end().ends_with(":::");
+                if !single_line {
+                    in_colon_block = true;
+                }
+                continue;
+            }
+        }
+
+        let lower_line = raw_line.to_ascii_lowercase();
+        let inline_idx = lower_line
+            .find(":::suggestion")
+            .into_iter()
+            .chain(lower_line.find(":::kite-agent-offer"))
+            .min();
+        if let Some(start) = inline_idx {
+            let before = raw_line[..start].trim();
+            let after_marker = &raw_line[start + 3..];
+            if let Some(close_idx) = after_marker.find(":::") {
+                let after = after_marker[close_idx + 3..].trim();
+                let joined = [before, after]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !joined.is_empty() {
+                    kept_lines.push(joined);
+                }
+            } else {
+                if !before.is_empty() {
+                    kept_lines.push(before.to_string());
+                }
+                in_colon_block = true;
+            }
+            continue;
+        }
+
+        if !trimmed.is_empty() {
+            kept_lines.push(trimmed.to_string());
+        }
+    }
+
+    kept_lines
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn truncate_cleanly(s: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    if max_chars <= 3 {
+        return s.chars().take(max_chars).collect();
+    }
+    let keep = max_chars - 3;
+    let mut prefix: String = s.chars().take(keep).collect();
+    if let Some(next_ch) = s.chars().nth(keep) {
+        if !next_ch.is_whitespace() {
+            if let Some(last_space) = prefix.rfind(char::is_whitespace) {
+                if prefix[..last_space].chars().count() >= keep / 2 {
+                    prefix.truncate(last_space);
+                }
+            }
+        }
+    }
+    let trimmed = prefix.trim_end();
+    format!("{trimmed}...")
+}
+
+fn extract_thread_summary(items: &[Value]) -> Option<String> {
+    let find_last_for_role = |target_role: &str| -> Option<String> {
+        items.iter().rev().find_map(|item| {
+            let role = item
+                .get("kind")
+                .or_else(|| item.get("role"))
+                .and_then(Value::as_str)
+                .map(str::trim)?;
+            if !role.eq_ignore_ascii_case(target_role) {
+                return None;
+            }
+            let raw = item
+                .get("text")
+                .or_else(|| item.get("content"))
+                .and_then(Value::as_str)?;
+            let cleaned = strip_conversation_noise(raw);
+            if cleaned.is_empty() {
+                None
+            } else {
+                Some(truncate_cleanly(
+                    &cleaned,
+                    RECENT_CONVERSATION_SUMMARY_MAX_CHARS,
+                ))
+            }
+        })
+    };
+
+    find_last_for_role("assistant").or_else(|| find_last_for_role("user"))
+}
+
+pub(crate) fn render_recent_agent_conversations_from_threads(
+    threads: &[Value],
+    agent_id: &str,
+    max_entries: usize,
+    max_chars: usize,
+) -> String {
+    let clean_agent_id = agent_id.trim();
+    if clean_agent_id.is_empty() || max_entries == 0 || max_chars == 0 {
+        return String::new();
+    }
+
+    let mut matching: Vec<(i64, &Value)> = threads
+        .iter()
+        .filter(|t| {
+            thread_belongs_to_agent(t, clean_agent_id)
+                && !is_thread_excluded_from_recent_conversations(t)
+                && t.get("items")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| !arr.is_empty())
+        })
+        .map(|t| (thread_recency_timestamp(t), t))
+        .collect();
+
+    if matching.is_empty() {
+        return String::new();
+    }
+
+    matching.sort_by(|a, b| b.0.cmp(&a.0));
+
+    let entries: Vec<(String, String)> = matching
+        .into_iter()
+        .filter_map(|(_, t)| {
+            let items = t.get("items").and_then(Value::as_array)?;
+            let summary = extract_thread_summary(items)?;
+            let title = t
+                .get("title")
+                .and_then(Value::as_str)
+                .map(strip_conversation_noise)
+                .filter(|s| !s.is_empty())
+                .map(|s| truncate_cleanly(&s, RECENT_CONVERSATION_TITLE_MAX_CHARS))
+                .unwrap_or_else(|| "Untitled".to_string());
+            Some((title, summary))
+        })
+        .take(max_entries)
+        .collect();
+
+    if entries.is_empty() {
+        return String::new();
+    }
+
+    let header = "## Recent Connected Conversations\n\nRecent direct conversations for this agent (compact index for cross-thread continuity; store lasting facts in MEMORY.md or memory/<topic>.md):\n\n";
+    let header_chars = header.chars().count();
+    if max_chars <= header_chars + 1 {
+        return String::new();
+    }
+
+    let mut out = String::from(header);
+    let mut added = 0usize;
+    for (title, summary) in entries {
+        let line = format!("- **{title}**: {summary}\n");
+        let projected = out.chars().count() + line.chars().count() + 1;
+        if projected <= max_chars {
+            out.push_str(&line);
+            added += 1;
+        } else {
+            if added == 0 {
+                let budget = max_chars.saturating_sub(out.chars().count() + 1);
+                if budget >= 16 {
+                    let clipped = truncate_cleanly(line.trim_end_matches('\n'), budget);
+                    out.push_str(&clipped);
+                    out.push('\n');
+                    added += 1;
+                }
+            }
+            break;
+        }
+    }
+
+    if added == 0 {
+        return String::new();
+    }
+    out.push('\n');
+    out
+}
+
+pub(crate) fn render_recent_agent_conversations_section(
+    agent_id: &str,
+    max_entries: usize,
+    max_chars: usize,
+) -> String {
+    if !crate::persist::stores_initialized() {
+        return String::new();
+    }
+    let clean_agent_id = agent_id.trim();
+    if clean_agent_id.is_empty() || max_entries == 0 || max_chars == 0 {
+        return String::new();
+    }
+    let snapshot: Vec<Value> = {
+        let Ok(list) = crate::persist::threads().lock() else {
+            return String::new();
+        };
+        list.iter()
+            .filter(|t| thread_belongs_to_agent(t, clean_agent_id))
+            .cloned()
+            .collect()
+    };
+    render_recent_agent_conversations_from_threads(&snapshot, clean_agent_id, max_entries, max_chars)
+}
+
+const ODD_SYNC_TTL: Duration = Duration::from_secs(60);
+
+fn odd_sync_ttl_cache() -> &'static Mutex<HashMap<PathBuf, Instant>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Instant>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn maybe_sync_odd_corpus_for_roots(workspace_roots: &[PathBuf]) {
+    let mut due_roots: Vec<PathBuf> = Vec::new();
+    let now = Instant::now();
+    {
+        let mut cache = odd_sync_ttl_cache().lock().unwrap_or_else(|e| e.into_inner());
+        for ws_root in workspace_roots {
+            if !ws_root.join("odd").join("tasks").is_dir() {
+                continue;
+            }
+            let is_fresh = cache
+                .get(ws_root)
+                .is_some_and(|prev| now.duration_since(*prev) < ODD_SYNC_TTL);
+            if !is_fresh {
+                cache.insert(ws_root.clone(), now);
+                due_roots.push(ws_root.clone());
+            }
+        }
+    }
+    if due_roots.is_empty() {
+        return;
+    }
+    if let Ok(engine) = crate::context_monitor::shared_context_engine() {
+        for ws_root in due_roots {
+            let _ = crate::agent_mind::learning::sync_odd_corpus_to_project_memory_at(
+                &ws_root, &engine,
+            );
+        }
     }
 }
 
-pub fn compile_snapshot_instructions_with_turn_context_at(
+pub fn compile_snapshot_envelope_at(
+    root: &Path,
+    agent_id: &str,
+    role: &str,
+    memory: &str,
+    user: &str,
+    skill_ids: &[String],
+) -> CompiledAgentEnvelope {
+    let agent_opt = {
+        let items = crate::persist::agents().lock().unwrap();
+        items.iter().find(|a| a.id == agent_id).cloned()
+    };
+    let linked_refs = crate::persist::get_agent_linked_skill_refs(agent_id);
+    let workspace_roots = resolve_agent_workspace_roots(agent_opt.as_ref(), agent_id);
+    let home = crate::chat::utils::user_home_dir();
+    compile_snapshot_envelope_with_turn_context_at(
+        root,
+        agent_id,
+        role,
+        memory,
+        user,
+        skill_ids,
+        &linked_refs,
+        &workspace_roots,
+        &home,
+        None,
+    )
+}
+
+pub fn compile_snapshot_envelope_with_turn_context_at(
     root: &Path,
     agent_id: &str,
     role: &str,
@@ -915,7 +1468,36 @@ pub fn compile_snapshot_instructions_with_turn_context_at(
     workspace_roots: &[PathBuf],
     home: &Path,
     completed_turns: Option<usize>,
-) -> String {
+) -> CompiledAgentEnvelope {
+    compile_snapshot_envelope_with_options_at(
+        root,
+        agent_id,
+        role,
+        memory,
+        user,
+        skill_ids,
+        linked_skill_refs,
+        workspace_roots,
+        home,
+        completed_turns,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_snapshot_envelope_with_options_at(
+    root: &Path,
+    agent_id: &str,
+    role: &str,
+    memory: &str,
+    user: &str,
+    skill_ids: &[String],
+    linked_skill_refs: &[String],
+    workspace_roots: &[PathBuf],
+    home: &Path,
+    completed_turns: Option<usize>,
+    consume_skill_deltas: bool,
+) -> CompiledAgentEnvelope {
     let dir = root.join(agent_id);
     let agent_opt = {
         let items = crate::persist::agents().lock().unwrap();
@@ -931,6 +1513,10 @@ pub fn compile_snapshot_instructions_with_turn_context_at(
         if !seen_local.insert(id.as_str()) || !is_skill_enabled(&skills_meta, id) {
             continue;
         }
+        let meta_entry = skills_meta.get(id.as_str()).cloned().unwrap_or_default();
+        if meta_entry.state == "archived" {
+            continue;
+        }
         if let Some(skill_file) = resolve_skill_file(root, agent_id, id) {
             if let Ok(Some(src)) = read_skill_source(&skill_file) {
                 let (fm, body) = parse_skill_frontmatter(&src);
@@ -943,6 +1529,7 @@ pub fn compile_snapshot_instructions_with_turn_context_at(
                     .filter(|n| !n.trim().is_empty())
                     .unwrap_or_else(|| id.to_string());
                 let description = fm.description.unwrap_or_default();
+                let always_inline = fm.always_inline || meta_entry.always_inline;
                 if fm.manual_only {
                     manual_skills.push(ManualSkillCatalogEntry {
                         ref_or_id: id.to_string(),
@@ -952,13 +1539,16 @@ pub fn compile_snapshot_instructions_with_turn_context_at(
                         context_mode: fm.context_mode,
                     });
                 } else {
-                    let body_opt = (!body.is_empty()).then_some(body);
+                    let body_opt = (always_inline && !body.is_empty()).then_some(body);
                     skill_records.push(SkillRecord {
                         id: id.to_string(),
                         name,
                         description,
                         body: body_opt,
                         context_mode: fm.context_mode,
+                        always_inline,
+                        locked: meta_entry.locked,
+                        uses: meta_entry.uses,
                     });
                 }
                 continue;
@@ -970,6 +1560,9 @@ pub fn compile_snapshot_instructions_with_turn_context_at(
             description: String::new(),
             body: None,
             context_mode: "inline".to_string(),
+            always_inline: meta_entry.always_inline,
+            locked: meta_entry.locked,
+            uses: meta_entry.uses,
         });
     }
 
@@ -1001,17 +1594,23 @@ pub fn compile_snapshot_instructions_with_turn_context_at(
                 context_mode: loaded.frontmatter.context_mode,
             });
         } else {
-            let body_opt = (!loaded.body.is_empty()).then_some(loaded.body);
+            let always_inline = loaded.frontmatter.always_inline;
+            let body_opt = (always_inline && !loaded.body.is_empty()).then_some(loaded.body);
             skill_records.push(SkillRecord {
                 id: loaded.ref_key,
                 name,
                 description,
                 body: body_opt,
                 context_mode: loaded.frontmatter.context_mode,
+                always_inline,
+                locked: false,
+                uses: 0,
             });
         }
     }
 
+    let inlined_skill_count = skill_records.iter().filter(|s| s.always_inline && s.body.is_some()).count();
+    let skill_count = skill_records.len() + manual_skills.len();
     let instruction_skills: Vec<InstructionSkill<'_>> = skill_records
         .iter()
         .map(|skill| InstructionSkill {
@@ -1020,6 +1619,9 @@ pub fn compile_snapshot_instructions_with_turn_context_at(
             description: &skill.description,
             body: skill.body.as_deref(),
             context_mode: Some(skill.context_mode.as_str()),
+            always_inline: skill.always_inline,
+            locked: skill.locked,
+            uses: skill.uses,
         })
         .collect();
 
@@ -1028,7 +1630,8 @@ pub fn compile_snapshot_instructions_with_turn_context_at(
         None => (WORKSPACE_RECIPE_TITLE, None),
     };
 
-    let mut doc = instruction_document(&InstructionSource {
+    let mut sections: Vec<PromptSectionFootprint> = Vec::new();
+    let mut stable_prefix = instruction_document(&InstructionSource {
         agent_id,
         title,
         engine,
@@ -1037,28 +1640,45 @@ pub fn compile_snapshot_instructions_with_turn_context_at(
         user,
         skills: &instruction_skills,
     });
+    let base_len = stable_prefix.chars().count();
+    sections.push(PromptSectionFootprint {
+        id: "core-identity-memory-skills".to_string(),
+        label: "Identity, fenced memory & skill index".to_string(),
+        chars: base_len,
+        layer: "stable".to_string(),
+    });
 
     if !manual_skills.is_empty() {
-        doc.push_str("## Manual-Trigger Skills (Explicit User Request Only)\n\n");
-        doc.push_str("These skills require an explicit user command before running. Never auto-invoke them unprompted:\n\n");
+        let mut block = String::from("## Manual-Trigger Skills (Explicit User Request Only)\n\n");
+        block.push_str("These skills require an explicit user command before running. Never auto-invoke them unprompted:\n\n");
         for entry in &manual_skills {
             let trigger = if entry.description.trim().is_empty() {
                 "Explicit user trigger required".to_string()
             } else {
-                entry.description.trim().to_string()
+                clip_single_line(entry.description.trim(), SKILL_INDEX_DESC_MAX_CHARS)
             };
             let fork_badge = if entry.context_mode == "fork" {
                 " [context: fork]"
             } else {
                 ""
             };
-            doc.push_str(&format!(
+            block.push_str(&format!(
                 "- **{}** (`{}`){} — {} (`{}`)\n",
                 entry.name, entry.ref_or_id, fork_badge, trigger, entry.path
             ));
         }
-        doc.push('\n');
+        block.push('\n');
+        sections.push(PromptSectionFootprint {
+            id: "manual-skills".to_string(),
+            label: "Manual-trigger skills".to_string(),
+            chars: block.chars().count(),
+            layer: "stable".to_string(),
+        });
+        stable_prefix.push_str(&block);
     }
+
+    let mut static_identity_ids: HashSet<String> = HashSet::new();
+    static_identity_ids.insert(agent_id.to_string());
 
     let allow_msg = agent_opt
         .as_ref()
@@ -1074,64 +1694,72 @@ pub fn compile_snapshot_instructions_with_turn_context_at(
             .filter(|a| a.id != agent_id && a.allow_agent_messaging != Some(false))
             .collect();
         if !teammates.is_empty() {
-            doc.push_str("## Teammates\n\nYou can collaborate with other agents via Kite agent messaging:\n\n");
+            let mut block = String::from("## Teammates\n\nYou can collaborate with other agents via Kite agent messaging:\n\n");
             for t in teammates {
+                static_identity_ids.insert(t.id.clone());
                 let first_sentence = summarize_teammate_role(&t.brief, &t.purpose);
-                doc.push_str(&format!("- **{}** (`{}`): {}\n", t.name, t.id, first_sentence));
+                block.push_str(&format!("- **{}** (`{}`): {}\n", t.name, t.id, first_sentence));
             }
-            doc.push_str("\n");
+            block.push('\n');
+            sections.push(PromptSectionFootprint {
+                id: "teammates".to_string(),
+                label: "Teammates".to_string(),
+                chars: block.chars().count(),
+                layer: "stable".to_string(),
+            });
+            stable_prefix.push_str(&block);
         }
     }
 
     if let Some(agent) = agent_opt.as_ref() {
         let places = resolve_authorized_places(&agent.place_display_names);
         if !places.is_empty() {
-            doc.push_str("## Places (Authorized Roots)\n\nYou have authorized access to these project roots:\n\n");
+            let mut block = String::from("## Places (Authorized Roots)\n\nYou have authorized access to these project roots:\n\n");
             for line in places {
-                doc.push_str(&format!("- {line}\n"));
+                block.push_str(&format!("- {line}\n"));
             }
-            doc.push_str("\n");
+            block.push('\n');
+            sections.push(PromptSectionFootprint {
+                id: "places".to_string(),
+                label: "Authorized places".to_string(),
+                chars: block.chars().count(),
+                layer: "stable".to_string(),
+            });
+            stable_prefix.push_str(&block);
         }
     }
     let knowledge_manifest =
         crate::agent_mind::knowledge::render_knowledge_manifest_at(root, agent_id);
     if !knowledge_manifest.is_empty() {
-        doc.push_str(&knowledge_manifest);
+        sections.push(PromptSectionFootprint {
+            id: "knowledge-packs".to_string(),
+            label: "Knowledge manifest".to_string(),
+            chars: knowledge_manifest.chars().count(),
+            layer: "stable".to_string(),
+        });
+        stable_prefix.push_str(&knowledge_manifest);
     }
 
     let soul_record = read_text_record(&dir.join("SOUL.md"), "soulUnreadable");
     let soul_trimmed = soul_record.text.trim();
     if !soul_trimmed.is_empty() {
-        doc.push_str("## Soul & Persona (SOUL.md)\n\n");
-        doc.push_str(soul_trimmed);
-        doc.push_str("\n\n");
+        let safe_soul = kite_ctx::sanitize_memory_fence_tags(soul_trimmed);
+        let block = format!("## Soul & Persona (SOUL.md)\n\n{safe_soul}\n\n");
+        sections.push(PromptSectionFootprint {
+            id: "soul".to_string(),
+            label: "SOUL.md".to_string(),
+            chars: block.chars().count(),
+            layer: "stable".to_string(),
+        });
+        stable_prefix.push_str(&block);
     }
 
     let kite_ctx_disabled = is_kite_ctx_disabled(agent_opt.as_ref());
-    if !workspace_roots.is_empty() && (crate::agent_mind::utils::is_uuid(agent_id) || dir.is_dir())
+    if !kite_ctx_disabled
+        && !workspace_roots.is_empty()
+        && (crate::agent_mind::utils::is_uuid(agent_id) || dir.is_dir())
     {
-        let _ = crate::agent_mind::learning::sync_odd_learnings_in_roots_at(
-            root,
-            crate::agent_mind::learning::WORKSPACE_LEARNING_DIR,
-            workspace_roots,
-            false,
-        );
-        if !kite_ctx_disabled
-            && workspace_roots
-                .iter()
-                .any(|ws| ws.join("odd").join("tasks").is_dir())
-        {
-            if let Ok(engine) = crate::context_monitor::shared_context_engine() {
-                for ws_root in workspace_roots {
-                    if ws_root.join("odd").join("tasks").is_dir() {
-                        let _ = crate::agent_mind::learning::sync_odd_corpus_to_project_memory_at(
-                            ws_root,
-                            &engine,
-                        );
-                    }
-                }
-            }
-        }
+        maybe_sync_odd_corpus_for_roots(workspace_roots);
     }
     let mut bound_ws_ids = crate::agent_mind::learning::resolve_agent_bound_workspace_ids(agent_id);
     for ws_root in workspace_roots {
@@ -1149,27 +1777,57 @@ pub fn compile_snapshot_instructions_with_turn_context_at(
         }
     }
     let guardrail_budget =
-        (clamp_memory_budget(agent_opt.as_ref().and_then(|a| a.memory_budget)) / 2)
-            .clamp(800, 1800);
+        (clamp_memory_budget(agent_opt.as_ref().and_then(|a| a.memory_budget)) / 3)
+            .clamp(400, 800);
     let learned_guardrails = crate::agent_mind::learning::render_learned_guardrails_section_at(
         root,
         agent_id,
         &bound_ws_ids,
         guardrail_budget,
     );
+    let guardrails_chars = learned_guardrails.chars().count();
     if !learned_guardrails.is_empty() {
-        doc.push_str(&learned_guardrails);
+        sections.push(PromptSectionFootprint {
+            id: "guardrails".to_string(),
+            label: "Confirmed guardrails".to_string(),
+            chars: guardrails_chars,
+            layer: "stable".to_string(),
+        });
+        stable_prefix.push_str(&learned_guardrails);
     }
 
+    let mut project_memory_chars = 0usize;
+    let mut indexed_project_records = 0usize;
     if !kite_ctx_disabled && !workspace_roots.is_empty() {
         if let Ok(engine) = crate::context_monitor::shared_context_engine() {
-            let shared_pm = render_shared_project_memory_section_with_engine(
+            let (shared_pm, indexed_count) = render_shared_project_memory_section_and_count_with_engine(
                 &engine,
                 workspace_roots,
                 SHARED_PROJECT_MEMORY_MAX_CHARS,
             );
+            indexed_project_records = indexed_count;
             if !shared_pm.is_empty() {
-                doc.push_str(&shared_pm);
+                project_memory_chars = shared_pm.chars().count();
+                sections.push(PromptSectionFootprint {
+                    id: "project-memory".to_string(),
+                    label: "Shared Project Memory (pull-first)".to_string(),
+                    chars: project_memory_chars,
+                    layer: "stable".to_string(),
+                });
+                stable_prefix.push_str(&shared_pm);
+            }
+            let env_facts_block = render_repo_env_facts_section_with_store(
+                engine.store(),
+                workspace_roots,
+            );
+            if !env_facts_block.is_empty() {
+                sections.push(PromptSectionFootprint {
+                    id: "repo-env-facts".to_string(),
+                    label: "Repository environment facts".to_string(),
+                    chars: env_facts_block.chars().count(),
+                    layer: "stable".to_string(),
+                });
+                stable_prefix.push_str(&env_facts_block);
             }
         }
     }
@@ -1177,34 +1835,99 @@ pub fn compile_snapshot_instructions_with_turn_context_at(
     let topics = crate::agent_mind::home::list_agent_memory_topics_at(root, agent_id)
         .unwrap_or_default();
     if !topics.is_empty() {
-        doc.push_str("## Topic Memory Index (memory/*.md)\n\n");
-        doc.push_str("Focused topic files stored in this agent home:\n\n");
-        for topic in topics.iter().take(40) {
-            let preview_snippet = if topic.preview.is_empty() {
-                String::new()
-            } else {
-                let short: String = topic.preview.chars().take(100).collect();
-                format!(" — {short}")
-            };
-            doc.push_str(&format!(
-                "- **{}** (`memory/{}.md`, {} bytes){}\n",
-                topic.title, topic.slug, topic.byte_size, preview_snippet
+        let mut block = String::from("## Topic Memory Index (memory/*.md)\n\n");
+        block.push_str("Read focused topic files on demand via `kite_memory(action=\"read_topic\", slug=\"<slug>\")`:\n\n");
+        for topic in topics.iter().take(20) {
+            block.push_str(&format!(
+                "- **{}** (`memory/{}.md`, {} bytes)\n",
+                topic.title, topic.slug, topic.byte_size
             ));
         }
-        if topics.len() > 40 {
-            doc.push_str(&format!("- ...and {} more topic files.\n", topics.len() - 40));
+        if topics.len() > 20 {
+            block.push_str(&format!("- ...and {} more topic files.\n", topics.len() - 20));
         }
-        doc.push('\n');
+        block.push('\n');
+        sections.push(PromptSectionFootprint {
+            id: "topic-index".to_string(),
+            label: "Topic memory index".to_string(),
+            chars: block.chars().count(),
+            layer: "stable".to_string(),
+        });
+        stable_prefix.push_str(&block);
+    }
+
+    let watch_block = "## Reactive Background Tasks & Watches\n\n\
+        `kite_thread launch`, `kite_teammate send`, and `kite_bg_task run` default to reactive `watch=true` and wake you automatically via `[kite from=\"...\"]` when targets finish or block on approval.\n\
+        End your turn after delegating instead of polling in a loop.\n\n";
+    sections.push(PromptSectionFootprint {
+        id: "reactive-watches".to_string(),
+        label: "Reactive background watches".to_string(),
+        chars: watch_block.chars().count(),
+        layer: "stable".to_string(),
+    });
+    stable_prefix.push_str(watch_block);
+
+    // === Volatile Suffix (strictly placed after PromptCacheBoundary) ===
+    let mut volatile_suffix = String::new();
+
+    let recent_conversations = render_recent_agent_conversations_section(agent_id, 5, 1000);
+    if !recent_conversations.is_empty() {
+        sections.push(PromptSectionFootprint {
+            id: "recent-conversations".to_string(),
+            label: "Recent connected conversations".to_string(),
+            chars: recent_conversations.chars().count(),
+            layer: "volatile".to_string(),
+        });
+        volatile_suffix.push_str(&recent_conversations);
+    }
+
+    let pending_suggestions_hygiene =
+        crate::agent_suggestions::render_pending_suggestions_hygiene_section_at(root, agent_id, 5);
+    if !pending_suggestions_hygiene.is_empty() {
+        sections.push(PromptSectionFootprint {
+            id: "pending-suggestions".to_string(),
+            label: "Pending suggestions hygiene".to_string(),
+            chars: pending_suggestions_hygiene.chars().count(),
+            layer: "volatile".to_string(),
+        });
+        volatile_suffix.push_str(&pending_suggestions_hygiene);
+    }
+
+    let skill_deltas = if consume_skill_deltas {
+        crate::agent_mind::skills::drain_skill_index_deltas(agent_id)
+    } else {
+        crate::agent_mind::skills::peek_skill_index_deltas(agent_id)
+    };
+    if !skill_deltas.is_empty() {
+        let mut block = String::from("## Skill Index Delta\n\n");
+        for delta in &skill_deltas {
+            block.push_str(&format!("- {delta}\n"));
+        }
+        block.push('\n');
+        sections.push(PromptSectionFootprint {
+            id: "skill-index-delta".to_string(),
+            label: "Mid-session skill index delta".to_string(),
+            chars: block.chars().count(),
+            layer: "volatile".to_string(),
+        });
+        volatile_suffix.push_str(&block);
     }
 
     if let Ok(delta) = crate::agent_mind::home::compute_agent_mind_turn_delta_at(root, agent_id, false) {
         if delta.changed && !delta.notices.is_empty() {
-            doc.push_str("## Turn Memory Sync Notices\n\n");
-            doc.push_str("Home files changed since the previous turn snapshot:\n\n");
+            let mut block = String::from("## Turn Memory Sync Notices\n\n");
+            block.push_str("Home files changed since the previous turn snapshot:\n\n");
             for notice in &delta.notices {
-                doc.push_str(&format!("- {notice}\n"));
+                block.push_str(&format!("- {notice}\n"));
             }
-            doc.push('\n');
+            block.push('\n');
+            sections.push(PromptSectionFootprint {
+                id: "turn-sync-notices".to_string(),
+                label: "Turn memory sync notices".to_string(),
+                chars: block.chars().count(),
+                layer: "volatile".to_string(),
+            });
+            volatile_suffix.push_str(&block);
         }
     }
 
@@ -1215,10 +1938,119 @@ pub fn compile_snapshot_instructions_with_turn_context_at(
             .as_ref()
             .map(|a| a.effective_proactive_posture())
             .unwrap_or("on_demand");
-        doc.push_str(crate::agent_mind::home::first_run_rules_for_posture(posture));
+        let rules = crate::agent_mind::home::first_run_rules_for_posture(posture);
+        if !rules.trim().is_empty() {
+            sections.push(PromptSectionFootprint {
+                id: "first-run-rules".to_string(),
+                label: "First-run onboarding rules".to_string(),
+                chars: rules.chars().count(),
+                layer: "volatile".to_string(),
+            });
+            volatile_suffix.push_str(rules);
+        }
     }
 
-    doc
+    let volatile_findings = kite_ctx::scan_volatile_tokens(&stable_prefix)
+        .into_iter()
+        .filter(|f| {
+            !(f.category == kite_ctx::VolatileCategory::Uuid
+                && static_identity_ids.contains(&f.matched))
+        })
+        .count();
+    let stable_prefix_chars = stable_prefix.chars().count();
+    let volatile_suffix_chars = volatile_suffix.chars().count();
+    let skills_index_chars: usize = skill_records
+        .iter()
+        .map(|s| s.id.len() + s.name.len() + s.description.chars().count().min(SKILL_INDEX_DESC_MAX_CHARS) + 32)
+        .sum();
+    let footprint = PromptFootprint {
+        total_chars: stable_prefix_chars + volatile_suffix_chars,
+        stable_prefix_chars,
+        volatile_suffix_chars,
+        memory_chars: memory.trim().chars().count(),
+        user_chars: user.trim().chars().count(),
+        skills_index_chars,
+        guardrails_chars,
+        project_memory_chars,
+        indexed_project_records,
+        skill_count,
+        inlined_skill_count,
+        volatile_findings,
+        sections,
+    };
+
+    CompiledAgentEnvelope {
+        stable_prefix,
+        volatile_suffix,
+        footprint,
+    }
+}
+
+pub fn measure_agent_prompt_footprint_at(
+    root: &Path,
+    agent_id: &str,
+) -> Result<PromptFootprint, AgentMindError> {
+    ensure_agent_id(agent_id)?;
+    let _ = crate::agent_mind::home::sync_memory_files_at(root, agent_id);
+    let recipe = read_agent_recipe_at(root, agent_id);
+    let agent_opt = crate::persist::agents()
+        .lock()
+        .ok()
+        .and_then(|items| items.iter().find(|a| a.id == agent_id).cloned());
+    let role = agent_opt
+        .as_ref()
+        .map(|a| {
+            if !a.brief.trim().is_empty() {
+                a.brief.trim().to_string()
+            } else {
+                a.purpose.trim().to_string()
+            }
+        })
+        .unwrap_or_default();
+    let linked_refs = crate::persist::get_agent_linked_skill_refs(agent_id);
+    let workspace_roots = resolve_agent_workspace_roots(agent_opt.as_ref(), agent_id);
+    let home = crate::chat::utils::user_home_dir();
+    let envelope = compile_snapshot_envelope_with_options_at(
+        root,
+        agent_id,
+        &role,
+        &recipe.memory,
+        &recipe.user,
+        &recipe.skills,
+        &linked_refs,
+        &workspace_roots,
+        &home,
+        None,
+        false,
+    );
+    Ok(envelope.footprint)
+}
+
+pub fn compile_snapshot_instructions_with_turn_context_at(
+    root: &Path,
+    agent_id: &str,
+    role: &str,
+    memory: &str,
+    user: &str,
+    skill_ids: &[String],
+    linked_skill_refs: &[String],
+    workspace_roots: &[PathBuf],
+    home: &Path,
+    completed_turns: Option<usize>,
+) -> String {
+    compile_snapshot_envelope_with_turn_context_at(
+        root,
+        agent_id,
+        role,
+        memory,
+        user,
+        skill_ids,
+        linked_skill_refs,
+        workspace_roots,
+        home,
+        completed_turns,
+    )
+    .into_joined_document()
 }
 
 fn summarize_teammate_role(brief: &str, purpose: &str) -> String {
@@ -1254,9 +2086,8 @@ fn resolve_authorized_places(place_display_names: &[String]) -> Vec<String> {
         if place.is_empty() {
             continue;
         }
-        if let Some(ws) = workspaces
-            .iter()
-            .find(|w| w.display_name.eq_ignore_ascii_case(place) || w.id == place)
+        if let Some(ws) = crate::agents::find_matching_workspace_id_for_place(place)
+            .and_then(|id| workspaces.iter().find(|w| w.id == id))
         {
             if let Some(path) = crate::persist::workspace_path(&ws.id) {
                 resolved.push(format!("**{}** (`{}`)", ws.display_name, path));
@@ -1297,13 +2128,59 @@ pub fn build_compiled_agent_instructions(root: &Path, agent_id: &str) -> String 
         }
         None => "",
     };
-    compile_snapshot_instructions_at(root, agent_id, role, &mem, &usr, &skill_ids)
+    let linked_refs = crate::persist::get_agent_linked_skill_refs(agent_id);
+    let workspace_roots = resolve_agent_workspace_roots(agent_opt.as_ref(), agent_id);
+    let home = crate::chat::utils::user_home_dir();
+    compile_snapshot_envelope_with_options_at(
+        root,
+        agent_id,
+        role,
+        &mem,
+        &usr,
+        &skill_ids,
+        &linked_refs,
+        &workspace_roots,
+        &home,
+        None,
+        false,
+    )
+    .into_joined_document()
 }
 
 /// Convenience helper to compile agent instructions against the canonical agents root directory.
 pub fn compile_agent_instructions(agent_id: &str) -> String {
     let root = agents_root();
     build_compiled_agent_instructions(&root, agent_id)
+}
+
+/// Compiles split `(stable_prefix, volatile_suffix)` envelope reading current state on disk.
+pub fn compile_agent_envelope(root: &Path, agent_id: &str) -> CompiledAgentEnvelope {
+    let _ = crate::agent_mind::home::sync_memory_files_at(root, agent_id);
+    let dir = root.join(agent_id);
+    let mem = read_text_record(&dir.join("memory.txt"), "memoryUnreadable").text;
+    let usr = read_shared_user_record(root, agent_id).text;
+    let (skills, _) = read_skills(&dir.join("skills"));
+    let skill_ids: Vec<String> = skills
+        .iter()
+        .filter(|s| s.get("enabled").and_then(Value::as_bool).unwrap_or(true))
+        .filter_map(|s| s.get("id").and_then(Value::as_str).map(str::to_string))
+        .collect();
+
+    let agent_opt = {
+        let items = crate::persist::agents().lock().unwrap();
+        items.iter().find(|a| a.id == agent_id).cloned()
+    };
+    let role = match agent_opt.as_ref() {
+        Some(agent) => {
+            if !agent.brief.trim().is_empty() {
+                agent.brief.trim()
+            } else {
+                agent.purpose.trim()
+            }
+        }
+        None => "",
+    };
+    compile_snapshot_envelope_at(root, agent_id, role, &mem, &usr, &skill_ids)
 }
 
 pub fn sync_agent_instructions(root: &Path, agent_id: &str) -> io::Result<()> {
@@ -1402,6 +2279,9 @@ pub(crate) fn write_recipe_instructions(
             description: "",
             body: None,
             context_mode: None,
+            always_inline: false,
+            locked: false,
+            uses: 0,
         })
         .collect();
     let doc = instruction_document(&InstructionSource {
@@ -1539,12 +2419,15 @@ fn apply_post_turn_reflection_detailed_at(
         }
 
         if memory_changed {
-            let _ = fs::create_dir_all(&dir);
-            let _ = fs::write(&mem_file, &combined);
-            let _ = fs::write(
-                crate::agent_mind::home::memory_markdown_path(root, agent_id),
-                &combined,
-            );
+            let scan = kite_ctx::scan_and_sanitize_memory_text(&combined);
+            if !scan.blocked {
+                let _ = fs::create_dir_all(&dir);
+                let _ = fs::write(&mem_file, scan.sanitized_text.as_bytes());
+                let _ = fs::write(
+                    crate::agent_mind::home::memory_markdown_path(root, agent_id),
+                    scan.sanitized_text.as_bytes(),
+                );
+            }
         }
         if memory_changed || learning_changed {
             let _ = sync_agent_instructions(root, agent_id);
@@ -1675,5 +2558,124 @@ pub fn apply_post_turn_reflection(
     assistant_reply: &str,
 ) -> Option<ReflectionCandidate> {
     apply_post_turn_reflection_with_context(agent_id, None, None, user_prompt, assistant_reply)
+}
+
+/// Render a compact (`<= 150` tokens), volatile-free `## Repository Environment Facts` section
+/// for `CompiledAgentEnvelope.stable_prefix`, returning empty when no `injectable()` facts exist.
+pub(crate) fn render_repo_env_facts_section_with_store(
+    store: &kite_ctx::store::ContextStore,
+    workspace_roots: &[PathBuf],
+) -> String {
+    if workspace_roots.is_empty() {
+        return String::new();
+    }
+    let mut seen_repos = HashSet::new();
+    let mut seen_fact_ids = HashSet::new();
+    let mut all_facts = Vec::new();
+
+    for ws_root in workspace_roots {
+        let repo_key = kite_ctx::economy_config::derive_canonical_repo_key(ws_root);
+        if !seen_repos.insert(repo_key.clone()) {
+            continue;
+        }
+        let Ok(cfg) = kite_ctx::economy_config::EconomyConfigStore::new(store.clone())
+            .resolve(Some(&repo_key), None)
+        else {
+            continue;
+        };
+        if !cfg.enabled || cfg.env_facts == kite_ctx::economy_config::EnvFactsMode::Off {
+            continue;
+        }
+        for host in kite_ctx::trace::AgentHost::ALL {
+            if let Ok(facts) = kite_ctx::env_facts::load_facts(store, &repo_key, host.as_str()) {
+                for f in facts {
+                    if seen_fact_ids.insert(f.fact_id.clone()) {
+                        all_facts.push(f);
+                    }
+                }
+            }
+        }
+    }
+
+    let rendered = kite_ctx::env_facts::select_and_render_facts(
+        &all_facts,
+        kite_ctx::env_facts::MAX_FACTS,
+        kite_ctx::env_facts::MAX_TOKENS,
+    );
+    if rendered.is_empty() {
+        return String::new();
+    }
+    let mut block = String::from("## Repository Environment Facts\n\n");
+    for item in &rendered {
+        block.push_str(&format!("- {}\n", item.claim));
+    }
+    block.push('\n');
+    if !kite_ctx::scan_volatile_tokens(&block).is_empty() {
+        return String::new();
+    }
+    block
+}
+
+#[cfg(test)]
+mod env_facts_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn repo_env_facts_section_stays_compact_and_volatile_free() {
+        let tmp = std::env::temp_dir().join(format!(
+            "kite-mem-ef-test-{}-{}",
+            std::process::id(),
+            kite_ctx::now_unix_secs()
+        ));
+        let ws = tmp.join("repo");
+        std::fs::create_dir_all(&ws).unwrap();
+        let store = kite_ctx::store::ContextStore::open_in_memory().unwrap();
+        let repo_key = kite_ctx::economy_config::derive_canonical_repo_key(&ws);
+
+        // Empty store -> empty block (zero prompt bloat)
+        assert!(render_repo_env_facts_section_with_store(&store, &[ws.clone()]).is_empty());
+
+        let mut lc = kite_ctx::env_facts::FactLifecycle::new(false, false);
+        for i in 0..3 {
+            lc.update(true, &format!("s-{i}"), "none", 10 + i, false);
+        }
+        for _ in 0..4 {
+            lc.record_firing(true);
+        }
+        let rec = kite_ctx::env_facts::EnvFactRecord {
+            repo_key: repo_key.clone(),
+            host: "antigravity".to_string(),
+            fact_id: "fr-uv".to_string(),
+            layer: "envfacts".to_string(),
+            family: kite_ctx::env_facts::FactFamily::FormRepair,
+            lifecycle: lc,
+            params: kite_ctx::env_facts::FactParams::FormRepair {
+                intent: kite_ctx::env_facts::CommandIntent::RunTests,
+                bare_tool: "pytest".to_string(),
+                forms: BTreeMap::from([(
+                    "uv run pytest".to_string(),
+                    kite_ctx::env_facts::FormStats {
+                        form: "uv run pytest".to_string(),
+                        worked: 3,
+                        failed: 0,
+                        has_cd: false,
+                        cd_dir: None,
+                        env_root: Some("uv".to_string()),
+                    },
+                )]),
+            },
+            detector_json: None,
+            updated_at: 100,
+        };
+        kite_ctx::env_facts::upsert_fact(&store, &rec).unwrap();
+
+        let block = render_repo_env_facts_section_with_store(&store, &[ws]);
+        assert!(block.starts_with("## Repository Environment Facts"));
+        assert!(block.contains("uv run pytest"));
+        assert!(kite_ctx::estimate_tokens(&block) <= kite_ctx::env_facts::MAX_TOKENS + 16);
+        assert!(kite_ctx::scan_volatile_tokens(&block).is_empty());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
 

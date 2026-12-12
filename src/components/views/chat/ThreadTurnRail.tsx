@@ -6,6 +6,7 @@ import { chatComposerToolsMessages } from '../../../lib/i18n/messages/chatCompos
 import { activityTraceLabel, summarizeWorkBurst } from './activityPresentation';
 import { isInternalDispatchItem, visibleAssistantText } from './chatItemHelpers';
 import { expandCitations } from './citationChip';
+import { summarizeBrowserContextInText } from './browserContextChip';
 
 export interface ThreadTurnEntry {
   userItemId: string;
@@ -108,7 +109,7 @@ export function buildThreadTurns(
     const t = (key: keyof typeof chatComposerToolsMessages.en) =>
       translate(chatComposerToolsMessages, key, undefined, locale);
 
-    const rawPrompt = stripMarkdown(expandCitations(item.text || ''));
+    const rawPrompt = stripMarkdown(summarizeBrowserContextInText(expandCitations(item.text || '')));
     const promptTitle = rawPrompt || (item.attachments?.length ? t('attachedFilesFallback') : t('messageFallback'));
 
     const assistantParts: string[] = [];

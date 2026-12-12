@@ -62,13 +62,29 @@ pub fn create_agent_chat(request: Option<Value>) -> Value {
     let requested_provider = req.and_then(|r| r.get("provider")).and_then(|v| v.as_str());
     let engine = agent_opt.as_ref().map(|agent| agent.engine.as_str());
     let initial_provider = resolve_initial_provider(requested_provider, engine);
-    let workspace_id = req
+    let explicit_ws = req
         .and_then(|r| r.get("workspaceId"))
         .and_then(|v| v.as_str())
         .map(str::trim)
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let fallback_ws = if explicit_ws.is_none() {
+        crate::persist::agents()
+            .lock()
+            .ok()
+            .and_then(|list| list.iter().find(|a| a.id == agent_id).cloned())
+            .and_then(|profile| crate::agents::resolve_agent_default_workspace_id(req, &profile))
+    } else {
+        None
+    };
+    let effective_ws = explicit_ws.or(fallback_ws);
 
-    let mut thread = create_thread(Some(agent_id), "New Agent Chat", &initial_provider, workspace_id);
+    let mut thread = create_thread(
+        Some(agent_id),
+        "New Agent Chat",
+        &initial_provider,
+        effective_ws.as_deref(),
+    );
 
     if let Some(agent) = agent_opt {
         if let Some(mode) = agent.default_mode {

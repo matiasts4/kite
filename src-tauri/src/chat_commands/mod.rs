@@ -8,6 +8,8 @@ mod turns_cmd;
 
 pub(crate) use threads_cmd::forget_thread;
 pub(crate) use threads_cmd::mark_chat_thread_read as mark_chat_thread_read_direct;
+#[cfg(test)]
+pub(crate) use turns_cmd::respond_chat_approval as respond_chat_approval_sync;
 
 #[tauri::command]
 pub async fn create_general_chat(request: Option<Value>) -> Value {
@@ -301,6 +303,20 @@ pub async fn get_agent_voice_context(request: Option<Value>) -> Result<Value, St
     tokio::task::spawn_blocking(move || turns_cmd::get_agent_voice_context(request))
         .await
         .map_err(|e| format!("get_agent_voice_context task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn pin_thread_item(request: Option<Value>) -> Value {
+    tokio::task::spawn_blocking(move || turns_cmd::pin_thread_item(request))
+        .await
+        .unwrap_or_else(|e| serde_json::json!({ "ok": false, "error": e.to_string() }))
+}
+
+#[tauri::command]
+pub async fn ask_thread_side_question(request: Option<Value>) -> Value {
+    tokio::task::spawn_blocking(move || turns_cmd::ask_thread_side_question(request))
+        .await
+        .unwrap_or_else(|e| serde_json::json!({ "ok": false, "error": e.to_string() }))
 }
 
 #[tauri::command]

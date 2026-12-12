@@ -4,6 +4,7 @@ import { ErrorBoundary } from '../ui/ErrorBoundary';
 import type { WorkMode } from '../Sidebar';
 import type { AgentViewMode } from '../views/AgentsView';
 import type { AgentsHubTab } from '../views/agents/AgentsEnvironmentHub';
+import { readLastSelectedAgentThread } from '../views/chat/hooks/useChatGridPersistence';
 import type { Workspace, AgentProfile } from '../../types';
 import type { ChatThreadSummary, WorkspaceSessionTab } from '../sidebar/types';
 import type { WorkspaceStageId } from '../../lib/stages/stageRegistry';
@@ -86,7 +87,6 @@ export interface AppMainStageProps {
   workMode: WorkMode;
   setWorkMode: (mode: WorkMode) => void;
   threadSurface?: 'thread' | 'agent';
-  transitionDirection?: 'to-thread' | 'to-code' | null;
   loading: boolean;
   error: string | null;
   workspaces: Workspace[];
@@ -112,6 +112,7 @@ export interface AppMainStageProps {
   setRoutinesOpen: (open: boolean) => void;
   campaignsOpen?: boolean;
   setCampaignsOpen?: (open: boolean) => void;
+  initialCampaignId?: string | null;
   marketplaceOpen?: boolean;
   setMarketplaceOpen?: (open: boolean) => void;
   remoteWorkspaceTarget?: OpenRemoteWorkspaceDetail | null;
@@ -138,7 +139,6 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
   workMode,
   setWorkMode,
   threadSurface,
-  transitionDirection = null,
   loading,
   error,
   workspaces,
@@ -164,6 +164,7 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
   setRoutinesOpen,
   campaignsOpen = false,
   setCampaignsOpen,
+  initialCampaignId = null,
   marketplaceOpen = false,
   setMarketplaceOpen,
   remoteWorkspaceTarget = null,
@@ -243,7 +244,7 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
   const handleAgentSelect = useCallback(
     (id: string) => {
       if (id !== selectedAgentIdRef.current) {
-        setSelectedAgentThreadId?.(null);
+        setSelectedAgentThreadId?.(readLastSelectedAgentThread(id));
       }
       setSelectedAgentId(id);
       setAgentEditorOpen(false);
@@ -429,11 +430,12 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
               selectedThreadId={selectedAgentThreadId}
               onSelectAgent={(id) => {
                 if (id !== selectedAgentId) {
-                  setSelectedAgentThreadId?.(null);
+                  setSelectedAgentThreadId?.(readLastSelectedAgentThread(id));
                 }
                 setSelectedAgentId(id);
                 setAgentEditorOpen(false);
               }}
+              onSelectAgentThread={setSelectedAgentThreadId}
               agentEditorOpen={agentEditorOpen}
               onCloseAgentEditor={() => setAgentEditorOpen(false)}
               onAgentCreated={(agent) => {
@@ -507,11 +509,12 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
               selectedThreadId={selectedAgentThreadId}
               onSelectAgent={(id) => {
                 if (id !== selectedAgentId) {
-                  setSelectedAgentThreadId?.(null);
+                  setSelectedAgentThreadId?.(readLastSelectedAgentThread(id));
                 }
                 setSelectedAgentId(id);
                 setAgentEditorOpen(false);
               }}
+              onSelectAgentThread={setSelectedAgentThreadId}
               agentEditorOpen={agentEditorOpen}
               onCloseAgentEditor={() => setAgentEditorOpen(false)}
               onAgentCreated={(agent) => {
@@ -675,7 +678,6 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
       }${isSplitPair ? ' main-pane--split-pair' : ''}${
         isSplitPairFolded ? ' main-pane--split-pair-folded' : ''
       }`}
-      data-transition-dir={transitionDirection ?? undefined}
       data-reading-measure={isFocusedMeasure ? 'focused' : undefined}
       data-stage-arrangement={isSplitPair ? 'split-pair' : undefined}
       data-stage-split-folded={isSplitPairFolded ? 'true' : undefined}
@@ -698,6 +700,7 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
                     selectedAgentId={selectedAgentId}
                     selectedThreadId={selectedAgentThreadId}
                     onSelectAgent={handleAgentSelect}
+                    onSelectAgentThread={setSelectedAgentThreadId}
                     agentEditorOpen={agentEditorOpen}
                     onCloseAgentEditor={handleCloseAgentEditor}
                     onAgentCreated={handleAgentCreated}
@@ -765,6 +768,7 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
                   <Suspense fallback={<StageLoadingFallback />}>
                     <RoutinesView
                       workspaceId={selectedWorkspaceId}
+                      workspaces={workspaces}
                       onBack={handleCloseRoutines}
                       onOpenThread={handleOpenRoutineThread}
                     />
@@ -782,6 +786,7 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
                       agents={agents}
                       workspaces={workspaces}
                       workspaceId={selectedWorkspaceId}
+                      initialCampaignId={initialCampaignId}
                       onBack={handleCloseCampaigns}
                       onDigestCountChange={onCampaignDigestCountChange}
                       onOpenThread={handleOpenCampaignThread}

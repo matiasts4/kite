@@ -89,6 +89,12 @@ fn run_ctx_cli_with_io_and_roaming_dir(
         "audit" => cmd_audit(&args[1..]),
         "benchmark" => cmd_benchmark(&args[1..]),
         "doctor" => cmd_doctor(&args[1..]),
+        "facts" | "microskills" => cmd_facts(&args[1..]),
+        "toolprune" => cmd_toolprune(&args[1..]),
+        "loopguard" => cmd_loopguard(&args[1..]),
+        "fold" => cmd_fold(&args[1..]),
+        "config" => cmd_config(&args[1..]),
+        "hook-event" => cmd_hook_event(&args[1..], stdin_override),
         "tool" => cmd_tool(&args[1..]),
         "kv-check" => cmd_kv_check(&args[1..], stdin_override),
         "browser" => cmd_browser(&args[1..], stdin_override),
@@ -121,8 +127,14 @@ Subcommands:
   mcp-proxy [--server <name>] [--min-bytes <n>] -- <command...>
   discover [--json]
   audit [--json] [--fix]
-  benchmark [--recent <n>] [--since <iso>] [--before <path> --after <path>] [--json]
-  doctor [--json]
+  benchmark [--recent <n>] [--since <iso>] [--host <all|antigravity|claude|codex|copilot|opencode|cursor|grok>] [--effective] [--before <path> --after <path>] [--json]
+  doctor [--host <h>] [--cwd <dir>] [--json]
+  facts [list | forget <id...> | unforget <id...>] [--cwd <dir>] [--host <h>] [--json]
+  toolprune <show | apply [item...] | restore [item...] | refresh-catalog | measure | apply-pending> [--cwd <dir>] [--host <h>] [--json]
+  loopguard <status | reset | envelope> [--cwd <dir>] [--host <h>] [--session <id>] [--json]
+  fold <run [--session <id>] [--transcript <path>] [--detached] | import-history [--dry-run | --status]> [--cwd <dir>] [--host <h>] [--json]
+  config <show | set <k=v...> | unset <k...>> [--global] [--cwd <dir>] [--json]
+  hook-event --agent <target> --event <name>
   tool <search|outline|slice|check> [options...] (direct CLI mode for workers without MCP)
   kv-check [--file <path>]
   browser snapshot --url <url> [--tab <id>] [--session <id>] [--mode auto|diff|full|stub] [--fresh] [--file <json>]
@@ -1291,6 +1303,8 @@ fn cmd_audit(args: &[String]) -> i32 {
 fn cmd_benchmark(args: &[String]) -> i32 {
     let mut recent: Option<usize> = None;
     let mut since_iso: Option<String> = None;
+    let mut host: Option<String> = None;
+    let mut effective = false;
     let mut before_path: Option<String> = None;
     let mut after_path: Option<String> = None;
     let mut as_json = false;
@@ -1310,6 +1324,13 @@ fn cmd_benchmark(args: &[String]) -> i32 {
                     since_iso = Some(val.clone());
                 }
             }
+            "--host" => {
+                i += 1;
+                if let Some(val) = args.get(i) {
+                    host = Some(val.clone());
+                }
+            }
+            "--effective" => effective = true,
             "--before" => {
                 i += 1;
                 if let Some(val) = args.get(i) {
@@ -1328,7 +1349,12 @@ fn cmd_benchmark(args: &[String]) -> i32 {
         i += 1;
     }
 
-    let opts = BenchmarkOptions { recent, since_iso };
+    let opts = BenchmarkOptions {
+        recent,
+        since_iso,
+        host,
+        effective,
+    };
     if let (Some(b), Some(a)) = (before_path, after_path) {
         let before = analyze_transcript_files(&[std::path::PathBuf::from(b)], &opts);
         let after = analyze_transcript_files(&[std::path::PathBuf::from(a)], &opts);
@@ -1357,7 +1383,31 @@ fn cmd_benchmark(args: &[String]) -> i32 {
 }
 
 fn cmd_doctor(args: &[String]) -> i32 {
-    let as_json = args.iter().any(|a| a == "--json");
+    let mut as_json = false;
+    let mut explicit_cwd: Option<String> = None;
+    let mut host_filter: Option<String> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => as_json = true,
+            "--cwd" => {
+                i += 1;
+                if let Some(val) = args.get(i) {
+                    explicit_cwd = Some(val.clone());
+                }
+            }
+            "--host" => {
+                i += 1;
+                if let Some(val) = args.get(i) {
+                    host_filter = Some(val.clone());
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
     let engine = match open_engine() {
         Ok(e) => e,
         Err(err) => {
@@ -1370,18 +1420,1198 @@ fn cmd_doctor(args: &[String]) -> i32 {
         }
     };
     let home = resolve_home_dir();
-    let ws = std::env::current_dir().unwrap_or_else(|_| home.clone());
+    let ws = resolve_workspace_cwd(explicit_cwd.as_deref(), &home);
     let report = run_doctor(&engine, &home, &ws);
     if as_json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&report).unwrap_or_default()
-        );
+        if let Some(ref host) = host_filter {
+            let mut val = serde_json::to_value(&report).unwrap_or_else(|_| json!({}));
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("hostFilter".to_string(), json!(host));
+            }
+            println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+        } else {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).unwrap_or_default()
+            );
+        }
     } else {
         println!("{}", format_doctor_text(&report));
     }
     let _ = std::io::stdout().flush();
     if report.ok { 0 } else { 1 }
+}
+
+fn resolve_workspace_cwd(explicit: Option<&str>, fallback: &Path) -> PathBuf {
+    explicit
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| fallback.to_path_buf()))
+}
+
+fn normalize_host_name(raw: &str) -> String {
+    kite_ctx::trace::AgentHost::parse(raw)
+        .map(|h| h.as_str().to_string())
+        .unwrap_or_else(|| raw.trim().to_ascii_lowercase())
+}
+
+fn cmd_facts(args: &[String]) -> i32 {
+    let mut sub = "list";
+    let mut start_idx = 0usize;
+    if let Some(first) = args.first().map(String::as_str) {
+        if matches!(first, "list" | "forget" | "unforget") {
+            sub = first;
+            start_idx = 1;
+        }
+    }
+
+    let mut cwd_arg: Option<String> = None;
+    let mut host_arg: Option<String> = None;
+    let mut as_json = false;
+    let mut ids: Vec<String> = Vec::new();
+
+    let mut i = start_idx;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--cwd" => {
+                i += 1;
+                cwd_arg = args.get(i).cloned();
+            }
+            "--host" => {
+                i += 1;
+                host_arg = args.get(i).cloned();
+            }
+            "--json" => as_json = true,
+            flag if flag.starts_with('-') => {
+                eprintln!("Unknown option for `kite ctx facts`: {flag}");
+                return 2;
+            }
+            pos => ids.push(pos.to_string()),
+        }
+        i += 1;
+    }
+
+    let engine = match open_engine() {
+        Ok(e) => e,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    let home = resolve_home_dir();
+    let workspace = resolve_workspace_cwd(cwd_arg.as_deref(), &home);
+    let repo_key = kite_ctx::economy_config::derive_canonical_repo_key(&workspace);
+    let ef = kite_ctx::env_facts::EnvFactsStore::new(engine.store().clone());
+
+    let hosts: Vec<String> = if let Some(ref h) = host_arg {
+        vec![normalize_host_name(h)]
+    } else {
+        kite_ctx::trace::AgentHost::ALL
+            .iter()
+            .map(|h| h.as_str().to_string())
+            .collect()
+    };
+
+    match sub {
+        "list" => {
+            let mut all_facts = Vec::new();
+            for h in &hosts {
+                match ef.list_facts(&repo_key, h) {
+                    Ok(mut rows) => all_facts.append(&mut rows),
+                    Err(err) => {
+                        eprintln!("Failed to list facts: {err}");
+                        return 1;
+                    }
+                }
+            }
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "repoKey": repo_key,
+                        "facts": all_facts,
+                    }))
+                    .unwrap_or_default()
+                );
+            } else if all_facts.is_empty() {
+                println!("No environment facts recorded for {repo_key}.");
+            } else {
+                for f in &all_facts {
+                    println!(
+                        "{} [{}] ({:?}, {}) fire={}/{} — {}",
+                        f.fact_id,
+                        f.host,
+                        f.family,
+                        f.lifecycle.state.as_str(),
+                        f.lifecycle.fire_num,
+                        f.lifecycle.fire_den,
+                        f.params.render_claim().unwrap_or_default()
+                    );
+                }
+            }
+            let _ = std::io::stdout().flush();
+            0
+        }
+        "forget" => {
+            if ids.is_empty() {
+                eprintln!("Usage: kite ctx facts forget <id...> [--cwd <dir>] [--host <h>] [--json]");
+                return 2;
+            }
+            let mut count = 0usize;
+            for h in &hosts {
+                match ef.forget_facts(&repo_key, h, &ids) {
+                    Ok(n) => count += n,
+                    Err(err) => {
+                        eprintln!("Failed to forget facts: {err}");
+                        return 1;
+                    }
+                }
+            }
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "ok": true,
+                        "repoKey": repo_key,
+                        "forgotten": count,
+                        "ids": ids,
+                    }))
+                    .unwrap_or_default()
+                );
+            } else {
+                println!("Forgot {count} environment fact(s) for {repo_key}.");
+            }
+            let _ = std::io::stdout().flush();
+            0
+        }
+        "unforget" => {
+            if ids.is_empty() {
+                eprintln!("Usage: kite ctx facts unforget <id...> [--cwd <dir>] [--host <h>] [--json]");
+                return 2;
+            }
+            let mut count = 0usize;
+            for h in &hosts {
+                match ef.unforget_facts(&repo_key, h, &ids) {
+                    Ok(n) => count += n,
+                    Err(err) => {
+                        eprintln!("Failed to unforget facts: {err}");
+                        return 1;
+                    }
+                }
+            }
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "ok": true,
+                        "repoKey": repo_key,
+                        "restored": count,
+                        "ids": ids,
+                    }))
+                    .unwrap_or_default()
+                );
+            } else {
+                println!("Restored {count} environment fact(s) for {repo_key}.");
+            }
+            let _ = std::io::stdout().flush();
+            0
+        }
+        _ => 2,
+    }
+}
+
+fn parse_host_prune_target(raw: Option<&str>) -> Option<kite_ctx::tool_prune::HostPruneTarget> {
+    let h = raw?.trim().to_ascii_lowercase();
+    match h.as_str() {
+        "claude" | "claude-code" | "claude_code" => Some(kite_ctx::tool_prune::HostPruneTarget::Claude),
+        "codex" | "openai-codex" => Some(kite_ctx::tool_prune::HostPruneTarget::Codex),
+        "copilot" | "copilot-cli" | "github-copilot" => Some(kite_ctx::tool_prune::HostPruneTarget::Copilot),
+        _ => None,
+    }
+}
+
+fn cmd_toolprune(args: &[String]) -> i32 {
+    let Some(sub) = args.first().map(String::as_str) else {
+        eprintln!("Usage: kite ctx toolprune <show|apply|restore|refresh-catalog|measure|apply-pending> [items...] [--cwd <dir>] [--host <h>] [--json]");
+        return 2;
+    };
+
+    let mut cwd_arg: Option<String> = None;
+    let mut host_arg: Option<String> = None;
+    let mut role = env_or_default("KITE_ROLE", "default");
+    let mut as_json = false;
+    let mut items: Vec<String> = Vec::new();
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--cwd" => {
+                i += 1;
+                cwd_arg = args.get(i).cloned();
+            }
+            "--host" => {
+                i += 1;
+                host_arg = args.get(i).cloned();
+            }
+            "--role" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    role = v.clone();
+                }
+            }
+            "--json" => as_json = true,
+            flag if flag.starts_with('-') => {
+                eprintln!("Unknown option for `kite ctx toolprune`: {flag}");
+                return 2;
+            }
+            pos => items.push(pos.to_string()),
+        }
+        i += 1;
+    }
+
+    let engine = match open_engine() {
+        Ok(e) => e,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    let home = resolve_home_dir();
+    let workspace = resolve_workspace_cwd(cwd_arg.as_deref(), &home);
+    let repo_key = kite_ctx::economy_config::derive_canonical_repo_key(&workspace);
+    let host_target = parse_host_prune_target(host_arg.as_deref());
+    let scope_target = host_arg
+        .as_deref()
+        .map(normalize_host_name)
+        .unwrap_or_else(|| "kite-dispatch".to_string());
+    let tp = kite_ctx::tool_prune::ToolPruneStore::new(engine.store().clone());
+    let now = kite_ctx::now_unix_secs();
+
+    match sub {
+        "show" => {
+            let evidence = tp.list_evidence(&repo_key, &scope_target, &role).unwrap_or_default();
+            let pending = tp.list_pending(&repo_key, &scope_target, &role).ok().flatten();
+            let applied = tp.list_applied(&repo_key, &scope_target, &role).unwrap_or_default();
+            let kept = tp.list_kept(&repo_key, &scope_target, &role).unwrap_or_default();
+            let summary = tp.status_summary(&repo_key, &scope_target, &role).unwrap_or_default();
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "repoKey": repo_key,
+                        "scopeTarget": scope_target,
+                        "role": role,
+                        "summary": summary,
+                        "applied": applied,
+                        "kept": kept,
+                        "pending": pending,
+                        "evidence": evidence,
+                    }))
+                    .unwrap_or_default()
+                );
+            } else {
+                println!(
+                    "Tool Prune ({repo_key} / {scope_target} / {role}): tracked={}, applied={}, kept={}, pending={}",
+                    summary.tracked_tools, summary.applied_count, summary.kept_count, summary.pending_count
+                );
+                for a in &applied {
+                    println!("  [applied] {} ({})", a.item_name, a.target_path);
+                }
+                for k in &kept {
+                    println!("  [kept] {} ({})", k.item_name, k.target_path);
+                }
+            }
+            let _ = std::io::stdout().flush();
+            0
+        }
+        "apply" => {
+            let target_items = if !items.is_empty() {
+                items
+            } else if let Ok(Some(pending)) = tp.list_pending(&repo_key, &scope_target, &role) {
+                pending.items.into_iter().map(|it| it.tool_name).collect()
+            } else {
+                Vec::new()
+            };
+
+            if let Some(ht) = host_target {
+                match kite_ctx::tool_prune::apply_host_prune(
+                    &tp,
+                    &repo_key,
+                    &scope_target,
+                    &role,
+                    &workspace,
+                    ht,
+                    &target_items,
+                    now,
+                ) {
+                    Ok(res) => {
+                        if as_json {
+                            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                        } else {
+                            println!(
+                                "Applied {} tool-prune item(s) to {}",
+                                res.added_items.len(),
+                                res.target_path
+                            );
+                        }
+                        let _ = std::io::stdout().flush();
+                        0
+                    }
+                    Err(err) => {
+                        eprintln!("Failed to apply host prune: {err}");
+                        1
+                    }
+                }
+            } else {
+                for item in &target_items {
+                    if let Err(err) = tp.mark_applied(&repo_key, &scope_target, &role, "mcp", item, now) {
+                        eprintln!("Failed to mark `{item}` applied: {err}");
+                        return 1;
+                    }
+                }
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "ok": true,
+                            "repoKey": repo_key,
+                            "scopeTarget": scope_target,
+                            "applied": target_items,
+                        }))
+                        .unwrap_or_default()
+                    );
+                } else {
+                    println!("Applied {} tool-prune item(s) for {scope_target}.", target_items.len());
+                }
+                let _ = std::io::stdout().flush();
+                0
+            }
+        }
+        "restore" => {
+            let target_items: Vec<String> = if !items.is_empty() {
+                items
+            } else {
+                tp.list_applied(&repo_key, &scope_target, &role)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|r| r.item_name)
+                    .collect()
+            };
+
+            if let Some(ht) = host_target {
+                let items_opt = if target_items.is_empty() {
+                    None
+                } else {
+                    Some(target_items.as_slice())
+                };
+                match kite_ctx::tool_prune::restore_host_prune(
+                    &tp,
+                    &repo_key,
+                    &scope_target,
+                    &role,
+                    &workspace,
+                    ht,
+                    items_opt,
+                    now,
+                ) {
+                    Ok(res) => {
+                        if as_json {
+                            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                        } else {
+                            println!(
+                                "Restored {} tool-prune item(s) from {}",
+                                res.removed_items.len(),
+                                res.target_path
+                            );
+                        }
+                        let _ = std::io::stdout().flush();
+                        0
+                    }
+                    Err(err) => {
+                        eprintln!("Failed to restore host prune: {err}");
+                        1
+                    }
+                }
+            } else {
+                for item in &target_items {
+                    if let Err(err) = tp.mark_kept(&repo_key, &scope_target, &role, "mcp", item, now) {
+                        eprintln!("Failed to restore `{item}`: {err}");
+                        return 1;
+                    }
+                }
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "ok": true,
+                            "repoKey": repo_key,
+                            "scopeTarget": scope_target,
+                            "restored": target_items,
+                        }))
+                        .unwrap_or_default()
+                    );
+                } else {
+                    println!("Restored {} tool-prune item(s) as kept.", target_items.len());
+                }
+                let _ = std::io::stdout().flush();
+                0
+            }
+        }
+        "refresh-catalog" => {
+            let filter = host_arg
+                .as_deref()
+                .and_then(kite_ctx::trace::HostFilter::parse)
+                .unwrap_or(kite_ctx::trace::HostFilter::All);
+            let sessions = kite_ctx::trace::discover_host_sessions(&home, filter, Some(20));
+            let mut catalog = std::collections::BTreeMap::new();
+            for s in sessions {
+                if let Ok(trace) = kite_ctx::trace::parse_session_trace(s.host, &s.path) {
+                    for (k, v) in trace.tool_catalog {
+                        catalog.entry(k).or_insert(v);
+                    }
+                }
+            }
+            if let Err(err) = tp.observe_catalog_at(&repo_key, &scope_target, &role, &catalog, now) {
+                eprintln!("Failed to refresh catalog: {err}");
+                return 1;
+            }
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "ok": true,
+                        "repoKey": repo_key,
+                        "scopeTarget": scope_target,
+                        "toolsObserved": catalog.len(),
+                    }))
+                    .unwrap_or_default()
+                );
+            } else {
+                println!("Refreshed catalog: {} tool(s) observed.", catalog.len());
+            }
+            let _ = std::io::stdout().flush();
+            0
+        }
+        "measure" => {
+            let summary = tp.status_summary(&repo_key, &scope_target, &role).unwrap_or_default();
+            let evidence = tp.list_evidence(&repo_key, &scope_target, &role).unwrap_or_default();
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "repoKey": repo_key,
+                        "scopeTarget": scope_target,
+                        "role": role,
+                        "summary": summary,
+                        "evidenceCount": evidence.len(),
+                    }))
+                    .unwrap_or_default()
+                );
+            } else {
+                println!(
+                    "Tool Prune Measure: tracked={}, applied={}, kept={}, pending={}",
+                    summary.tracked_tools, summary.applied_count, summary.kept_count, summary.pending_count
+                );
+            }
+            let _ = std::io::stdout().flush();
+            0
+        }
+        "apply-pending" => {
+            let cfg = kite_ctx::economy_config::EconomyConfigStore::new(engine.store().clone())
+                .resolve(Some(&repo_key), None)
+                .unwrap_or_default();
+            match tp.settle_pending_quiet_window(&repo_key, &scope_target, &role, &cfg, now) {
+                Ok(kite_ctx::tool_prune::QuietWindowOutcome::Ready { items: ready_items, reason }) => {
+                    let names: Vec<String> = ready_items.into_iter().map(|it| it.tool_name).collect();
+                    if let Some(ht) = host_target {
+                        let _ = kite_ctx::tool_prune::apply_host_prune(
+                            &tp,
+                            &repo_key,
+                            &scope_target,
+                            &role,
+                            &workspace,
+                            ht,
+                            &names,
+                            now,
+                        );
+                    } else {
+                        for name in &names {
+                            let _ = tp.mark_applied(&repo_key, &scope_target, &role, "mcp", name, now);
+                        }
+                    }
+                    let _ = tp.clear_pending(&repo_key, &scope_target, &role);
+                    if as_json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&json!({
+                                "ok": true,
+                                "state": "ready",
+                                "reason": reason,
+                                "applied": names,
+                            }))
+                            .unwrap_or_default()
+                        );
+                    } else {
+                        println!("Applied {} pending tool(s).", names.len());
+                    }
+                    let _ = std::io::stdout().flush();
+                    0
+                }
+                Ok(outcome) => {
+                    if as_json {
+                        println!("{}", serde_json::to_string_pretty(&outcome).unwrap_or_default());
+                    } else {
+                        println!("Pending quiet window: {:?}", outcome);
+                    }
+                    let _ = std::io::stdout().flush();
+                    0
+                }
+                Err(err) => {
+                    eprintln!("Failed to settle pending prunes: {err}");
+                    1
+                }
+            }
+        }
+        other => {
+            eprintln!("Unknown `kite ctx toolprune` subcommand: {other}");
+            2
+        }
+    }
+}
+
+fn cmd_loopguard(args: &[String]) -> i32 {
+    let Some(sub) = args.first().map(String::as_str) else {
+        eprintln!("Usage: kite ctx loopguard <status|reset|envelope> [--cwd <dir>] [--host <h>] [--session <id>] [--json]");
+        return 2;
+    };
+
+    let mut cwd_arg: Option<String> = None;
+    let mut host_arg: Option<String> = None;
+    let mut session_arg: Option<String> = None;
+    let mut as_json = false;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--cwd" => {
+                i += 1;
+                cwd_arg = args.get(i).cloned();
+            }
+            "--host" => {
+                i += 1;
+                host_arg = args.get(i).cloned();
+            }
+            "--session" => {
+                i += 1;
+                session_arg = args.get(i).cloned();
+            }
+            "--json" => as_json = true,
+            flag => {
+                eprintln!("Unknown option for `kite ctx loopguard`: {flag}");
+                return 2;
+            }
+        }
+        i += 1;
+    }
+
+    let engine = match open_engine() {
+        Ok(e) => e,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    let home = resolve_home_dir();
+    let workspace = resolve_workspace_cwd(cwd_arg.as_deref(), &home);
+    let repo_key = kite_ctx::economy_config::derive_canonical_repo_key(&workspace);
+    let host_str = host_arg
+        .as_deref()
+        .map(normalize_host_name)
+        .unwrap_or_else(|| "antigravity".to_string());
+    let lg = kite_ctx::loop_guard::LoopGuardStore::new(engine.store().clone());
+
+    match sub {
+        "status" => {
+            let stats = lg.repo_stats(&repo_key, Some(&host_str)).unwrap_or_default();
+            let events = lg.recent_events(&repo_key, 20).unwrap_or_default();
+            let turn = session_arg
+                .as_deref()
+                .and_then(|sid| lg.load_turn(sid).ok().flatten());
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "repoKey": repo_key,
+                        "host": host_str,
+                        "stats": stats,
+                        "recentEvents": events,
+                        "turn": turn,
+                    }))
+                    .unwrap_or_default()
+                );
+            } else {
+                println!(
+                    "Loop Guard ({repo_key} / {host_str}): nudges={}, aborts={}, envelope={:?}",
+                    stats.nudges, stats.aborts, stats.envelope
+                );
+            }
+            let _ = std::io::stdout().flush();
+            0
+        }
+        "reset" => {
+            let sid = session_arg.unwrap_or_else(|| env_or_default("KITE_SESSION_ID", "default"));
+            match lg.clear_turn(&sid) {
+                Ok(cleared) => {
+                    if as_json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&json!({
+                                "ok": true,
+                                "sessionId": sid,
+                                "cleared": cleared,
+                            }))
+                            .unwrap_or_default()
+                        );
+                    } else {
+                        println!("Loop guard reset for session `{sid}` (cleared={cleared}).");
+                    }
+                    let _ = std::io::stdout().flush();
+                    0
+                }
+                Err(err) => {
+                    eprintln!("Failed to reset loop guard: {err}");
+                    1
+                }
+            }
+        }
+        "envelope" => {
+            let cfg = kite_ctx::economy_config::EconomyConfigStore::new(engine.store().clone())
+                .resolve(Some(&repo_key), None)
+                .unwrap_or_default();
+            match kite_ctx::loop_guard::load_envelope(engine.store(), &repo_key, &host_str) {
+                Ok(tracker_opt) => {
+                    let tracker = tracker_opt.unwrap_or_else(|| {
+                        kite_ctx::loop_guard::EnvelopeTracker::new(
+                            &repo_key,
+                            &host_str,
+                            cfg.loop_guard_level,
+                        )
+                    });
+                    let current = tracker.current_envelope();
+                    let thresholds = tracker.adapted_thresholds(cfg.loop_guard_level);
+                    if as_json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&json!({
+                                "repoKey": repo_key,
+                                "host": host_str,
+                                "samples": tracker.resolved_turns.len(),
+                                "envelope": current,
+                                "thresholds": thresholds,
+                            }))
+                            .unwrap_or_default()
+                        );
+                    } else {
+                        println!(
+                            "Envelope ({repo_key} / {host_str}): samples={}, envelope={:?}, min_turns={}, backstop_turns={}",
+                            tracker.resolved_turns.len(),
+                            current,
+                            thresholds.min_turns,
+                            thresholds.backstop_turns
+                        );
+                    }
+                    let _ = std::io::stdout().flush();
+                    0
+                }
+                Err(err) => {
+                    eprintln!("Failed to load loop-guard envelope: {err}");
+                    1
+                }
+            }
+        }
+        other => {
+            eprintln!("Unknown `kite ctx loopguard` subcommand: {other}");
+            2
+        }
+    }
+}
+
+fn cmd_fold(args: &[String]) -> i32 {
+    let Some(sub) = args.first().map(String::as_str) else {
+        eprintln!("Usage: kite ctx fold <run|import-history> [options]");
+        return 2;
+    };
+
+    let mut cwd_arg: Option<String> = None;
+    let mut host_arg: Option<String> = None;
+    let mut session_arg: Option<String> = None;
+    let mut transcript_arg: Option<String> = None;
+    let mut detached = false;
+    let mut dry_run = false;
+    let mut status_only = false;
+    let mut as_json = false;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--cwd" => {
+                i += 1;
+                cwd_arg = args.get(i).cloned();
+            }
+            "--host" => {
+                i += 1;
+                host_arg = args.get(i).cloned();
+            }
+            "--session" => {
+                i += 1;
+                session_arg = args.get(i).cloned();
+            }
+            "--transcript" => {
+                i += 1;
+                transcript_arg = args.get(i).cloned();
+            }
+            "--detached" => detached = true,
+            "--dry-run" => dry_run = true,
+            "--status" => status_only = true,
+            "--json" => as_json = true,
+            flag => {
+                eprintln!("Unknown option for `kite ctx fold`: {flag}");
+                return 2;
+            }
+        }
+        i += 1;
+    }
+
+    let engine = match open_engine() {
+        Ok(e) => e,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    let home = resolve_home_dir();
+    let workspace = resolve_workspace_cwd(cwd_arg.as_deref(), &home);
+    let repo_key = kite_ctx::economy_config::derive_canonical_repo_key(&workspace);
+    let ef = kite_ctx::env_facts::EnvFactsStore::new(engine.store().clone());
+
+    match sub {
+        "run" => {
+            let host_str = host_arg
+                .as_deref()
+                .map(normalize_host_name)
+                .unwrap_or_else(|| "antigravity".to_string());
+            let sid = session_arg.unwrap_or_else(|| env_or_default("KITE_SESSION_ID", "default"));
+            let tpath = transcript_arg
+                .as_deref()
+                .map(PathBuf::from)
+                .unwrap_or_default();
+
+            if detached {
+                match kite_ctx::env_facts::spawn_detached_fold(
+                    engine.store(),
+                    &sid,
+                    &host_str,
+                    &workspace,
+                    &tpath,
+                ) {
+                    Ok(spawned) => {
+                        if as_json {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&json!({
+                                    "ok": true,
+                                    "spawned": spawned,
+                                    "sessionId": sid,
+                                    "host": host_str,
+                                }))
+                                .unwrap_or_default()
+                            );
+                        } else {
+                            println!("Detached fold for `{sid}` (spawned={spawned}).");
+                        }
+                        let _ = std::io::stdout().flush();
+                        return 0;
+                    }
+                    Err(err) => {
+                        eprintln!("Failed to spawn detached fold: {err}");
+                        return 1;
+                    }
+                }
+            }
+
+            let trace_opt = if !tpath.as_os_str().is_empty() && tpath.is_file() {
+                let detected_host = kite_ctx::trace::detect_host_from_path(&tpath)
+                    .or_else(|| kite_ctx::trace::AgentHost::parse(&host_str))
+                    .unwrap_or(kite_ctx::trace::AgentHost::Antigravity);
+                kite_ctx::trace::parse_session_trace(detected_host, &tpath).ok()
+            } else {
+                let filter = kite_ctx::trace::AgentHost::parse(&host_str)
+                    .map(kite_ctx::trace::HostFilter::Single)
+                    .unwrap_or(kite_ctx::trace::HostFilter::All);
+                kite_ctx::trace::discover_host_sessions(&home, filter, Some(50))
+                    .into_iter()
+                    .find(|s| s.session_id == sid)
+                    .and_then(|s| kite_ctx::trace::parse_session_trace(s.host, &s.path).ok())
+            };
+
+            let Some(trace) = trace_opt else {
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "ok": true,
+                            "folded": false,
+                            "reason": "transcript_not_found",
+                            "sessionId": sid,
+                        }))
+                        .unwrap_or_default()
+                    );
+                } else {
+                    println!("No transcript found for session `{sid}`.");
+                }
+                let _ = std::io::stdout().flush();
+                return 0;
+            };
+
+            match ef.fold_trace(&trace, &repo_key, false, None) {
+                Ok(summary) => {
+                    if as_json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&json!({
+                                "ok": true,
+                                "folded": summary.is_some(),
+                                "summary": summary,
+                            }))
+                            .unwrap_or_default()
+                        );
+                    } else if let Some(s) = summary {
+                        println!(
+                            "Folded `{}` ({}): {} fact(s) updated.",
+                            s.session_id, s.host, s.facts_updated
+                        );
+                    } else {
+                        println!("Session `{sid}` already folded.");
+                    }
+                    let _ = std::io::stdout().flush();
+                    0
+                }
+                Err(err) => {
+                    eprintln!("Fold failed: {err}");
+                    1
+                }
+            }
+        }
+        "import-history" => {
+            if status_only {
+                let counts: (i64, i64, i64) = engine
+                    .store()
+                    .with_conn(|conn| {
+                        let total: i64 =
+                            conn.query_row("SELECT COUNT(*) FROM folded_sessions", [], |r| r.get(0))?;
+                        let imported: i64 = conn.query_row(
+                            "SELECT COUNT(*) FROM folded_sessions WHERE imported = 1",
+                            [],
+                            |r| r.get(0),
+                        )?;
+                        let pending: i64 = conn.query_row(
+                            "SELECT COUNT(*) FROM folded_sessions WHERE status = 'pending'",
+                            [],
+                            |r| r.get(0),
+                        )?;
+                        Ok((total, imported, pending))
+                    })
+                    .unwrap_or((0, 0, 0));
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "totalFolded": counts.0,
+                            "imported": counts.1,
+                            "pending": counts.2,
+                        }))
+                        .unwrap_or_default()
+                    );
+                } else {
+                    println!(
+                        "Fold history status: total={}, imported={}, pending={}",
+                        counts.0, counts.1, counts.2
+                    );
+                }
+                let _ = std::io::stdout().flush();
+                return 0;
+            }
+
+            let filter = host_arg
+                .as_deref()
+                .and_then(kite_ctx::trace::HostFilter::parse)
+                .unwrap_or(kite_ctx::trace::HostFilter::All);
+            let discovered = kite_ctx::trace::discover_host_sessions(&home, filter, None);
+
+            if dry_run {
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "dryRun": true,
+                            "discovered": discovered.len(),
+                            "repoKey": repo_key,
+                        }))
+                        .unwrap_or_default()
+                    );
+                } else {
+                    println!("Dry run: {} session trace(s) discovered.", discovered.len());
+                }
+                let _ = std::io::stdout().flush();
+                return 0;
+            }
+
+            let mut imported_count = 0usize;
+            let mut skipped_count = 0usize;
+            let mut facts_updated = 0usize;
+            for item in discovered {
+                let Ok(trace) = kite_ctx::trace::parse_session_trace(item.host, &item.path) else {
+                    skipped_count += 1;
+                    continue;
+                };
+                match ef.fold_trace(&trace, &repo_key, true, None) {
+                    Ok(Some(sum)) => {
+                        imported_count += 1;
+                        facts_updated += sum.facts_updated;
+                    }
+                    Ok(None) => skipped_count += 1,
+                    Err(_) => skipped_count += 1,
+                }
+            }
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "ok": true,
+                        "repoKey": repo_key,
+                        "imported": imported_count,
+                        "skipped": skipped_count,
+                        "factsUpdated": facts_updated,
+                    }))
+                    .unwrap_or_default()
+                );
+            } else {
+                println!(
+                    "Imported {imported_count} session(s) ({skipped_count} skipped), {facts_updated} fact(s) updated."
+                );
+            }
+            let _ = std::io::stdout().flush();
+            0
+        }
+        other => {
+            eprintln!("Unknown `kite ctx fold` subcommand: {other}");
+            2
+        }
+    }
+}
+
+fn cmd_config(args: &[String]) -> i32 {
+    let mut sub = "show";
+    let mut start_idx = 0usize;
+    if let Some(first) = args.first().map(String::as_str) {
+        if matches!(first, "show" | "set" | "unset") {
+            sub = first;
+            start_idx = 1;
+        }
+    }
+
+    let mut global = false;
+    let mut cwd_arg: Option<String> = None;
+    let mut as_json = false;
+    let mut positional: Vec<String> = Vec::new();
+
+    let mut i = start_idx;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--global" => global = true,
+            "--cwd" => {
+                i += 1;
+                cwd_arg = args.get(i).cloned();
+            }
+            "--json" => as_json = true,
+            flag if flag.starts_with('-') => {
+                eprintln!("Unknown option for `kite ctx config`: {flag}");
+                return 2;
+            }
+            pos => positional.push(pos.to_string()),
+        }
+        i += 1;
+    }
+
+    let engine = match open_engine() {
+        Ok(e) => e,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    let home = resolve_home_dir();
+    let workspace = resolve_workspace_cwd(cwd_arg.as_deref(), &home);
+    let repo_key = kite_ctx::economy_config::derive_canonical_repo_key(&workspace);
+    let scope = if global {
+        kite_ctx::economy_config::ConfigScope::Global
+    } else {
+        kite_ctx::economy_config::ConfigScope::Repo(repo_key.clone())
+    };
+    let cfg_store = kite_ctx::economy_config::EconomyConfigStore::new(engine.store().clone());
+
+    match sub {
+        "show" => {
+            let resolved = cfg_store.resolve(Some(&repo_key), None).unwrap_or_default();
+            let global_overrides = cfg_store
+                .list_keys(&kite_ctx::economy_config::ConfigScope::Global)
+                .unwrap_or_default();
+            let repo_overrides = cfg_store
+                .list_keys(&kite_ctx::economy_config::ConfigScope::Repo(repo_key.clone()))
+                .unwrap_or_default();
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "repoKey": repo_key,
+                        "resolved": resolved,
+                        "globalOverrides": global_overrides,
+                        "repoOverrides": repo_overrides,
+                    }))
+                    .unwrap_or_default()
+                );
+            } else {
+                println!(
+                    "Economy Config ({repo_key}): enabled={}, shadow={}, loop_guard={}, level={}, env_facts={}, tool_prune={} ({}m)",
+                    resolved.enabled,
+                    resolved.shadow,
+                    resolved.loop_guard.as_str(),
+                    resolved.loop_guard_level.as_str(),
+                    resolved.env_facts.as_str(),
+                    resolved.tool_prune.as_str(),
+                    resolved.tool_prune_quiet_minutes
+                );
+            }
+            let _ = std::io::stdout().flush();
+            0
+        }
+        "set" => {
+            if positional.is_empty() {
+                eprintln!("Usage: kite ctx config set <key=value...> [--global] [--cwd <dir>] [--json]");
+                return 2;
+            }
+            let mut updated = serde_json::Map::new();
+            for pair in &positional {
+                let Some((k, v)) = pair.split_once('=') else {
+                    eprintln!("Invalid config assignment `{pair}` (expected key=value)");
+                    return 2;
+                };
+                match cfg_store.set_key(&scope, k.trim(), v.trim()) {
+                    Ok(val) => {
+                        updated.insert(k.trim().to_string(), val);
+                    }
+                    Err(err) => {
+                        eprintln!("Failed to set `{}`: {err}", k.trim());
+                        return 2;
+                    }
+                }
+            }
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "ok": true,
+                        "scope": scope.scope_key(),
+                        "updated": updated,
+                    }))
+                    .unwrap_or_default()
+                );
+            } else {
+                println!("Updated {} config key(s) in scope {}.", updated.len(), scope.scope_key());
+            }
+            let _ = std::io::stdout().flush();
+            0
+        }
+        "unset" => {
+            if positional.is_empty() {
+                eprintln!("Usage: kite ctx config unset <key...> [--global] [--cwd <dir>] [--json]");
+                return 2;
+            }
+            let mut removed = Vec::new();
+            for k in &positional {
+                match cfg_store.unset_key(&scope, k.trim()) {
+                    Ok(true) => removed.push(k.trim().to_string()),
+                    Ok(false) => {}
+                    Err(err) => {
+                        eprintln!("Failed to unset `{}`: {err}", k.trim());
+                        return 2;
+                    }
+                }
+            }
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "ok": true,
+                        "scope": scope.scope_key(),
+                        "removed": removed,
+                    }))
+                    .unwrap_or_default()
+                );
+            } else {
+                println!("Removed {} config key(s) from scope {}.", removed.len(), scope.scope_key());
+            }
+            let _ = std::io::stdout().flush();
+            0
+        }
+        _ => 2,
+    }
+}
+
+fn cmd_hook_event(args: &[String], stdin_override: Option<&str>) -> i32 {
+    let mut agent = String::new();
+    let mut event = String::new();
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--agent" => {
+                i += 1;
+                if let Some(val) = args.get(i) {
+                    agent = val.clone();
+                }
+            }
+            "--event" => {
+                i += 1;
+                if let Some(val) = args.get(i) {
+                    event = val.clone();
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    if is_ctx_hook_disabled_by_env() || agent.trim().is_empty() || event.trim().is_empty() {
+        println!("{{}}");
+        let _ = std::io::stdout().flush();
+        return 0;
+    }
+
+    let input = read_stdin_json_early_exit(stdin_override);
+    let out = match open_engine() {
+        Ok(engine) => kite_ctx::hooks::evaluate_hook_event_json(
+            agent.trim(),
+            event.trim(),
+            &input,
+            engine.store(),
+        ),
+        Err(_) => "{}".to_string(),
+    };
+    println!("{out}");
+    let _ = std::io::stdout().flush();
+    0
 }
 
 fn cmd_tool(args: &[String]) -> i32 {
@@ -2196,6 +3426,8 @@ fn cmd_pricing(args: &[String]) -> i32 {
                 cached_input_usd_per_1m: cached_usd.unwrap_or(inp * 0.25),
                 output_usd_per_1m: output_usd.unwrap_or(inp * 4.0),
                 image_tokens_per_shot: image_tokens,
+                cache_write_5m_usd_per_1m: 0.0,
+                cache_write_1h_usd_per_1m: 0.0,
                 updated_at: 0,
             };
             match engine.browser_cost().upsert_pricing(row) {
@@ -2487,5 +3719,251 @@ mod tests {
         .expect("ctx exec child should run");
         assert!(out.status.success());
         assert!(String::from_utf8_lossy(&out.stdout).contains("ctx-hidden-ok"));
+    }
+
+    #[test]
+    fn cli_economy_subcommands_facts_toolprune_loopguard_fold_config_hook_event() {
+        let _guard = env_lock().lock().unwrap();
+        let dir = TestDir::new("ctx_cli_economy");
+        let db = dir.path().join("cli_econ.db");
+        let ws = dir.path().join("repo");
+        std::fs::create_dir_all(&ws).unwrap();
+
+        let prev_db = std::env::var(kite_ctx::ENV_DB_PATH).ok();
+        std::env::set_var(kite_ctx::ENV_DB_PATH, &db);
+
+        let ws_str = ws.to_string_lossy().into_owned();
+
+        // 1. config set / show / unset
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &[
+                    "config".into(),
+                    "set".into(),
+                    "loop_guard_level=aggressive".into(),
+                    "tool_prune_quiet_minutes=30".into(),
+                    "--cwd".into(),
+                    ws_str.clone(),
+                    "--json".into(),
+                ],
+                None
+            ),
+            0
+        );
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &["config".into(), "show".into(), "--cwd".into(), ws_str.clone(), "--json".into()],
+                None
+            ),
+            0
+        );
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &[
+                    "config".into(),
+                    "unset".into(),
+                    "tool_prune_quiet_minutes".into(),
+                    "--cwd".into(),
+                    ws_str.clone(),
+                    "--json".into(),
+                ],
+                None
+            ),
+            0
+        );
+
+        // 2. facts / microskills alias
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &["facts".into(), "list".into(), "--cwd".into(), ws_str.clone(), "--json".into()],
+                None
+            ),
+            0
+        );
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &["microskills".into(), "--cwd".into(), ws_str.clone(), "--json".into()],
+                None
+            ),
+            0
+        );
+
+        // 3. toolprune show / apply / restore / measure / apply-pending
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &[
+                    "toolprune".into(),
+                    "apply".into(),
+                    "unused_mcp_tool".into(),
+                    "--cwd".into(),
+                    ws_str.clone(),
+                    "--json".into(),
+                ],
+                None
+            ),
+            0
+        );
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &["toolprune".into(), "show".into(), "--cwd".into(), ws_str.clone(), "--json".into()],
+                None
+            ),
+            0
+        );
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &[
+                    "toolprune".into(),
+                    "restore".into(),
+                    "unused_mcp_tool".into(),
+                    "--cwd".into(),
+                    ws_str.clone(),
+                    "--json".into(),
+                ],
+                None
+            ),
+            0
+        );
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &["toolprune".into(), "measure".into(), "--cwd".into(), ws_str.clone(), "--json".into()],
+                None
+            ),
+            0
+        );
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &["toolprune".into(), "apply-pending".into(), "--cwd".into(), ws_str.clone(), "--json".into()],
+                None
+            ),
+            0
+        );
+
+        // 4. loopguard status / envelope / reset
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &["loopguard".into(), "status".into(), "--cwd".into(), ws_str.clone(), "--json".into()],
+                None
+            ),
+            0
+        );
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &["loopguard".into(), "envelope".into(), "--cwd".into(), ws_str.clone(), "--json".into()],
+                None
+            ),
+            0
+        );
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &[
+                    "loopguard".into(),
+                    "reset".into(),
+                    "--session".into(),
+                    "s-cli-lg".into(),
+                    "--cwd".into(),
+                    ws_str.clone(),
+                    "--json".into(),
+                ],
+                None
+            ),
+            0
+        );
+
+        // 5. fold run + import-history --status / --dry-run
+        let transcript = dir.path().join("claude-fold.jsonl");
+        std::fs::write(
+            &transcript,
+            concat!(
+                r#"{"type":"user","message":{"role":"user","content":"Run tests"}}"#, "\n",
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"pytest"}}]}}"#, "\n",
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"pytest: command not found","is_error":true}]}}"#, "\n"
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &[
+                    "fold".into(),
+                    "run".into(),
+                    "--session".into(),
+                    "s-fold-1".into(),
+                    "--host".into(),
+                    "claude".into(),
+                    "--transcript".into(),
+                    transcript.to_string_lossy().into_owned(),
+                    "--cwd".into(),
+                    ws_str.clone(),
+                    "--json".into(),
+                ],
+                None
+            ),
+            0
+        );
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &["fold".into(), "import-history".into(), "--status".into(), "--json".into()],
+                None
+            ),
+            0
+        );
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &["fold".into(), "import-history".into(), "--dry-run".into(), "--json".into()],
+                None
+            ),
+            0
+        );
+
+        // 6. hook-event fail-open on valid and malformed JSON
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &["hook-event".into(), "--agent".into(), "claude".into(), "--event".into(), "Stop".into()],
+                Some("{}")
+            ),
+            0
+        );
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &["hook-event".into(), "--agent".into(), "claude".into(), "--event".into(), "PostToolUse".into()],
+                Some("{not-valid-json")
+            ),
+            0
+        );
+
+        // 7. benchmark --host --effective & doctor --host --cwd
+        assert_eq!(
+            run_ctx_cli_with_io(
+                &[
+                    "benchmark".into(),
+                    "--host".into(),
+                    "all".into(),
+                    "--effective".into(),
+                    "--recent".into(),
+                    "2".into(),
+                    "--json".into(),
+                ],
+                None
+            ),
+            0
+        );
+        let doc_code = run_ctx_cli_with_io(
+            &[
+                "doctor".into(),
+                "--host".into(),
+                "all".into(),
+                "--cwd".into(),
+                ws_str,
+                "--json".into(),
+            ],
+            None
+        );
+        assert!(doc_code == 0 || doc_code == 1);
+
+        if let Some(prev) = prev_db {
+            std::env::set_var(kite_ctx::ENV_DB_PATH, prev);
+        } else {
+            std::env::remove_var(kite_ctx::ENV_DB_PATH);
+        }
     }
 }

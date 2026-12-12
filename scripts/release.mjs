@@ -540,7 +540,7 @@ if (dryRun) {
   process.exit(0);
 }
 
-pruneOldArtifacts(bundleDir, 2);
+pruneOldArtifacts(bundleDir, 1);
 
 try {
   const cleanSummary = cleanArtifacts({ repoRoot: root, includeTemp: true, quiet: true });
@@ -639,7 +639,7 @@ for (const b of built) {
   fs.mkdirSync(dir, { recursive: true });
   fs.copyFileSync(path.join(outDir, b.assetName), path.join(dir, b.assetName));
   fs.writeFileSync(path.join(dir, 'latest.json'), JSON.stringify(b.manifest, null, 2));
-  pruneOldArtifacts(dir, 2);
+  pruneOldArtifacts(dir, 1);
 
   const installedAppDir = process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Kite Code') : '';
   if (installedAppDir && fs.existsSync(installedAppDir)) {
@@ -647,7 +647,7 @@ for (const b of built) {
     fs.mkdirSync(installedFeedDir, { recursive: true });
     fs.copyFileSync(path.join(outDir, b.assetName), path.join(installedFeedDir, b.assetName));
     fs.writeFileSync(path.join(installedFeedDir, 'latest.json'), JSON.stringify(b.manifest, null, 2));
-    pruneOldArtifacts(installedFeedDir, 2);
+    pruneOldArtifacts(installedFeedDir, 1);
   }
 }
 pruneOldReleases(path.join(root, 'releases'), 2);

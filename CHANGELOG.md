@@ -6,6 +6,107 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.124] - 2026-12-11
+
+> Argos Companion Bar Overlay & Hotkey Toggle Fix
+
+### Added
+- Auto-focus input, visual context snapshot handoff, Escape dismissal, and non-destructive Close button on Argos Companion Bar
+
+### Fixed
+- Style Argos Companion Bar with a dedicated fixed-position semantic stylesheet above StageBackdrop so summoning via Alt+Space never shifts workspace layout or hides controls behind wallpapers
+- Add focus-aware Alt+Space toggling in Rust and App.tsx, removing duplicate global hotkey dispatch and one-way lock-in
+
+---
+
+## [0.1.123] - 2026-12-10
+
+> Agent-Native Continuous Evolution, Zero-Config Campaigns & Sidebar Polish
+
+### Added
+- Agent-native Continuous Evolution capability with multi-pass refinement loops (1x-3x) and Swarm-first orchestration inside AgentControlPanel
+- Zero-config 1-step campaigns, isolated worktree trust boundary, 1-click Roadmap and Suggestions bridges, and Needs You campaign launch approval
+- Bounded 1-hop kite_teammate anti-loop guard and AGENT_CONTRACT_VERSION v4 template reconciliation
+
+### Changed
+- Decluttered left sidebar by moving Group Rooms to the footer (replacing fixed Gallery) and removing standalone Campaigns entry
+
+### Fixed
+- Sticky modal header clearance in CampaignEditorDrawer and 4-tab legibility in 360px AgentControlPanel
+
+---
+
+## [0.1.122] - 2026-12-10
+
+> Argos Director Sidebars, Split Focus, Orb Contrast & Standalone Subagents
+
+### Added
+- Support left-sidebar toggling, pinned RightDock collapse fallback, and threads keep_only split focus in Argos Director
+- Surface standalone Argos-launched subagents in RightDock (All Threads, Sub-agents, direct inspector, live events, stop) and add agents.open_subagent
+
+### Changed
+- chore: Expand clean-artifacts temp cleanup rules and prune redundant installers from active feed and bundle folders
+
+### Fixed
+- Restrict remove_from_split strictly to currently open split panes using LiveStageSnapshot openThreads
+- Render RightDock side-panel toggle only on the top-rightmost split pane
+- Increase opacity and contrast of the Argos floating Orb control pill
+
+---
+
+## [0.1.121] - 2026-12-10
+
+> Argos Hands-Free App Director, Embedded Browser Choreography & Toast Polish
+
+### Added
+- Add Argos Hands-Free App Director separating the persistent voice channel from live stage navigation with Argos-only authority gating
+- Add progressive-disclosure 7-pack capability registry (stage, dock, threads, browser, agents, code_panes, planning) with full Realtime and Cascaded parity
+- Route open_browser to Kite embedded RightDock Browser by default with parallel live QA subagent choreography, thread split controls, and one-click voice-to-thread materialization
+
+### Fixed
+- Dispatch Argos-launched threads as visible human turns with automatic provisional titles and immediate live-stream attachment in useChatSession
+- Preserve Canto UI IslandToaster styles in Tailwind compilation and defensive toast viewport anchoring so notifications stay compact in corners
+- Keep the floating Argos Orb HUD clean by removing floating text and latency badges beneath desktop controls
+
+---
+
+## [0.1.120] - 2026-12-09
+
+> Agent Reconciliation Engine, Template Upgrades & Context Detox
+
+### Added
+- Add non-destructive Agent Reconciliation Engine with 3-way template sync, pre-upgrade backups, and Agent Doctor health diagnostics
+- Prompt detox with pull-only project knowledge FTS5 index, Progressive Skill Disclosure, iterative kite_skill refinement, skill ledger rollback, and global ESTOP
+- Add routine KV notepad, missed-run catch-up policy, script_only routines, rolling compaction, message pinning, and /btw side-questions
+
+### Changed
+- Upgrade all 25 built-in agent templates, 17 bundled skills, 5 starters, and frontend catalog to full parity with verify:agent-contracts enforcement
+
+### Fixed
+- Fix memoryWriteApproval creation persistence, bundled skill export, legacy ODD learning purge, and clean-room sanitizer skill guard false positive
+
+---
+
+## [0.1.119] - 2026-12-09
+
+> Calm Agents UX, Connected Thread Continuity & Reactive Watches
+
+### Added
+- Add Option A unified 44px Agent header with searchable Chat Switcher isolating routine runs from manual conversations, single Inbox panel closed by default, and connected cross-thread recent conversation continuity in agent_mind
+- Add reactive background task, thread, teammate, and process watches with SQLite persistence (kite_thread launch watch=true, kite_teammate send watch=true, kite_bg_task) and BackgroundTasksPill composer controls
+
+### Changed
+- Consolidate Agent Edit bar into 4 tabs (General, Memory, Skills, Automation), decouple Group Rooms with its own header, elevate top-level Create with AI mode, hide duplicate inline Briefing when Inbox is open, and streamline topbar popovers and settings navigation
+
+### Fixed
+- Resolve dropped reactive wakeups on blocked owner threads, premature on_all barriers on waiting siblings, stuck Waiting approval status, fast-settle watch races, teammate Open routing to Agents Mode, unclickable sidebar Needs You hover badge, and eager RightDock thread activity registration
+- Support mutable agent suggestions without dismissing memory pollution and render localized compact chips for answered work items
+
+### Security
+- Restore Core Runtime & Security and Swarm into hard-protected veto zones under fullAccess and session proposal approval while preserving normal feature auto-approval
+
+---
+
 ## [Unreleased]
 
 > Wave 1–3 Consolidation: Hybrid Gallery Previews, Live `kite-ctx` Monitor, Argos `inspect_thread`, `kite-remote/v2`, Top-Bar & Settings Overhaul, Reactive Background Tasks & Public Release Pipeline

@@ -47,7 +47,7 @@ interface SubagentInspectorHeaderProps {
   parentModelLabel: string;
   stoppingRun: boolean;
   fromSwarmRoster: boolean;
-  onSelectScope: (scope: InspectorScope) => void;
+  onSelectScope: (scope: InspectorScope, preferredMode?: InspectorMode) => void;
   onJumpToParent: () => void;
   onPopOutChildThread: () => void;
   onSelectMode: (mode: InspectorMode) => void;
@@ -99,7 +99,7 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
 
   const isDrilledIn = fromGlobalView || fromSwarmRoster || showBackToOverview;
   const showOpenThreadBtn = Boolean(mode === 'subagent' && activeRun?.childThreadId && !showingOverview);
-  const showSwarmSwitch = scope === 'thread' && hasSwarm;
+  const showSwarmSwitch = hasSwarm;
 
   const activeTitle = activeRun
     ? formatSubagentDisplayTitle(activeRun, locale)
@@ -114,6 +114,7 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
     : '';
   const parentThreadDisplayTitle = thread?.title || t('untitledThread');
   const settledLabel = activeRun ? settledPrefixLabel(activeRun.status, locale) : '';
+  const hasSwarmAvatar = fromSwarmRoster || Boolean(activeRun?.swarmMemberName);
 
   return (
     <div className="subagent-inspector__header">
@@ -188,9 +189,10 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
                 }`}
                 onClick={() => {
                   if (scope !== 'thread') {
-                    onSelectScope('thread');
+                    onSelectScope('thread', 'swarm');
+                  } else {
+                    onSelectMode('swarm');
                   }
-                  onSelectMode('swarm');
                 }}
               >
                 <Waypoints size={11} aria-hidden="true" />
@@ -307,7 +309,7 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
         <div className="subagent-inspector__identity-row">
           <div className="subagent-inspector__meta-title-row">
             <div className="subagent-inspector__identity-main">
-              {(fromSwarmRoster || Boolean(activeRun.swarmMemberName)) && (
+              {hasSwarmAvatar && (
                 <PackCharacterAvatar
                   name={activeRun.swarmMemberName || activeRun.role}
                   role={activeRun.role}
@@ -325,13 +327,15 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
                 />
               ) : (
                 <div className="subagent-inspector__role">
-                  <SubagentRoleIcon
-                    typeName={activeRun.typeName}
-                    role={activeRun.role}
-                    status={activeRun.status}
-                    variant="badge"
-                    size={13}
-                  />
+                  {!hasSwarmAvatar && (
+                    <SubagentRoleIcon
+                      typeName={activeRun.typeName}
+                      role={activeRun.role}
+                      status={activeRun.status}
+                      variant="badge"
+                      size={13}
+                    />
+                  )}
                   <span className="subagent-inspector__role-title">{activeTitle}</span>
                   {activeRun.typeName &&
                     activeRun.typeName.toLowerCase() !== (activeRun.provider ?? '').toLowerCase() &&

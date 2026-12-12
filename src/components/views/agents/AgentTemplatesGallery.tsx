@@ -6,6 +6,12 @@ import type {
 import type { ProactivePosture } from '../../../types';
 import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
 import { agentShellHubMessages } from '../../../lib/i18n/messages/agentShellHub';
+import {
+  workspaceLabel,
+  workspacePathValue,
+  workspaceSelectRows,
+  type WorkspaceLike,
+} from './agentWorkspace';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { BrandLogo, TEAMMATE_ENGINE_IDS, getEngineDisplayName } from './engineMetadata';
 import { AgentTemplatePartsPicker } from './AgentTemplatePartsPicker';
@@ -51,6 +57,7 @@ export interface InstallTemplateSubmission {
   template: AgentTemplateCatalogItem;
   customName?: string;
   engine: string;
+  workspacePath?: string | null;
   enabledSkillIds: string[];
   enabledRoutineIds: string[];
   activateRoutinesOnInstall?: boolean;
@@ -60,10 +67,13 @@ export interface CustomizeTemplatePayload {
   template: AgentTemplateCatalogItem;
   customName?: string;
   engine: string;
+  workspacePath?: string | null;
 }
 
 export interface AgentTemplatesGalleryProps {
   templates: AgentTemplateCatalogItem[];
+  workspaces?: WorkspaceLike[];
+  workspaceId?: string | null;
   installing?: boolean;
   error?: string | null;
   onInstallTemplate: (submission: InstallTemplateSubmission) => void;
@@ -73,6 +83,8 @@ export interface AgentTemplatesGalleryProps {
 
 export const AgentTemplatesGallery: React.FC<AgentTemplatesGalleryProps> = ({
   templates,
+  workspaces = [],
+  workspaceId = null,
   installing = false,
   error = null,
   onInstallTemplate,
@@ -85,6 +97,22 @@ export const AgentTemplatesGallery: React.FC<AgentTemplatesGalleryProps> = ({
   const [selectedId, setSelectedId] = useState<string>(() => templates[0]?.id ?? '');
   const [customName, setCustomName] = useState('');
   const [engineOverride, setEngineOverride] = useState<string>(() => templates[0]?.engine ?? 'antigravity');
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string>(() => {
+    if (workspaceId && workspaces.some((w) => w.id === workspaceId)) return workspaceId;
+    return workspaces[0]?.id ?? '';
+  });
+  useEffect(() => {
+    setSelectedWorkspaceId((prev) => {
+      if (prev && (prev === '__home__' || workspaces.some((w) => w.id === prev))) return prev;
+      if (workspaceId && workspaces.some((w) => w.id === workspaceId)) return workspaceId;
+      return workspaces[0]?.id ?? '';
+    });
+  }, [workspaceId, workspaces]);
+  const selectedWorkspacePath = useMemo(() => {
+    if (workspaces.length === 0) return undefined;
+    if (!selectedWorkspaceId || selectedWorkspaceId === '__home__') return null;
+    return workspacePathValue(workspaces.find((w) => w.id === selectedWorkspaceId));
+  }, [selectedWorkspaceId, workspaces]);
   const [enabledSkillIds, setEnabledSkillIds] = useState<string[]>([]);
   const [enabledRoutineIds, setEnabledRoutineIds] = useState<string[]>([]);
   const [activateRoutinesOnInstall, setActivateRoutinesOnInstall] = useState<boolean>(() =>
@@ -154,6 +182,7 @@ export const AgentTemplatesGallery: React.FC<AgentTemplatesGalleryProps> = ({
       template: tpl,
       customName: customName.trim() || undefined,
       engine: engineOverride || tpl.engine,
+      ...(selectedWorkspacePath !== undefined ? { workspacePath: selectedWorkspacePath } : {}),
       enabledSkillIds,
       enabledRoutineIds,
       activateRoutinesOnInstall: enabledRoutineIds.length > 0 ? activateRoutinesOnInstall : false,
@@ -429,6 +458,25 @@ export const AgentTemplatesGallery: React.FC<AgentTemplatesGalleryProps> = ({
                   rows={engineRows}
                   onSelect={(id) => setEngineOverride(id)}
                 />
+                {workspaces.length > 0 && (
+                  <SelectMenu
+                    variant="field"
+                    label={t('galleryProjectLabel')}
+                    value={selectedWorkspaceId || '__home__'}
+                    triggerLabel={
+                      selectedWorkspaceId === '__home__' || !selectedWorkspaceId
+                        ? t('galleryProjectHomeOnly')
+                        : workspaceLabel(workspaces.find((w) => w.id === selectedWorkspaceId)) ||
+                          selectedWorkspaceId
+                    }
+                    disabled={installing}
+                    rows={[
+                      ...workspaceSelectRows(workspaces),
+                      { id: '__home__', title: t('galleryProjectHomeOnly') },
+                    ]}
+                    onSelect={(id) => setSelectedWorkspaceId(id)}
+                  />
+                )}
               </div>
 
               {error ? (
@@ -447,6 +495,7 @@ export const AgentTemplatesGallery: React.FC<AgentTemplatesGalleryProps> = ({
                       template: selectedTemplate,
                       customName: customName.trim() || undefined,
                       engine: engineOverride || selectedTemplate.engine,
+                      ...(selectedWorkspacePath !== undefined ? { workspacePath: selectedWorkspacePath } : {}),
                     })
                   }
                 >

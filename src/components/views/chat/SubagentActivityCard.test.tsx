@@ -900,11 +900,13 @@ describe('SubagentActivityCard and SwarmActivityCard', () => {
 
     const chips = container.querySelectorAll('.chat-swarm-member-chip');
     expect(chips).toHaveLength(2);
-    expect(chips[0]?.querySelector('[data-testid="subagent-role-icon"]')).toHaveAttribute('data-role-kind', 'explore');
+    expect(chips[0]?.querySelector('[data-testid="subagent-role-icon"]')).toBeNull();
     expect(chips[0]?.querySelector('[data-testid="pack-character-avatar"]')).toHaveAttribute('data-pack-archetype', 'scout');
+    expect(chips[0]?.querySelector('[data-testid="pack-character-avatar"]')).toHaveAttribute('data-pack-render', 'pixel');
     expect(chips[0]?.querySelector('.brand-logo')).not.toBeNull();
-    expect(chips[1]?.querySelector('[data-testid="subagent-role-icon"]')).toHaveAttribute('data-role-kind', 'review');
+    expect(chips[1]?.querySelector('[data-testid="subagent-role-icon"]')).toBeNull();
     expect(chips[1]?.querySelector('[data-testid="pack-character-avatar"]')).toHaveAttribute('data-pack-archetype', 'sentinel');
+    expect(chips[1]?.querySelector('[data-testid="pack-character-avatar"]')).toHaveAttribute('data-pack-render', 'pixel');
     expect(chips[1]?.querySelector('.brand-logo')).not.toBeNull();
   });
 

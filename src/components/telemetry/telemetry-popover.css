@@ -1,3 +1,151 @@
+/* TopBar Resource Monitor Pill — AGENTS.md §2 26px (--vl-control-sm) stadium capsule */
+@keyframes sr-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.system-resource-container {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.system-resource-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  height: var(--vl-control-sm, 26px);
+  min-height: var(--vl-control-sm, 26px);
+  width: auto;
+  box-sizing: border-box;
+  border-radius: var(--pill-radius, 9999px);
+  border: 1px solid var(--block-stroke);
+  background: var(--block-fill);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 5%, transparent);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  outline: none;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    box-shadow 140ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.system-resource-badge:hover {
+  background: var(--hover-fill);
+  border-color: color-mix(in srgb, var(--sr-pressure-color, var(--accent)) 40%, var(--vl-stroke-strong));
+}
+
+.system-resource-badge:active {
+  transform: scale(0.97);
+}
+
+.system-resource-badge:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--vl-focus, var(--accent)));
+  outline-offset: 1px;
+}
+
+.system-resource-badge[aria-expanded='true'] {
+  background: color-mix(in srgb, var(--sr-pressure-color, var(--accent)) 12%, var(--block-fill));
+  border-color: var(--sr-pressure-stroke, var(--block-stroke));
+}
+
+.system-resource-badge__status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--pill-radius, 9999px);
+  background: var(--status-running);
+  flex-shrink: 0;
+}
+
+.system-resource-badge__status-dot[data-pressure='moderate'],
+.system-resource-badge__status-dot[data-pressure='high'] {
+  background: var(--warning-text);
+}
+
+.system-resource-badge__status-dot[data-pressure='critical'] {
+  background: var(--status-failed);
+}
+
+.system-resource-badge__icon {
+  flex-shrink: 0;
+  opacity: 0.94;
+}
+
+.system-resource-badge__icon--refreshing {
+  animation: sr-spin 900ms linear infinite;
+}
+
+.system-resource-badge__ring {
+  transform: rotate(-90deg);
+  display: block;
+  overflow: visible;
+  flex-shrink: 0;
+}
+
+.system-resource-badge__ring-arc {
+  transition: stroke-dashoffset 400ms cubic-bezier(0.16, 1, 0.3, 1), stroke 300ms ease;
+}
+
+.system-resource-badge__label {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  letter-spacing: 0.02em;
+}
+
+.system-resource-badge__ram {
+  font-weight: 700;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.system-resource-badge__ram--elevated {
+  color: var(--sr-pressure-color, var(--warning-text));
+}
+
+.system-resource-badge__cpu {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-left: 1px solid var(--block-stroke);
+  padding-left: 6px;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.system-resource-badge__cpu strong {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .system-resource-badge,
+  .system-resource-badge__ring-arc {
+    transition: none;
+  }
+
+  .system-resource-badge:active {
+    transform: none;
+  }
+
+  .system-resource-badge__icon--refreshing {
+    animation: none;
+  }
+}
+
 /* System Resource Monitor Expanded Popover — Kite Studio Instrument Language
    Preserves opaque --menu-plate surface and compositor-isolated scrolling. */
 
@@ -420,7 +568,22 @@
   font-size: 10px;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
-  margin-top: 1px;
+  margin-top: 2px;
+}
+
+.tm-bento-card__trend {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.tm-bento-card__peak {
+  font-size: 9px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint, var(--text-secondary));
 }
 
 .tm-diag-strip {
@@ -872,13 +1035,26 @@
   box-shadow: var(--vl-inset);
 }
 
-/* Circular Gauge */
+/* Sparkline & Circular Gauge (Canto UI telemetry craft) */
+.tm-sparkline {
+  display: block;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
 .tm-gauge {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.tm-gauge__dial {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  flex-shrink: 0;
 }
 
 .tm-gauge__svg {
@@ -892,14 +1068,266 @@
 }
 
 .tm-gauge__arc {
-  transition: stroke-dashoffset 380ms cubic-bezier(0.16, 1, 0.3, 1), stroke 250ms ease;
+  transition:
+    stroke-dashoffset 380ms cubic-bezier(0.22, 1, 0.36, 1),
+    stroke 250ms ease;
 }
 
 .tm-gauge__label {
   position: absolute;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
   color: var(--text-primary);
   letter-spacing: -0.03em;
+}
+
+.tm-gauge__caption {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-secondary);
+}
+
+/* Canto UI Renewed Overview Circular Gauges, Interactive Breakdown Chips & KPI Tiles */
+.tm-gauges-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.tm-gauge-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 10px 10px;
+  border-radius: var(--card-radius, 12px);
+  background: color-mix(in srgb, var(--vl-surface-raised) 86%, transparent);
+  border: 1px solid var(--glass-card-border, var(--vl-stroke));
+  box-shadow: var(--vl-inset);
+  color: inherit;
+  font-family: inherit;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.tm-gauge-card:hover {
+  border-color: var(--vl-stroke-strong);
+  background: color-mix(in srgb, var(--vl-surface-raised) 96%, var(--text-primary) 4%);
+}
+
+.tm-gauge-card:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: 2px;
+}
+
+.tm-gauge-card__meta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 100%;
+  min-width: 0;
+}
+
+.tm-gauge-card__value {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  line-height: 1.15;
+}
+
+.tm-gauge-card__sub {
+  font-size: 10px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.tm-trend-stats {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 2px 2px 0;
+  font-size: 10px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.tm-trend-stats strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.tm-segments-card {
+  padding: 11px 12px;
+}
+
+.tm-alloc-section--flush {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.tm-alloc-seg {
+  transition: width 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease, filter 140ms ease;
+}
+
+.tm-alloc-seg[data-dimmed='true'] {
+  opacity: 0.28;
+}
+
+.tm-alloc-seg[data-highlighted='true'] {
+  filter: brightness(1.16);
+}
+
+.tm-segments-legend {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.tm-segment-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--vl-control-sm, 26px);
+  padding: 4px 7px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--background) 42%, transparent);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 10.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.tm-segment-chip:hover,
+.tm-segment-chip[data-active='true'] {
+  background: var(--hover-fill);
+  border-color: var(--vl-stroke-strong);
+  color: var(--text-primary);
+}
+
+.tm-segment-chip:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: 1px;
+}
+
+.tm-segment-chip__label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tm-segment-chip__val {
+  flex: none;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.tm-disk-gauge-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 11px 12px;
+  border-radius: var(--card-radius, 12px);
+  background: color-mix(in srgb, var(--vl-surface-raised) 86%, transparent);
+  border: 1px solid var(--glass-card-border, var(--vl-stroke));
+  box-shadow: var(--vl-inset);
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.tm-disk-gauge-card:hover {
+  border-color: var(--vl-stroke-strong);
+  background: color-mix(in srgb, var(--vl-surface-raised) 96%, var(--text-primary) 4%);
+}
+
+.tm-disk-gauge-card:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: 2px;
+}
+
+.tm-disk-gauge-card__body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tm-disk-gauge-card__summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tm-kpi-tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.tm-kpi-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--glass-inner-border, var(--vl-stroke));
+  background: color-mix(in srgb, var(--background) 42%, transparent);
+  min-width: 0;
+}
+
+.tm-kpi-tile__label {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-faint, var(--text-secondary));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tm-kpi-tile__val {
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tm-alloc-seg,
+  .tm-gauge-card,
+  .tm-segment-chip,
+  .tm-disk-gauge-card {
+    transition: none;
+  }
 }

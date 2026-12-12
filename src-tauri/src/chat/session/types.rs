@@ -132,7 +132,7 @@ pub struct RecipeSnapshot {
 impl RecipeSnapshot {
     /// Compiles complete agent instructions at a custom agents root directory,
     /// preserving snapshot isolation (using frozen role, memory, and user from the snapshot)
-    /// while enriching skills with full active bodies and metadata.
+    /// while listing active skills via progressive disclosure.
     pub fn compile_instructions_at(&self, root: &std::path::Path) -> String {
         crate::agent_mind::memory::compile_snapshot_instructions_at(
             root,
@@ -148,6 +148,27 @@ impl RecipeSnapshot {
     pub fn compile_instructions(&self) -> String {
         let root = crate::agent_mind::agents_root();
         self.compile_instructions_at(&root)
+    }
+
+    /// Compiles split `(stable_prefix, volatile_suffix)` envelope for KV-cache preservation.
+    pub fn compile_envelope_at(
+        &self,
+        root: &std::path::Path,
+    ) -> crate::agent_mind::types::CompiledAgentEnvelope {
+        crate::agent_mind::memory::compile_snapshot_envelope_at(
+            root,
+            &self.agent_id,
+            &self.role,
+            &self.memory,
+            &self.user,
+            &self.skills,
+        )
+    }
+
+    /// Compiles split envelope against the canonical agents root directory.
+    pub fn compile_envelope(&self) -> crate::agent_mind::types::CompiledAgentEnvelope {
+        let root = crate::agent_mind::agents_root();
+        self.compile_envelope_at(&root)
     }
 }
 
@@ -262,6 +283,7 @@ pub struct SessionEvent {
 pub enum ApprovalDecision {
     AllowOnce,
     AllowForSession,
+    AllowRiskyCommandsForSession,
     AlwaysAllow,
     Deny,
     DenyAndStop,
@@ -272,6 +294,7 @@ impl ApprovalDecision {
         match self {
             ApprovalDecision::AllowOnce => "allowOnce",
             ApprovalDecision::AllowForSession => "allowForSession",
+            ApprovalDecision::AllowRiskyCommandsForSession => "allowRiskyCommandsForSession",
             ApprovalDecision::AlwaysAllow => "alwaysAllow",
             ApprovalDecision::Deny => "deny",
             ApprovalDecision::DenyAndStop => "denyAndStop",

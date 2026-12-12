@@ -7,6 +7,7 @@ import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
 import { BrandLogo } from '../../ui/BrandLogo';
 import { formatRelativeTime } from '../../sidebar/types';
 import { LiveElapsedClock } from '../chat/LiveElapsedClock';
+import { AgentsFilterMenus } from './AgentsFilterMenus';
 import { SubagentRunCard } from './SubagentRunCard';
 import type { AllThreadsAgentEntry, AllThreadsHistoryScope } from './useAllThreadsAgents';
 
@@ -166,9 +167,9 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
 
   return (
     <div className="all-threads-agents" data-testid="all-threads-agents-view">
-      <div className="subagent-global__summary" data-testid="all-threads-agents-summary">
+      <div className="subagent-global__summary subagent-global__summary--compact" data-testid="all-threads-agents-summary">
         <div className="subagent-global__summary-title">
-          <Layers size={13} aria-hidden="true" />
+          <Layers size={12} aria-hidden="true" />
           <span>
             <strong>{scopedStats.total}</strong>{' '}
             {scopedStats.total === 1 ? t('threadSingular') : t('threadPlural')}
@@ -193,12 +194,12 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
             </span>
           )}
           {scopedStats.working === 0 && scopedStats.waiting === 0 && scopedStats.unread === 0 && (
-            <span className="subagent-badge">{t('allCaughtUp')}</span>
+            <span className="subagent-global__caught-up">{t('allCaughtUp')}</span>
           )}
         </div>
       </div>
 
-      <div className="subagent-global__toolbar">
+      <div className="subagent-global__toolbar subagent-global__toolbar--compact">
         <div
           className="subagent-inspector__segmented"
           role="tablist"
@@ -233,59 +234,24 @@ export const AllThreadsAgentsView: React.FC<AllThreadsAgentsViewProps> = ({
           </button>
         </div>
 
-        {showWorkspaceToggle && (
-          <div
-            className="subagent-inspector__segmented"
-            role="tablist"
-            aria-label={t('workspaceFilterAria')}
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={workspaceFilter === 'all'}
-              className={`subagent-inspector__segment-btn${workspaceFilter === 'all' ? ' subagent-inspector__segment-btn--active' : ''}`}
-              onClick={() => setWorkspaceFilter('all')}
-            >
-              {t('allProjects')}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={workspaceFilter === 'current'}
-              className={`subagent-inspector__segment-btn${workspaceFilter === 'current' ? ' subagent-inspector__segment-btn--active' : ''}`}
-              onClick={() => setWorkspaceFilter('current')}
-            >
-              {t('thisProject')}
-            </button>
-          </div>
-        )}
-
-        <div
-          className="subagent-inspector__segmented"
-          role="tablist"
-          aria-label={t('sessionHistoryScopeAria')}
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={historyScope === 'session'}
-            className={`subagent-inspector__segment-btn${historyScope === 'session' ? ' subagent-inspector__segment-btn--active' : ''}`}
-            onClick={() => onChangeHistoryScope?.('session')}
-          >
-            {t('thisSession')}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={historyScope === 'all'}
-            className={`subagent-inspector__segment-btn${historyScope === 'all' ? ' subagent-inspector__segment-btn--active' : ''}`}
-            onClick={() => onChangeHistoryScope?.('all')}
-          >
-            {historyCount > 0 && historyScope === 'session'
+        <AgentsFilterMenus
+          showWorkspaceFilter={showWorkspaceToggle}
+          workspaceFilter={workspaceFilter}
+          workspaceAriaLabel={t('workspaceFilterAria')}
+          allProjectsLabel={t('allProjects')}
+          thisProjectLabel={t('thisProject')}
+          onChangeWorkspaceFilter={setWorkspaceFilter}
+          showHistoryFilter={true}
+          historyValue={historyScope}
+          historyAriaLabel={t('sessionHistoryScopeAria')}
+          thisSessionLabel={t('thisSession')}
+          allHistoryLabel={
+            historyCount > 0 && historyScope === 'session'
               ? t('allHistoryCount', { count: historyCount })
-              : t('allHistory')}
-          </button>
-        </div>
+              : t('allHistory')
+          }
+          onChangeHistoryScope={(next) => onChangeHistoryScope?.(next)}
+        />
       </div>
 
       {!loading && visibleEntries.length === 0 ? (

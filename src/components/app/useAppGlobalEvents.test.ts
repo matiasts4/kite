@@ -1103,4 +1103,122 @@ describe('useAppGlobalEvents Hook', () => {
       window.removeEventListener('kite:context-monitor-updated', onContextUpdated);
     }
   });
+
+  it('resolves agentId via load_chat_thread or in-memory threads when preferAgentMode is true and falls back to chat mode otherwise', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const setWorkMode = vi.fn();
+    const setThreadSurface = vi.fn();
+    const setSelectedAgentId = vi.fn();
+    const setSelectedAgentThreadId = vi.fn();
+    const setSelectedThreadId = vi.fn();
+    const setAgentViewMode = vi.fn();
+    const onMarkThreadRead = vi.fn();
+
+    try {
+      // 1. Resolves profileId asynchronously from load_chat_thread -> routes to Agent Mode
+      ipcMocks.invokeCommand.mockResolvedValueOnce({
+        id: 'teammate-thread-77',
+        profileId: 'agent-backend',
+      });
+
+      const { rerender } = renderHook(
+        ({ threads }: { threads?: Array<{ id: string; profileId?: string | null }> }) =>
+          useAppGlobalEvents({
+            setWorkMode,
+            setThreadSurface,
+            setSettingsOpen: vi.fn(),
+            setRoutinesOpen: vi.fn(),
+            setSelectedWorkspaceId: vi.fn(),
+            setSelectedAgentId,
+            setSelectedAgentThreadId,
+            setSelectedThreadId,
+            setAgentViewMode,
+            onMarkThreadRead,
+            setRightDockVisible: vi.fn(),
+            setIsCommandPaletteOpen: vi.fn(),
+            onAddWorkspace: vi.fn(),
+            loadBootstrap: vi.fn(),
+            loadThreads: vi.fn(),
+            setAgents: vi.fn(),
+            selectedAgentId: null,
+            threads,
+          }),
+        { initialProps: { threads: [] as Array<{ id: string; profileId?: string | null }> } },
+      );
+
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent('kite:select-thread', {
+            detail: { threadId: 'teammate-thread-77', preferAgentMode: true },
+          }),
+        );
+      });
+
+      await waitFor(() => {
+        expect(setSelectedAgentId).toHaveBeenCalledWith('agent-backend');
+      });
+      expect(ipcMocks.invokeCommand).toHaveBeenCalledWith('load_chat_thread', {
+        supportedSchemaVersion: 1,
+        threadId: 'teammate-thread-77',
+      });
+      expect(setAgentViewMode).toHaveBeenCalledWith('chats');
+      expect(setSelectedAgentThreadId).toHaveBeenCalledWith('teammate-thread-77');
+      expect(setWorkMode).toHaveBeenCalledWith('agent');
+      expect(setSelectedThreadId).not.toHaveBeenCalled();
+      expect(onMarkThreadRead).toHaveBeenCalledWith('teammate-thread-77');
+
+      // 2. Uses in-memory threads directly without extra IPC call when profileId is already present
+      vi.clearAllMocks();
+      rerender({ threads: [{ id: 'teammate-thread-88', profileId: 'agent-frontend' }] });
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent('kite:select-thread', {
+            detail: { threadId: 'teammate-thread-88', preferAgentMode: true },
+          }),
+        );
+      });
+      expect(ipcMocks.invokeCommand).not.toHaveBeenCalled();
+      expect(setSelectedAgentId).toHaveBeenCalledWith('agent-frontend');
+      expect(setSelectedAgentThreadId).toHaveBeenCalledWith('teammate-thread-88');
+      expect(setWorkMode).toHaveBeenCalledWith('agent');
+
+      // 3. Falls back gracefully to chat mode when load_chat_thread has no profileId
+      vi.clearAllMocks();
+      ipcMocks.invokeCommand.mockResolvedValueOnce({ id: 'plain-thread-1', profileId: null });
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent('kite:select-thread', {
+            detail: { threadId: 'plain-thread-1', preferAgentMode: true },
+          }),
+        );
+      });
+
+      await waitFor(() => {
+        expect(setSelectedThreadId).toHaveBeenCalledWith('plain-thread-1');
+      });
+      expect(setThreadSurface).toHaveBeenCalledWith('thread');
+      expect(setWorkMode).toHaveBeenCalledWith('chat');
+      expect(setSelectedAgentId).not.toHaveBeenCalled();
+
+      // 4. Falls back gracefully to chat mode when load_chat_thread rejects
+      vi.clearAllMocks();
+      ipcMocks.invokeCommand.mockRejectedValueOnce(new Error('ipc down'));
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent('kite:select-thread', {
+            detail: { threadId: 'err-thread-2', preferAgentMode: true },
+          }),
+        );
+      });
+
+      await waitFor(() => {
+        expect(setSelectedThreadId).toHaveBeenCalledWith('err-thread-2');
+      });
+      expect(setThreadSurface).toHaveBeenCalledWith('thread');
+      expect(setWorkMode).toHaveBeenCalledWith('chat');
+      expect(warnSpy).toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });

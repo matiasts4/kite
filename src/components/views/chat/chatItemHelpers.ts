@@ -2,9 +2,11 @@ import type { ChatItem, SwarmMeta, WorkItemAnswerMeta } from '../../../types';
 import { liveThoughtLine } from './activityPresentation';
 import {
   dedupeSubagentItems,
+  extractStartedChildThreadId,
   isHookBlockedInvokeNoise,
   isItemFailed,
   isZeroStepUnbackedFailedItem,
+  mergeDuplicateSubagentItems,
 } from './subagentRunHelpers';
 
 export { liveThoughtLine };
@@ -602,6 +604,31 @@ export function groupTranscriptRows(items: ChatItem[]): TranscriptRow[] {
     }
   }
 
+  const canonicalSubagentKey = (item: ChatItem): string | null => {
+    const cid = (item.subagentMeta?.childThreadId || extractStartedChildThreadId(item.text) || '').trim();
+    if (cid) return `cid:${cid}`;
+    const sid = (item.subagentMeta?.subagentId || '').trim();
+    if (sid && sid !== item.id && !sid.startsWith('call_') && !sid.startsWith('t_')) {
+      return `sid:${sid}`;
+    }
+    return null;
+  };
+  const mergedSubagentByKey = new Map<string, ChatItem>();
+  const firstSubagentItemIdByKey = new Map<string, string>();
+  for (const item of items) {
+    if (isNonRenderedTranscriptItem(item) || supersededNoiseIds.has(item.id)) continue;
+    if (!isSubagentItem(item)) continue;
+    const key = canonicalSubagentKey(item);
+    if (!key) continue;
+    const existing = mergedSubagentByKey.get(key);
+    if (!existing) {
+      mergedSubagentByKey.set(key, item);
+      firstSubagentItemIdByKey.set(key, item.id);
+    } else {
+      mergedSubagentByKey.set(key, mergeDuplicateSubagentItems(existing, item));
+    }
+  }
+
   const result: TranscriptRow[] = [];
   let currentWork: ChatItem[] = [];
   let currentSubagents: ChatItem[] = [];
@@ -655,8 +682,12 @@ export function groupTranscriptRows(items: ChatItem[]): TranscriptRow[] {
       continue;
     }
     if (isSubagentItem(item)) {
+      const subKey = canonicalSubagentKey(item);
+      if (subKey && firstSubagentItemIdByKey.get(subKey) !== item.id) {
+        continue;
+      }
       flushWork();
-      currentSubagents.push(item);
+      currentSubagents.push(subKey ? (mergedSubagentByKey.get(subKey) ?? item) : item);
       continue;
     }
     flushSubagents();

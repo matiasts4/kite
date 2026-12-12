@@ -12,7 +12,8 @@ use crate::persist::{body, db_connection};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 pub fn now_ms() -> i64 {
@@ -51,8 +52,10 @@ pub struct FocusReference {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FocusCharter {
+    #[serde(default)]
     pub id: String,
     pub title: String,
+    #[serde(default)]
     pub goal: String,
     #[serde(default)]
     pub scope_paths: Vec<String>,
@@ -83,10 +86,19 @@ fn default_pause_pct() -> f64 {
     20.0
 }
 fn default_fallback_slices() -> u32 {
-    4
+    8
 }
 fn default_max_failures() -> u32 {
     3
+}
+fn default_debate_mode() -> String {
+    "adaptive".to_string()
+}
+fn default_max_refinement_passes() -> u32 {
+    3
+}
+fn default_refinement_pass() -> u32 {
+    1
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -163,13 +175,21 @@ pub struct TasteRejection {
 pub struct EvolutionCampaign {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub goal: Option<String>,
     pub agent_id: String,
     #[serde(default)]
     pub workspace_id: Option<String>,
     #[serde(default = "default_execution_mode")]
     pub execution_mode: String,
+    #[serde(default = "default_debate_mode")]
+    pub debate_mode: String,
+    #[serde(default)]
+    pub require_visual_pair: bool,
     #[serde(default)]
     pub dry_run: bool,
+    #[serde(default = "default_max_refinement_passes")]
+    pub max_refinement_passes: u32,
     #[serde(default = "default_campaign_status")]
     pub status: String,
     #[serde(default)]
@@ -209,6 +229,67 @@ pub fn normalize_execution_mode(raw: &str) -> &'static str {
         "propose_first" | "propose-first" | "approval" | "propose" => "propose_first",
         _ => "autonomous",
     }
+}
+
+pub fn normalize_debate_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "always" => "always",
+        "skip" | "none" | "off" => "skip",
+        _ => "adaptive",
+    }
+}
+
+/// Resolves the default campaign owner agent ID directly from `conn` without
+/// re-acquiring `db_connection()` or `persist::agents()` (deadlock-safe inside
+/// any `*_in_conn` helper).
+pub fn resolve_default_campaign_agent_id_in_conn(
+    conn: &Connection,
+    requested: Option<&str>,
+) -> String {
+    if let Some(id) = requested.map(str::trim).filter(|s| !s.is_empty()) {
+        return id.to_string();
+    }
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT id, name, template_id FROM agents ORDER BY sort_order ASC, rowid ASC",
+    ) {
+        let rows: Vec<(String, String, Option<String>)> = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1).unwrap_or_default(),
+                    row.get::<_, Option<String>>(2).unwrap_or(None),
+                ))
+            })
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect();
+        if let Some((evo_id, _, _)) = rows.iter().find(|(id, name, template_id)| {
+            id == "evolution-architect"
+                || name.eq_ignore_ascii_case("Evolution Architect")
+                || template_id.as_deref() == Some("evolution-architect")
+        }) {
+            return evo_id.clone();
+        }
+        if let Some((first_id, _, _)) = rows.first() {
+            return first_id.clone();
+        }
+    }
+    "evolution-architect".to_string()
+}
+
+/// Resolves the default campaign owner agent ID when the caller does NOT hold
+/// `db_connection()`. Prefer [`resolve_default_campaign_agent_id_in_conn`]
+/// whenever a `&Connection` is already available.
+pub fn resolve_default_campaign_agent_id(requested: Option<&str>) -> String {
+    if let Some(id) = requested.map(str::trim).filter(|s| !s.is_empty()) {
+        return id.to_string();
+    }
+    if let Ok(conn) = db_connection().lock() {
+        return resolve_default_campaign_agent_id_in_conn(&conn, None);
+    }
+    "evolution-architect".to_string()
 }
 
 pub fn effective_execution_mode(
@@ -300,6 +381,21 @@ pub struct EvidenceBundle {
     pub artifacts: Vec<EvidenceArtifact>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RefinementPassRecord {
+    pub pass: u32,
+    pub phase: String,
+    pub verdict: String,
+    #[serde(default)]
+    pub quality_score: Option<u8>,
+    #[serde(default)]
+    pub findings: Vec<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    pub recorded_at_unix_ms: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CampaignSlice {
@@ -334,6 +430,12 @@ pub struct CampaignSlice {
     pub active_thread_id: Option<String>,
     #[serde(default)]
     pub review_note: Option<String>,
+    #[serde(default = "default_refinement_pass")]
+    pub refinement_pass: u32,
+    #[serde(default = "default_max_refinement_passes")]
+    pub max_refinement_passes: u32,
+    #[serde(default)]
+    pub refinement_history: Vec<RefinementPassRecord>,
     pub created_at_unix_ms: i64,
     pub updated_at_unix_ms: i64,
 }
@@ -667,32 +769,78 @@ fn req_str(req: &Value, camel: &str, snake: &str) -> Option<String> {
 #[serde(rename_all = "camelCase")]
 struct SaveCampaignPayload {
     id: Option<String>,
-    name: String,
-    agent_id: String,
-    workspace_id: Option<String>,
     #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    goal: Option<String>,
+    #[serde(default, alias = "agent_id")]
+    agent_id: Option<String>,
+    #[serde(default, alias = "workspace_id")]
+    workspace_id: Option<String>,
+    #[serde(default, alias = "execution_mode")]
     execution_mode: Option<String>,
+    #[serde(default, alias = "debate_mode")]
+    debate_mode: Option<String>,
+    #[serde(default, alias = "require_visual_pair")]
+    require_visual_pair: Option<bool>,
     #[serde(default, alias = "dry_run")]
     dry_run: Option<bool>,
-    #[serde(default)]
+    #[serde(default, alias = "max_refinement_passes")]
+    max_refinement_passes: Option<u32>,
+    #[serde(default, alias = "quota_policy")]
     quota_policy: Option<CampaignQuotaPolicy>,
     #[serde(default)]
     focuses: Vec<FocusCharter>,
+}
+
+fn clean_opt_str(raw: Option<String>) -> Option<String> {
+    raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn derive_campaign_name_from_goal(goal: &str) -> String {
+    let first_line = goal.lines().next().unwrap_or(goal).trim();
+    let mut chars = first_line.chars();
+    let truncated: String = chars.by_ref().take(60).collect();
+    if chars.next().is_some() {
+        format!("{}...", truncated.trim_end())
+    } else {
+        truncated
+    }
+}
+
+fn normalize_focus_charter(f: &mut FocusCharter, default_priority: i32) -> Result<(), String> {
+    if f.id.trim().is_empty() {
+        f.id = format!("focus-{}", &Uuid::new_v4().simple().to_string()[..8]);
+    }
+    if f.title.trim().is_empty() {
+        return Err("Every Focus Charter requires a title.".to_string());
+    }
+    if f.target_slices_max < f.target_slices_min {
+        f.target_slices_max = f.target_slices_min;
+    }
+    if f.forbidden_zones.is_empty() {
+        f.forbidden_zones = default_forbidden_zones();
+    }
+    if f.priority == 0 {
+        f.priority = default_priority;
+    }
+    if let Some(ref mode) = f.execution_mode {
+        let trimmed = mode.trim();
+        f.execution_mode = if trimmed.is_empty() {
+            None
+        } else {
+            Some(normalize_execution_mode(trimmed).to_string())
+        };
+    }
+    f.references
+        .retain(|r| !r.label.trim().is_empty() && !r.url_or_path.trim().is_empty());
+    Ok(())
 }
 
 pub fn save_campaign_in_conn(conn: &Connection, req: &Value) -> Result<EvolutionCampaign, String> {
     let raw = req.get("campaign").unwrap_or(req);
     let payload: SaveCampaignPayload =
         serde_json::from_value(raw.clone()).map_err(|e| format!("Invalid campaign payload: {e}"))?;
-    if payload.name.trim().is_empty() {
-        return Err("Campaign name is required.".to_string());
-    }
-    if payload.agent_id.trim().is_empty() {
-        return Err("Owner agentId is required.".to_string());
-    }
-    if payload.focuses.is_empty() {
-        return Err("At least one Focus Charter is required.".to_string());
-    }
 
     let now = now_ms();
     let existing = payload
@@ -701,32 +849,49 @@ pub fn save_campaign_in_conn(conn: &Connection, req: &Value) -> Result<Evolution
         .filter(|s| !s.trim().is_empty())
         .and_then(|id| get_campaign_in_conn(conn, id).ok().flatten());
 
+    let goal = clean_opt_str(payload.goal).or_else(|| existing.as_ref().and_then(|c| c.goal.clone()));
+    let name = clean_opt_str(payload.name)
+        .or_else(|| goal.as_deref().map(derive_campaign_name_from_goal))
+        .ok_or_else(|| "Campaign name or goal is required.".to_string())?;
+
+    let agent_id = resolve_default_campaign_agent_id_in_conn(
+        conn,
+        payload
+            .agent_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| existing.as_ref().map(|c| c.agent_id.as_str())),
+    );
+
     let mut focuses = payload.focuses;
+    if focuses.is_empty() {
+        if let Some(ref ex) = existing {
+            if !ex.focuses.is_empty() {
+                focuses = ex.focuses.clone();
+            }
+        }
+    }
+    if focuses.is_empty() {
+        let focus_goal = goal.clone().unwrap_or_else(|| name.clone());
+        focuses.push(FocusCharter {
+            id: format!("focus-{}", &Uuid::new_v4().simple().to_string()[..8]),
+            title: derive_campaign_name_from_goal(&focus_goal),
+            goal: focus_goal,
+            scope_paths: Vec::new(),
+            odd_filters: Vec::new(),
+            target_slices_min: 1,
+            target_slices_max: 4,
+            forbidden_zones: default_forbidden_zones(),
+            priority: 1,
+            status: default_focus_status(),
+            completed_slices: 0,
+            execution_mode: None,
+            references: Vec::new(),
+        });
+    }
+
     for (idx, f) in focuses.iter_mut().enumerate() {
-        if f.id.trim().is_empty() {
-            f.id = format!("focus-{}", &Uuid::new_v4().simple().to_string()[..8]);
-        }
-        if f.title.trim().is_empty() {
-            return Err("Every Focus Charter requires a title.".to_string());
-        }
-        if f.target_slices_max < f.target_slices_min {
-            f.target_slices_max = f.target_slices_min;
-        }
-        if f.forbidden_zones.is_empty() {
-            f.forbidden_zones = default_forbidden_zones();
-        }
-        if f.priority == 0 {
-            f.priority = (idx + 1) as i32;
-        }
-        if let Some(ref mode) = f.execution_mode {
-            let trimmed = mode.trim();
-            f.execution_mode = if trimmed.is_empty() {
-                None
-            } else {
-                Some(normalize_execution_mode(trimmed).to_string())
-            };
-        }
-        f.references.retain(|r| !r.label.trim().is_empty() && !r.url_or_path.trim().is_empty());
+        normalize_focus_charter(f, (idx + 1) as i32)?;
     }
 
     let execution_mode = payload
@@ -737,19 +902,39 @@ pub fn save_campaign_in_conn(conn: &Connection, req: &Value) -> Result<Evolution
         .or_else(|| existing.as_ref().map(|c| normalize_execution_mode(&c.execution_mode).to_string()))
         .unwrap_or_else(default_execution_mode);
 
+    let debate_mode = payload
+        .debate_mode
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| normalize_debate_mode(s).to_string())
+        .or_else(|| existing.as_ref().map(|c| normalize_debate_mode(&c.debate_mode).to_string()))
+        .unwrap_or_else(default_debate_mode);
+
     let campaign = EvolutionCampaign {
         id: existing
             .as_ref()
             .map(|c| c.id.clone())
             .unwrap_or_else(|| format!("camp-{}", &Uuid::new_v4().simple().to_string()[..8])),
-        name: payload.name.trim().to_string(),
-        agent_id: payload.agent_id.trim().to_string(),
-        workspace_id: payload.workspace_id.filter(|s| !s.trim().is_empty()),
+        name,
+        goal,
+        agent_id,
+        workspace_id: clean_opt_str(payload.workspace_id)
+            .or_else(|| existing.as_ref().and_then(|c| c.workspace_id.clone())),
         execution_mode,
+        debate_mode,
+        require_visual_pair: payload
+            .require_visual_pair
+            .or_else(|| existing.as_ref().map(|c| c.require_visual_pair))
+            .unwrap_or(false),
         dry_run: payload
             .dry_run
             .or_else(|| existing.as_ref().map(|c| c.dry_run))
             .unwrap_or(false),
+        max_refinement_passes: payload
+            .max_refinement_passes
+            .or_else(|| existing.as_ref().map(|c| c.max_refinement_passes))
+            .unwrap_or_else(default_max_refinement_passes)
+            .clamp(1, 5),
         status: existing
             .as_ref()
             .map(|c| c.status.clone())
@@ -1180,6 +1365,484 @@ pub fn approve_campaign_proposal(request: Option<Value>) -> Result<Value, String
     }
     emit_campaigns_changed(&slice.campaign_id);
     Ok(json!({ "slice": slice, "started": auto_start }))
+}
+
+pub fn upsert_focus_in_conn(
+    conn: &Connection,
+    campaign_id: &str,
+    focus_val: &Value,
+) -> Result<EvolutionCampaign, String> {
+    let mut campaign = get_campaign_in_conn(conn, campaign_id)?
+        .ok_or_else(|| format!("Campaign '{campaign_id}' not found."))?;
+    let mut focus: FocusCharter = serde_json::from_value(focus_val.clone())
+        .map_err(|e| format!("Invalid Focus Charter payload: {e}"))?;
+    let next_priority = (campaign.focuses.len() + 1) as i32;
+    normalize_focus_charter(&mut focus, next_priority)?;
+
+    if let Some(pos) = campaign.focuses.iter().position(|f| f.id == focus.id) {
+        campaign.focuses[pos] = focus;
+    } else {
+        campaign.focuses.push(focus);
+    }
+    campaign.updated_at_unix_ms = now_ms();
+    upsert_campaign_in_conn(conn, &campaign)?;
+    Ok(campaign)
+}
+
+pub fn remove_focus_in_conn(
+    conn: &Connection,
+    campaign_id: &str,
+    focus_id: &str,
+) -> Result<EvolutionCampaign, String> {
+    let mut campaign = get_campaign_in_conn(conn, campaign_id)?
+        .ok_or_else(|| format!("Campaign '{campaign_id}' not found."))?;
+    let before = campaign.focuses.len();
+    campaign.focuses.retain(|f| f.id != focus_id);
+    if campaign.focuses.len() == before {
+        return Err(format!(
+            "Focus Charter '{focus_id}' not found in campaign '{campaign_id}'."
+        ));
+    }
+    if campaign.focuses.is_empty() {
+        return Err("Campaign must keep at least one Focus Charter.".to_string());
+    }
+    campaign.updated_at_unix_ms = now_ms();
+    upsert_campaign_in_conn(conn, &campaign)?;
+    Ok(campaign)
+}
+
+pub fn draft_campaign_from_roadmap_in_conn(
+    conn: &Connection,
+    req: &Value,
+    ws_dir_override: Option<&Path>,
+) -> Result<EvolutionCampaign, String> {
+    let workspace_id = req_str(req, "workspaceId", "workspace_id");
+    let resolved_dir = ws_dir_override
+        .map(Path::to_path_buf)
+        .or_else(|| crate::agent_playbooks::resolve_workspace_dir(workspace_id.as_deref()));
+    draft_campaign_from_roadmap_with_dir(conn, req, resolved_dir.as_deref())
+}
+
+fn draft_campaign_from_roadmap_with_dir(
+    conn: &Connection,
+    req: &Value,
+    resolved_dir: Option<&Path>,
+) -> Result<EvolutionCampaign, String> {
+    let workspace_id = req_str(req, "workspaceId", "workspace_id");
+    let module_slug = req_str(req, "moduleSlug", "module_slug");
+    let agent_id = resolve_default_campaign_agent_id_in_conn(
+        conn,
+        req_str(req, "agentId", "agent_id").as_deref(),
+    );
+    let execution_mode = req_str(req, "executionMode", "execution_mode")
+        .map(|s| normalize_execution_mode(&s).to_string())
+        .unwrap_or_else(default_execution_mode);
+
+    let mut focuses = Vec::new();
+    let mut derived_name: Option<String> = None;
+    let mut derived_goal: Option<String> = None;
+
+    if let Some(dir) = resolved_dir {
+        let snapshot = crate::roadmap::scan_project_roadmap_at(dir);
+        let mut selected: Vec<crate::roadmap::RoadmapModuleDto> = if let Some(ref slug) = module_slug {
+            let found = snapshot
+                .modules
+                .into_iter()
+                .filter(|m| m.slug.eq_ignore_ascii_case(slug))
+                .collect::<Vec<_>>();
+            if found.is_empty() {
+                return Err(format!("Roadmap module '{slug}' not found."));
+            }
+            found
+        } else {
+            let mut active: Vec<_> = snapshot
+                .modules
+                .into_iter()
+                .filter(|m| m.status != "completed" && m.progress_pct < 100)
+                .collect();
+            active.sort_by_key(|m| (!m.in_active_focus, m.progress_pct));
+            active.into_iter().take(3).collect()
+        };
+
+        if let Some(first) = selected.first() {
+            derived_name = Some(if selected.len() == 1 {
+                first.title.clone()
+            } else {
+                format!("Roadmap Focus: {}", first.title)
+            });
+            derived_goal = first
+                .next_milestone
+                .clone()
+                .or_else(|| first.definition_of_done.clone())
+                .or_else(|| Some(first.title.clone()));
+        }
+
+        for (idx, m) in selected.drain(..).enumerate() {
+            let mut parts = Vec::new();
+            if let Some(dod) = m.definition_of_done.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                parts.push(format!("DoD: {dod}"));
+            }
+            if let Some(next) = m.next_milestone.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                parts.push(format!("Next milestone: {next}"));
+            }
+            let goal_text = if parts.is_empty() {
+                format!("Advance roadmap module '{}' ({})", m.title, m.slug)
+            } else {
+                parts.join(" | ")
+            };
+            let odd_filters: Vec<String> = m
+                .linked_odds
+                .iter()
+                .map(|o| o.slug.clone())
+                .filter(|s| !s.trim().is_empty())
+                .collect();
+            focuses.push(FocusCharter {
+                id: format!("focus-{}", &Uuid::new_v4().simple().to_string()[..8]),
+                title: m.title,
+                goal: goal_text,
+                scope_paths: Vec::new(),
+                odd_filters,
+                target_slices_min: 1,
+                target_slices_max: 4,
+                forbidden_zones: default_forbidden_zones(),
+                priority: (idx + 1) as i32,
+                status: default_focus_status(),
+                completed_slices: 0,
+                execution_mode: None,
+                references: Vec::new(),
+            });
+        }
+    } else if let Some(ref slug) = module_slug {
+        return Err(format!(
+            "Workspace directory not found for roadmap module '{slug}'."
+        ));
+    }
+
+    let name = req_str(req, "name", "name")
+        .or(derived_name)
+        .unwrap_or_else(|| "Roadmap Evolution Campaign".to_string());
+    let goal = req_str(req, "goal", "goal").or(derived_goal);
+    let max_refinement_passes = req
+        .get("maxRefinementPasses")
+        .or_else(|| req.get("max_refinement_passes"))
+        .and_then(Value::as_u64)
+        .map(|v| (v as u32).clamp(1, 5))
+        .unwrap_or_else(default_max_refinement_passes);
+
+    let save_req = json!({
+        "name": name,
+        "goal": goal,
+        "agentId": agent_id,
+        "workspaceId": workspace_id,
+        "executionMode": execution_mode,
+        "debateMode": "adaptive",
+        "requireVisualPair": false,
+        "maxRefinementPasses": max_refinement_passes,
+        "focuses": focuses,
+    });
+    save_campaign_in_conn(conn, &save_req)
+}
+
+/// Creates the `Needs You` campaign launch approval work item, lifecycle
+/// notification, and remote event for an already-loaded campaign.
+///
+/// MUST be called without holding `db_connection()` because notification
+/// persistence acquires `db_connection()`.
+pub fn create_campaign_launch_approval_for_campaign(
+    campaign: &EvolutionCampaign,
+    agent_id_override: Option<&str>,
+    message_override: Option<&str>,
+    items_root: Option<&Path>,
+) -> Result<Value, String> {
+    let target_agent_id = agent_id_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&campaign.agent_id);
+
+    let mut summary_lines = vec![
+        format!("**Campaign:** {} (`{}`)", campaign.name, campaign.id),
+        format!(
+            "**Mode:** `{}` · **Debate:** `{}`",
+            campaign.execution_mode, campaign.debate_mode
+        ),
+    ];
+    if let Some(ref goal) = campaign.goal {
+        if !goal.trim().is_empty() {
+            summary_lines.push(format!("**Goal:** {}", goal.trim()));
+        }
+    }
+    if let Some(ref ws) = campaign.workspace_id {
+        if !ws.trim().is_empty() {
+            summary_lines.push(format!("**Workspace:** `{}`", ws.trim()));
+        }
+    }
+    summary_lines.push(format!("**Focuses ({}):**", campaign.focuses.len()));
+    for (idx, f) in campaign.focuses.iter().enumerate() {
+        let odds = if f.odd_filters.is_empty() {
+            String::new()
+        } else {
+            format!(" _(ODD: {})_", f.odd_filters.join(", "))
+        };
+        summary_lines.push(format!("{}. **{}** — {}{}", idx + 1, f.title, f.goal, odds));
+    }
+    if let Some(extra) = message_override.map(str::trim).filter(|s| !s.is_empty()) {
+        summary_lines.push(String::new());
+        summary_lines.push(extra.to_string());
+    }
+    let question = summary_lines.join("\n");
+
+    let root = items_root
+        .map(Path::to_path_buf)
+        .unwrap_or_else(crate::agent_mind::agents_root);
+    let item_req = json!({
+        "agentId": target_agent_id,
+        "title": format!("Approve campaign: {}", campaign.name),
+        "description": campaign.goal.clone().unwrap_or_else(|| campaign.name.clone()),
+        "status": "needs_you",
+        "gateKind": "campaign_launch_approval",
+        "linkedCampaignId": campaign.id,
+        "question": question,
+        "options": [
+            { "id": "approve_and_start", "label": "Approve & start", "recommended": true },
+            { "id": "keep_draft", "label": "Keep as draft", "recommended": false },
+            { "id": "discard", "label": "Discard campaign", "recommended": false }
+        ]
+    });
+    let created = crate::agent_items::create_agent_work_item_at(&root, &item_req)?;
+    let work_item = created.get("item").cloned().unwrap_or(created);
+
+    let dedup = format!("{}:campaignLaunchApprovalRequested", campaign.id);
+    let _ = crate::notifications::upsert_campaign_lifecycle_notification(
+        &dedup,
+        &campaign.id,
+        &campaign.name,
+        "campaignLaunchApprovalRequested",
+        &format!("Approve campaign: {}", campaign.name),
+        "An agent prepared this campaign and is awaiting your confirmation to launch it.",
+        true,
+    );
+    crate::remote::publish_remote_event(
+        "campaign.launch_approval_requested",
+        json!({
+            "campaignId": campaign.id,
+            "campaignName": campaign.name,
+            "agentId": target_agent_id,
+            "workItemId": work_item.get("id").and_then(Value::as_str),
+        }),
+    );
+
+    Ok(work_item)
+}
+
+pub fn request_campaign_launch_approval_in_conn(
+    conn: &Connection,
+    campaign_id: &str,
+    agent_id_override: Option<&str>,
+    message_override: Option<&str>,
+    items_root: Option<&Path>,
+) -> Result<(EvolutionCampaign, Value), String> {
+    let campaign = get_campaign_in_conn(conn, campaign_id)?
+        .ok_or_else(|| format!("Campaign '{campaign_id}' not found."))?;
+    let work_item = create_campaign_launch_approval_for_campaign(
+        &campaign,
+        agent_id_override,
+        message_override,
+        items_root,
+    )?;
+    Ok((campaign, work_item))
+}
+
+pub fn accept_all_ready_slices_with_repo(
+    conn: &Connection,
+    campaign_id: Option<&str>,
+    repo_root: Option<&Path>,
+) -> Result<Value, String> {
+    let ready = list_slices_in_conn(conn, campaign_id, Some("ready_for_review"))?;
+    let mut accepted = Vec::new();
+    let mut failed = Vec::new();
+    for slice in ready {
+        match accept_slice_with_repo(conn, &slice.id, repo_root) {
+            Ok(updated) => accepted.push(updated),
+            Err(err) => failed.push(json!({
+                "sliceId": slice.id,
+                "title": slice.title,
+                "error": err,
+            })),
+        }
+    }
+    Ok(json!({
+        "acceptedCount": accepted.len(),
+        "failedCount": failed.len(),
+        "accepted": accepted,
+        "failed": failed,
+    }))
+}
+
+#[tauri::command]
+pub fn draft_campaign_from_roadmap(request: Option<Value>) -> Result<Value, String> {
+    let req = body(&request).cloned().unwrap_or_else(|| json!({}));
+    let auto_start = req
+        .get("autoStart")
+        .or_else(|| req.get("auto_start"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let request_approval = req
+        .get("requestApproval")
+        .or_else(|| req.get("request_approval"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let workspace_id = req_str(&req, "workspaceId", "workspace_id");
+    let resolved_dir = crate::agent_playbooks::resolve_workspace_dir(workspace_id.as_deref());
+
+    let campaign = {
+        let conn = db_connection().lock().map_err(|_| "DB lock poisoned".to_string())?;
+        draft_campaign_from_roadmap_with_dir(&conn, &req, resolved_dir.as_deref())?
+    };
+
+    let work_item = if request_approval && !auto_start {
+        Some(create_campaign_launch_approval_for_campaign(
+            &campaign, None, None, None,
+        )?)
+    } else {
+        None
+    };
+
+    let mut final_campaign = campaign.clone();
+    let mut started = false;
+    if auto_start {
+        if let Ok(started_res) = start_agent_campaign(Some(json!({ "campaignId": campaign.id }))) {
+            if let Some(c) = started_res
+                .get("campaign")
+                .and_then(|v| serde_json::from_value::<EvolutionCampaign>(v.clone()).ok())
+            {
+                final_campaign = c;
+            }
+            started = true;
+        }
+    } else {
+        emit_campaigns_changed(&campaign.id);
+    }
+
+    Ok(json!({
+        "campaign": final_campaign,
+        "workItem": work_item,
+        "started": started,
+    }))
+}
+
+#[tauri::command]
+pub fn upsert_campaign_focus(request: Option<Value>) -> Result<Value, String> {
+    let req = body(&request).cloned().unwrap_or_else(|| json!({}));
+    let cid = req_str(&req, "campaignId", "campaign_id")
+        .ok_or_else(|| "campaignId is required.".to_string())?;
+    let focus_val = req
+        .get("focus")
+        .ok_or_else(|| "focus object is required.".to_string())?;
+    let campaign = {
+        let conn = db_connection().lock().map_err(|_| "DB lock poisoned".to_string())?;
+        upsert_focus_in_conn(&conn, &cid, focus_val)?
+    };
+    emit_campaigns_changed(&cid);
+    Ok(json!({ "campaign": campaign }))
+}
+
+pub fn remove_campaign_focus(campaign_id: &str, focus_id: &str) -> Result<Value, String> {
+    let campaign = {
+        let conn = db_connection().lock().map_err(|_| "DB lock poisoned".to_string())?;
+        remove_focus_in_conn(&conn, campaign_id, focus_id)?
+    };
+    emit_campaigns_changed(campaign_id);
+    Ok(json!({ "campaign": campaign }))
+}
+
+#[tauri::command]
+pub fn request_campaign_launch(request: Option<Value>) -> Result<Value, String> {
+    let req = body(&request).cloned().unwrap_or_else(|| json!({}));
+    let cid = req_str(&req, "campaignId", "campaign_id")
+        .ok_or_else(|| "campaignId is required.".to_string())?;
+    let agent_id = req_str(&req, "agentId", "agent_id");
+    let message = req_str(&req, "message", "message");
+    let campaign = {
+        let conn = db_connection().lock().map_err(|_| "DB lock poisoned".to_string())?;
+        get_campaign_in_conn(&conn, &cid)?
+            .ok_or_else(|| format!("Campaign '{cid}' not found."))?
+    };
+    let work_item = create_campaign_launch_approval_for_campaign(
+        &campaign,
+        agent_id.as_deref(),
+        message.as_deref(),
+        None,
+    )?;
+    emit_campaigns_changed(&cid);
+    Ok(json!({ "campaign": campaign, "workItem": work_item }))
+}
+
+#[tauri::command]
+pub fn accept_all_ready_campaign_slices(request: Option<Value>) -> Result<Value, String> {
+    let req = body(&request).cloned().unwrap_or_else(|| json!({}));
+    let cid = req_str(&req, "campaignId", "campaign_id");
+
+    let ready_targets: Vec<(String, String, Option<String>)> = {
+        let conn = db_connection().lock().map_err(|_| "DB lock poisoned".to_string())?;
+        let ready = list_slices_in_conn(&conn, cid.as_deref(), Some("ready_for_review"))?;
+        let mut ws_cache: HashMap<String, Option<String>> = HashMap::new();
+        let mut out = Vec::with_capacity(ready.len());
+        for slice in ready {
+            let ws = if let Some(cached) = ws_cache.get(&slice.campaign_id) {
+                cached.clone()
+            } else {
+                let loaded = get_campaign_in_conn(&conn, &slice.campaign_id)?
+                    .and_then(|c| c.workspace_id);
+                ws_cache.insert(slice.campaign_id.clone(), loaded.clone());
+                loaded
+            };
+            out.push((slice.id, slice.title, ws));
+        }
+        out
+    };
+
+    let mut repo_cache: HashMap<String, Option<PathBuf>> = HashMap::new();
+    for (_, _, ws_opt) in &ready_targets {
+        if let Some(ws) = ws_opt {
+            if !repo_cache.contains_key(ws) {
+                let resolved = crate::agent_playbooks::resolve_workspace_dir(Some(ws))
+                    .and_then(|dir| crate::chat::subagents::resolve_git_repo_root(&dir));
+                repo_cache.insert(ws.clone(), resolved);
+            }
+        }
+    }
+
+    let res = {
+        let conn = db_connection().lock().map_err(|_| "DB lock poisoned".to_string())?;
+        let mut accepted = Vec::new();
+        let mut failed = Vec::new();
+        for (slice_id, slice_title, ws_opt) in ready_targets {
+            let repo_root = ws_opt
+                .as_deref()
+                .and_then(|ws| repo_cache.get(ws).and_then(|r| r.as_deref()));
+            match accept_slice_with_repo(&conn, &slice_id, repo_root) {
+                Ok(updated) => accepted.push(updated),
+                Err(err) => failed.push(json!({
+                    "sliceId": slice_id,
+                    "title": slice_title,
+                    "error": err,
+                })),
+            }
+        }
+        json!({
+            "acceptedCount": accepted.len(),
+            "failedCount": failed.len(),
+            "accepted": accepted,
+            "failed": failed,
+        })
+    };
+    if let Some(ref campaign_id) = cid {
+        emit_campaigns_changed(campaign_id);
+    } else {
+        emit_campaigns_changed("");
+    }
+    Ok(res)
 }
 
 #[cfg(test)]

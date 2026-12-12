@@ -57,7 +57,10 @@ export const BrowserTabBar: React.FC<BrowserTabBarProps> = ({
   const [contextMenu, setContextMenu] = useState<TabContextMenuState | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
-  useBrowserOverlayOcclusion(Boolean(contextMenu), 'browser-tab-context');
+  useBrowserOverlayOcclusion(Boolean(contextMenu), 'browser-tab-context', {
+    elementRef: menuRef,
+    radius: 12,
+  });
 
   useEffect(() => {
     if (!contextMenu) return undefined;

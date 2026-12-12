@@ -82,6 +82,8 @@ pub struct AgentWorkItem {
     #[serde(default)]
     pub linked_routine_id: Option<String>,
     #[serde(default)]
+    pub linked_campaign_id: Option<String>,
+    #[serde(default)]
     pub sensitive_modules: Vec<String>,
     #[serde(default)]
     pub target_paths: Vec<String>,
@@ -604,6 +606,10 @@ pub fn create_agent_work_item_at(root: &Path, req: &Value) -> Result<Value, Stri
             get_field(req, "linkedRoutineId", "linked_routine_id").and_then(Value::as_str),
             128,
         ),
+        linked_campaign_id: clamp_optional(
+            get_field(req, "linkedCampaignId", "linked_campaign_id").and_then(Value::as_str),
+            128,
+        ),
         sensitive_modules: parse_string_vec(get_field(req, "sensitiveModules", "sensitive_modules"), 24, 96),
         target_paths: parse_string_vec(get_field(req, "targetPaths", "target_paths"), 100, 512),
         command_preview: clamp_optional(
@@ -847,6 +853,44 @@ pub fn answer_agent_work_item_at(root: &Path, req: &Value) -> Result<Value, Stri
                 gate_outcome.next_status = Some("canceled".to_string());
             }
         }
+        Some("campaign_launch_approval") => {
+            let cid = snapshot
+                .linked_campaign_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    "Work item is missing linkedCampaignId for campaign_launch_approval.".to_string()
+                })?;
+            match resolve_campaign_launch_action(option_id.as_deref(), &resolved_answer) {
+                "approve_and_start" => {
+                    crate::agent_campaigns::start_agent_campaign(Some(json!({ "campaignId": cid })))?;
+                    gate_outcome.next_status = Some("done".to_string());
+                    gate_outcome.campaign_started = true;
+                }
+                "keep_draft" => {
+                    gate_outcome.next_status = Some("done".to_string());
+                    gate_outcome.campaign_started = false;
+                }
+                _ => {
+                    let is_idle = crate::persist::db_connection()
+                        .lock()
+                        .ok()
+                        .and_then(|conn| crate::agent_campaigns::get_campaign_in_conn(&conn, cid).ok().flatten())
+                        .is_some_and(|c| c.status == "idle");
+                    if is_idle {
+                        crate::agent_campaigns::delete_agent_campaign(Some(json!({ "campaignId": cid })))?;
+                    } else {
+                        crate::agent_campaigns::pause_agent_campaign(Some(json!({
+                            "campaignId": cid,
+                            "reason": "Discarded from launch approval gate."
+                        })))?;
+                    }
+                    gate_outcome.next_status = Some("canceled".to_string());
+                    gate_outcome.campaign_started = false;
+                }
+            }
+        }
         _ => {}
     }
 
@@ -891,6 +935,7 @@ pub fn answer_agent_work_item_at(root: &Path, req: &Value) -> Result<Value, Stri
         "resumedThreadId": Value::Null,
         "mergeSha": gate_outcome.merge_sha,
         "commitSha": gate_outcome.commit_sha,
+        "campaignStarted": gate_outcome.campaign_started,
     }))
 }
 
@@ -1079,28 +1124,42 @@ pub struct SensitiveApprovalWorkItemRequest {
     pub worktree_path: Option<String>,
 }
 
-fn gate_options_for(gate_kind: &str) -> Vec<AgentWorkItemOption> {
+fn gate_options_for_approval(
+    gate_kind: &str,
+    allow_risky_commands_for_session: bool,
+) -> Vec<AgentWorkItemOption> {
     match gate_kind {
-        "live_tool_approval" => vec![
-            AgentWorkItemOption {
+        "live_tool_approval" => {
+            let mut opts = vec![AgentWorkItemOption {
                 id: "allow_once".to_string(),
                 label: "Approve once".to_string(),
                 description: Some("Allow this single protected operation to proceed.".to_string()),
                 recommended: false,
-            },
-            AgentWorkItemOption {
+            }];
+            if allow_risky_commands_for_session {
+                opts.push(AgentWorkItemOption {
+                    id: "allow_risky_commands".to_string(),
+                    label: "Allow all commands".to_string(),
+                    description: Some(
+                        "Allow risky commands in this chat without asking again.".to_string(),
+                    ),
+                    recommended: false,
+                });
+            }
+            opts.push(AgentWorkItemOption {
                 id: "deny".to_string(),
                 label: "Deny & continue".to_string(),
                 description: Some("Deny this operation while keeping the turn active.".to_string()),
                 recommended: false,
-            },
-            AgentWorkItemOption {
+            });
+            opts.push(AgentWorkItemOption {
                 id: "deny_and_stop".to_string(),
                 label: "Deny & stop".to_string(),
                 description: Some("Deny this operation and halt the active run.".to_string()),
                 recommended: false,
-            },
-        ],
+            });
+            opts
+        }
         "worktree_merge_approval" | "commit_approval" => vec![
             AgentWorkItemOption {
                 id: "approve_and_apply".to_string(),
@@ -1134,13 +1193,21 @@ pub fn upsert_sensitive_approval_work_item_at(
     root: &Path,
     req: SensitiveApprovalWorkItemRequest,
 ) -> Result<Value, String> {
+    upsert_sensitive_approval_work_item_at_with_options(root, req, false)
+}
+
+pub fn upsert_sensitive_approval_work_item_at_with_options(
+    root: &Path,
+    req: SensitiveApprovalWorkItemRequest,
+    allow_risky_commands_for_session: bool,
+) -> Result<Value, String> {
     let agent_id = validate_agent_id(&req.agent_id)?;
     let gate_kind = normalize_gate_kind(&req.gate_kind)?;
     let title = clamp_trimmed(&req.title, MAX_TITLE_CHARS);
     if title.is_empty() {
         return Err("title is required for sensitive approval work item.".to_string());
     }
-    let options = gate_options_for(&gate_kind);
+    let options = gate_options_for_approval(&gate_kind, allow_risky_commands_for_session);
     let clean_thread = clamp_optional(req.linked_thread_id.as_deref().map(clean_tid), 128);
     let clean_req_id = clamp_optional(req.approval_request_id.as_deref(), 128);
     let clean_routine = clamp_optional(req.linked_routine_id.as_deref(), 128);
@@ -1228,6 +1295,7 @@ pub fn upsert_sensitive_approval_work_item_at(
                 gate_kind: Some(gate_kind),
                 approval_request_id: clean_req_id,
                 linked_routine_id: clean_routine,
+                linked_campaign_id: None,
                 sensitive_modules: clean_modules,
                 target_paths: clean_paths,
                 command_preview: clamp_optional(req.command_preview.as_deref(), 512),
@@ -1312,8 +1380,19 @@ fn notify_sensitive_approval(item: &AgentWorkItem) {
 pub fn upsert_sensitive_approval_work_item(
     req: SensitiveApprovalWorkItemRequest,
 ) -> Result<Value, String> {
+    upsert_sensitive_approval_work_item_with_options(req, false)
+}
+
+pub fn upsert_sensitive_approval_work_item_with_options(
+    req: SensitiveApprovalWorkItemRequest,
+    allow_risky_commands_for_session: bool,
+) -> Result<Value, String> {
     let root = crate::agent_mind::agents_root();
-    let result = upsert_sensitive_approval_work_item_at(&root, req)?;
+    let result = upsert_sensitive_approval_work_item_at_with_options(
+        &root,
+        req,
+        allow_risky_commands_for_session,
+    )?;
     if let Ok(item) = serde_json::from_value::<AgentWorkItem>(result["item"].clone()) {
         if item.status == "needs_you" {
             notify_sensitive_approval(&item);
@@ -1393,6 +1472,30 @@ struct GateExecutionOutcome {
     live_decision: Option<crate::chat::ApprovalDecision>,
     merge_sha: Option<String>,
     commit_sha: Option<String>,
+    campaign_started: bool,
+}
+
+fn resolve_campaign_launch_action(option_id: Option<&str>, answer: &str) -> &'static str {
+    match option_id.map(str::trim) {
+        Some("approve_and_start") => return "approve_and_start",
+        Some("keep_draft") => return "keep_draft",
+        Some("discard") => return "discard",
+        _ => {}
+    }
+    let low = answer.trim().to_ascii_lowercase();
+    if low == "no"
+        || low.contains("descart")
+        || low.contains("discard")
+        || low.contains("cancel")
+        || low.contains("rechaz")
+        || low.contains("reject")
+    {
+        "discard"
+    } else if low.contains("borrador") || low.contains("draft") || low.contains("keep") {
+        "keep_draft"
+    } else {
+        "approve_and_start"
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1419,6 +1522,13 @@ pub fn resolve_live_tool_approval_decision(
         .as_deref()
     {
         Some("allow_once" | "allowonce" | "approve_once") => crate::chat::ApprovalDecision::AllowOnce,
+        Some(
+            "allow_risky_commands"
+            | "allowriskycommands"
+            | "allow_risky_commands_for_session"
+            | "allowriskycommandsforsession"
+            | "allow_all_commands",
+        ) => crate::chat::ApprovalDecision::AllowRiskyCommandsForSession,
         Some("deny_and_stop" | "denyandstop") => crate::chat::ApprovalDecision::DenyAndStop,
         // Fail closed on deny or any ambiguous free-text response.
         _ => crate::chat::ApprovalDecision::Deny,
@@ -2392,6 +2502,41 @@ mod tests {
             crate::chat::ApprovalDecision::DenyAndStop
         );
 
+        let created3 = upsert_sensitive_approval_work_item_at_with_options(
+            &root,
+            SensitiveApprovalWorkItemRequest {
+                agent_id: "agent-live".to_string(),
+                gate_kind: "live_tool_approval".to_string(),
+                title: "Approve .env command".to_string(),
+                description: None,
+                question: Some("Allow bash on .env?".to_string()),
+                linked_thread_id: Some("thr-live-3".to_string()),
+                approval_request_id: Some("req-live-3".to_string()),
+                linked_routine_id: None,
+                sensitive_modules: vec!["Sensitive Paths".to_string()],
+                target_paths: vec![".env".to_string()],
+                command_preview: Some("cat .env".to_string()),
+                diff_stat: None,
+                worktree_branch: None,
+                worktree_path: None,
+            },
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            created3["item"]["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|o| o["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["allow_once", "allow_risky_commands", "deny", "deny_and_stop"]
+        );
+        assert_eq!(
+            resolve_live_tool_approval_decision(Some("allow_risky_commands"), None),
+            crate::chat::ApprovalDecision::AllowRiskyCommandsForSession
+        );
+
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -2681,6 +2826,7 @@ mod tests {
             gate_kind: None,
             approval_request_id: None,
             linked_routine_id: None,
+            linked_campaign_id: None,
             sensitive_modules: vec![],
             target_paths: vec![],
             command_preview: None,
@@ -2735,6 +2881,7 @@ mod tests {
             gate_kind: None,
             approval_request_id: None,
             linked_routine_id: None,
+            linked_campaign_id: None,
             sensitive_modules: vec![],
             target_paths: vec![],
             command_preview: None,
@@ -2763,5 +2910,68 @@ mod tests {
         let (display3, meta3) = build_answer_display_and_meta(&item);
         assert_eq!(display3, "Deploy release — custom");
         assert_eq!(meta3["workItemAnswer"]["decisionLabel"], json!("custom"));
+    }
+
+    #[test]
+    fn campaign_launch_approval_supports_keep_draft_and_action_resolution() {
+        assert_eq!(
+            resolve_campaign_launch_action(Some("approve_and_start"), "Aprobar y ejecutar"),
+            "approve_and_start"
+        );
+        assert_eq!(
+            resolve_campaign_launch_action(Some("keep_draft"), "Dejar como borrador"),
+            "keep_draft"
+        );
+        assert_eq!(
+            resolve_campaign_launch_action(Some("discard"), "Descartar campaña"),
+            "discard"
+        );
+        assert_eq!(
+            resolve_campaign_launch_action(None, "Sí, dale para adelante"),
+            "approve_and_start"
+        );
+        assert_eq!(
+            resolve_campaign_launch_action(None, "Dejalo como borrador por ahora"),
+            "keep_draft"
+        );
+        assert_eq!(
+            resolve_campaign_launch_action(None, "Mejor descartar"),
+            "discard"
+        );
+
+        let tmp = std::env::temp_dir().join(format!("kite_items_camp_{}", Uuid::new_v4().simple()));
+        let created = create_agent_work_item_at(
+            &tmp,
+            &json!({
+                "agentId": "agent-evo",
+                "title": "Aprobar campaña: Zero Config",
+                "status": "needs_you",
+                "gateKind": "campaign_launch_approval",
+                "linkedCampaignId": "camp-demo-1",
+                "question": "¿Ejecutamos?",
+                "options": [
+                    { "id": "approve_and_start", "label": "Aprobar y ejecutar", "recommended": true },
+                    { "id": "keep_draft", "label": "Dejar como borrador", "recommended": false },
+                    { "id": "discard", "label": "Descartar campaña", "recommended": false }
+                ]
+            }),
+        )
+        .unwrap();
+        let item_id = created["item"]["id"].as_str().unwrap().to_string();
+        assert_eq!(created["item"]["linkedCampaignId"], json!("camp-demo-1"));
+
+        let answered = answer_agent_work_item_at(
+            &tmp,
+            &json!({
+                "agentId": "agent-evo",
+                "itemId": item_id,
+                "optionId": "keep_draft"
+            }),
+        )
+        .unwrap();
+        assert_eq!(answered["item"]["status"], json!("done"));
+        assert_eq!(answered["campaignStarted"], json!(false));
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

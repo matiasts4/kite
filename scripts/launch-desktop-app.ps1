@@ -3,10 +3,16 @@ param (
     [switch]$Wait = $false,
     [switch]$Rebuild = $false,
     [switch]$NativeDeck = $false,
-    [switch]$KillDaemon = $false
+    [switch]$KillDaemon = $false,
+    [switch]$Background = $false
 )
 
 $ErrorActionPreference = "Stop"
+
+$isBackground = $Background -or ($env:KITE_BACKGROUND_WINDOW -match '^(?i)(1|true|yes|on)$')
+if ($Background) {
+    $env:KITE_BACKGROUND_WINDOW = "1"
+}
 
 $ProjectRoot = if ($PSScriptRoot) { (Resolve-Path (Join-Path $PSScriptRoot "..")).Path } else { (Get-Location).Path }
 $SrcTauriDir = Join-Path $ProjectRoot "src-tauri"
@@ -416,54 +422,80 @@ if (-not $NativeDeck) {
     Ensure-KiteVite
 }
 
-Write-Host "[4/4] Lanzando $binary $launchArgs en la pantalla del usuario (WinSta0\Default)..." -ForegroundColor Cyan
+Write-Host "[4/4] Lanzando $binary $launchArgs$(if ($isBackground) { ' en modo background sin foco (KITE_BACKGROUND_WINDOW=1)' } else { ' en la pantalla del usuario (WinSta0\Default)' })..." -ForegroundColor Cyan
 $appPid = 0
-try {
-    if (-not $desktopLauncherReady) {
-        throw "DesktopManager no está cargado"
+if ($isBackground) {
+    try {
+        if (-not $desktopLauncherReady) {
+            throw "DesktopManager no está cargado"
+        }
+        $appPid = [DesktopManager]::LaunchHidden($binary, $launchArgs, $ProjectRoot)
+        Write-Host "Proceso lanzado en background con PID: $appPid." -ForegroundColor Green
+    } catch {
+        Write-Host "DesktopManager::LaunchHidden ($($_.Exception.Message)) -> usando Start-Process -WindowStyle Hidden..." -ForegroundColor Yellow
+        if ($launchArgs) {
+            $proc = Start-Process -FilePath $binary -ArgumentList $launchArgs -WorkingDirectory $ProjectRoot -WindowStyle Hidden -PassThru
+        } else {
+            $proc = Start-Process -FilePath $binary -WorkingDirectory $ProjectRoot -WindowStyle Hidden -PassThru
+        }
+        $appPid = $proc.Id
     }
-    $appPid = [DesktopManager]::LaunchWithArgs($binary, $launchArgs, $ProjectRoot)
-    Write-Host "Proceso lanzado con PID: $appPid en WinSta0\Default." -ForegroundColor Green
-} catch {
-    Write-Host "DesktopManager::LaunchWithArgs ($($_.Exception.Message)) -> usando Start-Process..." -ForegroundColor Yellow
-    if ($launchArgs) {
-        $proc = Start-Process -FilePath $binary -ArgumentList $launchArgs -WorkingDirectory $ProjectRoot -PassThru
+
+    Start-Sleep -Milliseconds 700
+    $alive = if ($appPid -gt 0) { Get-Process -Id $appPid -ErrorAction SilentlyContinue } else { $null }
+    if ($alive) {
+        Write-Host "Kite Code (Dev) activo en modo background no intrusivo (PID: $appPid, KITE_BACKGROUND_WINDOW=1)." -ForegroundColor Green
     } else {
-        $proc = Start-Process -FilePath $binary -WorkingDirectory $ProjectRoot -PassThru
+        Write-Host "Proceso lanzado en modo background (PID: $appPid); revisa logs si terminó de inmediato." -ForegroundColor Yellow
     }
-    $appPid = $proc.Id
-}
-
-# Wait a moment and check for the window with polling
-$found = $false
-for ($i = 0; $i -lt 20; $i++) {
-    Start-Sleep -Milliseconds 500
-    if ($appPid -le 0) {
-        $devProc = Get-Process -Name "kite-code" -ErrorAction SilentlyContinue | Where-Object {
-            $_.Path -and ($_.Path -like "*\target\debug\*")
-        } | Select-Object -First 1
-        if ($devProc) { $appPid = $devProc.Id }
-    }
-    if ($appPid -gt 0 -and $desktopLauncherReady) {
-        $windows = [DesktopManager]::CheckAndFocus($appPid)
-        if ($windows.Count -gt 0) {
-            Write-Host "¡Ventana detectada y enfocada en pantalla (PID: $appPid)!" -ForegroundColor Green
-            $windows | ForEach-Object { Write-Host " - $_" -ForegroundColor Green }
-            $found = $true
-            break
+} else {
+    try {
+        if (-not $desktopLauncherReady) {
+            throw "DesktopManager no está cargado"
         }
-    } elseif ($appPid -gt 0) {
-        $alive = Get-Process -Id $appPid -ErrorAction SilentlyContinue
-        if ($alive) {
-            Write-Host "Proceso lanzado (PID: $appPid)." -ForegroundColor Green
-            $found = $true
-            break
+        $appPid = [DesktopManager]::LaunchWithArgs($binary, $launchArgs, $ProjectRoot)
+        Write-Host "Proceso lanzado con PID: $appPid en WinSta0\Default." -ForegroundColor Green
+    } catch {
+        Write-Host "DesktopManager::LaunchWithArgs ($($_.Exception.Message)) -> usando Start-Process..." -ForegroundColor Yellow
+        if ($launchArgs) {
+            $proc = Start-Process -FilePath $binary -ArgumentList $launchArgs -WorkingDirectory $ProjectRoot -PassThru
+        } else {
+            $proc = Start-Process -FilePath $binary -WorkingDirectory $ProjectRoot -PassThru
+        }
+        $appPid = $proc.Id
+    }
+
+    # Wait a moment and check for the window with polling
+    $found = $false
+    for ($i = 0; $i -lt 20; $i++) {
+        Start-Sleep -Milliseconds 500
+        if ($appPid -le 0) {
+            $devProc = Get-Process -Name "kite-code" -ErrorAction SilentlyContinue | Where-Object {
+                $_.Path -and ($_.Path -like "*\target\debug\*")
+            } | Select-Object -First 1
+            if ($devProc) { $appPid = $devProc.Id }
+        }
+        if ($appPid -gt 0 -and $desktopLauncherReady) {
+            $windows = [DesktopManager]::CheckAndFocus($appPid)
+            if ($windows.Count -gt 0) {
+                Write-Host "¡Ventana detectada y enfocada en pantalla (PID: $appPid)!" -ForegroundColor Green
+                $windows | ForEach-Object { Write-Host " - $_" -ForegroundColor Green }
+                $found = $true
+                break
+            }
+        } elseif ($appPid -gt 0) {
+            $alive = Get-Process -Id $appPid -ErrorAction SilentlyContinue
+            if ($alive) {
+                Write-Host "Proceso lanzado (PID: $appPid)." -ForegroundColor Green
+                $found = $true
+                break
+            }
         }
     }
-}
 
-if (-not $found) {
-    Write-Host "Proceso activo (PID: $appPid). Si la ventana tarda en responder, revisa el Administrador de Tareas." -ForegroundColor Yellow
+    if (-not $found) {
+        Write-Host "Proceso activo (PID: $appPid). Si la ventana tarda en responder, revisa el Administrador de Tareas." -ForegroundColor Yellow
+    }
 }
 
 # Only keep terminal open if explicitly requested with -Wait

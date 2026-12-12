@@ -80,6 +80,338 @@ pub(crate) fn is_provider_call_twin_pair(a: &str, b: &str) -> bool {
 
 pub(crate) const TWIN_PAIR_WINDOW_MS: i64 = 30_000;
 
+const FALLBACK_INTERRUPTED_TOOL_TEXT: &str =
+    "Interrupted before completion; retried in subsequent steps.";
+
+pub(crate) fn normalize_tool_match_command(raw: &str) -> String {
+    raw.replace("kite ctx exec --", " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub(crate) fn normalize_tool_match_path(raw: &str) -> String {
+    let mut s = raw.trim().replace('\\', "/");
+    let bytes = s.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+    {
+        s = s[1..].to_string();
+    }
+    while s.len() > 1 && s.ends_with('/') {
+        s.pop();
+    }
+    s.to_ascii_lowercase()
+}
+
+fn is_subagent_chat_item(item: &Value) -> bool {
+    item.get("toolKind").and_then(Value::as_str) == Some("subagent")
+        || item.get("subagentMeta").is_some()
+}
+
+fn item_effective_child_thread_id(item: &Value) -> Option<String> {
+    item.pointer("/subagentMeta/childThreadId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            item.get("text")
+                .and_then(Value::as_str)
+                .and_then(extract_started_thread_id_from_text)
+        })
+}
+
+fn item_effective_non_self_subagent_id(item: &Value) -> Option<String> {
+    let id = item.get("id").and_then(Value::as_str).unwrap_or("").trim();
+    item.pointer("/subagentMeta/subagentId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != id)
+        .map(str::to_string)
+}
+
+fn item_normalized_subagent_role(item: &Value) -> Option<String> {
+    let role = item
+        .pointer("/subagentMeta/role")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("subagent"))?;
+    Some(role.to_ascii_lowercase())
+}
+
+fn item_trimmed_subagent_prompt(item: &Value) -> Option<String> {
+    item.pointer("/subagentMeta/prompt")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn item_is_settled_tool_status(item: &Value) -> bool {
+    matches!(
+        item.get("status").and_then(Value::as_str),
+        Some("completed" | "failed" | "stopped" | "cancelled" | "error" | "killed")
+    )
+}
+
+/// Returns `true` when `fallback_item` (`t_*`) and `live_call_item` (`call_*`) represent the
+/// same provider tool call (either a subagent delegation or a standard/MCP tool invocation).
+pub(crate) fn items_match_as_provider_tool_twin(
+    fallback_item: &Value,
+    live_call_item: &Value,
+) -> bool {
+    let fb_id = fallback_item
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let call_id = live_call_item
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if !fb_id.starts_with("t_") || !call_id.starts_with("call_") {
+        return false;
+    }
+
+    let fb_sub = is_subagent_chat_item(fallback_item) || super::record::is_spawn_subagent_item(fallback_item);
+    let call_sub = is_subagent_chat_item(live_call_item) || super::record::is_spawn_subagent_item(live_call_item);
+    if fb_sub || call_sub {
+        if !(fb_sub && call_sub) {
+            return false;
+        }
+        let fb_cid = item_effective_child_thread_id(fallback_item);
+        let call_cid = item_effective_child_thread_id(live_call_item);
+        if let (Some(a), Some(b)) = (fb_cid.as_deref(), call_cid.as_deref()) {
+            return a == b;
+        }
+        let fb_sid = item_effective_non_self_subagent_id(fallback_item);
+        let call_sid = item_effective_non_self_subagent_id(live_call_item);
+        if let (Some(a), Some(b)) = (fb_sid.as_deref(), call_sid.as_deref()) {
+            return a == b;
+        }
+        let fb_prompt = item_trimmed_subagent_prompt(fallback_item);
+        let call_prompt = item_trimmed_subagent_prompt(live_call_item);
+        if let (Some(a), Some(b)) = (fb_prompt.as_deref(), call_prompt.as_deref()) {
+            return a == b;
+        }
+        let fb_role = item_normalized_subagent_role(fallback_item);
+        let call_role = item_normalized_subagent_role(live_call_item);
+        if let (Some(a), Some(b)) = (fb_role.as_deref(), call_role.as_deref()) {
+            return a == b;
+        }
+        return false;
+    }
+
+    let fb_cmd = fallback_item
+        .get("command")
+        .and_then(Value::as_str)
+        .map(normalize_tool_match_command)
+        .filter(|s| !s.is_empty());
+    let call_cmd = live_call_item
+        .get("command")
+        .and_then(Value::as_str)
+        .map(normalize_tool_match_command)
+        .filter(|s| !s.is_empty());
+    if fb_cmd.is_some() || call_cmd.is_some() {
+        return fb_cmd.is_some() && fb_cmd == call_cmd;
+    }
+
+    let (_, fb_clean) = super::record::resolve_item_clean_tool_name(fallback_item);
+    let (_, call_clean) = super::record::resolve_item_clean_tool_name(live_call_item);
+
+    let fb_path = fallback_item
+        .get("filePath")
+        .and_then(Value::as_str)
+        .map(normalize_tool_match_path)
+        .filter(|s| !s.is_empty());
+    let call_path = live_call_item
+        .get("filePath")
+        .and_then(Value::as_str)
+        .map(normalize_tool_match_path)
+        .filter(|s| !s.is_empty());
+    if fb_path.is_some() || call_path.is_some() {
+        let same_path = fb_path.is_some() && fb_path == call_path;
+        if !same_path {
+            return false;
+        }
+        return fb_clean.is_empty()
+            || call_clean.is_empty()
+            || fb_clean.eq_ignore_ascii_case(&call_clean);
+    }
+
+    !fb_clean.is_empty()
+        && !call_clean.is_empty()
+        && !fb_clean.eq_ignore_ascii_case("call_mcp_tool")
+        && !call_clean.eq_ignore_ascii_case("call_mcp_tool")
+        && fb_clean.eq_ignore_ascii_case(&call_clean)
+}
+
+/// Folds any non-generic metadata, earlier timestamp, non-empty output, and subagent state
+/// from a superseded fallback item (`fallback_item`) into the surviving canonical `live_item`
+/// without downgrading a settled `live_item` back to `running`.
+pub(crate) fn fold_superseded_fallback_into_live_item(
+    fallback_item: &Value,
+    live_item: &mut Value,
+) {
+    let fb_ts = fallback_item
+        .get("createdAtUnixMs")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let live_ts = live_item
+        .get("createdAtUnixMs")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    if fb_ts > 0 && (live_ts <= 0 || fb_ts < live_ts) {
+        live_item["createdAtUnixMs"] = json!(fb_ts);
+    }
+
+    let live_text_empty = live_item
+        .get("text")
+        .and_then(Value::as_str)
+        .is_none_or(|s| s.trim().is_empty());
+    if live_text_empty {
+        if let Some(fb_text) = fallback_item
+            .get("text")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty() && !s.contains(FALLBACK_INTERRUPTED_TOOL_TEXT))
+        {
+            live_item["text"] = json!(fb_text);
+        }
+    }
+
+    for key in ["toolName", "toolKind", "title", "detail"] {
+        let live_generic = live_item
+            .get(key)
+            .and_then(Value::as_str)
+            .is_none_or(|s| super::events::is_generic_tool_field(key, s));
+        if live_generic {
+            if let Some(fb_val) = fallback_item
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|s| !super::events::is_generic_tool_field(key, s))
+            {
+                live_item[key] = json!(fb_val);
+            }
+        }
+    }
+
+    for key in [
+        "serverName",
+        "command",
+        "filePath",
+        "query",
+        "addedLines",
+        "removedLines",
+    ] {
+        if live_item.get(key).is_none_or(Value::is_null) {
+            if let Some(fb_val) = fallback_item.get(key).filter(|v| !v.is_null()) {
+                live_item[key] = fb_val.clone();
+            }
+        }
+    }
+
+    if let Some(fb_sub) = fallback_item
+        .get("subagentMeta")
+        .and_then(|v| serde_json::from_value::<crate::acp::SubagentMeta>(v.clone()).ok())
+    {
+        let merged_meta = match live_item
+            .get("subagentMeta")
+            .and_then(|v| serde_json::from_value::<crate::acp::SubagentMeta>(v.clone()).ok())
+        {
+            Some(live_sub) => {
+                let fb_steps = fb_sub.step_count;
+                let mut merged = crate::acp::merge_subagent_meta(Some(&fb_sub), live_sub);
+                merged.step_count = merged.step_count.max(fb_steps);
+                if matches!(fb_sub.status.as_str(), "completed" | "failed" | "killed")
+                    && !matches!(merged.status.as_str(), "completed" | "failed" | "killed")
+                {
+                    merged.status = fb_sub.status;
+                }
+                merged
+            }
+            None => fb_sub,
+        };
+        if let Ok(v) = serde_json::to_value(&merged_meta) {
+            live_item["subagentMeta"] = v;
+        }
+        live_item["toolKind"] = json!("subagent");
+        if matches!(
+            merged_meta.status.as_str(),
+            "completed" | "failed" | "killed"
+        ) && !item_is_settled_tool_status(live_item)
+        {
+            live_item["status"] = json!(if merged_meta.status == "killed" {
+                "error"
+            } else {
+                merged_meta.status.as_str()
+            });
+            live_item["streaming"] = json!(false);
+        }
+    }
+}
+
+pub(crate) fn repoint_subagent_run_call_ids(
+    thread: &mut Value,
+    repointed: &std::collections::HashMap<String, String>,
+) {
+    if repointed.is_empty() {
+        return;
+    }
+    if let Some(runs) = thread.get_mut("subagentRuns").and_then(Value::as_array_mut) {
+        for run in runs.iter_mut() {
+            if let Some(ptc) = run
+                .get("parentToolCallId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if let Some(winner_id) = repointed.get(ptc) {
+                    run["parentToolCallId"] = json!(winner_id);
+                }
+            }
+            if let Some(twin) = run
+                .get("twinToolCallId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if repointed.contains_key(twin) {
+                    if let Some(obj) = run.as_object_mut() {
+                        obj.remove("twinToolCallId");
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn subagent_item_priority(item: &Value) -> (u8, u8, u64, usize) {
+    let id = item.get("id").and_then(Value::as_str).unwrap_or("").trim();
+    let id_tier = if id.starts_with("call_") {
+        3
+    } else if !id.starts_with("t_") && !id.starts_with("dispatch-subagent-") {
+        2
+    } else if id.starts_with("t_") {
+        1
+    } else {
+        0
+    };
+    let settled = u8::from(item_is_settled_tool_status(item));
+    let steps = item
+        .pointer("/subagentMeta/stepCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let prompt_len = item
+        .pointer("/subagentMeta/prompt")
+        .and_then(Value::as_str)
+        .map_or(0, str::len);
+    (id_tier, settled, steps, prompt_len)
+}
+
 /// Collapses 1-to-1 pairs of unbacked provider call twins (`call_*` + `t_*`) representing
 /// the same delegation attempt (for example a single rejected `body_too_large` invocation
 /// emitted twice by the provider stream and trajectory). Distinct retries or parallel calls
@@ -338,6 +670,136 @@ fn subagent_status_priority(status: &str, has_pending_approval: bool) -> u8 {
     2
 }
 
+/// Returns `true` for standalone agent-spawned child threads (e.g., Argos Director subagents)
+/// that have no `parentThreadId` to own a `subagentRuns` entry.
+pub(crate) fn is_standalone_subagent_thread(thread: &Value) -> bool {
+    if thread.get("startedByAgent").and_then(Value::as_bool) != Some(true) {
+        return false;
+    }
+    let has_parent = thread
+        .get("parentThreadId")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    if has_parent {
+        return false;
+    }
+    thread
+        .get("subagentRole")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+        || thread.get("sideChat").and_then(Value::as_bool) == Some(true)
+}
+
+pub(crate) fn extract_standalone_subagent_prompt(child: &Value) -> Option<String> {
+    if let Some(items) = child.get("items").and_then(Value::as_array) {
+        for it in items {
+            if it.get("kind").and_then(Value::as_str) == Some("user")
+                && it.get("internalDispatch").and_then(Value::as_bool) != Some(true)
+            {
+                if let Some(text) = it
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    return Some(text.to_string());
+                }
+            }
+        }
+    }
+    child
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+pub(crate) fn build_standalone_subagent_run(child: &Value) -> Value {
+    let cid = child
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let role = child
+        .get("subagentRole")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            child
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("Subagent");
+    let raw_status = child
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("idle");
+    let has_pending_approval = child
+        .get("pendingApproval")
+        .is_some_and(|v| !v.is_null())
+        || child
+            .get("pendingUserInput")
+            .is_some_and(|v| !v.is_null());
+    let marked_killed = child
+        .get("subagentTerminalStatus")
+        .and_then(Value::as_str)
+        == Some("killed")
+        || (!cid.is_empty() && crate::chat::kill_registry::is_thread_killed(cid));
+    let status = if has_pending_approval || matches!(raw_status, "waiting" | "pendingApproval") {
+        "waiting"
+    } else if raw_status == "running"
+        || (!cid.is_empty() && crate::chat::runtime::is_turn_running(cid))
+    {
+        "running"
+    } else if raw_status == "error" {
+        "failed"
+    } else if raw_status == "killed" || marked_killed {
+        "killed"
+    } else {
+        "completed"
+    };
+
+    let prompt = extract_standalone_subagent_prompt(child);
+    let raw_items = child
+        .get("items")
+        .and_then(Value::as_array)
+        .map(|arr| filter_subagent_stream_items(arr, prompt.as_deref()))
+        .unwrap_or_default();
+    let (step_count, latest_activity) = summarize_run_progress(&raw_items);
+    let created_at = child
+        .get("createdAtUnixMs")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let updated_at = child
+        .get("updatedAtUnixMs")
+        .and_then(Value::as_i64)
+        .unwrap_or(created_at);
+
+    let mut run = json!({
+        "subagentId": cid,
+        "parentThreadId": cid,
+        "childThreadId": cid,
+        "role": role,
+        "status": status,
+        "prompt": prompt,
+        "provider": child.get("provider").and_then(Value::as_str),
+        "model": child.get("model").and_then(Value::as_str),
+        "stepCount": step_count,
+        "latestActivity": latest_activity,
+        "startedAtUnixMs": created_at,
+        "updatedAtUnixMs": updated_at,
+        "items": [],
+    });
+    if matches!(status, "completed" | "failed" | "killed") && updated_at > 0 {
+        run["completedAtUnixMs"] = json!(updated_at);
+    }
+    run
+}
+
 /// Returns lightweight deduplicated subagent run summaries across non-archived parent threads.
 pub fn list_all_subagent_runs_snapshot(workspace_id: Option<&str>, limit: usize) -> Value {
     list_all_subagent_runs_snapshot_with_options(GlobalSubagentRunsOptions {
@@ -457,6 +919,7 @@ pub fn list_all_subagent_runs_snapshot_with_options(opts: GlobalSubagentRunsOpti
             };
 
         let mut collected = Vec::new();
+        let mut seen_child_ids: HashSet<String> = HashSet::new();
         for thread in matching_parents {
             if crate::chat::archived_at_ms(thread).is_some() {
                 continue;
@@ -502,6 +965,7 @@ pub fn list_all_subagent_runs_snapshot_with_options(opts: GlobalSubagentRunsOpti
                     .map(str::to_string);
                 let mut has_pending_approval = false;
                 if let Some(ref cid) = child_tid {
+                    seen_child_ids.insert(cid.clone());
                     if let Some(child_meta) = child_meta_by_id.get(cid.as_str()) {
                         has_pending_approval = child_meta.has_pending_approval;
                         if has_pending_approval {
@@ -621,6 +1085,87 @@ pub fn list_all_subagent_runs_snapshot_with_options(opts: GlobalSubagentRunsOpti
                 });
             }
         }
+
+        // Surface standalone agent-spawned child threads (e.g., Argos Director delegates)
+        // that have no parent thread owning a `subagentRuns` entry.
+        for child in all_threads.iter() {
+            if !is_standalone_subagent_thread(child) || crate::chat::archived_at_ms(child).is_some()
+            {
+                continue;
+            }
+            let Some(cid) = child.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if seen_child_ids.contains(cid) {
+                continue;
+            }
+            if target_thread_id.is_some_and(|tid| tid != cid) {
+                continue;
+            }
+            let child_ws = child.get("workspaceId").and_then(Value::as_str);
+            if let Some(filter_ws) = opts.workspace_id.map(str::trim).filter(|s| !s.is_empty()) {
+                if child_ws != Some(filter_ws) {
+                    continue;
+                }
+            }
+            let run = build_standalone_subagent_run(child);
+            let status = run
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("completed");
+            let has_pending_approval = status == "waiting"
+                && (child.get("pendingApproval").is_some_and(|v| !v.is_null())
+                    || child.get("pendingUserInput").is_some_and(|v| !v.is_null()));
+            let priority = subagent_status_priority(status, has_pending_approval);
+            let started_at = run
+                .get("startedAtUnixMs")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let updated_at = run
+                .get("updatedAtUnixMs")
+                .and_then(Value::as_i64)
+                .unwrap_or(started_at);
+            let completed_at = run
+                .get("completedAtUnixMs")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let stable_ts = if priority < 2 {
+                started_at
+            } else if completed_at > 0 {
+                completed_at
+            } else if started_at > 0 {
+                started_at
+            } else {
+                updated_at
+            };
+            let child_in_session = opts
+                .active_thread_ids
+                .is_some_and(|ids| ids.contains(cid))
+                || crate::chat::threads::last_turn_at_unix_ms(child)
+                    .is_some_and(|ts| ts >= session_cutoff_ms);
+            let prelim_in_session =
+                priority < 2 || started_at >= session_cutoff_ms || child_in_session;
+
+            collected.push(GlobalRunCandidate {
+                priority,
+                stable_ts,
+                started_at,
+                prelim_in_session,
+                thread_id: cid.to_string(),
+                subagent_id: cid.to_string(),
+                entry: json!({
+                    "run": run,
+                    "threadId": cid,
+                    "threadTitle": "Argos Director",
+                    "workspaceId": child_ws,
+                    "parentProvider": child.get("provider").and_then(Value::as_str),
+                    "parentModel": child.get("model").and_then(Value::as_str),
+                    "swarmId": Value::Null,
+                    "hasPendingApproval": has_pending_approval,
+                }),
+            });
+        }
+
         collected
     };
 
@@ -1538,6 +2083,145 @@ pub fn reconcile_duplicate_subagent_state(thread: &mut Value) {
             });
         }
     }
+
+    // Collapse duplicate provider items (`t_*` fallback + `call_*` live ACP, or duplicate
+    // subagent cards sharing the same `childThreadId` / non-self `subagentId`).
+    let mut repointed_call_ids: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    if let Some(items) = thread.get_mut("items").and_then(Value::as_array_mut) {
+        // Pass 1: Deduplicate backed subagent items that share a childThreadId or non-self subagentId.
+        let mut drop_indices: HashSet<usize> = HashSet::new();
+        let mut canonical_by_key: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for idx in 0..items.len() {
+            if !is_subagent_chat_item(&items[idx]) {
+                continue;
+            }
+            let key = item_effective_child_thread_id(&items[idx])
+                .map(|c| format!("cid:{c}"))
+                .or_else(|| {
+                    item_effective_non_self_subagent_id(&items[idx]).map(|s| format!("sid:{s}"))
+                });
+            let Some(key) = key else {
+                continue;
+            };
+            if let Some(&prev_idx) = canonical_by_key.get(&key) {
+                let keep_curr = subagent_item_priority(&items[idx])
+                    > subagent_item_priority(&items[prev_idx]);
+                let (winner_idx, loser_idx) = if keep_curr {
+                    (idx, prev_idx)
+                } else {
+                    (prev_idx, idx)
+                };
+                let loser_clone = items[loser_idx].clone();
+                let loser_id = loser_clone
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let winner_id = items[winner_idx]
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                fold_superseded_fallback_into_live_item(&loser_clone, &mut items[winner_idx]);
+                if !loser_id.is_empty() && !winner_id.is_empty() && loser_id != winner_id {
+                    repointed_call_ids.insert(loser_id, winner_id);
+                }
+                drop_indices.insert(loser_idx);
+                canonical_by_key.insert(key, winner_idx);
+            } else {
+                canonical_by_key.insert(key, idx);
+            }
+        }
+
+        // Pass 2: Collapse 1-to-1 provider call twin pairs (`t_*` fallback absorbed into live `call_*`).
+        let call_indices: Vec<usize> = (0..items.len())
+            .filter(|&i| {
+                !drop_indices.contains(&i)
+                    && items[i].get("kind").and_then(Value::as_str) == Some("tool")
+                    && items[i]
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| id.starts_with("call_"))
+            })
+            .collect();
+        if !call_indices.is_empty() {
+            let mut claimed_calls: HashSet<usize> = HashSet::new();
+            for t_idx in 0..items.len() {
+                if drop_indices.contains(&t_idx) {
+                    continue;
+                }
+                if items[t_idx].get("kind").and_then(Value::as_str) != Some("tool") {
+                    continue;
+                }
+                let Some(t_id) = items[t_idx]
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|id| id.starts_with("t_"))
+                    .map(str::to_string)
+                else {
+                    continue;
+                };
+                let t_ts = items[t_idx]
+                    .get("createdAtUnixMs")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let mut best_match: Option<(usize, i64)> = None;
+                for &c_idx in &call_indices {
+                    if claimed_calls.contains(&c_idx) {
+                        continue;
+                    }
+                    if !items_match_as_provider_tool_twin(&items[t_idx], &items[c_idx]) {
+                        continue;
+                    }
+                    let c_ts = items[c_idx]
+                        .get("createdAtUnixMs")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                    let dt = if t_ts > 0 && c_ts > 0 {
+                        let diff = (t_ts - c_ts).abs();
+                        if diff > TWIN_PAIR_WINDOW_MS {
+                            continue;
+                        }
+                        diff
+                    } else {
+                        0
+                    };
+                    if best_match.is_none_or(|(_, best_dt)| dt < best_dt) {
+                        best_match = Some((c_idx, dt));
+                    }
+                }
+                if let Some((c_idx, _)) = best_match {
+                    claimed_calls.insert(c_idx);
+                    let t_clone = items[t_idx].clone();
+                    let call_id = items[c_idx]
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    fold_superseded_fallback_into_live_item(&t_clone, &mut items[c_idx]);
+                    if !call_id.is_empty() && t_id != call_id {
+                        repointed_call_ids.insert(t_id, call_id);
+                    }
+                    drop_indices.insert(t_idx);
+                }
+            }
+        }
+
+        if !drop_indices.is_empty() {
+            let mut idx = 0usize;
+            items.retain(|_| {
+                let keep = !drop_indices.contains(&idx);
+                idx += 1;
+                keep
+            });
+        }
+    }
+    repoint_subagent_run_call_ids(thread, &repointed_call_ids);
 
     // Retroactively heal persisted subagent runs & timeline items that were falsely marked
     // `"failed"` solely because a blocking `wait` slice timed out while the child subagent

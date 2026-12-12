@@ -6,7 +6,8 @@ export type ThreadSplitActionDetail =
   | { action: 'open-in-split'; threadId: string; axis: 'vertical' | 'horizontal' }
   | { action: 'close-focused' }
   | { action: 'equalize' }
-  | { action: 'remove-thread'; threadId: string };
+  | { action: 'remove-thread'; threadId: string }
+  | { action: 'keep-only'; threadIds: string[] };
 
 export interface ThreadGridChangedDetail {
   openThreadIds: string[];

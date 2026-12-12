@@ -4,6 +4,10 @@
 
 import * as ipc from '../../../ipc';
 import type { WorkspaceChanges, WorkspaceFileDiff } from '../../../ipc';
+import {
+  buildDirectorRestrictedReceipt,
+  isArgosDirectorAuthorized,
+} from '../../capabilities/authority';
 import { ctxClient } from '../../context/ctxClient';
 import { formatReactObservation } from '../../context/reactEnvelope';
 import type {
@@ -13,6 +17,7 @@ import type {
   RunCheckAction,
   TurnContext,
 } from '../../contract';
+import { voiceSessionStore } from '../../voice/voiceSessionStore';
 import { sendUiRequest } from '../ui-bus';
 
 function hasTauriRuntime(): boolean {
@@ -358,16 +363,25 @@ const VIEW_LABELS: Record<NavigateViewAction['view'], string> = {
   diffs: 'Diffs',
   tasks: 'Tasks',
   routines: 'Routines',
+  campaigns: 'Campaigns',
   settings: 'Settings',
+  marketplace: 'Marketplace',
 };
 
 export async function executeNavigateViewAction(
   action: NavigateViewAction,
-  actionIdx: number = 0
+  actionIdx: number = 0,
+  context?: TurnContext
 ): Promise<ActionReceipt> {
+  if (!isArgosDirectorAuthorized(context)) {
+    return buildDirectorRestrictedReceipt('navigate_view', actionIdx);
+  }
+
   const ack = await sendUiRequest('navigate-view', {
     view: action.view,
     ...(action.threadId ? { threadId: action.threadId } : {}),
+    ...(action.agentId ? { agentId: action.agentId } : {}),
+    ...(action.agentQuery ? { agentQuery: action.agentQuery } : {}),
     ...(action.filePath ? { filePath: action.filePath } : {}),
     ...(action.taskId ? { taskId: action.taskId } : {}),
   });
@@ -385,7 +399,16 @@ export async function executeNavigateViewAction(
     };
   }
 
-  const spoken = `Abrí la vista ${label}.`;
+  const spoken = action.agentQuery
+    ? `Abrí la vista ${label} enfocada en ${action.agentQuery}.`
+    : `Abrí la vista ${label}.`;
+
+  voiceSessionStore.setLastDirectorAction({
+    label: action.agentQuery ? `Agents: ${action.agentQuery}` : `Vista: ${label}`,
+    kind: 'navigate_view',
+    ok: true,
+  });
+
   return {
     actionIdx,
     type: 'navigate_view',
@@ -395,8 +418,11 @@ export async function executeNavigateViewAction(
     data: {
       view: action.view,
       ...(action.threadId ? { threadId: action.threadId } : {}),
+      ...(action.agentId ? { agentId: action.agentId } : {}),
+      ...(action.agentQuery ? { agentQuery: action.agentQuery } : {}),
       ...(action.filePath ? { filePath: action.filePath } : {}),
       ...(action.taskId ? { taskId: action.taskId } : {}),
+      ...(ack.data ? { ackData: ack.data } : {}),
     },
   };
 }

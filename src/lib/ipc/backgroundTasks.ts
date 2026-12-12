@@ -2,7 +2,6 @@ import { invokeCommand } from './core';
 
 export type BackgroundTaskKind =
   | 'thread'
-  | 'subagent'
   | 'teammate'
   | 'process'
   | 'terminal';
@@ -71,15 +70,18 @@ export function normalizeBackgroundTasksSnapshot(
   if (!raw || typeof raw !== 'object') {
     return emptySnapshot();
   }
-  const tasks = Array.isArray(raw.tasks) ? raw.tasks : [];
-  const activeCount =
-    typeof raw.activeCount === 'number' && Number.isFinite(raw.activeCount)
-      ? raw.activeCount
-      : tasks.filter((task) => task.status === 'running' || task.status === 'waiting').length;
-  const waitingCount =
-    typeof raw.waitingCount === 'number' && Number.isFinite(raw.waitingCount)
-      ? raw.waitingCount
-      : tasks.filter((task) => task.status === 'waiting').length;
+  const tasks = Array.isArray(raw.tasks)
+    ? raw.tasks.filter(
+        (task) =>
+          Boolean(task) &&
+          typeof task === 'object' &&
+          String((task as { targetKind?: string }).targetKind ?? '').toLowerCase() !== 'subagent',
+      )
+    : [];
+  const activeCount = tasks.filter(
+    (task) => task.status === 'running' || task.status === 'waiting',
+  ).length;
+  const waitingCount = tasks.filter((task) => task.status === 'waiting').length;
   return {
     tasks,
     activeCount,

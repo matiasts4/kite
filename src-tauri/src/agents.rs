@@ -56,6 +56,30 @@ pub struct AgentAutonomyConfig {
     pub knowledge_packs: Vec<KnowledgePackConfig>,
     #[serde(default)]
     pub sensitive_path_rules: Vec<String>,
+    #[serde(default)]
+    pub memory_write_approval: Option<bool>,
+    #[serde(default)]
+    pub continuous_evolution_enabled: Option<bool>,
+}
+
+pub fn is_continuous_evolution_enabled(
+    agent_id: &str,
+    cfg: &AgentAutonomyConfig,
+    template_id: Option<&str>,
+) -> bool {
+    if let Some(enabled) = cfg.continuous_evolution_enabled {
+        return enabled;
+    }
+    match cfg.tool_policies.get("campaign").map(String::as_str) {
+        Some("allow") => true,
+        Some("deny") => false,
+        _ => {
+            matches!(
+                template_id,
+                Some("evolution-architect" | "product-owner" | "workspace-chief-of-staff")
+            ) || agent_id == "evolution-architect"
+        }
+    }
 }
 
 pub fn normalize_tool_policy_value(raw: &str) -> Option<&'static str> {
@@ -156,7 +180,11 @@ pub fn set_agent_tool_policy_allow(agent_id: &str, family: &str) -> Result<(), S
     save_agent_autonomy_config(aid, &cfg)
 }
 
-fn sanitize_autonomy_config_patch(req: &Value, cfg: &mut AgentAutonomyConfig) {
+pub(crate) fn sanitize_autonomy_config_patch(req: &Value, cfg: &mut AgentAutonomyConfig) {
+    let explicit_campaign_override = req
+        .get("toolPolicies")
+        .and_then(Value::as_object)
+        .is_some_and(|obj| obj.keys().any(|k| k.trim().eq_ignore_ascii_case("campaign")));
     if let Some(policies_obj) = req.get("toolPolicies").and_then(Value::as_object) {
         let mut next = BTreeMap::new();
         for (k, v) in policies_obj {
@@ -224,9 +252,28 @@ fn sanitize_autonomy_config_patch(req: &Value, cfg: &mut AgentAutonomyConfig) {
         }
         cfg.sensitive_path_rules = clean;
     }
+    if let Some(mwa) = req
+        .get("memoryWriteApproval")
+        .or_else(|| req.get("memory_write_approval"))
+    {
+        cfg.memory_write_approval = mwa.as_bool();
+    }
+    if let Some(enabled) = req
+        .get("continuousEvolutionEnabled")
+        .or_else(|| req.get("continuous_evolution_enabled"))
+        .and_then(parse_optional_bool)
+    {
+        cfg.continuous_evolution_enabled = Some(enabled);
+        if !explicit_campaign_override {
+            cfg.tool_policies.insert(
+                "campaign".to_string(),
+                if enabled { "allow" } else { "deny" }.to_string(),
+            );
+        }
+    }
 }
 
-fn sync_autonomy_knowledge_packs_to_mind(
+pub(crate) fn sync_autonomy_knowledge_packs_to_mind(
     mind_root: &Path,
     agent_id: &str,
     cfg: &AgentAutonomyConfig,
@@ -298,6 +345,26 @@ fn merge_autonomy_into_json(mut val: Value, agent_id: &str) -> Value {
         obj.insert("knowledgePacks".to_string(), json!(cfg.knowledge_packs));
         obj.insert("linkedSkillRefs".to_string(), json!(linked_skill_refs));
         obj.insert("sensitivePathRules".to_string(), json!(cfg.sensitive_path_rules));
+        obj.insert("memoryWriteApproval".to_string(), json!(cfg.memory_write_approval));
+        let provenance = crate::persist::get_agent_provenance(agent_id);
+        let evolution_enabled = is_continuous_evolution_enabled(
+            agent_id,
+            &cfg,
+            provenance.template_id.as_deref(),
+        );
+        obj.insert(
+            "continuousEvolutionEnabled".to_string(),
+            json!(evolution_enabled),
+        );
+        if let Some(tid) = provenance.template_id {
+            obj.insert("templateId".to_string(), json!(tid));
+        }
+        if let Some(tv) = provenance.template_version {
+            obj.insert("templateVersion".to_string(), json!(tv));
+        }
+        if let Some(rcv) = provenance.reconciled_contract_version {
+            obj.insert("reconciledContractVersion".to_string(), json!(rcv));
+        }
     }
     val
 }
@@ -318,6 +385,172 @@ pub fn normalize_lexical_path(path: &Path) -> PathBuf {
         }
     }
     stack.iter().collect()
+}
+
+pub(crate) fn plain_display_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    text.strip_prefix(r"\\?\").unwrap_or(text.as_ref()).to_string()
+}
+
+pub(crate) fn normalize_comparable_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let p = Path::new(trimmed);
+    let resolved = p
+        .canonicalize()
+        .unwrap_or_else(|_| normalize_lexical_path(p));
+    let plain = plain_display_path(&resolved);
+    let no_trail = plain.trim_end_matches(|c| c == '/' || c == '\\');
+    if cfg!(windows) {
+        no_trail.to_ascii_lowercase().replace('\\', "/")
+    } else {
+        no_trail.replace('\\', "/")
+    }
+}
+
+pub(crate) fn path_within_or_equal(candidate: &str, root: &str) -> bool {
+    if candidate.is_empty() || root.is_empty() {
+        return false;
+    }
+    candidate == root || candidate.starts_with(&format!("{root}/"))
+}
+
+pub(crate) fn paths_equal_fs(a: &Path, b: &Path) -> bool {
+    let ca = normalize_comparable_path(&a.to_string_lossy());
+    let cb = normalize_comparable_path(&b.to_string_lossy());
+    !ca.is_empty() && ca == cb
+}
+
+pub(crate) fn find_matching_workspace_id_for_place(place: &str) -> Option<String> {
+    let clean = place.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let workspaces = crate::persist::workspaces()
+        .lock()
+        .ok()
+        .map(|w| w.clone())
+        .unwrap_or_default();
+    workspaces.into_iter().find_map(|w| {
+        let matches_meta = w.id == clean || w.display_name.eq_ignore_ascii_case(clean);
+        let matches_path = crate::persist::workspace_path(&w.id)
+            .as_deref()
+            .is_some_and(|p| {
+                p.eq_ignore_ascii_case(clean)
+                    || paths_equal_fs(Path::new(p), Path::new(clean))
+            });
+        if matches_meta || matches_path {
+            Some(w.id)
+        } else {
+            None
+        }
+    })
+}
+
+pub(crate) fn resolve_place_entry_path(
+    workspaces: &[crate::persist::Workspace],
+    raw_place: &str,
+) -> Option<PathBuf> {
+    let place = raw_place.trim();
+    if place.is_empty() {
+        return None;
+    }
+    if let Some(ws) = workspaces.iter().find(|w| {
+        w.id == place
+            || w.display_name.eq_ignore_ascii_case(place)
+            || crate::persist::workspace_path(&w.id)
+                .as_deref()
+                .is_some_and(|p| {
+                    p.eq_ignore_ascii_case(place)
+                        || paths_equal_fs(Path::new(p), Path::new(place))
+                })
+    }) {
+        return crate::persist::workspace_path(&ws.id).map(PathBuf::from);
+    }
+    let direct = PathBuf::from(place);
+    if direct.is_dir() {
+        Some(direct)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn is_path_allowed_for_explicit_places(
+    place_roots: &[PathBuf],
+    candidate: &Path,
+) -> bool {
+    if place_roots.is_empty() {
+        return true;
+    }
+    let cand_cmp = normalize_comparable_path(&candidate.to_string_lossy());
+    if cand_cmp.is_empty() {
+        return false;
+    }
+    place_roots.iter().any(|root| {
+        let root_cmp = normalize_comparable_path(&root.to_string_lossy());
+        path_within_or_equal(&cand_cmp, &root_cmp)
+    })
+}
+
+pub(crate) fn is_workspace_allowed_for_agent_places(
+    agent_id: &str,
+    session_ws_id: Option<&str>,
+    routine_ws_id: Option<&str>,
+) -> bool {
+    let agent_opt = agents()
+        .lock()
+        .ok()
+        .and_then(|list| list.iter().find(|a| a.id == agent_id).cloned());
+    let Some(agent) = agent_opt else {
+        return true;
+    };
+    let place_roots = resolve_agent_place_roots_only(&agent.place_display_names);
+    let place_ws_ids: Vec<String> = agent
+        .place_display_names
+        .iter()
+        .filter_map(|p| find_matching_workspace_id_for_place(p))
+        .collect();
+    if place_roots.is_empty() && place_ws_ids.is_empty() {
+        return true;
+    }
+    let Some(target_ws) = session_ws_id
+        .or(routine_ws_id)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return true;
+    };
+    if place_ws_ids.iter().any(|id| id == target_ws) {
+        return true;
+    }
+    if let Some(ws_path) = crate::persist::workspace_path(target_ws) {
+        return is_path_allowed_for_explicit_places(&place_roots, Path::new(&ws_path));
+    }
+    let direct = Path::new(target_ws);
+    if direct.is_dir() {
+        return is_path_allowed_for_explicit_places(&place_roots, direct);
+    }
+    false
+}
+
+pub(crate) fn resolve_agent_place_roots_only(place_display_names: &[String]) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let workspaces = crate::persist::workspaces()
+        .lock()
+        .ok()
+        .map(|w| w.clone())
+        .unwrap_or_default();
+    for raw_place in place_display_names {
+        if let Some(p) = resolve_place_entry_path(&workspaces, raw_place) {
+            let norm = normalize_lexical_path(&p.canonicalize().unwrap_or(p));
+            if !roots.contains(&norm) {
+                roots.push(norm);
+            }
+        }
+    }
+    roots
 }
 
 pub fn resolve_agent_authorized_roots(
@@ -356,18 +589,8 @@ pub fn resolve_agent_authorized_roots(
                 if place.is_empty() {
                     continue;
                 }
-                if let Some(ws) = workspaces
-                    .iter()
-                    .find(|w| w.display_name.eq_ignore_ascii_case(place) || w.id == place)
-                {
-                    if let Some(path) = crate::persist::workspace_path(&ws.id) {
-                        push_root(PathBuf::from(path));
-                    }
-                } else {
-                    let direct = PathBuf::from(place);
-                    if direct.is_dir() {
-                        push_root(direct);
-                    }
+                if let Some(resolved) = resolve_place_entry_path(&workspaces, place) {
+                    push_root(resolved);
                 }
             }
         }
@@ -589,8 +812,21 @@ pub fn reprobe_agent_availability(_request: Option<Value>) -> Value {
 }
 
 #[tauri::command]
-pub fn list_agent_profiles() -> Vec<AgentProfile> {
-    agents().lock().unwrap().clone()
+pub fn list_agent_profiles() -> Vec<Value> {
+    let cloned = agents().lock().unwrap().clone();
+    cloned
+        .into_iter()
+        .map(|agent| {
+            let mut base = serde_json::to_value(&agent).unwrap_or_else(|_| json!({ "id": agent.id }));
+            if let Some(obj) = base.as_object_mut() {
+                obj.insert(
+                    "proactivePosture".to_string(),
+                    json!(agent.effective_proactive_posture()),
+                );
+            }
+            merge_autonomy_into_json(base, &agent.id)
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -719,6 +955,9 @@ struct CreateAgentOptions {
     disabled_plugin_ids: Vec<String>,
     linked_skill_refs: Vec<String>,
     proactive_posture: Option<String>,
+    template_id: Option<String>,
+    template_version: Option<u32>,
+    reconciled_contract_version: Option<u32>,
     autonomy_patch: Option<Value>,
 }
 
@@ -796,6 +1035,23 @@ fn parse_create_options(req: Option<&Value>) -> CreateAgentOptions {
         .and_then(Value::as_str)
         .and_then(normalize_proactive_posture)
         .map(str::to_string);
+    let template_id = req
+        .and_then(|r| r.get("templateId").or_else(|| r.get("template_id")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let template_version = req
+        .and_then(|r| r.get("templateVersion").or_else(|| r.get("template_version")))
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok());
+    let reconciled_contract_version = req
+        .and_then(|r| {
+            r.get("reconciledContractVersion")
+                .or_else(|| r.get("reconciled_contract_version"))
+        })
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok());
     CreateAgentOptions {
         avatar,
         memory_budget,
@@ -810,6 +1066,9 @@ fn parse_create_options(req: Option<&Value>) -> CreateAgentOptions {
         disabled_plugin_ids,
         linked_skill_refs,
         proactive_posture,
+        template_id,
+        template_version,
+        reconciled_contract_version,
         autonomy_patch: req.cloned(),
     }
 }
@@ -875,6 +1134,20 @@ fn push_agent_with_options(
     };
     persist();
 
+    if options.template_id.is_some()
+        || options.template_version.is_some()
+        || options.reconciled_contract_version.is_some()
+    {
+        let _ = crate::persist::set_agent_provenance(
+            &agent_id,
+            &crate::persist::AgentProvenance {
+                template_id: options.template_id.clone(),
+                template_version: options.template_version,
+                reconciled_contract_version: options.reconciled_contract_version,
+            },
+        );
+    }
+
     if !options.linked_skill_refs.is_empty() {
         let _ = crate::persist::set_agent_linked_skill_refs(&agent_id, &options.linked_skill_refs);
     }
@@ -887,13 +1160,24 @@ fn push_agent_with_options(
             || patch.get("failoverEngines").is_some()
             || patch.get("knowledgePacks").is_some()
             || patch.get("sensitivePathRules").is_some()
-            || patch.get("sensitive_path_rules").is_some();
+            || patch.get("sensitive_path_rules").is_some()
+            || patch.get("memoryWriteApproval").is_some()
+            || patch.get("memory_write_approval").is_some();
         if has_autonomy_fields {
             let mut cfg = AgentAutonomyConfig::default();
             sanitize_autonomy_config_patch(patch, &mut cfg);
             let _ = save_agent_autonomy_config(&agent_id, &cfg);
             if patch.get("knowledgePacks").is_some() {
-                sync_autonomy_knowledge_packs_to_mind(&mind_root, &agent_id, &cfg, None);
+                let initial_ws_root =
+                    resolve_agent_place_roots_only(&options.place_display_names)
+                        .into_iter()
+                        .next();
+                sync_autonomy_knowledge_packs_to_mind(
+                    &mind_root,
+                    &agent_id,
+                    &cfg,
+                    initial_ws_root.as_deref(),
+                );
             }
         }
     }
@@ -935,7 +1219,7 @@ pub fn create_agent(request: Option<Value>) -> Value {
     push_agent_with_options(name, engine, purpose, options)
 }
 
-fn resolve_agent_default_workspace_id(
+pub(crate) fn resolve_agent_default_workspace_id(
     req: Option<&Value>,
     agent: &AgentProfile,
 ) -> Option<String> {
@@ -950,26 +1234,223 @@ fn resolve_agent_default_workspace_id(
     if agent.place_display_names.is_empty() {
         return None;
     }
-    let workspaces = crate::persist::workspaces()
-        .lock()
-        .map(|w| w.clone())
-        .unwrap_or_default();
     for raw in &agent.place_display_names {
         let place = raw.trim();
         if place.is_empty() {
             continue;
         }
-        if let Some(ws) = workspaces.iter().find(|w| {
-            w.id == place
-                || w.display_name.eq_ignore_ascii_case(place)
-                || crate::persist::workspace_path(&w.id)
-                    .as_deref()
-                    .is_some_and(|p| p.eq_ignore_ascii_case(place))
-        }) {
-            return Some(ws.id.clone());
+        if let Some(ws_id) = find_matching_workspace_id_for_place(place) {
+            return Some(ws_id);
         }
     }
     None
+}
+
+pub(crate) fn sync_agent_workspace_dependents(
+    agent: &crate::persist::AgentProfile,
+    mind_root: &Path,
+) {
+    let primary_ws_id = resolve_agent_default_workspace_id(None, agent);
+    let place_roots = resolve_agent_place_roots_only(&agent.place_display_names);
+    let authorized_ws_ids: Vec<String> = agent
+        .place_display_names
+        .iter()
+        .filter_map(|p| find_matching_workspace_id_for_place(p))
+        .collect();
+    let primary_root: Option<PathBuf> = primary_ws_id
+        .as_deref()
+        .and_then(crate::persist::workspace_path)
+        .map(PathBuf::from)
+        .or_else(|| place_roots.first().cloned());
+
+    let all_ws_roots: Vec<String> = crate::persist::workspaces()
+        .lock()
+        .ok()
+        .map(|list| {
+            list.iter()
+                .filter_map(|w| crate::persist::workspace_path(&w.id))
+                .map(|p| normalize_comparable_path(&p))
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let authorized_cmp_roots: Vec<String> = place_roots
+        .iter()
+        .map(|p| normalize_comparable_path(&p.to_string_lossy()))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let is_other_workspace_path = |raw: &str| -> bool {
+        let cmp = normalize_comparable_path(raw);
+        if cmp.is_empty() {
+            return false;
+        }
+        let in_any_registered = all_ws_roots
+            .iter()
+            .any(|ws_root| path_within_or_equal(&cmp, ws_root));
+        let in_authorized_place = authorized_cmp_roots
+            .iter()
+            .any(|auth_root| path_within_or_equal(&cmp, auth_root));
+        in_any_registered && !in_authorized_place
+    };
+
+    if let Some(ref target_root) = primary_root {
+        let target_display = plain_display_path(target_root);
+        let target_cmp = normalize_comparable_path(&target_display);
+        let should_align_pack = |pack_id: &str, current_root: &str| -> bool {
+            if pack_id.starts_with("kp-") && pack_id.ends_with("-workspace") {
+                normalize_comparable_path(current_root) != target_cmp
+            } else {
+                current_root.trim().is_empty() || is_other_workspace_path(current_root)
+            }
+        };
+
+        let mut autonomy = load_agent_autonomy_config(&agent.id);
+        let mut autonomy_changed = false;
+        for pack in &mut autonomy.knowledge_packs {
+            if should_align_pack(&pack.id, &pack.root_path) {
+                pack.root_path = target_display.clone();
+                autonomy_changed = true;
+            }
+        }
+        if autonomy_changed {
+            let _ = save_agent_autonomy_config(&agent.id, &autonomy);
+        }
+
+        let mut index = crate::agent_mind::knowledge::load_knowledge_index_at(mind_root, &agent.id);
+        let mut aligned_pack_ids: Vec<String> = Vec::new();
+        for pack in &mut index.packs {
+            if should_align_pack(&pack.id, &pack.root) {
+                pack.root = target_display.clone();
+                aligned_pack_ids.push(pack.id.clone());
+            }
+        }
+        if !aligned_pack_ids.is_empty() {
+            index.entries.retain(|e| !aligned_pack_ids.contains(&e.pack_id));
+            index.chunks.retain(|c| !aligned_pack_ids.contains(&c.pack_id));
+            let _ = crate::agent_mind::knowledge::save_knowledge_index_at(
+                mind_root,
+                &agent.id,
+                &index,
+            );
+        }
+        if autonomy_changed || !aligned_pack_ids.is_empty() {
+            sync_autonomy_knowledge_packs_to_mind(
+                mind_root,
+                &agent.id,
+                &autonomy,
+                Some(target_root.as_path()),
+            );
+            let allowed_roots =
+                resolve_agent_authorized_roots(Some(&agent.id), Some(target_root.as_path()));
+            let _ = crate::agent_mind::knowledge::reindex_knowledge_packs_at(
+                mind_root,
+                &agent.id,
+                &allowed_roots,
+            );
+        }
+    }
+
+    if let Some(ref target_ws_id) = primary_ws_id {
+        let now_ms = now_unix_ms();
+        let mut routines_changed = false;
+        if let Ok(mut list) = crate::persist::routines().lock() {
+            for rec in list.iter_mut() {
+                if rec.get("agentId").and_then(Value::as_str) != Some(agent.id.as_str()) {
+                    continue;
+                }
+                let current_ws = rec
+                    .get("workspaceId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let is_template_or_starter = rec
+                    .get("author")
+                    .and_then(Value::as_str)
+                    .is_some_and(|a| a == "template")
+                    || rec.get("starterPosture").and_then(Value::as_bool) == Some(true)
+                    || rec
+                        .get("templateRoutineId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty());
+                let should_rebind = if is_template_or_starter {
+                    current_ws != target_ws_id.as_str()
+                } else {
+                    current_ws.is_empty() || !authorized_ws_ids.iter().any(|id| id == current_ws)
+                };
+                if should_rebind {
+                    if let Some(obj) = rec.as_object_mut() {
+                        obj.insert("workspaceId".to_string(), json!(target_ws_id));
+                        obj.insert("updatedAtUnixMs".to_string(), json!(now_ms));
+                        routines_changed = true;
+                    }
+                }
+            }
+        }
+        if routines_changed {
+            persist();
+        }
+    }
+
+    let idle_thread_ids: Vec<String> = threads()
+        .lock()
+        .ok()
+        .map(|list| {
+            list.iter()
+                .filter_map(|thread| {
+                    if thread.get("profileId").and_then(Value::as_str) != Some(agent.id.as_str()) {
+                        return None;
+                    }
+                    let status_running = thread
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| matches!(s, "running" | "streaming"));
+                    if status_running {
+                        return None;
+                    }
+                    let tid = thread
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())?;
+                    Some(tid.to_string())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let invalidate_ids: Vec<String> = idle_thread_ids
+        .into_iter()
+        .filter(|tid| !crate::chat::is_turn_running(tid))
+        .collect();
+    if !invalidate_ids.is_empty() {
+        if let Ok(mut manager) = crate::chat::runtime::session_manager().lock() {
+            for tid in invalidate_ids {
+                manager.invalidate_session(&tid);
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn pick_agent_place_folder(
+    app: tauri::AppHandle,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("Choose a project folder for agent Places")
+            .blocking_pick_folder()
+    })
+    .await
+    .map_err(|e| format!("pick_agent_place_folder task failed: {e}"))?;
+
+    let Some(file_path) = picked else {
+        return Ok(None);
+    };
+    let path = file_path
+        .into_path()
+        .map_err(|e| format!("Invalid selected folder path: {e}"))?;
+    Ok(Some(plain_display_path(&path)))
 }
 
 #[tauri::command]
@@ -1111,8 +1592,8 @@ pub fn update_agent_profile(request: Option<Value>) -> Value {
         if let Some(opts) = default_provider_options {
             agent.default_provider_options = opts;
         }
-        if let Some(places) = place_display_names {
-            agent.place_display_names = places;
+        if let Some(ref places) = place_display_names {
+            agent.place_display_names = places.clone();
         }
         if let Some(plugins) = disabled_plugin_ids {
             agent.disabled_plugin_ids = plugins;
@@ -1173,6 +1654,42 @@ pub fn update_agent_profile(request: Option<Value>) -> Value {
             if req_val.get("knowledgePacks").is_some() {
                 sync_autonomy_knowledge_packs_to_mind(&mind_root, agent_id, &cfg, None);
             }
+            if let Some(obj) = req_val.as_object() {
+                let has_prov_key = obj.contains_key("templateId")
+                    || obj.contains_key("template_id")
+                    || obj.contains_key("templateVersion")
+                    || obj.contains_key("template_version")
+                    || obj.contains_key("reconciledContractVersion")
+                    || obj.contains_key("reconciled_contract_version");
+                if has_prov_key {
+                    let mut prov = crate::persist::get_agent_provenance(agent_id);
+                    if let Some(val) = obj.get("templateId").or_else(|| obj.get("template_id")) {
+                        prov.template_id = val
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                    }
+                    if let Some(val) = obj.get("templateVersion").or_else(|| obj.get("template_version")) {
+                        prov.template_version = if val.is_null() {
+                            None
+                        } else {
+                            val.as_u64().and_then(|v| u32::try_from(v).ok())
+                        };
+                    }
+                    if let Some(val) = obj
+                        .get("reconciledContractVersion")
+                        .or_else(|| obj.get("reconciled_contract_version"))
+                    {
+                        prov.reconciled_contract_version = if val.is_null() {
+                            None
+                        } else {
+                            val.as_u64().and_then(|v| u32::try_from(v).ok())
+                        };
+                    }
+                    let _ = crate::persist::set_agent_provenance(agent_id, &prov);
+                }
+            }
         }
         persist();
         let should_sync_starter = sync_starter_routines == Some(true)
@@ -1187,6 +1704,9 @@ pub fn update_agent_profile(request: Option<Value>) -> Value {
                 &next_posture,
                 default_ws_id.as_deref(),
             );
+        }
+        if place_display_names.is_some() {
+            sync_agent_workspace_dependents(&cloned, &mind_root);
         }
         let _ = crate::agent_mind::sync_agent_instructions(&mind_root, agent_id);
         let mut base = serde_json::to_value(&cloned).unwrap_or_else(|_| agent_profile_json(agent_id));
@@ -1243,8 +1763,9 @@ pub fn apply_global_access_mode_to_existing(access_mode: &str) -> (usize, usize,
                 .get("id")
                 .and_then(Value::as_str)
                 .unwrap_or("")
-                .trim();
-            let is_running = !tid.is_empty() && crate::chat::is_turn_running(tid);
+                .trim()
+                .to_string();
+            let is_running = !tid.is_empty() && crate::chat::is_turn_running(&tid);
             let status_running = thread
                 .get("status")
                 .and_then(Value::as_str)
@@ -1256,6 +1777,12 @@ pub fn apply_global_access_mode_to_existing(access_mode: &str) -> (usize, usize,
             if current != target_mode {
                 if let Some(obj) = thread.as_object_mut() {
                     obj.insert("mode".to_string(), Value::String(target_mode.to_string()));
+                    if target_mode != "fullAccess" {
+                        obj.insert("riskyCommandsApproved".to_string(), Value::Null);
+                        if !tid.is_empty() {
+                            crate::chat::runtime::pipeline::clear_thread_risky_commands_approval_ram(&tid);
+                        }
+                    }
                     threads_updated += 1;
                 }
             }
@@ -2609,10 +3136,18 @@ pub fn export_agent_bundle_at(mind_root: &Path, agent_id: &str) -> Result<Value,
         .into_iter()
         .filter_map(|s| {
             let sid = s.get("id")?.as_str()?.to_string();
-            let src = std::fs::read_to_string(
-                mind_root.join(agent_id).join("skills").join(format!("{sid}.md")),
-            )
-            .unwrap_or_default();
+            let nested_path = mind_root
+                .join(agent_id)
+                .join("skills")
+                .join(&sid)
+                .join("SKILL.md");
+            let flat_path = mind_root
+                .join(agent_id)
+                .join("skills")
+                .join(format!("{sid}.md"));
+            let src = std::fs::read_to_string(&nested_path)
+                .or_else(|_| std::fs::read_to_string(&flat_path))
+                .unwrap_or_default();
             Some(json!({
                 "id": sid,
                 "name": s.get("name").and_then(Value::as_str).unwrap_or(&sid),
@@ -2652,33 +3187,44 @@ pub fn export_agent_bundle_at(mind_root: &Path, agent_id: &str) -> Result<Value,
         .unwrap_or_default();
 
     let linked_skill_refs = crate::persist::get_agent_linked_skill_refs(agent_id);
+    let provenance = crate::persist::get_agent_provenance(agent_id);
+    let mut exported_agent = json!({
+        "name": profile.name,
+        "engine": profile.engine,
+        "purpose": strip_bundle_secrets_and_paths(&profile.purpose),
+        "brief": strip_bundle_secrets_and_paths(&profile.brief),
+        "memoryBudget": profile.memory_budget,
+        "reflectionMode": profile.reflection_mode,
+        "allowAgentScheduling": profile.allow_agent_scheduling,
+        "allowAgentMessaging": profile.allow_agent_messaging,
+        "defaultMode": profile.default_mode,
+        "defaultPlan": profile.default_plan,
+        "defaultModel": profile.default_model,
+        "defaultProviderOptions": profile.default_provider_options,
+        "placeDisplayNames": safe_places,
+        "disabledPluginIds": profile.disabled_plugin_ids,
+        "proactivePosture": profile.effective_proactive_posture(),
+        "linkedSkillRefs": linked_skill_refs,
+        "toolPolicies": autonomy.tool_policies,
+        "maxTurnsPerRun": autonomy.max_turns_per_run,
+        "maxDurationSecs": autonomy.max_duration_secs,
+        "failoverEngines": autonomy.failover_engines,
+        "sensitivePathRules": autonomy.sensitive_path_rules,
+        "memoryWriteApproval": autonomy.memory_write_approval,
+    });
+    if let Some(obj) = exported_agent.as_object_mut() {
+        if let Some(tid) = provenance.template_id {
+            obj.insert("templateId".to_string(), json!(tid));
+        }
+        if let Some(tv) = provenance.template_version {
+            obj.insert("templateVersion".to_string(), json!(tv));
+        }
+    }
     Ok(json!({
         "schema": "kite-agent/v1",
         "bundleVersion": 1,
         "exportedAtUnixMs": now_unix_ms(),
-        "agent": {
-            "name": profile.name,
-            "engine": profile.engine,
-            "purpose": strip_bundle_secrets_and_paths(&profile.purpose),
-            "brief": strip_bundle_secrets_and_paths(&profile.brief),
-            "memoryBudget": profile.memory_budget,
-            "reflectionMode": profile.reflection_mode,
-            "allowAgentScheduling": profile.allow_agent_scheduling,
-            "allowAgentMessaging": profile.allow_agent_messaging,
-            "defaultMode": profile.default_mode,
-            "defaultPlan": profile.default_plan,
-            "defaultModel": profile.default_model,
-            "defaultProviderOptions": profile.default_provider_options,
-            "placeDisplayNames": safe_places,
-            "disabledPluginIds": profile.disabled_plugin_ids,
-            "proactivePosture": profile.effective_proactive_posture(),
-            "linkedSkillRefs": linked_skill_refs,
-            "toolPolicies": autonomy.tool_policies,
-            "maxTurnsPerRun": autonomy.max_turns_per_run,
-            "maxDurationSecs": autonomy.max_duration_secs,
-            "failoverEngines": autonomy.failover_engines,
-            "sensitivePathRules": autonomy.sensitive_path_rules,
-        },
+        "agent": exported_agent,
         "skills": exported_skills,
         "knowledgePacks": exported_packs,
         "routineTemplates": routine_templates,
@@ -2750,6 +3296,16 @@ pub fn import_agent_bundle(request: Option<Value>) -> Result<Value, String> {
             .cloned()
             .unwrap_or(Value::Null),
         "linkedSkillRefs": linked_refs,
+        "templateId": agent_obj
+            .get("templateId")
+            .or_else(|| agent_obj.get("template_id"))
+            .cloned()
+            .unwrap_or(Value::Null),
+        "templateVersion": agent_obj
+            .get("templateVersion")
+            .or_else(|| agent_obj.get("template_version"))
+            .cloned()
+            .unwrap_or(Value::Null),
     })));
     let new_id = created
         .get("id")
@@ -3869,5 +4425,394 @@ mod tests {
         crate::persist::routines().lock().unwrap().retain(|r| r["id"] != rid);
         agents().lock().unwrap().retain(|a| a.id != aid);
         let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&aid));
+    }
+
+    #[test]
+    fn create_agent_with_only_memory_write_approval_persists_autonomy_config() {
+        let created = create_agent(Some(json!({
+            "name": "Memory Guard Agent",
+            "engine": "antigravity",
+            "brief": "Checks memoryWriteApproval alone",
+            "memoryWriteApproval": true,
+            "templateId": "ship-guard",
+            "templateVersion": 2,
+            "reconciledContractVersion": 2
+        })));
+        let aid = created["id"].as_str().unwrap().to_string();
+        assert_eq!(created["memoryWriteApproval"], json!(true));
+        assert_eq!(created["templateId"], json!("ship-guard"));
+        assert_eq!(created["templateVersion"], json!(2));
+        assert_eq!(created["reconciledContractVersion"], json!(2));
+
+        let loaded_cfg = load_agent_autonomy_config(&aid);
+        assert_eq!(loaded_cfg.memory_write_approval, Some(true));
+        let loaded_json = agent_profile_json(&aid);
+        assert_eq!(loaded_json["memoryWriteApproval"], json!(true));
+        assert_eq!(loaded_json["templateId"], json!("ship-guard"));
+
+        let updated = update_agent_profile(Some(json!({
+            "agentId": aid,
+            "templateVersion": 3
+        })));
+        assert_eq!(updated["templateId"], json!("ship-guard"));
+        assert_eq!(updated["templateVersion"], json!(3));
+
+        agents().lock().unwrap().retain(|a| a.id != aid);
+        let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&aid));
+    }
+
+    #[test]
+    fn export_agent_bundle_at_reads_nested_skill_md_and_provenance() {
+        let created = create_agent(Some(json!({
+            "name": "Nested Skill Exporter",
+            "engine": "claude-code",
+            "brief": "Exports nested and flat skills",
+            "memoryWriteApproval": true,
+            "templateId": "discovery-architect",
+            "templateVersion": 2
+        })));
+        let aid = created["id"].as_str().unwrap().to_string();
+
+        let temp_root = std::env::temp_dir().join(format!("kite-bundle-export-{}", Uuid::new_v4()));
+        let skills_dir = temp_root.join(&aid).join("skills");
+        std::fs::create_dir_all(skills_dir.join("nested-skill")).unwrap();
+        let nested_src = "---\nname: Nested Skill\ndescription: Read from SKILL.md\n---\nUse SKILL.md.\n";
+        let flat_src = "---\nname: Flat Skill\ndescription: Read from flat file\n---\nUse flat file.\n";
+        std::fs::write(skills_dir.join("nested-skill").join("SKILL.md"), nested_src).unwrap();
+        std::fs::write(skills_dir.join("flat-skill.md"), flat_src).unwrap();
+
+        let bundle = export_agent_bundle_at(&temp_root, &aid).unwrap();
+        assert_eq!(bundle["agent"]["memoryWriteApproval"], json!(true));
+        assert_eq!(bundle["agent"]["templateId"], json!("discovery-architect"));
+        assert_eq!(bundle["agent"]["templateVersion"], json!(2));
+
+        let skills = bundle["skills"].as_array().unwrap();
+        let nested_entry = skills.iter().find(|s| s["id"] == "nested-skill").unwrap();
+        let flat_entry = skills.iter().find(|s| s["id"] == "flat-skill").unwrap();
+        assert_eq!(nested_entry["source"].as_str(), Some(nested_src));
+        assert_eq!(flat_entry["source"].as_str(), Some(flat_src));
+
+        agents().lock().unwrap().retain(|a| a.id != aid);
+        let _ = std::fs::remove_dir_all(&temp_root);
+        let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&aid));
+    }
+
+    #[test]
+    fn resolve_agent_authorized_roots_and_default_workspace_match_canonical_paths() {
+        let suffix = Uuid::new_v4().simple().to_string();
+        let ws_id = format!("ws-canon-{suffix}");
+        let ws_dir = std::env::temp_dir().join(format!("kite-canon-ws-{suffix}"));
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let forward_path = plain_display_path(&ws_dir).replace('\\', "/");
+
+        {
+            let mut wss = crate::persist::workspaces().lock().unwrap();
+            wss.push(crate::persist::Workspace {
+                id: ws_id.clone(),
+                display_name: format!("Canon Repo {suffix}"),
+                created_at_unix_ms: 1,
+                last_opened_at_unix_ms: 1,
+                pinned: false,
+                available: true,
+            });
+            crate::persist::paths()
+                .lock()
+                .unwrap()
+                .insert(ws_id.clone(), plain_display_path(&ws_dir));
+        }
+
+        let created = create_agent(Some(json!({
+            "name": "Path Canonical Agent",
+            "engine": "claude-code",
+            "brief": "Resolves paths cleanly",
+            "placeDisplayNames": [forward_path]
+        })));
+        let aid = created["id"].as_str().unwrap().to_string();
+        let agent = agents()
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|a| a.id == aid)
+            .cloned()
+            .unwrap();
+
+        assert_eq!(
+            resolve_agent_default_workspace_id(None, &agent),
+            Some(ws_id.clone())
+        );
+        let roots = resolve_agent_authorized_roots(Some(&aid), None);
+        let expected_canon = normalize_lexical_path(&ws_dir.canonicalize().unwrap_or(ws_dir.clone()));
+        assert!(
+            roots.contains(&expected_canon),
+            "expected {expected_canon:?} in {roots:?}"
+        );
+
+        agents().lock().unwrap().retain(|a| a.id != aid);
+        crate::persist::workspaces().lock().unwrap().retain(|w| w.id != ws_id);
+        crate::persist::paths().lock().unwrap().remove(&ws_id);
+        let _ = std::fs::remove_dir_all(&ws_dir);
+        let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&aid));
+    }
+
+    #[test]
+    fn update_agent_profile_places_syncs_packs_routines_and_invalidates_idle_sessions() {
+        let suffix = Uuid::new_v4().simple().to_string();
+        let ws_old_id = format!("ws-old-{suffix}");
+        let ws_new_id = format!("ws-new-{suffix}");
+        let ws_old_dir = std::env::temp_dir().join(format!("kite-sync-old-{suffix}"));
+        let ws_new_dir = std::env::temp_dir().join(format!("kite-sync-new-{suffix}"));
+        std::fs::create_dir_all(&ws_old_dir).unwrap();
+        std::fs::create_dir_all(&ws_new_dir).unwrap();
+        std::fs::write(ws_old_dir.join("OLD.md"), "# Old Repo").unwrap();
+        std::fs::write(ws_new_dir.join("NEW.md"), "# New Repo").unwrap();
+
+        {
+            let mut wss = crate::persist::workspaces().lock().unwrap();
+            wss.push(crate::persist::Workspace {
+                id: ws_old_id.clone(),
+                display_name: format!("Old Repo {suffix}"),
+                created_at_unix_ms: 1,
+                last_opened_at_unix_ms: 1,
+                pinned: false,
+                available: true,
+            });
+            wss.push(crate::persist::Workspace {
+                id: ws_new_id.clone(),
+                display_name: format!("New Repo {suffix}"),
+                created_at_unix_ms: 2,
+                last_opened_at_unix_ms: 2,
+                pinned: false,
+                available: true,
+            });
+            let mut ps = crate::persist::paths().lock().unwrap();
+            ps.insert(ws_old_id.clone(), plain_display_path(&ws_old_dir));
+            ps.insert(ws_new_id.clone(), plain_display_path(&ws_new_dir));
+        }
+
+        let created = create_agent(Some(json!({
+            "name": "Sync Cascade Agent",
+            "engine": "claude-code",
+            "brief": "Cascades Places changes",
+            "templateId": "evolution-architect",
+            "placeDisplayNames": [plain_display_path(&ws_old_dir)]
+        })));
+        let aid = created["id"].as_str().unwrap().to_string();
+        let mind_root = crate::agent_mind::agents_root();
+
+        let mut cfg = load_agent_autonomy_config(&aid);
+        cfg.knowledge_packs = vec![KnowledgePackConfig {
+            id: "kp-evolution-architect-workspace".to_string(),
+            name: "Workspace Overview".to_string(),
+            root_path: plain_display_path(&ws_old_dir),
+            globs: vec!["*.md".to_string()],
+            enabled: true,
+        }];
+        save_agent_autonomy_config(&aid, &cfg).unwrap();
+        sync_autonomy_knowledge_packs_to_mind(&mind_root, &aid, &cfg, Some(&ws_old_dir));
+
+        let routine_id = format!("rt-sync-{suffix}");
+        crate::persist::routines().lock().unwrap().push(json!({
+            "id": routine_id,
+            "agentId": aid,
+            "workspaceId": ws_old_id,
+            "author": "template",
+            "templateRoutineId": "evolution-architect-charter-scout",
+            "starterPosture": false,
+            "title": "Charter Scout"
+        }));
+
+        let idle_tid = format!("thr-idle-sync-{suffix}");
+        threads().lock().unwrap().push(json!({
+            "id": idle_tid,
+            "profileId": aid,
+            "workspaceId": ws_old_id,
+            "status": "idle"
+        }));
+        {
+            let mut mgr = crate::chat::runtime::session_manager().lock().unwrap();
+            let spec = crate::chat::session::SessionSpec {
+                thread_id: idle_tid.clone(),
+                driver: "antigravity".to_string(),
+                connection_id: None,
+                working_directory: Some(plain_display_path(&ws_old_dir)),
+                mode: crate::chat::session::SessionMode::Persistent,
+                recipe: None,
+                resume_handle: None,
+                extra_env: Vec::new(),
+            };
+            let transport = Box::new(crate::chat::session::ScriptedTransport::new());
+            mgr.attach(spec, transport).unwrap();
+            mgr.start(&idle_tid).unwrap();
+        }
+
+        let updated = update_agent_profile(Some(json!({
+            "agentId": aid,
+            "placeDisplayNames": [plain_display_path(&ws_new_dir)]
+        })));
+        assert_eq!(
+            updated["placeDisplayNames"],
+            json!([plain_display_path(&ws_new_dir)])
+        );
+
+        let updated_cfg = load_agent_autonomy_config(&aid);
+        assert_eq!(
+            updated_cfg.knowledge_packs[0].root_path,
+            plain_display_path(&ws_new_dir)
+        );
+        let updated_idx = crate::agent_mind::knowledge::load_knowledge_index_at(&mind_root, &aid);
+        let pack_idx = updated_idx
+            .packs
+            .iter()
+            .find(|p| p.id == "kp-evolution-architect-workspace")
+            .unwrap();
+        assert_eq!(
+            normalize_comparable_path(&pack_idx.root),
+            normalize_comparable_path(&plain_display_path(&ws_new_dir))
+        );
+        assert!(
+            updated_idx
+                .chunks
+                .iter()
+                .any(|c| c.path.ends_with("NEW.md")),
+            "expected reindexed NEW.md chunk in {:?}",
+            updated_idx.chunks
+        );
+        assert!(
+            !updated_idx
+                .chunks
+                .iter()
+                .any(|c| c.path.ends_with("OLD.md")),
+            "stale OLD.md chunk must be purged"
+        );
+
+        let routine_ws = crate::persist::routines()
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| r.get("id").and_then(Value::as_str) == Some(routine_id.as_str()))
+            .and_then(|r| r.get("workspaceId").and_then(Value::as_str).map(ToString::to_string));
+        assert_eq!(routine_ws, Some(ws_new_id.clone()));
+
+        assert!(
+            crate::chat::runtime::session_manager()
+                .lock()
+                .unwrap()
+                .status(&idle_tid)
+                .is_none(),
+            "idle warm session must be invalidated when Places change"
+        );
+
+        threads().lock().unwrap().retain(|t| t["id"] != idle_tid);
+        crate::persist::routines()
+            .lock()
+            .unwrap()
+            .retain(|r| r["id"] != routine_id);
+        agents().lock().unwrap().retain(|a| a.id != aid);
+        crate::persist::workspaces()
+            .lock()
+            .unwrap()
+            .retain(|w| w.id != ws_old_id && w.id != ws_new_id);
+        let mut ps = crate::persist::paths().lock().unwrap();
+        ps.remove(&ws_old_id);
+        ps.remove(&ws_new_id);
+        drop(ps);
+        let _ = std::fs::remove_dir_all(&ws_old_dir);
+        let _ = std::fs::remove_dir_all(&ws_new_dir);
+        let _ = std::fs::remove_dir_all(mind_root.join(&aid));
+    }
+
+    #[test]
+    fn continuous_evolution_defaults_and_explicit_overrides() {
+        let default_cfg = AgentAutonomyConfig::default();
+        assert!(is_continuous_evolution_enabled("evolution-architect", &default_cfg, None));
+        assert!(is_continuous_evolution_enabled("custom-1", &default_cfg, Some("evolution-architect")));
+        assert!(is_continuous_evolution_enabled("custom-2", &default_cfg, Some("product-owner")));
+        assert!(is_continuous_evolution_enabled("custom-3", &default_cfg, Some("workspace-chief-of-staff")));
+        assert!(!is_continuous_evolution_enabled("custom-blank", &default_cfg, None));
+
+        let mut policy_allow = AgentAutonomyConfig::default();
+        policy_allow.tool_policies.insert("campaign".into(), "allow".into());
+        assert!(is_continuous_evolution_enabled("custom-blank", &policy_allow, None));
+
+        let mut policy_deny = AgentAutonomyConfig::default();
+        policy_deny.tool_policies.insert("campaign".into(), "deny".into());
+        assert!(!is_continuous_evolution_enabled("evolution-architect", &policy_deny, None));
+
+        let mut explicit_off = AgentAutonomyConfig::default();
+        explicit_off.continuous_evolution_enabled = Some(false);
+        explicit_off.tool_policies.insert("campaign".into(), "allow".into());
+        assert!(!is_continuous_evolution_enabled("evolution-architect", &explicit_off, None));
+    }
+
+    #[test]
+    fn continuous_evolution_toggle_syncs_tool_policies_and_persists() {
+        let mut cfg = AgentAutonomyConfig::default();
+        sanitize_autonomy_config_patch(&json!({ "continuousEvolutionEnabled": true }), &mut cfg);
+        assert_eq!(cfg.continuous_evolution_enabled, Some(true));
+        assert_eq!(cfg.tool_policies.get("campaign").map(String::as_str), Some("allow"));
+
+        sanitize_autonomy_config_patch(
+            &json!({
+                "continuousEvolutionEnabled": false,
+                "toolPolicies": { "campaign": "ask" }
+            }),
+            &mut cfg,
+        );
+        assert_eq!(cfg.continuous_evolution_enabled, Some(false));
+        assert_eq!(cfg.tool_policies.get("campaign").map(String::as_str), Some("ask"));
+
+        let aid = format!("test-evo-agent-{}", now_ms());
+        agents().lock().unwrap().push(AgentProfile {
+            id: aid.clone(),
+            name: "Custom Specialist".into(),
+            engine: "antigravity".into(),
+            purpose: "Test".into(),
+            brief: "Test".into(),
+            avatar: None,
+            created_at_unix_ms: now_ms(),
+            pinned: false,
+            order: 99,
+            memory_budget: Some(2200),
+            reflection_mode: Some("ask".into()),
+            allow_agent_scheduling: Some(true),
+            allow_agent_messaging: Some(true),
+            default_mode: Some("automatic".into()),
+            default_plan: Some(false),
+            default_model: None,
+            default_provider_options: vec![],
+            place_display_names: vec![],
+            disabled_plugin_ids: vec![],
+            proactive_posture: Some("on_demand".into()),
+        });
+
+        let initial = load_agent_profile(json!({ "agentId": aid }));
+        assert_eq!(initial["continuousEvolutionEnabled"], json!(false));
+
+        let enabled = update_agent_profile(Some(json!({
+            "agentId": aid,
+            "continuousEvolutionEnabled": true
+        })));
+        assert_eq!(enabled["continuousEvolutionEnabled"], json!(true));
+        assert_eq!(enabled["toolPolicies"]["campaign"], json!("allow"));
+
+        let listed = list_agent_profiles();
+        let entry = listed
+            .iter()
+            .find(|v| v.get("id").and_then(Value::as_str) == Some(aid.as_str()))
+            .expect("agent in list_agent_profiles");
+        assert_eq!(entry["continuousEvolutionEnabled"], json!(true));
+
+        let reloaded_cfg = load_agent_autonomy_config(&aid);
+        assert_eq!(reloaded_cfg.continuous_evolution_enabled, Some(true));
+        assert_eq!(reloaded_cfg.tool_policies.get("campaign").map(String::as_str), Some("allow"));
+
+        let disabled = update_agent_profile(Some(json!({
+            "agentId": aid,
+            "continuousEvolutionEnabled": false
+        })));
+        assert_eq!(disabled["continuousEvolutionEnabled"], json!(false));
+        assert_eq!(disabled["toolPolicies"]["campaign"], json!("deny"));
+
+        agents().lock().unwrap().retain(|a| a.id != aid);
     }
 }

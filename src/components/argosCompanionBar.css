@@ -1,0 +1,526 @@
+/* ==========================================================================
+   Kite Code — Argos Companion Floating Bar (Global Overlay)
+   Anchored via position: fixed above StageBackdrop & workspace chrome so
+   summoning via Alt+Space never shifts .workspace-shell flex geometry.
+   Radii and heights follow AGENTS.md §1–§2 semantic tokens.
+   ========================================================================== */
+
+.argos-companion-bar {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9995;
+  width: min(672px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  box-sizing: border-box;
+  margin: 0;
+  padding: var(--space-3, 12px);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+  border-radius: var(--dialog-radius, 14px);
+  border: 1px solid var(--vl-stroke-strong, var(--block-stroke, rgba(255, 255, 255, 0.16)));
+  background: color-mix(
+    in srgb,
+    var(--menu-plate, var(--pane, rgb(22, 25, 34))) 96%,
+    var(--background, rgb(14, 16, 22))
+  );
+  color: var(--text-primary, rgba(255, 255, 255, 0.95));
+  box-shadow:
+    inset 0 1px 0 var(--vl-inset, rgba(255, 255, 255, 0.08)),
+    0 18px 42px -12px rgba(0, 0, 0, 0.56),
+    0 4px 14px -4px rgba(0, 0, 0, 0.4);
+  pointer-events: auto;
+}
+
+html[data-surface-glass='true'] .argos-companion-bar {
+  background: var(
+    --glass-overlay-bg,
+    color-mix(
+      in srgb,
+      var(--menu-plate, var(--pane, rgb(22, 25, 34))) 84%,
+      transparent
+    )
+  );
+  border-color: var(--glass-border, var(--vl-stroke-strong, rgba(255, 255, 255, 0.16)));
+  box-shadow:
+    var(--glass-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.1)),
+    var(--glass-shadow, 0 20px 44px -12px rgba(0, 0, 0, 0.58));
+  backdrop-filter: var(--glass-overlay-blur, blur(18px) saturate(135%));
+  -webkit-backdrop-filter: var(--glass-overlay-blur, blur(18px) saturate(135%));
+}
+
+html[data-theme='light'] .argos-companion-bar {
+  background: color-mix(
+    in srgb,
+    var(--menu-plate, var(--pane, rgb(255, 255, 255))) 96%,
+    var(--background, rgb(244, 246, 250))
+  );
+  border-color: var(--vl-stroke-strong, var(--block-stroke, rgba(15, 23, 42, 0.16)));
+  color: var(--text-primary, rgba(15, 23, 42, 0.94));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 18px 40px -12px rgba(15, 23, 42, 0.2),
+    0 4px 14px -4px rgba(15, 23, 42, 0.12);
+}
+
+html[data-theme='light'][data-surface-glass='true'] .argos-companion-bar {
+  background: var(--glass-overlay-bg, rgba(255, 255, 255, 0.88));
+  border-color: var(--glass-border, rgba(15, 23, 42, 0.14));
+  box-shadow:
+    var(--glass-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.9)),
+    var(--glass-shadow, 0 18px 40px -12px rgba(15, 23, 42, 0.18));
+}
+
+/* ── Top Row: Status Pill & Visual Context Actions ──────────────────────── */
+
+.argos-companion-bar__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2, 8px);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.argos-companion-bar__status-pill {
+  height: var(--control-row, 28px);
+  min-height: var(--control-row, 28px);
+  padding: 0 var(--space-3, 12px);
+  border-radius: var(--pill-radius, 9999px);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  background: var(--chip-fill, rgba(255, 255, 255, 0.06));
+  border: 1px solid var(--block-stroke, rgba(255, 255, 255, 0.12));
+  color: var(--text-primary, rgba(255, 255, 255, 0.94));
+  font-size: var(--text-row, 12px);
+  font-weight: var(--weight-medium, 500);
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.argos-companion-bar__waveform {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 12px;
+}
+
+.argos-companion-bar__wave-bar {
+  width: 2px;
+  border-radius: var(--pill-radius, 9999px);
+  background: var(--accent, rgb(92, 143, 255));
+  transition: height 120ms ease, background-color 150ms ease;
+}
+
+.argos-companion-bar__wave-bar--muted {
+  background: var(--text-faint, rgba(160, 168, 184, 0.6));
+}
+
+.argos-companion-bar__header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.argos-companion-bar__chip-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  margin: 0;
+  height: var(--control-row, 28px);
+  min-height: var(--control-row, 28px);
+  padding: 0 10px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--block-stroke, rgba(255, 255, 255, 0.12));
+  background: var(--chip-fill, rgba(255, 255, 255, 0.06));
+  color: var(--text-secondary, rgba(226, 232, 240, 0.86));
+  font-size: var(--text-row, 12px);
+  font-weight: var(--weight-medium, 500);
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    border-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.argos-companion-bar__chip-btn:hover {
+  background: var(--hover-fill, rgba(255, 255, 255, 0.1));
+  border-color: var(--vl-stroke-strong, rgba(255, 255, 255, 0.22));
+  color: var(--text-primary, rgba(255, 255, 255, 0.98));
+}
+
+.argos-companion-bar__context-badge {
+  box-sizing: border-box;
+  height: var(--control-row, 28px);
+  min-height: var(--control-row, 28px);
+  max-width: 240px;
+  padding: 0 8px 0 10px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid color-mix(in srgb, var(--accent, rgb(92, 143, 255)) 35%, transparent);
+  background: color-mix(in srgb, var(--accent, rgb(92, 143, 255)) 15%, transparent);
+  color: var(--accent, rgb(92, 143, 255));
+  font-size: var(--text-row, 12px);
+  font-weight: var(--weight-medium, 500);
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.argos-companion-bar__context-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.argos-companion-bar__context-clear {
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: var(--vl-radius-xs, 4px);
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.argos-companion-bar__context-clear:hover {
+  background: color-mix(in srgb, var(--accent, rgb(92, 143, 255)) 22%, transparent);
+  color: var(--text-primary, rgb(255, 255, 255));
+}
+
+.argos-companion-bar__close-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  width: var(--control-row, 28px);
+  height: var(--control-row, 28px);
+  min-width: var(--control-row, 28px);
+  min-height: var(--control-row, 28px);
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--block-stroke, rgba(255, 255, 255, 0.12));
+  background: var(--chip-fill, rgba(255, 255, 255, 0.06));
+  color: var(--text-secondary, rgba(226, 232, 240, 0.82));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    border-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.argos-companion-bar__close-btn:hover {
+  background: var(--hover-fill, rgba(255, 255, 255, 0.12));
+  border-color: var(--vl-stroke-strong, rgba(255, 255, 255, 0.24));
+  color: var(--text-primary, rgba(255, 255, 255, 0.98));
+}
+
+/* ── Bottom Row: Input Form + Voice Call Controls ───────────────────────── */
+
+.argos-companion-bar__body {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.argos-companion-bar__form {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.argos-companion-bar__input {
+  box-sizing: border-box;
+  margin: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--vl-control-md, 32px);
+  min-height: var(--vl-control-md, 32px);
+  padding: 0 var(--space-3, 12px);
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--vl-stroke-strong, var(--block-stroke, rgba(255, 255, 255, 0.16)));
+  background: var(--composer, var(--background, rgba(13, 17, 23, 0.85)));
+  color: var(--text-primary, rgba(255, 255, 255, 0.96));
+  font-size: var(--text-row, 12px);
+  line-height: var(--leading-row, 16px);
+  outline: none;
+  transition: border-color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.argos-companion-bar__input::placeholder {
+  color: var(--text-faint, rgba(160, 168, 184, 0.72));
+}
+
+.argos-companion-bar__input:focus {
+  border-color: var(--vl-focus, var(--accent, rgb(92, 143, 255)));
+}
+
+.argos-companion-bar__send-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  margin: 0;
+  height: var(--vl-control-md, 32px);
+  min-height: var(--vl-control-md, 32px);
+  padding: 0 var(--space-3, 12px);
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid color-mix(in srgb, var(--accent-fill, var(--accent, rgb(42, 98, 234))) 70%, transparent);
+  background: var(--accent-fill, var(--accent, rgb(42, 98, 234)));
+  color: var(--accent-on-fill, var(--accent-ink, rgb(255, 255, 255)));
+  font-size: var(--text-row, 12px);
+  font-weight: var(--weight-semibold, 600);
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    opacity var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.argos-companion-bar__send-btn:hover:not(:disabled) {
+  background: var(--accent-fill-hover, var(--accent, rgb(53, 109, 235)));
+}
+
+.argos-companion-bar__send-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.argos-companion-bar__controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.argos-companion-bar__icon-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  width: var(--vl-control-md, 32px);
+  height: var(--vl-control-md, 32px);
+  min-width: var(--vl-control-md, 32px);
+  min-height: var(--vl-control-md, 32px);
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--block-stroke, rgba(255, 255, 255, 0.12));
+  background: var(--chip-fill, rgba(255, 255, 255, 0.06));
+  color: var(--text-primary, rgba(255, 255, 255, 0.9));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    border-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.argos-companion-bar__icon-btn:hover {
+  background: var(--hover-fill, rgba(255, 255, 255, 0.12));
+  border-color: var(--vl-stroke-strong, rgba(255, 255, 255, 0.22));
+}
+
+.argos-companion-bar__icon-btn--mic-muted {
+  background: var(--danger-fill, rgba(239, 68, 68, 0.16));
+  border-color: color-mix(in srgb, var(--status-failed, rgb(239, 68, 68)) 42%, transparent);
+  color: var(--danger-ink, rgb(252, 165, 165));
+}
+
+.argos-companion-bar__icon-btn--speaker-muted {
+  background: color-mix(in srgb, var(--warning-text, rgb(245, 158, 11)) 16%, transparent);
+  border-color: color-mix(in srgb, var(--warning-text, rgb(245, 158, 11)) 42%, transparent);
+  color: var(--warning-text, rgb(252, 211, 77));
+}
+
+.argos-companion-bar__transfer-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  margin: 0;
+  height: var(--vl-control-md, 32px);
+  min-height: var(--vl-control-md, 32px);
+  padding: 0 10px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--block-stroke, rgba(255, 255, 255, 0.12));
+  background: var(--chip-fill, rgba(255, 255, 255, 0.06));
+  color: var(--text-primary, rgba(255, 255, 255, 0.92));
+  font-size: var(--text-row, 12px);
+  font-weight: var(--weight-medium, 500);
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    border-color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.argos-companion-bar__transfer-btn:hover {
+  background: var(--hover-fill, rgba(255, 255, 255, 0.12));
+  border-color: var(--vl-stroke-strong, rgba(255, 255, 255, 0.22));
+}
+
+.argos-companion-bar__end-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  margin: 0;
+  height: var(--vl-control-md, 32px);
+  min-height: var(--vl-control-md, 32px);
+  padding: 0 var(--space-3, 12px);
+  border-radius: var(--pill-radius, 9999px);
+  border: 1px solid color-mix(in srgb, var(--status-failed, rgb(239, 68, 68)) 45%, transparent);
+  background: var(--danger-fill, rgba(239, 68, 68, 0.2));
+  color: var(--danger-ink, rgb(254, 202, 202));
+  font-size: var(--text-row, 12px);
+  font-weight: var(--weight-medium, 500);
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    border-color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.argos-companion-bar__end-btn:hover {
+  background: var(--danger-fill-hover, rgba(239, 68, 68, 0.3));
+  border-color: color-mix(in srgb, var(--status-failed, rgb(239, 68, 68)) 65%, transparent);
+}
+
+/* ── Inline Feedback Banner ─────────────────────────────────────────────── */
+
+.argos-companion-bar__feedback {
+  box-sizing: border-box;
+  padding: 6px 10px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--block-stroke, rgba(255, 255, 255, 0.12));
+  background: var(--chip-fill, rgba(255, 255, 255, 0.05));
+  color: var(--text-secondary, rgba(226, 232, 240, 0.9));
+  font-size: var(--text-row, 12px);
+  line-height: var(--leading-row, 16px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2, 8px);
+  min-width: 0;
+}
+
+.argos-companion-bar__feedback--error {
+  background: var(--danger-fill, rgba(239, 68, 68, 0.12));
+  border-color: color-mix(in srgb, var(--status-failed, rgb(239, 68, 68)) 38%, transparent);
+  color: var(--danger-ink, rgb(254, 202, 202));
+}
+
+.argos-companion-bar__feedback-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.argos-companion-bar__feedback-close {
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: var(--vl-radius-xs, 4px);
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.argos-companion-bar__feedback-close:hover {
+  background: var(--hover-fill, rgba(255, 255, 255, 0.1));
+  color: var(--text-primary, rgb(255, 255, 255));
+}
+
+/* ── Focus & Responsive Behavior ────────────────────────────────────────── */
+
+.argos-companion-bar__chip-btn:focus-visible,
+.argos-companion-bar__context-clear:focus-visible,
+.argos-companion-bar__close-btn:focus-visible,
+.argos-companion-bar__send-btn:focus-visible,
+.argos-companion-bar__icon-btn:focus-visible,
+.argos-companion-bar__transfer-btn:focus-visible,
+.argos-companion-bar__end-btn:focus-visible,
+.argos-companion-bar__feedback-close:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent, rgb(92, 143, 255)));
+  outline-offset: 1px;
+}
+
+@media (max-width: 680px) {
+  .argos-companion-bar__body {
+    flex-wrap: wrap;
+  }
+
+  .argos-companion-bar__form {
+    flex: 1 1 100%;
+  }
+
+  .argos-companion-bar__controls {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+
+@container app-frame (width <= 680px) {
+  .argos-companion-bar__body {
+    flex-wrap: wrap;
+  }
+
+  .argos-companion-bar__form {
+    flex: 1 1 100%;
+  }
+
+  .argos-companion-bar__controls {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}

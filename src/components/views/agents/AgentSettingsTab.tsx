@@ -6,6 +6,7 @@ import type { AgentProfile, ProactivePosture, Workspace } from '../../../types';
 import type { AvatarChoice } from '../../AgentAvatar';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { AgentAvatarCustomizer } from './AgentAvatarCustomizer';
+import { isPlaceResolved, matchWorkspaceForPlace } from './agentWorkspace';
 import type { DryRunEvalReport } from './types';
 import {
   BrandLogo,
@@ -73,6 +74,7 @@ export interface AgentSettingsDraft {
   reflectionMode: string;
   allowAgentScheduling: boolean;
   allowAgentMessaging: boolean;
+  continuousEvolutionEnabled?: boolean | null;
   proactivePosture?: ProactivePosture | null;
   syncStarterRoutines?: boolean;
   defaultMode?: string | null;
@@ -132,6 +134,7 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
   const [readinessReport, setReadinessReport] = useState<DryRunEvalReport | null>(null);
   const [readinessLoading, setReadinessLoading] = useState<boolean>(false);
   const [loadedPosture, setLoadedPosture] = useState<ProactivePosture | null>(null);
+  const [loadedEvolutionEnabled, setLoadedEvolutionEnabled] = useState<boolean | null>(null);
   const [postureError, setPostureError] = useState<string | null>(null);
   const postureRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
@@ -163,6 +166,9 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
         if (match) {
           setResolvedAgentId(match.id);
           setInitialEngine(match.engine);
+          if (typeof match.continuousEvolutionEnabled === 'boolean') {
+            setLoadedEvolutionEnabled(match.continuousEvolutionEnabled);
+          }
           if (match.avatar && !settingsDraft.avatar) {
             try {
               const parsed = typeof match.avatar === 'string' ? JSON.parse(match.avatar) : match.avatar;
@@ -207,7 +213,13 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
   }, [resolvedAgentId, refreshReadinessScore]);
 
   useEffect(() => {
-    if (!resolvedAgentId || settingsDraft.proactivePosture !== undefined) return;
+    if (
+      !resolvedAgentId ||
+      (settingsDraft.proactivePosture !== undefined &&
+        settingsDraft.continuousEvolutionEnabled !== undefined)
+    ) {
+      return;
+    }
     let active = true;
     invokeCommand<AgentProfile>('load_agent_profile', { agentId: resolvedAgentId })
       .then((prof) => {
@@ -219,6 +231,9 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
         ) {
           setLoadedPosture(prof.proactivePosture);
         }
+        if (typeof prof.continuousEvolutionEnabled === 'boolean') {
+          setLoadedEvolutionEnabled(prof.continuousEvolutionEnabled);
+        }
       })
       .catch((err) => {
         console.warn('[AgentSettingsTab] Could not load proactive posture:', err);
@@ -226,7 +241,7 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
     return () => {
       active = false;
     };
-  }, [resolvedAgentId, settingsDraft.proactivePosture]);
+  }, [resolvedAgentId, settingsDraft.proactivePosture, settingsDraft.continuousEvolutionEnabled]);
 
   const proactivePostureOptions = useMemo(
     () =>
@@ -241,6 +256,9 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
 
   const currentPosture: ProactivePosture =
     (settingsDraft.proactivePosture ?? loadedPosture ?? 'on_demand') as ProactivePosture;
+  const currentEvolutionEnabled = Boolean(
+    settingsDraft.continuousEvolutionEnabled ?? loadedEvolutionEnabled ?? false
+  );
 
   const handleSelectPosture = async (nextPosture: ProactivePosture) => {
     if (readOnly || saving) return;
@@ -353,6 +371,7 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
           reflectionMode: settingsDraft.reflectionMode,
           allowAgentScheduling: settingsDraft.allowAgentScheduling,
           allowAgentMessaging: settingsDraft.allowAgentMessaging,
+          continuousEvolutionEnabled: currentEvolutionEnabled,
           defaultMode: settingsDraft.defaultMode,
           defaultPlan: settingsDraft.defaultPlan ? 'true' : 'false',
           defaultModel: settingsDraft.defaultModel,
@@ -445,6 +464,17 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
       placeDisplayNames: (prev.placeDisplayNames ?? []).filter((p: string) => p !== placeToRemove),
     }));
     setSettingsDirty(true);
+  };
+
+  const handleBrowsePlaceFolder = async () => {
+    try {
+      const picked = await invokeCommand<string | null>('pick_agent_place_folder');
+      if (picked && picked.trim()) {
+        handleAddPlace(picked.trim());
+      }
+    } catch (err) {
+      console.warn('[AgentSettingsTab] Folder picker failed:', err);
+    }
   };
 
   const places = settingsDraft.placeDisplayNames ?? [];
@@ -833,6 +863,50 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
             </p>
           </section>
 
+          {/* Continuous Evolution */}
+          <section className="agent-setting-group">
+            <h2 className="agent-setting-label">{t('continuousEvolutionHeading')}</h2>
+            <div className="ui-card agent-settings__rows">
+              <div className="agent-settings__row">
+                <span className="agent-settings__row-copy">
+                  <strong>{t('continuousEvolutionLabel')}</strong>
+                  <small>
+                    {t('continuousEvolutionDesc', {
+                      name: settingsDraft.name.trim() || t('thisAgentFallback'),
+                    })}
+                  </small>
+                </span>
+                <span className="agent-settings__control">
+                  <button
+                    type="button"
+                    role="switch"
+                    data-testid="agent-evolution-toggle"
+                    aria-label={t('continuousEvolutionLabel')}
+                    aria-checked={currentEvolutionEnabled}
+                    className="ui-switch"
+                    disabled={readOnly || saving}
+                    onClick={() => {
+                      setSettingsDraft((prev: any) => ({
+                        ...prev,
+                        continuousEvolutionEnabled: !(
+                          prev.continuousEvolutionEnabled ??
+                          loadedEvolutionEnabled ??
+                          false
+                        ),
+                      }));
+                      setSettingsDirty(true);
+                    }}
+                  >
+                    <span aria-hidden="true" className="ui-switch__knob" />
+                  </button>
+                </span>
+              </div>
+            </div>
+            <p className="agent-setting-hint">
+              {t('continuousEvolutionHint')}
+            </p>
+          </section>
+
           {/* Places */}
           <section className="agent-setting-group">
             <h2 className="agent-setting-label">{t('placesHeading')}</h2>
@@ -840,21 +914,48 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
               {places.length === 0 ? (
                 <li className="agent-settings__place-empty">{t('placesEmptyHomeOnly')}</li>
               ) : (
-                places.map((p) => (
-                  <li key={p} className="agent-settings__place-chip">
-                    <span className="agent-settings__place-name">{p}</span>
-                    <button
-                      type="button"
-                      className="agent-settings__place-remove"
-                      onClick={() => handleRemovePlace(p)}
-                      disabled={readOnly || saving}
-                      title={t('placesRemoveAria', { place: p })}
-                      aria-label={t('placesRemoveAria', { place: p })}
-                    >
-                      <CloseIcon size={11} />
-                    </button>
-                  </li>
-                ))
+                places.map((p, idx) => {
+                  const matchedWs = matchWorkspaceForPlace(p, workspaces ?? []);
+                  const resolved = isPlaceResolved(p, workspaces ?? []);
+                  const isPrimary = idx === 0;
+                  return (
+                    <li key={p} className="agent-settings__place-chip">
+                      <span
+                        className="agent-settings__place-name"
+                        title={
+                          matchedWs?.path
+                            ? `${matchedWs.displayName ?? matchedWs.name ?? p} (${matchedWs.path})`
+                            : p
+                        }
+                      >
+                        {p}
+                      </span>
+                      {isPrimary && (
+                        <span className="agent-settings__place-badge agent-settings__place-badge--primary">
+                          {t('placesPrimaryBadge')}
+                        </span>
+                      )}
+                      {!resolved && (
+                        <span
+                          className="agent-settings__place-badge agent-settings__place-badge--warn"
+                          title={t('placesUnresolvedHint')}
+                        >
+                          {t('placesUnresolvedBadge')}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        className="agent-settings__place-remove"
+                        onClick={() => handleRemovePlace(p)}
+                        disabled={readOnly || saving}
+                        title={t('placesRemoveAria', { place: p })}
+                        aria-label={t('placesRemoveAria', { place: p })}
+                      >
+                        <CloseIcon size={11} />
+                      </button>
+                    </li>
+                  );
+                })
               )}
             </ul>
             <div className="agent-settings__places-add">
@@ -899,7 +1000,22 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
               >
                 {t('add')}
               </button>
+              <button
+                type="button"
+                className="secondary-button rounded-control px-3"
+                style={{ height: 'var(--vl-control-md, 32px)' }}
+                onClick={() => void handleBrowsePlaceFolder()}
+                disabled={readOnly || saving}
+                aria-label={t('placesBrowseAria')}
+              >
+                {t('placesBrowseButton')}
+              </button>
             </div>
+            {places.some((p: string) => !isPlaceResolved(p, workspaces ?? [])) && (
+              <p className="agent-settings__hint agent-settings__hint--warn" role="status">
+                {t('placesUnresolvedWarning')}
+              </p>
+            )}
             <p className="agent-setting-hint">
               {t('placesHint')}
             </p>
@@ -919,7 +1035,7 @@ export const AgentSettingsTab: React.FC<AgentSettingsTabProps> = ({
                     </span>
                     <button
                       type="button"
-                      className="chrome-button"
+                      className="secondary-button action-button--row"
                       disabled={readinessLoading}
                       onClick={() => void refreshReadinessScore(resolvedAgentId)}
                     >

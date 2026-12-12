@@ -379,7 +379,9 @@ fn request_gate_approval(
         arguments: args.clone(),
     };
     match gate.request_approval(&req, cancel) {
-        Ok(ApprovalDecision::AllowOnce) => ToolGateResult::Allowed,
+        Ok(ApprovalDecision::AllowOnce | ApprovalDecision::AllowRiskyCommandsForSession) => {
+            ToolGateResult::Allowed
+        }
         Ok(ApprovalDecision::AllowForSession | ApprovalDecision::AlwaysAllow) => {
             *session_approved = true;
             ToolGateResult::Allowed

@@ -32,6 +32,7 @@ import {
 import { sendUiAck, type UiBusRequestPayload } from '../../lib/operator/executor/ui-bus';
 import { registerToastNavigator, toast } from '../../lib/toast';
 import { closeResidualProviderProcesses, invokeCommand } from '../../lib/ipc';
+import { isEphemeralDraftId } from '../../lib/ephemeralDraft';
 import { accountVaultStore } from '../../lib/accounts/accountVaultStore';
 import { voiceSessionStore } from '../../lib/operator/voice/voiceSessionStore';
 import { voiceTurnArbitrator } from '../../lib/operator/voice/turnArbitrator';
@@ -69,6 +70,7 @@ export interface UseAppGlobalEventsOptions {
   loadThreads: () => Promise<void>;
   setAgents: React.Dispatch<React.SetStateAction<AgentProfile[]>>;
   selectedAgentId: string | null;
+  threads?: Array<{ id: string; profileId?: string | null; agentId?: string | null }>;
 }
 
 export function useAppGlobalEvents({
@@ -90,11 +92,16 @@ export function useAppGlobalEvents({
   loadThreads,
   setAgents,
   selectedAgentId,
+  threads,
 }: UseAppGlobalEventsOptions): void {
   const activeDockScopeKeyRef = useRef<DockScopeKey | undefined>(activeDockScopeKey);
   activeDockScopeKeyRef.current = activeDockScopeKey;
   const onMarkThreadReadRef = useRef(onMarkThreadRead);
   onMarkThreadReadRef.current = onMarkThreadRead;
+  const threadsRef = useRef(threads);
+  threadsRef.current = threads;
+  const setThreadSurfaceRef = useRef(setThreadSurface);
+  setThreadSurfaceRef.current = setThreadSurface;
   useEffect(() => {
     return subscribeDockScopeRemovals((_scopeKey, removedState, reason) => {
       if (reason !== 'lru') return;
@@ -224,6 +231,19 @@ export function useAppGlobalEvents({
   ]);
 
   useEffect(() => {
+    let cancelled = false;
+    let selectThreadSeq = 0;
+
+    const readThreadAgentId = (
+      thread: { profileId?: string | null; agentId?: string | null } | null | undefined,
+    ): string | undefined => {
+      if (!thread) return undefined;
+      const profileId = typeof thread.profileId === 'string' ? thread.profileId.trim() : '';
+      if (profileId) return profileId;
+      const agentId = typeof thread.agentId === 'string' ? thread.agentId.trim() : '';
+      return agentId || undefined;
+    };
+
     const handleNavigate = (e: Event) => {
       const custom = e as CustomEvent<WorkMode | { mode?: string }>;
       const raw =
@@ -257,54 +277,98 @@ export function useAppGlobalEvents({
 
     const handleSelectThread = (e: Event) => {
       const custom = e as CustomEvent<
-        string | { threadId?: string; mode?: WorkMode; agentId?: string; passive?: boolean }
+        | string
+        | {
+            threadId?: string;
+            mode?: WorkMode;
+            agentId?: string;
+            passive?: boolean;
+            preferAgentMode?: boolean;
+          }
       >;
       const detail = custom.detail;
       const threadId = typeof detail === 'string' ? detail : detail?.threadId;
-      const targetAgentId = typeof detail === 'object' ? detail?.agentId : undefined;
+      const targetAgentId =
+        typeof detail === 'object' && typeof detail?.agentId === 'string'
+          ? detail.agentId.trim() || undefined
+          : undefined;
       const passive = typeof detail === 'object' && Boolean(detail?.passive);
-      const targetMode =
-        typeof detail === 'object' && detail?.mode
-          ? detail.mode
-          : targetAgentId
-            ? 'agent'
-            : 'chat';
-      if (targetAgentId && targetMode === 'agent') {
-        setSelectedAgentId(targetAgentId);
-        setAgentViewMode?.('chats');
-        if (threadId) {
-          if (setSelectedAgentThreadId) {
-            setSelectedAgentThreadId(threadId);
-          } else {
-            setSelectedThreadId(threadId);
+      const preferAgentMode = typeof detail === 'object' && Boolean(detail?.preferAgentMode);
+      const explicitMode = typeof detail === 'object' ? detail?.mode : undefined;
+      const seq = ++selectThreadSeq;
+
+      const applySelection = (resolvedAgentId?: string) => {
+        const targetMode: WorkMode = explicitMode ?? (resolvedAgentId ? 'agent' : 'chat');
+        if (resolvedAgentId && targetMode === 'agent') {
+          setSelectedAgentId(resolvedAgentId);
+          setAgentViewMode?.('chats');
+          if (threadId) {
+            if (setSelectedAgentThreadId) {
+              setSelectedAgentThreadId(threadId);
+            } else {
+              setSelectedThreadId(threadId);
+            }
+            if (!passive) {
+              onMarkThreadReadRef.current?.(threadId);
+            }
           }
-          if (!passive) {
-            onMarkThreadReadRef.current?.(threadId);
-          }
+          setWorkMode('agent');
+          setSettingsOpen(false);
+          setRoutinesOpen(false);
+          return;
         }
-        setWorkMode('agent');
-        setSettingsOpen(false);
-        setRoutinesOpen(false);
+        if (resolvedAgentId) {
+          setSelectedAgentId(resolvedAgentId);
+          setAgentViewMode?.('chats');
+        }
+        if (threadId || resolvedAgentId) {
+          if (threadId) {
+            setSelectedThreadId(threadId);
+            if (!passive) {
+              onMarkThreadReadRef.current?.(threadId);
+            }
+          }
+          if (targetMode === 'chat' && !resolvedAgentId) {
+            setThreadSurfaceRef.current?.('thread');
+          }
+          setWorkMode(targetMode);
+          setSettingsOpen(false);
+          setRoutinesOpen(false);
+        }
+      };
+
+      if (preferAgentMode && !targetAgentId && threadId) {
+        const inMemory = threadsRef.current?.find((t) => t.id === threadId);
+        const inlineAgentId = readThreadAgentId(inMemory);
+        if (inlineAgentId) {
+          applySelection(inlineAgentId);
+          return;
+        }
+        if (threadId === 'draft' || isEphemeralDraftId(threadId)) {
+          applySelection(undefined);
+          return;
+        }
+        void (async () => {
+          let resolvedAgentId: string | undefined;
+          try {
+            const loaded = await invokeCommand<{
+              profileId?: string | null;
+              agentId?: string | null;
+            } | null>('load_chat_thread', {
+              supportedSchemaVersion: 1,
+              threadId,
+            });
+            resolvedAgentId = readThreadAgentId(loaded);
+          } catch (err) {
+            console.warn('[useAppGlobalEvents] Failed to resolve thread agentId:', err);
+          }
+          if (cancelled || selectThreadSeq !== seq) return;
+          applySelection(resolvedAgentId);
+        })();
         return;
       }
-      if (targetAgentId) {
-        setSelectedAgentId(targetAgentId);
-        setAgentViewMode?.('chats');
-      }
-      if (threadId || targetAgentId) {
-        if (threadId) {
-          setSelectedThreadId(threadId);
-          if (!passive) {
-            onMarkThreadReadRef.current?.(threadId);
-          }
-        }
-        if (targetMode === 'chat' && !targetAgentId) {
-          setThreadSurface?.('thread');
-        }
-        setWorkMode(targetMode);
-        setSettingsOpen(false);
-        setRoutinesOpen(false);
-      }
+
+      applySelection(targetAgentId);
     };
 
     const handleMarkThreadReadEvent = (e: Event) => {
@@ -461,6 +525,7 @@ export function useAppGlobalEvents({
     window.addEventListener('kite:open-command-palette', handleOpenCommandPalette);
 
     return () => {
+      cancelled = true;
       window.removeEventListener('kite:navigate-mode', handleNavigate);
       window.removeEventListener('kite:select-workspace', handleSelectWorkspace);
       window.removeEventListener('kite:select-thread', handleSelectThread);

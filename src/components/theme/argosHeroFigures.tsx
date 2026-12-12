@@ -1,5 +1,9 @@
 import React from 'react';
 import type { HeroCharacterId } from '../../lib/themeCustomizations';
+import type { PackPixelState } from '../../lib/packCharacters';
+import type { PackPixelArchetype } from '../../lib/pack/packPixelPack';
+import { PackCharacterAvatar, PackPoseFigure, usePackPixelPreset } from '../ui/PackCharacterAvatar';
+import { usePixelFxBudget } from '../../lib/pixelfx/pixelFxPrefs';
 import { useMessages } from '../../lib/i18n';
 import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 import type {
@@ -56,13 +60,6 @@ export interface ArgosHeroSvgProps {
   variant?: 'hero' | 'miniature' | 'watermark' | 'card' | 'assistant';
 }
 
-interface PackEyeGeometry {
-  cx: number;
-  cy: number;
-  rx: number;
-  ry: number;
-}
-
 type ArgosAltKey =
   | 'argosAltHoundProfile'
   | 'argosAltPackAlpha'
@@ -73,7 +70,7 @@ type ArgosAltKey =
   | 'argosAltPackWatcher';
 
 interface ArgosFigureSpec {
-  src: string;
+  pixelArchetype: PackPixelArchetype;
   altKey: ArgosAltKey;
   kind:
     | 'hound-profile'
@@ -83,58 +80,59 @@ interface ArgosFigureSpec {
     | 'pack-sentinel'
     | 'pack-arctic'
     | 'pack-watcher';
-  eye?: PackEyeGeometry;
 }
 
 /**
- * Pixel-calibrated alpha-matted assets (512x512 PNGs, viewBox 0 0 120 120) for the canonical
- * sculptural Argos Profile and the 6 Matte Editorial Fur Pack profiles. Every optical and
- * acoustic reaction stays strictly anchored to each silhouette's measured eye socket while the
- * emblem remains completely rigid and undistorted.
+ * Maps each Argos / Pack hero character ID to its Pixel Pack sprite archetype
+ * and clean accessibility label key. All visual states render through Canto Pixel Pack
+ * sprites paired with an optical/acoustic reaction SVG overlay.
  */
 const ARGOS_FIGURE_SPECS: Record<HeroCharacterId, ArgosFigureSpec> = {
   'argos-hound-profile': {
-    src: '/assets/argos/argos-hound-profile.png',
+    pixelArchetype: 'coordinator',
     altKey: 'argosAltHoundProfile',
     kind: 'hound-profile',
   },
   'argos-pack-alpha': {
-    src: '/assets/argos/argos-pack-alpha.png',
+    pixelArchetype: 'alpha',
     altKey: 'argosAltPackAlpha',
     kind: 'pack-alpha',
-    eye: { cx: 66.2, cy: 46.8, rx: 3.6, ry: 2.2 },
   },
   'argos-pack-tracker': {
-    src: '/assets/argos/argos-pack-tracker.png',
+    pixelArchetype: 'tracker',
     altKey: 'argosAltPackTracker',
     kind: 'pack-tracker',
-    eye: { cx: 65.4, cy: 32.2, rx: 3.8, ry: 2.3 },
   },
   'argos-pack-hunter': {
-    src: '/assets/argos/argos-pack-hunter.png',
+    pixelArchetype: 'hunter',
     altKey: 'argosAltPackHunter',
     kind: 'pack-hunter',
-    eye: { cx: 64.8, cy: 46.8, rx: 3.5, ry: 2.1 },
   },
   'argos-pack-sentinel': {
-    src: '/assets/argos/argos-pack-sentinel.png',
+    pixelArchetype: 'sentinel',
     altKey: 'argosAltPackSentinel',
     kind: 'pack-sentinel',
-    eye: { cx: 66.1, cy: 47.0, rx: 3.5, ry: 2.1 },
   },
   'argos-pack-arctic': {
-    src: '/assets/argos/argos-pack-arctic.png',
+    pixelArchetype: 'arctic',
     altKey: 'argosAltPackArctic',
     kind: 'pack-arctic',
-    eye: { cx: 65.8, cy: 46.7, rx: 3.8, ry: 2.4 },
   },
   'argos-pack-watcher': {
-    src: '/assets/argos/argos-pack-watcher.png',
+    pixelArchetype: 'watcher',
     altKey: 'argosAltPackWatcher',
     kind: 'pack-watcher',
-    eye: { cx: 68.7, cy: 23.4, rx: 3.5, ry: 2.1 },
   },
 };
+
+function resolveHeroPixelState(
+  flags: ExpressionFlags,
+  voiceState: FigureVoiceState,
+): PackPixelState {
+  if (flags.isError) return voiceState === 'muted' ? 'retired' : 'issue';
+  if (flags.isNeedsYou) return 'needs_you';
+  return 'working';
+}
 
 const OpticalVoiceBars: React.FC<{
   color: string;
@@ -177,136 +175,41 @@ const ListeningRippleRings: React.FC<{
       className="kite-hc__listen-attune"
       cx={cx}
       cy={cy}
-      r="6.4"
+      r="42"
       stroke={color}
-      strokeOpacity="0.58"
-      strokeWidth="1.15"
+      strokeOpacity="0.46"
+      strokeWidth="1.25"
     />
     <circle
       className="kite-hc__listen-wave"
       cx={cx}
       cy={cy}
-      r="10.2"
+      r="49"
       stroke={color}
-      strokeOpacity="0.44"
+      strokeOpacity="0.34"
       strokeWidth="1.1"
     />
     <circle
       className="kite-hc__listen-wave kite-hc__listen-wave--outer"
       cx={cx}
       cy={cy}
-      r="15.0"
+      r="56"
       stroke={color}
-      strokeOpacity="0.3"
+      strokeOpacity="0.22"
       strokeWidth="0.95"
     />
   </g>
 );
 
-const HoundProfileOptics: React.FC<{
-  uid: string;
-  lightColor: string;
-  flags: ExpressionFlags;
-}> = ({ uid, lightColor, flags }) => {
-  const isScanning = flags.isThinking || flags.isWriting;
-  const isIgniting = flags.isGreeting || flags.isExcited;
-  const clipId = `ap-eye-${uid}`;
-  const glowGradId = `ap-glow-${uid}`;
-  const coreLight = `color-mix(in srgb, ${lightColor} 32%, #FFFFFF)`;
-  const eyePath = 'M56.2 48.0L65.4 45.2L73.6 49.6L65.0 50.8Z';
-
-  return (
-    <svg
-      aria-hidden="true"
-      className="kite-hc__sculpture-fx kite-hc__visor-fx kite-hc__visor-fx--hound-profile"
-      viewBox="0 0 120 120"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-    >
-      <defs>
-        <clipPath id={clipId}>
-          <path d={eyePath} />
-        </clipPath>
-        <radialGradient id={glowGradId} cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="1" />
-          <stop offset="42%" stopColor={coreLight} stopOpacity="0.96" />
-          <stop offset="82%" stopColor={lightColor} stopOpacity="0.72" />
-          <stop offset="100%" stopColor={lightColor} stopOpacity="0" />
-        </radialGradient>
-      </defs>
-
-      <ellipse
-        className="kite-hc__ocellus-glow"
-        cx="65.2"
-        cy="48.2"
-        rx="10.8"
-        ry="4.8"
-        fill={lightColor}
-        fillOpacity={flags.isNeedsYou ? '0.52' : '0.28'}
-      />
-
-      {flags.isListening && !flags.isError && (
-        <ListeningRippleRings color={lightColor} cx={65.2} cy={48.1} />
-      )}
-
-      <g clipPath={`url(#${clipId})`} className={flags.isError ? undefined : 'kite-hc__blink'}>
-        <path d={eyePath} fill={lightColor} fillOpacity={isScanning ? '0.45' : '0.86'} />
-
-        {flags.isSpeaking ? (
-          <OpticalVoiceBars
-            color={lightColor}
-            maxH={4.8}
-            width={1.9}
-            xs={[59.0, 62.0, 65.0, 68.0, 71.0]}
-            y={48.2}
-          />
-        ) : (
-          <>
-            {!flags.isError && (
-              <g className={isScanning ? 'kite-hc__scanner-beam' : 'kite-hc__eye-gaze'}>
-                <ellipse cx="65.2" cy="48.1" rx="6.2" ry="3.1" fill={`url(#${glowGradId})`} />
-                <path
-                  d="M65.2 46.3L68.2 48.1L65.2 49.9L62.2 48.1Z"
-                  fill="#FFFFFF"
-                  fillOpacity="0.96"
-                />
-              </g>
-            )}
-
-            {isIgniting && !flags.isError && (
-              <g className="kite-hc__visor-ignition">
-                <path d={eyePath} fill="#FFFFFF" />
-              </g>
-            )}
-          </>
-        )}
-      </g>
-    </svg>
-  );
-};
-
-const PackProfileOptics: React.FC<{
+const PixelPackOptics: React.FC<{
   uid: string;
   kind: ArgosFigureSpec['kind'];
-  eye: PackEyeGeometry;
   lightColor: string;
   flags: ExpressionFlags;
-}> = ({ uid, kind, eye, lightColor, flags }) => {
+}> = ({ uid, kind, lightColor, flags }) => {
   const isScanning = flags.isThinking || flags.isWriting;
   const isIgniting = flags.isGreeting || flags.isExcited;
-  const isActiveColor =
-    flags.isError || flags.isNeedsYou || flags.isListening || isScanning || flags.isSpeaking || isIgniting;
-  const clipId = `pk-eye-${uid}`;
-  const glowGradId = `pk-glow-${uid}`;
-  const coreLight = `color-mix(in srgb, ${lightColor} 38%, #FFFFFF)`;
-  const barStep = Math.max(2.1, eye.rx * 0.62);
-  const voiceXs = [
-    eye.cx - barStep * 2,
-    eye.cx - barStep,
-    eye.cx,
-    eye.cx + barStep,
-    eye.cx + barStep * 2,
-  ];
+  const glowGradId = `px-glow-${uid}`;
 
   return (
     <svg
@@ -317,87 +220,60 @@ const PackProfileOptics: React.FC<{
       xmlns="http://www.w3.org/2000/svg"
     >
       <defs>
-        <clipPath id={clipId}>
-          <ellipse cx={eye.cx} cy={eye.cy} rx={eye.rx * 1.18} ry={eye.ry * 1.15} />
-        </clipPath>
         <radialGradient id={glowGradId} cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.96" />
-          <stop offset="44%" stopColor={coreLight} stopOpacity="0.82" />
-          <stop offset="82%" stopColor={lightColor} stopOpacity="0.48" />
+          <stop offset="0%" stopColor={lightColor} stopOpacity="0.24" />
+          <stop offset="65%" stopColor={lightColor} stopOpacity="0.08" />
           <stop offset="100%" stopColor={lightColor} stopOpacity="0" />
         </radialGradient>
       </defs>
 
-      {/* Soft optical bloom anchored to the calibrated eye position */}
-      <ellipse
-        className="kite-hc__ocellus-glow kite-hc__idle-breath"
-        cx={eye.cx}
-        cy={eye.cy}
-        rx={eye.rx * 2.5}
-        ry={eye.ry * 2.1}
-        fill={lightColor}
-        fillOpacity={flags.isError || flags.isNeedsYou ? '0.46' : isActiveColor ? '0.32' : '0.18'}
-      />
-
       {flags.isListening && !flags.isError && (
-        <ListeningRippleRings color={lightColor} cx={eye.cx} cy={eye.cy} />
+        <ListeningRippleRings color={lightColor} cx={60} cy={52} />
       )}
 
-      <g clipPath={`url(#${clipId})`} className={flags.isError ? undefined : 'kite-hc__blink'}>
-        <ellipse
-          cx={eye.cx}
-          cy={eye.cy}
-          rx={eye.rx * 1.12}
-          ry={eye.ry * 1.05}
-          fill={lightColor}
-          fillOpacity={flags.isError ? '0.78' : flags.isNeedsYou ? '0.62' : isScanning ? '0.42' : '0.26'}
+      {flags.isSpeaking ? (
+        <OpticalVoiceBars
+          color={lightColor}
+          maxH={7.2}
+          width={2.2}
+          xs={[51.0, 55.5, 60.0, 64.5, 69.0]}
+          y={109.0}
         />
+      ) : (
+        !flags.isError && (
+          <g className={isScanning ? 'kite-hc__scanner-beam' : 'kite-hc__eye-gaze'}>
+            <ellipse
+              className="kite-hc__ocellus-glow"
+              cx="60"
+              cy="48"
+              rx="22"
+              ry="14"
+              fill={`url(#${glowGradId})`}
+            />
+          </g>
+        )
+      )}
 
-        {flags.isSpeaking ? (
-          <OpticalVoiceBars
-            color={lightColor}
-            maxH={Math.max(4.4, eye.ry * 2.1)}
-            width={1.6}
-            xs={voiceXs}
-            y={eye.cy}
+      {isIgniting && !flags.isError && (
+        <g className="kite-hc__visor-ignition">
+          <circle
+            cx="60"
+            cy="54"
+            r="46"
+            stroke={lightColor}
+            strokeOpacity="0.52"
+            strokeWidth="1.4"
           />
-        ) : (
-          <>
-            {!flags.isError && (
-              <g className={isScanning ? 'kite-hc__scanner-beam' : 'kite-hc__eye-gaze'}>
-                <ellipse
-                  cx={eye.cx}
-                  cy={eye.cy}
-                  rx={eye.rx * 1.05}
-                  ry={eye.ry * 0.92}
-                  fill={`url(#${glowGradId})`}
-                />
-                <circle
-                  cx={eye.cx + 0.5}
-                  cy={eye.cy - 0.35}
-                  r={Math.max(0.95, eye.ry * 0.42)}
-                  fill="#FFFFFF"
-                  fillOpacity="0.92"
-                />
-              </g>
-            )}
-
-            {isIgniting && !flags.isError && (
-              <g className="kite-hc__visor-ignition">
-                <ellipse cx={eye.cx} cy={eye.cy} rx={eye.rx * 1.15} ry={eye.ry * 1.1} fill="#FFFFFF" />
-              </g>
-            )}
-          </>
-        )}
-      </g>
+        </g>
+      )}
     </svg>
   );
 };
 
 /**
- * Argos & La Manada Rigid-Profile Renderer.
- * Keeps the sculpted profile 100% anchored with zero tilt, perspective warp, or bounce;
- * all live reactivity resides cleanly in the calibrated eye optics and listening ripples.
+ * Argos & La Manada Pixel Pack Renderer.
+ * Renders the 24x24 / 18x18 Pixel Pack sprite + holographic pedestal inside the fixed stage
+ * with clean outer acoustic/optical cues preserving theme reactivity and click pulse interactions.
  */
 export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
   uid,
@@ -407,8 +283,11 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
   voiceState = 'idle',
   reaction = 'idle',
   mood = 'idle',
+  variant = 'hero',
 }) => {
   const { t } = useMessages(rightDockChromeMessages);
+  const [pixelPreset] = usePackPixelPreset();
+  const [pixelFxBudget] = usePixelFxBudget();
   const flags = deriveExpressionFlags(status, voiceState, reaction, mood);
   const spec = ARGOS_FIGURE_SPECS[character] ?? ARGOS_FIGURE_SPECS['argos-hound-profile'];
   const lightColor = flags.isError
@@ -416,11 +295,37 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
     : flags.isNeedsYou
       ? 'var(--warning-text, #f59e0b)'
       : customColor ?? getToneColor(flags, null);
+  const pixelState = resolveHeroPixelState(flags, voiceState);
+  const poseSize =
+    variant === 'assistant'
+      ? 'sm'
+      : variant === 'card'
+        ? 'md'
+        : 'stage';
+  const poseRigSize =
+    variant === 'assistant'
+      ? 50
+      : variant === 'card'
+        ? 58
+        : 132;
+  const hasPackV2PixelFx = pixelPreset === 'pack' && pixelFxBudget !== 'off';
+  const shouldAnimate =
+    variant === 'hero' &&
+    (hasPackV2PixelFx ||
+      flags.isListening ||
+      flags.isSpeaking ||
+      flags.isThinking ||
+      flags.isWriting ||
+      flags.isNeedsYou ||
+      flags.isError);
+  const showSvgOptics = variant !== 'miniature';
 
   return (
     <div
       className={`kite-hc kite-hc--argos kite-hc--sculpture kite-hc--${character}`}
       data-argos-variation={spec.kind}
+      data-pack-render="pixel"
+      data-pack-pixel-archetype={spec.pixelArchetype}
     >
       <div className="kite-hc__sentinel-stage">
         <div
@@ -430,24 +335,42 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
         />
 
         <div className="kite-hc__sculpture-frame">
-          <img
-            alt={t(spec.altKey)}
-            className="kite-hc__sculpture-img kite-hc__sentinel-finish--native"
-            decoding="async"
-            draggable={false}
-            src={spec.src}
-          />
-          {spec.kind === 'hound-profile' ? (
-            <HoundProfileOptics flags={flags} lightColor={lightColor} uid={uid} />
-          ) : spec.eye ? (
-            <PackProfileOptics
-              eye={spec.eye}
+          <div
+            className="kite-hc__sculpture-img kite-hc__pixel-stage"
+            data-pack-pixel-archetype={spec.pixelArchetype}
+            data-pack-render="pixel"
+          >
+            {variant === 'miniature' ? (
+              <PackCharacterAvatar
+                ariaLabel={t(spec.altKey)}
+                isCoordinator={spec.pixelArchetype === 'coordinator'}
+                name={spec.pixelArchetype}
+                pixelArchetype={spec.pixelArchetype}
+                pixelState={pixelState}
+                size="sm"
+              />
+            ) : (
+              <PackPoseFigure
+                animated={shouldAnimate}
+                ariaLabel={t(spec.altKey)}
+                isCoordinator={spec.pixelArchetype === 'coordinator'}
+                name={spec.pixelArchetype}
+                pixelArchetype={spec.pixelArchetype}
+                pixelState={pixelState}
+                rigSize={poseRigSize}
+                size={poseSize}
+                variant="floating"
+              />
+            )}
+          </div>
+          {showSvgOptics && (
+            <PixelPackOptics
               flags={flags}
               kind={spec.kind}
               lightColor={lightColor}
               uid={uid}
             />
-          ) : null}
+          )}
         </div>
       </div>
 

@@ -7,6 +7,9 @@ import {
   type QuotaProviderSummary,
   type QuotaTone,
 } from '../../../lib/panels/quotasPanelData';
+import { subscriptionQuotaManager } from '../../../lib/quota/quotaManager';
+import { getQuotaRefreshNotice } from '../../../lib/quota/providerState';
+import type { ProviderQuotaStatus } from '../../../lib/quota/types';
 import { Icon } from '../../ui/Icon';
 import {
   PanelCard,
@@ -101,14 +104,16 @@ function litHudPips(pct: number): number {
 /* Mode 1: Segmented Progress Bars                                            */
 /* -------------------------------------------------------------------------- */
 
-const BarsTelemetryView: React.FC<{ providers: QuotaProviderSummary[] }> = ({
-  providers,
-}) => {
+const BarsTelemetryView: React.FC<{
+  providers: QuotaProviderSummary[];
+  staleNoticeByProvider: Record<string, string>;
+}> = ({ providers, staleNoticeByProvider }) => {
   const { t } = useMessages(browserMarketplacePanelsMessages);
   return (
     <div className="quotas-bars" data-testid="quotas-mode-bars">
       {providers.map((provider) => {
         const toneKey = provider.connected ? provider.tone : 'offline';
+        const staleMessage = staleNoticeByProvider[provider.providerId] ?? null;
         return (
           <PanelCard
             key={provider.providerId}
@@ -140,6 +145,13 @@ const BarsTelemetryView: React.FC<{ providers: QuotaProviderSummary[] }> = ({
               <div className="quotas-bars__provider-error" role="status">
                 <Icon name="alert" size="xs" />
                 <span>{provider.error}</span>
+              </div>
+            )}
+
+            {!provider.error && staleMessage && (
+              <div className="quotas-bars__provider-error" role="status">
+                <Icon name="alert" size="xs" />
+                <span>{staleMessage}</span>
               </div>
             )}
 
@@ -554,6 +566,27 @@ export const QuotasTelemetryPanel: React.FC<QuotasTelemetryPanelProps> = ({
     refresh,
   } = useQuotasPanelData();
 
+  const [managerQuotas, setManagerQuotas] = useState<Record<string, ProviderQuotaStatus>>(() =>
+    subscriptionQuotaManager.getAllQuotas()
+  );
+
+  useEffect(() => {
+    return subscriptionQuotaManager.subscribe((nextQuotas) => {
+      setManagerQuotas(nextQuotas);
+    });
+  }, []);
+
+  const staleNoticeByProvider = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const provider of providers) {
+      const notice = getQuotaRefreshNotice(managerQuotas[provider.providerId]);
+      if (notice) {
+        map[provider.providerId] = notice.message;
+      }
+    }
+    return map;
+  }, [managerQuotas, providers]);
+
   const [mode, setMode] = useState<QuotasVisualMode>(activeMode ?? initialMode);
 
   useEffect(() => {
@@ -771,7 +804,12 @@ export const QuotasTelemetryPanel: React.FC<QuotasTelemetryPanelProps> = ({
 
         {providers.length > 0 && (
           <>
-            {mode === 'bars' && <BarsTelemetryView providers={providers} />}
+            {mode === 'bars' && (
+              <BarsTelemetryView
+                providers={providers}
+                staleNoticeByProvider={staleNoticeByProvider}
+              />
+            )}
             {mode === 'radial-gauges' && (
               <RadialGaugesView providers={providers} />
             )}

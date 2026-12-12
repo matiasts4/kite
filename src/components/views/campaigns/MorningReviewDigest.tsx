@@ -26,9 +26,11 @@ export interface MorningReviewDigestProps {
   focuses: FocusCharter[];
   filter: DigestFilter;
   busySliceId: string | null;
+  busyAll?: boolean;
   onFilterChange: (filter: DigestFilter) => void;
   onApproveProposal: (sliceId: string) => Promise<void>;
   onAcceptSlice: (sliceId: string) => Promise<void>;
+  onAcceptAllReady?: () => Promise<void>;
   onRejectSlice: (sliceId: string, reason: string) => Promise<void>;
   onOpenThread?: (threadId: string) => void;
 }
@@ -73,6 +75,8 @@ function localizedSliceStatusLabel(status: string, locale: AppLocale): string {
       return translate(subagentsCampaignsMessages, 'sliceBuilding', undefined, locale);
     case 'verifying':
       return translate(subagentsCampaignsMessages, 'sliceVerifying', undefined, locale);
+    case 'refining':
+      return translate(subagentsCampaignsMessages, 'sliceRefining', undefined, locale);
     case 'debating':
       return translate(subagentsCampaignsMessages, 'stageBlindDebate', undefined, locale);
     default:
@@ -114,9 +118,11 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
   focuses,
   filter,
   busySliceId,
+  busyAll = false,
   onFilterChange,
   onApproveProposal,
   onAcceptSlice,
+  onAcceptAllReady,
   onRejectSlice,
   onOpenThread,
 }) => {
@@ -124,6 +130,7 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [expandedDebates, setExpandedDebates] = useState<Record<string, boolean>>({});
+  const [expandedRefinements, setExpandedRefinements] = useState<Record<string, boolean>>({});
   const [lightbox, setLightbox] = useState<LightboxTarget | null>(null);
   const [failedArtifacts, setFailedArtifacts] = useState<Record<string, boolean>>({});
 
@@ -146,6 +153,7 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
   };
 
   const focusNameById = new Map(focuses.map((f) => [f.id, f.title]));
+  const readyForReviewCount = slices.filter((s) => s.status === 'ready_for_review').length;
   const filtered =
     filter === 'all' ? slices : slices.filter((slice) => slice.status === filter);
 
@@ -161,7 +169,24 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
           <span className="campaigns-hero-card__sub">{t('digestSubtitle')}</span>
         </div>
 
-        <div className="campaigns-subtabs" role="tablist" aria-label={t('digestFilterAria')}>
+        <div className="campaigns-digest-controls">
+          {readyForReviewCount >= 2 && onAcceptAllReady && (
+            <button
+              type="button"
+              data-testid="campaigns-accept-all-ready"
+              className="primary-button campaigns-action-btn"
+              disabled={busyAll || busySliceId !== null}
+              onClick={() => void onAcceptAllReady()}
+            >
+              <Check size={13} />
+              <span>
+                {busyAll
+                  ? t('acceptingAllReadyBtn')
+                  : t('acceptAllReadyBtn', { count: readyForReviewCount })}
+              </span>
+            </button>
+          )}
+          <div className="campaigns-subtabs" role="tablist" aria-label={t('digestFilterAria')}>
           {FILTER_OPTION_KEYS.map((opt) => {
             const count =
               opt.id === 'all'
@@ -181,6 +206,7 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
               </button>
             );
           })}
+          </div>
         </div>
       </div>
 
@@ -194,6 +220,10 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
           {filtered.map((slice) => {
             const busy = busySliceId === slice.id;
             const debateOpen = Boolean(expandedDebates[slice.id]);
+            const refinementOpen = Boolean(expandedRefinements[slice.id]);
+            const refinementHistory = slice.refinementHistory ?? [];
+            const showPassBadge =
+              refinementHistory.length > 0 || (slice.refinementPass ?? 1) > 1;
             const evidence = slice.evidence;
             const statusTone =
               slice.status === 'ready_for_review' || slice.status === 'accepted'
@@ -217,6 +247,19 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
                         <span className="campaigns-pill">
                           <GitBranch size={11} aria-hidden="true" />
                           {slice.branchName}
+                        </span>
+                      )}
+                      {showPassBadge && (
+                        <span
+                          className="campaigns-pill campaigns-pill--accent"
+                          data-testid={`slice-pass-badge-${slice.id}`}
+                        >
+                          {t('passBadge', {
+                            current:
+                              slice.refinementPass ??
+                              (refinementHistory.length > 0 ? refinementHistory.length : 1),
+                            max: slice.maxRefinementPasses ?? 3,
+                          })}
                         </span>
                       )}
                       {evidence?.gateVerdict && (
@@ -294,6 +337,68 @@ export const MorningReviewDigest: React.FC<MorningReviewDigestProps> = ({
                       <ExternalLink size={12} aria-hidden="true" />
                       <span>{t('inspectLiveThreadBtn')}</span>
                     </button>
+                  </div>
+                )}
+
+                {refinementHistory.length > 0 && (
+                  <div className="campaigns-refinement-box">
+                    <button
+                      type="button"
+                      className="secondary-button campaigns-action-btn"
+                      data-testid={`slice-refinement-toggle-${slice.id}`}
+                      onClick={() =>
+                        setExpandedRefinements((prev) => ({
+                          ...prev,
+                          [slice.id]: !prev[slice.id],
+                        }))
+                      }
+                      aria-expanded={refinementOpen}
+                    >
+                      {refinementOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      <span>
+                        {t('refinementHistoryToggle', { count: refinementHistory.length })}
+                      </span>
+                    </button>
+                    {refinementOpen && (
+                      <div className="campaigns-refinement-list">
+                        {refinementHistory.map((rec) => (
+                          <div
+                            key={`${slice.id}-ref-${rec.pass}`}
+                            className="campaigns-refinement-item"
+                          >
+                            <div className="campaigns-slice-card__meta">
+                              <span
+                                className={`campaigns-pill ${
+                                  rec.verdict === 'APPROVE'
+                                    ? 'campaigns-pill--running'
+                                    : rec.verdict === 'REFINE'
+                                      ? 'campaigns-pill--warn'
+                                      : 'campaigns-pill--failed'
+                                }`}
+                              >
+                                {t('refinementPassLine', {
+                                  pass: rec.pass,
+                                  verdict: rec.verdict,
+                                })}
+                              </span>
+                              {typeof rec.qualityScore === 'number' && (
+                                <span className="campaigns-pill">
+                                  {t('refinementScoreBadge', { score: rec.qualityScore })}
+                                </span>
+                              )}
+                            </div>
+                            {rec.summary && <span>{rec.summary}</span>}
+                            {rec.findings.length > 0 && (
+                              <ul className="campaigns-refinement-findings">
+                                {rec.findings.map((finding, idx) => (
+                                  <li key={idx}>{finding}</li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 

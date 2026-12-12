@@ -1,14 +1,23 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { invokeCommand } from '../../../lib/ipc';
+import { invokeCommand, loadAgentMind } from '../../../lib/ipc';
 import { setAgentSkillEnabled, writeAgentSkill } from '../../../lib/ipc/agents';
+import {
+  listArchivedSkills,
+  restoreArchivedSkill,
+  runAgentSkillCurator,
+  setAgentSkillFlags,
+  type CuratorReport,
+} from '../../../lib/ipc/learningGovernance';
 import { useMessages, type AppLocale } from '../../../lib/i18n';
 import { agentConfigSkillsMessages } from '../../../lib/i18n/messages/agentConfigSkills';
 import type { Workspace } from '../../../types';
 import { SelectMenu } from '../../ui/SelectMenu';
+import { SkillLedgerDrawer } from './sections/SkillLedgerDrawer';
 import {
   AgentMindSnapshot,
   DiscoverableSkill,
   LearnedSkillDocument,
+  LearnedSkillSummary,
   StarterSummary,
 } from './types';
 
@@ -345,6 +354,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
   onSaveSkill,
   onDeleteSkill,
   onClearSelectedSkill,
+  onNavigateToStarters,
   starters: startersProp,
   onInstallStarter: onInstallStarterProp,
   onMindUpdated,
@@ -362,6 +372,22 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
   const [newSkillBody, setNewSkillBody] = useState<string>('');
   const [creatingSkill, setCreatingSkill] = useState<boolean>(false);
   const [togglingSkillId, setTogglingSkillId] = useState<string | null>(null);
+  const [flagBusySkillId, setFlagBusySkillId] = useState<string | null>(null);
+  const [skillFlagOverrides, setSkillFlagOverrides] = useState<
+    Record<string, Partial<LearnedSkillSummary>>
+  >({});
+  const [ledgerSkillId, setLedgerSkillId] = useState<string | null>(null);
+
+  // Archived skills & curator state
+  const [archivedOpen, setArchivedOpen] = useState<boolean>(false);
+  const [archivedSkills, setArchivedSkills] = useState<LearnedSkillSummary[]>([]);
+  const [archivedLoaded, setArchivedLoaded] = useState<boolean>(false);
+  const [archivedLoading, setArchivedLoading] = useState<boolean>(false);
+  const [archivedError, setArchivedError] = useState<string | null>(null);
+  const [restoringSkillId, setRestoringSkillId] = useState<string | null>(null);
+  const [curatorBusy, setCuratorBusy] = useState<boolean>(false);
+  const [curatorReport, setCuratorReport] = useState<CuratorReport | null>(null);
+  const [curatorError, setCuratorError] = useState<string | null>(null);
 
   // Discoverable repo & global skills state
   const [discoveryWorkspaceId, setDiscoveryWorkspaceId] = useState<string | null>(
@@ -491,6 +517,59 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
     setIsConfirmingDeleteSkill(false);
     setLocalError(null);
   }, [selectedSkillId, mind?.agentId]);
+
+  useEffect(() => {
+    setSkillFlagOverrides({});
+  }, [mind?.skills]);
+
+  useEffect(() => {
+    setArchivedOpen(false);
+    setArchivedSkills([]);
+    setArchivedLoaded(false);
+    setArchivedError(null);
+    setCuratorReport(null);
+    setCuratorError(null);
+    setLedgerSkillId(null);
+  }, [effectiveAgentId]);
+
+  const effectiveSkills = useMemo(() => {
+    return (mind?.skills ?? []).map((skill) =>
+      skillFlagOverrides[skill.id] ? { ...skill, ...skillFlagOverrides[skill.id] } : skill
+    );
+  }, [mind?.skills, skillFlagOverrides]);
+
+  const loadArchivedList = useCallback(async () => {
+    if (!effectiveAgentId) return;
+    setArchivedLoading(true);
+    setArchivedError(null);
+    try {
+      const res = await listArchivedSkills(effectiveAgentId);
+      setArchivedSkills(Array.isArray(res?.skills) ? res.skills : []);
+      setArchivedLoaded(true);
+    } catch (err: unknown) {
+      console.error('[AgentSkillsTab] Failed to load archived skills:', err);
+      setArchivedError(err instanceof Error ? err.message : 'Failed to load archived skills.');
+    } finally {
+      setArchivedLoading(false);
+    }
+  }, [effectiveAgentId]);
+
+  const refreshSkills = useCallback(() => {
+    if (!effectiveAgentId) return;
+    void loadAgentMind(effectiveAgentId)
+      .then((nextMind) => {
+        if (nextMind) {
+          onMindUpdated?.(nextMind);
+        }
+      })
+      .catch((err: unknown) => {
+        console.error('[AgentSkillsTab] Failed to refresh agent mind:', err);
+        setLocalError(err instanceof Error ? err.message : 'Failed to refresh skills.');
+      });
+    if (archivedOpen) {
+      void loadArchivedList();
+    }
+  }, [archivedOpen, effectiveAgentId, loadArchivedList, onMindUpdated]);
 
   // Filter starters that are not already installed
   const availableStarters = useMemo(() => {
@@ -630,6 +709,84 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
       setLocalError(err instanceof Error ? err.message : t('skillsErrToggle'));
     } finally {
       setTogglingSkillId(null);
+    }
+  };
+
+  const handleToggleSkillFlag = async (
+    skill: LearnedSkillSummary,
+    flag: 'locked' | 'pinned' | 'alwaysInline'
+  ) => {
+    if (readOnly || !effectiveAgentId || flagBusySkillId) return;
+    const nextValue = !Boolean(skill[flag]);
+    setFlagBusySkillId(skill.id);
+    setLocalError(null);
+    try {
+      const res = await setAgentSkillFlags(effectiveAgentId, skill.id, { [flag]: nextValue });
+      const updatedPatch: Partial<LearnedSkillSummary> = res?.skill
+        ? res.skill
+        : { [flag]: nextValue };
+      setSkillFlagOverrides((prev) => ({
+        ...prev,
+        [skill.id]: { ...prev[skill.id], ...updatedPatch },
+      }));
+      if (mind && onMindUpdated) {
+        onMindUpdated({
+          ...mind,
+          skills: (mind.skills ?? []).map((item) =>
+            item.id === skill.id ? { ...item, ...updatedPatch } : item
+          ),
+        });
+      }
+    } catch (err: unknown) {
+      console.error('[AgentSkillsTab] Failed to update skill flags:', err);
+      setLocalError(err instanceof Error ? err.message : 'Failed to update skill governance flags.');
+    } finally {
+      setFlagBusySkillId(null);
+    }
+  };
+
+  const handleToggleArchivedSection = () => {
+    const nextOpen = !archivedOpen;
+    setArchivedOpen(nextOpen);
+    if (nextOpen && !archivedLoaded) {
+      void loadArchivedList();
+    }
+  };
+
+  const handleRestoreArchived = async (skillId: string) => {
+    if (readOnly || !effectiveAgentId || restoringSkillId) return;
+    setRestoringSkillId(skillId);
+    setArchivedError(null);
+    try {
+      const res = await restoreArchivedSkill(effectiveAgentId, skillId);
+      setArchivedSkills((prev) => prev.filter((item) => item.id !== skillId));
+      if (res?.mind) {
+        onMindUpdated?.(res.mind);
+      } else {
+        refreshSkills();
+      }
+    } catch (err: unknown) {
+      console.error('[AgentSkillsTab] Failed to restore archived skill:', err);
+      setArchivedError(err instanceof Error ? err.message : 'Failed to restore archived skill.');
+    } finally {
+      setRestoringSkillId(null);
+    }
+  };
+
+  const handleRunCuratorDryRun = async () => {
+    if (!effectiveAgentId || curatorBusy) return;
+    setCuratorBusy(true);
+    setCuratorError(null);
+    try {
+      const report = await runAgentSkillCurator(effectiveAgentId, true, false);
+      setCuratorReport(report ?? null);
+    } catch (err: unknown) {
+      console.error('[AgentSkillsTab] Failed to run skill curator dry run:', err);
+      setCuratorError(
+        err instanceof Error ? err.message : 'Failed to run skill curator dry run.'
+      );
+    } finally {
+      setCuratorBusy(false);
     }
   };
 
@@ -844,6 +1001,17 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
 
           <span className="agent-skills__toolbar-spacer" />
 
+          {effectiveAgentId ? (
+            <button
+              type="button"
+              className="gov-btn-xs"
+              style={{ height: 'var(--vl-control-sm)', borderRadius: 'var(--control-radius)' }}
+              onClick={() => setLedgerSkillId(activeSkillSummary.id)}
+            >
+              History
+            </button>
+          ) : null}
+
           {isEditingSkill ? (
             <>
               <button
@@ -999,42 +1167,43 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
             </article>
           </div>
         )}
+        <SkillLedgerDrawer
+          agentId={effectiveAgentId}
+          skillId={ledgerSkillId}
+          onClose={() => setLedgerSkillId(null)}
+          onRolledBack={refreshSkills}
+        />
       </div>
     );
   }
 
-  const skillsCount = mind?.skills?.length ?? 0;
+  const skillsCount = effectiveSkills.length;
 
   return (
     <div className="agent-face agent-skills">
-      <div className="agent-mind-bar">
-        <div className="ui-tabs">
-          <div aria-label={t('skillsTabLabel')} className="ui-tabs__list" role="tablist">
-            <button
-              className="ui-tab ui-tab--selected"
-              role="tab"
-              type="button"
-              tabIndex={0}
-              aria-selected="true"
-            >
-              <span className="ui-tab__label" data-label={t('skillsTabLabel')}>
-                {t('skillsTabLabel')}
-              </span>
-              {skillsCount > 0 ? (
-                <span className="ui-tab__count" data-count="">
-                  {skillsCount}
-                </span>
-              ) : null}
-            </button>
-          </div>
+      <div className="agent-mind-bar agent-skills__bar">
+        <div className="agent-skills__bar-title">
+          <span>{t('skillsTabLabel')}</span>
           {skillsCount > 0 ? (
-            <div className="ui-tabs__trailing">
-              {renderNewSkillButton()}
-              {renderCaptureFromChatButton()}
-              {hasAvailableStarters ? renderStarterControl() : null}
-            </div>
+            <span className="agent-skills__bar-count">{skillsCount}</span>
           ) : null}
         </div>
+        {skillsCount > 0 ? (
+          <div className="agent-skills__bar-actions">
+            {renderNewSkillButton()}
+            {renderCaptureFromChatButton()}
+            {hasAvailableStarters ? renderStarterControl() : null}
+            {onNavigateToStarters ? (
+              <button
+                type="button"
+                className="secondary-button action-button--row"
+                onClick={onNavigateToStarters}
+              >
+                {t('skillsBrowseStarters')}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       {localError && (
@@ -1202,18 +1371,30 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
           </div>
         )}
 
-        {mind && mind.skills && mind.skills.length > 0 ? (
+        {mind && effectiveSkills.length > 0 ? (
           <div className="agent-mind-column">
             <p className="agent-mind-lede">
               {t('skillsLede', { agentName })}
             </p>
 
             <div className="ui-card agent-skills__rows">
-              {mind.skills.map((skill) => {
+              {effectiveSkills.map((skill) => {
                 const hasIssue = hasSkillReadIssue(mind, skill.id);
                 const isEnabled = skill.enabled !== false;
                 const lastUsedLabel = formatLastUsedLabel(skill.lastUsed, t);
                 const isIneligible = skill.eligible === false;
+                const isFlagBusy = flagBusySkillId === skill.id;
+                const showGovernanceBadges =
+                  Boolean(skill.manualOnly) ||
+                  skill.contextMode === 'fork' ||
+                  isIneligible ||
+                  Boolean(skill.origin) ||
+                  (Boolean(skill.state) && skill.state !== 'active') ||
+                  Boolean(skill.locked) ||
+                  Boolean(skill.pinned) ||
+                  Boolean(skill.alwaysInline) ||
+                  skill.uses > 0 ||
+                  typeof skill.patches === 'number';
                 return (
                   <div
                     key={skill.id}
@@ -1224,6 +1405,7 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
                           ? 'ui-card__row agent-skills__row--disabled'
                           : 'ui-card__row'
                     }
+                    style={{ flexWrap: 'wrap' }}
                   >
                     <button
                       type="button"
@@ -1250,17 +1432,76 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
                       <span className="agent-skills__row-copy">
                         <strong>{skill.name}</strong>
                         <span>{skill.description || t('skillsNoDescriptionRow')}</span>
-                        {(skill.manualOnly || skill.contextMode === 'fork' || isIneligible) ? (
+                        {showGovernanceBadges ? (
                           <span className="agent-skills__badges">
+                            {skill.origin ? (
+                              <span
+                                className={`agent-skills__badge${skill.origin === 'agent' ? ' agent-skills__badge--scope' : ''}`}
+                                style={{ borderRadius: 'var(--pill-radius)' }}
+                              >
+                                origin: {skill.origin}
+                              </span>
+                            ) : null}
+                            {skill.state && skill.state !== 'active' ? (
+                              <span
+                                className="agent-skills__badge agent-skills__badge--warn"
+                                style={{ borderRadius: 'var(--pill-radius)' }}
+                              >
+                                state: {skill.state}
+                              </span>
+                            ) : null}
+                            {skill.locked ? (
+                              <span
+                                className="agent-skills__badge"
+                                style={{ borderRadius: 'var(--pill-radius)' }}
+                              >
+                                locked
+                              </span>
+                            ) : null}
+                            {skill.pinned ? (
+                              <span
+                                className="agent-skills__badge agent-skills__badge--scope"
+                                style={{ borderRadius: 'var(--pill-radius)' }}
+                              >
+                                pinned
+                              </span>
+                            ) : null}
+                            {skill.alwaysInline ? (
+                              <span
+                                className="agent-skills__badge agent-skills__badge--scope"
+                                style={{ borderRadius: 'var(--pill-radius)' }}
+                              >
+                                always inline
+                              </span>
+                            ) : null}
+                            {(skill.uses > 0 || typeof skill.patches === 'number') ? (
+                              <span
+                                className="agent-skills__badge"
+                                style={{ borderRadius: 'var(--pill-radius)' }}
+                              >
+                                {skill.uses} uses · {skill.patches ?? 0} patches
+                              </span>
+                            ) : null}
                             {skill.manualOnly ? (
-                              <span className="agent-skills__badge">{t('skillsBadgeManualOnly')}</span>
+                              <span
+                                className="agent-skills__badge"
+                                style={{ borderRadius: 'var(--pill-radius)' }}
+                              >
+                                {t('skillsBadgeManualOnly')}
+                              </span>
                             ) : null}
                             {skill.contextMode === 'fork' ? (
-                              <span className="agent-skills__badge">{t('skillsBadgeContextFork')}</span>
+                              <span
+                                className="agent-skills__badge"
+                                style={{ borderRadius: 'var(--pill-radius)' }}
+                              >
+                                {t('skillsBadgeContextFork')}
+                              </span>
                             ) : null}
                             {isIneligible ? (
                               <span
                                 className="agent-skills__badge agent-skills__badge--warn"
+                                style={{ borderRadius: 'var(--pill-radius)' }}
                                 title={skill.missingRequirements?.join(', ') || t('skillsMissingPrerequisites')}
                               >
                                 {t('skillsBadgeIneligible')}
@@ -1289,17 +1530,70 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
                       </span>
                     </button>
 
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={isEnabled}
-                      aria-label={t('skillsEnableSwitchAria', { name: skill.name })}
-                      className={`agent-skills__switch${isEnabled ? ' is-checked' : ''}`}
-                      disabled={readOnly || hasIssue || togglingSkillId === skill.id}
-                      onClick={() => void handleToggleSkillEnabled(skill.id, isEnabled)}
+                    <div
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        flexWrap: 'wrap',
+                        flex: '0 0 auto',
+                      }}
                     >
-                      <span className="agent-skills__switch-thumb" />
-                    </button>
+                      {effectiveAgentId ? (
+                        <>
+                          <button
+                            type="button"
+                            className={`gov-btn-xs${skill.locked ? ' gov-btn--active' : ''}`}
+                            aria-pressed={Boolean(skill.locked)}
+                            aria-label={`${skill.locked ? 'Unlock' : 'Lock'} ${skill.name}`}
+                            disabled={readOnly || hasIssue || isFlagBusy}
+                            onClick={() => void handleToggleSkillFlag(skill, 'locked')}
+                          >
+                            {skill.locked ? 'Locked' : 'Lock'}
+                          </button>
+                          <button
+                            type="button"
+                            className={`gov-btn-xs${skill.pinned ? ' gov-btn--active' : ''}`}
+                            aria-pressed={Boolean(skill.pinned)}
+                            aria-label={`${skill.pinned ? 'Unpin' : 'Pin'} ${skill.name}`}
+                            disabled={readOnly || hasIssue || isFlagBusy}
+                            onClick={() => void handleToggleSkillFlag(skill, 'pinned')}
+                          >
+                            {skill.pinned ? 'Pinned' : 'Pin'}
+                          </button>
+                          <button
+                            type="button"
+                            className={`gov-btn-xs${skill.alwaysInline ? ' gov-btn--active' : ''}`}
+                            aria-pressed={Boolean(skill.alwaysInline)}
+                            aria-label={`Always inline ${skill.name}`}
+                            disabled={readOnly || hasIssue || isFlagBusy}
+                            onClick={() => void handleToggleSkillFlag(skill, 'alwaysInline')}
+                          >
+                            Always inline
+                          </button>
+                          <button
+                            type="button"
+                            className="gov-btn-xs"
+                            aria-label={`History for ${skill.name}`}
+                            onClick={() => setLedgerSkillId(skill.id)}
+                          >
+                            History
+                          </button>
+                        </>
+                      ) : null}
+
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={isEnabled}
+                        aria-label={t('skillsEnableSwitchAria', { name: skill.name })}
+                        className={`agent-skills__switch${isEnabled ? ' is-checked' : ''}`}
+                        disabled={readOnly || hasIssue || togglingSkillId === skill.id}
+                        onClick={() => void handleToggleSkillEnabled(skill.id, isEnabled)}
+                      >
+                        <span className="agent-skills__switch-thumb" />
+                      </button>
+                    </div>
                   </div>
                 );
               })}
@@ -1320,9 +1614,182 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
               {renderNewSkillButton()}
               {renderCaptureFromChatButton()}
               {hasAvailableStarters ? renderStarterControl(t('skillsStarterEmptyAria')) : null}
+              {onNavigateToStarters ? (
+                <button
+                  type="button"
+                  className="secondary-button action-button--row"
+                  onClick={onNavigateToStarters}
+                >
+                  {t('skillsBrowseStarters')}
+                </button>
+              ) : null}
             </div>
           </section>
         )}
+
+        {effectiveAgentId ? (
+          <div className="agent-mind-column agent-skills__section">
+            <div className="agent-skills__section-header">
+              <div>
+                <h2 className="ui-eyebrow">Skill Lifecycle &amp; Archive</h2>
+                <p className="agent-knowledge__meta">
+                  Preview stale skill curation or restore previously archived skills.
+                </p>
+              </div>
+              <div className="agent-modal-row">
+                <button
+                  type="button"
+                  className="gov-btn-sm"
+                  aria-expanded={archivedOpen}
+                  onClick={handleToggleArchivedSection}
+                >
+                  Archived{archivedLoaded ? ` (${archivedSkills.length})` : ''}
+                </button>
+                <button
+                  type="button"
+                  className="gov-btn-sm"
+                  disabled={curatorBusy || !effectiveAgentId}
+                  onClick={() => void handleRunCuratorDryRun()}
+                >
+                  {curatorBusy ? 'Running Curator...' : 'Run Curator (Dry Run)'}
+                </button>
+              </div>
+            </div>
+
+            {curatorError ? (
+              <div className="gov-alert gov-alert--error" role="alert">
+                <span className="gov-alert__msg">{curatorError}</span>
+                <button
+                  type="button"
+                  className="gov-btn-xs"
+                  onClick={() => setCuratorError(null)}
+                >
+                  Dismiss
+                </button>
+              </div>
+            ) : null}
+
+            {curatorReport ? (
+              <div className="gov-card" role="status" aria-label="Curator dry-run summary">
+                <div className="gov-header">
+                  <div className="gov-header__title-group">
+                    <strong className="gov-header__title">Curator Dry-Run Summary</strong>
+                    <span className="gov-badge gov-badge--clean">
+                      {curatorReport.keptCount} kept
+                    </span>
+                    <span className="gov-badge">
+                      {curatorReport.transitions.length} transition{curatorReport.transitions.length === 1 ? '' : 's'}
+                    </span>
+                    <span className="gov-badge">
+                      {curatorReport.reviewCandidates.length} review candidate{curatorReport.reviewCandidates.length === 1 ? '' : 's'}
+                    </span>
+                    {curatorReport.graceSkipped ? (
+                      <span className="gov-badge gov-badge--warn">Grace window active</span>
+                    ) : null}
+                  </div>
+                </div>
+                {curatorReport.transitions.length > 0 ? (
+                  <ul className="gov-pending__list" aria-label="Curator transitions">
+                    {curatorReport.transitions.map((tr) => (
+                      <li key={`${tr.skillId}-${tr.toState}`} className="gov-footprint__section-row">
+                        <span className="gov-footprint__section-label">
+                          <strong className="gov-mono">{tr.skillId}</strong>
+                          <span>
+                            {tr.fromState} → {tr.toState}
+                          </span>
+                        </span>
+                        <span className="gov-muted">{tr.reason}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="gov-muted">No skill state transitions proposed in dry run.</p>
+                )}
+                {curatorReport.reviewCandidates.length > 0 ? (
+                  <p className="gov-muted">
+                    Review candidates: {curatorReport.reviewCandidates.join(', ')}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+
+            {archivedOpen ? (
+              <div className="gov-card" aria-label="Archived skills">
+                <div className="gov-header">
+                  <div className="gov-header__title-group">
+                    <strong className="gov-header__title">Archived Skills</strong>
+                    <span className="gov-badge">{archivedSkills.length}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="gov-btn-xs"
+                    disabled={archivedLoading}
+                    onClick={() => void loadArchivedList()}
+                  >
+                    {archivedLoading ? 'Loading...' : t('refresh')}
+                  </button>
+                </div>
+
+                {archivedError ? (
+                  <div className="gov-alert gov-alert--error" role="alert">
+                    <span className="gov-alert__msg">{archivedError}</span>
+                    <button
+                      type="button"
+                      className="gov-btn-xs"
+                      onClick={() => setArchivedError(null)}
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                ) : null}
+
+                {archivedLoading && archivedSkills.length === 0 ? (
+                  <p className="gov-muted">Loading archived skills...</p>
+                ) : archivedSkills.length === 0 ? (
+                  <p className="gov-muted">No archived skills.</p>
+                ) : (
+                  <div className="ui-card agent-skills__rows">
+                    {archivedSkills.map((aSkill) => (
+                      <div key={aSkill.id} className="ui-card__row">
+                        <div className="agent-skills__row-main">
+                          <span aria-hidden="true" className="agent-skills__row-icon">
+                            <FileTextSvg size={14} />
+                          </span>
+                          <span className="agent-skills__row-copy">
+                            <strong>{aSkill.name || aSkill.id}</strong>
+                            <span>{aSkill.description || aSkill.id}</span>
+                            <span className="agent-skills__badges">
+                              <span
+                                className="agent-skills__badge agent-skills__badge--warn"
+                                style={{ borderRadius: 'var(--pill-radius)' }}
+                              >
+                                state: archived
+                              </span>
+                              <span
+                                className="agent-skills__badge"
+                                style={{ borderRadius: 'var(--pill-radius)' }}
+                              >
+                                {aSkill.uses ?? 0} uses · {aSkill.patches ?? 0} patches
+                              </span>
+                            </span>
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="gov-btn-xs gov-btn--primary"
+                          disabled={readOnly || restoringSkillId === aSkill.id}
+                          onClick={() => void handleRestoreArchived(aSkill.id)}
+                        >
+                          {restoringSkillId === aSkill.id ? 'Restoring...' : 'Restore'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
 
         {effectiveAgentId ? (
           <div className="agent-mind-column agent-skills__section">
@@ -1436,6 +1903,12 @@ export const AgentSkillsTab: React.FC<AgentSkillsTabProps> = ({
           </div>
         ) : null}
       </div>
+      <SkillLedgerDrawer
+        agentId={effectiveAgentId}
+        skillId={ledgerSkillId}
+        onClose={() => setLedgerSkillId(null)}
+        onRolledBack={refreshSkills}
+      />
     </div>
   );
 };

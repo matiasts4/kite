@@ -9,6 +9,7 @@ export const PIPELINE_STAGES: Array<{ id: string; label: string }> = [
   { id: 'blind_debate', label: 'Blind Debate' },
   { id: 'odd_and_build', label: 'ODD & Build' },
   { id: 'verify_and_evidence', label: 'Verify & Evidence' },
+  { id: 'refine', label: 'Refine' },
   { id: 'settle', label: 'Settle' },
 ];
 
@@ -28,7 +29,7 @@ export function createDefaultQuotaPolicy(): CampaignQuotaPolicy {
     weeklyWarnPercent: 15,
     weeklyPausePercent: 20,
     minWeeklyRemainingFloor: null,
-    fallbackMaxSlicesPerCycle: 4,
+    fallbackMaxSlicesPerCycle: 8,
     maxConsecutiveFailures: 3,
     activeWindowStartHour: null,
     activeWindowEndHour: null,
@@ -41,9 +42,9 @@ export function createEmptyFocus(priority = 1): FocusCharter {
     id: `focus-${Math.random().toString(36).slice(2, 8)}`,
     title: '',
     goal: '',
-    scopePaths: ['src/components/views/'],
+    scopePaths: [],
     oddFilters: [],
-    targetSlicesMin: 2,
+    targetSlicesMin: 1,
     targetSlicesMax: 4,
     forbiddenZones: ['src/components/TitleBar.tsx'],
     priority,
@@ -60,9 +61,13 @@ export function createEmptyCampaignDraft(
 ): SaveCampaignParams {
   return {
     name: '',
+    goal: '',
     agentId: defaultAgentId,
     workspaceId: defaultWorkspaceId ?? null,
     executionMode: 'autonomous',
+    debateMode: 'adaptive',
+    maxRefinementPasses: 3,
+    requireVisualPair: false,
     dryRun: false,
     quotaPolicy: createDefaultQuotaPolicy(),
     focuses: [createEmptyFocus(1)],
@@ -93,6 +98,8 @@ export function formatSliceStatusLabel(status: string): string {
       return 'Building';
     case 'verifying':
       return 'Verifying';
+    case 'refining':
+      return 'Refining';
     case 'debating':
       return 'Blind Debate';
     default:

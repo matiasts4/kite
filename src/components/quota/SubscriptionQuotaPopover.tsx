@@ -53,7 +53,10 @@ export const SubscriptionQuotaPopover: React.FC<SubscriptionQuotaPopoverProps> =
   const popoverRef = useRef<HTMLDivElement>(null);
   const accountsDropdownRef = useRef<HTMLDivElement>(null);
   const [isAccountsExpanded, setIsAccountsExpanded] = useState(false);
-  useBrowserOverlayOcclusion(true, 'quota-popover');
+  useBrowserOverlayOcclusion(phase === 'in', 'quota-popover', {
+    elementRef: popoverRef,
+    radius: 14,
+  });
 
   const vault = useAccountVault(selectedProvider, { autoLoad: phase === 'in' });
   const hasSubDialogOpen = Boolean(

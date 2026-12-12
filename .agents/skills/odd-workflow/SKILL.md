@@ -21,6 +21,7 @@ Load at the start of any feature request, bugfix, architecture proposal, or chan
 - **Attack the premise**: if two fixes sharing one premise fail the same gate, stop, write the shared premise in one sentence, and test it directly before attempting another fix.
 - **Fix root causes, not symptoms**: a defensive guard is only a fix when the state is legitimate; if the state should never exist, trace and fix what produced it, and revert any code added for a refuted hypothesis.
 - **Check off only verified truth**: mark `[x]` only after observing real checks; record skipped, blocked, or local-only checks honestly (`[NEEDS LOCAL VERIFICATION]` in cloud environments).
+- **Agent Surface Impact**: changes touching agent MCP tools, prompt compilation (`agent_mind/`), autonomy/tool policies, routines, ESTOP/safety contracts, or core skills require an `Agent Impact:` line in the ODD (`none — <reason>` or concrete template/skill/reconciliation updates) and passing `npm run verify:agent-contracts`.
 - **Risk line**: close every code change with `Risk: item N (reason)` or `Risk: none` per `references/odd-template.md`.
 
 ## Decision Gates
@@ -31,6 +32,7 @@ Load at the start of any feature request, bugfix, architecture proposal, or chan
 | Real unresolved product decision | Ask one focused question with recommended choice first; STOP and wait. |
 | Small task (clear, low risk, resumable from diff) | Implement inline, test-first where applicable, close with `Risk:` line. |
 | Large task | Create/update `odd/tasks/<slug>.md` BEFORE the first source edit. |
+| Change alters agent MCP, `agent_mind/`, policies, routines, ESTOP, or core skills | Record `Agent Impact:` in ODD; when applicable, update bundled templates/skills + frontend parity, bump `AGENT_CONTRACT_VERSION` + Doctor rules, and run `npm run verify:agent-contracts`. |
 | Change shares helpers/parsers/flags with sibling paths | Add regression coverage, run a differential check, and use `blast-radius` to prove the core safety fact before closing. |
 | Two fixes sharing one premise fail the same gate | Stop patching; state the premise in one sentence and run a direct probe to falsify or confirm it first. |
 | Running in cloud/browser IDE without local toolchain | Author specs, TypeScript/React changes, and Vitest tests; mark Rust/CDP checks `[NEEDS LOCAL VERIFICATION]`. |

@@ -25,6 +25,15 @@ export type VoiceSurface = 'orb' | 'thread';
 export type VoiceTransportKind = 'cascaded' | 'realtime';
 export type RealtimeProviderId = 'xai' | 'gemini_live' | 'openai' | 'elevenlabs';
 
+export const ARGOS_DIRECTOR_SESSION_KEY = '__argos_director__';
+
+export interface DirectorActionBadge {
+  label: string;
+  kind: string;
+  ok: boolean;
+  at: number;
+}
+
 export interface VoiceErrorState {
   message: string;
   at: number;
@@ -176,6 +185,8 @@ export interface VoiceSessionState {
   boundThreadId: string | null;
   boundAgentId?: string | null;
   boundAgentName?: string | null;
+  directorMode?: boolean;
+  lastDirectorAction?: DirectorActionBadge | null;
   activeSurface: VoiceSurface;
   micMuted: boolean;
   speakerMuted: boolean;
@@ -221,6 +232,8 @@ class VoiceSessionStore {
   private state: VoiceSessionState = {
     phase: 'inactive',
     boundThreadId: null,
+    directorMode: false,
+    lastDirectorAction: null,
     activeSurface: 'orb',
     micMuted: false,
     speakerMuted: false,
@@ -328,17 +341,20 @@ class VoiceSessionStore {
             : threadChanged
               ? null
               : this.state.boundAgentName;
+      const nextDirectorMode = nextAgentId ? false : this.state.directorMode;
       if (
         nextThread !== this.state.boundThreadId ||
         surface !== this.state.activeSurface ||
         nextAgentId !== this.state.boundAgentId ||
-        nextAgentName !== this.state.boundAgentName
+        nextAgentName !== this.state.boundAgentName ||
+        nextDirectorMode !== this.state.directorMode
       ) {
         this.state = {
           ...this.state,
           boundThreadId: nextThread,
           boundAgentId: nextAgentId ?? null,
           boundAgentName: nextAgentName ?? null,
+          directorMode: nextDirectorMode,
           activeSurface: surface,
         };
         this.notify();
@@ -349,12 +365,15 @@ class VoiceSessionStore {
     this.nextTeleprompterSeq = 1;
     this.rawUserTeleprompterBySeq.clear();
     this.pendingEarlyAudioSpans = [];
+    const resolvedDirectorMode = !opts?.agentId && (surface === 'orb' || !threadId);
     this.state = {
       ...this.state,
       phase: 'starting',
       boundThreadId: threadId ?? null,
       boundAgentId: opts?.agentId ?? null,
       boundAgentName: opts?.agentName ?? null,
+      directorMode: resolvedDirectorMode,
+      lastDirectorAction: null,
       activeSurface: surface,
       isPausedForDictation: false,
       activeTurnStage: undefined,
@@ -407,6 +426,8 @@ class VoiceSessionStore {
       boundThreadId: null,
       boundAgentId: null,
       boundAgentName: null,
+      directorMode: false,
+      lastDirectorAction: null,
       activeSurface: 'orb',
       isPausedForDictation: false,
       liveAudioLevel: 0,
@@ -500,6 +521,32 @@ class VoiceSessionStore {
   setActiveSurface(surface: VoiceSurface) {
     if (this.state.activeSurface === surface) return;
     this.state = { ...this.state, activeSurface: surface };
+    this.notify();
+  }
+
+  getActiveSessionScopeKey(): string {
+    return this.state.boundThreadId || ARGOS_DIRECTOR_SESSION_KEY;
+  }
+
+  getDirectorTurns(): VoiceTurnRecord[] {
+    return this.getThreadVoiceTurns(this.getActiveSessionScopeKey());
+  }
+
+  setLastDirectorAction(
+    action: { label: string; kind: string; ok: boolean; at?: number } | null
+  ) {
+    const nextAction: DirectorActionBadge | null = action
+      ? {
+          label: action.label,
+          kind: action.kind,
+          ok: action.ok,
+          at: action.at ?? Date.now(),
+        }
+      : null;
+    this.state = {
+      ...this.state,
+      lastDirectorAction: nextAction,
+    };
     this.notify();
   }
 
@@ -1226,11 +1273,15 @@ class VoiceSessionStore {
         this.seededThreadTextById.set(newThreadId, seededOld);
       }
     }
-    const rebindBound = this.state.boundThreadId === oldThreadId;
+    const fromDirector = oldThreadId === ARGOS_DIRECTOR_SESSION_KEY;
+    const rebindBound =
+      this.state.boundThreadId === oldThreadId ||
+      (fromDirector && !this.state.boundThreadId);
     if (rebindBound || oldTurns.length > 0) {
       this.state = {
         ...this.state,
         ...(rebindBound ? { boundThreadId: newThreadId } : {}),
+        ...(fromDirector ? { directorMode: false } : {}),
         turnsVersion: (this.state.turnsVersion || 0) + 1,
       };
       this.notify();
@@ -1552,6 +1603,11 @@ export function useVoiceSession(): VoiceSessionState & {
   resumeFromDictation: () => void;
   setBoundThreadId: (threadId: string | null) => void;
   setActiveSurface: (surface: VoiceSurface) => void;
+  getActiveSessionScopeKey: () => string;
+  getDirectorTurns: () => VoiceTurnRecord[];
+  setLastDirectorAction: (
+    action: { label: string; kind: string; ok: boolean; at?: number } | null
+  ) => void;
   setMicFlatlined: (flatlined: boolean) => void;
   setActiveTransport: (transport: VoiceTransportKind, provider?: RealtimeProviderId) => void;
   setSpeakerAudioLevel: (level: number) => void;
@@ -1612,6 +1668,9 @@ export function useVoiceSession(): VoiceSessionState & {
     resumeFromDictation: () => voiceSessionStore.resumeFromDictation(),
     setBoundThreadId: (threadId) => voiceSessionStore.setBoundThreadId(threadId),
     setActiveSurface: (surface) => voiceSessionStore.setActiveSurface(surface),
+    getActiveSessionScopeKey: () => voiceSessionStore.getActiveSessionScopeKey(),
+    getDirectorTurns: () => voiceSessionStore.getDirectorTurns(),
+    setLastDirectorAction: (action) => voiceSessionStore.setLastDirectorAction(action),
     setMicFlatlined: (flatlined) => voiceSessionStore.setMicFlatlined(flatlined),
     setActiveTransport: (transport, provider) =>
       voiceSessionStore.setActiveTransport(transport, provider),

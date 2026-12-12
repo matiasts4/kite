@@ -1,6 +1,13 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { createPortal } from 'react-dom';
-import { ArrowDown } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUpRight,
+  Inbox,
+  MessagesSquare,
+  MoreHorizontal,
+  Settings,
+  Sparkles,
+} from 'lucide-react';
 import { AnimatePresence, motion, useIsPresent } from 'motion/react';
 import { useReduceMotion } from '../../../motion/standard/context';
 import { prefersReducedMotion } from '../../../motion/contract';
@@ -8,11 +15,9 @@ import { shift, springs, tweens } from '../../../motion/standard/tokens';
 import {
   PlusIcon,
   ArchiveIcon,
-  CloseIcon,
-  CheckIcon,
-  CalendarIcon,
 } from '../chat/ChatIcons';
 import { AgentAutoPilot } from './AgentAutoPilot';
+import { AgentChatSwitcher, type AgentChatTab } from './AgentChatSwitcher';
 import { AgentProactiveBriefing } from './AgentProactiveBriefing';
 import { ChatItemRow, ChatWorkGroup, groupTranscriptRows, liveActivityRowIndex } from '../chat/ChatItemRow';
 import { isWorkItemAnswerItem } from '../chat/chatItemHelpers';
@@ -44,7 +49,7 @@ import { ArchivedChatsModal } from '../modals/ArchivedChatsModal';
 import { QuotaHandoffBanner } from '../../chat/QuotaHandoffBanner';
 import { useThreadFailureBanner } from '../chat/ThreadErrorBanner';
 import { AgentAvatar } from '../../AgentAvatar';
-import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { translate, useMessages } from '../../../lib/i18n';
 import { agentShellHubMessages } from '../../../lib/i18n/messages/agentShellHub';
 import {
   invokeCommand,
@@ -124,15 +129,18 @@ export function sliceAgentTranscriptRows(
   return startIdx <= 0 ? transcriptRows : transcriptRows.slice(startIdx);
 }
 
-export interface AgentChatTab {
-  id: string;
-  title: string;
-  status?: string;
-  unread?: boolean;
-  running?: boolean;
-  routineId?: string | null;
-  placeCount?: number;
-  updatedAtUnixMs?: number;
+export type { AgentChatTab } from './AgentChatSwitcher';
+
+export interface AgentUnifiedHeaderConfig {
+  inspectorVisible: boolean;
+  needsYouCount: number;
+  sensitiveApprovalCount: number;
+  sensitiveModules: string[];
+  pendingSuggestionsCount: number;
+  currentRunningCount: number;
+  onToggleInspector: () => void;
+  onToggleEdit: () => void;
+  onOpenRooms?: () => void;
 }
 
 export interface AgentChatSurfaceProps {
@@ -152,11 +160,13 @@ export interface AgentChatSurfaceProps {
   draftEffort?: string | null;
   draftOrchestrator?: OrchestratorSelection | null;
   draftAgent?: string | null;
+  draftWorkspaceId?: string | null;
   activeThread: ExtendedChatThread | null;
   tabs: AgentChatTab[];
   selectedId: string | null;
   isDraft: boolean;
   inspectorVisible?: boolean;
+  unifiedHeader?: AgentUnifiedHeaderConfig;
   running: boolean;
   prompt: string;
   attachments: ChatAttachment[];
@@ -203,18 +213,6 @@ export interface AgentChatSurfaceProps {
     workspaceId?: string | null;
   }) => void;
   onApprovalDecision?(decision: ApprovalDecision, reqId: string): void;
-}
-
-function formatRelativeTime(timestamp?: number, locale?: AppLocale): string {
-  if (!timestamp) return translate(agentShellHubMessages, 'timeNow', undefined, locale);
-  const diffSec = Math.floor((Date.now() - timestamp) / 1000);
-  if (diffSec < 60) return translate(agentShellHubMessages, 'timeNow', undefined, locale);
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return translate(agentShellHubMessages, 'timeMinutesAgo', { count: diffMin }, locale);
-  const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return translate(agentShellHubMessages, 'timeHoursAgo', { count: diffHour }, locale);
-  const diffDays = Math.floor(diffHour / 24);
-  return translate(agentShellHubMessages, 'timeDaysAgo', { count: diffDays }, locale);
 }
 
 interface AgentTranscriptMotionProps {
@@ -288,6 +286,7 @@ const AgentTranscriptMotion: React.FC<AgentTranscriptMotionProps> = ({
 
 interface AgentChatTranscriptContentProps {
   threadId: string;
+  threadMode?: ExtendedChatThread['mode'];
   effectiveWsId: string | null;
   activeItems: ExtendedChatThread['items'];
   transcriptRows: ReturnType<typeof groupTranscriptRows>;
@@ -318,6 +317,7 @@ interface AgentChatTranscriptContentProps {
 
 const AgentChatTranscriptContent = React.memo(function AgentChatTranscriptContent({
   threadId,
+  threadMode,
   effectiveWsId,
   activeItems,
   transcriptRows,
@@ -459,6 +459,7 @@ const AgentChatTranscriptContent = React.memo(function AgentChatTranscriptConten
         <div className="chat-inline-approval-slot" data-testid="agent-inline-approval-slot">
           <ChatApprovalCard
             approval={inlineApproval}
+            threadMode={threadMode}
             variant="inline"
             placement={approvalPlacement}
             onChangePlacement={onChangeApprovalPlacement}
@@ -502,11 +503,13 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
   draftEffort,
   draftOrchestrator = null,
   draftAgent,
+  draftWorkspaceId,
   activeThread,
   tabs,
   selectedId,
   isDraft,
   inspectorVisible: inspectorVisibleProp,
+  unifiedHeader,
   running,
   prompt,
   attachments,
@@ -524,7 +527,6 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
   onRename,
   onArchive,
   onOpenArchived,
-  onReorder,
   onChangePrompt,
   onSend,
   onSendInitial,
@@ -542,8 +544,10 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
   onUpdateConfig,
   onApprovalDecision,
 }) => {
-  const { locale, t } = useMessages(agentShellHubMessages);
-  const effectiveWsId = activeThread?.workspaceId || workspaceId;
+  const { t } = useMessages(agentShellHubMessages);
+  const effectiveWsId = activeThread
+    ? (activeThread.workspaceId !== undefined ? activeThread.workspaceId : workspaceId)
+    : (draftWorkspaceId !== undefined ? draftWorkspaceId : workspaceId);
   const { failureBanner } = useThreadFailureBanner(activeThread, onSend);
   const currentWorkspace = workspaces?.find((w) => w.id === effectiveWsId);
   const effectiveWorkspaceName =
@@ -640,8 +644,6 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
   const transcriptRef = useRef<HTMLDivElement>(null);
   const contextReduceMotion = useReduceMotion();
   const reducedMotion = contextReduceMotion || prefersReducedMotion();
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editingTitle, setEditingTitle] = useState<string>('');
   const [archivedModalOpen, setArchivedModalOpen] = useState(false);
   const [dismissedReflectionNote, setDismissedReflectionNote] = useState<string | null>(null);
   const [dismissedOfferKeys, setDismissedOfferKeys] = useState<Set<string>>(() => new Set());
@@ -788,30 +790,33 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
     [attachments, commitQueuedRuns, editingQueuedId, onChangePrompt, onQueuePrompt, onSetAttachments, queuedRuns]
   );
 
-  // Tab dragging state
-  const [draggedTabId, setDraggedTabId] = useState<string | null>(null);
-  const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
-  const [dragInsertAfter, setDragInsertAfter] = useState<boolean>(false);
-
-  // Context menu state for tabs
-  const [contextMenu, setContextMenu] = useState<{
-    id: string;
-    title: string;
-    x: number;
-    y: number;
-  } | null>(null);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreBtnRef = useRef<HTMLButtonElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+  const autoSlotRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (contextMenu) {
-      const handleOutside = () => setContextMenu(null);
-      window.addEventListener('click', handleOutside);
-      window.addEventListener('contextmenu', handleOutside);
-      return () => {
-        window.removeEventListener('click', handleOutside);
-        window.removeEventListener('contextmenu', handleOutside);
-      };
-    }
-  }, [contextMenu]);
+    if (!moreOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMoreOpen(false);
+      }
+    };
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (moreMenuRef.current?.contains(target) || moreBtnRef.current?.contains(target)) {
+        return;
+      }
+      setMoreOpen(false);
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+    };
+  }, [moreOpen]);
 
   const atLiveEdgeRef = useRef(true);
   const [autoScrollPaused, setAutoScrollPaused] = useState(false);
@@ -943,9 +948,12 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
 
   useEffect(() => {
     const vs = voiceSessionStore.getSnapshot();
+    const canClaimThreadSurface =
+      vs.boundThreadId === effectiveThreadId ||
+      (!vs.boundThreadId && !vs.directorMode);
     if (
       (vs.phase === 'active' || vs.phase === 'starting') &&
-      (!vs.boundThreadId || vs.boundThreadId === effectiveThreadId)
+      canClaimThreadSurface
     ) {
       voiceSessionStore.setActiveSurface('thread');
     }
@@ -958,7 +966,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
         voiceSessionStore.setActiveSurface('orb');
       }
     };
-  }, [effectiveThreadId, voice.phase, voice.boundThreadId]);
+  }, [effectiveThreadId, voice.phase, voice.boundThreadId, voice.directorMode]);
 
   useEffect(() => {
     setVoiceTurns(voice.getThreadVoiceTurns(effectiveThreadId));
@@ -1110,7 +1118,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
   const isVoiceActiveOnAgent =
     (voice.phase === 'active' || voice.phase === 'starting') &&
     (voice.boundThreadId === effectiveThreadId ||
-      (voice.activeSurface === 'thread' && !voice.boundThreadId));
+      (voice.activeSurface === 'thread' && !voice.boundThreadId && !voice.directorMode));
 
   const voiceHeroState: 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'muted' = voice.micMuted
     ? 'muted'
@@ -1184,7 +1192,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
   const [detectedInspectorVisible, setDetectedInspectorVisible] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const widthOk = window.innerWidth >= 1120;
-    let savedOpen = window.innerWidth >= 1180;
+    let savedOpen = false;
     try {
       const saved = window.localStorage.getItem('kite:agent-inspector-open');
       if (saved === 'true') savedOpen = true;
@@ -1196,10 +1204,12 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
   });
 
   useEffect(() => {
-    if (inspectorVisibleProp !== undefined || typeof window === 'undefined') return;
+    if (inspectorVisibleProp !== undefined || unifiedHeader !== undefined || typeof window === 'undefined') {
+      return;
+    }
     const recompute = (overrideOpen?: boolean) => {
       const widthOk = window.innerWidth >= 1120;
-      let savedOpen = window.innerWidth >= 1180;
+      let savedOpen = false;
       if (typeof overrideOpen === 'boolean') {
         savedOpen = overrideOpen;
       } else {
@@ -1229,10 +1239,10 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('kite:agent-inspector-toggled', onToggled);
     };
-  }, [inspectorVisibleProp]);
+  }, [inspectorVisibleProp, unifiedHeader]);
 
   const effectiveInspectorVisible =
-    inspectorVisibleProp !== undefined ? inspectorVisibleProp : detectedInspectorVisible;
+    inspectorVisibleProp ?? unifiedHeader?.inspectorVisible ?? detectedInspectorVisible;
   const materializedTranscriptKeysRef = useRef<Map<string, string>>(new Map());
   useEffect(() => {
     const onMaterialized = (e: Event) => {
@@ -1414,263 +1424,294 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
     [],
   );
 
-  const handleStartRename = (id: string, currentTitle: string) => {
-    setEditingId(id);
-    setEditingTitle(currentTitle);
-  };
-
-  const handleSaveRename = (e: React.FormEvent, id: string) => {
-    e.preventDefault();
-    const trimmed = editingTitle.trim();
-    if (trimmed) {
-      onRename(id, trimmed);
-    }
-    setEditingId(null);
-  };
+  const isHeaderWorking = Boolean(running || (unifiedHeader && unifiedHeader.currentRunningCount > 0));
 
   return (
     <div className="_surface_85ff1_11 agent-chat-surface">
-      {/* Agent Chat Rail */}
-      <aside aria-label={t('chatHistoryAria', { name: agentName })} className="_rail_33zx5_27">
-        {tabs.length === 0 ? (
-          <p className="_empty_33zx5_631">{t('noChatsYet', { name: agentName })}</p>
-        ) : (
-          <nav aria-label={t('agentChatsAria', { name: agentName })} className="_list_33zx5_149">
-            <ul>
-              {tabs.map((tab) => {
-                const selected = tab.id === selectedId;
-                const isEditing = editingId === tab.id;
-                const isDragOver = dragOverTabId === tab.id;
+      {/* Unified 44px Header + Option A Chat Switcher */}
+      <header className="agent-pane__header agent-pane__header--unified">
+        <div className="agent-chat-header__left">
+          <AgentAvatar
+            id={agentId}
+            name={agentName}
+            avatar={agentAvatar}
+            size={unifiedHeader ? 26 : 24}
+            state={isHeaderWorking ? 'running' : 'idle'}
+            variant="avatar"
+            label={agentName}
+          />
+          {unifiedHeader ? (
+            <>
+              <span className="agent-pane__identity agent-chat-header__identity">
+                <h1>{agentName}</h1>
+              </span>
+              <span className="agent-chat-header__sep" aria-hidden="true">
+                ·
+              </span>
+            </>
+          ) : null}
 
-                const statusDotClass = tab.running
-                  ? '_dotRunning_33zx5_341'
-                  : tab.status === 'waiting'
-                  ? '_dotWaiting_33zx5_343'
-                  : tab.status === 'error' || tab.status === 'failed'
-                  ? '_dotFailed_33zx5_345'
-                  : null;
-
-                const isUnreadTab = !selected && !statusDotClass && Boolean(tab.unread);
-
-                const statusText = tab.running
-                  ? t('statusWorking')
-                  : tab.status === 'waiting'
-                  ? t('statusNeedsYou')
-                  : tab.status === 'error' || tab.status === 'failed'
-                  ? t('statusFailed')
-                  : isUnreadTab
-                  ? t('statusNewReply')
-                  : formatRelativeTime(tab.updatedAtUnixMs, locale);
-
-                const locationLabel = tab.placeCount && tab.placeCount > 1
-                  ? t('locationHomePlus', { count: tab.placeCount - 1 })
-                  : t('locationHome');
-
-                return (
-                  <li
-                    key={tab.id}
-                    className={`_row_33zx5_181${selected ? ' _selected_33zx5_211' : ''}${
-                      isDragOver ? (dragInsertAfter ? ' _dropAfter_33zx5' : ' _dropBefore_33zx5') : ''
-                    }`}
-                    draggable={!isEditing}
-                    onDragStart={(e) => {
-                      e.dataTransfer.setData('text/plain', tab.id);
-                      setDraggedTabId(tab.id);
-                    }}
-                    onDragEnd={() => {
-                      setDraggedTabId(null);
-                      setDragOverTabId(null);
-                    }}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      if (draggedTabId && draggedTabId !== tab.id) {
-                        const rect = e.currentTarget.getBoundingClientRect();
-                        const after = e.clientY > rect.top + rect.height / 2;
-                        setDragOverTabId(tab.id);
-                        setDragInsertAfter(after);
-                      }
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      if (draggedTabId && draggedTabId !== tab.id && onReorder) {
-                        onReorder(draggedTabId, tab.id, dragInsertAfter);
-                      }
-                      setDraggedTabId(null);
-                      setDragOverTabId(null);
-                    }}
-                  >
-                    {isEditing ? (
-                      <form
-                        className="_renameForm_33zx5_533"
-                        onSubmit={(e) => handleSaveRename(e, tab.id)}
-                      >
-                        <label className="_renameLabel_33zx5_553">
-                          <span className="_srOnly_33zx5_649">{t('chatTitleLabel')}</span>
-                          <input
-                            autoFocus
-                            maxLength={1024}
-                            value={editingTitle}
-                            onChange={(e) => setEditingTitle(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Escape') setEditingId(null);
-                            }}
-                          />
-                        </label>
-                        <button
-                          type="submit"
-                          aria-label={t('saveChatTitleAria')}
-                          className="_renameAction_33zx5_585"
-                          disabled={!editingTitle.trim()}
-                        >
-                          <CheckIcon size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={t('cancelChatRenameAria')}
-                          className="_renameAction_33zx5_585"
-                          onClick={() => setEditingId(null)}
-                        >
-                          <CloseIcon size={13} />
-                        </button>
-                      </form>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          className="_selectButton_33zx5_229"
-                          aria-current={selected ? 'page' : undefined}
-                          onClick={() => onSelect(tab.id)}
-                          onDoubleClick={() => handleStartRename(tab.id, tab.title)}
-                          onContextMenu={(e) => {
-                            e.preventDefault();
-                            setContextMenu({
-                              id: tab.id,
-                              title: tab.title,
-                              x: e.clientX,
-                              y: e.clientY,
-                            });
-                          }}
-                          title={`${tab.title} · ${locationLabel} · ${statusText}`}
-                        >
-                          {statusDotClass ? (
-                            <i aria-hidden="true" className={statusDotClass} />
-                          ) : isUnreadTab ? (
-                            <i
-                              aria-hidden="true"
-                              className="agent-chat-tab__dot-unread"
-                              data-testid={`agent-tab-unread-dot-${tab.id}`}
-                            />
-                          ) : null}
-                          <span className="_title_33zx5_289">{tab.title || t('newChatTitle')}</span>
-                          <span className="_meta_33zx5_411">
-                            <span className="_location_33zx5_435">{locationLabel}</span>
-                            {tab.routineId ? (
-                              <span
-                                className="_scheduled_33zx5_437"
-                                aria-label={t('scheduledLabel')}
-                                role="img"
-                                title={t('scheduledLabel')}
-                                style={{ display: 'inline-flex', alignItems: 'center', marginLeft: 4 }}
-                              >
-                                <CalendarIcon size={11} strokeWidth={2} />
-                              </span>
-                            ) : null}
-                            <span className="_status_33zx5_439">{statusText}</span>
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          className="_closeButton_33zx5_467"
-                          aria-label={t('archiveTabTitle', { title: tab.title })}
-                          title={t('archiveTabTitle', { title: tab.title })}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onArchive(tab.id);
-                          }}
-                        >
-                          <CloseIcon size={11} strokeWidth={2.5} />
-                        </button>
-                      </>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          </nav>
-        )}
-
-        {/* Rail bottom actions: New chat and Archived chats */}
-        <button
-          type="button"
-          className="_newButton_33zx5_83"
-          aria-label={t('newChatWithAgent', { name: agentName })}
-          title={t('newChatWithAgent', { name: agentName })}
-          onClick={onNew}
-        >
-          <PlusIcon size={13} strokeWidth={2.5} />
-        </button>
-
-        <button
-          type="button"
-          className="_newButton_33zx5_83"
-          aria-label={t('archivedChatsWithAgent', { name: agentName })}
-          title={t('archivedChatsTitle')}
-          onClick={() => {
-            if (onOpenArchived) onOpenArchived();
-            else setArchivedModalOpen(true);
-          }}
-        >
-          <ArchiveIcon size={12} />
-        </button>
-
-        <div className="agent-rail__trailing">
-          {activeThread?.id && (
-            <button
-              type="button"
-              className="agent-chat-open-thread-btn"
-              title={t('openInThreadTitle')}
-              aria-label={t('openInThreadAria')}
-              onClick={() => {
-                window.dispatchEvent(
-                  new CustomEvent('kite:select-thread', {
-                    detail: { threadId: activeThread.id, mode: 'chat' },
-                  })
-                );
-              }}
-            >
-              {t('openInThreadLabel')}
-            </button>
-          )}
-          <AgentAutoPilot
-            surface="thread"
-            profile={{ id: agentId, name: agentName, engine: effectiveProvider }}
-            threadId={activeThread?.id ?? null}
-            workspaceId={effectiveWsId ?? null}
-            threadRunning={running}
-            threadItems={timelineItems}
-            onSubmitThreadPrompt={async (nextPrompt) => {
-              if (activeThread?.id) {
-                try {
-                  await invokeCommand('start_agent_chat_turn', {
-                    threadId: activeThread.id,
-                    agentId,
-                    prompt: nextPrompt,
-                    attachments: [],
-                  });
-                } catch {
-                  onChangePrompt(nextPrompt);
-                  onSend();
-                }
-              } else if (onSendInitial) {
-                onSendInitial(nextPrompt);
-              } else {
-                onChangePrompt(nextPrompt);
-                onSend();
-              }
+          <AgentChatSwitcher
+            agentName={agentName}
+            tabs={tabs}
+            selectedId={selectedId}
+            onSelect={onSelect}
+            onNew={onNew}
+            onRename={onRename}
+            onArchive={onArchive}
+            onOpenArchived={() => {
+              if (onOpenArchived) onOpenArchived();
+              else setArchivedModalOpen(true);
             }}
           />
+
+          <button
+            type="button"
+            className="agent-chat-header__new-btn"
+            data-testid="agent-new-chat-btn"
+            aria-label={t('newChatWithAgent', { name: agentName })}
+            title={t('newChatWithAgent', { name: agentName })}
+            onClick={onNew}
+          >
+            <PlusIcon size={13} strokeWidth={2.5} />
+          </button>
         </div>
-      </aside>
+
+        <div className="agent-chat-header__right">
+          {unifiedHeader && unifiedHeader.currentRunningCount > 0 ? (
+            <span className="running-pill running-pill--live">
+              <i />
+              {t('workingCount', { count: unifiedHeader.currentRunningCount })}
+            </span>
+          ) : null}
+
+          <div className="agent-chat-header__more-wrap">
+            <div ref={autoSlotRef} className="agent-chat-header__auto-slot">
+              <AgentAutoPilot
+                surface="thread"
+                profile={{ id: agentId, name: agentName, engine: effectiveProvider }}
+                threadId={activeThread?.id ?? null}
+                workspaceId={effectiveWsId ?? null}
+                threadRunning={running}
+                threadItems={timelineItems}
+                onSubmitThreadPrompt={async (nextPrompt) => {
+                  if (activeThread?.id) {
+                    try {
+                      await invokeCommand('start_agent_chat_turn', {
+                        threadId: activeThread.id,
+                        agentId,
+                        prompt: nextPrompt,
+                        attachments: [],
+                      });
+                    } catch {
+                      onChangePrompt(nextPrompt);
+                      onSend();
+                    }
+                  } else if (onSendInitial) {
+                    onSendInitial(nextPrompt);
+                  } else {
+                    onChangePrompt(nextPrompt);
+                    onSend();
+                  }
+                }}
+              />
+            </div>
+
+            <button
+              ref={moreBtnRef}
+              type="button"
+              className={`agent-chat-header__icon-btn${
+                moreOpen ? ' agent-chat-header__icon-btn--active' : ''
+              }`}
+              data-testid="agent-chat-more-btn"
+              aria-label={t('moreActionsAria')}
+              title={t('moreActionsAria')}
+              aria-haspopup="menu"
+              aria-expanded={moreOpen}
+              onClick={() => setMoreOpen((prev) => !prev)}
+            >
+              <MoreHorizontal size={15} aria-hidden="true" />
+            </button>
+
+            {moreOpen ? (
+              <div
+                ref={moreMenuRef}
+                role="menu"
+                className="agent-chat-more__menu"
+                data-testid="agent-chat-more-menu"
+                aria-label={t('moreActionsAria')}
+              >
+                {activeThread?.id ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="agent-chat-more__item"
+                    data-testid="agent-chat-more-open-thread"
+                    title={t('openInThreadTitle')}
+                    aria-label={t('openInThreadAria')}
+                    onClick={() => {
+                      setMoreOpen(false);
+                      window.dispatchEvent(
+                        new CustomEvent('kite:select-thread', {
+                          detail: { threadId: activeThread.id, mode: 'chat' },
+                        })
+                      );
+                    }}
+                  >
+                    <ArrowUpRight size={13} aria-hidden="true" />
+                    <span>{t('openInThreadLabel')}</span>
+                  </button>
+                ) : null}
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="agent-chat-more__item"
+                  data-testid="agent-chat-more-archived"
+                  aria-label={t('archivedChatsWithAgent', { name: agentName })}
+                  title={t('archivedChatsTitle')}
+                  onClick={() => {
+                    setMoreOpen(false);
+                    if (onOpenArchived) onOpenArchived();
+                    else setArchivedModalOpen(true);
+                  }}
+                >
+                  <ArchiveIcon size={13} />
+                  <span>{t('archivedChatsTitle')}</span>
+                </button>
+
+                {unifiedHeader?.onOpenRooms ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="agent-chat-more__item"
+                    data-testid="agent-chat-more-rooms"
+                    aria-label={t('openAgentRoomsAria')}
+                    title={t('openAgentRoomsTitle')}
+                    onClick={() => {
+                      setMoreOpen(false);
+                      unifiedHeader.onOpenRooms?.();
+                    }}
+                  >
+                    <MessagesSquare size={13} aria-hidden="true" />
+                    <span>{t('rooms')}</span>
+                  </button>
+                ) : null}
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="agent-chat-more__item"
+                  data-testid="agent-chat-more-auto"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    const trigger = autoSlotRef.current?.querySelector<HTMLButtonElement>(
+                      '.agent-auto__trigger, .agent-auto__capsule'
+                    );
+                    trigger?.click();
+                  }}
+                >
+                  <Sparkles size={13} aria-hidden="true" />
+                  <span>{t('autoModeItemLabel')}</span>
+                </button>
+              </div>
+            ) : null}
+          </div>
+
+          {unifiedHeader ? (
+            <>
+              <button
+                type="button"
+                className={`agent-header-btn${
+                  unifiedHeader.inspectorVisible ? ' agent-header-btn--active' : ''
+                } agent-pane__inspector-toggle`}
+                aria-label={t('toggleInspectorAria')}
+                aria-pressed={unifiedHeader.inspectorVisible}
+                title={
+                  unifiedHeader.inspectorVisible
+                    ? t('hideControlPanelTitle')
+                    : t('showControlPanelTitle')
+                }
+                onClick={unifiedHeader.onToggleInspector}
+              >
+                <Inbox size={13} aria-hidden="true" />
+                <span>{t('inspectorLabel')}</span>
+                {unifiedHeader.needsYouCount > 0 || unifiedHeader.sensitiveApprovalCount > 0 ? (
+                  <span
+                    className={`agent-header-btn__count${
+                      unifiedHeader.sensitiveApprovalCount > 0
+                        ? ' agent-header-btn__count--sensitive'
+                        : ''
+                    }`}
+                    data-testid="agent-inspector-approval-count"
+                    aria-label={
+                      unifiedHeader.sensitiveApprovalCount > 0
+                        ? unifiedHeader.sensitiveModules.length > 0
+                          ? t(
+                              unifiedHeader.sensitiveApprovalCount === 1
+                                ? 'sensitiveApprovalOneWithModules'
+                                : 'sensitiveApprovalManyWithModules',
+                              {
+                                count: unifiedHeader.sensitiveApprovalCount,
+                                modules: unifiedHeader.sensitiveModules.join(', '),
+                              }
+                            )
+                          : t(
+                              unifiedHeader.sensitiveApprovalCount === 1
+                                ? 'sensitiveApprovalOne'
+                                : 'sensitiveApprovalMany',
+                              { count: unifiedHeader.sensitiveApprovalCount }
+                            )
+                        : t(
+                            unifiedHeader.needsYouCount === 1
+                              ? 'itemsNeedYouOne'
+                              : 'itemsNeedYouMany',
+                            { count: unifiedHeader.needsYouCount }
+                          )
+                    }
+                  >
+                    <span
+                      className={`agent-header-btn__dot${
+                        unifiedHeader.sensitiveApprovalCount > 0
+                          ? ' agent-header-btn__dot--sensitive'
+                          : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {unifiedHeader.sensitiveApprovalCount > 0
+                        ? unifiedHeader.sensitiveApprovalCount
+                        : unifiedHeader.needsYouCount}
+                    </span>
+                  </span>
+                ) : unifiedHeader.pendingSuggestionsCount > 0 ? (
+                  <span
+                    className="agent-header-btn__dot"
+                    aria-label={t(
+                      unifiedHeader.pendingSuggestionsCount === 1
+                        ? 'pendingProposalOne'
+                        : 'pendingProposalMany',
+                      { count: unifiedHeader.pendingSuggestionsCount }
+                    )}
+                  />
+                ) : null}
+              </button>
+
+              <button
+                type="button"
+                className="agent-edit-toggle agent-pane__edit"
+                onClick={unifiedHeader.onToggleEdit}
+                aria-label={t('editAgentAria')}
+                aria-pressed={false}
+                title={t('editAgentTitle')}
+              >
+                <Settings size={13} aria-hidden="true" />
+                <span>{t('configureLabel')}</span>
+              </button>
+            </>
+          ) : null}
+        </div>
+      </header>
 
       {/* Main agent chat body */}
       <section
@@ -1717,6 +1758,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                 >
                   <AgentChatTranscriptContent
                     threadId={effectiveThreadId}
+                    threadMode={activeThread?.mode}
                     effectiveWsId={effectiveWsId ?? null}
                     activeItems={timelineItems}
                     transcriptRows={displayedTranscriptRows}
@@ -1840,10 +1882,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
             {session && <SessionLifecycleBar projection={session} />}
             {failureBanner}
 
-            <BackgroundTasksPill
-              threadId={effectiveThreadId}
-              subagentRuns={activeThread?.subagentRuns}
-            />
+            <BackgroundTasksPill threadId={effectiveThreadId} />
 
             <QueuedRunsControl
               rows={queuedRuns}
@@ -2005,40 +2044,6 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
         </div>
       </section>
 
-      {/* Context Menu for rail tabs */}
-      {contextMenu &&
-        createPortal(
-          <div
-            className="chat-context-menu"
-            style={{
-              position: 'fixed',
-              top: `${contextMenu.y}px`,
-              left: `${contextMenu.x}px`,
-              zIndex: 9999,
-            }}
-          >
-            <div
-              className="chat-context-menu-item"
-              onClick={() => {
-                handleStartRename(contextMenu.id, contextMenu.title);
-                setContextMenu(null);
-              }}
-            >
-              {t('contextMenuRename')}
-            </div>
-            <div
-              className="chat-context-menu-item chat-context-menu-item--danger"
-              onClick={() => {
-                onArchive(contextMenu.id);
-                setContextMenu(null);
-              }}
-            >
-              {t('contextMenuArchive')}
-            </div>
-          </div>,
-          document.querySelector('.app-frame--scaled') ?? document.body
-        )}
-
       {/* Archived Chats Modal for this Agent */}
       <ArchivedChatsModal
         isOpen={archivedModalOpen}
@@ -2059,48 +2064,3 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
 
 // Backwards-compatible export for AgentChatShell
 export const AgentChatShell = AgentChatSurface;
-export const AgentChatRail: React.FC<{
-  agentName: string;
-  tabs: AgentChatTab[];
-  selectedId: string | null;
-  onNew: () => void;
-  onSelect: (id: string) => void;
-}> = ({ agentName, tabs, selectedId, onNew, onSelect }) => {
-  const { t } = useMessages(agentShellHubMessages);
-  return (
-    <aside aria-label={t('chatHistoryAria', { name: agentName })} className="_rail_33zx5_27">
-      {tabs.length === 0 ? (
-        <p className="_empty_33zx5_631">{t('noChatsYet', { name: agentName })}</p>
-      ) : (
-        <nav aria-label={t('agentChatsAria', { name: agentName })} className="_list_33zx5_149">
-          <ul>
-            {tabs.map((tab) => {
-              const selected = tab.id === selectedId;
-              return (
-                <li key={tab.id} className={selected ? '_row_33zx5_181 _selected_33zx5_211' : '_row_33zx5_181'}>
-                  <button
-                    type="button"
-                    className="_selectButton_33zx5_229"
-                    aria-current={selected ? 'page' : undefined}
-                    onClick={() => onSelect(tab.id)}
-                  >
-                    <span className="_title_33zx5_289">{tab.title || t('newChatTitleShort')}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </nav>
-      )}
-      <button
-        type="button"
-        className="_newButton_33zx5_83"
-        aria-label={t('newChatWithAgent', { name: agentName })}
-        title={t('newChatTitleShort')}
-        onClick={onNew}
-      >
-        <PlusIcon size={13} strokeWidth={2.5} />
-      </button>
-    </aside>
-  );
-};

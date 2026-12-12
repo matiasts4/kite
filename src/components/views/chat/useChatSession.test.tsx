@@ -2249,6 +2249,130 @@ describe('useChatSession split view', () => {
     expect(releasedAttachments.some((r) => r.resourceId === 'att-keep-1')).toBe(false);
   });
 
+  it('preserves typed unsent ephemeral draft prompt, attachments, and config across conversation switches and restores it on New Chat', async () => {
+    const releasedAttachments: Array<{ threadId: string; resourceId: string }> = [];
+    const existingThread = {
+      id: 't-existing-preserve',
+      title: 'Existing Conversation',
+      provider: 'claude',
+      mode: 'acceptEdits',
+      status: 'idle',
+      workspaceId: 'ws-1',
+      items: [{ id: 'u1', kind: 'user', text: 'Existing question' }],
+      pinned: false,
+      createdAtUnixMs: 1000,
+      updatedAtUnixMs: 1000,
+    };
+
+    vi.mocked(invokeCommand).mockImplementation(async (cmd, args) => {
+      const params = (args ?? {}) as Record<string, unknown>;
+      if (cmd === 'list_chat_summaries') {
+        return {
+          summaries: [
+            {
+              id: existingThread.id,
+              title: existingThread.title,
+              provider: existingThread.provider,
+              mode: existingThread.mode,
+              status: existingThread.status,
+              workspaceId: existingThread.workspaceId,
+              hasContent: true,
+              pinned: false,
+              createdAtUnixMs: existingThread.createdAtUnixMs,
+              updatedAtUnixMs: existingThread.updatedAtUnixMs,
+            },
+          ],
+        };
+      }
+      if (cmd === 'load_chat_thread') {
+        return params.threadId === existingThread.id ? existingThread : null;
+      }
+      if (cmd === 'load_thread_grid') {
+        return { grid: { threadIds: ['t-existing-preserve'], focusedThreadId: 't-existing-preserve' } };
+      }
+      if (cmd === 'list_live_chat_runs') return [];
+      if (cmd === 'list_chat_provider_models') return { models: [] };
+      if (cmd === 'list_provider_agents') return { agents: [] };
+      if (cmd === 'release_chat_attachment') {
+        releasedAttachments.push({
+          threadId: String(params.threadId ?? ''),
+          resourceId: String(params.resourceId ?? ''),
+        });
+        return { ok: true };
+      }
+      return null;
+    });
+
+    const { result } = renderHook(() =>
+      useChatSession({
+        workspaceId: null,
+        threadId: null,
+        agents: [],
+        ownsNewThreadRequests: true,
+      })
+    );
+
+    await waitFor(() => {
+      expect(result.current.focusedThreadId).toBe('t-existing-preserve');
+    });
+
+    // 1. Open New Chat (global scope), type a prompt, stage an attachment, and customize mode
+    let typedDraftId = '';
+    await act(async () => {
+      typedDraftId = (await result.current.handleCreateNewThread(null)) || '';
+    });
+    expect(typedDraftId.startsWith('draft-')).toBe(true);
+
+    act(() => {
+      result.current.setPromptMap((prev) => ({
+        ...prev,
+        [typedDraftId]: 'Investigate sidebar draft preservation',
+      }));
+      result.current.writeAttachments(typedDraftId, [
+        { resourceId: 'att-typed-1', displayName: 'notes.md', isDirectory: false, byteSize: 64, path: 'C:/tmp/notes.md' },
+      ]);
+    });
+    await act(async () => {
+      await result.current.handleUpdateConfig(typedDraftId, { mode: 'readOnly', plan: true });
+    });
+
+    // 2. Switch to an existing conversation WITHOUT sending -> typed draft remains parked in memory (zero sidebar pollution)
+    await act(async () => {
+      await result.current.handleLoadThread('t-existing-preserve');
+    });
+    expect(result.current.focusedThreadId).toBe('t-existing-preserve');
+    expect(result.current.promptMap[typedDraftId]).toBe('Investigate sidebar draft preservation');
+    expect(result.current.threadsMap[typedDraftId]).toBeDefined();
+    expect(releasedAttachments).toHaveLength(0);
+    expect(result.current.knownThreadsList.some((t) => t.id === typedDraftId)).toBe(false);
+
+    // 3. Click New Chat (+) again -> restores the SAME parked draft with typed prompt, attachment, and plan mode intact
+    let restoredDraftId = '';
+    await act(async () => {
+      restoredDraftId = (await result.current.handleCreateNewThread(null)) || '';
+    });
+    expect(restoredDraftId).toBe(typedDraftId);
+    expect(result.current.focusedThreadId).toBe(typedDraftId);
+    expect(result.current.promptMap[typedDraftId]).toBe('Investigate sidebar draft preservation');
+    expect(result.current.attachmentsMap[typedDraftId]).toHaveLength(1);
+    expect(result.current.threadsMap[typedDraftId]?.plan).toBe(true);
+
+    // 4. Clearing the typed text and switching away discards the now-empty draft and releases its attachment
+    act(() => {
+      result.current.setPromptMap((prev) => ({ ...prev, [typedDraftId]: '   ' }));
+    });
+    await act(async () => {
+      await result.current.handleLoadThread('t-existing-preserve');
+    });
+    await waitFor(() => {
+      expect(result.current.threadsMap[typedDraftId]).toBeUndefined();
+    });
+    expect(releasedAttachments).toContainEqual({
+      threadId: typedDraftId,
+      resourceId: 'att-typed-1',
+    });
+  });
+
   it('tracks regeneratingThreadIds, recentlyUpdatedTitleIds, titleOrigin, and fallback toast in handleRegenerateThreadTitle', async () => {
     let persistedThread = {
       id: 't-regen-1',
@@ -2546,5 +2670,205 @@ describe('useChatSession split view', () => {
     window.removeEventListener('kite:mark-thread-read', onMarkRead);
     window.removeEventListener('kite:threads-changed', threadsChangedSpy);
     window.removeEventListener('kite:session-thread-touched', onTouched);
+  });
+
+  it('refreshes live runs immediately when switching to a running thread or receiving running kite:threads-changed', async () => {
+    let runningSummary = {
+      id: 't-dispatched-run',
+      title: 'Count tests in repo',
+      provider: 'antigravity',
+      model: 'gemini-4-hydrogen',
+      mode: 'fullAccess',
+      status: 'idle' as const,
+      items: [{ id: 'u1', kind: 'user' as const, text: 'Initial prompt' }],
+    };
+
+    const switchedRunningThread = {
+      id: 't-new-launched',
+      title: 'Count exact tests',
+      provider: 'antigravity',
+      model: 'gemini-4-hydrogen',
+      mode: 'fullAccess',
+      status: 'running' as const,
+      items: [
+        { id: 'u-launch', kind: 'user' as const, text: 'Tell me the exact number of tests.' },
+        { id: 'a-launch', kind: 'assistant' as const, text: '', streaming: true },
+      ],
+    };
+
+    let liveRunsFetchCount = 0;
+    let liveRunsPayload: Array<{ threadId: string; runId: string; nextSequence: number }> = [];
+    const pollRunIds: string[] = [];
+
+    vi.mocked(invokeCommand).mockImplementation(async (cmd, args) => {
+      const params = (args ?? {}) as Record<string, any>;
+      if (cmd === 'list_chat_summaries') {
+        return { summaries: [runningSummary, switchedRunningThread] };
+      }
+      if (cmd === 'load_thread_grid') {
+        return { grid: { threadIds: ['t-dispatched-run'], focusedThreadId: 't-dispatched-run' } };
+      }
+      if (cmd === 'load_chat_thread') {
+        if (params.threadId === 't-new-launched') {
+          return switchedRunningThread;
+        }
+        return runningSummary;
+      }
+      if (cmd === 'list_live_chat_runs') {
+        liveRunsFetchCount += 1;
+        return liveRunsPayload;
+      }
+      if (cmd === 'read_chat_turn_updates') {
+        pollRunIds.push(String(params.runId ?? ''));
+        return { events: [], finished: true, nextSequence: 1 };
+      }
+      if (cmd === 'list_chat_provider_models') return { models: [] };
+      if (cmd === 'list_provider_agents') return { agents: [] };
+      return null;
+    });
+
+    const { result } = renderHook(() =>
+      useChatSession({
+        workspaceId: 'ws-1',
+        agentId: null,
+        threadId: null,
+        agents: [],
+        ownsNewThreadRequests: true,
+      })
+    );
+
+    await waitFor(() => {
+      expect(result.current.isLoadingInitial).toBe(false);
+    });
+
+    const baselineFetches = liveRunsFetchCount;
+    runningSummary = {
+      ...runningSummary,
+      status: 'running' as any,
+      items: [...runningSummary.items, { id: 'u2', kind: 'user' as const, text: 'External dispatch prompt' }],
+    };
+    liveRunsPayload = [{ threadId: 't-dispatched-run', runId: 'run-ext-1', nextSequence: 0 }];
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('kite:threads-changed'));
+    });
+
+    await waitFor(() => {
+      expect(liveRunsFetchCount).toBeGreaterThan(baselineFetches);
+      expect(pollRunIds).toContain('run-ext-1');
+    });
+
+    const afterEventFetches = liveRunsFetchCount;
+    liveRunsPayload = [{ threadId: 't-new-launched', runId: 'run-ext-2', nextSequence: 0 }];
+
+    await act(async () => {
+      await result.current.handleLoadThread('t-new-launched');
+    });
+
+    await waitFor(() => {
+      expect(liveRunsFetchCount).toBeGreaterThan(afterEventFetches);
+      expect(pollRunIds).toContain('run-ext-2');
+    });
+  });
+
+  it('forwards handleDraftConfigChange({ workspaceId }) on home start and resets/syncs draft workspace across agentId or workspaceId changes', async () => {
+    let createdReq: any = null;
+    vi.mocked(invokeCommand).mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd === 'list_chat_summaries') return [];
+      if (cmd === 'list_active_chat_runs') return [];
+      if (cmd === 'create_agent_chat') {
+        createdReq = args;
+        return {
+          id: 't-draft-ws',
+          profileId: args?.agentId,
+          provider: 'antigravity',
+          mode: args?.mode || 'fullAccess',
+          workspaceId: args?.workspaceId ?? null,
+          items: [],
+          status: 'idle',
+        };
+      }
+      if (cmd === 'start_agent_chat_turn') {
+        return {
+          schemaVersion: 1,
+          runId: 'run-ws-1',
+          thread: {
+            id: 't-draft-ws',
+            profileId: args?.agentId,
+            provider: 'antigravity',
+            mode: 'fullAccess',
+            workspaceId: createdReq?.workspaceId ?? null,
+            items: [{ id: 'u1', kind: 'user', text: args?.prompt }],
+            status: 'idle',
+          },
+        };
+      }
+      if (cmd === 'list_chat_provider_models') return { models: [] };
+      if (cmd === 'list_provider_agents') return { agents: [] };
+      return null;
+    });
+
+    const agents: AgentProfile[] = [
+      {
+        id: 'agent-a',
+        name: 'Agent A',
+        engine: 'antigravity',
+        purpose: 'A',
+        avatar: null,
+        createdAtUnixMs: 1,
+        pinned: false,
+        order: 0,
+      },
+      {
+        id: 'agent-b',
+        name: 'Agent B',
+        engine: 'antigravity',
+        purpose: 'B',
+        avatar: null,
+        createdAtUnixMs: 2,
+        pinned: false,
+        order: 1,
+      },
+    ];
+
+    const { result, rerender } = renderHook(
+      (props: { agentId: string; workspaceId: string | null }) =>
+        useChatSession({
+          agentId: props.agentId,
+          agentEngine: 'antigravity',
+          agents,
+          workspaceId: props.workspaceId,
+          ownsNewThreadRequests: true,
+        }),
+      { initialProps: { agentId: 'agent-a', workspaceId: 'ws-crm' as string | null } }
+    );
+
+    expect(result.current.draftConfig.workspaceId).toBe('ws-crm');
+
+    // Updating workspaceId prop for the same agent syncs draftConfig.workspaceId
+    rerender({ agentId: 'agent-a', workspaceId: 'ws-kite' });
+    await waitFor(() => {
+      expect(result.current.draftConfig.workspaceId).toBe('ws-kite');
+    });
+
+    // Explicit draft override wins when starting a thread from Home
+    act(() => {
+      result.current.handleDraftConfigChange({ workspaceId: 'ws-override' });
+    });
+    expect(result.current.draftConfig.workspaceId).toBe('ws-override');
+
+    await act(async () => {
+      await result.current.handleStartThreadFromHome('Launch in override workspace');
+    });
+    expect(createdReq).toMatchObject({
+      agentId: 'agent-a',
+      workspaceId: 'ws-override',
+    });
+
+    // Switching agents resets draftConfig.workspaceId to the new agent's workspaceId
+    rerender({ agentId: 'agent-b', workspaceId: 'ws-kite' });
+    await waitFor(() => {
+      expect(result.current.draftConfig.workspaceId).toBe('ws-kite');
+    });
   });
 });

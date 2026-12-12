@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { FileText, Map as MapIcon, Play, RefreshCw } from 'lucide-react';
+import { FileText, Map as MapIcon, Play, RefreshCw, Sparkles } from 'lucide-react';
+import { draftCampaignFromRoadmap } from '../../../lib/ipc/agentCampaigns';
 import type { RoadmapLinkedOddDto, RoadmapModuleDto } from '../../../lib/ipc/projectRoadmap';
 import {
   PROJECT_ROADMAP_SELECT_TAB_EVENT,
@@ -58,7 +59,9 @@ export const ProjectRoadmapPanel: React.FC<ProjectRoadmapPanelProps> = ({
     () => consumePendingProjectRoadmapTab() ?? initialTab
   );
   const [expandedModules, setExpandedModules] = useState<Record<string, boolean>>({});
-  const [feedback, setFeedback] = useState<{ key: string; kind: 'inserted' | 'copied' } | null>(null);
+  const [feedback, setFeedback] = useState<{ key: string; kind: 'inserted' | 'copied' | 'campaign' } | null>(null);
+  const [draftingSlug, setDraftingSlug] = useState<string | null>(null);
+  const [campaignError, setCampaignError] = useState<string | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tabIdPrefix = useId();
 
@@ -124,6 +127,35 @@ export const ProjectRoadmapPanel: React.FC<ProjectRoadmapPanelProps> = ({
       timerRef.current = null;
     }, FEEDBACK_MS);
   }, [onInsertPrompt]);
+
+  const handleCreateCampaign = useCallback(async (mod: RoadmapModuleDto) => {
+    if (draftingSlug) return;
+    setDraftingSlug(mod.slug);
+    setCampaignError(null);
+    try {
+      const res = await draftCampaignFromRoadmap({
+        workspaceId: workspaceId ?? null,
+        moduleSlug: mod.slug,
+        requestApproval: false,
+      });
+      const nextKey = `campaign:${mod.slug}`;
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+      setFeedback({ key: nextKey, kind: 'campaign' });
+      timerRef.current = setTimeout(() => {
+        setFeedback((curr) => (curr?.key === nextKey ? null : curr));
+        timerRef.current = null;
+      }, FEEDBACK_MS);
+      if (typeof window !== 'undefined' && res?.campaign?.id) {
+        window.dispatchEvent(
+          new CustomEvent('kite:open-campaigns', { detail: { campaignId: res.campaign.id } })
+        );
+      }
+    } catch {
+      setCampaignError(t('prmCampaignDraftError'));
+    } finally {
+      setDraftingSlug(null);
+    }
+  }, [draftingSlug, t, workspaceId]);
 
   const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
     if (event.key === 'ArrowRight') {
@@ -275,12 +307,14 @@ export const ProjectRoadmapPanel: React.FC<ProjectRoadmapPanelProps> = ({
               )}
             </section>
 
-            {error && (
+            {(error || campaignError) && (
               <div className="prm-error" role="alert" data-testid="project-roadmap-error">
-                <span>{error}</span>
-                <button type="button" className="prm-action-btn" onClick={() => void refresh()} disabled={loading}>
-                  {t('commonRetry')}
-                </button>
+                <span>{error ?? campaignError}</span>
+                {error && (
+                  <button type="button" className="prm-action-btn" onClick={() => void refresh()} disabled={loading}>
+                    {t('commonRetry')}
+                  </button>
+                )}
               </div>
             )}
 
@@ -336,10 +370,32 @@ export const ProjectRoadmapPanel: React.FC<ProjectRoadmapPanelProps> = ({
                           })
                         : ''}
                     </span>
-                    <button type="button" className="prm-action-btn" aria-expanded={isExpanded} onClick={() => handleToggleModule(mod.slug, isExpanded)}>
-                      <Icon name={isExpanded ? 'chevron-down' : 'chevron-right'} size="xs" />
-                      <span>{isExpanded ? t('prmHideDetail') : t('prmViewDetail')}</span>
-                    </button>
+                    <div className="prm-odd-row__actions">
+                      {statusKey !== 'completed' && (
+                        <button
+                          type="button"
+                          className={`prm-action-btn prm-action-btn--pill ${feedback?.key === `campaign:${mod.slug}` ? 'prm-action-btn--done' : ''}`}
+                          data-testid={`roadmap-create-campaign-${mod.slug}`}
+                          disabled={draftingSlug === mod.slug}
+                          onClick={() => void handleCreateCampaign(mod)}
+                        >
+                          {feedback?.key === `campaign:${mod.slug}` ? (
+                            <Icon name="check" size="xs" />
+                          ) : (
+                            <Icon icon={Sparkles} size="xs" />
+                          )}
+                          <span>
+                            {feedback?.key === `campaign:${mod.slug}`
+                              ? t('prmCampaignDrafted')
+                              : t('prmLaunchCampaign')}
+                          </span>
+                        </button>
+                      )}
+                      <button type="button" className="prm-action-btn" aria-expanded={isExpanded} onClick={() => handleToggleModule(mod.slug, isExpanded)}>
+                        <Icon name={isExpanded ? 'chevron-down' : 'chevron-right'} size="xs" />
+                        <span>{isExpanded ? t('prmHideDetail') : t('prmViewDetail')}</span>
+                      </button>
+                    </div>
                   </div>
 
                   {isExpanded && (

@@ -35,6 +35,18 @@ const ROUTINE_TICK_INTERVAL_SECS: u64 = 20;
 const SESSION_OPEN_MIN_COOLDOWN_MS: i64 = 4 * MS_PER_HOUR;
 const MAX_LINKED_SKILL_REFS: usize = 12;
 const MAX_LINKED_SKILLS_PROMPT_CHARS: usize = 24_000;
+pub const MAX_NOTEPAD_KEY_BYTES: usize = 16_384;
+pub const MAX_NOTEPAD_TOTAL_BYTES: usize = 65_536;
+const ESTOP_ACTIVE_MESSAGE: &str = "Global E-STOP is active: routine execution paused.";
+const DEFAULT_MISSED_RUN_POLICY: &str = "skip";
+const DEFAULT_MISSED_RUN_GRACE_SECS: u64 = 3600;
+const MAX_MISSED_RUN_GRACE_SECS: u64 = 604_800;
+// 3x the 20s scheduler tick interval so normal timer jitter is treated as on-time.
+const MISSED_RUN_ON_TIME_TOLERANCE_MS: i64 = 60_000;
+const QUOTA_HOLD_DEFAULT_MS: i64 = 15 * MS_PER_MINUTE;
+const SCRIPT_ONLY_TIMEOUT_SECS: u64 = 60;
+const MAX_SCRIPT_OUTPUT_BYTES: usize = 65_536;
+const MAX_ESCALATE_PATTERN_CHARS: usize = 1024;
 
 type RoutineResult<T> = Result<T, RoutineCommandError>;
 
@@ -83,7 +95,14 @@ static RUN_REQUESTS: Mutex<Vec<RunRequest>> = Mutex::new(Vec::new());
 static IN_FLIGHT_ROUTINES: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static LAST_EVENT_TRIGGER_MS: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
 static GIT_WORKSPACE_SNAPSHOTS: OnceLock<Mutex<HashMap<String, (String, String)>>> = OnceLock::new();
+static NOTEPAD_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static LAST_SKILL_CURATOR_HOUSEKEEPING_MS: std::sync::atomic::AtomicI64 =
+    std::sync::atomic::AtomicI64::new(0);
 static SCHEDULER_STARTED: AtomicBool = AtomicBool::new(false);
+
+fn notepad_lock() -> &'static Mutex<()> {
+    NOTEPAD_LOCK.get_or_init(|| Mutex::new(()))
+}
 
 fn in_flight_routines() -> &'static Mutex<HashSet<String>> {
     IN_FLIGHT_ROUTINES.get_or_init(|| Mutex::new(HashSet::new()))
@@ -639,7 +658,7 @@ fn validate_routine_mode(value: Option<&Value>) -> RoutineResult<Option<String>>
             }
             if matches!(
                 trimmed,
-                "standard" | "look_around" | "watch_pr" | "safe_background"
+                "standard" | "look_around" | "watch_pr" | "safe_background" | "script_only"
             ) {
                 Ok(Some(trimmed.to_string()))
             } else {
@@ -647,6 +666,90 @@ fn validate_routine_mode(value: Option<&Value>) -> RoutineResult<Option<String>>
             }
         }
         Some(_) => Err(invalid("Routine mode is invalid.")),
+    }
+}
+
+fn validate_missed_run_policy(value: Option<&Value>) -> RoutineResult<String> {
+    match value {
+        None | Some(Value::Null) => Ok(DEFAULT_MISSED_RUN_POLICY.to_string()),
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed == "skip" {
+                Ok("skip".to_string())
+            } else if trimmed == "catch_up_once" {
+                Ok("catch_up_once".to_string())
+            } else {
+                Err(invalid(
+                    "Routine missedRunPolicy must be 'skip' or 'catch_up_once'.",
+                ))
+            }
+        }
+        Some(_) => Err(invalid(
+            "Routine missedRunPolicy must be 'skip' or 'catch_up_once'.",
+        )),
+    }
+}
+
+fn validate_missed_run_grace_secs(value: Option<&Value>) -> RoutineResult<u64> {
+    match value {
+        None | Some(Value::Null) => Ok(DEFAULT_MISSED_RUN_GRACE_SECS),
+        Some(v) => v
+            .as_u64()
+            .filter(|secs| *secs <= MAX_MISSED_RUN_GRACE_SECS)
+            .ok_or_else(|| {
+                invalid("Routine missedRunGraceSecs must be between 0 and 604800.")
+            }),
+    }
+}
+
+fn validate_script_command(value: Option<&Value>) -> RoutineResult<Option<String>> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            if trimmed.chars().count() > MAX_PRECHECK_CHARS
+                || trimmed.len() > MAX_PRECHECK_BYTES
+                || has_disallowed_control(trimmed, false)
+            {
+                return Err(invalid("Script command exceeds safe limit."));
+            }
+            Ok(Some(trimmed.to_string()))
+        }
+        Some(_) => Err(invalid("Routine scriptCommand must be a string.")),
+    }
+}
+
+fn validate_escalate_on_exit_code(value: Option<&Value>) -> RoutineResult<Option<i32>> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_i64()
+            .and_then(|n| i32::try_from(n).ok())
+            .map(Some)
+            .ok_or_else(|| invalid("Routine escalateOnExitCode must be a 32-bit integer.")),
+    }
+}
+
+fn validate_escalate_pattern(value: Option<&Value>) -> RoutineResult<Option<String>> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            if trimmed.chars().count() > MAX_ESCALATE_PATTERN_CHARS
+                || trimmed.len() > MAX_PRECHECK_BYTES
+                || has_disallowed_control(trimmed, false)
+            {
+                return Err(invalid("Routine escalatePattern exceeds safe limit."));
+            }
+            Ok(Some(trimmed.to_string()))
+        }
+        Some(_) => Err(invalid("Routine escalatePattern must be a string.")),
     }
 }
 
@@ -793,6 +896,290 @@ fn effective_precheck_expect(record: &Value) -> &str {
     }
 }
 
+fn effective_missed_run_policy(record: &Value) -> &str {
+    match record.get("missedRunPolicy").and_then(Value::as_str).map(str::trim) {
+        Some("catch_up_once") => "catch_up_once",
+        _ => DEFAULT_MISSED_RUN_POLICY,
+    }
+}
+
+fn effective_missed_run_grace_secs(record: &Value) -> u64 {
+    record
+        .get("missedRunGraceSecs")
+        .and_then(Value::as_u64)
+        .filter(|secs| *secs <= MAX_MISSED_RUN_GRACE_SECS)
+        .unwrap_or(DEFAULT_MISSED_RUN_GRACE_SECS)
+}
+
+fn is_quota_or_rate_limit_error(msg: &str) -> bool {
+    let trimmed = msg.trim();
+    if trimmed.is_empty()
+        || crate::chat::turn_pipeline::is_malformed_function_call_message(trimmed)
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.contains("resource_exhausted")
+        || lower.contains("resource has been exhausted")
+        || lower.contains("quota")
+        || lower.contains("429")
+        || lower.contains("rate limit")
+        || lower.contains("rate_limit")
+        || lower.contains("rate-limit")
+        || lower.contains("too many requests")
+        || lower.contains("exhausted your capacity")
+}
+
+fn is_safe_notepad_segment(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed != raw || trimmed.len() > 128 {
+        return false;
+    }
+    if trimmed == "." || trimmed == ".." || trimmed.contains("..") {
+        return false;
+    }
+    if trimmed.ends_with('.') || trimmed.ends_with(' ') {
+        return false;
+    }
+    if trimmed.chars().any(|ch| {
+        matches!(ch, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*') || ch.is_control()
+    }) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let base = lower.split('.').next().unwrap_or("");
+    let win_dev = matches!(base, "con" | "prn" | "aux" | "nul" | "clock$")
+        || ((base.starts_with("com") || base.starts_with("lpt"))
+            && base.len() == 4
+            && base.as_bytes()[3].is_ascii_digit()
+            && base.as_bytes()[3] != b'0');
+    if win_dev {
+        return false;
+    }
+    let path = Path::new(trimmed);
+    let mut comps = path.components();
+    matches!(
+        (comps.next(), comps.next()),
+        (Some(std::path::Component::Normal(p)), None) if p == path.as_os_str()
+    )
+}
+
+fn resolve_notepad_path(
+    root: &Path,
+    agent_id: &str,
+    routine_id: &str,
+    create_dirs: bool,
+) -> Result<PathBuf, String> {
+    if !is_safe_notepad_segment(agent_id) {
+        return Err("Invalid agent_id for routine notepad.".to_string());
+    }
+    if !is_safe_notepad_segment(routine_id) {
+        return Err("Invalid routine_id for routine notepad.".to_string());
+    }
+    let agent_dir = root.join(agent_id);
+    let notepads_dir = agent_dir.join("routine-notepads");
+    let file_path = notepads_dir.join(format!("{routine_id}.json"));
+
+    if std::fs::symlink_metadata(&agent_dir).is_ok_and(|m| m.file_type().is_symlink())
+        || std::fs::symlink_metadata(&notepads_dir).is_ok_and(|m| m.file_type().is_symlink())
+        || std::fs::symlink_metadata(&file_path).is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return Err("Routine notepad path cannot traverse symlinks.".to_string());
+    }
+
+    if create_dirs {
+        std::fs::create_dir_all(&notepads_dir)
+            .map_err(|e| format!("Failed to create routine notepad directory: {e}"))?;
+    }
+
+    if root.exists() && notepads_dir.exists() {
+        let root_canon = root
+            .canonicalize()
+            .map_err(|e| format!("Failed to resolve agent root: {e}"))?;
+        let dir_canon = notepads_dir
+            .canonicalize()
+            .map_err(|e| format!("Failed to resolve routine notepad directory: {e}"))?;
+        if !dir_canon.starts_with(&root_canon) {
+            return Err("Routine notepad path escapes root directory.".to_string());
+        }
+    }
+
+    Ok(file_path)
+}
+
+fn read_notepad_entries(path: &Path) -> Result<std::collections::BTreeMap<String, String>, String> {
+    match std::fs::symlink_metadata(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(std::collections::BTreeMap::new());
+        }
+        Err(err) => return Err(format!("Failed to inspect routine notepad: {err}")),
+        Ok(meta) if !meta.file_type().is_file() => {
+            return Err("Routine notepad path is not a regular file.".to_string());
+        }
+        Ok(_) => {}
+    }
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read routine notepad: {e}"))?;
+    if raw.trim().is_empty() {
+        return Ok(std::collections::BTreeMap::new());
+    }
+    let parsed: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("Routine notepad JSON is corrupt: {e}"))?;
+    let map_val = if parsed.get("schemaVersion").is_some()
+        && parsed.get("entries").is_some_and(Value::is_object)
+    {
+        parsed.get("entries").unwrap_or(&parsed)
+    } else {
+        &parsed
+    };
+    let Some(obj) = map_val.as_object() else {
+        return Err("Routine notepad JSON must be an object.".to_string());
+    };
+    let mut entries = std::collections::BTreeMap::new();
+    for (k, v) in obj {
+        if let Some(s) = v.as_str() {
+            entries.insert(k.clone(), s.to_string());
+        }
+    }
+    Ok(entries)
+}
+
+fn write_notepad_entries(
+    path: &Path,
+    entries: &std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    let serialized = serde_json::to_string_pretty(entries)
+        .map_err(|e| format!("Failed to serialize routine notepad: {e}"))?;
+    let tmp_path = path.with_extension(format!("json.tmp.{}", Uuid::new_v4().simple()));
+    std::fs::write(&tmp_path, serialized)
+        .map_err(|e| format!("Failed to write routine notepad: {e}"))?;
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Failed to commit routine notepad: {err}"));
+    }
+    Ok(())
+}
+
+fn validate_notepad_key(key: &str) -> Result<String, String> {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return Err("Notepad key is required.".to_string());
+    }
+    if trimmed.len() > MAX_NOTEPAD_KEY_BYTES {
+        return Err(format!(
+            "Notepad key exceeds {MAX_NOTEPAD_KEY_BYTES} byte limit."
+        ));
+    }
+    if has_disallowed_control(trimmed, false) {
+        return Err("Notepad key contains disallowed control characters.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn routine_notepad_get_at(
+    root: &Path,
+    agent_id: &str,
+    routine_id: &str,
+    key: &str,
+) -> Result<Value, String> {
+    let k = validate_notepad_key(key)?;
+    let _guard = notepad_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let path = resolve_notepad_path(root, agent_id, routine_id, false)?;
+    let entries = read_notepad_entries(&path)?;
+    let val = entries.get(&k).cloned();
+    Ok(json!({
+        "ok": true,
+        "agentId": agent_id,
+        "routineId": routine_id,
+        "key": k,
+        "found": val.is_some(),
+        "value": val,
+    }))
+}
+
+pub fn routine_notepad_set_at(
+    root: &Path,
+    agent_id: &str,
+    routine_id: &str,
+    key: &str,
+    value: &str,
+) -> Result<Value, String> {
+    let k = validate_notepad_key(key)?;
+    if value.len() > MAX_NOTEPAD_KEY_BYTES {
+        return Err(format!(
+            "Notepad value for '{k}' exceeds {MAX_NOTEPAD_KEY_BYTES} byte limit."
+        ));
+    }
+    let _guard = notepad_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let path = resolve_notepad_path(root, agent_id, routine_id, true)?;
+    let mut entries = read_notepad_entries(&path)?;
+    entries.insert(k.clone(), value.to_string());
+    let total_value_bytes: usize = entries.values().map(|v| v.len()).sum();
+    let total_key_bytes: usize = entries.keys().map(|name| name.len()).sum();
+    if total_value_bytes > MAX_NOTEPAD_TOTAL_BYTES || total_key_bytes > MAX_NOTEPAD_TOTAL_BYTES {
+        return Err(format!(
+            "Routine notepad total size exceeds {MAX_NOTEPAD_TOTAL_BYTES} byte limit."
+        ));
+    }
+    write_notepad_entries(&path, &entries)?;
+    Ok(json!({
+        "ok": true,
+        "agentId": agent_id,
+        "routineId": routine_id,
+        "key": k,
+        "value": value,
+        "totalBytes": total_value_bytes,
+        "keyCount": entries.len(),
+    }))
+}
+
+pub fn routine_notepad_delete_at(
+    root: &Path,
+    agent_id: &str,
+    routine_id: &str,
+    key: &str,
+) -> Result<Value, String> {
+    let k = validate_notepad_key(key)?;
+    let _guard = notepad_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let path = resolve_notepad_path(root, agent_id, routine_id, false)?;
+    let mut entries = read_notepad_entries(&path)?;
+    let existed = entries.remove(&k).is_some();
+    if existed {
+        write_notepad_entries(&path, &entries)?;
+    }
+    let total_bytes: usize = entries.values().map(|v| v.len()).sum();
+    Ok(json!({
+        "ok": true,
+        "agentId": agent_id,
+        "routineId": routine_id,
+        "key": k,
+        "deleted": existed,
+        "totalBytes": total_bytes,
+        "keyCount": entries.len(),
+    }))
+}
+
+pub fn routine_notepad_list_at(
+    root: &Path,
+    agent_id: &str,
+    routine_id: &str,
+) -> Result<Value, String> {
+    let _guard = notepad_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let path = resolve_notepad_path(root, agent_id, routine_id, false)?;
+    let entries = read_notepad_entries(&path)?;
+    let total_bytes: usize = entries.values().map(|v| v.len()).sum();
+    let keys: Vec<String> = entries.keys().cloned().collect();
+    Ok(json!({
+        "ok": true,
+        "agentId": agent_id,
+        "routineId": routine_id,
+        "entries": entries,
+        "keys": keys,
+        "totalBytes": total_bytes,
+        "keyCount": keys.len(),
+    }))
+}
+
 fn effective_commit_policy(record: &Value) -> &str {
     if effective_background_preset(record) == Some("commit_safety") {
         return "none";
@@ -838,21 +1225,40 @@ fn render_linked_skills_block(record: &Value, cwd: Option<&Path>) -> String {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(&loaded.id);
-        let mut entry = format!("### Skill: {title} ({})", loaded.ref_key);
-        if let Some(desc) = loaded
+        let desc = loaded
             .frontmatter
             .description
             .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            entry.push('\n');
-            entry.push_str(desc);
-        }
-        let body = loaded.body.trim();
-        if !body.is_empty() {
-            entry.push('\n');
-            entry.push_str(body);
+            .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+            .unwrap_or_default();
+        let clipped_desc: String = if desc.chars().count() > 80 {
+            let mut s: String = desc.chars().take(79).collect();
+            s.push('…');
+            s
+        } else {
+            desc
+        };
+        let mut entry = if clipped_desc.is_empty() {
+            format!(
+                "- **{title}** (`{}`) — load via `kite_skill(action=\"view\", id=\"{}\")`",
+                loaded.ref_key, loaded.ref_key
+            )
+        } else {
+            format!(
+                "- **{title}** (`{}`) — {clipped_desc} (load via `kite_skill(action=\"view\", id=\"{}\")`)",
+                loaded.ref_key, loaded.ref_key
+            )
+        };
+        if loaded.frontmatter.always_inline {
+            let body = loaded.body.trim();
+            if !body.is_empty() {
+                let clipped_body: String = body
+                    .chars()
+                    .take(crate::agent_mind::types::MAX_INLINE_SKILL_CHARS)
+                    .collect();
+                entry.push('\n');
+                entry.push_str(&clipped_body);
+            }
         }
         let entry_chars = entry.chars().count();
         if total_chars + entry_chars > MAX_LINKED_SKILLS_PROMPT_CHARS && !blocks.is_empty() {
@@ -861,10 +1267,10 @@ fn render_linked_skills_block(record: &Value, cwd: Option<&Path>) -> String {
         total_chars += entry_chars;
         blocks.push(entry);
     }
-    blocks.join("\n\n")
+    blocks.join("\n")
 }
 
-fn compile_routine_prompt_with_root_at(root: &Path, agent_id: &str, record: &Value) -> String {
+fn compile_routine_prompt_with_root_at(_root: &Path, agent_id: &str, record: &Value) -> String {
     let base = record
         .get("prompt")
         .and_then(Value::as_str)
@@ -880,7 +1286,7 @@ fn compile_routine_prompt_with_root_at(root: &Path, agent_id: &str, record: &Val
     }
     if mode == "look_around" {
         let suffix = crate::agent_suggestions::build_look_around_instruction_suffix_with_workspace_at(
-            root,
+            _root,
             agent_id,
             cwd.as_deref(),
         );
@@ -899,14 +1305,14 @@ fn compile_routine_prompt_with_root_at(root: &Path, agent_id: &str, record: &Val
             sections.push(suffix);
         }
     }
-    let learned = crate::agent_mind::learning::render_learned_guardrails_section_for_routine(
-        root,
-        agent_id,
-        cwd.as_deref(),
-        1_200,
-    );
-    if !learned.trim().is_empty() {
-        sections.push(learned.trim_end().to_string());
+    if let Some(dir) = cwd.as_deref() {
+        if dir.join("odd").join("tasks").is_dir() {
+            crate::agent_mind::memory::maybe_sync_odd_corpus_for_roots(&[dir.to_path_buf()]);
+            sections.push(
+                "Context policy: query ODD specs and project history on demand with `kite_memory(action=\"search_project\", query=\"...\")` instead of relying on pushed dumps."
+                    .to_string(),
+            );
+        }
     }
     sections.join("\n\n")
 }
@@ -944,17 +1350,37 @@ pub(crate) fn apply_oneshot_disable_in_list(
 
 fn resolve_routine_cwd_for_agent(agent_id: Option<&str>, workspace: Option<&str>) -> Option<PathBuf> {
     let stores_ready = crate::persist::stores_initialized();
+    let explicit_place_roots: Vec<PathBuf> = if stores_ready {
+        agent_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|aid| {
+                crate::persist::agents().lock().ok().and_then(|list| {
+                    list.iter().find(|a| a.id == aid).map(|a| {
+                        crate::agents::resolve_agent_place_roots_only(&a.place_display_names)
+                    })
+                })
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
     if let Some(ws) = workspace.map(str::trim).filter(|s| !s.is_empty()) {
         if stores_ready {
             if let Some(mapped) = crate::persist::workspace_path(ws) {
                 let pb = PathBuf::from(mapped);
-                if pb.is_dir() {
+                if pb.is_dir()
+                    && crate::agents::is_path_allowed_for_explicit_places(&explicit_place_roots, &pb)
+                {
                     return Some(pb);
                 }
             }
         }
         let direct = PathBuf::from(ws);
-        if direct.is_dir() {
+        if direct.is_dir()
+            && crate::agents::is_path_allowed_for_explicit_places(&explicit_place_roots, &direct)
+        {
             return Some(direct);
         }
         if stores_ready {
@@ -962,7 +1388,12 @@ fn resolve_routine_cwd_for_agent(agent_id: Option<&str>, workspace: Option<&str>
                 if candidate.id == ws || candidate.display_name.eq_ignore_ascii_case(ws) {
                     if let Some(mapped) = crate::persist::workspace_path(&candidate.id) {
                         let pb = PathBuf::from(mapped);
-                        if pb.is_dir() {
+                        if pb.is_dir()
+                            && crate::agents::is_path_allowed_for_explicit_places(
+                                &explicit_place_roots,
+                                &pb,
+                            )
+                        {
                             return Some(pb);
                         }
                     }
@@ -984,6 +1415,10 @@ fn resolve_routine_cwd_for_agent(agent_id: Option<&str>, workspace: Option<&str>
                 return Some(root);
             }
         }
+    }
+
+    if !explicit_place_roots.is_empty() {
+        return None;
     }
 
     for candidate in crate::persist::list_workspaces_snapshot() {
@@ -1059,6 +1494,136 @@ fn run_precheck_command_status(
             }
         }
     }
+}
+
+fn read_capped_stream<R: std::io::Read>(mut reader: R, cap: usize) -> String {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        match std::io::Read::read(&mut reader, &mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if buf.len() < cap {
+                    let take = n.min(cap - buf.len());
+                    buf.extend_from_slice(&chunk[..take]);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+fn run_script_only_command(
+    command: &str,
+    cwd: Option<&Path>,
+    timeout: Duration,
+) -> Result<(i32, String, String), String> {
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        let mut c = crate::hidden_exec::hidden_command("cmd.exe");
+        c.arg("/S").arg("/C").raw_arg(format!("\"{command}\""));
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = crate::hidden_exec::hidden_command("sh");
+        c.arg("-c").arg(command);
+        c
+    };
+
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|err| format!("Failed to spawn script_only command: {err}"))?;
+
+    let stdout_handle = child.stdout.take().map(|out| {
+        std::thread::spawn(move || read_capped_stream(out, MAX_SCRIPT_OUTPUT_BYTES))
+    });
+    let stderr_handle = child.stderr.take().map(|err| {
+        std::thread::spawn(move || read_capped_stream(err, MAX_SCRIPT_OUTPUT_BYTES))
+    });
+
+    let started = Instant::now();
+    let mut timed_out = false;
+    let exit_code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code().unwrap_or(-1),
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    timed_out = true;
+                    break -1;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.map(|h| h.join());
+                let _ = stderr_handle.map(|h| h.join());
+                return Err(format!("script_only wait failed: {err}"));
+            }
+        }
+    };
+
+    let stdout = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let mut stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    if timed_out {
+        if !stderr.is_empty() {
+            stderr.push('\n');
+        }
+        stderr.push_str(&format!(
+            "script_only command timed out after {}s",
+            timeout.as_secs()
+        ));
+    }
+    Ok((exit_code, stdout, stderr))
+}
+
+fn should_escalate_script_result(
+    exit_code: i32,
+    stdout: &str,
+    stderr: &str,
+    escalate_on_exit_code: Option<i32>,
+    escalate_pattern: Option<&str>,
+) -> Option<String> {
+    let code_triggered = match escalate_on_exit_code {
+        None | Some(1) => exit_code != 0,
+        Some(target) => exit_code == target,
+    };
+    if code_triggered {
+        return Some(format!("exit code {exit_code}"));
+    }
+    if let Some(pattern) = escalate_pattern.map(str::trim).filter(|s| !s.is_empty()) {
+        let combined = if stderr.is_empty() {
+            stdout.to_string()
+        } else if stdout.is_empty() {
+            stderr.to_string()
+        } else {
+            format!("{stdout}\n{stderr}")
+        };
+        let matched = match regex::Regex::new(pattern) {
+            Ok(re) => re.is_match(&combined),
+            Err(_) => combined.contains(pattern),
+        };
+        if matched {
+            return Some(format!("matched escalatePattern '{pattern}'"));
+        }
+    }
+    None
 }
 
 pub(crate) fn run_precheck_command(
@@ -1168,6 +1733,8 @@ fn normalize_record(record: &Value) -> Value {
     let permission_mode = effective_permission_mode(record);
     let linked_skills = validate_linked_skill_refs(record.get("linkedSkillRefs")).unwrap_or_default();
     let precheck_expect = effective_precheck_expect(record).to_string();
+    let missed_run_policy = effective_missed_run_policy(record).to_string();
+    let missed_run_grace_secs = effective_missed_run_grace_secs(record);
     let mut normalized = record.clone();
     if let Some(object) = normalized.as_object_mut() {
         object.insert(
@@ -1177,6 +1744,11 @@ fn normalize_record(record: &Value) -> Value {
         object.insert("permissionMode".to_string(), json!(permission_mode));
         object.insert("linkedSkillRefs".to_string(), json!(linked_skills));
         object.insert("precheckExpect".to_string(), json!(precheck_expect));
+        object.insert("missedRunPolicy".to_string(), json!(missed_run_policy));
+        object.insert(
+            "missedRunGraceSecs".to_string(),
+            json!(missed_run_grace_secs),
+        );
         if effective_background_preset(record) == Some("commit_safety") {
             object.insert("isolationMode".to_string(), json!("none"));
             object.insert("commitPolicy".to_string(), json!("none"));
@@ -1583,11 +2155,30 @@ fn launch_routine_chat_turn(
     agent_profile: Option<&crate::persist::AgentProfile>,
     worktree_path: Option<&Path>,
 ) -> RoutineResult<(String, String)> {
+    let resolved_cwd = resolve_routine_cwd_for_agent(Some(agent_id), workspace);
+    let explicit_place_roots = agent_profile
+        .map(|a| crate::agents::resolve_agent_place_roots_only(&a.place_display_names))
+        .unwrap_or_default();
+    let effective_thread_ws: Option<String> = resolved_cwd
+        .as_deref()
+        .and_then(|p| crate::agents::find_matching_workspace_id_for_place(&p.to_string_lossy()))
+        .or_else(|| {
+            if explicit_place_roots.is_empty() {
+                workspace
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+            } else {
+                agent_profile.and_then(|profile| {
+                    crate::agents::resolve_agent_default_workspace_id(None, profile)
+                })
+            }
+        });
     let thread = crate::chat::create_thread(
         Some(agent_id),
         &format!("Routine: {name}"),
         provider,
-        workspace,
+        effective_thread_ws.as_deref(),
     );
     let thread_id = thread
         .get("id")
@@ -1640,7 +2231,7 @@ fn launch_routine_chat_turn(
                     t["workspaceMode"] = json!("branch");
                     t["worktreePath"] = json!(wt_str);
                     t["workingDirectory"] = json!(wt_str);
-                } else if let Some(cwd) = resolve_routine_cwd_for_agent(Some(agent_id), workspace) {
+                } else if let Some(cwd) = resolved_cwd.clone() {
                     if t.get("workingDirectory")
                         .and_then(Value::as_str)
                         .map(str::trim)
@@ -2046,6 +2637,56 @@ fn persist_routine_precheck_fingerprint(agent_id: &str, routine_id: &str, fp: &s
     }
 }
 
+fn apply_routine_quota_hold_at(
+    agent_id: &str,
+    routine_id: &str,
+    err_msg: &str,
+    now: i64,
+    backoff_ms: i64,
+) -> Option<i64> {
+    if !is_quota_or_rate_limit_error(err_msg) {
+        return None;
+    }
+    let hold_until = now.saturating_add(backoff_ms.max(MS_PER_MINUTE));
+    let mut mutated = false;
+    if let Ok(mut list) = routines().lock() {
+        if let Some(item) = list
+            .iter_mut()
+            .find(|item| is_routine(item, agent_id, routine_id))
+        {
+            item["quotaHoldUntilMs"] = json!(hold_until);
+            mutated = true;
+        }
+    }
+    if mutated {
+        persist();
+        Some(hold_until)
+    } else {
+        None
+    }
+}
+
+fn clear_routine_quota_hold(agent_id: &str, routine_id: &str) {
+    let mut mutated = false;
+    if let Ok(mut list) = routines().lock() {
+        if let Some(item) = list
+            .iter_mut()
+            .find(|item| is_routine(item, agent_id, routine_id))
+        {
+            if item
+                .get("quotaHoldUntilMs")
+                .is_some_and(|v| !v.is_null())
+            {
+                item["quotaHoldUntilMs"] = Value::Null;
+                mutated = true;
+            }
+        }
+    }
+    if mutated {
+        persist();
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn finalize_routine_turn_outcome_with<R, A, O>(
     agent_id: &str,
@@ -2097,6 +2738,7 @@ where
         if let Some(fp) = pending_precheck_fp {
             persist_routine_precheck_fingerprint(agent_id, routine_id, fp);
         }
+        clear_routine_quota_hold(agent_id, routine_id);
         archive_thread(thread_id, now);
         return true;
     }
@@ -2132,6 +2774,7 @@ where
         if let Some(fp) = pending_precheck_fp {
             persist_routine_precheck_fingerprint(agent_id, routine_id, fp);
         }
+        clear_routine_quota_hold(agent_id, routine_id);
         emit_actions(&summary_text, false);
         true
     } else {
@@ -2162,6 +2805,8 @@ where
             commit_sha: None,
             approval_item_id: None,
         });
+        let quota_hit = is_quota_or_rate_limit_error(&err_msg)
+            || is_quota_or_rate_limit_error(assistant_text);
         {
             let mut list = routines().lock().unwrap();
             if let Some(item) = list
@@ -2170,6 +2815,9 @@ where
             {
                 item["lastError"] = json!(err_msg);
                 item["lastRunStatus"] = json!("failed");
+                if quota_hit {
+                    item["quotaHoldUntilMs"] = json!(now.saturating_add(QUOTA_HOLD_DEFAULT_MS));
+                }
             }
         }
         persist();
@@ -2828,7 +3476,9 @@ fn spawn_routine_settlement_waiter(
                         },
                     );
 
-                    if cur_attempt >= max_retries {
+                    let quota_held = is_quota_or_rate_limit_error(&error)
+                        || is_quota_or_rate_limit_error(&assistant_text);
+                    if quota_held || cur_attempt >= max_retries {
                         let err_summary = if !error.trim().is_empty() {
                             error
                         } else {
@@ -2969,13 +3619,15 @@ fn execute_routine_record_with_meta(
     trigger_kind: &str,
     retry_attempt: i64,
 ) -> RoutineResult<(String, String)> {
+    ensure_not_estopped_with(crate::estop::is_estop_active())?;
+    let mode = effective_routine_mode(routine);
     let base_prompt = routine
         .get("prompt")
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim()
         .to_string();
-    if base_prompt.is_empty() {
+    if mode != "script_only" && base_prompt.is_empty() {
         return Err(invalid("Routine prompt is required."));
     }
     let name = routine
@@ -3027,6 +3679,105 @@ fn execute_routine_record_with_meta(
         return Ok((String::new(), run_id));
     }
 
+    let script_escalation_context = if mode == "script_only" {
+        let script_cmd = validate_script_command(routine.get("scriptCommand"))?
+            .ok_or_else(|| invalid("script_only routine requires scriptCommand."))?;
+        let escalate_on_exit = validate_escalate_on_exit_code(routine.get("escalateOnExitCode"))?;
+        let escalate_pattern = validate_escalate_pattern(routine.get("escalatePattern"))?;
+        let cwd = resolve_routine_cwd_for_agent(Some(agent_id), workspace.as_deref());
+        let (exit_code, stdout, stderr) = run_script_only_command(
+            &script_cmd,
+            cwd.as_deref(),
+            Duration::from_secs(SCRIPT_ONLY_TIMEOUT_SECS),
+        )
+        .map_err(|msg| RoutineCommandError::new("routine_script_failed", &msg))?;
+        match should_escalate_script_result(
+            exit_code,
+            &stdout,
+            &stderr,
+            escalate_on_exit,
+            escalate_pattern.as_deref(),
+        ) {
+            None => {
+                let run_id = Uuid::new_v4().to_string();
+                let finish_now = now_ms();
+                let stdout_preview = stdout.trim();
+                let summary_msg = if stdout_preview.is_empty() {
+                    format!("Script completed with exit code {exit_code} (0 tokens used).")
+                } else {
+                    let clipped: String = stdout_preview.chars().take(600).collect();
+                    format!(
+                        "Script completed with exit code {exit_code} (0 tokens used): {clipped}"
+                    )
+                };
+                let _ = record_routine_run(&RoutineRunRecord {
+                    run_id: run_id.clone(),
+                    routine_id: routine_id.to_string(),
+                    agent_id: agent_id.to_string(),
+                    trigger_kind: trigger_kind.to_string(),
+                    status: "succeeded".to_string(),
+                    started_at_unix_ms: now,
+                    finished_at_unix_ms: Some(finish_now),
+                    thread_id: None,
+                    summary: Some(summary_msg.clone()),
+                    changed_files_count: 0,
+                    retry_attempt,
+                    error: None,
+                    worktree_branch: None,
+                    worktree_path: None,
+                    commit_sha: None,
+                    approval_item_id: None,
+                });
+                {
+                    let mut list = routines().lock().unwrap();
+                    if let Some(record) = list
+                        .iter_mut()
+                        .find(|record| is_routine(record, agent_id, routine_id))
+                    {
+                        record["lastRunAtUnixMs"] = json!(now);
+                        record["lastRunStatus"] = json!("succeeded");
+                        record["lastError"] = Value::Null;
+                        record["quotaHoldUntilMs"] = Value::Null;
+                        if record.get("enabled").and_then(Value::as_bool) == Some(true) {
+                            let next = next_run_after(&record["cadence"], now);
+                            record["nextRunAtUnixMs"] = json!(next);
+                        }
+                    }
+                    let _ = apply_oneshot_disable_in_list(&mut list, agent_id, routine_id);
+                }
+                persist();
+                if let Ok(mut in_flight) = in_flight_routines().lock() {
+                    in_flight.remove(routine_id);
+                }
+                let has_actions = routine
+                    .get("outputActions")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty());
+                if has_actions {
+                    dispatch_output_actions(
+                        agent_id,
+                        routine_id,
+                        routine,
+                        None,
+                        &summary_msg,
+                        false,
+                        0,
+                    );
+                }
+                return Ok((String::new(), run_id));
+            }
+            Some(reason) => {
+                let out_clip: String = stdout.trim().chars().take(1500).collect();
+                let err_clip: String = stderr.trim().chars().take(1500).collect();
+                Some(format!(
+                    "[script_only escalation: {reason}]\nCommand: `{script_cmd}`\nExit code: {exit_code}\nStdout:\n{out_clip}\nStderr:\n{err_clip}"
+                ))
+            }
+        }
+    } else {
+        None
+    };
+
     let pending_precheck_fp = match evaluate_routine_precheck(routine, agent_id, workspace.as_deref())? {
         Ok(maybe_fp) => maybe_fp,
         Err((_code, summary_msg)) => {
@@ -3072,7 +3823,12 @@ fn execute_routine_record_with_meta(
         }
     };
 
-    let prompt = compile_routine_prompt(agent_id, routine);
+    let compiled_base = compile_routine_prompt(agent_id, routine);
+    let prompt = match script_escalation_context {
+        Some(esc) if compiled_base.trim().is_empty() => esc,
+        Some(esc) => format!("{esc}\n\n{compiled_base}"),
+        None => compiled_base,
+    };
     let agent_profile = {
         let roster = agents().lock().unwrap();
         roster.iter().find(|agent| agent.id == agent_id).cloned()
@@ -3662,7 +4418,11 @@ where
                 }
                 let aid = rec.get("agentId").and_then(Value::as_str)?.to_string();
                 let rid = rec.get("id").and_then(Value::as_str)?.to_string();
-                if !agent_allows_scheduling(&aid) || is_routine_currently_running(rec) {
+                let quota_held = rec
+                    .get("quotaHoldUntilMs")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|until| until > now);
+                if !agent_allows_scheduling(&aid) || is_routine_currently_running(rec) || quota_held {
                     return None;
                 }
                 let debounce = cad.get("debounceSecs").and_then(Value::as_u64).unwrap_or(30);
@@ -3884,20 +4644,44 @@ pub fn create_routine(request: Option<Value>) -> RoutineResult<Value> {
         MAX_NAME_BYTES,
         false,
     )?;
-    let prompt = validate_text(
-        draft.get("prompt").and_then(Value::as_str).unwrap_or(""),
-        "Routine prompt",
-        MAX_PROMPT_CHARS,
-        MAX_PROMPT_BYTES,
-        true,
-    )?;
+    let routine_mode = validate_routine_mode(draft.get("routineMode"))?;
+    let prompt = if routine_mode.as_deref() == Some("script_only") {
+        let raw_prompt = draft.get("prompt").and_then(Value::as_str).unwrap_or("").trim();
+        if raw_prompt.is_empty() {
+            "Inspect and handle escalated script output.".to_string()
+        } else {
+            validate_text(
+                raw_prompt,
+                "Routine prompt",
+                MAX_PROMPT_CHARS,
+                MAX_PROMPT_BYTES,
+                true,
+            )?
+        }
+    } else {
+        validate_text(
+            draft.get("prompt").and_then(Value::as_str).unwrap_or(""),
+            "Routine prompt",
+            MAX_PROMPT_CHARS,
+            MAX_PROMPT_BYTES,
+            true,
+        )?
+    };
     let cadence = validate_cadence(draft.get("cadence"))?;
     let workspace = validate_workspace(draft.get("workspaceId"))?;
     let precheck_command = validate_precheck_command(draft.get("precheckCommand"))?;
     let precheck_expect = validate_precheck_expect(draft.get("precheckExpect"))?;
     let one_shot = validate_one_shot(draft.get("oneShot"))?;
     let deadline_unix_ms = validate_deadline_unix_ms(draft.get("deadlineUnixMs"))?;
-    let routine_mode = validate_routine_mode(draft.get("routineMode"))?;
+    let missed_run_policy = validate_missed_run_policy(draft.get("missedRunPolicy"))?;
+    let missed_run_grace_secs = validate_missed_run_grace_secs(draft.get("missedRunGraceSecs"))?;
+    let script_command = validate_script_command(draft.get("scriptCommand"))?;
+    let escalate_on_exit_code =
+        validate_escalate_on_exit_code(draft.get("escalateOnExitCode"))?;
+    let escalate_pattern = validate_escalate_pattern(draft.get("escalatePattern"))?;
+    if routine_mode.as_deref() == Some("script_only") && script_command.is_none() {
+        return Err(invalid("script_only routine requires scriptCommand."));
+    }
     let background_preset = validate_background_preset(draft.get("backgroundPreset"))?;
     let mut isolation_mode = validate_isolation_mode(draft.get("isolationMode"))?;
     let linked_skill_refs = validate_linked_skill_refs(draft.get("linkedSkillRefs"))?;
@@ -3959,6 +4743,12 @@ pub fn create_routine(request: Option<Value>) -> RoutineResult<Value> {
         "oneShot": one_shot,
         "deadlineUnixMs": deadline_unix_ms,
         "routineMode": routine_mode,
+        "missedRunPolicy": missed_run_policy,
+        "missedRunGraceSecs": missed_run_grace_secs,
+        "scriptCommand": script_command,
+        "escalateOnExitCode": escalate_on_exit_code,
+        "escalatePattern": escalate_pattern,
+        "quotaHoldUntilMs": Value::Null,
         "backgroundPreset": background_preset,
         "isolationMode": isolation_mode,
         "linkedSkillRefs": linked_skill_refs,
@@ -4004,13 +4794,37 @@ pub fn update_routine(request: Option<Value>) -> RoutineResult<Value> {
         MAX_NAME_BYTES,
         false,
     )?;
-    let prompt = validate_text(
-        update.get("prompt").and_then(Value::as_str).unwrap_or(""),
-        "Routine prompt",
-        MAX_PROMPT_CHARS,
-        MAX_PROMPT_BYTES,
-        true,
-    )?;
+    let next_routine_mode = if update.get("routineMode").is_some() {
+        Some(validate_routine_mode(update.get("routineMode"))?)
+    } else {
+        None
+    };
+    let prompt = if next_routine_mode
+        .as_ref()
+        .and_then(|opt| opt.as_deref())
+        == Some("script_only")
+    {
+        let raw_prompt = update.get("prompt").and_then(Value::as_str).unwrap_or("").trim();
+        if raw_prompt.is_empty() {
+            "Inspect and handle escalated script output.".to_string()
+        } else {
+            validate_text(
+                raw_prompt,
+                "Routine prompt",
+                MAX_PROMPT_CHARS,
+                MAX_PROMPT_BYTES,
+                true,
+            )?
+        }
+    } else {
+        validate_text(
+            update.get("prompt").and_then(Value::as_str).unwrap_or(""),
+            "Routine prompt",
+            MAX_PROMPT_CHARS,
+            MAX_PROMPT_BYTES,
+            true,
+        )?
+    };
     let cadence = validate_cadence(update.get("cadence"))?;
     let workspace = validate_workspace(update.get("workspaceId"))?;
     let next_permission_mode = if update.get("permissionMode").is_some() {
@@ -4054,8 +4868,32 @@ pub fn update_routine(request: Option<Value>) -> RoutineResult<Value> {
     } else {
         None
     };
-    let next_routine_mode = if update.get("routineMode").is_some() {
-        Some(validate_routine_mode(update.get("routineMode"))?)
+    let next_missed_run_policy = if update.get("missedRunPolicy").is_some() {
+        Some(validate_missed_run_policy(update.get("missedRunPolicy"))?)
+    } else {
+        None
+    };
+    let next_missed_run_grace_secs = if update.get("missedRunGraceSecs").is_some() {
+        Some(validate_missed_run_grace_secs(
+            update.get("missedRunGraceSecs"),
+        )?)
+    } else {
+        None
+    };
+    let next_script_command = if update.get("scriptCommand").is_some() {
+        Some(validate_script_command(update.get("scriptCommand"))?)
+    } else {
+        None
+    };
+    let next_escalate_on_exit_code = if update.get("escalateOnExitCode").is_some() {
+        Some(validate_escalate_on_exit_code(
+            update.get("escalateOnExitCode"),
+        )?)
+    } else {
+        None
+    };
+    let next_escalate_pattern = if update.get("escalatePattern").is_some() {
+        Some(validate_escalate_pattern(update.get("escalatePattern"))?)
     } else {
         None
     };
@@ -4113,6 +4951,25 @@ pub fn update_routine(request: Option<Value>) -> RoutineResult<Value> {
             .position(|record| is_routine(record, &agent_id, &routine_id))
             .ok_or_else(not_found)?;
         let now = now_ms();
+        let effective_next_mode = match &next_routine_mode {
+            Some(Some(m)) => m.as_str(),
+            Some(None) => "standard",
+            None => effective_routine_mode(&list[index]),
+        };
+        let has_next_script_cmd = match &next_script_command {
+            Some(opt) => opt
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty()),
+            None => list[index]
+                .get("scriptCommand")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty()),
+        };
+        if effective_next_mode == "script_only" && !has_next_script_cmd {
+            return Err(invalid("script_only routine requires scriptCommand."));
+        }
         let record = &mut list[index];
         record["name"] = json!(name);
         record["prompt"] = json!(prompt);
@@ -4150,6 +5007,21 @@ pub fn update_routine(request: Option<Value>) -> RoutineResult<Value> {
         }
         if let Some(mode_opt) = next_routine_mode {
             record["routineMode"] = json!(mode_opt);
+        }
+        if let Some(policy_str) = next_missed_run_policy {
+            record["missedRunPolicy"] = json!(policy_str);
+        }
+        if let Some(grace_secs) = next_missed_run_grace_secs {
+            record["missedRunGraceSecs"] = json!(grace_secs);
+        }
+        if let Some(cmd_opt) = next_script_command {
+            record["scriptCommand"] = json!(cmd_opt);
+        }
+        if let Some(exit_opt) = next_escalate_on_exit_code {
+            record["escalateOnExitCode"] = json!(exit_opt);
+        }
+        if let Some(pat_opt) = next_escalate_pattern {
+            record["escalatePattern"] = json!(pat_opt);
         }
         if let Some(preset_opt) = next_background_preset {
             record["backgroundPreset"] = json!(preset_opt);
@@ -4214,14 +5086,35 @@ pub fn delete_routine(request: Option<Value>) -> RoutineResult<Value> {
         }
     }
     persist();
+    if let Ok(path) = resolve_notepad_path(
+        &crate::agent_mind::agents_root(),
+        &agent_id,
+        &routine_id,
+        false,
+    ) {
+        if path.exists() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
     Ok(json!({
         "deleted": true,
         "snapshot": routine_collection_snapshot()
     }))
 }
 
-#[tauri::command]
-pub fn run_routine_now(request: Option<Value>) -> RoutineResult<Value> {
+fn ensure_not_estopped_with(estop_active: bool) -> RoutineResult<()> {
+    if estop_active {
+        Err(RoutineCommandError::new("estop_active", ESTOP_ACTIVE_MESSAGE))
+    } else {
+        Ok(())
+    }
+}
+
+fn run_routine_now_with_estop(
+    request: Option<Value>,
+    estop_active: bool,
+) -> RoutineResult<Value> {
+    ensure_not_estopped_with(estop_active)?;
     let req = body(&request).ok_or_else(|| invalid("Routine request is required."))?;
     let agent_id = request_uuid(req, "agentId")?;
     let routine_id = request_uuid(req, "routineId")?;
@@ -4267,6 +5160,11 @@ pub fn run_routine_now(request: Option<Value>) -> RoutineResult<Value> {
             Err(error)
         }
     }
+}
+
+#[tauri::command]
+pub fn run_routine_now(request: Option<Value>) -> RoutineResult<Value> {
+    run_routine_now_with_estop(request, crate::estop::is_estop_active())
 }
 
 #[tauri::command]
@@ -4325,29 +5223,41 @@ fn is_routine_currently_running(record: &Value) -> bool {
     false
 }
 
-fn select_and_advance_due_routines_with_expired<F, G>(
+struct DueSelectionOutcome {
+    due: Vec<(String, String)>,
+    expired: Vec<(String, String)>,
+    missed_skipped: Vec<(String, String)>,
+    mutated: bool,
+}
+
+fn select_and_advance_due_routines_detailed<F, G>(
     list: &mut [Value],
     now: i64,
     allows_scheduling: F,
     is_running: G,
-) -> (Vec<(String, String)>, Vec<(String, String)>)
+) -> DueSelectionOutcome
 where
     F: Fn(&str) -> bool,
     G: Fn(&Value) -> bool,
 {
-    let mut due = Vec::new();
-    let mut expired = Vec::new();
+    let mut out = DueSelectionOutcome {
+        due: Vec::new(),
+        expired: Vec::new(),
+        missed_skipped: Vec::new(),
+        mutated: false,
+    };
     for record in list.iter_mut() {
         if record.get("enabled").and_then(Value::as_bool) != Some(true) {
             continue;
         }
         if is_routine_expired(record, now) {
             record["enabled"] = json!(false);
+            out.mutated = true;
             if let (Some(agent_id), Some(routine_id)) = (
                 record.get("agentId").and_then(Value::as_str).map(str::to_string),
                 record.get("id").and_then(Value::as_str).map(str::to_string),
             ) {
-                expired.push((agent_id, routine_id));
+                out.expired.push((agent_id, routine_id));
             }
             continue;
         }
@@ -4359,6 +5269,15 @@ where
                 == Some("event")
         {
             continue;
+        }
+        let mut released_hold_at: Option<i64> = None;
+        if let Some(hold_until) = record.get("quotaHoldUntilMs").and_then(Value::as_i64) {
+            if now < hold_until {
+                continue;
+            }
+            released_hold_at = Some(hold_until);
+            record["quotaHoldUntilMs"] = Value::Null;
+            out.mutated = true;
         }
         let Some(next_at) = record.get("nextRunAtUnixMs").and_then(Value::as_i64) else {
             continue;
@@ -4375,15 +5294,47 @@ where
         if !allows_scheduling(&agent_id) || is_running(record) {
             continue;
         }
-        // Missed-run guard: advance strictly into the future so overdue routines never fire catch-up bursts.
+        // Advance strictly into the future so overdue routines never fire catch-up bursts.
         let mut next = next_run_after(&record["cadence"], now);
         if next <= now {
             next = now.saturating_add(MS_PER_MINUTE);
         }
         record["nextRunAtUnixMs"] = json!(next);
-        due.push((agent_id, routine_id));
+        out.mutated = true;
+
+        let effective_due_at = match released_hold_at {
+            Some(hold) => next_at.max(hold),
+            None => next_at,
+        };
+        let lag_ms = now.saturating_sub(effective_due_at);
+        let policy = effective_missed_run_policy(record);
+        let grace_ms = (effective_missed_run_grace_secs(record) as i64).saturating_mul(1000);
+        let should_run = if policy == "catch_up_once" {
+            lag_ms <= grace_ms
+        } else {
+            lag_ms <= MISSED_RUN_ON_TIME_TOLERANCE_MS
+        };
+        if should_run {
+            out.due.push((agent_id, routine_id));
+        } else {
+            out.missed_skipped.push((agent_id, routine_id));
+        }
     }
-    (due, expired)
+    out
+}
+
+fn select_and_advance_due_routines_with_expired<F, G>(
+    list: &mut [Value],
+    now: i64,
+    allows_scheduling: F,
+    is_running: G,
+) -> (Vec<(String, String)>, Vec<(String, String)>)
+where
+    F: Fn(&str) -> bool,
+    G: Fn(&Value) -> bool,
+{
+    let out = select_and_advance_due_routines_detailed(list, now, allows_scheduling, is_running);
+    (out.due, out.expired)
 }
 
 #[allow(dead_code)]
@@ -4400,21 +5351,34 @@ where
     select_and_advance_due_routines_with_expired(list, now, allows_scheduling, is_running).0
 }
 
-pub fn tick_due_routines_at(now: i64) -> usize {
-    let (due, expired): (Vec<(String, String, Value)>, Vec<(String, String)>) = {
+fn tick_due_routines_at_with_estop(now: i64, estop_active: bool) -> usize {
+    if estop_active {
+        return 0;
+    }
+    let (due, expired, missed_skipped, mutated): (
+        Vec<(String, String, Value)>,
+        Vec<(String, String)>,
+        Vec<(String, String)>,
+        bool,
+    ) = {
         let mut list = routines().lock().unwrap();
-        let (selected, expired) = select_and_advance_due_routines_with_expired(
+        let selection = select_and_advance_due_routines_detailed(
             &mut list,
             now,
             agent_allows_scheduling,
             is_routine_currently_running,
         );
-        if selected.is_empty() {
-            (Vec::new(), expired)
+        if selection.due.is_empty() {
+            (
+                Vec::new(),
+                selection.expired,
+                selection.missed_skipped,
+                selection.mutated,
+            )
         } else {
-            let mut pairs = Vec::with_capacity(selected.len());
+            let mut pairs = Vec::with_capacity(selection.due.len());
             if let Ok(mut in_flight) = in_flight_routines().lock() {
-                for (agent_id, routine_id) in selected {
+                for (agent_id, routine_id) in selection.due {
                     if !in_flight.insert(routine_id.clone()) {
                         continue;
                     }
@@ -4429,7 +5393,12 @@ pub fn tick_due_routines_at(now: i64) -> usize {
                     }
                 }
             }
-            (pairs, expired)
+            (
+                pairs,
+                selection.expired,
+                selection.missed_skipped,
+                selection.mutated,
+            )
         }
     };
 
@@ -4454,7 +5423,28 @@ pub fn tick_due_routines_at(now: i64) -> usize {
         });
     }
 
-    if !expired.is_empty() || !due.is_empty() {
+    for (agent_id, routine_id) in &missed_skipped {
+        let _ = record_routine_run(&RoutineRunRecord {
+            run_id: Uuid::new_v4().to_string(),
+            routine_id: routine_id.clone(),
+            agent_id: agent_id.clone(),
+            trigger_kind: "schedule".to_string(),
+            status: "skipped".to_string(),
+            started_at_unix_ms: now,
+            finished_at_unix_ms: Some(now),
+            thread_id: None,
+            summary: Some("Missed routine run skipped per policy/grace window".to_string()),
+            changed_files_count: 0,
+            retry_attempt: 0,
+            error: None,
+            worktree_branch: None,
+            worktree_path: None,
+            commit_sha: None,
+            approval_item_id: None,
+        });
+    }
+
+    if mutated || !expired.is_empty() || !due.is_empty() {
         persist();
     }
 
@@ -4474,6 +5464,13 @@ pub fn tick_due_routines_at(now: i64) -> usize {
                 if let Ok(mut in_flight) = in_flight_routines().lock() {
                     in_flight.remove(&routine_id);
                 }
+                let _ = apply_routine_quota_hold_at(
+                    &agent_id,
+                    &routine_id,
+                    &err.message,
+                    now,
+                    QUOTA_HOLD_DEFAULT_MS,
+                );
                 {
                     let mut list = routines().lock().unwrap();
                     if let Some(item) = list
@@ -4488,6 +5485,10 @@ pub fn tick_due_routines_at(now: i64) -> usize {
         }
     }
     triggered
+}
+
+pub fn tick_due_routines_at(now: i64) -> usize {
+    tick_due_routines_at_with_estop(now, crate::estop::is_estop_active())
 }
 
 fn read_git_head_and_branch(dir: &Path) -> Option<(String, String)> {
@@ -4726,8 +5727,19 @@ where
                     return None;
                 }
                 let aid = rec.get("agentId").and_then(Value::as_str)?.to_string();
+                if !crate::agents::is_workspace_allowed_for_agent_places(
+                    &aid,
+                    normalized_ws,
+                    rec.get("workspaceId").and_then(Value::as_str),
+                ) {
+                    return None;
+                }
                 let rid = rec.get("id").and_then(Value::as_str)?.to_string();
-                if !agent_allows_scheduling(&aid) || is_routine_currently_running(rec) {
+                let quota_held = rec
+                    .get("quotaHoldUntilMs")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|until| until > now);
+                if !agent_allows_scheduling(&aid) || is_routine_currently_running(rec) || quota_held {
                     return None;
                 }
                 let cooldown_key = session_open_cooldown_key(&rid, normalized_ws);
@@ -4932,9 +5944,10 @@ pub fn ensure_starter_routine_for_posture(
                     "id": Uuid::new_v4().to_string(),
                     "agentId": aid,
                     "name": candidate_name,
-                    "prompt": "Perform a read-only look-around sweep of the workspace for open ODD tasks, failing checks, hygiene issues, or actionable next steps. Emit :::suggestion blocks for concrete improvements, or reply HEARTBEAT_OK if nothing needs attention.",
+                    "prompt": "Perform a read-only look-around sweep of the workspace for open workspace specs or tasks, failing checks, hygiene issues, or actionable next steps. Check kite_memory(action=\"search_project\") before broad scans and track last inspected commits/items via kite_routine KV notepad (notepad_get/notepad_set). Keep existing pending suggestions accurate with kite_agent_suggest (update stale items, resolve completed work, or delete obsolete duplicates without dismiss), emit :::suggestion blocks for new concrete improvements, or reply HEARTBEAT_OK if nothing needs attention.",
                     "cadence": cadence,
                     "triggerType": "schedule",
+                    "missedRunPolicy": "skip",
                     "maxRetries": 0,
                     "outputActions": ["notify_desktop"],
                     "notifyTeammateId": Value::Null,
@@ -4981,6 +5994,54 @@ pub fn ensure_starter_routine_for_posture(
     }
 }
 
+fn enabled_or_active_routine_agent_ids() -> Vec<String> {
+    let mut ids: HashSet<String> = active_routine_agent_ids();
+    if let Ok(list) = routines().lock() {
+        for rec in list.iter() {
+            if rec.get("enabled").and_then(Value::as_bool) == Some(true) {
+                if let Some(aid) = rec.get("agentId").and_then(Value::as_str).map(str::trim) {
+                    if !aid.is_empty() {
+                        ids.insert(aid.to_string());
+                    }
+                }
+            }
+        }
+    }
+    let mut sorted: Vec<String> = ids.into_iter().collect();
+    sorted.sort();
+    sorted
+}
+
+pub fn run_hourly_skill_curator_housekeeping_at(now: i64) -> usize {
+    if crate::estop::is_estop_active() {
+        return 0;
+    }
+    let prev = LAST_SKILL_CURATOR_HOUSEKEEPING_MS.load(Ordering::Relaxed);
+    if prev > 0 && now.saturating_sub(prev) < MS_PER_HOUR {
+        return 0;
+    }
+    let agents_to_curate = enabled_or_active_routine_agent_ids();
+    if agents_to_curate.is_empty() {
+        return 0;
+    }
+    if LAST_SKILL_CURATOR_HOUSEKEEPING_MS
+        .compare_exchange(prev, now, Ordering::SeqCst, Ordering::Relaxed)
+        .is_err()
+    {
+        return 0;
+    }
+    let root = crate::agent_mind::agents_root();
+    let mut ran = 0usize;
+    for aid in agents_to_curate {
+        if crate::estop::is_estop_active() {
+            break;
+        }
+        let _ = crate::agent_mind::skills::run_agent_skill_curator_at(&root, &aid, false, false);
+        ran += 1;
+    }
+    ran
+}
+
 pub fn start_routine_scheduler() {
     if SCHEDULER_STARTED.swap(true, Ordering::SeqCst) {
         return;
@@ -5012,6 +6073,7 @@ pub fn start_routine_scheduler() {
             let _ = tokio::task::spawn_blocking(move || {
                 let count = tick_due_routines_at(now);
                 poll_workspace_git_events(now);
+                let _ = run_hourly_skill_curator_housekeeping_at(now);
                 let _ = crate::plugin_runtime::scheduler::tick_scheduled_sidecars_at(now);
                 count
             })
@@ -5162,6 +6224,8 @@ mod tests {
                 "prompt": "Run check",
                 "cadence": { "kind": "interval", "seconds": 900 },
                 "enabled": true,
+                "missedRunPolicy": "catch_up_once",
+                "missedRunGraceSecs": 10_000,
                 "nextRunAtUnixMs": now - 5_000_000,
                 "permissionMode": "auto"
             }),
@@ -5796,8 +6860,9 @@ mod tests {
             "prompt": "Check workspace"
         });
         let compiled_ws = compile_routine_prompt("agent-nonexistent-test", &ws_routine);
-        assert!(compiled_ws.contains("Complete routine taste wiring"));
-        assert!(compiled_ws.contains("Evitar banners invasivos"));
+        assert!(!compiled_ws.contains("Complete routine taste wiring"));
+        assert!(!compiled_ws.contains("Evitar banners invasivos"));
+        assert!(compiled_ws.contains("kite_memory(action=\"search_project\""));
         let _ = std::fs::remove_dir_all(&ws);
     }
 
@@ -5850,16 +6915,16 @@ mod tests {
             let compiled = compile_routine_prompt_with_root_at(&root, &agent_id, &routine);
             assert!(compiled.contains("Run periodic check"), "mode={mode}");
             assert!(
-                compiled.contains("## Learned Preferences & Guardrails"),
-                "mode={mode} missing learned guardrails section"
+                compiled.contains("kite_memory(action=\"search_project\""),
+                "mode={mode} missing pull-first memory pointer"
             );
             assert!(
-                compiled.contains("Nunca hacer push automático"),
-                "mode={mode} missing prompt constraint"
+                !compiled.contains("Evitar botones sin token semántico"),
+                "mode={mode} leaked raw ODD dislike into routine prompt"
             );
             assert!(
-                compiled.contains("Evitar botones sin token semántico"),
-                "mode={mode} missing ODD dislike"
+                !compiled.contains("## Learned Preferences & Guardrails"),
+                "mode={mode} duplicated agent guardrails inside routine prompt"
             );
         }
 
@@ -5974,19 +7039,29 @@ mod tests {
         )
         .unwrap();
 
+        std::fs::create_dir_all(ws.join(".agents/skills/inline-helper")).unwrap();
+        std::fs::write(
+            ws.join(".agents/skills/inline-helper/SKILL.md"),
+            "---\nname: Inline Helper\ndescription: Critical checklist.\nalways-inline: true\n---\nAlways run cargo check before finalizing.\n",
+        )
+        .unwrap();
+
         let sb_routine = json!({
             "routineMode": "safe_background",
             "backgroundPreset": "reference_cleanup",
             "isolationMode": "worktree",
             "commitPolicy": "local_only_guarded",
-            "linkedSkillRefs": ["workspace:clean-helper", "workspace:missing-bin-skill"],
+            "linkedSkillRefs": ["workspace:clean-helper", "workspace:inline-helper", "workspace:missing-bin-skill"],
             "workspaceId": ws.to_string_lossy().to_string(),
             "prompt": "Run cleanroom sweep"
         });
         let compiled = compile_routine_prompt_with_root_at(&root, "agent-sb-test", &sb_routine);
         assert!(compiled.contains("Run cleanroom sweep"));
         assert!(compiled.contains("[Safe Background Routine"));
-        assert!(compiled.contains("Always verify audit clean."));
+        assert!(compiled.contains("workspace:clean-helper"));
+        assert!(compiled.contains("kite_skill(action=\"view\""));
+        assert!(!compiled.contains("Always verify audit clean."));
+        assert!(compiled.contains("Always run cargo check before finalizing."));
         assert!(!compiled.contains("Should not appear."));
 
         let _ = std::fs::remove_dir_all(&root);
@@ -6519,8 +7594,14 @@ mod tests {
             assert_eq!(starters.len(), 1);
             assert_eq!(starters[0]["enabled"], json!(true));
             assert_eq!(starters[0]["routineMode"], json!("look_around"));
+            assert_eq!(starters[0]["missedRunPolicy"], json!("skip"));
             assert_eq!(starters[0]["outputActions"], json!(["notify_desktop"]));
             assert_eq!(starters[0]["workspaceId"], json!(ws_id));
+            let prompt = starters[0]["prompt"].as_str().unwrap();
+            assert!(prompt.contains("open workspace specs or tasks"));
+            assert!(prompt.contains("search_project"));
+            assert!(prompt.contains("notepad_get"));
+            assert!(prompt.contains("HEARTBEAT_OK"));
         }
 
         // Idempotent when already enabled
@@ -6902,5 +7983,455 @@ mod tests {
 
         crate::persist::agents().lock().unwrap().retain(|a| a.id != aid);
         let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&aid));
+    }
+
+    #[test]
+    fn routine_notepad_kv_limits_crud_and_path_traversal_guards() {
+        let root = std::env::temp_dir().join(format!(
+            "kite_routine_notepad_{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let aid = "agent-notepad-1";
+        let rid = "routine-notepad-1";
+
+        // Path traversal rejected on both agent_id and routine_id
+        assert!(routine_notepad_set_at(&root, "../escape", rid, "k", "v").is_err());
+        assert!(routine_notepad_set_at(&root, aid, "../escape", "k", "v").is_err());
+        assert!(routine_notepad_get_at(&root, "a/b", rid, "k").is_err());
+        assert!(routine_notepad_list_at(&root, aid, "r\\bad").is_err());
+        assert!(routine_notepad_delete_at(&root, aid, "..", "k").is_err());
+
+        // Missing key returns found=false, value=null cleanly
+        let miss = routine_notepad_get_at(&root, aid, rid, "cursor").unwrap();
+        assert_eq!(miss["found"], json!(false));
+        assert_eq!(miss["value"], Value::Null);
+
+        // Set / Get / List / Delete roundtrip under <agent>/routine-notepads/<routine_id>.json
+        let set_res = routine_notepad_set_at(&root, aid, rid, "cursor", "sha-123").unwrap();
+        assert_eq!(set_res["ok"], json!(true));
+        let expected_path = root
+            .join(aid)
+            .join("routine-notepads")
+            .join(format!("{rid}.json"));
+        assert!(expected_path.is_file());
+
+        let got = routine_notepad_get_at(&root, aid, rid, "cursor").unwrap();
+        assert_eq!(got["found"], json!(true));
+        assert_eq!(got["value"], json!("sha-123"));
+
+        let listed = routine_notepad_list_at(&root, aid, rid).unwrap();
+        assert_eq!(listed["keyCount"], json!(1));
+        assert_eq!(listed["entries"]["cursor"], json!("sha-123"));
+
+        let del = routine_notepad_delete_at(&root, aid, rid, "cursor").unwrap();
+        assert_eq!(del["deleted"], json!(true));
+        assert_eq!(
+            routine_notepad_get_at(&root, aid, rid, "cursor").unwrap()["found"],
+            json!(false)
+        );
+
+        // Enforce MAX_NOTEPAD_KEY_BYTES (16_384) and MAX_NOTEPAD_TOTAL_BYTES (65_536)
+        let too_big = "x".repeat(MAX_NOTEPAD_KEY_BYTES + 1);
+        assert!(routine_notepad_set_at(&root, aid, rid, "big", &too_big).is_err());
+
+        let exact_chunk = "y".repeat(MAX_NOTEPAD_KEY_BYTES);
+        for idx in 0..4 {
+            routine_notepad_set_at(&root, aid, rid, &format!("chunk-{idx}"), &exact_chunk)
+                .expect("4x16KB should fit within 64KB total budget");
+        }
+        assert!(
+            routine_notepad_set_at(&root, aid, rid, "overflow", "z").is_err(),
+            "exceeding MAX_NOTEPAD_TOTAL_BYTES must be rejected"
+        );
+        // Updating existing key inside full notepad still succeeds if total stays <= 65_536
+        let replacement_chunk = "z".repeat(MAX_NOTEPAD_KEY_BYTES);
+        assert!(
+            routine_notepad_set_at(&root, aid, rid, "chunk-0", &replacement_chunk).is_ok(),
+            "updating existing entry within budget must succeed"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn missed_run_policy_handles_skip_and_single_catch_up_within_grace() {
+        assert_eq!(validate_missed_run_policy(None).unwrap(), "skip");
+        assert_eq!(
+            validate_missed_run_policy(Some(&json!("catch_up_once"))).unwrap(),
+            "catch_up_once"
+        );
+        assert!(validate_missed_run_policy(Some(&json!("catch_up_all"))).is_err());
+        assert_eq!(validate_missed_run_grace_secs(None).unwrap(), 3600);
+        assert_eq!(
+            validate_missed_run_grace_secs(Some(&json!(1800))).unwrap(),
+            1800
+        );
+
+        let now = 50_000_000i64;
+        let mut list = vec![
+            json!({
+                "id": "r-skip-missed",
+                "agentId": "a-mr",
+                "name": "Skip Missed",
+                "prompt": "Check",
+                "cadence": { "kind": "interval", "seconds": 900 },
+                "enabled": true,
+                "missedRunPolicy": "skip",
+                "nextRunAtUnixMs": now - 600_000,
+            }),
+            json!({
+                "id": "r-catchup-within",
+                "agentId": "a-mr",
+                "name": "CatchUp Within Grace",
+                "prompt": "Check",
+                "cadence": { "kind": "interval", "seconds": 900 },
+                "enabled": true,
+                "missedRunPolicy": "catch_up_once",
+                "missedRunGraceSecs": 3600,
+                "nextRunAtUnixMs": now - 1_800_000,
+            }),
+            json!({
+                "id": "r-catchup-expired",
+                "agentId": "a-mr",
+                "name": "CatchUp Beyond Grace",
+                "prompt": "Check",
+                "cadence": { "kind": "interval", "seconds": 900 },
+                "enabled": true,
+                "missedRunPolicy": "catch_up_once",
+                "missedRunGraceSecs": 300,
+                "nextRunAtUnixMs": now - 1_800_000,
+            }),
+        ];
+
+        let sel = select_and_advance_due_routines_detailed(&mut list, now, |_| true, |_| false);
+        assert_eq!(sel.due, vec![("a-mr".to_string(), "r-catchup-within".to_string())]);
+        assert!(sel
+            .missed_skipped
+            .contains(&("a-mr".to_string(), "r-skip-missed".to_string())));
+        assert!(sel
+            .missed_skipped
+            .contains(&("a-mr".to_string(), "r-catchup-expired".to_string())));
+
+        // Every routine must advance cleanly past `now` so no storm occurs on subsequent ticks.
+        for rec in &list {
+            assert_eq!(rec["nextRunAtUnixMs"].as_i64(), Some(now + 900_000));
+        }
+        let sel_next = select_and_advance_due_routines_detailed(&mut list, now, |_| true, |_| false);
+        assert!(sel_next.due.is_empty());
+        assert!(sel_next.missed_skipped.is_empty());
+    }
+
+    #[test]
+    fn quota_hold_sets_backoff_on_429_and_skips_ticks_until_elapsed() {
+        assert!(is_quota_or_rate_limit_error("HTTP 429 Too Many Requests"));
+        assert!(is_quota_or_rate_limit_error("RESOURCE_EXHAUSTED: rate limit exceeded"));
+        assert!(!is_quota_or_rate_limit_error("Syntax error in src/main.rs"));
+
+        let aid = format!("a-qh-{}", Uuid::new_v4());
+        let rid = format!("r-qh-{}", Uuid::new_v4());
+        let base_now = 1_750_000_000_000i64;
+
+        {
+            let mut list = routines().lock().unwrap();
+            list.push(json!({
+                "id": rid,
+                "agentId": aid,
+                "name": "Quota Hold Test",
+                "prompt": "Check",
+                "cadence": { "kind": "interval", "seconds": 900 },
+                "enabled": true,
+                "nextRunAtUnixMs": base_now - 1_000,
+            }));
+        }
+
+        let routine_snapshot = routines()
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| is_routine(r, &aid, &rid))
+            .unwrap()
+            .clone();
+
+        let ok = finalize_routine_turn_outcome_with(
+            &aid,
+            &rid,
+            &routine_snapshot,
+            "schedule",
+            "run-qh-1",
+            "th-qh-1",
+            base_now,
+            0,
+            false,
+            "",
+            Some("RESOURCE_EXHAUSTED (code 429): quota exceeded"),
+            None,
+            |_| {},
+            |_, _| {},
+            |_, _| {},
+        );
+        assert!(!ok);
+
+        let hold_until = {
+            let list = routines().lock().unwrap();
+            let rec = list.iter().find(|r| is_routine(r, &aid, &rid)).unwrap();
+            rec["quotaHoldUntilMs"]
+                .as_i64()
+                .expect("quotaHoldUntilMs must be set on 429 failure")
+        };
+        assert!(hold_until > base_now);
+
+        // While now < hold_until, ticks skip without firing or advancing nextRunAtUnixMs
+        {
+            let mut list = routines().lock().unwrap();
+            let (due_during_hold, _) = select_and_advance_due_routines_with_expired(
+                &mut list,
+                hold_until - 1_000,
+                |_| true,
+                |_| false,
+            );
+            assert!(
+                !due_during_hold.iter().any(|(_, id)| id == &rid),
+                "routine must skip ticks while under quotaHoldUntilMs"
+            );
+
+            // Once hold_until elapses, hold clears and routine becomes eligible again
+            let (due_after_hold, _) = select_and_advance_due_routines_with_expired(
+                &mut list,
+                hold_until,
+                |_| true,
+                |_| false,
+            );
+            assert!(due_after_hold.iter().any(|(_, id)| id == &rid));
+            let rec = list.iter().find(|r| is_routine(r, &aid, &rid)).unwrap();
+            assert_eq!(rec["quotaHoldUntilMs"], Value::Null);
+        }
+
+        routines().lock().unwrap().retain(|r| !is_routine(r, &aid, &rid));
+    }
+
+    #[test]
+    fn script_only_mode_executes_with_zero_tokens_and_escalates_only_on_condition() {
+        assert_eq!(
+            validate_routine_mode(Some(&json!("script_only")))
+                .unwrap()
+                .as_deref(),
+            Some("script_only")
+        );
+        assert_eq!(
+            validate_escalate_on_exit_code(Some(&json!(2))).unwrap(),
+            Some(2)
+        );
+        assert_eq!(
+            validate_escalate_pattern(Some(&json!("CRITICAL|PANIC")))
+                .unwrap()
+                .as_deref(),
+            Some("CRITICAL|PANIC")
+        );
+
+        let cwd = std::env::temp_dir();
+        let (code, stdout, _stderr) =
+            run_script_only_command("echo all green", Some(&cwd), Duration::from_secs(5)).unwrap();
+        assert_eq!(code, 0);
+        assert!(should_escalate_script_result(code, &stdout, "", None, Some("CRITICAL")).is_none());
+
+        // Escalation triggers on non-zero exit code by default, custom exit code, or pattern match
+        assert!(should_escalate_script_result(1, "", "", None, None).is_some());
+        assert!(should_escalate_script_result(1, "", "", Some(2), None).is_none());
+        assert!(should_escalate_script_result(2, "", "", Some(2), None).is_some());
+        assert!(
+            should_escalate_script_result(0, "WARN: CRITICAL disk full", "", None, Some("CRITICAL"))
+                .is_some()
+        );
+
+        // Full zero-token execution through execute_routine_record_with_meta using non-LLM engine
+        let aid = format!("a-so-{}", Uuid::new_v4());
+        let rid = format!("r-so-{}", Uuid::new_v4());
+        let routine = json!({
+            "id": rid,
+            "agentId": aid,
+            "name": "Zero Token Probe",
+            "prompt": "Handle escalation",
+            "routineMode": "script_only",
+            "scriptCommand": "echo ok",
+            "escalatePattern": "ESCALATE_NOW",
+            "cadence": { "kind": "interval", "seconds": 900 },
+            "enabled": true,
+            "workspaceId": cwd.to_string_lossy().to_string(),
+        });
+        {
+            routines().lock().unwrap().push(routine.clone());
+        }
+
+        let (thread_id, run_id) =
+            execute_routine_record_with_meta(&aid, &rid, &routine, "schedule", 0)
+                .expect("script_only exit 0 without pattern match must succeed at 0 tokens");
+        assert!(
+            thread_id.is_empty(),
+            "zero-token script_only success must not create an LLM chat thread"
+        );
+        assert!(!run_id.is_empty());
+        {
+            let list = routines().lock().unwrap();
+            let rec = list.iter().find(|r| is_routine(r, &aid, &rid)).unwrap();
+            assert_eq!(rec["lastRunStatus"], json!("succeeded"));
+        }
+
+        routines().lock().unwrap().retain(|r| !is_routine(r, &aid, &rid));
+    }
+
+    #[test]
+    fn estop_guard_blocks_tick_and_run_routine_now() {
+        let now = 1_800_000_000_000i64;
+        let rid = format!("r-estop-{}", Uuid::new_v4());
+        let aid = format!("a-estop-{}", Uuid::new_v4());
+        {
+            routines().lock().unwrap().push(json!({
+                "id": rid,
+                "agentId": aid,
+                "name": "Estop Probe",
+                "prompt": "Check",
+                "cadence": { "kind": "interval", "seconds": 900 },
+                "enabled": true,
+                "nextRunAtUnixMs": now - 1_000,
+            }));
+        }
+
+        assert_eq!(tick_due_routines_at_with_estop(now, true), 0);
+        // Due routine must remain untouched (nextRunAtUnixMs not advanced while E-STOP active)
+        {
+            let list = routines().lock().unwrap();
+            let rec = list.iter().find(|r| is_routine(r, &aid, &rid)).unwrap();
+            assert_eq!(rec["nextRunAtUnixMs"], json!(now - 1_000));
+        }
+
+        let err = run_routine_now_with_estop(None, true)
+            .expect_err("run_routine_now must error when global E-STOP is active");
+        assert_eq!(err.code, "estop_active");
+        assert_eq!(err.message, ESTOP_ACTIVE_MESSAGE);
+        assert!(ensure_not_estopped_with(false).is_ok());
+
+        routines().lock().unwrap().retain(|r| !is_routine(r, &aid, &rid));
+    }
+
+    #[test]
+    fn resolve_routine_cwd_and_session_open_guard_against_workspaces_outside_places() {
+        let suffix = Uuid::new_v4().simple().to_string();
+        let aid = format!("a-rt-guard-{suffix}");
+        let rid = format!("r-rt-guard-{suffix}");
+        let ws_old_id = format!("ws-rt-old-{suffix}");
+        let ws_new_id = format!("ws-rt-new-{suffix}");
+        let ws_old_dir = std::env::temp_dir().join(format!("kite-rt-old-{suffix}"));
+        let ws_new_dir = std::env::temp_dir().join(format!("kite-rt-new-{suffix}"));
+        std::fs::create_dir_all(&ws_old_dir).unwrap();
+        std::fs::create_dir_all(&ws_new_dir).unwrap();
+
+        {
+            let mut wss = crate::persist::workspaces().lock().unwrap();
+            wss.push(crate::persist::Workspace {
+                id: ws_old_id.clone(),
+                display_name: format!("Old RT {suffix}"),
+                created_at_unix_ms: 1,
+                last_opened_at_unix_ms: 1,
+                pinned: false,
+                available: true,
+            });
+            wss.push(crate::persist::Workspace {
+                id: ws_new_id.clone(),
+                display_name: format!("New RT {suffix}"),
+                created_at_unix_ms: 2,
+                last_opened_at_unix_ms: 2,
+                pinned: false,
+                available: true,
+            });
+            let mut ps = crate::persist::paths().lock().unwrap();
+            ps.insert(
+                ws_old_id.clone(),
+                crate::agents::plain_display_path(&ws_old_dir),
+            );
+            ps.insert(
+                ws_new_id.clone(),
+                crate::agents::plain_display_path(&ws_new_dir),
+            );
+        }
+
+        crate::persist::agents()
+            .lock()
+            .unwrap()
+            .push(crate::persist::AgentProfile {
+                id: aid.clone(),
+                name: "Routine Guard Agent".to_string(),
+                engine: "claude-code".to_string(),
+                purpose: "Test".to_string(),
+                brief: "Guarded".to_string(),
+                avatar: None,
+                created_at_unix_ms: 1,
+                pinned: false,
+                order: 1,
+                memory_budget: None,
+                reflection_mode: None,
+                allow_agent_scheduling: None,
+                allow_agent_messaging: None,
+                default_mode: Some("supervised".to_string()),
+                default_plan: None,
+                default_model: None,
+                default_provider_options: Vec::new(),
+                place_display_names: vec![crate::agents::plain_display_path(&ws_new_dir)],
+                disabled_plugin_ids: Vec::new(),
+                proactive_posture: None,
+            });
+
+        let resolved = resolve_routine_cwd_for_agent(Some(&aid), Some(&ws_old_id)).unwrap();
+        assert_eq!(
+            resolved.canonicalize().unwrap(),
+            ws_new_dir.canonicalize().unwrap(),
+            "routine CWD must fall back to agent explicit Place rather than stale old workspace"
+        );
+
+        routines().lock().unwrap().push(json!({
+            "id": rid,
+            "agentId": aid,
+            "name": "Session Open Guarded",
+            "prompt": "Inspect",
+            "cadence": { "kind": "on_session_open" },
+            "enabled": true,
+            "cooldownSecs": 0
+        }));
+
+        let mut triggered = Vec::new();
+        let skipped = trigger_session_open_routines_with(
+            Some(&ws_old_id),
+            1_800_000_000_000,
+            |_aid, id, _rec, _evt, _attempt| {
+                triggered.push(id.to_string());
+                Ok((String::new(), String::new()))
+            },
+        );
+        assert_eq!(skipped, 0);
+        assert!(triggered.is_empty());
+
+        let allowed = trigger_session_open_routines_with(
+            Some(&ws_new_id),
+            1_800_000_000_001,
+            |_aid, id, _rec, _evt, _attempt| {
+                triggered.push(id.to_string());
+                Ok((String::new(), String::new()))
+            },
+        );
+        assert_eq!(allowed, 1);
+        assert_eq!(triggered, vec![rid.clone()]);
+
+        routines().lock().unwrap().retain(|r| !is_routine(r, &aid, &rid));
+        crate::persist::agents().lock().unwrap().retain(|a| a.id != aid);
+        crate::persist::workspaces()
+            .lock()
+            .unwrap()
+            .retain(|w| w.id != ws_old_id && w.id != ws_new_id);
+        let mut ps = crate::persist::paths().lock().unwrap();
+        ps.remove(&ws_old_id);
+        ps.remove(&ws_new_id);
+        drop(ps);
+        let _ = std::fs::remove_dir_all(&ws_old_dir);
+        let _ = std::fs::remove_dir_all(&ws_new_dir);
     }
 }

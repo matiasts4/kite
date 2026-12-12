@@ -8,6 +8,7 @@ import {
   setActiveSubagentInspection,
   type OpenRightDockSubagentDetail,
 } from '../../../lib/subagentNav';
+import { isEphemeralDraftId } from '../../../lib/ephemeralDraft';
 import { groupTranscriptRows } from '../chat/ChatItemRow';
 import { dedupeSubagentRuns } from '../chat/SubagentActivityCard';
 import {
@@ -15,7 +16,7 @@ import {
   countRunningSubagents,
   type ChatSubagentEventPayload,
 } from '../chat/hooks/useSubagentEvents';
-import type { ApprovalRequest, ExtendedChatThread } from '../chat/types';
+import type { ApprovalRequest, ExtendedChatThread, SubagentRun } from '../chat/types';
 import {
   filterInspectorSteps,
   isRunBlocked,
@@ -25,6 +26,8 @@ import {
 interface UseSubagentInspectorThreadArgs {
   workspaceId: string | null;
   activeThreadId: string | null;
+  selectedThreadId?: string | null;
+  isInspectingThread?: boolean;
   requestedTarget: OpenRightDockSubagentDetail | null;
   mode: InspectorMode;
   selectedSubagentId: string | null;
@@ -34,13 +37,20 @@ interface UseSubagentInspectorThreadArgs {
 export function useSubagentInspectorThread({
   workspaceId,
   activeThreadId,
+  selectedThreadId = null,
+  isInspectingThread = true,
   requestedTarget,
   mode,
   selectedSubagentId,
   onAutoSwarmMode,
 }: UseSubagentInspectorThreadArgs) {
+  // Always probe the currently selected conversation so top-level Swarm visibility
+  // stays accurate in All Threads / Sub-agents without waiting to open This Thread.
+  const probedThreadId =
+    activeThreadId ??
+    (selectedThreadId && !isEphemeralDraftId(selectedThreadId) ? selectedThreadId : null);
   const [thread, setThread] = useState<ExtendedChatThread | null>(null);
-  const [fetching, setFetching] = useState(() => Boolean(activeThreadId));
+  const [fetching, setFetching] = useState(() => Boolean(probedThreadId));
   const [resolvedThreadId, setResolvedThreadId] = useState<string | null>(null);
   const [childApproval, setChildApproval] = useState<ApprovalRequest | null>(null);
   const hydratedKeyRef = useRef<string | null>(null);
@@ -50,7 +60,7 @@ export function useSubagentInspectorThread({
 
   useEffect(() => {
     hydratedKeyRef.current = null;
-    if (!activeThreadId) {
+    if (!probedThreadId) {
       loadedThreadIdRef.current = null;
       setThread(null);
       setChildApproval(null);
@@ -58,24 +68,24 @@ export function useSubagentInspectorThread({
       setFetching(false);
       return;
     }
-    if (loadedThreadIdRef.current === activeThreadId && !requestedTarget) {
-      setResolvedThreadId(activeThreadId);
+    if (loadedThreadIdRef.current === probedThreadId && !requestedTarget) {
+      setResolvedThreadId(probedThreadId);
       setFetching(false);
       return;
     }
-    if (loadedThreadIdRef.current !== activeThreadId) {
+    if (loadedThreadIdRef.current !== probedThreadId) {
       loadedThreadIdRef.current = null;
     }
-    setThread((prev) => (prev?.id === activeThreadId ? prev : null));
+    setThread((prev) => (prev?.id === probedThreadId ? prev : null));
     setChildApproval(null);
     let cancelled = false;
     setFetching(true);
-    void loadChatThread(activeThreadId)
+    void loadChatThread(probedThreadId)
       .then((loaded) => {
         if (cancelled || !loaded) return;
-        loadedThreadIdRef.current = activeThreadId;
+        loadedThreadIdRef.current = probedThreadId;
         setThread(loaded);
-        if (!requestedTarget && !loaded.subagentRuns?.length && loaded.swarmState) {
+        if (isInspectingThread && !requestedTarget && !loaded.subagentRuns?.length && loaded.swarmState) {
           onAutoSwarmMode();
         }
       })
@@ -84,7 +94,7 @@ export function useSubagentInspectorThread({
       })
       .finally(() => {
         if (!cancelled) {
-          setResolvedThreadId(activeThreadId);
+          setResolvedThreadId(probedThreadId);
           setFetching(false);
         }
       });
@@ -92,11 +102,11 @@ export function useSubagentInspectorThread({
     return () => {
       cancelled = true;
     };
-  }, [activeThreadId, requestedTarget]);
+  }, [probedThreadId, requestedTarget, isInspectingThread]);
 
   useEffect(() => {
     if (
-      !activeThreadId ||
+      !probedThreadId ||
       typeof window === 'undefined' ||
       !('__TAURI_INTERNALS__' in window)
     ) {
@@ -106,8 +116,35 @@ export function useSubagentInspectorThread({
     let unlistenSwarm: (() => void) | undefined;
     let cancelled = false;
     const handleEvent = (payload: ChatSubagentEventPayload | undefined) => {
-      if (!payload || payload.threadId !== activeThreadId) return;
-      setThread((prev) => (prev ? applySubagentEvent(prev, payload) : prev));
+      if (!payload || payload.threadId !== probedThreadId) return;
+      setThread((prev) => {
+        if (prev && prev.id === probedThreadId) {
+          return applySubagentEvent(prev, payload);
+        }
+        if (payload.kind === 'swarmStateUpdated' && payload.swarmState) {
+          return {
+            schemaVersion: 1,
+            revision: '0',
+            id: probedThreadId,
+            profileId: null,
+            provider: 'claude',
+            title: '',
+            items: [],
+            subagentRuns: [],
+            swarmState: payload.swarmState,
+            mode: 'acceptEdits',
+            plan: false,
+            model: null,
+            status: 'running',
+            usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 },
+            workspaceId: workspaceId ?? null,
+            pinned: false,
+            createdAtUnixMs: Date.now(),
+            updatedAtUnixMs: Date.now(),
+          };
+        }
+        return prev;
+      });
     };
     void import('@tauri-apps/api/event')
       .then(async ({ listen }) => {
@@ -135,16 +172,58 @@ export function useSubagentInspectorThread({
       unlistenSub?.();
       unlistenSwarm?.();
     };
-  }, [activeThreadId]);
+  }, [probedThreadId, workspaceId]);
 
   // Live updates arrive through `chat-subagent-event` / `chat-swarm-event` above and step
   // transcripts hydrate lazily via `getThreadSubagentDetail`, so `kite:threads-changed`
   // never re-downloads the whole parent thread here.
 
-  const runs = useMemo(
-    () => dedupeSubagentRuns(thread?.subagentRuns),
-    [thread?.subagentRuns],
-  );
+  const runs = useMemo<SubagentRun[]>(() => {
+    const existing = dedupeSubagentRuns(thread?.subagentRuns);
+    if (existing.length > 0) return existing;
+    if (
+      thread &&
+      !thread.parentThreadId &&
+      thread.startedByAgent &&
+      (thread.sideChat || Boolean(thread.subagentRole?.trim()))
+    ) {
+      const items = thread.items ?? [];
+      const firstUserPrompt = items.find(
+        (it) => it.kind === 'user' && !(it as { internalDispatch?: boolean }).internalDispatch && Boolean(it.text?.trim()),
+      )?.text?.trim();
+      const filteredSteps = filterInspectorSteps(items, firstUserPrompt || thread.title);
+      const hasPending = Boolean(thread.pendingApproval || thread.pendingUserInput);
+      const rawStatus = thread.status;
+      const status = hasPending || rawStatus === 'waiting'
+        ? 'waiting'
+        : rawStatus === 'running'
+          ? 'running'
+          : rawStatus === 'error'
+            ? 'failed'
+            : 'completed';
+      const createdAt = thread.createdAtUnixMs ?? thread.updatedAtUnixMs ?? 0;
+      const updatedAt = thread.updatedAtUnixMs ?? createdAt;
+      return [
+        {
+          subagentId: thread.id,
+          parentThreadId: thread.id,
+          parentToolCallId: thread.id,
+          childThreadId: thread.id,
+          role: thread.subagentRole?.trim() || thread.title?.trim() || 'Subagent',
+          status,
+          prompt: firstUserPrompt || thread.title || null,
+          provider: thread.provider,
+          model: thread.model ?? null,
+          workspaceMode: 'inherit',
+          stepCount: filteredSteps.length,
+          items,
+          startedAtUnixMs: createdAt,
+          updatedAtUnixMs: updatedAt,
+        },
+      ];
+    }
+    return existing;
+  }, [thread]);
   const swarmState = thread?.swarmState ?? null;
 
   useEffect(() => {
@@ -184,7 +263,7 @@ export function useSubagentInspectorThread({
   }, []);
 
   useEffect(() => {
-    if (!activeThreadId) {
+    if (!isInspectingThread || !activeThreadId) {
       setActiveSubagentInspection(null);
       return;
     }
@@ -208,6 +287,7 @@ export function useSubagentInspectorThread({
       setActiveSubagentInspection(null);
     }
   }, [
+    isInspectingThread,
     activeThreadId,
     loading,
     thread?.id,
@@ -221,7 +301,7 @@ export function useSubagentInspectorThread({
   const hydratedItemCount = activeRun?.items?.length ?? 0;
   const reportedStepCount = activeRun?.stepCount ?? 0;
   useEffect(() => {
-    if (!thread || !activeRun) return;
+    if (!isInspectingThread || !thread || !activeRun) return;
     const needsHydration =
       visibleSteps.length === 0 || reportedStepCount > hydratedItemCount;
     if (!needsHydration) return;
@@ -247,6 +327,7 @@ export function useSubagentInspectorThread({
       cancelled = true;
     };
   }, [
+    isInspectingThread,
     thread?.id,
     activeRun?.subagentId,
     activeRun?.status,
@@ -258,7 +339,7 @@ export function useSubagentInspectorThread({
 
   useEffect(() => {
     const childTid = activeRun?.childThreadId;
-    if (!childTid || !isRunBlocked(activeRun?.status)) {
+    if (!isInspectingThread || !childTid || !isRunBlocked(activeRun?.status)) {
       setChildApproval(null);
       return;
     }
@@ -274,10 +355,10 @@ export function useSubagentInspectorThread({
     return () => {
       cancelled = true;
     };
-  }, [activeRun?.childThreadId, activeRun?.status, activeRun?.updatedAtUnixMs]);
+  }, [isInspectingThread, activeRun?.childThreadId, activeRun?.status, activeRun?.updatedAtUnixMs]);
 
   useEffect(() => {
-    if (!thread || !swarmState || swarmState.posts.length > 0) return;
+    if (!isInspectingThread || !thread || !swarmState || swarmState.posts.length > 0) return;
     let cancelled = false;
     void getThreadSwarmState(thread.id)
       .then((latest) => {
@@ -296,7 +377,7 @@ export function useSubagentInspectorThread({
     return () => {
       cancelled = true;
     };
-  }, [thread?.id, swarmState?.swarmId]);
+  }, [isInspectingThread, thread?.id, swarmState?.swarmId]);
 
   return {
     thread,

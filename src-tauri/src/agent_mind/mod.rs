@@ -2,6 +2,8 @@ pub mod home;
 pub mod knowledge;
 pub mod learning;
 pub mod memory;
+pub mod pending_writes;
+pub mod review_loop;
 pub mod service;
 pub mod skills;
 pub mod starters;
@@ -35,15 +37,26 @@ pub use learning::{
 };
 pub use memory::{
     apply_post_turn_reflection, apply_post_turn_reflection_with_context,
-    apply_post_turn_reflection_with_context_at, compile_snapshot_instructions_at,
+    apply_post_turn_reflection_with_context_at, compile_snapshot_envelope_at,
+    compile_snapshot_envelope_with_turn_context_at, compile_snapshot_instructions_at,
     compile_snapshot_instructions_with_context_at,
     compile_snapshot_instructions_with_turn_context_at, load_agent_mind_at,
-    sync_agent_instructions,
+    sync_agent_instructions, write_agent_memory_from_agent_at,
+};
+pub use pending_writes::{
+    approve_pending_write_at, batch_review_pending_writes_at, list_pending_writes_at,
+    reject_pending_write_at, stage_pending_write_at, NewPendingMindWrite, PendingMindWrite,
 };
 pub use service::*;
 pub use skills::{
-    capture_skill_from_chat_at, check_skill_eligibility, discover_available_skills_at,
-    parse_skill_frontmatter, read_linked_skill_content,
+    agent_skills_dir, apply_approved_skill_write_at, archive_skill_at, capture_skill_from_chat_at,
+    check_skill_eligibility, create_skill_package_at, discover_available_skills_at,
+    drain_skill_index_deltas, list_agent_skills_at, list_archived_skills_at,
+    parse_skill_frontmatter, patch_skill_package_at, peek_skill_index_deltas,
+    peek_thread_viewed_skills, push_skill_index_delta, read_linked_skill_content, record_skill_friction_at,
+    record_thread_skill_viewed, restore_archived_skill_at, rollback_skill_ledger_entry_at,
+    run_agent_skill_curator_at, set_skill_flags_at, take_thread_viewed_skills, view_skill_at,
+    SkillWriteOutcome,
 };
 pub use types::*;
 pub use utils::{agents_root, get_agent_home_dir};

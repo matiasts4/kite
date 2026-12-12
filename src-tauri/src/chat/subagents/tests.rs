@@ -4963,4 +4963,417 @@ fn changed_files_summary_rolls_up_nested_subagents_transcript_and_slimming() {
     );
 }
 
+#[test]
+fn standalone_argos_subagent_appears_in_global_snapshot_detail_and_can_be_stopped() {
+    let child_id = format!("argos-standalone-{}", uuid::Uuid::new_v4().simple());
+    let _cleanup = CleanupThread(child_id.clone());
+
+    let mut child = blank_thread(&child_id, None, "Inspect layout", "claude", Some("ws-argos"));
+    child["startedByAgent"] = json!(true);
+    child["sideChat"] = json!(true);
+    child["subagentRole"] = json!("Explorer");
+    child["status"] = json!("running");
+    child["createdAtUnixMs"] = json!(5_000);
+    child["updatedAtUnixMs"] = json!(6_000);
+    child["items"] = json!([
+        { "id": "u-1", "kind": "user", "text": "Inspect RightDock spacing", "timestamp": 5_000 },
+        { "id": "t-1", "kind": "tool", "title": "Read argosFloat.css", "status": "completed", "timestamp": 5_200 },
+        { "id": "a-1", "kind": "assistant", "text": "Checking dock CSS tokens", "timestamp": 5_500 }
+    ]);
+
+    threads().lock().unwrap().push(child);
+
+    let snap = list_all_subagent_runs_snapshot_with_options(GlobalSubagentRunsOptions {
+        workspace_id: Some("ws-argos"),
+        thread_id: None,
+        limit: 50,
+        include_history: false,
+        active_thread_ids: None,
+        session_started_at_ms: Some(1_000),
+    });
+    let runs = snap["runs"].as_array().expect("runs array");
+    let found = runs
+        .iter()
+        .find(|entry| entry["threadId"] == child_id)
+        .expect("standalone child in global snapshot");
+    assert_eq!(found["threadTitle"], json!("Argos Director"));
+    assert_eq!(found["run"]["subagentId"], json!(child_id));
+    assert_eq!(found["run"]["childThreadId"], json!(child_id));
+    assert_eq!(found["run"]["role"], json!("Explorer"));
+    assert_eq!(found["run"]["status"], json!("running"));
+    assert_eq!(found["run"]["prompt"], json!("Inspect RightDock spacing"));
+
+    let detail = build_subagent_detail(&child_id, &child_id).expect("standalone detail");
+    assert_eq!(detail["subagentId"], json!(child_id));
+    assert_eq!(detail["stepCount"], json!(1));
+    assert_eq!(detail["items"].as_array().unwrap().len(), 2);
+    assert_eq!(detail["items"][1]["text"], json!("Checking dock CSS tokens"));
+
+    let stopped = cancel_subagent_thread(&child_id, &child_id).expect("cancel standalone run");
+    assert_eq!(stopped["status"], json!("killed"));
+    crate::chat::kill_registry::clear_thread_killed(&child_id);
+}
+
+#[test]
+fn reconcile_duplicate_subagent_state_heals_persisted_provider_subagent_and_tool_twins() {
+    let tid = format!("twin-heal-{}", uuid::Uuid::new_v4().simple());
+    let mut thread = blank_thread(&tid, None, "Twin Heal", "antigravity", None);
+    let t0 = 1_797_029_899_500i64;
+    thread["subagentRuns"] = json!([
+        {
+            "subagentId": "25f7e582-d919-4392-b51b-a9aaf4b3df03",
+            "childThreadId": "25f7e582-d919-4392-b51b-a9aaf4b3df03",
+            "parentThreadId": tid,
+            "parentToolCallId": "t_run1_547",
+            "role": "sentinel",
+            "status": "running",
+            "stepCount": 60,
+            "items": []
+        }
+    ]);
+    thread["items"] = json!([
+        { "id": "u1", "kind": "user", "text": "audit wave 2" },
+        // Interleaved stuck fallback twins + live ACP calls (exact live repro shape)
+        {
+            "id": "t_run1_546",
+            "kind": "tool",
+            "toolKind": "dynamicToolCall",
+            "toolName": "manage_task",
+            "title": "manage task",
+            "status": "running",
+            "streaming": true,
+            "createdAtUnixMs": t0 + 9,
+            "text": ""
+        },
+        {
+            "id": "t_run1_547",
+            "kind": "tool",
+            "toolKind": "subagent",
+            "toolName": "call_mcp_tool",
+            "title": "Subagent · sentinel",
+            "status": "running",
+            "streaming": true,
+            "createdAtUnixMs": t0 + 16,
+            "text": "started thread:25f7e582-d919-4392-b51b-a9aaf4b3df03",
+            "subagentMeta": {
+                "subagentId": "25f7e582-d919-4392-b51b-a9aaf4b3df03",
+                "childThreadId": "25f7e582-d919-4392-b51b-a9aaf4b3df03",
+                "role": "sentinel",
+                "status": "running",
+                "stepCount": 60
+            }
+        },
+        {
+            "id": "call_12384989908638356285",
+            "kind": "tool",
+            "toolKind": "other",
+            "toolName": "manage_task",
+            "title": "Run manage_task",
+            "status": "completed",
+            "streaming": false,
+            "createdAtUnixMs": t0 + 469,
+            "text": ""
+        },
+        {
+            "id": "call_12384989908638358512",
+            "kind": "tool",
+            "toolKind": "subagent",
+            "toolName": "call_mcp_tool",
+            "title": "MCP Tool kite_subagent_run",
+            "status": "running",
+            "streaming": true,
+            "createdAtUnixMs": t0 + 483,
+            "text": "started thread:25f7e582-d919-4392-b51b-a9aaf4b3df03",
+            "subagentMeta": {
+                "subagentId": "25f7e582-d919-4392-b51b-a9aaf4b3df03",
+                "childThreadId": "25f7e582-d919-4392-b51b-a9aaf4b3df03",
+                "role": "sentinel",
+                "model": "gemini-4-neon",
+                "prompt": "Perform strict Sentinel audit",
+                "status": "running",
+                "stepCount": 60
+            }
+        },
+        // Stuck running run_command twin + completed live call
+        {
+            "id": "t_run1_549",
+            "kind": "tool",
+            "toolKind": "commandExecution",
+            "toolName": "run_command",
+            "title": "Restore schemas",
+            "command": "git checkout -- schema.json",
+            "status": "running",
+            "streaming": true,
+            "createdAtUnixMs": t0 + 20_420,
+            "text": ""
+        },
+        {
+            "id": "call_14414604767596067849",
+            "kind": "tool",
+            "toolKind": "execute",
+            "toolName": "run_command",
+            "title": "git checkout -- schema.json",
+            "command": "git checkout -- schema.json",
+            "status": "completed",
+            "streaming": false,
+            "createdAtUnixMs": t0 + 20_493,
+            "text": "{\"exit_code\":0}"
+        },
+        // Live MCP kite_thread followed 12.4s later by fallback twin
+        {
+            "id": "call_17839334224951154135",
+            "kind": "tool",
+            "toolKind": "execute",
+            "toolName": "call_mcp_tool",
+            "title": "MCP Tool kite_thread",
+            "status": "completed",
+            "streaming": false,
+            "createdAtUnixMs": t0 + 100_000,
+            "text": "{\"items\":[]}"
+        },
+        {
+            "id": "t_run1_563",
+            "kind": "tool",
+            "toolKind": "mcpToolCall",
+            "toolName": "call_mcp_tool",
+            "title": "kite-dispatch · kite_thread",
+            "status": "completed",
+            "streaming": false,
+            "createdAtUnixMs": t0 + 112_396,
+            "text": "Created At: ..."
+        },
+        // Two distinct legitimate call_* wait calls must BOTH survive
+        {
+            "id": "call_wait_1",
+            "kind": "tool",
+            "toolKind": "execute",
+            "toolName": "call_mcp_tool",
+            "title": "MCP Tool kite_subagent_wait",
+            "status": "completed",
+            "streaming": false,
+            "createdAtUnixMs": t0 + 200_000,
+            "text": "slice 1"
+        },
+        {
+            "id": "call_wait_2",
+            "kind": "tool",
+            "toolKind": "execute",
+            "toolName": "call_mcp_tool",
+            "title": "MCP Tool kite_subagent_wait",
+            "status": "completed",
+            "streaming": false,
+            "createdAtUnixMs": t0 + 205_000,
+            "text": "slice 2"
+        }
+    ]);
+
+    reconcile_duplicate_subagent_state(&mut thread);
+
+    let tool_ids: Vec<&str> = thread["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["kind"] == "tool")
+        .filter_map(|i| i["id"].as_str())
+        .collect();
+    assert_eq!(
+        tool_ids,
+        vec![
+            "call_12384989908638356285",
+            "call_12384989908638358512",
+            "call_14414604767596067849",
+            "call_17839334224951154135",
+            "call_wait_1",
+            "call_wait_2",
+        ],
+        "all t_* fallback twins must collapse into their live call_* twins while keeping distinct call_* items intact"
+    );
+    let sentinel = thread["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == "call_12384989908638358512")
+        .unwrap();
+    assert_eq!(sentinel["createdAtUnixMs"], json!(t0 + 16));
+    assert_eq!(sentinel["subagentMeta"]["model"], json!("gemini-4-neon"));
+    assert_eq!(
+        thread["subagentRuns"][0]["parentToolCallId"],
+        json!("call_12384989908638358512")
+    );
+    let manage = thread["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == "call_12384989908638356285")
+        .unwrap();
+    assert_eq!(manage["status"], json!("completed"));
+    assert_eq!(manage["streaming"], json!(false));
+}
+
+#[test]
+fn upsert_tool_snapshot_live_acp_call_supersedes_earlier_fallback_twin_and_emits_remove() {
+    use crate::chat::normalize::ToolCallSnapshot;
+    use crate::chat::runtime::{live_turns, upsert_tool_snapshot, TurnRun};
+
+    let uid = uuid::Uuid::new_v4().simple().to_string();
+    let tid = format!("live-supersede-t-{uid}");
+    let rid = format!("live-supersede-r-{uid}");
+    let _cleanup = CleanupThread(tid.clone());
+
+    let t0 = crate::chat::utils::now_ms();
+    {
+        let mut t = blank_thread(&tid, None, "Live Supersede", "antigravity", None);
+        t["status"] = json!("running");
+        t["items"] = json!([
+            {
+                "id": format!("t_{rid}_546"),
+                "kind": "tool",
+                "toolKind": "dynamicToolCall",
+                "toolName": "manage_task",
+                "title": "manage task",
+                "status": "running",
+                "streaming": true,
+                "createdAtUnixMs": t0,
+                "text": ""
+            },
+            {
+                "id": format!("t_{rid}_547"),
+                "kind": "tool",
+                "toolKind": "subagent",
+                "toolName": "call_mcp_tool",
+                "title": "Subagent · sentinel",
+                "status": "running",
+                "streaming": true,
+                "createdAtUnixMs": t0 + 10,
+                "text": "",
+                "subagentMeta": {
+                    "subagentId": "25f7e582-d919-4392-b51b-a9aaf4b3df03",
+                    "childThreadId": "25f7e582-d919-4392-b51b-a9aaf4b3df03",
+                    "role": "sentinel",
+                    "status": "running",
+                    "stepCount": 3
+                }
+            }
+        ]);
+        threads().lock().unwrap().push(t);
+    }
+    {
+        let mut live = live_turns().lock().unwrap();
+        live.runs.insert(
+            rid.clone(),
+            TurnRun {
+                revision: "rev-sup".into(),
+                events: Vec::new(),
+                next_sequence: 0,
+                assistant_id: format!("a-{uid}"),
+                assistant_text: String::new(),
+                child: None,
+                stdin: None,
+                closing: false,
+                finished: false,
+                started_at_ms: t0,
+                finished_at_ms: None,
+                routine_id: None,
+                delivered_through: 0,
+                file_baselines: std::collections::HashMap::new(),
+            },
+        );
+        live.by_thread.insert(tid.clone(), rid.clone());
+    }
+
+    upsert_tool_snapshot(
+        &tid,
+        &rid,
+        &ToolCallSnapshot {
+            id: "call_12384989908638356285".into(),
+            title: "Run manage_task".into(),
+            tool_name: Some("manage_task".into()),
+            kind: "other".into(),
+            status: "completed".into(),
+            output: String::new(),
+            command: None,
+            path: None,
+            query: None,
+            additions: None,
+            deletions: None,
+            raw_input: None,
+            parent_tool_use_id: None,
+            subagent_meta: None,
+            swarm_meta: None,
+        },
+    );
+    upsert_tool_snapshot(
+        &tid,
+        &rid,
+        &ToolCallSnapshot {
+            id: "call_12384989908638358512".into(),
+            title: "MCP Tool kite_subagent_run".into(),
+            tool_name: Some("call_mcp_tool".into()),
+            kind: "subagent".into(),
+            status: "running".into(),
+            output: "started thread:25f7e582-d919-4392-b51b-a9aaf4b3df03".into(),
+            command: None,
+            path: None,
+            query: None,
+            additions: None,
+            deletions: None,
+            raw_input: None,
+            parent_tool_use_id: None,
+            subagent_meta: Some(crate::acp::SubagentMeta {
+                subagent_id: "25f7e582-d919-4392-b51b-a9aaf4b3df03".into(),
+                role: "sentinel".into(),
+                type_name: Some("antigravity".into()),
+                provider: Some("antigravity".into()),
+                model: Some("gemini-4-neon".into()),
+                workspace_mode: Some("inherit".into()),
+                prompt: Some("Audit Wave 2".into()),
+                status: "running".into(),
+                transcript_uri: None,
+                child_thread_id: Some("25f7e582-d919-4392-b51b-a9aaf4b3df03".into()),
+                step_count: 1,
+                latest_activity: Some("Reading files".into()),
+            }),
+            swarm_meta: None,
+        },
+    );
+
+    let tool_ids: Vec<String> = threads()
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == tid)
+        .unwrap()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["kind"] == "tool")
+        .filter_map(|i| i["id"].as_str().map(str::to_string))
+        .collect();
+    let removed_ids: Vec<String> = {
+        let mut live = live_turns().lock().unwrap();
+        let ids = live
+            .runs
+            .get(&rid)
+            .unwrap()
+            .events
+            .iter()
+            .filter(|ev| ev.get("kind").and_then(Value::as_str) == Some("remove"))
+            .filter_map(|ev| ev.get("itemId").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        live.by_thread.remove(&tid);
+        live.runs.remove(&rid);
+        ids
+    };
+
+    assert_eq!(
+        tool_ids,
+        vec![
+            "call_12384989908638356285".to_string(),
+            "call_12384989908638358512".to_string(),
+        ]
+    );
+    assert!(removed_ids.contains(&format!("t_{rid}_546")), "{removed_ids:?}");
+    assert!(removed_ids.contains(&format!("t_{rid}_547")), "{removed_ids:?}");
+}
+
 

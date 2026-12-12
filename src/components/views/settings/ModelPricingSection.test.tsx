@@ -43,6 +43,10 @@ describe('ModelPricingSection', () => {
     await user.clear(inputEl);
     await user.type(inputEl, '0.95');
 
+    const cache5mEl = screen.getByTestId('settings-pricing-cache-write-5m') as HTMLInputElement;
+    await user.clear(cache5mEl);
+    await user.type(cache5mEl, '1.56');
+
     await user.click(screen.getByTestId('settings-save-pricing-btn'));
 
     expect(onSaveModelPricing).toHaveBeenCalledWith({
@@ -51,6 +55,8 @@ describe('ModelPricingSection', () => {
       cachedInputUsdPer1m: 0.31,
       outputUsdPer1m: 10,
       imageTokensPerShot: 1100,
+      cacheWrite5mUsdPer1m: 1.56,
+      cacheWrite1hUsdPer1m: 0,
     });
     expect(await screen.findByText('Saved pricing for "pro".')).toBeInTheDocument();
   });

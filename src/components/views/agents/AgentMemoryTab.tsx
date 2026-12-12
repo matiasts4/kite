@@ -3,6 +3,9 @@ import { invoke } from '@tauri-apps/api/core';
 import type { Workspace } from '../../../types';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { AgentLearningPanel } from './AgentLearningPanel';
+import { PromptFootprintMeter } from './sections/PromptFootprintMeter';
+import { AgentMemoryGraphView } from './sections/AgentMemoryGraphView';
+import { PendingWritesQueuePanel } from './sections/PendingWritesQueuePanel';
 import { translate, useMessages } from '../../../lib/i18n';
 import { agentMemoryAutopilotMessages } from '../../../lib/i18n/messages/agentMemoryAutopilot';
 import './agent-home.css';
@@ -269,7 +272,7 @@ export interface AgentMemoryTabProps {
   successMessage?: string | null;
   onWrite?: (args: WriteAgentMemoryArgs) => Promise<boolean | void>;
   onMindUpdated?: (mind: AgentMindSnapshot) => void;
-  initialView?: 'notes' | 'soul' | 'topics' | 'packs' | 'learned';
+  initialView?: 'notes' | 'soul' | 'topics' | 'packs' | 'learned' | 'graph';
   onOpenThread?: (threadId: string) => void;
 }
 
@@ -302,9 +305,9 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
 }) => {
   const { t } = useMessages(agentMemoryAutopilotMessages);
   const [internalTarget, setInternalTarget] = useState<MemoryTarget>('memory');
-  const [memoryRoomView, setMemoryRoomView] = useState<'notes' | 'soul' | 'topics' | 'packs' | 'learned'>(
-    initialView ?? 'notes',
-  );
+  const [memoryRoomView, setMemoryRoomView] = useState<
+    'notes' | 'soul' | 'topics' | 'packs' | 'learned' | 'graph'
+  >(initialView ?? 'notes');
   const [newNoteText, setNewNoteText] = useState<string>('');
   const [duplicateAcknowledged, setDuplicateAcknowledged] = useState<boolean>(false);
   const [searchFilter, setSearchFilter] = useState<string>('');
@@ -510,6 +513,19 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
       };
     }
   }, [mindProp, effectiveAgentId, onMindUpdatedProp]);
+
+  const refreshAgentMind = useCallback(() => {
+    if (!effectiveAgentId) return;
+    void loadAgentMind(effectiveAgentId)
+      .then((snapshot) => {
+        setLocalMind(snapshot);
+        onMindUpdatedProp?.(snapshot);
+      })
+      .catch((err) => {
+        console.warn('[AgentMemoryTab] Failed to refresh agent mind:', err);
+        setInlineError(err instanceof Error ? err.message : t('writeMemoryError'));
+      });
+  }, [effectiveAgentId, onMindUpdatedProp, t]);
 
   // Active bounded file content and revision
   const activeRawText = useMemo(() => {
@@ -1368,6 +1384,19 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
                 {tabLearnedLabel}
               </span>
             </button>
+
+            <button
+              type="button"
+              role="tab"
+              tabIndex={memoryRoomView === 'graph' ? 0 : -1}
+              aria-selected={memoryRoomView === 'graph'}
+              className={memoryRoomView === 'graph' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
+              onClick={() => setMemoryRoomView('graph')}
+            >
+              <span className="ui-tab__label" data-label="Graph">
+                Graph
+              </span>
+            </button>
           </div>
 
           {memoryRoomView === 'notes' ? (
@@ -1853,19 +1882,23 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
             workspaceId={workspaceIdProp}
             readOnly={readOnlyProp}
             onOpenThread={onOpenThreadProp}
-            onMindChanged={() => {
-              if (effectiveAgentId) {
-                void loadAgentMind(effectiveAgentId)
-                  .then((snapshot) => {
-                    setLocalMind(snapshot);
-                    onMindUpdatedProp?.(snapshot);
-                  })
-                  .catch((err) => {
-                    console.warn('[AgentMemoryTab] Failed to refresh mind after learning update:', err);
-                  });
-              }
-            }}
+            onMindChanged={refreshAgentMind}
           />
+        </div>
+      ) : memoryRoomView === 'graph' ? (
+        <div className="agent-memory__room" id="agent-graph-room" role="tabpanel">
+          <div className="agent-mind-column">
+            {effectiveAgentId ? (
+              <AgentMemoryGraphView
+                agentId={effectiveAgentId}
+                skills={activeMind?.skills ?? []}
+              />
+            ) : (
+              <p className="agent-mind-lede" role="status">
+                Select an agent to inspect its memory and skill graph.
+              </p>
+            )}
+          </div>
         </div>
       ) : (
         <>
@@ -1897,6 +1930,18 @@ export const AgentMemoryTab: React.FC<AgentMemoryTabProps> = ({
 
       {/* Ledger Body */}
       <div className="agent-memory__room" id="agent-memory-room" role="tabpanel">
+        {effectiveAgentId ? (
+          <div
+            className="agent-mind-column"
+            style={{ display: 'flex', flexDirection: 'column', gap: '12px', paddingBottom: 0 }}
+          >
+            <PromptFootprintMeter agentId={effectiveAgentId} />
+            <PendingWritesQueuePanel
+              agentId={effectiveAgentId}
+              onMutated={refreshAgentMind}
+            />
+          </div>
+        ) : null}
         {activeTarget === 'memory' && effectiveAgentId && !readOnlyProp ? (
           <div className="agent-mind-column">
             <form className="agent-home__forget-bar" onSubmit={(e) => void handleForgetFact(e)}>

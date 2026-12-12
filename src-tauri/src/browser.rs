@@ -3,7 +3,7 @@ use crate::persist::body;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager};
 use uuid::Uuid;
@@ -26,13 +26,27 @@ static GLOBAL_BROWSER_OCCLUDED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static BROWSER_DRAG_PASSTHROUGH: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+static DRAG_PASSTHROUGH_GEN: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+#[cfg(windows)]
+static CACHED_WINDOW_SCALE_BITS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 pub fn is_browser_drag_passthrough_enabled() -> bool {
-    BROWSER_DRAG_PASSTHROUGH.load(std::sync::atomic::Ordering::Relaxed)
+    BROWSER_DRAG_PASSTHROUGH.load(std::sync::atomic::Ordering::Acquire)
+}
+
+pub fn advance_browser_drag_passthrough(enabled: bool) -> u64 {
+    BROWSER_DRAG_PASSTHROUGH.store(enabled, std::sync::atomic::Ordering::Release);
+    DRAG_PASSTHROUGH_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1
+}
+
+pub fn current_browser_drag_passthrough_gen() -> u64 {
+    DRAG_PASSTHROUGH_GEN.load(std::sync::atomic::Ordering::Acquire)
 }
 
 pub fn set_browser_drag_passthrough_flag(enabled: bool) -> bool {
-    BROWSER_DRAG_PASSTHROUGH.store(enabled, std::sync::atomic::Ordering::Relaxed);
+    let _ = advance_browser_drag_passthrough(enabled);
     enabled
 }
 
@@ -71,6 +85,158 @@ pub struct NavigationErrorInfo {
 
 pub fn is_browser_globally_occluded() -> bool {
     GLOBAL_BROWSER_OCCLUDED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BrowserOcclusionCutout {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub radius: f64,
+}
+
+fn global_browser_cutouts() -> &'static Mutex<Vec<BrowserOcclusionCutout>> {
+    static CELL: OnceLock<Mutex<Vec<BrowserOcclusionCutout>>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+pub fn current_browser_occlusion_cutouts() -> Vec<BrowserOcclusionCutout> {
+    global_browser_cutouts()
+        .lock()
+        .map(|list| list.clone())
+        .unwrap_or_default()
+}
+
+pub fn set_browser_occlusion_cutouts(cutouts: Vec<BrowserOcclusionCutout>) {
+    if let Ok(mut list) = global_browser_cutouts().lock() {
+        *list = cutouts;
+    }
+}
+
+fn parse_occlusion_cutouts(req: Option<&Value>) -> Vec<BrowserOcclusionCutout> {
+    let Some(arr) = req.and_then(|r| r.get("cutouts")).and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .take(32)
+        .filter_map(|item| {
+            let x = item.get("x").and_then(Value::as_f64)?;
+            let y = item.get("y").and_then(Value::as_f64)?;
+            let width = item.get("width").and_then(Value::as_f64)?;
+            let height = item.get("height").and_then(Value::as_f64)?;
+            if !x.is_finite()
+                || !y.is_finite()
+                || !width.is_finite()
+                || !height.is_finite()
+                || width < 1.0
+                || height < 1.0
+            {
+                return None;
+            }
+            let radius = item
+                .get("radius")
+                .and_then(Value::as_f64)
+                .filter(|r| r.is_finite())
+                .unwrap_or(0.0)
+                .clamp(0.0, 32.0);
+            Some(BrowserOcclusionCutout {
+                x,
+                y,
+                width,
+                height,
+                radius,
+            })
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PhysicalCutoutRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    radius_px: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SurfaceCutoutPlan {
+    fully_covered: bool,
+    local_cutouts: Vec<PhysicalCutoutRect>,
+}
+
+/// Intersects floating overlay cutout rects with a browser surface's bounds and produces
+/// child-HWND-local physical rects for Win32 `SetWindowRgn` (`CombineRgn(RGN_DIFF)`).
+fn compute_surface_win32_cutouts(
+    surf_x: f64,
+    surf_y: f64,
+    surf_w: f64,
+    surf_h: f64,
+    scale: f64,
+    cutouts: &[BrowserOcclusionCutout],
+) -> SurfaceCutoutPlan {
+    let safe_scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let safe_w = surf_w.max(1.0);
+    let safe_h = surf_h.max(1.0);
+    let surf_area = safe_w * safe_h;
+    let mut fully_covered = false;
+    let mut local_cutouts = Vec::new();
+
+    for cutout in cutouts {
+        if !cutout.x.is_finite()
+            || !cutout.y.is_finite()
+            || !cutout.width.is_finite()
+            || !cutout.height.is_finite()
+            || cutout.width < 1.0
+            || cutout.height < 1.0
+        {
+            continue;
+        }
+        // Pad by 1 logical px so 1px popover borders are never clipped by the child HWND edge.
+        let cx1 = cutout.x - 1.0;
+        let cy1 = cutout.y - 1.0;
+        let cx2 = cutout.x + cutout.width + 1.0;
+        let cy2 = cutout.y + cutout.height + 1.0;
+
+        let ix1 = cx1.max(surf_x);
+        let iy1 = cy1.max(surf_y);
+        let ix2 = cx2.min(surf_x + safe_w);
+        let iy2 = cy2.min(surf_y + safe_h);
+        if ix2 <= ix1 + 0.5 || iy2 <= iy1 + 0.5 {
+            continue;
+        }
+        let inter_area = (ix2 - ix1) * (iy2 - iy1);
+        if inter_area >= surf_area * 0.98 {
+            fully_covered = true;
+        }
+        // Keep overhanging edges unclipped in local coordinates so CombineRgn(RGN_DIFF)
+        // clips cleanly at the child boundary without creating phantom rounded corners there.
+        let left = ((cx1 - surf_x) * safe_scale).floor() as i32;
+        let top = ((cy1 - surf_y) * safe_scale).floor() as i32;
+        let right = ((cx2 - surf_x) * safe_scale).ceil() as i32;
+        let bottom = ((cy2 - surf_y) * safe_scale).ceil() as i32;
+        if right <= left || bottom <= top {
+            continue;
+        }
+        let radius_px = (cutout.radius.clamp(0.0, 32.0) * safe_scale).round() as i32;
+        local_cutouts.push(PhysicalCutoutRect {
+            left,
+            top,
+            right,
+            bottom,
+            radius_px,
+        });
+    }
+
+    SurfaceCutoutPlan {
+        fully_covered,
+        local_cutouts,
+    }
 }
 
 pub fn is_surface_visible(surface_id: &str) -> bool {
@@ -643,6 +809,7 @@ pub fn present_surface(request: &Value) -> Result<SurfacePlacement, String> {
     record.y = y;
     record.width = width;
     record.height = height;
+    record.bounds_seq = record.bounds_seq.saturating_add(1);
     record.revision = record.revision.saturating_add(1);
     Ok(placement_of(record))
 }
@@ -710,6 +877,10 @@ pub fn control_surface(request: &Value) -> Result<(SurfacePlacement, String, boo
         }
         "reload" => {
             record.navigation_error = None;
+            record.revision = record.revision.saturating_add(1);
+        }
+        "stop" => {
+            record.loading = false;
             record.revision = record.revision.saturating_add(1);
         }
         "back" => {
@@ -817,25 +988,48 @@ fn record_child_navigation(label: &str, raw: &str) -> bool {
     let Some(url) = accepted_navigation_url(raw) else {
         return false;
     };
-    let mut map = surfaces().lock().unwrap();
-    let Some(record) = map.values_mut().find(|record| record.label == label) else {
-        return true;
+    let updated_view = {
+        let mut map = surfaces().lock().unwrap();
+        let Some(record) = map.values_mut().find(|record| record.label == label) else {
+            return true;
+        };
+        let prev_rev = record.revision;
+        apply_observed_navigation(record, url);
+        (record.revision != prev_rev).then(|| surface_view(record))
     };
-    apply_observed_navigation(record, url);
+    if let (Some(app), Some(view)) = (
+        cached_app_handle().or_else(|| crate::get_app_handle().cloned()),
+        updated_view,
+    ) {
+        let _ = app.emit("browser:surface-updated", view);
+    }
     true
 }
 
-/// Mirrors the child webview's load state so the UI reflects a loading page.
+/// Mirrors the child webview's load state so the UI reflects a loading page immediately.
 fn record_child_loading(label: &str, loading: bool) {
-    let mut map = surfaces().lock().unwrap();
-    if let Some(record) = map.values_mut().find(|record| record.label == label) {
-        if !loading {
-            record.load_seq = record.load_seq.saturating_add(1);
+    let updated_view = {
+        let mut map = surfaces().lock().unwrap();
+        if let Some(record) = map.values_mut().find(|record| record.label == label) {
+            if !loading {
+                record.load_seq = record.load_seq.saturating_add(1);
+            }
+            if record.loading != loading {
+                record.loading = loading;
+                record.revision = record.revision.saturating_add(1);
+                Some(surface_view(record))
+            } else {
+                None
+            }
+        } else {
+            None
         }
-        if record.loading != loading {
-            record.loading = loading;
-            record.revision = record.revision.saturating_add(1);
-        }
+    };
+    if let (Some(app), Some(view)) = (
+        cached_app_handle().or_else(|| crate::get_app_handle().cloned()),
+        updated_view,
+    ) {
+        let _ = app.emit("browser:surface-updated", view);
     }
 }
 
@@ -1058,15 +1252,82 @@ pub fn close_inactive_browser_surfaces(
 }
 
 #[cfg(windows)]
-fn main_window_scale_factor(app: Option<&tauri::AppHandle>) -> f64 {
-    app.and_then(|handle| {
-        handle
-            .get_window("main")
-            .or_else(|| handle.windows().into_values().next())
-    })
-    .and_then(|win| win.scale_factor().ok())
-    .filter(|sf| sf.is_finite() && *sf > 0.0)
-    .unwrap_or(1.0)
+fn refresh_main_window_scale_factor(app: Option<&tauri::AppHandle>) -> f64 {
+    let owned_fallback = if app.is_none() {
+        cached_app_handle().or_else(|| crate::get_app_handle().cloned())
+    } else {
+        None
+    };
+    let handle_ref = app.or(owned_fallback.as_ref());
+    let scale = handle_ref
+        .and_then(|handle| {
+            handle
+                .get_window("main")
+                .or_else(|| handle.windows().into_values().next())
+        })
+        .and_then(|win| win.scale_factor().ok())
+        .filter(|sf| sf.is_finite() && *sf > 0.0)
+        .unwrap_or(1.0);
+    CACHED_WINDOW_SCALE_BITS.store(scale.to_bits(), std::sync::atomic::Ordering::Release);
+    scale
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ChildWebviewWin32Geometry {
+    hwnd_x: i32,
+    hwnd_y: i32,
+    hwnd_width: i32,
+    hwnd_height: i32,
+    controller_left: i32,
+    controller_top: i32,
+    controller_right: i32,
+    controller_bottom: i32,
+    bring_to_front: bool,
+}
+
+/// Computes physical Win32 child wrapper HWND bounds and local `(0, 0)` controller bounds,
+/// matching `wry::webview2::InnerWebView::set_bounds_inner` so child WebView2 surfaces
+/// actually move onscreen and stay aligned inside their dedicated `WS_CHILD` host HWND.
+fn compute_child_webview_win32_geometry(
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    scale: f64,
+    notify_parent_pos: bool,
+) -> ChildWebviewWin32Geometry {
+    let safe_scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let hwnd_x = (x * safe_scale).round() as i32;
+    let hwnd_y = (y * safe_scale).round() as i32;
+    let hwnd_width = (width.max(1.0) * safe_scale).round().max(1.0) as i32;
+    let hwnd_height = (height.max(1.0) * safe_scale).round().max(1.0) as i32;
+    ChildWebviewWin32Geometry {
+        hwnd_x,
+        hwnd_y,
+        hwnd_width,
+        hwnd_height,
+        controller_left: 0,
+        controller_top: 0,
+        controller_right: hwnd_width,
+        controller_bottom: hwnd_height,
+        bring_to_front: notify_parent_pos && x > -5000.0 && y > -5000.0,
+    }
+}
+
+#[cfg(windows)]
+fn cached_main_window_scale_factor(app: Option<&tauri::AppHandle>) -> f64 {
+    let bits = CACHED_WINDOW_SCALE_BITS.load(std::sync::atomic::Ordering::Acquire);
+    if bits != 0 {
+        let val = f64::from_bits(bits);
+        if val.is_finite() && val > 0.0 {
+            return val;
+        }
+    }
+    refresh_main_window_scale_factor(app)
 }
 
 fn apply_webview_bounds(
@@ -1078,7 +1339,9 @@ fn apply_webview_bounds(
     width: f64,
     height: f64,
 ) {
-    apply_webview_bounds_coalesced(app, surface_id, webview, x, y, width, height, None);
+    #[cfg(windows)]
+    let _ = refresh_main_window_scale_factor(app);
+    apply_webview_bounds_coalesced(app, surface_id, webview, x, y, width, height, None, true);
 }
 
 fn apply_webview_bounds_coalesced(
@@ -1090,6 +1353,7 @@ fn apply_webview_bounds_coalesced(
     width: f64,
     height: f64,
     expected_seq: Option<u64>,
+    notify_parent_pos: bool,
 ) {
     let (needs_move, needs_resize) = {
         let mut map = surfaces().lock().unwrap();
@@ -1120,17 +1384,39 @@ fn apply_webview_bounds_coalesced(
 
     #[cfg(windows)]
     {
-        use windows::Win32::Foundation::RECT;
-        let scale = main_window_scale_factor(app);
-        let left = (x * scale).round() as i32;
-        let top = (y * scale).round() as i32;
-        let right = ((x + width.max(1.0)) * scale).round() as i32;
-        let bottom = ((y + height.max(1.0)) * scale).round() as i32;
-        let rect = RECT {
-            left,
-            top,
-            right: right.max(left + 1),
-            bottom: bottom.max(top + 1),
+        use windows::Win32::Foundation::{HWND, RECT};
+        let scale = if notify_parent_pos {
+            refresh_main_window_scale_factor(app)
+        } else {
+            cached_main_window_scale_factor(app)
+        };
+        let geom = compute_child_webview_win32_geometry(
+            x,
+            y,
+            width,
+            height,
+            scale,
+            notify_parent_pos,
+        );
+        let onscreen = x > -5000.0 && y > -5000.0;
+        let local_cutouts = if onscreen {
+            compute_surface_win32_cutouts(
+                x,
+                y,
+                width,
+                height,
+                scale,
+                &current_browser_occlusion_cutouts(),
+            )
+            .local_cutouts
+        } else {
+            Vec::new()
+        };
+        let local_rect = RECT {
+            left: geom.controller_left,
+            top: geom.controller_top,
+            right: geom.controller_right,
+            bottom: geom.controller_bottom,
         };
         let sid_owned = surface_id.to_string();
         if webview
@@ -1146,8 +1432,65 @@ fn apply_webview_bounds_coalesced(
                     }
                 }
                 let controller = platform_wv.controller();
-                let _ = unsafe { controller.SetBounds(rect) };
-                let _ = unsafe { controller.NotifyParentWindowPositionChanged() };
+                let mut child_hwnd = HWND::default();
+                let has_child_hwnd = unsafe { controller.ParentWindow(&mut child_hwnd) }.is_ok()
+                    && !child_hwnd.0.is_null()
+                    && !unsafe { win32_passthrough::GetParent(child_hwnd) }.0.is_null();
+                if has_child_hwnd {
+                    let _ = unsafe { controller.SetBounds(local_rect) };
+                    let (insert_after, flags) = if geom.bring_to_front {
+                        (
+                            win32_passthrough::HWND_TOP,
+                            win32_passthrough::SWP_NOACTIVATE
+                                | win32_passthrough::SWP_NOOWNERZORDER,
+                        )
+                    } else {
+                        (
+                            HWND::default(),
+                            win32_passthrough::SWP_NOACTIVATE | win32_passthrough::SWP_NOZORDER,
+                        )
+                    };
+                    unsafe {
+                        let _ = win32_passthrough::set_window_pos(
+                            child_hwnd,
+                            insert_after,
+                            geom.hwnd_x,
+                            geom.hwnd_y,
+                            geom.hwnd_width,
+                            geom.hwnd_height,
+                            flags,
+                        );
+                        win32_passthrough::apply_child_hwnd_region(
+                            child_hwnd,
+                            geom.hwnd_width,
+                            geom.hwnd_height,
+                            &local_cutouts,
+                        );
+                        if geom.bring_to_front
+                            && !win32_passthrough::is_window_visible(child_hwnd)
+                        {
+                            let _ = win32_passthrough::ShowWindow(
+                                child_hwnd,
+                                win32_passthrough::SW_SHOWNA,
+                            );
+                        }
+                    }
+                    if geom.bring_to_front {
+                        let _ = unsafe { controller.SetIsVisible(true) };
+                    }
+                } else {
+                    let _ = unsafe {
+                        controller.SetBounds(RECT {
+                            left: geom.hwnd_x,
+                            top: geom.hwnd_y,
+                            right: geom.hwnd_x + geom.hwnd_width,
+                            bottom: geom.hwnd_y + geom.hwnd_height,
+                        })
+                    };
+                }
+                if notify_parent_pos {
+                    let _ = unsafe { controller.NotifyParentWindowPositionChanged() };
+                }
             })
             .is_ok()
         {
@@ -1157,7 +1500,7 @@ fn apply_webview_bounds_coalesced(
 
     #[cfg(not(windows))]
     {
-        let _ = (app, expected_seq);
+        let _ = (app, expected_seq, notify_parent_pos);
         let is_offscreen = x <= OFFSCREEN.0 + 1.0 || y <= OFFSCREEN.1 + 1.0;
         if is_offscreen {
             let _ = webview.hide();
@@ -1176,12 +1519,72 @@ fn apply_webview_bounds_coalesced(
 
     #[cfg(windows)]
     {
-        let _ = (app, expected_seq);
+        let _ = (app, expected_seq, notify_parent_pos);
         if needs_move {
             let _ = webview.set_position(tauri::LogicalPosition::new(x, y));
         }
         if needs_resize {
             let _ = webview.set_size(tauri::LogicalSize::new(width, height));
+        }
+    }
+}
+
+#[cfg(windows)]
+fn stop_webview_navigation(webview: &tauri::Webview) {
+    let _ = webview.with_webview(|platform_wv| {
+        if let Ok(core) = unsafe { platform_wv.controller().CoreWebView2() } {
+            let _ = unsafe { core.Stop() };
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn stop_webview_navigation(webview: &tauri::Webview) {
+    let _ = webview.eval("window.stop()");
+}
+
+#[cfg(windows)]
+fn reload_webview_native(webview: &tauri::Webview, fallback_url: &str, prefer_navigate: bool) {
+    if prefer_navigate {
+        if let Ok(url) = fallback_url.parse() {
+            let _ = webview.navigate(url);
+            return;
+        }
+    }
+    let fallback = fallback_url.to_string();
+    let wv_clone = webview.clone();
+    if webview
+        .with_webview(move |platform_wv| {
+            let ok = unsafe { platform_wv.controller().CoreWebView2() }
+                .and_then(|core| unsafe { core.Reload() })
+                .is_ok();
+            if !ok {
+                if let Ok(url) = fallback.parse() {
+                    let _ = wv_clone.navigate(url);
+                }
+            }
+        })
+        .is_err()
+    {
+        if let Ok(url) = fallback_url.parse() {
+            let _ = webview.navigate(url);
+        } else {
+            let _ = webview.reload();
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn reload_webview_native(webview: &tauri::Webview, fallback_url: &str, prefer_navigate: bool) {
+    if prefer_navigate {
+        if let Ok(url) = fallback_url.parse() {
+            let _ = webview.navigate(url);
+            return;
+        }
+    }
+    if webview.reload().is_err() {
+        if let Ok(url) = fallback_url.parse() {
+            let _ = webview.navigate(url);
         }
     }
 }
@@ -1411,7 +1814,8 @@ fn configure_child_webview_native(
         ICoreWebView2_15, ICoreWebView2_4,
     };
     use webview2_com::{
-        DownloadStartingEventHandler, FaviconChangedEventHandler, NavigationCompletedEventHandler,
+        DocumentTitleChangedEventHandler, DownloadStartingEventHandler,
+        FaviconChangedEventHandler, NavigationCompletedEventHandler,
         NewWindowRequestedEventHandler,
     };
     use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR};
@@ -1429,6 +1833,8 @@ fn configure_child_webview_native(
     let sid_for_dl = surface_id.to_string();
     let app_for_fav = app.clone();
     let sid_for_fav = surface_id.to_string();
+    let app_for_title = app.clone();
+    let sid_for_title = surface_id.to_string();
 
     let _ = webview.with_webview(move |platform_wv| {
         let controller = platform_wv.controller();
@@ -1734,6 +2140,32 @@ fn configure_child_webview_native(
             let mut fav_token: i64 = 0;
             let _ = unsafe { core15.add_FaviconChanged(&fav_handler, &mut fav_token) };
         }
+
+        // 6. Keep tab title synchronized live for manual and agent browsing via DocumentTitleChanged.
+        let title_handler = DocumentTitleChangedEventHandler::create(Box::new(move |wv, _args| {
+            let mut next_title = String::new();
+            if let Some(core_wv) = wv {
+                let mut pwstr = PWSTR::null();
+                if unsafe { core_wv.DocumentTitle(&mut pwstr) }.is_ok() && !pwstr.is_null() {
+                    next_title = unsafe { pwstr.to_string() }.unwrap_or_default();
+                    unsafe {
+                        windows::Win32::System::Com::CoTaskMemFree(Some(
+                            pwstr.as_ptr() as *const core::ffi::c_void,
+                        ));
+                    }
+                }
+            }
+            if !next_title.trim().is_empty() {
+                let app_clone = app_for_title.clone();
+                let sid_clone = sid_for_title.clone();
+                tauri::async_runtime::spawn(async move {
+                    update_surface_title_and_emit(Some(&app_clone), &sid_clone, &next_title);
+                });
+            }
+            Ok(())
+        }));
+        let mut title_token: i64 = 0;
+        let _ = unsafe { core.add_DocumentTitleChanged(&title_handler, &mut title_token) };
     });
 }
 
@@ -1940,6 +2372,14 @@ pub async fn update_browser_surface_presentation(
                 !is_actively_visible,
             );
             if is_actively_visible {
+                #[cfg(windows)]
+                if !is_browser_drag_passthrough_enabled()
+                    && win32_passthrough::has_disabled_hwnds()
+                {
+                    let _ = app.run_on_main_thread(|| {
+                        let _ = win32_passthrough::reenable_all_recorded_hwnds();
+                    });
+                }
                 let sid = placement.surface_id.clone();
                 let wv = webview.clone();
                 tauri::async_runtime::spawn(async move {
@@ -1954,7 +2394,7 @@ pub async fn update_browser_surface_presentation(
 }
 
 #[tauri::command]
-pub async fn resize_browser_surface_bounds(
+pub fn resize_browser_surface_bounds(
     app: tauri::AppHandle,
     request: Option<Value>,
 ) -> Result<Value, String> {
@@ -1972,6 +2412,7 @@ pub async fn resize_browser_surface_bounds(
                 width.max(1.0),
                 height.max(1.0),
                 Some(expected_bounds_seq),
+                false,
             );
         }
     }
@@ -1983,6 +2424,13 @@ pub async fn control_browser_surface(app: tauri::AppHandle, request: Option<Valu
     use tauri_plugin_opener::OpenerExt;
     remember_app_handle(&app);
     let req = body(&request).ok_or_else(|| ERR_INVALID.to_string())?;
+    let had_nav_error_before_control = req
+        .get("target")
+        .unwrap_or(req)
+        .get("surfaceId")
+        .and_then(Value::as_str)
+        .map(|sid| surface_navigation_error(sid).is_some())
+        .unwrap_or(false);
     let (placement, action, traversed) = control_surface(req)?;
     if action == "openExternal" {
         let _ = app.opener().open_url(&placement.url, None::<&str>);
@@ -2039,14 +2487,10 @@ pub async fn control_browser_surface(app: tauri::AppHandle, request: Option<Valu
                         placement.height.max(1.0),
                     );
                 }
-                if let Ok(url) = placement.url.parse() {
-                    let _ = webview.navigate(url);
-                } else {
-                    let _ = webview.reload();
-                }
+                reload_webview_native(&webview, &placement.url, had_nav_error_before_control);
             }
             "stop" => {
-                let _ = webview.eval("window.stop()");
+                stop_webview_navigation(&webview);
             }
             "startDesignMode" => {
                 crate::browser_cdp::start_element_picker(&placement.surface_id, &webview).await;
@@ -2077,6 +2521,12 @@ pub async fn control_browser_surface(app: tauri::AppHandle, request: Option<Valu
             }
         }
         None => {}
+    }
+    if matches!(
+        action.as_str(),
+        "back" | "forward" | "reload" | "stop" | "zoomIn" | "zoomOut" | "zoomReset"
+    ) {
+        let _ = app.emit("browser:surface-updated", placement.view.clone());
     }
     Ok(placement.view)
 }
@@ -2172,14 +2622,35 @@ pub fn webview_for_surface(app: &tauri::AppHandle, surface_id: &str) -> Option<t
     app.get_webview(&label)
 }
 
-pub fn update_surface_title(surface_id: &str, title: &str) {
-    let mut map = surfaces().lock().unwrap();
-    if let Some(record) = map.get_mut(surface_id) {
-        if record.title != title {
-            record.title = title.to_string();
-            record.revision = record.revision.saturating_add(1);
-        }
+pub fn update_surface_title_and_emit(
+    app: Option<&tauri::AppHandle>,
+    surface_id: &str,
+    title: &str,
+) {
+    let updated_view = {
+        let mut map = surfaces().lock().unwrap();
+        map.get_mut(surface_id).and_then(|record| {
+            if record.title != title {
+                record.title = title.to_string();
+                record.revision = record.revision.saturating_add(1);
+                Some(surface_view(record))
+            } else {
+                None
+            }
+        })
+    };
+    if let (Some(handle), Some(view)) = (
+        app.cloned()
+            .or_else(cached_app_handle)
+            .or_else(|| crate::get_app_handle().cloned()),
+        updated_view,
+    ) {
+        let _ = handle.emit("browser:surface-updated", view);
     }
+}
+
+pub fn update_surface_title(surface_id: &str, title: &str) {
+    update_surface_title_and_emit(None, surface_id, title);
 }
 
 pub fn is_agent_takeover_requested(surface_id: &str) -> bool {
@@ -2269,7 +2740,7 @@ pub fn request_agent_takeover(
     surface_id: &str,
     app: Option<&tauri::AppHandle>,
 ) -> Result<Value, String> {
-    let view = {
+    let (view, label) = {
         let mut map = surfaces().lock().unwrap();
         let record = map
             .get_mut(surface_id)
@@ -2281,10 +2752,19 @@ pub fn request_agent_takeover(
         record.owner_kind = "user".to_string();
         record.status_pill = Some("You took over".to_string());
         record.revision = record.revision.saturating_add(1);
-        surface_view(record)
+        (surface_view(record), record.label.clone())
     };
-    if let Some(handle) = app.or_else(|| crate::get_app_handle()) {
+    crate::browser_cdp::notify_surface_takeover(surface_id);
+    if let Some(handle) = app
+        .cloned()
+        .or_else(cached_app_handle)
+        .or_else(|| crate::get_app_handle().cloned())
+    {
         let _ = handle.emit("browser:surface-updated", view.clone());
+        // Unlock DOM immediately via direct eval so takeover never waits on queued CDP traffic.
+        if let Some(webview) = handle.get_webview(&label) {
+            let _ = webview.eval(kite_browser_core::cdp_dom::REMOVE_LIVE_AGENT_OVERLAY_JS);
+        }
         let h_clone = handle.clone();
         let sid = surface_id.to_string();
         tauri::async_runtime::spawn(async move {
@@ -2582,16 +3062,20 @@ pub fn set_browser_global_occlusion(
     app: tauri::AppHandle,
     request: Option<Value>,
 ) -> Result<Value, String> {
-    let occluded = body(&request)
-        .and_then(|req| req.get("occluded").and_then(Value::as_bool))
+    let req = body(&request);
+    let occluded = req
+        .and_then(|r| r.get("occluded").and_then(Value::as_bool))
         .unwrap_or(false);
+    let cutouts = parse_occlusion_cutouts(req);
     GLOBAL_BROWSER_OCCLUDED.store(occluded, std::sync::atomic::Ordering::Relaxed);
+    set_browser_occlusion_cutouts(cutouts.clone());
 
     let targets: Vec<(String, String, f64, f64, f64, f64, bool)> = {
-        let map = surfaces().lock().unwrap();
-        map.values()
+        let mut map = surfaces().lock().unwrap();
+        map.values_mut()
             .filter(|record| record.visible)
             .map(|record| {
+                record.bounds_seq = record.bounds_seq.saturating_add(1);
                 (
                     record.surface_id.clone(),
                     record.label.clone(),
@@ -2605,18 +3089,48 @@ pub fn set_browser_global_occlusion(
             .collect()
     };
 
+    #[cfg(windows)]
+    let scale = refresh_main_window_scale_factor(Some(&app));
+    #[cfg(not(windows))]
+    let scale = 1.0f64;
+
     let mut affected = 0usize;
     for (sid, label, rx, ry, rw, rh, has_nav_error) in targets {
         if let Some(webview) = app.get_webview(&label) {
-            let (px, py, pw, ph) = if occluded || has_nav_error {
+            let plan = compute_surface_win32_cutouts(rx, ry, rw, rh, scale, &cutouts);
+            let should_hide = occluded || has_nav_error || plan.fully_covered;
+            let (px, py, pw, ph) = if should_hide {
                 offscreen_bounds_for(rw, rh)
             } else {
                 (rx, ry, rw.max(1.0), rh.max(1.0))
             };
             apply_webview_bounds(Some(&app), &sid, &webview, px, py, pw, ph);
-            sync_webview_memory_usage_target_level(&app, &sid, &webview, occluded || has_nav_error);
+            // Even when (rx, ry, rw, rh) did not move/resize, explicitly sync the Win32 cutout region.
+            #[cfg(windows)]
+            if !should_hide {
+                let geom = compute_child_webview_win32_geometry(px, py, pw, ph, scale, true);
+                let cutouts_for_hwnd = plan.local_cutouts;
+                let _ = webview.with_webview(move |platform_wv| {
+                    let controller = platform_wv.controller();
+                    let mut child_hwnd = windows::Win32::Foundation::HWND::default();
+                    if unsafe { controller.ParentWindow(&mut child_hwnd) }.is_ok()
+                        && !child_hwnd.0.is_null()
+                        && !unsafe { win32_passthrough::GetParent(child_hwnd) }.0.is_null()
+                    {
+                        unsafe {
+                            win32_passthrough::apply_child_hwnd_region(
+                                child_hwnd,
+                                geom.hwnd_width,
+                                geom.hwnd_height,
+                                &cutouts_for_hwnd,
+                            );
+                        }
+                    }
+                });
+            }
+            sync_webview_memory_usage_target_level(&app, &sid, &webview, should_hide);
             affected += 1;
-            if !occluded && !has_nav_error {
+            if !should_hide {
                 let wv = webview.clone();
                 tauri::async_runtime::spawn(async move {
                     crate::browser_cdp::clear_auto_background_viewport_emulation(&sid, &wv).await;
@@ -2628,34 +3142,148 @@ pub fn set_browser_global_occlusion(
     Ok(json!({
         "ok": true,
         "occluded": occluded,
+        "cutoutCount": cutouts.len(),
         "affected": affected
     }))
 }
 
 #[cfg(windows)]
 mod win32_passthrough {
+    use super::PhysicalCutoutRect;
     use std::sync::{Mutex, OnceLock};
     use windows::core::BOOL;
-    use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+    use windows::Win32::Foundation::{HWND, POINT, RECT};
 
-    pub type EnumChildProc = unsafe extern "system" fn(HWND, LPARAM) -> BOOL;
+    pub type Hrgn = *mut core::ffi::c_void;
+
+    pub const HWND_TOP: HWND = HWND(std::ptr::null_mut());
+    pub const SWP_NOZORDER: u32 = 0x0004;
+    pub const SWP_NOACTIVATE: u32 = 0x0010;
+    pub const SWP_NOOWNERZORDER: u32 = 0x0200;
+    pub const SW_SHOWNA: i32 = 8;
+    pub const RGN_DIFF: i32 = 4;
+
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        fn CreateRectRgn(x1: i32, y1: i32, x2: i32, y2: i32) -> Hrgn;
+        fn CreateRoundRectRgn(x1: i32, y1: i32, x2: i32, y2: i32, w: i32, h: i32) -> Hrgn;
+        fn CombineRgn(hrgn_dst: Hrgn, hrgn_src1: Hrgn, hrgn_src2: Hrgn, i_mode: i32) -> i32;
+        fn DeleteObject(ho: Hrgn) -> i32;
+    }
 
     #[link(name = "user32")]
     unsafe extern "system" {
-        pub fn EnumChildWindows(
-            hwnd_parent: HWND,
-            lp_enum_func: Option<EnumChildProc>,
-            l_param: LPARAM,
-        ) -> BOOL;
         pub fn EnableWindow(hwnd: HWND, b_enable: BOOL) -> BOOL;
         pub fn IsWindow(hwnd: HWND) -> BOOL;
+        pub fn IsWindowEnabled(hwnd: HWND) -> BOOL;
+        fn IsWindowVisible(hwnd: isize) -> i32;
         pub fn GetWindowRect(hwnd: HWND, lp_rect: *mut RECT) -> BOOL;
+        pub fn GetParent(hwnd: HWND) -> HWND;
         pub fn ScreenToClient(hwnd: HWND, lp_point: *mut POINT) -> BOOL;
+        fn SetWindowPos(
+            hwnd: *mut core::ffi::c_void,
+            hwnd_insert_after: *mut core::ffi::c_void,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            u_flags: u32,
+        ) -> i32;
+        pub fn ShowWindow(hwnd: HWND, n_cmd_show: i32) -> BOOL;
+        fn SetWindowRgn(hwnd: *mut core::ffi::c_void, hrgn: Hrgn, b_redraw: i32) -> i32;
+        fn GetWindowRgnBox(hwnd: *mut core::ffi::c_void, lprc: *mut RECT) -> i32;
+    }
+
+    pub unsafe fn is_window_visible(hwnd: HWND) -> bool {
+        unsafe { IsWindowVisible(hwnd.0 as isize) != 0 }
+    }
+
+    pub unsafe fn set_window_pos(
+        hwnd: HWND,
+        hwnd_insert_after: HWND,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        u_flags: u32,
+    ) -> bool {
+        unsafe {
+            SetWindowPos(hwnd.0, hwnd_insert_after.0, x, y, cx, cy, u_flags) != 0
+        }
+    }
+
+    /// Applies a Win32 clipping region to a child browser HWND that punches out floating
+    /// popover rectangles while keeping the remaining live WebView2 area animating at 60fps.
+    /// Passing an empty cutout slice clears the window region (`SetWindowRgn(NULL)`).
+    pub unsafe fn apply_child_hwnd_region(
+        hwnd: HWND,
+        phys_w: i32,
+        phys_h: i32,
+        local_cutouts: &[PhysicalCutoutRect],
+    ) {
+        if hwnd.0.is_null() {
+            return;
+        }
+        if local_cutouts.is_empty() || phys_w <= 0 || phys_h <= 0 {
+            let _ = unsafe { SetWindowRgn(hwnd.0, std::ptr::null_mut(), 1) };
+            return;
+        }
+        let base_rgn = unsafe { CreateRectRgn(0, 0, phys_w, phys_h) };
+        if base_rgn.is_null() {
+            return;
+        }
+        for cutout in local_cutouts {
+            let hole = if cutout.radius_px > 0 {
+                let d = cutout.radius_px.saturating_mul(2);
+                unsafe {
+                    CreateRoundRectRgn(
+                        cutout.left,
+                        cutout.top,
+                        cutout.right.saturating_add(1),
+                        cutout.bottom.saturating_add(1),
+                        d,
+                        d,
+                    )
+                }
+            } else {
+                unsafe { CreateRectRgn(cutout.left, cutout.top, cutout.right, cutout.bottom) }
+            };
+            if !hole.is_null() {
+                let _ = unsafe { CombineRgn(base_rgn, base_rgn, hole, RGN_DIFF) };
+                let _ = unsafe { DeleteObject(hole) };
+            }
+        }
+        // Win32 transfers HRGN ownership to the OS on success (!= 0); delete only on failure.
+        let applied = unsafe { SetWindowRgn(hwnd.0, base_rgn, 1) };
+        if applied == 0 {
+            let _ = unsafe { DeleteObject(base_rgn) };
+        }
+    }
+
+    pub unsafe fn window_rgn_type_label(hwnd: HWND) -> &'static str {
+        if hwnd.0.is_null() {
+            return "none";
+        }
+        let mut rgn_box = RECT::default();
+        match unsafe { GetWindowRgnBox(hwnd.0, &mut rgn_box) } {
+            0 => "none",
+            1 => "null",
+            2 => "simple",
+            3 => "complex",
+            _ => "unknown",
+        }
     }
 
     fn disabled_hwnds() -> &'static Mutex<Vec<isize>> {
         static CELL: OnceLock<Mutex<Vec<isize>>> = OnceLock::new();
         CELL.get_or_init(|| Mutex::new(Vec::new()))
+    }
+
+    pub fn has_disabled_hwnds() -> bool {
+        disabled_hwnds()
+            .lock()
+            .map(|list| !list.is_empty())
+            .unwrap_or(false)
     }
 
     pub fn record_disabled_hwnd(hwnd: HWND) {
@@ -2687,57 +3315,116 @@ mod win32_passthrough {
         }
         restored
     }
+}
 
-    pub struct ChildMatchContext {
-        pub parent_hwnd: HWND,
-        pub target_rect: RECT,
-        pub enable: bool,
-        pub matched: usize,
-    }
+#[cfg(windows)]
+pub async fn inspect_native_webview_geometry(
+    app: &tauri::AppHandle,
+    surface_id: &str,
+) -> Option<Value> {
+    let webview = webview_for_surface(app, surface_id)?;
+    let scale = cached_main_window_scale_factor(Some(app));
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let tx_cell = std::sync::Mutex::new(Some(tx));
+    let dispatched = webview.with_webview(move |platform_wv| {
+        let controller = platform_wv.controller();
+        let mut child_hwnd = windows::Win32::Foundation::HWND::default();
+        let mut ctrl_rect = windows::Win32::Foundation::RECT::default();
+        let _ = unsafe { controller.ParentWindow(&mut child_hwnd) };
+        let _ = unsafe { controller.Bounds(&mut ctrl_rect) };
+        let mut is_ctrl_visible = windows::core::BOOL(0);
+        let _ = unsafe { controller.IsVisible(&mut is_ctrl_visible) };
 
-    pub unsafe extern "system" fn enum_child_toggle_proc(
-        child_hwnd: HWND,
-        l_param: LPARAM,
-    ) -> BOOL {
-        if child_hwnd.0.is_null() {
-            return BOOL(1);
-        }
-        let ctx = unsafe { &mut *(l_param.0 as *mut ChildMatchContext) };
-        if child_hwnd == ctx.parent_hwnd {
-            return BOOL(1);
-        }
-        let mut wr = RECT::default();
-        if !unsafe { GetWindowRect(child_hwnd, &mut wr) }.as_bool() {
-            return BOOL(1);
-        }
-        let mut tl = POINT {
-            x: wr.left,
-            y: wr.top,
-        };
-        let mut br = POINT {
-            x: wr.right,
-            y: wr.bottom,
-        };
-        if !unsafe { ScreenToClient(ctx.parent_hwnd, &mut tl) }.as_bool()
-            || !unsafe { ScreenToClient(ctx.parent_hwnd, &mut br) }.as_bool()
-        {
-            return BOOL(1);
-        }
-        let matches_bounds = (tl.x - ctx.target_rect.left).abs() <= 2
-            && (tl.y - ctx.target_rect.top).abs() <= 2
-            && (br.x - ctx.target_rect.right).abs() <= 2
-            && (br.y - ctx.target_rect.bottom).abs() <= 2;
-        if matches_bounds {
-            unsafe {
-                let _ = EnableWindow(child_hwnd, BOOL::from(ctx.enable));
+        let mut hwnd_x = 0.0f64;
+        let mut hwnd_y = 0.0f64;
+        let mut hwnd_w = 0.0f64;
+        let mut hwnd_h = 0.0f64;
+        let mut hwnd_enabled = false;
+        let mut hwnd_visible = false;
+        let mut has_parent = false;
+        let mut region_type = "none";
+
+        if !child_hwnd.0.is_null() {
+            let parent = unsafe { win32_passthrough::GetParent(child_hwnd) };
+            has_parent = !parent.0.is_null();
+            hwnd_enabled = unsafe { win32_passthrough::IsWindowEnabled(child_hwnd) }.as_bool();
+            hwnd_visible = unsafe { win32_passthrough::is_window_visible(child_hwnd) };
+            region_type = unsafe { win32_passthrough::window_rgn_type_label(child_hwnd) };
+            let mut wr = windows::Win32::Foundation::RECT::default();
+            if has_parent
+                && unsafe { win32_passthrough::GetWindowRect(child_hwnd, &mut wr) }.as_bool()
+            {
+                let mut tl = windows::Win32::Foundation::POINT {
+                    x: wr.left,
+                    y: wr.top,
+                };
+                let mut br = windows::Win32::Foundation::POINT {
+                    x: wr.right,
+                    y: wr.bottom,
+                };
+                if unsafe { win32_passthrough::ScreenToClient(parent, &mut tl) }.as_bool()
+                    && unsafe { win32_passthrough::ScreenToClient(parent, &mut br) }.as_bool()
+                {
+                    let inv = if scale > 0.0 { 1.0 / scale } else { 1.0 };
+                    hwnd_x = (tl.x as f64) * inv;
+                    hwnd_y = (tl.y as f64) * inv;
+                    hwnd_w = ((br.x - tl.x) as f64) * inv;
+                    hwnd_h = ((br.y - tl.y) as f64) * inv;
+                }
             }
-            if !ctx.enable {
-                record_disabled_hwnd(child_hwnd);
-            }
-            ctx.matched += 1;
         }
-        BOOL(1)
+        let active_cutout_count = if hwnd_x > -5000.0 && hwnd_y > -5000.0 && hwnd_w > 0.0 && hwnd_h > 0.0 {
+            compute_surface_win32_cutouts(
+                hwnd_x,
+                hwnd_y,
+                hwnd_w,
+                hwnd_h,
+                scale,
+                &current_browser_occlusion_cutouts(),
+            )
+            .local_cutouts
+            .len()
+        } else {
+            0
+        };
+        let payload = json!({
+            "hwndX": hwnd_x,
+            "hwndY": hwnd_y,
+            "hwndWidth": hwnd_w,
+            "hwndHeight": hwnd_h,
+            "hwndEnabled": hwnd_enabled,
+            "hwndVisible": hwnd_visible,
+            "hasParent": has_parent,
+            "controllerLeft": ctrl_rect.left,
+            "controllerTop": ctrl_rect.top,
+            "controllerWidth": ctrl_rect.right - ctrl_rect.left,
+            "controllerHeight": ctrl_rect.bottom - ctrl_rect.top,
+            "controllerVisible": is_ctrl_visible.as_bool(),
+            "regionType": region_type,
+            "cutoutCount": active_cutout_count,
+            "scaleFactor": scale,
+        });
+        if let Ok(mut guard) = tx_cell.lock() {
+            if let Some(sender) = guard.take() {
+                let _ = sender.send(payload);
+            }
+        }
+    });
+    if dispatched.is_err() {
+        return None;
     }
+    tokio::time::timeout(std::time::Duration::from_millis(250), rx)
+        .await
+        .ok()
+        .and_then(Result::ok)
+}
+
+#[cfg(not(windows))]
+pub async fn inspect_native_webview_geometry(
+    _app: &tauri::AppHandle,
+    _surface_id: &str,
+) -> Option<Value> {
+    None
 }
 
 #[tauri::command]
@@ -2748,14 +3435,10 @@ pub fn set_browser_drag_passthrough(
     let enabled = body(&request)
         .and_then(|req| req.get("enabled").and_then(Value::as_bool))
         .unwrap_or(false);
-    set_browser_drag_passthrough_flag(enabled);
+    let my_gen = advance_browser_drag_passthrough(enabled);
 
-    let mut affected = 0usize;
     #[cfg(windows)]
-    {
-        if !enabled {
-            affected += win32_passthrough::reenable_all_recorded_hwnds();
-        }
+    let affected = {
         let labels: Vec<String> = {
             let map = surfaces().lock().unwrap();
             map.values()
@@ -2763,46 +3446,61 @@ pub fn set_browser_drag_passthrough(
                 .map(|record| record.label.clone())
                 .collect()
         };
-        for label in labels {
-            if let Some(webview) = app.get_webview(&label) {
-                let enable_child = !enabled;
-                if webview
-                    .with_webview(move |platform_wv| {
+        let count = labels.len();
+        let app_clone = app.clone();
+        // Serialize all Win32 EnableWindow toggles strictly on the main thread behind `my_gen`
+        // so an older `enabled=true` request can never disable a child HWND after `enabled=false`.
+        let _ = app.run_on_main_thread(move || {
+            if enabled {
+                if current_browser_drag_passthrough_gen() != my_gen
+                    || !is_browser_drag_passthrough_enabled()
+                {
+                    return;
+                }
+            } else {
+                let _ = win32_passthrough::reenable_all_recorded_hwnds();
+            }
+            for label in labels {
+                if enabled
+                    && (current_browser_drag_passthrough_gen() != my_gen
+                        || !is_browser_drag_passthrough_enabled())
+                {
+                    let _ = win32_passthrough::reenable_all_recorded_hwnds();
+                    return;
+                }
+                if let Some(webview) = app_clone.get_webview(&label) {
+                    let enable_child = !enabled;
+                    let _ = webview.with_webview(move |platform_wv| {
                         let controller = platform_wv.controller();
-                        let mut parent_hwnd = windows::Win32::Foundation::HWND::default();
-                        let mut target_rect = windows::Win32::Foundation::RECT::default();
-                        if unsafe { controller.ParentWindow(&mut parent_hwnd) }.is_err()
-                            || parent_hwnd.0.is_null()
-                            || unsafe { controller.Bounds(&mut target_rect) }.is_err()
+                        let mut child_hwnd = windows::Win32::Foundation::HWND::default();
+                        if unsafe { controller.ParentWindow(&mut child_hwnd) }.is_err()
+                            || child_hwnd.0.is_null()
+                            || unsafe { win32_passthrough::GetParent(child_hwnd) }.0.is_null()
                         {
                             return;
                         }
-                        let mut ctx = win32_passthrough::ChildMatchContext {
-                            parent_hwnd,
-                            target_rect,
-                            enable: enable_child,
-                            matched: 0,
-                        };
-                        let l_param = windows::Win32::Foundation::LPARAM(
-                            &mut ctx as *mut win32_passthrough::ChildMatchContext as isize,
-                        );
                         unsafe {
-                            let _ = win32_passthrough::EnumChildWindows(
-                                parent_hwnd,
-                                Some(win32_passthrough::enum_child_toggle_proc),
-                                l_param,
+                            let _ = win32_passthrough::EnableWindow(
+                                child_hwnd,
+                                windows::core::BOOL::from(enable_child),
                             );
                         }
-                    })
-                    .is_ok()
-                {
-                    affected += 1;
+                        if !enable_child {
+                            win32_passthrough::record_disabled_hwnd(child_hwnd);
+                        } else {
+                            // Refresh Chromium's screen-space anchor once drag completes.
+                            let _ = unsafe { controller.NotifyParentWindowPositionChanged() };
+                        }
+                    });
                 }
             }
-        }
-    }
+        });
+        count
+    };
     #[cfg(not(windows))]
-    {
+    let affected = {
+        let _ = my_gen;
+        let mut affected = 0usize;
         let globally_occluded = is_browser_globally_occluded();
         let targets: Vec<(String, bool)> = {
             let map = surfaces().lock().unwrap();
@@ -2829,7 +3527,8 @@ pub fn set_browser_drag_passthrough(
                 }
             }
         }
-    }
+        affected
+    };
 
     Ok(json!({
         "ok": true,
@@ -3923,9 +4622,159 @@ mod tests {
         let _guard = browser_test_lock();
         set_browser_drag_passthrough_flag(false);
         assert!(!is_browser_drag_passthrough_enabled());
-        set_browser_drag_passthrough_flag(true);
+        let g1 = advance_browser_drag_passthrough(true);
         assert!(is_browser_drag_passthrough_enabled());
-        set_browser_drag_passthrough_flag(false);
+        let g2 = advance_browser_drag_passthrough(false);
         assert!(!is_browser_drag_passthrough_enabled());
+        assert!(g2 > g1, "passthrough generation must advance monotonically to cancel stale disables");
+        assert_eq!(current_browser_drag_passthrough_gen(), g2);
+    }
+
+    #[test]
+    fn stop_control_clears_loading_and_bumps_revision_and_title_updates_live() {
+        let _guard = browser_test_lock();
+        let sid = "test-stop-and-title";
+        let initial = open_surface(&json!({
+            "surfaceId": sid,
+            "descriptorId": "desc-stop-title",
+            "url": "https://example.com/slow",
+            "visible": true,
+            "bounds": bounds()
+        }))
+        .unwrap();
+        let label = initial.label.clone();
+        record_child_loading(&label, true);
+        let rev_loading = surfaces().lock().unwrap().get(sid).unwrap().revision;
+        assert!(surfaces().lock().unwrap().get(sid).unwrap().loading);
+
+        let (stopped, action, _) = control_surface(&json!({
+            "target": target(sid, "desc-stop-title"),
+            "action": "stop"
+        }))
+        .unwrap();
+        assert_eq!(action, "stop");
+        assert_eq!(stopped.view["loading"], false);
+        assert!(stopped.view["revision"].as_i64().unwrap() > rev_loading);
+
+        let rev_before_title = stopped.view["revision"].as_i64().unwrap();
+        update_surface_title_and_emit(None, sid, "Loaded Dashboard");
+        let rec = surfaces().lock().unwrap().remove(sid).unwrap();
+        assert_eq!(rec.title, "Loaded Dashboard");
+        assert!(rec.revision > rev_before_title);
+    }
+
+    #[test]
+    fn child_webview_win32_geometry_keeps_controller_local_and_moves_hwnd_onscreen_and_offscreen() {
+        let onscreen = compute_child_webview_win32_geometry(820.0, 118.0, 520.0, 680.0, 1.25, true);
+        assert_eq!(onscreen.hwnd_x, 1025);
+        assert_eq!(onscreen.hwnd_y, 148);
+        assert_eq!(onscreen.hwnd_width, 650);
+        assert_eq!(onscreen.hwnd_height, 850);
+        assert_eq!(onscreen.controller_left, 0);
+        assert_eq!(onscreen.controller_top, 0);
+        assert_eq!(onscreen.controller_right, 650);
+        assert_eq!(onscreen.controller_bottom, 850);
+        assert!(onscreen.bring_to_front);
+
+        let dragging = compute_child_webview_win32_geometry(760.0, 118.0, 580.0, 680.0, 1.0, false);
+        assert_eq!(dragging.hwnd_x, 760);
+        assert_eq!(dragging.controller_left, 0);
+        assert_eq!(dragging.controller_right, 580);
+        assert!(!dragging.bring_to_front);
+
+        let offscreen = compute_child_webview_win32_geometry(-10000.0, -10000.0, 520.0, 680.0, 1.5, true);
+        assert_eq!(offscreen.hwnd_x, -15000);
+        assert_eq!(offscreen.hwnd_y, -15000);
+        assert_eq!(offscreen.controller_left, 0);
+        assert_eq!(offscreen.controller_top, 0);
+        assert!(!offscreen.bring_to_front);
+    }
+
+    #[test]
+    fn present_surface_bumps_bounds_seq_to_invalidate_stale_resizes() {
+        let _guard = browser_test_lock();
+        let sid = "test-bounds-seq-present";
+        open_surface(&json!({
+            "surfaceId": sid,
+            "descriptorId": "desc-seq",
+            "url": "https://example.com/",
+            "visible": true,
+            "bounds": bounds()
+        }))
+        .unwrap();
+        let (_, _, _, _, _, _, _, seq1) = update_surface_bounds_fast(&json!({
+            "target": target(sid, "desc-seq"),
+            "bounds": { "x": 100.0, "y": 80.0, "width": 440.0, "height": 600.0 }
+        }))
+        .unwrap();
+        present_surface(&json!({
+            "target": target(sid, "desc-seq"),
+            "visible": false,
+            "bounds": { "x": 100.0, "y": 80.0, "width": 440.0, "height": 600.0 }
+        }))
+        .unwrap();
+        let seq2 = surfaces().lock().unwrap().remove(sid).unwrap().bounds_seq;
+        assert!(seq2 > seq1, "present_surface must advance bounds_seq to cancel stale drag ticks");
+    }
+
+    #[test]
+    fn surface_win32_cutouts_ignores_non_overlapping_and_computes_partial_and_full_coverage() {
+        let non_overlap = vec![BrowserOcclusionCutout {
+            x: 40.0,
+            y: 80.0,
+            width: 240.0,
+            height: 300.0,
+            radius: 12.0,
+        }];
+        let plan_none = compute_surface_win32_cutouts(800.0, 100.0, 500.0, 700.0, 1.25, &non_overlap);
+        assert!(!plan_none.fully_covered);
+        assert!(plan_none.local_cutouts.is_empty());
+
+        // Popover hanging across the top-right edge of the browser pane.
+        let partial = vec![BrowserOcclusionCutout {
+            x: 1050.0,
+            y: 60.0,
+            width: 240.0,
+            height: 220.0,
+            radius: 12.0,
+        }];
+        let plan_partial = compute_surface_win32_cutouts(800.0, 100.0, 500.0, 700.0, 1.0, &partial);
+        assert!(!plan_partial.fully_covered);
+        assert_eq!(plan_partial.local_cutouts.len(), 1);
+        let hole = plan_partial.local_cutouts[0];
+        // Padded by 1px and kept unclipped on top (-41) so RGN_DIFF clips cleanly at y=0.
+        assert_eq!(hole.left, 249);
+        assert_eq!(hole.top, -41);
+        assert_eq!(hole.right, 491);
+        assert_eq!(hole.bottom, 181);
+        assert_eq!(hole.radius_px, 12);
+
+        // Full-coverage overlay covering >=98% of the browser surface triggers offscreen park.
+        let full = vec![BrowserOcclusionCutout {
+            x: 800.0,
+            y: 100.0,
+            width: 500.0,
+            height: 700.0,
+            radius: 0.0,
+        }];
+        let plan_full = compute_surface_win32_cutouts(800.0, 100.0, 500.0, 700.0, 1.0, &full);
+        assert!(plan_full.fully_covered);
+        assert_eq!(plan_full.local_cutouts.len(), 1);
+    }
+
+    #[test]
+    fn parse_occlusion_cutouts_validates_and_clamps_entries() {
+        let req = json!({
+            "occluded": false,
+            "cutouts": [
+                { "x": 100.0, "y": 44.0, "width": 260.0, "height": 320.0, "radius": 14.0 },
+                { "x": 0.0, "y": 0.0, "width": 0.0, "height": 100.0 },
+                { "x": 200.0, "y": 50.0, "width": 120.0, "height": 80.0, "radius": 99.0 }
+            ]
+        });
+        let parsed = parse_occlusion_cutouts(Some(&req));
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].radius, 14.0);
+        assert_eq!(parsed[1].radius, 32.0);
     }
 }

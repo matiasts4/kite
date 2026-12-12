@@ -3748,6 +3748,52 @@ async fn ws_campaign_and_agent_hitl_rpcs_and_evidence_auth() {
     let digest = ws_rpc_call(&mut ws_tx, &mut ws_rx, "c2", "campaign.digest", json!({})).await;
     assert_eq!(digest["ok"], true, "campaign.digest failed: {digest}");
 
+    let saved = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "c3",
+        "campaign.save",
+        json!({ "goal": "RPC Zero-Config Campaign" }),
+    )
+    .await;
+    assert_eq!(saved["ok"], true, "campaign.save failed: {saved}");
+    let cid = saved["result"]["campaign"]["id"]
+        .as_str()
+        .expect("saved campaign id")
+        .to_string();
+
+    let focused = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "c4",
+        "campaign.upsert_focus",
+        json!({ "campaignId": cid, "focus": { "title": "RPC Focus", "goal": "Focus via RPC" } }),
+    )
+    .await;
+    assert_eq!(focused["ok"], true, "campaign.upsert_focus failed: {focused}");
+
+    let accept_all = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "c5",
+        "campaign.slice.accept_all",
+        json!({ "campaignId": cid }),
+    )
+    .await;
+    assert_eq!(accept_all["ok"], true, "campaign.slice.accept_all failed: {accept_all}");
+
+    let launch_req = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "c6",
+        "campaign.request_launch",
+        json!({ "campaignId": cid, "message": "Launch via RPC test" }),
+    )
+    .await;
+    assert_eq!(launch_req["ok"], true, "campaign.request_launch failed: {launch_req}");
+
+    let _ = crate::agent_campaigns::delete_agent_campaign(Some(json!({ "campaignId": cid })));
+
     let suggestions = ws_rpc_call(
         &mut ws_tx,
         &mut ws_rx,
@@ -4359,4 +4405,619 @@ async fn v2_config_snapshot_and_apply_dry_run_rpc_round_trip() {
     .await;
     assert!(bad_mode.is_err());
     assert_eq!(bad_mode.unwrap_err().code, "invalid_params");
+}
+
+#[tokio::test]
+async fn t6_routine_rpcs_route_and_validate_params() {
+    let ctx = make_rpc_test_ctx();
+
+    let listed = crate::remote::rpc::dispatch_method(&ctx, "routine.list", json!({}))
+        .await
+        .expect("routine.list should succeed");
+    assert_eq!(listed["schemaVersion"], json!(1));
+    assert!(listed["routines"].is_array());
+    assert!(listed["agentRevisions"].is_array());
+
+    let run_missing_id = crate::remote::rpc::dispatch_method(&ctx, "routine.run", json!({}))
+        .await
+        .expect_err("routine.run without routineId should fail");
+    assert_eq!(run_missing_id.code, "invalid_params");
+
+    let run_bad_id = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "routine.run",
+        json!({ "routineId": "not-a-uuid" }),
+    )
+    .await
+    .expect_err("routine.run with non-uuid routineId should fail");
+    assert_eq!(run_bad_id.code, "invalid_params");
+
+    let missing_routine_id = Uuid::new_v4().to_string();
+    let missing_agent_id = Uuid::new_v4().to_string();
+    let fake_rev = "0".repeat(64);
+    let run_unknown = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "routine.run",
+        json!({
+            "agentId": missing_agent_id,
+            "routineId": missing_routine_id,
+            "expectedRevision": fake_rev
+        }),
+    )
+    .await
+    .expect_err("routine.run on unknown routine should return error");
+    assert!(
+        matches!(run_unknown.code.as_str(), "routine_not_found" | "routine_conflict"),
+        "unexpected code: {}",
+        run_unknown.code
+    );
+
+    let toggle_missing_id = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "routine.toggle",
+        json!({ "enabled": true }),
+    )
+    .await
+    .expect_err("routine.toggle without routineId should fail");
+    assert_eq!(toggle_missing_id.code, "invalid_params");
+
+    let toggle_missing_enabled = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "routine.toggle",
+        json!({ "routineId": Uuid::new_v4().to_string() }),
+    )
+    .await
+    .expect_err("routine.toggle without enabled should fail");
+    assert_eq!(toggle_missing_enabled.code, "invalid_params");
+
+    let toggle_unknown = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "routine.toggle",
+        json!({
+            "agentId": Uuid::new_v4().to_string(),
+            "routineId": Uuid::new_v4().to_string(),
+            "expectedRevision": "0".repeat(64),
+            "enabled": false
+        }),
+    )
+    .await
+    .expect_err("routine.toggle on unknown routine should return error");
+    assert!(
+        matches!(toggle_unknown.code.as_str(), "routine_not_found" | "routine_conflict"),
+        "unexpected code: {}",
+        toggle_unknown.code
+    );
+}
+
+#[tokio::test]
+async fn t6_agent_skills_rpcs_list_toggle_set_flags_and_rollback() {
+    let ctx = make_rpc_test_ctx();
+    let agent_id = Uuid::new_v4().to_string();
+    let agents_root = crate::agent_mind::agents_root();
+    struct AgentDirCleanup(PathBuf);
+    impl Drop for AgentDirCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = AgentDirCleanup(agents_root.join(&agent_id));
+
+    let v1_source = "---\nname: Deploy Gate\ndescription: Verify checks before shipping.\n---\nRun focused tests.\n";
+    let v2_source = "---\nname: Deploy Gate\ndescription: Verify checks before shipping.\n---\nRun focused tests.\nRun design gate.\n";
+    crate::agent_mind::skills::create_skill_package_at(
+        &agents_root,
+        &agent_id,
+        "deploy-gate",
+        v1_source,
+        "agent",
+        Some("initial"),
+    )
+    .expect("create skill");
+    let patched = crate::agent_mind::skills::patch_skill_package_at(
+        &agents_root,
+        &agent_id,
+        "deploy-gate",
+        v2_source,
+        "agent",
+        Some("add design gate"),
+    )
+    .expect("patch skill");
+    let patch_entry_id = match patched {
+        crate::agent_mind::skills::SkillWriteOutcome::Committed { entry, .. } => entry.entry_id,
+        crate::agent_mind::skills::SkillWriteOutcome::Staged { .. } => panic!("expected committed patch"),
+    };
+
+    let listed = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "agent.skills.list",
+        json!({ "agentId": agent_id }),
+    )
+    .await
+    .expect("agent.skills.list should succeed");
+    assert_eq!(listed["agentId"], json!(agent_id));
+    let skills = listed["skills"].as_array().unwrap();
+    assert_eq!(skills.len(), 1);
+    assert_eq!(skills[0]["id"], json!("deploy-gate"));
+    assert_eq!(skills[0]["latestLedgerEntry"]["entryId"], json!(patch_entry_id));
+    assert_eq!(listed["ledgerEntries"].as_array().map(|a| a.len()), Some(2));
+
+    let toggled_off = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "agent.skills.toggle",
+        json!({ "agentId": agent_id, "skillId": "deploy-gate", "enabled": false }),
+    )
+    .await
+    .expect("agent.skills.toggle false should succeed");
+    assert_eq!(toggled_off["skills"][0]["enabled"], json!(false));
+
+    let bad_flags = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "agent.skills.set_flags",
+        json!({ "agentId": agent_id, "skillId": "deploy-gate" }),
+    )
+    .await
+    .expect_err("set_flags with no flags should fail");
+    assert_eq!(bad_flags.code, "invalid_params");
+
+    let flagged = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "agent.skills.set_flags",
+        json!({
+            "agentId": agent_id,
+            "skillId": "deploy-gate",
+            "locked": true,
+            "pinned": true,
+            "alwaysInline": true,
+            "state": "active"
+        }),
+    )
+    .await
+    .expect("agent.skills.set_flags should succeed");
+    assert_eq!(flagged["ok"], json!(true));
+    assert_eq!(flagged["skill"]["locked"], json!(true));
+    assert_eq!(flagged["skill"]["pinned"], json!(true));
+    assert_eq!(flagged["skill"]["alwaysInline"], json!(true));
+
+    let bad_mode = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "agent.skills.rollback",
+        json!({ "agentId": agent_id, "entryId": patch_entry_id, "mode": "bad_mode" }),
+    )
+    .await
+    .expect_err("rollback with unsupported mode should fail");
+    assert_eq!(bad_mode.code, "invalid_params");
+
+    let rolled = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "agent.skills.rollback",
+        json!({ "agentId": agent_id, "entryId": patch_entry_id, "mode": "revert_entry_change" }),
+    )
+    .await
+    .expect("agent.skills.rollback should succeed");
+    assert_eq!(rolled["rolledBack"], json!(true));
+    assert_eq!(rolled["skillId"], json!("deploy-gate"));
+}
+
+#[tokio::test]
+async fn t6_agent_pending_writes_rpcs_list_approve_reject_and_emit() {
+    let ctx = make_rpc_test_ctx();
+    let mut rx = ctx.events.subscribe_events();
+    let agent_id = Uuid::new_v4().to_string();
+    let agents_root = crate::agent_mind::agents_root();
+    struct AgentDirCleanup(PathBuf);
+    impl Drop for AgentDirCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = AgentDirCleanup(agents_root.join(&agent_id));
+
+    let w1 = crate::agent_mind::pending_writes::stage_pending_write_at(
+        &agents_root,
+        &agent_id,
+        crate::agent_mind::pending_writes::NewPendingMindWrite {
+            target_kind: "topic".to_string(),
+            target_id: "release-checklist".to_string(),
+            action: "replace".to_string(),
+            summary: "Add release check".to_string(),
+            diff_preview: "+ Always verify ipc".to_string(),
+            proposed_content: "# Release Checklist\n- Always verify ipc\n".to_string(),
+            origin: "review".to_string(),
+            reason: Some("distilled".to_string()),
+        },
+    )
+    .expect("stage w1");
+    let w2 = crate::agent_mind::pending_writes::stage_pending_write_at(
+        &agents_root,
+        &agent_id,
+        crate::agent_mind::pending_writes::NewPendingMindWrite {
+            target_kind: "topic".to_string(),
+            target_id: "style-notes".to_string(),
+            action: "replace".to_string(),
+            summary: "Update style note".to_string(),
+            diff_preview: "+ Keep concise".to_string(),
+            proposed_content: "# Style\n- Keep concise\n".to_string(),
+            origin: "review".to_string(),
+            reason: None,
+        },
+    )
+    .expect("stage w2");
+
+    let bad_status = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "agent.pending_writes.list",
+        json!({ "agentId": agent_id, "status": "bogus" }),
+    )
+    .await
+    .expect_err("invalid status should fail");
+    assert_eq!(bad_status.code, "invalid_params");
+
+    let listed = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "agent.pending_writes.list",
+        json!({ "agentId": agent_id, "status": "pending" }),
+    )
+    .await
+    .expect("pending_writes.list should succeed");
+    assert_eq!(listed["pendingCount"], json!(2));
+    assert_eq!(listed["entries"].as_array().map(|a| a.len()), Some(2));
+
+    let approved = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "agent.pending_writes.approve",
+        json!({ "agentId": agent_id, "writeId": w1.id }),
+    )
+    .await
+    .expect("pending_writes.approve should succeed");
+    assert_eq!(approved["ok"], json!(true));
+    assert_eq!(approved["entry"]["status"], json!("approved"));
+    assert_eq!(approved["pendingCount"], json!(1));
+
+    let ev1 = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .expect("ev1 timeout")
+        .expect("ev1 recv");
+    assert_eq!(ev1.event, "agent_pending_writes_changed");
+    assert_eq!(ev1.payload["agentId"], json!(agent_id));
+    assert_eq!(ev1.payload["pendingCount"], json!(1));
+
+    let rejected = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "agent.pending_writes.reject",
+        json!({ "agentId": agent_id, "writeId": w2.id }),
+    )
+    .await
+    .expect("pending_writes.reject should succeed");
+    assert_eq!(rejected["ok"], json!(true));
+    assert_eq!(rejected["entry"]["status"], json!("rejected"));
+    assert_eq!(rejected["pendingCount"], json!(0));
+
+    let ev2 = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .expect("ev2 timeout")
+        .expect("ev2 recv");
+    assert_eq!(ev2.event, "agent_pending_writes_changed");
+    assert_eq!(ev2.payload["pendingCount"], json!(0));
+}
+
+#[test]
+fn t6_system_estop_rpcs_and_governance_event_forwarding() {
+    let _estop_guard = crate::estop::EstopTestGuard::acquire();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build current_thread runtime");
+
+    rt.block_on(async {
+        let _ = crate::estop::resume_estop_inner();
+        let ctx = make_rpc_test_ctx();
+        let mut rx = ctx.events.subscribe_events();
+
+        let status0 = crate::remote::rpc::dispatch_method(&ctx, "system.estop.status", json!({}))
+            .await
+            .expect("system.estop.status should succeed");
+        assert_eq!(status0["active"], json!(false));
+
+        let bad_activate = crate::remote::rpc::dispatch_method(
+            &ctx,
+            "system.estop.activate",
+            json!({ "reason": 123 }),
+        )
+        .await
+        .expect_err("non-string reason should fail");
+        assert_eq!(bad_activate.code, "invalid_params");
+
+        let activated = crate::remote::rpc::dispatch_method(
+            &ctx,
+            "system.estop.activate",
+            json!({ "reason": "Mobile emergency halt", "activatedBy": "mobile" }),
+        )
+        .await
+        .expect("system.estop.activate should succeed");
+        assert_eq!(activated["active"], json!(true));
+        assert_eq!(activated["reason"], json!("Mobile emergency halt"));
+        assert_eq!(activated["activatedBy"], json!("mobile"));
+
+        let ev_act = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .expect("estop activate event timeout")
+            .expect("estop activate event recv");
+        assert_eq!(ev_act.event, "estop_changed");
+        assert_eq!(ev_act.payload["active"], json!(true));
+
+        let resumed = crate::remote::rpc::dispatch_method(&ctx, "system.estop.resume", json!({}))
+            .await
+            .expect("system.estop.resume should succeed");
+        assert_eq!(resumed["active"], json!(false));
+
+        let ev_res = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .expect("estop resume event timeout")
+            .expect("estop resume event recv");
+        assert_eq!(ev_res.event, "estop_changed");
+        assert_eq!(ev_res.payload["active"], json!(false));
+
+        assert!(ctx.events.forward_internal_governance_event(
+            "kite:estop-changed",
+            json!({ "active": true, "reason": "Bridge test" })
+        ));
+        assert!(ctx.events.forward_internal_governance_event(
+            "kite:agent-pending-writes-changed",
+            json!({ "agentId": "ag-1", "pendingCount": 3 })
+        ));
+        assert!(ctx.events.forward_internal_governance_event(
+            "kite:agent-learning-review-finished",
+            json!({ "agentId": "ag-1", "status": "completed", "appliedCount": 1, "stagedCount": 2 })
+        ));
+        assert!(!ctx.events.forward_internal_governance_event("kite:unrelated", json!({})));
+
+        let e1 = rx.recv().await.unwrap();
+        let e2 = rx.recv().await.unwrap();
+        let e3 = rx.recv().await.unwrap();
+        assert_eq!(e1.event, "estop_changed");
+        assert_eq!(e1.payload["reason"], json!("Bridge test"));
+        assert_eq!(e2.event, "agent_pending_writes_changed");
+        assert_eq!(e2.payload["pendingCount"], json!(3));
+        assert_eq!(e3.event, "agent_learning_review_finished");
+        assert_eq!(e3.payload["stagedCount"], json!(2));
+    });
+}
+
+#[test]
+fn thread_send_forwards_client_message_id_and_deduplicates_active_retry() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build current_thread runtime");
+    rt.block_on(async {
+        let tid = format!("t-cmid-{}", uuid::Uuid::new_v4());
+        let run_id = format!("run-cmid-{}", uuid::Uuid::new_v4());
+        let client_msg_id = "mobile-msg-12345";
+
+        let normalized = crate::remote::rpc::normalize_thread_send_params(json!({
+            "threadId": tid,
+            "prompt": "hello mobile",
+            "clientMessageId": client_msg_id,
+        }))
+        .expect("normalize_thread_send_params");
+        assert_eq!(normalized["userItemId"], json!(client_msg_id));
+
+        {
+            let mut items = crate::persist::threads().lock().unwrap();
+            items.push(json!({
+                "id": tid,
+                "title": "Test CMID",
+                "provider": "claude",
+                "mode": "chat",
+                "status": "running",
+                "items": [
+                    { "id": client_msg_id, "kind": "user", "text": "hello mobile", "streaming": false }
+                ]
+            }));
+        }
+        {
+            use crate::chat::runtime::state::{live_turns, TurnRun};
+            use std::collections::HashMap;
+            let mut live = live_turns().lock().unwrap();
+            live.by_thread.insert(tid.clone(), run_id.clone());
+            live.runs.insert(
+                run_id.clone(),
+                TurnRun {
+                    revision: "rev-test".to_string(),
+                    events: Vec::new(),
+                    next_sequence: 0,
+                    assistant_id: "a-test".to_string(),
+                    assistant_text: String::new(),
+                    child: None,
+                    stdin: None,
+                    closing: false,
+                    finished: false,
+                    started_at_ms: 1000,
+                    finished_at_ms: None,
+                    routine_id: None,
+                    delivered_through: 0,
+                    file_baselines: HashMap::new(),
+                },
+            );
+        }
+
+        let ctx = make_rpc_test_ctx();
+        let res = crate::remote::rpc::dispatch_method(
+            &ctx,
+            "thread.send",
+            json!({
+                "threadId": tid,
+                "prompt": "hello mobile",
+                "clientMessageId": client_msg_id,
+            }),
+        )
+        .await
+        .expect("idempotent thread.send should succeed");
+        assert_eq!(res["ok"], json!(true));
+        assert_eq!(res["deduplicated"], json!(true));
+        assert_eq!(res["runId"], json!(run_id));
+        assert_eq!(res["clientMessageId"], json!(client_msg_id));
+
+        {
+            use crate::chat::runtime::state::live_turns;
+            let mut live = live_turns().lock().unwrap();
+            live.by_thread.remove(&tid);
+            live.runs.remove(&run_id);
+        }
+        {
+            let mut items = crate::persist::threads().lock().unwrap();
+            items.retain(|t| t.get("id").and_then(Value::as_str) != Some(tid.as_str()));
+        }
+    });
+}
+
+#[test]
+fn thread_queue_and_send_while_running_and_auto_drain_eligibility() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build current_thread runtime");
+    rt.block_on(async {
+        let tid = format!("t-queue-{}", uuid::Uuid::new_v4());
+        let run_id = format!("run-active-q-{}", uuid::Uuid::new_v4());
+        {
+            let mut items = crate::persist::threads().lock().unwrap();
+            items.push(json!({
+                "id": tid,
+                "title": "Queue Test",
+                "provider": "claude",
+                "mode": "chat",
+                "status": "running",
+                "items": []
+            }));
+        }
+        {
+            use crate::chat::runtime::state::{live_turns, TurnRun};
+            use std::collections::HashMap;
+            let mut live = live_turns().lock().unwrap();
+            live.by_thread.insert(tid.clone(), run_id.clone());
+            live.runs.insert(
+                run_id.clone(),
+                TurnRun {
+                    revision: "rev-test".to_string(),
+                    events: Vec::new(),
+                    next_sequence: 0,
+                    assistant_id: "a-test".to_string(),
+                    assistant_text: String::new(),
+                    child: None,
+                    stdin: None,
+                    closing: false,
+                    finished: false,
+                    started_at_ms: 1000,
+                    finished_at_ms: None,
+                    routine_id: None,
+                    delivered_through: 0,
+                    file_baselines: HashMap::new(),
+                },
+            );
+        }
+
+        let ctx = make_rpc_test_ctx();
+        let mut rx = ctx.events.subscribe_events();
+
+        // 1. thread.queue appends queuedRun & emits thread.snapshot
+        let q1 = crate::remote::rpc::dispatch_method(
+            &ctx,
+            "thread.queue",
+            json!({
+                "threadId": tid,
+                "prompt": "first follow-up",
+                "clientMessageId": "q-msg-1"
+            }),
+        )
+        .await
+        .expect("thread.queue");
+        assert_eq!(q1["ok"], json!(true));
+        assert_eq!(q1["queued"], json!(true));
+        assert_eq!(q1["queuedRun"]["id"], json!("q-msg-1"));
+        assert_eq!(q1["thread"]["queuedRuns"].as_array().unwrap().len(), 1);
+
+        let ev = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .expect("snapshot event timeout")
+            .expect("snapshot event");
+        assert_eq!(ev.event, "thread.snapshot");
+
+        // 2. thread.send while active run exists defaults to queuing without clobbering active run
+        let q2 = crate::remote::rpc::dispatch_method(
+            &ctx,
+            "thread.send",
+            json!({
+                "threadId": tid,
+                "prompt": "second follow-up",
+                "clientMessageId": "q-msg-2"
+            }),
+        )
+        .await
+        .expect("thread.send while running should queue");
+        assert_eq!(q2["ok"], json!(true));
+        assert_eq!(q2["queued"], json!(true));
+        assert_eq!(q2["thread"]["queuedRuns"].as_array().unwrap().len(), 2);
+
+        // 3. Auto-drain eligibility refuses while run is active, then pops atomically once idle
+        assert!(crate::remote::events::pop_next_queued_run_if_eligible(&tid).is_none());
+        {
+            use crate::chat::runtime::state::live_turns;
+            let mut live = live_turns().lock().unwrap();
+            if let Some(run) = live.runs.get_mut(&run_id) {
+                run.finished = true;
+            }
+        }
+        {
+            let mut items = crate::persist::threads().lock().unwrap();
+            if let Some(t) = items.iter_mut().find(|t| t.get("id").and_then(Value::as_str) == Some(tid.as_str())) {
+                t["status"] = json!("idle");
+            }
+        }
+        let popped = crate::remote::events::pop_next_queued_run_if_eligible(&tid)
+            .expect("should pop head queuedRun when cleanly idle");
+        assert_eq!(popped.1, "first follow-up");
+        assert_eq!(popped.3.as_deref(), Some("q-msg-1"));
+        let remaining_len = {
+            let items = crate::persist::threads().lock().unwrap();
+            items
+                .iter()
+                .find(|t| t.get("id").and_then(Value::as_str) == Some(tid.as_str()))
+                .and_then(|t| t.get("queuedRuns").and_then(Value::as_array))
+                .map(|a| a.len())
+                .unwrap_or(0)
+        };
+        assert_eq!(remaining_len, 1);
+
+        {
+            use crate::chat::runtime::state::live_turns;
+            let mut live = live_turns().lock().unwrap();
+            live.by_thread.remove(&tid);
+            live.runs.remove(&run_id);
+        }
+        {
+            let mut items = crate::persist::threads().lock().unwrap();
+            items.retain(|t| t.get("id").and_then(Value::as_str) != Some(tid.as_str()));
+        }
+    });
+}
+
+#[test]
+fn agent_suggestions_dismiss_all_rpc_clears_pending() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build current_thread runtime");
+    rt.block_on(async {
+        let ctx = make_rpc_test_ctx();
+        let res = crate::remote::rpc::dispatch_method(
+            &ctx,
+            "agent.suggestions.dismiss_all",
+            json!({ "agentId": "nonexistent-test-agent" }),
+        )
+        .await
+        .expect("agent.suggestions.dismiss_all should succeed");
+        assert_eq!(res["dismissed"], json!(true));
+        assert_eq!(res["pendingCount"], json!(0));
+    });
 }

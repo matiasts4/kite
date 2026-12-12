@@ -21,6 +21,7 @@ export interface BundledSkillSummary {
   description: string;
   contextMode: 'inline' | 'fork' | string;
   defaultEnabled: boolean;
+  version?: number;
 }
 
 export interface SuggestedRoutineSummary {
@@ -31,17 +32,29 @@ export interface SuggestedRoutineSummary {
   cadence: Record<string, unknown>;
   permissionMode: string;
   defaultEnabled: boolean;
-  routineMode?: 'standard' | 'look_around' | 'watch_pr' | 'safe_background' | string | null;
+  routineMode?:
+    | 'standard'
+    | 'look_around'
+    | 'watch_pr'
+    | 'safe_background'
+    | 'script_only'
+    | string
+    | null;
   backgroundPreset?: 'commit_safety' | 'reference_cleanup' | 'daily_commits' | 'custom' | string | null;
   precheckCommand?: string | null;
   precheckExpect?: 'zero' | 'nonzero' | string | null;
   isolationMode?: 'none' | 'worktree' | string | null;
   commitPolicy?: 'none' | 'local_only_guarded' | string | null;
   outputActions?: string[];
+  missedRunPolicy?: 'skip' | 'catch_up_once' | string;
+  scriptCommand?: string | null;
+  scriptEscalateOnNonzero?: boolean;
+  scriptEscalateOnPattern?: string | null;
 }
 
 export interface AgentTemplateCatalogItem {
   id: string;
+  version?: number;
   name: string;
   engine: string;
   roleBadge: string;
@@ -59,8 +72,10 @@ export interface AgentTemplateCatalogItem {
   examplePrompts: [string, string];
   needsSetup?: string | null;
   defaultMode?: string;
+  defaultModel?: string | null;
   memoryBudget?: number;
   reflectionMode?: string;
+  memoryWriteApproval?: boolean;
   maxTurnsPerRun?: number;
   maxDurationSecs?: number;
   linkedSkillRefs?: string[];
@@ -77,6 +92,7 @@ export interface AgentTemplateCatalogResponse {
     description: string;
     contextMode: string;
     markdown: string;
+    version?: number;
   }>;
   templates: AgentTemplateCatalogItem[];
 }

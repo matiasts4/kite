@@ -1324,10 +1324,15 @@ export async function run(ctx) {
   await page.locator('[data-testid="workspace-stage-layer"]').waitFor({ state: 'hidden', timeout: 5_000 });
 
   // 8. Exercise standalone visual-first MarketplaceView (S2), Split Detail Modal (S3),
-  //    new structural layout Agent Board (S4), and new interactive mods (S5)
-  const navMarketplaceBtn = page.locator('[data-testid="sidebar-nav-marketplace"]:visible').first();
-  await assertVisibleAndClickableRect(navMarketplaceBtn, 'Sidebar Galería navigation button');
-  await navMarketplaceBtn.click();
+  //    new structural layout Agent Board (S4), and new interactive mods (S5).
+  //    Gallery is no longer fixed in the Sidebar footer (replaced by Group Rooms); open via marketplace nav event.
+  const fixedGalleryCount = await page.locator('[data-testid="sidebar-nav-marketplace"]').count();
+  if (fixedGalleryCount !== 0) {
+    throw new Error(`Expected fixed Sidebar Gallery button removed, found ${fixedGalleryCount}`);
+  }
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent('kite:open-marketplace', { detail: {} }));
+  });
 
   const marketplaceView = page.locator('[data-testid="marketplace-view"]');
   await marketplaceView.waitFor({ state: 'visible', timeout: 10_000 });

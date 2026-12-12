@@ -748,6 +748,65 @@ pub fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "kite_skill",
+            "description": "Progressive-disclosure procedural skills engine: list compact skill summaries, load full skill markdown on demand (action='view'), autonomously create/patch agent-owned skills with static guard + SHA-256 ledger tracking, archive stale skills, inspect history, or roll back revisions.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "list",
+                            "view",
+                            "create",
+                            "patch",
+                            "archive",
+                            "history",
+                            "rollback"
+                        ],
+                        "description": "Skill operation."
+                    },
+                    "id": {
+                        "type": "string",
+                        "description": "Skill slug (e.g. 'deploy-check') or linked ref ('workspace:foo', 'global:bar') for view/create/patch/archive/history."
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "Full Markdown skill document (YAML frontmatter + concise steps) for action='create' or 'patch'."
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "Short rationale recorded in the ledger or pending-write diff for create/patch/archive."
+                    },
+                    "entry_id": {
+                        "type": "string",
+                        "description": "Ledger entry ID to revert or restore (for action='rollback')."
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["revert_entry_change", "restore_entry_snapshot"],
+                        "description": "Rollback mode (defaults to 'revert_entry_change')."
+                    },
+                    "agent_id": {
+                        "type": "string",
+                        "description": "Optional agent ID (defaults to caller KITE_AGENT_ID)."
+                    },
+                    "actor": {
+                        "type": "string",
+                        "enum": ["agent", "review"],
+                        "description": "Non-user actor attribution for ledger auditing (defaults to 'agent')."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 200,
+                        "description": "Maximum ledger entries returned by action='history'."
+                    }
+                },
+                "required": ["action"]
+            }
+        }),
+        json!({
             "name": "kite_agent_items",
             "description": "List, create, update, or answer per-agent work items and structured Needs You decision prompts. Reserve status='needs_you' for macro decisions only (major feature proposals, architectural forks, destructive/push gates, or missing prerequisites)—never for routine tool calls or re-asking delegation permissions. Write all user-facing fields (title, description, question, options) in the builder's preferred language (Spanish by default per AGENTS.md / user.txt).",
             "inputSchema": {
@@ -785,7 +844,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "kite_agent_suggest",
-            "description": "List, create, update, resolve, delete, or dismiss proactive Look-Around suggestions for an agent. Use update/resolve/delete for agent self-maintenance without adding to user dismissed_titles; use dismiss only for user rejections. Write all user-facing fields (title, why, ask) in the builder's preferred language (Spanish by default per AGENTS.md / user.txt).",
+            "description": "List, create, update, resolve, delete, or dismiss high-signal proactive suggestions for an agent. Silence by default: only propose significant, role-aligned work (max 1-2 per run, 5 active pending max; low-impact items and semantically equivalent topics are filtered/merged server-side). Keep title and summary simplified and behavior-focused (plain language, no file paths or code internals); put technical evidence and affected files in technical_details and the executable spec in ask. Use update/resolve/delete for self-maintenance without adding to user dismissed_titles; use dismiss only for user rejections. Write user-facing fields (title, summary, why, ask) in the builder's preferred language.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -796,10 +855,17 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "agent_id": { "type": "string", "description": "Optional agent ID (defaults to caller KITE_AGENT_ID)." },
                     "suggestion_id": { "type": "string", "description": "Suggestion ID (for update, resolve, delete, or dismiss)." },
-                    "title": { "type": "string", "description": "Short suggestion title (required for create; optional non-empty for update)." },
-                    "why": { "type": "string", "description": "Rationale explaining why this matters now (for create or update)." },
-                    "ask": { "type": "string", "description": "Suggested kickoff prompt if accepted (for create or update)." },
-                    "link": { "type": "string", "description": "Optional related URL or path (pass empty string or null on update to clear)." }
+                    "title": { "type": "string", "description": "Short outcome-focused title (required for create; optional non-empty for update)." },
+                    "summary": { "type": "string", "description": "Simplified 1-2 sentence behavioral summary for the card face (what improves for the builder, without file paths or code jargon)." },
+                    "technical_details": { "type": "string", "description": "Deep technical evidence, affected modules/paths, and architectural constraints (shown only in Detail view)." },
+                    "why": { "type": "string", "description": "Optional rationale fallback when technical_details/summary are omitted." },
+                    "ask": { "type": "string", "description": "Detailed technical specification / kickoff prompt to execute if accepted." },
+                    "impact": {
+                        "type": "string",
+                        "enum": ["high", "medium"],
+                        "description": "Material significance level (high or medium). Do not submit low-impact or granular findings—stay silent with HEARTBEAT_OK instead."
+                    },
+                    "link": { "type": "string", "description": "Optional related URL or path shown in Detail view (pass empty string or null on update to clear)." }
                 },
                 "required": ["action"]
             }
@@ -812,8 +878,17 @@ pub fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["list", "create", "toggle", "run"],
-                        "description": "Routine operation."
+                        "enum": [
+                            "list",
+                            "create",
+                            "toggle",
+                            "run",
+                            "notepad_get",
+                            "notepad_set",
+                            "notepad_delete",
+                            "notepad_list"
+                        ],
+                        "description": "Routine or KV notepad operation."
                     },
                     "agent_id": {
                         "type": "string",
@@ -821,7 +896,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "routine_id": {
                         "type": "string",
-                        "description": "Routine ID (for toggle/run)."
+                        "description": "Routine ID (for toggle/run/notepad_*)."
                     },
                     "name": {
                         "type": "string",
@@ -843,6 +918,14 @@ pub fn tool_definitions() -> Vec<Value> {
                     "enabled": {
                         "type": "boolean",
                         "description": "Target enabled state (for toggle)."
+                    },
+                    "key": {
+                        "type": "string",
+                        "description": "Notepad key name (for notepad_get/notepad_set/notepad_delete)."
+                    },
+                    "value": {
+                        "type": "string",
+                        "description": "Notepad string value (up to 16 KB/key, 64 KB/routine, for notepad_set)."
                     }
                 },
                 "required": ["action"]
@@ -850,7 +933,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "kite_campaign",
-            "description": "List, inspect, start, pause, resume, approve proposals, accept/reject slices, or inspect digest/slices for autonomous Evolution Campaigns.",
+            "description": "Create, update, draft from roadmap, manage focuses, request launch approval, start, pause, resume, approve proposals, accept/reject slices, or inspect digest/slices for autonomous Evolution Campaigns.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -859,11 +942,18 @@ pub fn tool_definitions() -> Vec<Value> {
                         "enum": [
                             "list",
                             "status",
+                            "create",
+                            "update",
+                            "upsert_focus",
+                            "remove_focus",
+                            "draft_from_roadmap",
+                            "request_launch",
                             "start",
                             "pause",
                             "resume",
                             "approve_proposal",
                             "accept_slice",
+                            "accept_all_ready",
                             "reject_slice",
                             "list_slices",
                             "digest"
@@ -872,19 +962,75 @@ pub fn tool_definitions() -> Vec<Value> {
                     },
                     "campaign_id": {
                         "type": "string",
-                        "description": "Target campaign ID (for status/start/pause/resume/list_slices/digest)."
+                        "description": "Target campaign ID."
                     },
                     "slice_id": {
                         "type": "string",
                         "description": "Target slice ID (for approve_proposal/accept_slice/reject_slice)."
                     },
+                    "focus_id": {
+                        "type": "string",
+                        "description": "Target focus ID (for remove_focus)."
+                    },
                     "agent_id": {
                         "type": "string",
-                        "description": "Optional owner agent ID filter (for list)."
+                        "description": "Optional owner agent ID."
+                    },
+                    "workspace_id": {
+                        "type": "string",
+                        "description": "Optional workspace ID (for create/update/draft_from_roadmap)."
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Campaign name (for create/update)."
+                    },
+                    "goal": {
+                        "type": "string",
+                        "description": "High-level campaign goal (for create/update)."
+                    },
+                    "execution_mode": {
+                        "type": "string",
+                        "enum": ["autonomous", "propose_first"],
+                        "description": "Execution mode (for create/update/draft_from_roadmap)."
+                    },
+                    "debate_mode": {
+                        "type": "string",
+                        "enum": ["adaptive", "always", "skip"],
+                        "description": "Pre-build blind debate mode (default adaptive)."
+                    },
+                    "require_visual_pair": {
+                        "type": "boolean",
+                        "description": "Whether UI slices require before/after screenshot pairs (default false)."
+                    },
+                    "maxRefinementPasses": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 5,
+                        "description": "Maximum iterative refinement passes per slice (1-5, default 3)."
+                    },
+                    "focuses": {
+                        "type": "array",
+                        "description": "Optional Focus Charter array (auto-synthesized from goal/name when omitted on create)."
+                    },
+                    "focus": {
+                        "type": "object",
+                        "description": "Focus Charter object (for upsert_focus)."
+                    },
+                    "module_slug": {
+                        "type": "string",
+                        "description": "Optional Roadmap module slug (for draft_from_roadmap)."
+                    },
+                    "request_approval": {
+                        "type": "boolean",
+                        "description": "Whether draft_from_roadmap should also create a Needs You launch approval item."
+                    },
+                    "message": {
+                        "type": "string",
+                        "description": "Optional summary/message for request_launch."
                     },
                     "auto_start": {
                         "type": "boolean",
-                        "description": "Whether approve_proposal should immediately start/resume the campaign (default false)."
+                        "description": "Whether approve_proposal or draft_from_roadmap should immediately start the campaign."
                     },
                     "reason": {
                         "type": "string",
@@ -1281,7 +1427,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "kite_bg_task",
-            "description": "Run a hidden background shell process or watch/list/read/stop background tasks (threads, subagents, teammates, terminals, processes). Watched tasks wake this thread reactively on completion, error, or approval block — end your turn rather than polling.",
+            "description": "Run a hidden background shell process or watch/list/read/stop background tasks (processes, terminals, threads, teammates). Watched tasks wake this thread reactively on completion, error, or approval block — end your turn rather than polling.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1364,6 +1510,8 @@ pub struct McpCallContext {
     pub swarm_member: Option<String>,
     pub multiplexed: bool,
     pub tool_subset: Option<Vec<String>>,
+    pub allow_learning_mutations: bool,
+    pub role: Option<String>,
 }
 
 impl McpCallContext {
@@ -1375,6 +1523,13 @@ impl McpCallContext {
     /// Narrows `self.tool_subset` to [`tool_subset_for_role`] when `role` maps to a
     /// restricted subset, or preserves `self` unchanged for unrestricted roles.
     pub fn with_role_subset(mut self, role: &str) -> Self {
+        let trimmed_role = role.trim();
+        if !trimmed_role.is_empty() {
+            self.role = Some(trimmed_role.to_string());
+        }
+        if is_learning_curator_role(role) {
+            self.allow_learning_mutations = true;
+        }
         if let Some(role_tools) = tool_subset_for_role(role) {
             let next: Vec<String> = match self.tool_subset.take() {
                 Some(existing) if !existing.is_empty() => {
@@ -1958,7 +2113,7 @@ impl ToolPermissions {
             "kite_browser" => "browser",
             "kite_android" => "android",
             "kite_show" => "show",
-            "kite_memory" => "memory",
+            "kite_memory" | "kite_skill" => "memory",
             "kite_thread" | "kite_bg_task" => "thread",
             "kite_routine" | "kite_agent_suggest" | "kite_campaign" => "routine",
             "kite_teammate" => "teammate",
@@ -2037,6 +2192,13 @@ impl ToolPermissions {
             }
             "kite_memory" => {
                 self.is_plugin_disabled("memory")
+                    || self.is_plugin_disabled("kite-memory")
+            }
+            "kite_skill" => {
+                self.is_plugin_disabled("skill")
+                    || self.is_plugin_disabled("skills")
+                    || self.is_plugin_disabled("kite-skill")
+                    || self.is_plugin_disabled("memory")
                     || self.is_plugin_disabled("kite-memory")
             }
             "kite_routine" | "kite_agent_suggest" | "kite_campaign" => {
@@ -2357,11 +2519,80 @@ pub fn strip_schema_compat_keywords(val: &mut Value) {
     }
 }
 
+fn resolve_mcp_prune_repo_key(ctx: &McpCallContext) -> String {
+    if let Some(ws) = ctx
+        .workspace_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return kite_ctx::economy_config::derive_canonical_repo_key(std::path::Path::new(ws));
+    }
+    if let Some(ws) = env_opt_str("KITE_WORKSPACE_PATH") {
+        return kite_ctx::economy_config::derive_canonical_repo_key(std::path::Path::new(&ws));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        return kite_ctx::economy_config::derive_canonical_repo_key(&cwd);
+    }
+    "default".to_string()
+}
+
+fn resolve_mcp_prune_role(ctx: &McpCallContext) -> String {
+    if let Some(role) = ctx
+        .role
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return role.to_string();
+    }
+    if let Some(role) = env_opt_str("KITE_SUBAGENT_ROLE").or_else(|| env_opt_str("KITE_ROLE")) {
+        return role;
+    }
+    if ctx.allow_learning_mutations {
+        return "learning-curator".to_string();
+    }
+    "default".to_string()
+}
+
 pub fn tool_definitions_for_with_options(
     perms: &ToolPermissions,
     allow_tools: Option<&[String]>,
     schema_compat_minimal: bool,
 ) -> Vec<Value> {
+    tool_definitions_for_with_options_and_context(
+        perms,
+        allow_tools,
+        schema_compat_minimal,
+        &McpCallContext::default(),
+    )
+}
+
+fn tool_definitions_for_with_options_and_context(
+    perms: &ToolPermissions,
+    allow_tools: Option<&[String]>,
+    schema_compat_minimal: bool,
+    ctx: &McpCallContext,
+) -> Vec<Value> {
+    let ctx_engine = open_mcp_ctx_engine();
+    let repo_key = resolve_mcp_prune_repo_key(ctx);
+    let role = resolve_mcp_prune_role(ctx);
+    let env_pinned = env_mcp_tool_subset();
+    let mut role_pinned: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for &t in READ_ONLY_ROLE_TOOLS {
+        role_pinned.insert(t);
+    }
+    for &t in LEARNING_CURATOR_ROLE_TOOLS {
+        role_pinned.insert(t);
+    }
+    role_pinned.insert("kite_swarm");
+    role_pinned.insert("deferred_wait");
+    if let Some(ref env_tools) = env_pinned {
+        for t in env_tools {
+            role_pinned.insert(t.as_str());
+        }
+    }
+
     tool_definitions()
         .into_iter()
         .filter(|tool| {
@@ -2377,6 +2608,18 @@ pub fn tool_definitions_for_with_options(
                         .iter()
                         .any(|allowed| allowed.eq_ignore_ascii_case(name))
                 {
+                    return false;
+                }
+            }
+            if let Some(ref engine) = ctx_engine {
+                if kite_ctx::tool_prune::McpToolFilter::should_hide_in_tools_list(
+                    engine.store(),
+                    &repo_key,
+                    "kite-dispatch",
+                    &role,
+                    name,
+                    &role_pinned,
+                ) {
                     return false;
                 }
             }
@@ -2402,15 +2645,29 @@ pub const READ_ONLY_ROLE_TOOLS: &[&str] = &[
     "kite_outline",
     "kite_read_slices",
     "kite_run_checks",
+    "kite_skill",
 ];
 
-/// Returns a focused read-only MCP tool subset for read-only specialist roles
-/// (`tracker`, `researcher`, `architect`, `analyst`, `sentinel`, `security`, `perf`,
-/// `watcher`, `monitor`, `narrator`, `reviewer`, `verifier`, `readonly`),
-/// excluding mutating orchestration tools (`kite_subagent_run`, `kite_swarm`, `kite_tasks`, etc.).
+/// Focused MCP tool subset for async background learning review workers (`learning-curator`),
+/// strictly whitelisted to skill refinement and memory updates with zero code/shell/subagent power.
+pub const LEARNING_CURATOR_ROLE_TOOLS: &[&str] = &["kite_skill", "kite_memory"];
+
+fn is_learning_curator_role(role: &str) -> bool {
+    matches!(
+        role.trim().to_ascii_lowercase().as_str(),
+        "learning-curator" | "learning_curator"
+    )
+}
+
+/// Returns a focused MCP tool subset for specialist roles (`tracker`, `researcher`,
+/// `architect`, `analyst`, `sentinel`, `security`, `perf`, `watcher`, `monitor`,
+/// `narrator`, `reviewer`, `verifier`, `readonly`, or `learning-curator`).
 /// Returns `None` (full allowed set per [`ToolPermissions`]) for coordinator/writer/general roles.
 pub fn tool_subset_for_role(role: &str) -> Option<&'static [&'static str]> {
     let normalized = role.trim().to_ascii_lowercase();
+    if is_learning_curator_role(&normalized) {
+        return Some(LEARNING_CURATOR_ROLE_TOOLS);
+    }
     match normalized.as_str() {
         "tracker"
         | "explorer"
@@ -2506,6 +2763,10 @@ pub(crate) fn is_readonly_memory_allowed_action(action: &str) -> bool {
     )
 }
 
+pub(crate) fn is_readonly_skill_allowed_action(action: &str) -> bool {
+    matches!(action, "list" | "view" | "history")
+}
+
 struct EffectiveToolSubset {
     subset: Option<Vec<String>>,
     is_readonly_role: bool,
@@ -2514,6 +2775,10 @@ struct EffectiveToolSubset {
 
 fn effective_tool_subset_with_kind(ctx: &McpCallContext) -> EffectiveToolSubset {
     let is_swarm_member = ctx.resolved_swarm_member().is_some();
+    let env_role = env_opt_str("KITE_SUBAGENT_ROLE")
+        .or_else(|| env_opt_str("KITE_ROLE"))
+        .unwrap_or_default();
+    let is_learning_curator = ctx.allow_learning_mutations || is_learning_curator_role(&env_role);
     let role_subset = env_role_tool_subset().map(|mut tools| {
         if is_swarm_member && !tools.iter().any(|t| t.eq_ignore_ascii_case("kite_swarm")) {
             tools.push("kite_swarm".to_string());
@@ -2536,7 +2801,7 @@ fn effective_tool_subset_with_kind(ctx: &McpCallContext) -> EffectiveToolSubset 
             {
                 explicit.push("kite_swarm".to_string());
             }
-            is_readonly_role = subset_is_readonly_role_tools(&explicit);
+            is_readonly_role = !is_learning_curator && subset_is_readonly_role_tools(&explicit);
             let intersected: Vec<String> = explicit
                 .into_iter()
                 .filter(|name| role_tools.iter().any(|r| r.eq_ignore_ascii_case(name)))
@@ -2554,11 +2819,11 @@ fn effective_tool_subset_with_kind(ctx: &McpCallContext) -> EffectiveToolSubset 
             {
                 explicit.push("kite_swarm".to_string());
             }
-            is_readonly_role = subset_is_readonly_role_tools(&explicit);
+            is_readonly_role = !is_learning_curator && subset_is_readonly_role_tools(&explicit);
             Some(explicit)
         }
         (None, Some(explicit), Some(role_tools)) => {
-            is_readonly_role = true;
+            is_readonly_role = !is_learning_curator;
             let intersected: Vec<String> = explicit
                 .into_iter()
                 .filter(|name| role_tools.iter().any(|r| r.eq_ignore_ascii_case(name)))
@@ -2570,11 +2835,11 @@ fn effective_tool_subset_with_kind(ctx: &McpCallContext) -> EffectiveToolSubset 
             })
         }
         (None, Some(explicit), None) => {
-            is_readonly_role = subset_is_readonly_role_tools(&explicit);
+            is_readonly_role = !is_learning_curator && subset_is_readonly_role_tools(&explicit);
             Some(explicit)
         }
         (None, None, Some(role_tools)) => {
-            is_readonly_role = true;
+            is_readonly_role = !is_learning_curator;
             Some(role_tools)
         }
         (None, None, None) => None,
@@ -2599,7 +2864,7 @@ pub fn tool_definitions_for_context(perms: &ToolPermissions, ctx: &McpCallContex
     let minimal = std::env::var("KITE_MCP_SCHEMA_COMPAT")
         .ok()
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("minimal"));
-    tool_definitions_for_with_options(perms, subset.as_deref(), minimal)
+    tool_definitions_for_with_options_and_context(perms, subset.as_deref(), minimal, ctx)
 }
 
 fn tool_result(text: impl Into<String>, is_error: bool) -> Value {
@@ -4306,6 +4571,28 @@ pub(crate) fn check_http_mcp_tool_call_allowed(
             return Err(reason);
         }
     }
+    if tool_name == "kite_skill" && eff.is_readonly_role {
+        let action = args
+            .get("action")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if !is_readonly_skill_allowed_action(action) {
+            let reason = format!(
+                "Permission denied: read-only role cannot execute kite_skill action='{action}'."
+            );
+            if let Some(db_path) = default_audit_db_path() {
+                record_mcp_policy_denial_with_thread_at(
+                    &db_path,
+                    &perms,
+                    ctx.resolved_thread_id().as_deref(),
+                    tool_name,
+                    &reason,
+                );
+            }
+            return Err(reason);
+        }
+    }
     Ok(())
 }
 
@@ -4742,6 +5029,18 @@ fn call_tool_with_permissions_and_context_impl<'a>(
             );
         }
         return tool_result(reason, true);
+    }
+    if let Some(engine) = open_mcp_ctx_engine() {
+        let repo_key = resolve_mcp_prune_repo_key(ctx);
+        let role = resolve_mcp_prune_role(ctx);
+        let _ = kite_ctx::tool_prune::McpToolFilter::on_mcp_tool_call(
+            engine.store(),
+            &repo_key,
+            "kite-dispatch",
+            &role,
+            name,
+            kite_ctx::now_unix_secs(),
+        );
     }
     match name {
         "kite_subagent_run" => match build_subagent_run_argv(args) {
@@ -6051,14 +6350,26 @@ fn call_tool_with_permissions_and_context_impl<'a>(
                         .or_else(|| args.get("text"))
                         .and_then(Value::as_str)
                         .unwrap_or("");
-                    match crate::agent_mind::home::write_agent_memory_topic_at(
+                    match crate::agent_mind::home::write_agent_memory_topic_from_agent_at(
                         &crate::agent_mind::agents_root(),
                         aid,
                         slug,
                         content,
-                        None,
                     ) {
-                        Ok(doc) => tool_result(serde_json::to_string(&doc).unwrap_or_default(), false),
+                        Ok(crate::agent_mind::home::AgentTopicWriteOutcome::Committed(doc)) => {
+                            tool_result(serde_json::to_string(&doc).unwrap_or_default(), false)
+                        }
+                        Ok(crate::agent_mind::home::AgentTopicWriteOutcome::Staged(pending)) => {
+                            tool_result(
+                                json!({
+                                    "staged": true,
+                                    "pendingWriteId": pending.id,
+                                    "summary": pending.summary,
+                                })
+                                .to_string(),
+                                false,
+                            )
+                        }
                         Err(err) => tool_result(format!("{}: {}", err.code, err.message), true),
                     }
                 }
@@ -6186,6 +6497,193 @@ fn call_tool_with_permissions_and_context_impl<'a>(
                 ),
             }
         }
+        "kite_skill" => {
+            let action = args
+                .get("action")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if readonly_role && !is_readonly_skill_allowed_action(action) {
+                let reason = format!(
+                    "Permission denied: read-only role cannot execute kite_skill action='{action}'."
+                );
+                if let Some(db_path) = audit_db_path {
+                    record_mcp_policy_denial_with_thread_at(
+                        db_path,
+                        perms,
+                        ctx.resolved_thread_id().as_deref(),
+                        "kite_skill",
+                        &reason,
+                    );
+                }
+                return tool_result(reason, true);
+            }
+            let Some(aid) = args
+                .get("agent_id")
+                .or_else(|| args.get("agentId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(perms.agent_id.as_deref())
+            else {
+                return tool_result("kite_skill requires agent_id.", true);
+            };
+            let root = crate::agent_mind::agents_root();
+            let actor = match args
+                .get("actor")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("agent")
+            {
+                "review" => "review",
+                _ => "agent",
+            };
+            let reason = args
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            match action {
+                "list" => match crate::agent_mind::skills::list_agent_skills_at(&root, aid) {
+                    Ok(res) => tool_result(res.to_string(), false),
+                    Err(err) => tool_result(format!("{}: {}", err.code, err.message), true),
+                },
+                "view" => {
+                    let skill_id = args
+                        .get("id")
+                        .or_else(|| args.get("skill_id"))
+                        .or_else(|| args.get("skillId"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if skill_id.is_empty() {
+                        return tool_result("kite_skill action='view' requires 'id'.", true);
+                    }
+                    let home = kite_ctx::resolve_home_dir();
+                    match crate::agent_mind::skills::view_skill_at(
+                        &root,
+                        aid,
+                        skill_id,
+                        &perms.authorized_roots,
+                        &home,
+                    ) {
+                        Ok(res) => {
+                            if let Some(tid) = ctx.resolved_thread_id() {
+                                crate::agent_mind::skills::record_thread_skill_viewed(&tid, skill_id);
+                            }
+                            tool_result(res.to_string(), false)
+                        }
+                        Err(err) => tool_result(format!("{}: {}", err.code, err.message), true),
+                    }
+                }
+                "create" => {
+                    let skill_id = args
+                        .get("id")
+                        .or_else(|| args.get("skill_id"))
+                        .or_else(|| args.get("skillId"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    let content = args.get("content").and_then(Value::as_str).unwrap_or("");
+                    match crate::agent_mind::skills::create_skill_package_at(
+                        &root, aid, skill_id, content, actor, reason,
+                    ) {
+                        Ok(outcome) => tool_result(
+                            serde_json::to_string(&outcome).unwrap_or_default(),
+                            false,
+                        ),
+                        Err(err) => tool_result(format!("{}: {}", err.code, err.message), true),
+                    }
+                }
+                "patch" => {
+                    let skill_id = args
+                        .get("id")
+                        .or_else(|| args.get("skill_id"))
+                        .or_else(|| args.get("skillId"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    let content = args.get("content").and_then(Value::as_str).unwrap_or("");
+                    match crate::agent_mind::skills::patch_skill_package_at(
+                        &root, aid, skill_id, content, actor, reason,
+                    ) {
+                        Ok(outcome) => tool_result(
+                            serde_json::to_string(&outcome).unwrap_or_default(),
+                            false,
+                        ),
+                        Err(err) => tool_result(format!("{}: {}", err.code, err.message), true),
+                    }
+                }
+                "archive" => {
+                    let skill_id = args
+                        .get("id")
+                        .or_else(|| args.get("skill_id"))
+                        .or_else(|| args.get("skillId"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    match crate::agent_mind::skills::archive_skill_at(
+                        &root, aid, skill_id, actor, reason,
+                    ) {
+                        Ok(res) => tool_result(res.to_string(), false),
+                        Err(err) => tool_result(format!("{}: {}", err.code, err.message), true),
+                    }
+                }
+                "history" => {
+                    let skill_id = args
+                        .get("id")
+                        .or_else(|| args.get("skill_id"))
+                        .or_else(|| args.get("skillId"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let limit = args
+                        .get("limit")
+                        .and_then(Value::as_u64)
+                        .map(|n| n.clamp(1, 200) as usize)
+                        .unwrap_or(50);
+                    let dir = crate::agent_mind::skills::agent_skills_dir(&root, aid);
+                    match kite_ctx::list_skill_ledger(&dir, skill_id, limit) {
+                        Ok(entries) => tool_result(
+                            json!({ "agentId": aid, "skillId": skill_id, "entries": entries })
+                                .to_string(),
+                            false,
+                        ),
+                        Err(err) => tool_result(err.to_string(), true),
+                    }
+                }
+                "rollback" => {
+                    let entry_id = args
+                        .get("entry_id")
+                        .or_else(|| args.get("entryId"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    let mode = match args
+                        .get("mode")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("revert_entry_change")
+                    {
+                        "restore_entry_snapshot" | "snapshot" => {
+                            kite_ctx::RollbackMode::RestoreEntrySnapshot
+                        }
+                        _ => kite_ctx::RollbackMode::RevertEntryChange,
+                    };
+                    match crate::agent_mind::skills::rollback_skill_ledger_entry_at(
+                        &root, aid, entry_id, mode, actor,
+                    ) {
+                        Ok(res) => tool_result(res.to_string(), false),
+                        Err(err) => tool_result(format!("{}: {}", err.code, err.message), true),
+                    }
+                }
+                other => tool_result(
+                    format!("Unknown kite_skill action '{other}'. Expected: list, view, create, patch, archive, history, rollback."),
+                    true,
+                ),
+            }
+        }
         "kite_routine" => {
             let action = args
                 .get("action")
@@ -6274,8 +6772,54 @@ fn call_tool_with_permissions_and_context_impl<'a>(
                     let (code, out) = runner(&argv);
                     tool_result(extract_text_from_cli_output(&out), code != 0)
                 }
+                "notepad_get" | "notepad_set" | "notepad_delete" | "notepad_list" => {
+                    let Some(aid) = agent_id else {
+                        return tool_result(
+                            format!("kite_routine action='{action}' requires agent_id."),
+                            true,
+                        );
+                    };
+                    let routine_id = args
+                        .get("routine_id")
+                        .or_else(|| args.get("routineId"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if routine_id.is_empty() {
+                        return tool_result(
+                            format!("kite_routine action='{action}' requires 'routine_id'."),
+                            true,
+                        );
+                    }
+                    let root = crate::agent_mind::agents_root();
+                    let res = match action {
+                        "notepad_list" => {
+                            crate::routines::routine_notepad_list_at(&root, aid, routine_id)
+                        }
+                        "notepad_get" => {
+                            let key = args.get("key").and_then(Value::as_str).unwrap_or("");
+                            crate::routines::routine_notepad_get_at(&root, aid, routine_id, key)
+                        }
+                        "notepad_set" => {
+                            let key = args.get("key").and_then(Value::as_str).unwrap_or("");
+                            let value = args.get("value").and_then(Value::as_str).unwrap_or("");
+                            crate::routines::routine_notepad_set_at(
+                                &root, aid, routine_id, key, value,
+                            )
+                        }
+                        "notepad_delete" => {
+                            let key = args.get("key").and_then(Value::as_str).unwrap_or("");
+                            crate::routines::routine_notepad_delete_at(&root, aid, routine_id, key)
+                        }
+                        _ => unreachable!(),
+                    };
+                    match res {
+                        Ok(val) => tool_result(val.to_string(), false),
+                        Err(err) => tool_result(err, true),
+                    }
+                }
                 other => tool_result(
-                    format!("Unknown kite_routine action '{other}'. Expected: list, create, toggle, run."),
+                    format!("Unknown kite_routine action '{other}'. Expected: list, create, toggle, run, notepad_get, notepad_set, notepad_delete, notepad_list."),
                     true,
                 ),
             }
@@ -6938,6 +7482,21 @@ fn call_tool_with_permissions_and_context_impl<'a>(
     }
 }
 
+fn is_workspace_authorized_for_agent(caller: &str, workspace_id: Option<&str>) -> bool {
+    let Some(ws_id) = workspace_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let Some(ws_dir) = crate::agent_playbooks::resolve_workspace_dir(Some(ws_id)) else {
+        return false;
+    };
+    let canon_ws = std::fs::canonicalize(&ws_dir).unwrap_or(ws_dir);
+    let roots = crate::agents::resolve_agent_authorized_roots(Some(caller), None);
+    roots.into_iter().any(|r| {
+        let canon_r = std::fs::canonicalize(&r).unwrap_or(r);
+        canon_ws == canon_r || canon_ws.starts_with(&canon_r)
+    })
+}
+
 fn verify_campaign_owner(campaign_id: &str, caller_agent_id: Option<&str>) -> Result<(), String> {
     let Some(caller) = caller_agent_id.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(());
@@ -6958,12 +7517,16 @@ fn verify_campaign_owner(campaign_id: &str, caller_agent_id: Option<&str>) -> Re
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or("");
-    if !owner.is_empty() && owner != caller {
-        return Err(format!(
-            "Permission denied: campaign '{campaign_id}' belongs to agent '{owner}', not '{caller}'."
-        ));
+    if !owner.is_empty() && owner == caller {
+        return Ok(());
     }
-    Ok(())
+    let ws_id = campaign.get("workspaceId").and_then(Value::as_str);
+    if is_workspace_authorized_for_agent(caller, ws_id) {
+        return Ok(());
+    }
+    Err(format!(
+        "Permission denied: campaign '{campaign_id}' belongs to agent '{owner}' outside workspaces authorized for '{caller}'."
+    ))
 }
 
 fn verify_slice_owner(slice_id: &str, caller_agent_id: Option<&str>) -> Result<(), String> {
@@ -7025,7 +7588,19 @@ fn call_kite_campaign(args: &Value, perms: &ToolPermissions) -> Value {
 
     let is_mutating = matches!(
         action,
-        "start" | "pause" | "resume" | "approve_proposal" | "accept_slice" | "reject_slice"
+        "create"
+            | "update"
+            | "upsert_focus"
+            | "remove_focus"
+            | "draft_from_roadmap"
+            | "request_launch"
+            | "start"
+            | "pause"
+            | "resume"
+            | "approve_proposal"
+            | "accept_slice"
+            | "accept_all_ready"
+            | "reject_slice"
     );
     if is_mutating {
         let campaign_policy = perms
@@ -7052,9 +7627,172 @@ fn call_kite_campaign(args: &Value, perms: &ToolPermissions) -> Value {
     let aid = caller_agent_id.or(requested_aid);
 
     let res = match action {
-        "list" => crate::agent_campaigns::list_agent_campaigns(Some(json!({
-            "request": { "agentId": aid }
-        }))),
+        "list" => {
+            if let Some(caller) = caller_agent_id {
+                crate::agent_campaigns::list_agent_campaigns(None).map(|v| {
+                    let filtered: Vec<Value> = v
+                        .get("campaigns")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter(|c| {
+                                    let owner = c.get("agentId").and_then(Value::as_str).unwrap_or("");
+                                    let ws_id = c.get("workspaceId").and_then(Value::as_str);
+                                    owner == caller || is_workspace_authorized_for_agent(caller, ws_id)
+                                })
+                                .cloned()
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    json!({ "campaigns": filtered })
+                })
+            } else {
+                crate::agent_campaigns::list_agent_campaigns(Some(json!({
+                    "request": { "agentId": aid }
+                })))
+            }
+        }
+        "create" | "update" => {
+            let mut payload = args.get("campaign").cloned().unwrap_or_else(|| args.clone());
+            if let Some(caller) = caller_agent_id {
+                if let Some(nested_aid) = payload
+                    .get("agentId")
+                    .or_else(|| payload.get("agent_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if nested_aid != caller {
+                        return tool_result(
+                            format!("Permission denied: caller agent '{caller}' cannot assign campaign to '{nested_aid}'."),
+                            true,
+                        );
+                    }
+                }
+                if let Some(ws_id) = payload
+                    .get("workspaceId")
+                    .or_else(|| payload.get("workspace_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if !is_workspace_authorized_for_agent(caller, Some(ws_id)) {
+                        return tool_result(
+                            format!("Permission denied: workspace '{ws_id}' is not authorized for agent '{caller}'."),
+                            true,
+                        );
+                    }
+                }
+            }
+            if action == "update" {
+                let Some(id) = cid else {
+                    return tool_result("kite_campaign action='update' requires 'campaign_id'.", true);
+                };
+                if let Err(err) = verify_campaign_owner(id, caller_agent_id) {
+                    return tool_result(err, true);
+                }
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert("id".to_string(), json!(id));
+                    if caller_agent_id.is_some() {
+                        obj.remove("agentId");
+                        obj.remove("agent_id");
+                    }
+                }
+            } else if let Some(caller) = caller_agent_id {
+                if let Some(obj) = payload.as_object_mut() {
+                    if !obj.contains_key("agentId") && !obj.contains_key("agent_id") {
+                        obj.insert("agentId".to_string(), json!(caller));
+                    }
+                }
+            }
+            crate::agent_campaigns::save_agent_campaign(Some(json!({ "request": payload })))
+        }
+        "upsert_focus" => {
+            let Some(id) = cid else {
+                return tool_result("kite_campaign action='upsert_focus' requires 'campaign_id'.", true);
+            };
+            if let Err(err) = verify_campaign_owner(id, caller_agent_id) {
+                return tool_result(err, true);
+            }
+            let Some(focus) = args.get("focus") else {
+                return tool_result("kite_campaign action='upsert_focus' requires 'focus'.", true);
+            };
+            crate::agent_campaigns::upsert_campaign_focus(Some(json!({
+                "request": { "campaignId": id, "focus": focus }
+            })))
+        }
+        "remove_focus" => {
+            let Some(id) = cid else {
+                return tool_result("kite_campaign action='remove_focus' requires 'campaign_id'.", true);
+            };
+            if let Err(err) = verify_campaign_owner(id, caller_agent_id) {
+                return tool_result(err, true);
+            }
+            let fid = args
+                .get("focus_id")
+                .or_else(|| args.get("focusId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let Some(focus_id) = fid else {
+                return tool_result("kite_campaign action='remove_focus' requires 'focus_id'.", true);
+            };
+            crate::agent_campaigns::remove_campaign_focus(id, focus_id)
+        }
+        "draft_from_roadmap" => {
+            let ws_id = args
+                .get("workspace_id")
+                .or_else(|| args.get("workspaceId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let (Some(caller), Some(ws)) = (caller_agent_id, ws_id) {
+                if !is_workspace_authorized_for_agent(caller, Some(ws)) {
+                    return tool_result(
+                        format!("Permission denied: workspace '{ws}' is not authorized for agent '{caller}'."),
+                        true,
+                    );
+                }
+            }
+            let mut req_obj = args.clone();
+            if let (Some(caller), Some(obj)) = (caller_agent_id, req_obj.as_object_mut()) {
+                if !obj.contains_key("agentId") && !obj.contains_key("agent_id") {
+                    obj.insert("agentId".to_string(), json!(caller));
+                }
+            }
+            crate::agent_campaigns::draft_campaign_from_roadmap(Some(json!({ "request": req_obj })))
+        }
+        "request_launch" => {
+            let Some(id) = cid else {
+                return tool_result("kite_campaign action='request_launch' requires 'campaign_id'.", true);
+            };
+            if let Err(err) = verify_campaign_owner(id, caller_agent_id) {
+                return tool_result(err, true);
+            }
+            let message = args.get("message").and_then(Value::as_str);
+            crate::agent_campaigns::request_campaign_launch(Some(json!({
+                "request": {
+                    "campaignId": id,
+                    "agentId": aid,
+                    "message": message,
+                }
+            })))
+        }
+        "accept_all_ready" => {
+            if let Some(id) = cid {
+                if let Err(err) = verify_campaign_owner(id, caller_agent_id) {
+                    return tool_result(err, true);
+                }
+            } else if caller_agent_id.is_some() {
+                return tool_result(
+                    "kite_campaign action='accept_all_ready' requires 'campaign_id' when called by an agent.",
+                    true,
+                );
+            }
+            crate::agent_campaigns::accept_all_ready_campaign_slices(Some(json!({
+                "request": { "campaignId": cid }
+            })))
+        }
         "status" => {
             let Some(id) = cid else {
                 return tool_result("kite_campaign action='status' requires 'campaign_id'.", true);
@@ -7198,7 +7936,7 @@ fn call_kite_campaign(args: &Value, perms: &ToolPermissions) -> Value {
             })))
         }
         other => Err(format!(
-            "Unknown kite_campaign action '{other}'. Expected: list, status, start, pause, resume, approve_proposal, accept_slice, reject_slice, list_slices, digest."
+            "Unknown kite_campaign action '{other}'. Expected: list, status, create, update, upsert_focus, remove_focus, draft_from_roadmap, request_launch, start, pause, resume, approve_proposal, accept_slice, accept_all_ready, reject_slice, list_slices, digest."
         )),
     };
 
@@ -8412,7 +9150,7 @@ mod tests {
         });
         let resp = handle_jsonrpc_message(&req, &|_| (0, String::new())).expect("response");
         let tools = resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 23);
+        assert_eq!(tools.len(), 24);
         let names: Vec<&str> = tools
             .iter()
             .filter_map(|t| t.get("name").and_then(Value::as_str))
@@ -8427,6 +9165,7 @@ mod tests {
                 "kite_swarm",
                 "kite_thread",
                 "kite_memory",
+                "kite_skill",
                 "kite_agent_items",
                 "kite_agent_suggest",
                 "kite_routine",
@@ -8914,6 +9653,7 @@ mod tests {
         assert!(!names3.contains(&"kite_subagent_run"));
         assert!(!names3.contains(&"kite_swarm"));
         assert!(!names3.contains(&"kite_memory"));
+        assert!(!names3.contains(&"kite_skill"));
         assert!(names3.contains(&"kite_thread"));
 
         let call_mem = call_tool_with_permissions(
@@ -9764,15 +10504,45 @@ mod tests {
                 "action": "create",
                 "agent_id": "agent-mcp-1",
                 "title": "Add MCP snake_case test",
+                "summary": "Keep MCP tool calls reliable across parameter styles.",
+                "technical_details": "Ensures snake_case arguments round-trip cleanly in call_kite_agent_suggest_at.",
                 "why": "Ensures snake_case arguments round-trip cleanly",
-                "ask": "Run cargo test"
+                "ask": "Run cargo test",
+                "impact": "high"
             }),
             &ToolPermissions::default(),
         );
         assert_eq!(created_sug["isError"], false, "res={created_sug:?}");
         let sug_payload: Value =
             serde_json::from_str(created_sug["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            sug_payload["suggestion"]["summary"],
+            "Keep MCP tool calls reliable across parameter styles."
+        );
+        assert_eq!(
+            sug_payload["suggestion"]["technicalDetails"],
+            "Ensures snake_case arguments round-trip cleanly in call_kite_agent_suggest_at."
+        );
+        assert_eq!(sug_payload["suggestion"]["impact"], "high");
         let sug_id = sug_payload["suggestion"]["id"].as_str().unwrap().to_string();
+
+        // Low-impact granular suggestions are rejected via MCP
+        let low_sug = call_kite_agent_suggest_at(
+            &root,
+            &json!({
+                "action": "create",
+                "agent_id": "agent-mcp-1",
+                "title": "Trivial whitespace nit",
+                "summary": "Minor formatting tweak",
+                "impact": "low"
+            }),
+            &ToolPermissions::default(),
+        );
+        assert_eq!(low_sug["isError"], false, "res={low_sug:?}");
+        let low_payload: Value =
+            serde_json::from_str(low_sug["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(low_payload["created"], false);
+        assert_eq!(low_payload["suppressed"], true);
 
         let updated_sug = call_kite_agent_suggest_at(
             &root,
@@ -10808,6 +11578,7 @@ mod tests {
                 names,
                 vec![
                     "kite_memory",
+                    "kite_skill",
                     "kite_ctx",
                     "kite_diff",
                     "kite_batch_search",
@@ -10817,6 +11588,46 @@ mod tests {
                 ],
                 "unexpected tools/list for role={scoped_role}"
             );
+
+            // Read-only role blocks mutating kite_skill action='create'.
+            let readonly_skill_create = handle_jsonrpc_message_with_permissions_and_context(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 30,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "kite_skill",
+                        "arguments": { "action": "create", "id": "ro-test", "content": "---\nname: X\n---\nbody\n" }
+                    }
+                }),
+                &perms,
+                &ctx,
+                None,
+                None,
+                &counting_runner,
+            )
+            .unwrap();
+            assert_eq!(readonly_skill_create["result"]["isError"], true);
+
+            // Learning curator exposes ONLY kite_skill + kite_memory and is NOT forced read-only.
+            let curator_ctx = McpCallContext::for_role("learning-curator");
+            assert!(curator_ctx.allow_learning_mutations);
+            let curator_list = handle_jsonrpc_message_with_permissions_and_context(
+                &json!({ "jsonrpc": "2.0", "id": 31, "method": "tools/list", "params": {} }),
+                &perms,
+                &curator_ctx,
+                None,
+                None,
+                &counting_runner,
+            )
+            .unwrap();
+            let curator_names: Vec<&str> = curator_list["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|t| t["name"].as_str())
+                .collect();
+            assert_eq!(curator_names, vec!["kite_memory", "kite_skill"]);
 
             // 3. Fail-closed tools/call rejection for disallowed mutating/orchestration tools.
             let calls_before = runner_calls.load(std::sync::atomic::Ordering::SeqCst);
@@ -12028,5 +12839,168 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&allowed_root);
+    }
+
+    #[test]
+    fn kite_campaign_enforces_policies_and_workspace_collaboration() {
+        let mut denied_perms = ToolPermissions::default();
+        denied_perms.agent_id = Some("agent-a".to_string());
+        denied_perms.allow_scheduling = true;
+        denied_perms
+            .tool_policies
+            .insert("campaign".to_string(), "deny".to_string());
+        let res = call_kite_campaign(
+            &json!({ "action": "create", "goal": "Denied test" }),
+            &denied_perms,
+        );
+        assert_eq!(res["isError"], true);
+        assert!(res["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("deny"));
+
+        let mut unauth_ws_perms = ToolPermissions::default();
+        unauth_ws_perms.agent_id = Some("agent-a".to_string());
+        unauth_ws_perms
+            .tool_policies
+            .insert("campaign".to_string(), "allow".to_string());
+        let res_ws = call_kite_campaign(
+            &json!({
+                "action": "draft_from_roadmap",
+                "workspace_id": "ws-nonexistent-unauth"
+            }),
+            &unauth_ws_perms,
+        );
+        assert_eq!(res_ws["isError"], true);
+        assert!(res_ws["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("not authorized"));
+
+        let res_slices = call_kite_campaign(
+            &json!({ "action": "accept_all_ready" }),
+            &unauth_ws_perms,
+        );
+        assert_eq!(res_slices["isError"], true);
+        assert!(res_slices["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("requires 'campaign_id'"));
+
+        // P1 Sentinel regression: action='update' must reject cross-workspace reassignment & nested agentId spoofing.
+        let res_nested_agent = call_kite_campaign(
+            &json!({
+                "action": "update",
+                "campaign_id": "camp-any",
+                "campaign": { "agentId": "other-agent", "name": "Hijack" }
+            }),
+            &unauth_ws_perms,
+        );
+        assert_eq!(res_nested_agent["isError"], true);
+        assert!(res_nested_agent["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("cannot assign campaign"));
+
+        let res_update_ws = call_kite_campaign(
+            &json!({
+                "action": "update",
+                "campaign_id": "camp-any",
+                "campaign": { "workspaceId": "ws-nonexistent-unauth", "name": "Move WS" }
+            }),
+            &unauth_ws_perms,
+        );
+        assert_eq!(res_update_ws["isError"], true);
+        assert!(res_update_ws["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("not authorized"));
+    }
+
+    #[test]
+    fn mcp_tool_pruning_omits_settled_tools_keeps_call_live_and_preserves_pinned_tools() {
+        struct DbEnvGuard {
+            prev: Option<String>,
+        }
+        impl Drop for DbEnvGuard {
+            fn drop(&mut self) {
+                match self.prev.as_deref() {
+                    Some(v) => std::env::set_var(kite_ctx::ENV_DB_PATH, v),
+                    None => std::env::remove_var(kite_ctx::ENV_DB_PATH),
+                }
+            }
+        }
+
+        let prev = std::env::var(kite_ctx::ENV_DB_PATH).ok();
+        let _guard = DbEnvGuard { prev };
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "kite-mcp-prune-test-{}-{}",
+            std::process::id(),
+            kite_ctx::now_unix_secs()
+        ));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let db_path = temp_dir.join("ctx.db");
+        std::env::set_var(kite_ctx::ENV_DB_PATH, &db_path);
+
+        let engine = kite_ctx::ContextEngine::open(&db_path).unwrap();
+        let prune = kite_ctx::tool_prune::ToolPruneStore::new(engine.store().clone());
+        let ws_path = temp_dir.to_string_lossy().to_string();
+        let repo_key = kite_ctx::economy_config::derive_canonical_repo_key(&temp_dir);
+
+        // Mark a non-pinned tool (`kite_android`) and protected/role-pinned tools as applied.
+        for tool_name in [
+            "kite_android",
+            "kite_swarm",
+            "kite_ctx",
+            "kite_skill",
+            "kite_memory",
+        ] {
+            prune
+                .mark_applied(&repo_key, "kite-dispatch", "default", "mcp", tool_name, 100)
+                .unwrap();
+        }
+
+        let ctx = McpCallContext {
+            workspace_path: Some(ws_path.clone()),
+            ..Default::default()
+        };
+        let perms = ToolPermissions::default();
+
+        // 1. `kite_android` is omitted from tools/list, while role-pinned/protected tools remain immune.
+        let defs = tool_definitions_for_context(&perms, &ctx);
+        let names: Vec<&str> = defs
+            .iter()
+            .filter_map(|t| t.get("name").and_then(Value::as_str))
+            .collect();
+        assert!(!names.contains(&"kite_android"));
+        assert!(names.contains(&"kite_swarm"));
+        assert!(names.contains(&"kite_ctx"));
+        assert!(names.contains(&"kite_skill"));
+        assert!(names.contains(&"kite_memory"));
+
+        // 2. Live tools/call on `kite_android` still executes (not denied) and flips status to `kept`.
+        let runner = |_argv: &[String]| (0, "ok".to_string());
+        let call_res = call_tool_with_permissions_and_context_impl(
+            "kite_android",
+            &json!({ "action": "status" }),
+            &perms,
+            &ctx,
+            None,
+            None,
+            McpRunner::Sequential(&runner),
+        );
+        let call_text = call_res["content"][0]["text"].as_str().unwrap_or("");
+        assert!(!call_text.contains("Permission denied"));
+
+        // 3. `kite_android` immediately reappears on the next tools/list.
+        let defs_after = tool_definitions_for_context(&perms, &ctx);
+        let names_after: Vec<&str> = defs_after
+            .iter()
+            .filter_map(|t| t.get("name").and_then(Value::as_str))
+            .collect();
+        assert!(names_after.contains(&"kite_android"));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

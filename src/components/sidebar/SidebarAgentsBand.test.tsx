@@ -145,7 +145,7 @@ describe('SidebarAgentsBand', () => {
     expect(screen.getByRole('button', { name: /Security Reviewer/i })).not.toHaveAttribute('aria-current', 'page');
   });
 
-  it('routes agent selection, new agent creation, needs-you shortcut, and group rooms actions', () => {
+  it('routes agent selection, new agent creation, and needs-you shortcut without rendering Group Rooms in the upper Agents band', () => {
     const onSelectAgent = vi.fn();
     const onNewAgent = vi.fn();
     const onOpenNeedsYou = vi.fn();
@@ -153,7 +153,7 @@ describe('SidebarAgentsBand', () => {
     const onSelectGroupRoom = vi.fn();
     const onNewGroupRoom = vi.fn();
 
-    const { rerender } = render(
+    render(
       <SidebarAgentsBand
         agents={[makeAgent({ id: 'a-1', name: 'Ship Guard' })]}
         selectedAgentId="a-1"
@@ -183,38 +183,10 @@ describe('SidebarAgentsBand', () => {
     fireEvent.click(screen.getByRole('button', { name: 'New agent' }));
     expect(onNewAgent).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Group Rooms' }));
-    expect(onOpenRooms).toHaveBeenCalledTimes(1);
-
-    expect(screen.getByRole('button', { name: /Release Ops/i })).not.toHaveAttribute('aria-current', 'page');
-
-    rerender(
-      <SidebarAgentsBand
-        agents={[makeAgent({ id: 'a-1', name: 'Ship Guard' })]}
-        selectedAgentId="a-1"
-        isAgentSurfaceActive={false}
-        activeAgentNav="rooms"
-        onSelectAgent={onSelectAgent}
-        onNewAgent={onNewAgent}
-        onOpenNeedsYou={onOpenNeedsYou}
-        onOpenRooms={onOpenRooms}
-        groupRooms={[{ id: 'room-1', name: 'Release Ops', memberAgentIds: ['a-1', 'a-2'] }]}
-        selectedGroupId="room-1"
-        onSelectGroupRoom={onSelectGroupRoom}
-        onNewGroupRoom={onNewGroupRoom}
-        agentActivity={{
-          'a-1': { runningCount: 0, needsYou: true, needsYouCount: 1, atUnixMs: 2000 },
-        }}
-      />,
-    );
-
-    const roomBtn = screen.getByRole('button', { name: /Release Ops/i });
-    expect(roomBtn).toHaveAttribute('aria-current', 'page');
-    fireEvent.click(roomBtn);
-    expect(onSelectGroupRoom).toHaveBeenCalledWith('room-1');
-
-    fireEvent.click(screen.getByRole('button', { name: '+ New group room' }));
-    expect(onNewGroupRoom).toHaveBeenCalledTimes(1);
+    // Group Rooms moved to the lower Sidebar footer instead of cluttering the upper Agents band.
+    expect(screen.queryByRole('button', { name: /Group Rooms/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Release Ops/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /\+ New group room/i })).toBeNull();
   });
 
   it('supports manage hub trigger, pinned-only mode, hidden agents, and Hide from Sidebar context action', () => {
@@ -494,7 +466,7 @@ describe('SidebarAgentsBand', () => {
     expect(screen.getByText('Agentes')).toBeInTheDocument();
     expect(screen.getByText('Requiere tu atención')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '+1 más' })).toBeInTheDocument();
-    expect(screen.getByText('Salas grupales')).toBeInTheDocument();
+    expect(screen.queryByText('Salas grupales')).toBeNull();
     expect(screen.getByTestId('agent-row-unread-dot')).toHaveAttribute('title', '2 respuestas sin leer');
 
     act(() => {
@@ -503,5 +475,77 @@ describe('SidebarAgentsBand', () => {
 
     expect(screen.getByText('Agents')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '+1 more' })).toBeInTheDocument();
+  });
+
+  it('declutters header actions to Manage + New Agent and keeps Group Rooms and Campaigns out of the upper Agents band', () => {
+    const onOpenAgentsHub = vi.fn();
+    const onOpenCampaigns = vi.fn();
+    const onOpenRooms = vi.fn();
+    const onNewGroupRoom = vi.fn();
+
+    render(
+      <SidebarAgentsBand
+        agents={[makeAgent({ id: 'a-1', name: 'Ship Guard' })]}
+        selectedAgentId="a-1"
+        isAgentSurfaceActive={true}
+        activeAgentNav={null}
+        onSelectAgent={vi.fn()}
+        onNewAgent={vi.fn()}
+        onOpenAgentsHub={onOpenAgentsHub}
+        onOpenCampaigns={onOpenCampaigns}
+        campaignsReadyCount={3}
+        onOpenRooms={onOpenRooms}
+        onNewGroupRoom={onNewGroupRoom}
+        groupRooms={[{ id: 'room-1', name: 'Release Ops', memberAgentIds: ['a-1'] }]}
+      />,
+    );
+
+    const actions = document.querySelector('.sidebar-agents-band__actions');
+    expect(actions).not.toBeNull();
+    const headerButtons = actions!.querySelectorAll('button');
+    expect(headerButtons).toHaveLength(2);
+    expect(screen.getByTestId('sidebar-agents-manage')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'New agent' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Evolution Campaigns' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Group Rooms/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Release Ops/i })).toBeNull();
+  });
+
+  it('keeps Needs you badge clickable alongside Pin/Settings actions without CSS hover suppression', () => {
+    const onSelectAgent = vi.fn();
+    const onOpenNeedsYou = vi.fn();
+    const onTogglePinAgent = vi.fn();
+    const onOpenAgentSettings = vi.fn();
+
+    render(
+      <SidebarAgentsBand
+        agents={[makeAgent({ id: 'a-1', name: 'Ship Guard', pinned: false })]}
+        selectedAgentId="a-1"
+        isAgentSurfaceActive={true}
+        onSelectAgent={onSelectAgent}
+        onNewAgent={vi.fn()}
+        onOpenNeedsYou={onOpenNeedsYou}
+        onTogglePinAgent={onTogglePinAgent}
+        onOpenAgentSettings={onOpenAgentSettings}
+        agentActivity={{
+          'a-1': { runningCount: 0, needsYou: true, needsYouCount: 1, atUnixMs: 2000 },
+        }}
+      />,
+    );
+
+    const needsYouBtn = screen.getByTestId('agent-row-needs-you');
+    const pinBtn = screen.getByRole('button', { name: 'Pin Ship Guard' });
+    const settingsBtn = screen.getByRole('button', { name: 'Settings for Ship Guard' });
+
+    fireEvent.click(needsYouBtn);
+    expect(onSelectAgent).toHaveBeenCalledTimes(1);
+    expect(onOpenNeedsYou).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(pinBtn);
+    expect(onTogglePinAgent).toHaveBeenCalledWith('a-1', true);
+
+    fireEvent.click(settingsBtn);
+    expect(onOpenAgentSettings).toHaveBeenCalledWith('a-1');
+    expect(onSelectAgent).toHaveBeenCalledTimes(1);
   });
 });

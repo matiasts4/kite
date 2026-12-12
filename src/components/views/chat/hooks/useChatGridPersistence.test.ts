@@ -5,12 +5,17 @@ import {
   CHAT_GRID_STORAGE_KEY,
   CHAT_SUMMARIES_STORAGE_KEY,
   CHAT_THREAD_STORAGE_PREFIX,
+  AGENT_SELECTED_THREAD_STORAGE_KEY,
   MAX_CACHED_THREADS_IN_MEMORY,
   MAX_LOCAL_HYDRATION_ITEM_TEXT_CHARS,
   MAX_LOCAL_HYDRATION_STUB_BYTES,
   MAX_LOCAL_HYDRATION_STUB_ITEMS,
   THREAD_LOCAL_PERSIST_DEBOUNCE_MS,
+  hydrateInitialChatState,
+  isRoutineThreadSummary,
+  pickPreferredAgentThread,
   pruneThreadsMapLru,
+  readLastSelectedAgentThread,
   stripExternalizedAttachmentPreviews,
   toLocalHydrationStub,
   toThreadSummary,
@@ -20,6 +25,7 @@ import {
   loadSavedGrid,
   loadThreadWithFallback,
   useChatGridPersistence,
+  writeLastSelectedAgentThread,
 } from './useChatGridPersistence';
 import {
   MAX_FILE_DIFF_CACHE_ENTRIES,
@@ -147,6 +153,60 @@ describe('grid sorting and helpers', () => {
       threadIds: [],
       focusedThreadId: null,
     });
+  });
+
+  it('persists and restores per-agent selected thread across routine runs and remounts', () => {
+    const routineThread = {
+      id: 'thr-routine-running',
+      profileId: 'agent-guard',
+      routineId: 'routine-1',
+      status: 'running',
+      title: 'Routine: Ship Guard',
+    } as unknown as ExtendedChatThread;
+    const manualThread = {
+      id: 'thr-manual-1',
+      profileId: 'agent-guard',
+      status: 'idle',
+      title: 'Manual Chat',
+    } as unknown as ExtendedChatThread;
+    const summaries = [routineThread, manualThread];
+
+    expect(isRoutineThreadSummary(routineThread)).toBe(true);
+    expect(isRoutineThreadSummary(manualThread)).toBe(false);
+
+    // Without saved selection, skips background routine runs and prefers first manual chat
+    expect(pickPreferredAgentThread(summaries, 'agent-guard', null)?.id).toBe('thr-manual-1');
+
+    // Selecting a routine/running chat saves it cleanly per agent and survives remount
+    writeLastSelectedAgentThread('agent-guard', 'thr-routine-running');
+    expect(readLastSelectedAgentThread('agent-guard')).toBe('thr-routine-running');
+    expect(pickPreferredAgentThread(summaries, 'agent-guard', null)?.id).toBe('thr-routine-running');
+    expect(pickPreferredAgentThread(summaries, 'agent-guard', 'thr-manual-1')?.id).toBe('thr-manual-1');
+
+    // Ephemeral drafts are ignored and do not overwrite saved real selections
+    writeLastSelectedAgentThread('agent-guard', 'draft-agent-guard-123');
+    expect(readLastSelectedAgentThread('agent-guard')).toBe('thr-routine-running');
+
+    localStorage.setItem(
+      CHAT_SUMMARIES_STORAGE_KEY,
+      JSON.stringify(summaries),
+    );
+    localStorage.setItem(
+      `${CHAT_THREAD_STORAGE_PREFIX}thr-routine-running`,
+      JSON.stringify(routineThread),
+    );
+    localStorage.setItem(
+      `${CHAT_THREAD_STORAGE_PREFIX}thr-manual-1`,
+      JSON.stringify(manualThread),
+    );
+
+    const hydrated = hydrateInitialChatState('agent-guard', null);
+    expect(hydrated.hydrated).toBe(true);
+    expect(hydrated.grid.focusedThreadId).toBe('thr-routine-running');
+
+    writeLastSelectedAgentThread('agent-guard', null);
+    expect(readLastSelectedAgentThread('agent-guard')).toBeNull();
+    expect(JSON.parse(localStorage.getItem(AGENT_SELECTED_THREAD_STORAGE_KEY) || '{}')).toEqual({});
   });
 });
 

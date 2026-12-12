@@ -1,8 +1,13 @@
+use crate::chat::subagents::{
+    auto_merge_ready_mandate_into_integration, fetch_remote_mandate_branch,
+    provision_mandate_worktree, resolve_canonical_git_repo_root, validate_mandate_branch_name,
+    ConflictingMandateInfo, IntegrationMergeResult, MandateWorktreeProvision,
+};
 use crate::persist::{app_state_get, app_state_set_checked, body, db_connection};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 pub const FREE_LANE_BUDGET_KEY: &str = "mandates.freeLaneBudgetConfig";
@@ -1133,6 +1138,184 @@ pub fn mark_mandate_merged(id: &str) -> Result<MandateRecord, String> {
     mark_mandate_status(id, MandateStatus::Merged)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MandateConflictReport {
+    pub mandate_id: String,
+    pub branch_name: String,
+    pub integration_path: String,
+    pub integration_branch: String,
+    pub conflicts: Vec<String>,
+    pub conflicting_mandates: Vec<ConflictingMandateInfo>,
+    pub message: String,
+}
+
+fn build_conflict_report(res: &IntegrationMergeResult) -> MandateConflictReport {
+    MandateConflictReport {
+        mandate_id: res.mandate_id.clone(),
+        branch_name: res.branch_name.clone(),
+        integration_path: res.integration_path.to_string_lossy().to_string(),
+        integration_branch: res.integration_branch.clone(),
+        conflicts: res.conflicts.clone(),
+        conflicting_mandates: res.conflicting_mandates.clone(),
+        message: res.message.clone(),
+    }
+}
+
+fn open_mandates_db_at(db_path: &Path) -> Result<Connection, String> {
+    if let Some(parent) = db_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create mandate DB directory: {e}"))?;
+    }
+    let conn = Connection::open(db_path)
+        .map_err(|e| format!("Failed to open mandate DB '{}': {e}", db_path.display()))?;
+    ensure_mandates_schema(&conn)?;
+    Ok(conn)
+}
+
+fn mandate_worktree_slug(mandate: &MandateRecord) -> String {
+    if let Some(existing_branch) = mandate.worktree_branch.as_deref() {
+        let trimmed = existing_branch.trim();
+        if validate_mandate_branch_name(trimmed).is_ok() {
+            if let Some(slug) = trimmed.strip_prefix("mandate/") {
+                return slug.to_string();
+            }
+        }
+    }
+    let mut base = String::new();
+    let mut prev_dash = true;
+    for ch in mandate.title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            base.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash {
+            base.push('-');
+            prev_dash = true;
+        }
+        if base.len() >= 48 {
+            break;
+        }
+    }
+    let base = base.trim_matches('-');
+    let id_core = mandate
+        .id
+        .strip_prefix("mandate-")
+        .unwrap_or(&mandate.id)
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(8)
+        .collect::<String>();
+    let suffix = if id_core.is_empty() {
+        "slice".to_string()
+    } else {
+        id_core
+    };
+    if base.is_empty() {
+        format!("work-{suffix}")
+    } else {
+        format!("{base}-{suffix}")
+    }
+}
+
+fn collect_merged_mandate_branches(conn: &Connection) -> Result<Vec<(String, String)>, String> {
+    let merged = list_mandates_with_conn(conn, Some(MandateStatus::Merged))?;
+    Ok(merged
+        .into_iter()
+        .filter_map(|m| {
+            let branch = m.worktree_branch?;
+            Some((m.id, branch))
+        })
+        .collect())
+}
+
+/// Provisions an isolated mandate worktree (`mandate/<slug>`) under `repo_root/.kite/worktrees/`
+/// and attaches its `worktree_path` + `worktree_branch` to the persisted mandate record in `db_path`.
+pub fn provision_mandate_worktree_and_attach(
+    db_path: &Path,
+    repo_root: &Path,
+    mandate_id: &str,
+) -> Result<(MandateRecord, MandateWorktreeProvision), String> {
+    let mandate = {
+        let conn = open_mandates_db_at(db_path)?;
+        get_mandate_with_conn(&conn, mandate_id)?
+            .ok_or_else(|| format!("Mandate '{}' not found.", mandate_id.trim()))?
+    };
+    let slug = mandate_worktree_slug(&mandate);
+    let provision = provision_mandate_worktree(repo_root, &mandate.id, &slug)?;
+    let wt_str = provision.worktree_path.to_string_lossy().to_string();
+    let updated = {
+        let conn = open_mandates_db_at(db_path)?;
+        update_mandate_worktree_with_conn(
+            &conn,
+            &mandate.id,
+            Some(&wt_str),
+            Some(&provision.branch_name),
+            now_ms(),
+        )?
+    };
+    Ok((updated, provision))
+}
+
+/// Auto-merges a `Ready` mandate's branch into the persistent `kite/integration` worktree.
+/// On clean merge, marks the mandate `Merged` in `db_path`. On conflict, leaves it `Ready` and
+/// returns the conflict attribution report naming both conflicting mandates.
+pub fn integrate_ready_mandate_with_remote(
+    db_path: &Path,
+    repo_root: &Path,
+    mandate_id: &str,
+    remote_or_url: Option<&str>,
+) -> Result<(MandateRecord, IntegrationMergeResult), String> {
+    let (mandate, existing_merged) = {
+        let conn = open_mandates_db_at(db_path)?;
+        let mandate = get_mandate_with_conn(&conn, mandate_id)?
+            .ok_or_else(|| format!("Mandate '{}' not found.", mandate_id.trim()))?;
+        let existing_merged = collect_merged_mandate_branches(&conn)?;
+        (mandate, existing_merged)
+    };
+    if mandate.status != MandateStatus::Ready {
+        return Err(format!(
+            "Mandate '{}' must be in 'ready' status before integration (found '{}').",
+            mandate.id,
+            mandate.status.as_str()
+        ));
+    }
+    let branch_name = mandate
+        .worktree_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("Mandate '{}' has no worktree branch to integrate.", mandate.id))?;
+
+    if let Some(remote) = remote_or_url.map(str::trim).filter(|s| !s.is_empty()) {
+        fetch_remote_mandate_branch(repo_root, remote, branch_name)?;
+    }
+
+    let merge_res = auto_merge_ready_mandate_into_integration(
+        repo_root,
+        &mandate.id,
+        branch_name,
+        &existing_merged,
+    )?;
+
+    let final_record = if merge_res.merged {
+        let conn = open_mandates_db_at(db_path)?;
+        mark_mandate_status_with_conn(&conn, &mandate.id, MandateStatus::Merged, now_ms())?
+    } else {
+        mandate
+    };
+
+    Ok((final_record, merge_res))
+}
+
+/// Local wrapper for `integrate_ready_mandate_with_remote` without an explicit remote fetch URL.
+pub fn integrate_ready_mandate(
+    db_path: &Path,
+    repo_root: &Path,
+    mandate_id: &str,
+) -> Result<(MandateRecord, IntegrationMergeResult), String> {
+    integrate_ready_mandate_with_remote(db_path, repo_root, mandate_id, None)
+}
+
 pub fn record_mandate_spend_delta(
     id: &str,
     delta_tokens: u64,
@@ -1274,6 +1457,20 @@ pub fn update_mandate_status(request: Option<Value>) -> Result<Value, String> {
         .and_then(Value::as_str)
         .ok_or_else(|| "Mandate status is required.".to_string())?;
     let status = MandateStatus::from_str(status_raw)?;
+    let explicit_repo_root = req
+        .get("repoRoot")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let remote_url = req
+        .get("remoteUrl")
+        .or_else(|| req.get("remote"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
     let now = now_ms();
     let mut record = with_db(|conn| mark_mandate_status_with_conn(conn, id, status, now))?;
     if req.get("worktreePath").is_some() || req.get("worktreeBranch").is_some() {
@@ -1281,8 +1478,75 @@ pub fn update_mandate_status(request: Option<Value>) -> Result<Value, String> {
         let wb = req.get("worktreeBranch").and_then(Value::as_str);
         record = with_db(|conn| update_mandate_worktree_with_conn(conn, id, wp, wb, now))?;
     }
+
+    let mut worktree_provision: Option<MandateWorktreeProvision> = None;
+    let mut integration_merge: Option<IntegrationMergeResult> = None;
+    let mut conflict_report: Option<MandateConflictReport> = None;
+
+    if status == MandateStatus::Active {
+        if let Some(repo_root) = explicit_repo_root.as_deref() {
+            let slug = mandate_worktree_slug(&record);
+            let prov = provision_mandate_worktree(repo_root, &record.id, &slug)?;
+            let wt_str = prov.worktree_path.to_string_lossy().to_string();
+            record = with_db(|conn| {
+                update_mandate_worktree_with_conn(
+                    conn,
+                    &record.id,
+                    Some(&wt_str),
+                    Some(&prov.branch_name),
+                    now_ms(),
+                )
+            })?;
+            worktree_provision = Some(prov);
+        }
+    } else if status == MandateStatus::Ready {
+        let resolved_repo_root = explicit_repo_root.or_else(|| {
+            record
+                .worktree_path
+                .as_deref()
+                .map(Path::new)
+                .filter(|p| p.exists())
+                .and_then(resolve_canonical_git_repo_root)
+        });
+        if let (Some(repo_root), Some(branch_name)) =
+            (resolved_repo_root.as_deref(), record.worktree_branch.clone())
+        {
+            let existing_merged = with_db(collect_merged_mandate_branches)?;
+            if let Some(remote) = remote_url.as_deref() {
+                fetch_remote_mandate_branch(repo_root, remote, &branch_name)?;
+            }
+            let merge_res = auto_merge_ready_mandate_into_integration(
+                repo_root,
+                &record.id,
+                &branch_name,
+                &existing_merged,
+            )?;
+            if merge_res.merged {
+                record = with_db(|conn| {
+                    mark_mandate_status_with_conn(conn, &record.id, MandateStatus::Merged, now_ms())
+                })?;
+            } else {
+                conflict_report = Some(build_conflict_report(&merge_res));
+            }
+            integration_merge = Some(merge_res);
+        }
+    }
+
     publish_mandate_event("mandate.updated", &record);
-    Ok(json!({ "mandate": record }))
+    let mut payload = json!({ "mandate": record });
+    if let Some(prov) = worktree_provision {
+        payload["worktreeProvision"] = serde_json::to_value(prov)
+            .map_err(|e| format!("Failed to serialize worktreeProvision: {e}"))?;
+    }
+    if let Some(merge_res) = integration_merge {
+        payload["integrationMerge"] = serde_json::to_value(merge_res)
+            .map_err(|e| format!("Failed to serialize integrationMerge: {e}"))?;
+    }
+    if let Some(report) = conflict_report {
+        payload["conflictReport"] = serde_json::to_value(report)
+            .map_err(|e| format!("Failed to serialize conflictReport: {e}"))?;
+    }
+    Ok(payload)
 }
 
 #[tauri::command]
@@ -1663,5 +1927,115 @@ mod tests {
         assert!(!day2_snap.exhausted);
         assert_eq!(day2_snap.today.spent_tokens, 0);
         assert_eq!(day2_snap.remaining_usd, 1.5);
+    }
+
+    #[test]
+    fn mandate_worktree_provision_and_integration_via_db_path() {
+        let root = temp_dir("worktree-integ");
+        let repo = root.join("repo");
+        let db_path = root.join("studio.sqlite");
+        fs::create_dir_all(&repo).unwrap();
+
+        assert!(crate::git::run_git(&repo, &["init"]).unwrap().status.success());
+        assert!(crate::git::run_git(&repo, &["config", "user.email", "test@kite.local"])
+            .unwrap()
+            .status
+            .success());
+        assert!(crate::git::run_git(&repo, &["config", "user.name", "Kite Test"])
+            .unwrap()
+            .status
+            .success());
+        fs::write(repo.join("shared.txt"), "base\n").unwrap();
+        assert!(crate::git::run_git(&repo, &["add", "."]).unwrap().status.success());
+        assert!(crate::git::run_git(&repo, &["commit", "-m", "chore: base"])
+            .unwrap()
+            .status
+            .success());
+
+        let conn = Connection::open(&db_path).unwrap();
+        ensure_mandates_schema(&conn).unwrap();
+        let t0 = 1_765_555_200_000i64;
+        let m1 = create_builder_mandate_with_conn(
+            &conn,
+            CreateMandateInput {
+                title: "First mandate".into(),
+                scope: "Edit shared file first".into(),
+                ..Default::default()
+            },
+            t0,
+        )
+        .unwrap();
+        let m2 = create_builder_mandate_with_conn(
+            &conn,
+            CreateMandateInput {
+                title: "Second mandate".into(),
+                scope: "Conflicting shared edit".into(),
+                ..Default::default()
+            },
+            t0 + 10,
+        )
+        .unwrap();
+        drop(conn);
+
+        let (m1_attached, prov1) =
+            provision_mandate_worktree_and_attach(&db_path, &repo, &m1.id).unwrap();
+        assert_eq!(
+            m1_attached.worktree_path.as_deref(),
+            Some(prov1.worktree_path.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            m1_attached.worktree_branch.as_deref(),
+            Some(prov1.branch_name.as_str())
+        );
+
+        let (_m2_attached, prov2) =
+            provision_mandate_worktree_and_attach(&db_path, &repo, &m2.id).unwrap();
+
+        fs::write(prov1.worktree_path.join("shared.txt"), "first edit\n").unwrap();
+        assert!(crate::git::run_git(&prov1.worktree_path, &["add", "shared.txt"])
+            .unwrap()
+            .status
+            .success());
+        assert!(
+            crate::git::run_git(&prov1.worktree_path, &["commit", "-m", "feat: m1 edit"])
+                .unwrap()
+                .status
+                .success()
+        );
+
+        fs::write(prov2.worktree_path.join("shared.txt"), "second edit\n").unwrap();
+        assert!(crate::git::run_git(&prov2.worktree_path, &["add", "shared.txt"])
+            .unwrap()
+            .status
+            .success());
+        assert!(
+            crate::git::run_git(&prov2.worktree_path, &["commit", "-m", "feat: m2 edit"])
+                .unwrap()
+                .status
+                .success()
+        );
+
+        // Mark m1 ready and integrate -> merges cleanly and transitions to Merged.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            mark_mandate_status_with_conn(&conn, &m1.id, MandateStatus::Ready, t0 + 100).unwrap();
+        }
+        let (m1_after, res1) = integrate_ready_mandate(&db_path, &repo, &m1.id).unwrap();
+        assert!(res1.merged);
+        assert_eq!(m1_after.status, MandateStatus::Merged);
+
+        // Mark m2 ready and integrate -> detects conflict against m1, stays Ready, names both.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            mark_mandate_status_with_conn(&conn, &m2.id, MandateStatus::Ready, t0 + 200).unwrap();
+        }
+        let (m2_after, res2) = integrate_ready_mandate(&db_path, &repo, &m2.id).unwrap();
+        assert!(!res2.merged);
+        assert_eq!(m2_after.status, MandateStatus::Ready);
+        assert_eq!(res2.conflicts, vec!["shared.txt"]);
+        assert!(res2.conflicting_mandates.iter().any(|c| c.mandate_id == m1.id));
+        assert!(res2.conflicting_mandates.iter().any(|c| c.mandate_id == m2.id));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

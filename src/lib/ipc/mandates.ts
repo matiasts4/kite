@@ -110,9 +110,50 @@ export interface ListMandatesResponse {
   mandates: MandateRecord[];
 }
 
+export interface ConflictingMandateInfo {
+  mandateId: string;
+  branchName: string;
+  files: string[];
+  relationship: 'incoming' | 'merged' | string;
+}
+
+export interface IntegrationMergeResult {
+  merged: boolean;
+  mandateId: string;
+  branchName: string;
+  integrationPath: string;
+  integrationBranch: string;
+  mergeCommitSha?: string | null;
+  conflicts: string[];
+  conflictingMandates: ConflictingMandateInfo[];
+  message: string;
+}
+
+export interface ConflictReport {
+  mandateId: string;
+  branchName: string;
+  integrationPath: string;
+  integrationBranch: string;
+  conflicts: string[];
+  conflictingMandates: ConflictingMandateInfo[];
+  message: string;
+}
+
+export interface MandateWorktreeProvision {
+  mandateId: string;
+  slug: string;
+  worktreePath: string;
+  branchName: string;
+  sharedCargoTargetDir: string;
+  reusedExisting: boolean;
+}
+
 export interface MandateMutationResponse {
   mandate: MandateRecord;
   needsYouItemCreated?: boolean;
+  worktreeProvision?: MandateWorktreeProvision;
+  integrationMerge?: IntegrationMergeResult;
+  conflictReport?: ConflictReport | null;
 }
 
 export interface ApproveMandateInput {
@@ -130,6 +171,10 @@ export interface RejectMandateInput {
 export interface UpdateMandateStatusInput {
   id: string;
   status: MandateStatus;
+  repoRoot?: string;
+  remoteUrl?: string;
+  worktreePath?: string | null;
+  worktreeBranch?: string | null;
 }
 
 export interface RecordMandateSpendInput {

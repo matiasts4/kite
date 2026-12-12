@@ -64,6 +64,176 @@ pub fn agy_acp_args_for_tier(tier: DaemonTier) -> &'static [&'static str] {
     }
 }
 
+fn normalize_acp_dir_key(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let slash = stripped.replace('\\', "/");
+    let trimmed = slash.trim_end_matches('/');
+    if cfg!(windows) {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn clean_acp_dir_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        crate::chat::subagents::normalize_native_path(path)
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+
+fn is_reparse_or_symlink(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn collapse_external_package_root(target: &Path) -> PathBuf {
+    // Collapse monorepo linked packages (e.g. `.../canto-ui/packages/ui` and `.../packages/icons`)
+    // into their shared parent workspace root (`.../canto-ui`) so argv stays minimal and deduped.
+    if let Some(parent) = target.parent() {
+        if parent
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| matches!(name, "packages" | "libs" | "crates"))
+        {
+            if let Some(grand) = parent.parent() {
+                if grand.is_dir() && grand.join("package.json").is_file() {
+                    return clean_acp_dir_path(grand);
+                }
+            }
+        }
+    }
+    clean_acp_dir_path(target)
+}
+
+fn collect_external_node_modules_roots(scan_root: &Path, limit: usize) -> Vec<PathBuf> {
+    let nm_dir = scan_root.join("node_modules");
+    if !nm_dir.is_dir() {
+        return Vec::new();
+    }
+    let scan_key = normalize_acp_dir_key(&std::fs::canonicalize(scan_root).unwrap_or_else(|_| scan_root.to_path_buf()));
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<PathBuf> = Vec::new();
+
+    let mut inspect_entry = |entry_path: &Path| -> bool {
+        if out.len() >= limit {
+            return true;
+        }
+        if !is_reparse_or_symlink(entry_path) {
+            return false;
+        }
+        let Ok(real) = std::fs::canonicalize(entry_path) else {
+            return false;
+        };
+        if !real.is_dir() {
+            return false;
+        }
+        let real_clean = clean_acp_dir_path(&real);
+        let real_key = normalize_acp_dir_key(&real_clean);
+        if real_key == scan_key || real_key.starts_with(&format!("{scan_key}/")) {
+            return false;
+        }
+        let root = collapse_external_package_root(&real_clean);
+        let root_key = normalize_acp_dir_key(&root);
+        if root_key == scan_key || root_key.starts_with(&format!("{scan_key}/")) {
+            return false;
+        }
+        if seen.insert(root_key) {
+            out.push(root);
+        }
+        out.len() >= limit
+    };
+
+    let Ok(entries) = std::fs::read_dir(&nm_dir) else {
+        return out;
+    };
+    'outer: for entry in entries.flatten().take(128) {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('@') && !is_reparse_or_symlink(&path) && path.is_dir() {
+            if let Ok(scoped) = std::fs::read_dir(&path) {
+                for sub in scoped.flatten().take(32) {
+                    if inspect_entry(&sub.path()) {
+                        break 'outer;
+                    }
+                }
+            }
+        } else if inspect_entry(&path) {
+            break 'outer;
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Resolves deterministic `--add-dir` workspace roots for a shared `agy acp` daemon:
+/// 1. The canonical Git repository root when `cwd` is inside a linked worktree (so shared
+///    `CARGO_TARGET_DIR` and `node_modules` remain accessible to sandboxed commands).
+/// 2. External symlink/junction package roots under `node_modules/` (such as sibling UI monorepos).
+pub fn resolve_acp_additional_dirs(cwd: Option<&Path>) -> Vec<PathBuf> {
+    let Some(dir) = cwd.filter(|p| p.is_dir()) else {
+        return Vec::new();
+    };
+    let cwd_real = clean_acp_dir_path(&std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()));
+    let cwd_key = normalize_acp_dir_key(&cwd_real);
+    let mut seen: HashSet<String> = HashSet::new();
+    seen.insert(cwd_key);
+
+    let mut out: Vec<PathBuf> = Vec::new();
+    let canonical_repo = crate::chat::subagents::resolve_canonical_git_repo_root(dir)
+        .filter(|p| p.is_dir())
+        .map(|p| clean_acp_dir_path(&std::fs::canonicalize(&p).unwrap_or(p)));
+
+    if let Some(ref repo_root) = canonical_repo {
+        let key = normalize_acp_dir_key(repo_root);
+        if seen.insert(key) {
+            out.push(repo_root.clone());
+        }
+    }
+
+    let scan_root = canonical_repo.as_deref().unwrap_or(&cwd_real);
+    for ext in collect_external_node_modules_roots(scan_root, 6) {
+        let key = normalize_acp_dir_key(&ext);
+        if seen.insert(key) {
+            out.push(ext);
+        }
+    }
+    out
+}
+
+/// Builds the full CLI argument list for spawning a shared `agy acp` daemon, including
+/// deterministic `--add-dir` roots derived from `cwd`.
+pub fn agy_acp_spawn_args_for_cwd(tier: DaemonTier, cwd: Option<&Path>) -> Vec<String> {
+    let mut args: Vec<String> = agy_acp_args_for_tier(tier)
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    for dir in resolve_acp_additional_dirs(cwd) {
+        args.push("--add-dir".to_string());
+        args.push(dir.to_string_lossy().to_string());
+    }
+    args
+}
+
 pub const DEFAULT_AGY_MAX_SESSIONS_PER_SHARD: usize = 5;
 pub const DEFAULT_AGY_MAX_LIFETIME_SESSIONS: usize = 36;
 pub const DEFAULT_AGY_SHARD_RSS_SOFT_MB: u64 = 768;
@@ -1209,11 +1379,12 @@ impl AgyAcpSpawner for RealAgyAcpSpawner {
                 strip_keys.push(key);
             }
         }
-        let args = agy_acp_args_for_tier(tier);
+        let owned_args = agy_acp_spawn_args_for_cwd(tier, cwd);
+        let arg_refs: Vec<&str> = owned_args.iter().map(String::as_str).collect();
         let spawn_env = env_with_daemon_tier(extra_env, tier);
         let mut child = spawn_streaming_with_owned_env_and_strips(
             program,
-            args,
+            &arg_refs,
             cwd,
             &spawn_env,
             &strip_keys,
@@ -5285,6 +5456,64 @@ mod tests {
         assert_ne!(
             pool_key_for_tier(Some("conn-1"), DaemonTier::Full, &[]),
             pool_key_for_tier(Some("conn-1"), DaemonTier::Slim, &[])
+        );
+
+        let args_none = agy_acp_spawn_args_for_cwd(DaemonTier::Full, None);
+        assert_eq!(args_none, vec!["acp", "--stdio", "--disable-telemetry"]);
+
+        // External linked monorepo packages under node_modules/@scope/* collapse into one `--add-dir`
+        let tmp = std::env::temp_dir().join(format!("kite-acp-add-dir-{}", uuid::Uuid::new_v4()));
+        let repo = tmp.join("repo");
+        let ext_mono = tmp.join("canto-ui");
+        let ext_ui = ext_mono.join("packages").join("ui");
+        let ext_icons = ext_mono.join("packages").join("icons");
+        std::fs::create_dir_all(repo.join("node_modules").join("@canto-ui")).unwrap();
+        std::fs::create_dir_all(&ext_ui).unwrap();
+        std::fs::create_dir_all(&ext_icons).unwrap();
+        std::fs::write(ext_mono.join("package.json"), r#"{"name":"canto-ui"}"#).unwrap();
+        #[cfg(windows)]
+        {
+            let _ = crate::hidden_exec::hidden_command("cmd")
+                .args(["/D", "/C", "mklink", "/J"])
+                .arg(repo.join("node_modules").join("@canto-ui").join("ui"))
+                .arg(&ext_ui)
+                .output();
+            let _ = crate::hidden_exec::hidden_command("cmd")
+                .args(["/D", "/C", "mklink", "/J"])
+                .arg(repo.join("node_modules").join("@canto-ui").join("icons"))
+                .arg(&ext_icons)
+                .output();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = std::os::unix::fs::symlink(
+                &ext_ui,
+                repo.join("node_modules").join("@canto-ui").join("ui"),
+            );
+            let _ = std::os::unix::fs::symlink(
+                &ext_icons,
+                repo.join("node_modules").join("@canto-ui").join("icons"),
+            );
+        }
+        let extra_dirs = resolve_acp_additional_dirs(Some(&repo));
+        let spawn_args = agy_acp_spawn_args_for_cwd(DaemonTier::Full, Some(&repo));
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert_eq!(
+            extra_dirs.len(),
+            1,
+            "two sibling packages under canto-ui/packages/* must collapse to one --add-dir: {extra_dirs:?}"
+        );
+        assert!(
+            extra_dirs[0]
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("canto-ui")),
+            "expected collapsed monorepo root canto-ui, got {:?}",
+            extra_dirs[0]
+        );
+        assert_eq!(
+            spawn_args.iter().filter(|a| a.as_str() == "--add-dir").count(),
+            1
         );
 
         #[derive(Debug)]

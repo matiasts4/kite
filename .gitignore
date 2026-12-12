@@ -27,7 +27,8 @@ releases/
 Thumbs.db
 .vscode/
 .idea/
-.cargo/
+.cargo/*
+!.cargo/config.toml
 src-tauri/.cargo/
 .cursorrules
 

@@ -830,7 +830,6 @@ html[data-window-state='minimized'] .swarm-onboarding__wire-dot {
 .swarm-coordinator-card { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: var(--card-radius, 12px); border: 1px solid var(--block-stroke); background: var(--pane); flex-shrink: 0; min-width: 0; max-width: 100%; overflow-x: clip; overflow-y: visible; }
 .swarm-coordinator-card__body { display: flex; flex-direction: column; gap: 4px; flex: 1 1 auto; min-width: 0; max-width: 100%; overflow: hidden; }
 .swarm-roster-card { flex-shrink: 0; min-width: 0; max-width: 100%; overflow-x: clip; overflow-y: visible; }
-.swarm-roster-card--pack { border-left: 2px solid color-mix(in srgb, var(--pack-tone, var(--accent)) 65%, transparent); }
 .swarm-roster-card__pack-layout { display: flex; align-items: flex-start; gap: 12px; min-width: 0; max-width: 100%; }
 .swarm-roster-card__pack-main { display: flex; flex-direction: column; gap: 6px; flex: 1 1 auto; min-width: 0; max-width: 100%; overflow: hidden; }
 .swarm-roster-card__top, .swarm-post-card__author-group { min-width: 0; max-width: 100%; }

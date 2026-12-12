@@ -1022,7 +1022,7 @@ pub fn record_acp_tool_update(thread_id: &str, run_id: &str, tool: crate::acp::A
     let runtime_active = super::state::is_thread_runtime_active(thread_id);
     let mut item = crate::chat::subagents::acp_tool_to_chat_item(&tool);
     let streaming = tool.status == "running" || tool.status == "pending";
-    let (existing, thread_active) = {
+    let (existing, thread_active, thread_meta) = {
         let items = threads().lock().unwrap();
         let thread = items
             .iter()
@@ -1033,6 +1033,33 @@ pub fn record_acp_tool_update(thread_id: &str, run_id: &str, tool: crate::acp::A
                 Some("running" | "waiting")
             )
         });
+        let meta = thread.map(|t| {
+            let is_subagent = t
+                .get("parentThreadId")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+                || t.get("subagentParentThreadId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty());
+            let host = t
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or("kite")
+                .to_string();
+            let repo_root = t
+                .get("worktreePath")
+                .or_else(|| t.get("workingDirectory"))
+                .and_then(Value::as_str)
+                .map(std::path::PathBuf::from)
+                .or_else(|| {
+                    t.get("workspaceId")
+                        .and_then(Value::as_str)
+                        .and_then(crate::persist::workspace_path)
+                        .map(std::path::PathBuf::from)
+                })
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")));
+            (is_subagent, host, repo_root)
+        });
         let found = thread
             .and_then(|t| t.get("items"))
             .and_then(Value::as_array)
@@ -1041,8 +1068,13 @@ pub fn record_acp_tool_update(thread_id: &str, run_id: &str, tool: crate::acp::A
                     .find(|it| it.get("id").and_then(Value::as_str) == Some(tool.id.as_str()))
             })
             .cloned();
-        (found, active)
+        (found, active, meta)
     };
+    let already_terminal = existing
+        .as_ref()
+        .and_then(|ex| ex.get("status"))
+        .and_then(Value::as_str)
+        .is_some_and(|s| matches!(s, "completed" | "failed" | "stopped" | "cancelled"));
     let parent_active = runtime_active || thread_active;
     if let Some(ex) = existing {
         for key in ["toolName", "toolKind", "title", "detail"] {
@@ -1197,10 +1229,116 @@ pub fn record_acp_tool_update(thread_id: &str, run_id: &str, tool: crate::acp::A
                 Some(run_id),
             );
         }
+        if !already_terminal {
+            if let Some((is_subagent, host, repo_root)) = thread_meta {
+                if let Ok(engine) = crate::context_monitor::shared_context_engine() {
+                    if let Some(decision) = fold_runtime_tool_call_into_loop_guard_with_store(
+                        engine.store(),
+                        thread_id,
+                        &host,
+                        &repo_root,
+                        is_subagent,
+                        &tool,
+                        &item,
+                        item_failed,
+                    ) {
+                        match decision {
+                            kite_ctx::loop_guard::LoopDecision::Nudge { text, .. } => {
+                                super::state::emit_note_item(thread_id, run_id, &text);
+                            }
+                            kite_ctx::loop_guard::LoopDecision::Abort { notice, .. } => {
+                                super::state::emit_notice_item(thread_id, run_id, &notice);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     if !streaming {
         crate::persist::persist_async();
     }
+}
+
+/// Fold a completed in-process ACP tool call into `TurnGuard`, skipping subagents.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fold_runtime_tool_call_into_loop_guard_with_store(
+    store: &kite_ctx::store::ContextStore,
+    thread_id: &str,
+    host: &str,
+    repo_root: &std::path::Path,
+    is_subagent: bool,
+    tool: &crate::acp::AcpToolCall,
+    item: &Value,
+    item_failed: bool,
+) -> Option<kite_ctx::loop_guard::LoopDecision> {
+    if is_subagent {
+        return None;
+    }
+    let repo_key = kite_ctx::economy_config::derive_canonical_repo_key(repo_root);
+    let cfg = kite_ctx::economy_config::EconomyConfigStore::new(store.clone())
+        .resolve(Some(&repo_key), None)
+        .ok()?;
+    if !cfg.enabled || cfg.loop_guard == kite_ctx::economy_config::LoopGuardMode::Off {
+        return None;
+    }
+
+    let name = item
+        .get("toolName")
+        .and_then(Value::as_str)
+        .unwrap_or(&tool.name)
+        .to_string();
+    let canonical_kind = kite_ctx::trace::canonicalize_tool_name(&name);
+    let command = item
+        .get("command")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let file_paths = item
+        .get("filePath")
+        .and_then(Value::as_str)
+        .map(|p| vec![p.to_string()])
+        .unwrap_or_default();
+    let output_text = item
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| tool.output.clone());
+    let is_error = item_failed || tool.status == "failed";
+    let args_summary = command
+        .clone()
+        .or_else(|| file_paths.first().cloned())
+        .unwrap_or_default();
+
+    let call = kite_ctx::trace::NormalizedToolCall {
+        name,
+        canonical_kind,
+        args_summary,
+        command,
+        file_paths,
+        output_text,
+        exit_code: if is_error { Some(1) } else { Some(0) },
+        is_error,
+        cwd: Some(repo_root.to_string_lossy().into_owned()),
+    };
+
+    let lg = kite_ctx::loop_guard::LoopGuardStore::new(store.clone());
+    let mut guard = lg
+        .load_turn(thread_id)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| kite_ctx::loop_guard::TurnGuard::new(thread_id, host, &repo_key));
+    guard.repo_key = repo_key;
+
+    let failed_override = if is_error { Some(true) } else { None };
+    let decision = lg
+        .fold_and_persist(&mut guard, &call, failed_override, &cfg, None)
+        .ok()
+        .flatten();
+    if let Some(kite_ctx::loop_guard::LoopDecision::Nudge { ref text, .. }) = decision {
+        guard.nudge_ready = Some(text.clone());
+        let _ = lg.save_turn(&guard);
+    }
+    decision
 }
 
 #[cfg(test)]
@@ -1328,5 +1466,132 @@ mod tests {
             .lock()
             .unwrap()
             .retain(|t| t.get("id").and_then(Value::as_str) != Some(tid.as_str()));
+    }
+
+    #[test]
+    fn runtime_tool_call_folding_triggers_nudge_and_skips_subagents() {
+        let tmp = std::env::temp_dir().join(format!(
+            "kite-stream-lg-test-{}-{}",
+            std::process::id(),
+            kite_ctx::now_unix_secs()
+        ));
+        let ws = tmp.join("repo");
+        std::fs::create_dir_all(&ws).unwrap();
+        let store = kite_ctx::store::ContextStore::open_in_memory().unwrap();
+        let repo_key = kite_ctx::economy_config::derive_canonical_repo_key(&ws);
+        kite_ctx::economy_config::EconomyConfigStore::new(store.clone())
+            .set_key(
+                &kite_ctx::economy_config::ConfigScope::Repo(repo_key),
+                "loop_guard_level",
+                "aggressive",
+            )
+            .unwrap();
+
+        let edit_tool = crate::acp::AcpToolCall {
+            id: "t-edit".into(),
+            name: "edit_file".into(),
+            tool_kind: "fileChange".into(),
+            title: "Edit".into(),
+            status: "completed".into(),
+            detail: String::new(),
+            server_name: None,
+            parameters: Value::Null,
+            duration_seconds: None,
+            output: Some("ok".into()),
+            command: None,
+            file_path: Some("src/lib.rs".into()),
+            added_lines: None,
+            removed_lines: None,
+            subagent_meta: None,
+            swarm_meta: None,
+            parent_tool_use_id: None,
+        };
+        let edit_item = json!({ "toolName": "edit_file", "filePath": "src/lib.rs", "text": "ok" });
+
+        let fail_tool = crate::acp::AcpToolCall {
+            id: "t-fail".into(),
+            name: "run_command".into(),
+            tool_kind: "commandExecution".into(),
+            title: "Test".into(),
+            status: "failed".into(),
+            detail: String::new(),
+            server_name: None,
+            parameters: Value::Null,
+            duration_seconds: None,
+            output: Some("error[E0308]: mismatched types".into()),
+            command: Some("cargo test -p kite-ctx".into()),
+            file_path: None,
+            added_lines: None,
+            removed_lines: None,
+            subagent_meta: None,
+            swarm_meta: None,
+            parent_tool_use_id: None,
+        };
+        let fail_item = json!({
+            "toolName": "run_command",
+            "command": "cargo test -p kite-ctx",
+            "text": "error[E0308]: mismatched types"
+        });
+
+        // Subagents are skipped completely.
+        assert!(fold_runtime_tool_call_into_loop_guard_with_store(
+            &store,
+            "sub-thread-1",
+            "kite",
+            &ws,
+            true,
+            &fail_tool,
+            &fail_item,
+            true,
+        )
+        .is_none());
+        assert!(kite_ctx::loop_guard::LoopGuardStore::new(store.clone())
+            .load_turn("sub-thread-1")
+            .unwrap()
+            .is_none());
+
+        // Main thread triggers Nudge on repeated edit + failing verification.
+        let mut nudged = false;
+        for _ in 0..8 {
+            if matches!(
+                fold_runtime_tool_call_into_loop_guard_with_store(
+                    &store,
+                    "main-thread-1",
+                    "kite",
+                    &ws,
+                    false,
+                    &edit_tool,
+                    &edit_item,
+                    false,
+                ),
+                Some(kite_ctx::loop_guard::LoopDecision::Nudge { .. })
+            ) {
+                nudged = true;
+                break;
+            }
+            if matches!(
+                fold_runtime_tool_call_into_loop_guard_with_store(
+                    &store,
+                    "main-thread-1",
+                    "kite",
+                    &ws,
+                    false,
+                    &fail_tool,
+                    &fail_item,
+                    true,
+                ),
+                Some(kite_ctx::loop_guard::LoopDecision::Nudge { .. })
+            ) {
+                nudged = true;
+                break;
+            }
+        }
+        assert!(nudged, "expected runtime tool folding to trigger Nudge");
+        let saved = kite_ctx::loop_guard::LoopGuardStore::new(store.clone())
+            .load_turn("main-thread-1")
+            .unwrap()
+            .expect("main turn state should be persisted");
+        assert_eq!(saved.nudges_done, 1);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

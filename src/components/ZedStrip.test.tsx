@@ -63,7 +63,7 @@ describe('ZedStripHost & ZedTab (Clean Native Kite UI)', () => {
     expect(screen.getByLabelText(/cerrar asistente/i)).toBeInTheDocument();
   });
 
-  it('dispatches operator commands from ZedStripHost and displays receipt note', async () => {
+  it('dispatches operator commands from ZedStripHost without rendering floating text or latency pill', async () => {
     vi.spyOn(operatorBrain, 'dispatchOperatorCommand').mockResolvedValueOnce({
       reply: 'Se abrieron 2 terminales con Grok.',
       actions: [
@@ -94,9 +94,9 @@ describe('ZedStripHost & ZedTab (Clean Native Kite UI)', () => {
       expect(operatorBrain.dispatchOperatorCommand).toHaveBeenCalledWith(
         'Abre 2 terminales con Grok'
       );
-      expect(screen.getByText(/Se abrieron 2 terminales con Grok/i)).toBeInTheDocument();
-      expect(screen.getAllByText(/185ms/i).length).toBeGreaterThan(0);
     });
+    expect(screen.queryByTestId('zed-status')).not.toBeInTheDocument();
+    expect(screen.queryByText(/185ms/i)).not.toBeInTheDocument();
   });
 
   it('renders ZedTab inside Settings with OpenCode Go and zero emojis', () => {
@@ -298,8 +298,8 @@ describe('ZedStripHost & ZedTab (Clean Native Kite UI)', () => {
     expect(screen.getByTestId('zed-orb')).toHaveAttribute('data-figure', 'visor-monolith');
   });
 
-  it('shows a visible status pill when Zed has a reply and dismisses it on click', async () => {
-    vi.spyOn(operatorBrain, 'dispatchOperatorCommand').mockResolvedValueOnce({
+  it('executes accessible command submission without rendering floating text or latency pills below the Orb', async () => {
+    const dispatchSpy = vi.spyOn(operatorBrain, 'dispatchOperatorCommand').mockResolvedValueOnce({
       reply: 'Listo, abrí la terminal.',
       actions: [],
       provider: 'local',
@@ -319,12 +319,11 @@ describe('ZedStripHost & ZedTab (Clean Native Kite UI)', () => {
     fireEvent.change(input, { target: { value: 'hola' } });
     fireEvent.submit(input.closest('form')!);
 
-    const status = await screen.findByTestId('zed-status');
-    expect(status).toHaveClass('zed-float__note');
-    expect(status).toHaveTextContent('Listo, abrí la terminal.');
-
-    fireEvent.click(status);
+    await waitFor(() => {
+      expect(dispatchSpy).toHaveBeenCalledWith('hola');
+    });
     expect(screen.queryByTestId('zed-status')).not.toBeInTheDocument();
+    expect(screen.queryByText(/42ms/)).not.toBeInTheDocument();
   });
 
   it('omits hidden ZedOrb when hideFloatingOrb is true during Thread Voice Mode (S8)', () => {

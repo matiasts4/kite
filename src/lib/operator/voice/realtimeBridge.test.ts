@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as ipc from '../../ipc';
 import * as executor from '../executor';
-import { RealtimeVoiceBridge } from './realtimeBridge';
+import { buildRealtimeToolsPayload, RealtimeVoiceBridge } from './realtimeBridge';
 import { voiceSessionStore } from './voiceSessionStore';
 
 const eventListeners = new Map<string, Array<(event: { payload: any }) => void>>();
@@ -996,5 +996,32 @@ describe('RealtimeVoiceBridge — Multi-Provider S2S, Talker↔Thinker Bridge & 
       { workspaceId: 'ws-1' },
       expect.any(String)
     );
+  });
+
+  it('S5: keeps Argos Realtime tool payload <= 18 tools with Director primitives, and strips Director tools for Bound Agents', () => {
+    const argosTools = buildRealtimeToolsPayload({ isBoundAgent: false });
+    expect(argosTools.length).toBeLessThanOrEqual(18);
+    const argosNames = argosTools.map((t) => t.name);
+    expect(argosNames).toContain('control_dock');
+    expect(argosNames).toContain('control_thread_layout');
+    expect(argosNames).toContain('open_browser');
+    expect(argosNames).toContain('navigate_view');
+    expect(argosNames).toContain('inspect_capability');
+    expect(argosNames).toContain('run_capability');
+
+    const boundAgentTools = buildRealtimeToolsPayload({ isBoundAgent: true });
+    const boundNames = boundAgentTools.map((t) => t.name);
+    for (const forbidden of [
+      'control_dock',
+      'control_thread_layout',
+      'open_browser',
+      'navigate_view',
+      'inspect_capability',
+      'run_capability',
+    ]) {
+      expect(boundNames).not.toContain(forbidden);
+    }
+    expect(boundNames).toContain('peek_work_status');
+    expect(boundNames).toContain('manage_tasks');
   });
 });

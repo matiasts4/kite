@@ -7,7 +7,7 @@ import {
 } from './toolSuites';
 
 describe('toolSuites — Dynamic Intent Tool Pruning (S2/T2)', () => {
-  it('defines the 6 intent suites and keeps conversational suite <= 2 tools', () => {
+  it('defines the 7 intent suites and keeps conversational suite <= 2 tools', () => {
     expect(Object.keys(TOOL_SUITE_DEFINITIONS)).toEqual([
       'conversational',
       'inspect',
@@ -15,6 +15,7 @@ describe('toolSuites — Dynamic Intent Tool Pruning (S2/T2)', () => {
       'terminals',
       'tasks_routines',
       'workspace_ops',
+      'director',
     ]);
     const convTools = filterToolsBySuites(['conversational']);
     expect(convTools.length).toBeLessThanOrEqual(2);
@@ -78,5 +79,30 @@ describe('toolSuites — Dynamic Intent Tool Pruning (S2/T2)', () => {
     const res = classifyIntentSuites('qué pasó con el hilo de auth y por qué falló');
     expect(res.suites).toContain('inspect');
     expect(res.tools.map((t) => t.function.name)).toContain('inspect_thread');
+  });
+
+  it('includes director suite and progressive capability tools for Argos UI commands, and strips them for Bound Agents', () => {
+    const argosRes = classifyIntentSuites('mostrame los agentes en ejecución y abrime el browser en localhost:5173');
+    expect(argosRes.suites).toContain('director');
+    const argosNames = argosRes.tools.map((t) => t.function.name);
+    expect(argosNames).toContain('navigate_view');
+    expect(argosNames).toContain('control_dock');
+    expect(argosNames).toContain('control_thread_layout');
+    expect(argosNames).toContain('open_browser');
+    expect(argosNames).toContain('inspect_capability');
+    expect(argosNames).toContain('run_capability');
+
+    const agentRes = classifyIntentSuites(
+      'abrí el browser y revisá el código',
+      { workspaceId: 'ws-1', boundAgentId: 'agent-sentinel' }
+    );
+    expect(agentRes.suites).not.toContain('director');
+    const agentNames = agentRes.tools.map((t) => t.function.name);
+    expect(agentNames).not.toContain('navigate_view');
+    expect(agentNames).not.toContain('control_dock');
+    expect(agentNames).not.toContain('control_thread_layout');
+    expect(agentNames).not.toContain('open_browser');
+    expect(agentNames).not.toContain('inspect_capability');
+    expect(agentNames).not.toContain('run_capability');
   });
 });

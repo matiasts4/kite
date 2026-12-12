@@ -346,6 +346,7 @@ pub fn check_agent_tool_policy_interactive(
             )? {
                 crate::chat::session::ApprovalDecision::AllowOnce
                 | crate::chat::session::ApprovalDecision::AllowForSession
+                | crate::chat::session::ApprovalDecision::AllowRiskyCommandsForSession
                 | crate::chat::session::ApprovalDecision::AlwaysAllow => Ok("ask"),
                 crate::chat::session::ApprovalDecision::Deny => Err(format!(
                     "Policy denied: approval denied by user for '{tool_name}' ({family})."

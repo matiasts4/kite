@@ -1,6 +1,11 @@
 import React from 'react';
 import type { AgentProfile } from '../../../types';
 import type { RoutineItem } from './types';
+import {
+  matchWorkspaceForPlace,
+  workspaceLabel,
+  type WorkspaceLike,
+} from '../agents/agentWorkspace';
 import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
 import { routinesPluginsNotificationsMessages } from '../../../lib/i18n/messages/routinesPluginsNotifications';
 import {
@@ -19,6 +24,7 @@ import { formatCadence, formatCompactFutureTime } from '../RoutinesView';
 export interface RoutineCardProps {
   routine: RoutineItem;
   agent?: AgentProfile;
+  workspaces?: WorkspaceLike[];
   busy: boolean;
   readOnly: boolean;
   isRunning: boolean;
@@ -87,6 +93,7 @@ function formatRelativeTime(timestampMs?: number | null, locale?: AppLocale): st
 export const RoutineCard: React.FC<RoutineCardProps> = ({
   routine,
   agent,
+  workspaces = [],
   busy,
   readOnly,
   isRunning,
@@ -361,14 +368,30 @@ export const RoutineCard: React.FC<RoutineCardProps> = ({
         )}
         <span>·</span>
         <span>{formatCadence(routine, locale)}</span>
-        {routine.workspaceId && (
-          <>
-            <span>·</span>
-            <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: '11px' }}>
-              {t('routineWorkspaceBound')}
-            </span>
-          </>
-        )}
+        {(() => {
+          const boundWs = routine.workspaceId
+            ? workspaces.find((w) => w.id === routine.workspaceId)
+            : undefined;
+          const fallbackPlace = !routine.workspaceId && agent?.placeDisplayNames?.[0]
+            ? matchWorkspaceForPlace(agent.placeDisplayNames[0], workspaces)
+            : undefined;
+          const wsLabel =
+            workspaceLabel(boundWs) ||
+            workspaceLabel(fallbackPlace) ||
+            (routine.workspaceId ? t('routineWorkspaceBound') : null);
+          if (!wsLabel) return null;
+          return (
+            <>
+              <span>·</span>
+              <span
+                title={boundWs?.path || fallbackPlace?.path || routine.workspaceId || undefined}
+                style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: '11px' }}
+              >
+                {wsLabel}
+              </span>
+            </>
+          );
+        })()}
       </div>
 
       {/* Prompt Preview */}
@@ -382,15 +405,19 @@ export const RoutineCard: React.FC<RoutineCardProps> = ({
             padding: '6px 10px',
             borderRadius: 'var(--control-radius)',
             border: '1px solid var(--glass-inner-border, var(--block-stroke))',
-            borderLeft: '2px solid var(--vl-stroke-strong, var(--block-stroke))',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            display: '-webkit-box',
-            WebkitLineClamp: 2,
-            WebkitBoxOrient: 'vertical',
           }}
         >
-          {routine.prompt}
+          <div
+            style={{
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              display: '-webkit-box',
+              WebkitLineClamp: 2,
+              WebkitBoxOrient: 'vertical',
+            }}
+          >
+            {routine.prompt}
+          </div>
         </div>
       )}
 

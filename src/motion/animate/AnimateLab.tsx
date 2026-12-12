@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useState, type ComponentType } fro
 import ReactDOM from 'react-dom/client';
 import { motion, MotionConfig } from 'motion/react';
 import { prefersReducedMotion } from '../contract';
+import { releaseBootCover } from '../AppIntro';
 import { LabMotionContext, LabReduceContext } from './context';
 import { createLabTokens, type LabLevel } from './tokens';
 import './animateLab.css';
@@ -17,6 +18,7 @@ import { GesturesPage } from './pages/gestures/GesturesPage';
 import { SystemPage } from './pages/system/SystemPage';
 import { VisualPage } from './pages/visual/VisualPage';
 import { LibrariesDevPage } from './pages/libraries/LibrariesDevPage';
+import { BrandPixelFxPage } from './pages/brand-pixelfx/BrandPixelFxPage';
 import { ArrowRightIcon } from './ui';
 
 const LEVELS: { id: LabLevel; label: string; hint: string }[] = [
@@ -59,6 +61,12 @@ const PAGES: LabPage[] = [
     label: 'Libraries.dev',
     component: LibrariesDevPage,
     viewLabels: { kite: 'Kite Estándar', animate: 'Libraries.dev FX' },
+  },
+  {
+    id: '12',
+    label: 'Pack V2 & PixelFX',
+    component: BrandPixelFxPage,
+    viewLabels: { kite: 'Legacy 24px', animate: 'Pack V2 + PixelFX' },
   },
 ];
 
@@ -311,7 +319,7 @@ export function AnimateLab() {
                 </p>
                 <ul className="alab-hero__notes">
                   <li>Ruta dev-only <code>?animate</code></li>
-                  <li>10 páginas numeradas</li>
+                  <li>12 páginas numeradas (incluye 12 · Brand &amp; PixelFX)</li>
                   <li>El nivel y el tempo solo afectan Animate UI</li>
                   <li>Página 10: lenguaje visual, sin cambiar producción</li>
                   <li>Reduced motion apaga el movimiento en ambas</li>
@@ -339,5 +347,6 @@ export function AnimateLab() {
 }
 
 export function renderAnimateLab(root: HTMLElement): void {
+  releaseBootCover();
   ReactDOM.createRoot(root).render(<AnimateLab />);
 }

@@ -111,6 +111,20 @@ describe('AgentUpdatesBadge', () => {
     expect(screen.getByRole('button', { name: /2 actualizaciones de agentes disponibles/i })).toBeInTheDocument();
     expect(badge.querySelector('.agent-updates-badge__label')).toHaveTextContent('Actualizaciones');
   });
+
+  it('adopts Canto AgentUpdatesPill craft, @canto-ui/icons ArrowUpRightIcon, and >=26px height', () => {
+    const { container } = render(<AgentUpdatesBadge />);
+    const wrapper = container.querySelector('.agent-updates-container');
+    expect(wrapper).toHaveClass('canto-kite-scope');
+
+    const badge = screen.getByRole('button', { name: /2 actualizaciones de agentes disponibles/i });
+    expect(badge).toHaveAttribute('data-slot', 'agent-updates-pill');
+    expect(badge).toHaveAttribute('data-edition', 'renewed');
+    expect(badge).toHaveClass('canto-updates-pill');
+    expect(badge.style.height).toContain('--vl-control-sm');
+    expect(badge.querySelector('[data-slot="agent-updates-dot"]')).toBeInTheDocument();
+    expect(badge.querySelector('svg[data-canto-icon="arrow-up-right"]')).toBeInTheDocument();
+  });
 });
 
 describe('AgentUpdatesPopover', () => {
@@ -297,5 +311,27 @@ describe('AgentUpdatesPopover', () => {
     });
     expect(screen.getByRole('dialog', { name: /actualizaciones de agentes/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^Actualizar$/i })).toBeInTheDocument();
+  });
+
+  it('renders @canto-ui/icons and canto-kite-scope inside portaled popover', () => {
+    render(
+      <AgentUpdatesPopover
+        summary={mockSummary}
+        activeJobs={{}}
+        isChecking={false}
+        onRefresh={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    const dialog = screen.getByRole('dialog', { name: /actualizaciones de agentes/i });
+    expect(dialog).toHaveClass('canto-kite-scope');
+    expect(dialog).toHaveAttribute('data-runtime', 'desktop');
+    expect(dialog.querySelector('svg[data-canto-icon="arrow-up-right"]')).toHaveAttribute('data-icon-pack', 'solid');
+    expect(dialog.querySelector('svg.lucide-refresh-cw')).toBeInTheDocument();
+    expect(dialog.querySelector('svg.lucide-x')).toBeInTheDocument();
+    expect(dialog.querySelector('svg[data-canto-icon="arrow-right"]')).toHaveAttribute('data-icon-pack', 'solid');
+    expect(dialog.querySelector('svg[data-canto-icon="download"]')).toHaveAttribute('data-icon-pack', 'solid');
+    expect(dialog.querySelector('svg.lucide-chevron-right')).toBeInTheDocument();
   });
 });

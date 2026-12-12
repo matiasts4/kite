@@ -139,6 +139,7 @@ function sameView(left: BrowserSurfaceView, right: BrowserSurfaceView): boolean 
     left.takeoverRequested === right.takeoverRequested &&
     left.isolated === right.isolated &&
     (left.zoomFactor ?? 1) === (right.zoomFactor ?? 1) &&
+    (left.faviconUrl ?? null) === (right.faviconUrl ?? null) &&
     sameNavigationError(left.navigationError, right.navigationError) &&
     sameEmulatedViewport(left.emulatedViewport, right.emulatedViewport)
   );
@@ -318,18 +319,27 @@ export class BrowserSurfaceSession {
 
   control = async (action: BrowserControlAction): Promise<void> => {
     const view = this.state.view;
-    if (this.disposed || this.closing !== null || view === null || this.state.busy) return;
+    if (this.disposed || this.closing !== null || view === null) return;
+    const isStop = action === 'stop';
+    if (this.state.busy && !isStop) return;
     const generation = this.generation;
-    this.update({ busy: true, error: null });
+    const ownedBusy = !this.state.busy;
+    if (ownedBusy) {
+      this.update({ busy: true, error: null });
+    }
     try {
       const next = await this.api.control({ target: targetOf(this.owner, view.surfaceId, view.descriptorId), action });
       if (!this.disposed && generation === this.generation) this.commitView(next);
     } catch (error) {
       if (!this.disposed && generation === this.generation) {
-        await this.retire(messageOf(error, CONTROL_FAILED));
+        if (isStop) {
+          this.update({ error: messageOf(error, CONTROL_FAILED) });
+        } else {
+          await this.retire(messageOf(error, CONTROL_FAILED));
+        }
       }
     } finally {
-      if (!this.disposed && generation === this.generation) this.update({ busy: false });
+      if (ownedBusy && !this.disposed && generation === this.generation) this.update({ busy: false });
     }
   };
 

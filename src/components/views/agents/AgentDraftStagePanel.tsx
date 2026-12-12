@@ -8,7 +8,14 @@ import {
 } from './agentIcons';
 import { useMessages } from '../../../lib/i18n';
 import { agentControlPanelMessages } from '../../../lib/i18n/messages/agentControlPanel';
+import { agentShellHubMessages } from '../../../lib/i18n/messages/agentShellHub';
+import { SelectMenu } from '../../ui/SelectMenu';
 import { getEngineDisplayName } from './engineMetadata';
+import {
+  workspaceLabel,
+  workspaceSelectRows,
+  type WorkspaceLike,
+} from './agentWorkspace';
 import { SPECIALIST_AGENT_PRESETS, type SpecialistAgentPreset } from './agentPresets';
 
 export interface AgentDraftResult {
@@ -34,6 +41,9 @@ export type DraftStage =
 export interface AgentDraftStagePanelProps {
   stage: DraftStage;
   engine: string;
+  workspaces?: WorkspaceLike[];
+  selectedWorkspaceId?: string;
+  onSelectWorkspaceId?: (id: string) => void;
   error: string | null;
   onStartDraft: (seedText: string) => void;
   onCancelDraft: () => void;
@@ -49,6 +59,9 @@ export interface AgentDraftStagePanelProps {
 export const AgentDraftStagePanel: React.FC<AgentDraftStagePanelProps> = ({
   stage,
   engine,
+  workspaces = [],
+  selectedWorkspaceId = '',
+  onSelectWorkspaceId,
   error,
   onStartDraft,
   onCancelDraft,
@@ -61,7 +74,33 @@ export const AgentDraftStagePanel: React.FC<AgentDraftStagePanelProps> = ({
   onSelectPresetForDraft,
 }) => {
   const { t } = useMessages(agentControlPanelMessages);
+  const { t: tHub } = useMessages(agentShellHubMessages);
   const seedInputRef = useRef<HTMLTextAreaElement>(null);
+
+  const renderWorkspaceSelector = () => {
+    if (!workspaces.length || !onSelectWorkspaceId) return null;
+    const selectedWs = workspaces.find((w) => w.id === selectedWorkspaceId);
+    return (
+      <div className="form-field" style={{ marginTop: '8px' }}>
+        <label>{tHub('galleryProjectLabel')}</label>
+        <SelectMenu
+          variant="field"
+          label={tHub('galleryProjectLabel')}
+          value={selectedWorkspaceId || '__home__'}
+          triggerLabel={
+            selectedWorkspaceId === '__home__' || !selectedWorkspaceId
+              ? tHub('galleryProjectHomeOnly')
+              : workspaceLabel(selectedWs) || selectedWorkspaceId
+          }
+          rows={[
+            ...workspaceSelectRows(workspaces),
+            { id: '__home__', title: tHub('galleryProjectHomeOnly') },
+          ]}
+          onSelect={(id) => onSelectWorkspaceId(id)}
+        />
+      </div>
+    );
+  };
 
   if (stage.kind === 'idle') {
     return (
@@ -128,6 +167,7 @@ export const AgentDraftStagePanel: React.FC<AgentDraftStagePanelProps> = ({
             <p className="ai-create-stage__engine">
               {t('draftIdleEnginePrefix')} <strong>{getEngineDisplayName(engine)}</strong>.
             </p>
+            {renderWorkspaceSelector()}
             {error ? (
               <p className="form-error" role="alert">
                 {error}
@@ -224,6 +264,7 @@ export const AgentDraftStagePanel: React.FC<AgentDraftStagePanelProps> = ({
                 <span>{t('draftReadyPoweredByLabel')}</span>
                 <strong>{getEngineDisplayName(engine)}</strong>
               </div>
+              {renderWorkspaceSelector()}
             </div>
             {stage.error ? (
               <p className="form-error" role="alert">

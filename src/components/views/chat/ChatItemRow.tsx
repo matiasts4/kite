@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
+import { Pin } from 'lucide-react';
 import { useReduceMotion } from '../../../motion/standard/context';
+import { pinThreadItem } from '../../../lib/ipc/learningGovernance';
 import { prefersReducedMotion } from '../../../motion/contract';
 import { tweens } from '../../../motion/standard/tokens';
 import {
@@ -36,6 +38,12 @@ import {
   splitDraft,
   writeCitationClipboard,
 } from './citationChip';
+import {
+  expandBrowserContext,
+  extractBrowserContextBlocks,
+  reencodeBrowserContextBlocks,
+} from './browserContextChip';
+import { BrowserContextPills } from './composer/BrowserContextPills';
 import {
   groupTranscriptRows,
   isHiddenNoteItem,
@@ -84,6 +92,7 @@ export type ChatItemWithMcpApp = ChatItem & {
   mcpApp?: ChatItemMcpAppMeta | null;
   _meta?: Record<string, unknown> | null;
   meta?: Record<string, unknown> | null;
+  pinned?: boolean;
 };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -322,8 +331,14 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
   const displayedUserText = parsedSwarmCommand
     ? parsedSwarmCommand.goal
     : item.text;
+  const parsedBrowserContext =
+    item.kind === 'user'
+      ? extractBrowserContextBlocks(displayedUserText)
+      : { items: [], prose: displayedUserText };
+  const visibleUserProse =
+    parsedBrowserContext.items.length > 0 ? parsedBrowserContext.prose : displayedUserText;
   const [folded, setFolded] = useState(
-    () => item.kind === 'user' && userMessageFolds(displayedUserText),
+    () => item.kind === 'user' && userMessageFolds(visibleUserProse),
   );
   const [expandedReasoning, setExpandedReasoning] = useState(false);
   const [copiedUser, setCopiedUser] = useState(false);
@@ -333,8 +348,41 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
   const [restoreUnavailable, setRestoreUnavailable] = useState(false);
   const [copiedAssistant, setCopiedAssistant] = useState(false);
   const [citation, setCitation] = useState<string | null>(null);
+  const [pinnedOverride, setPinnedOverride] = useState<boolean | null>(null);
+  const [pinBusy, setPinBusy] = useState(false);
+  const [pinError, setPinError] = useState<string | null>(null);
   const actionsRef = useRef<HTMLDivElement | null>(null);
   const assistantRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setPinnedOverride(null);
+    setPinError(null);
+  }, [item.id, item.pinned]);
+
+  const isPinned = pinnedOverride ?? Boolean(item.pinned);
+
+  const handleTogglePin = async () => {
+    if (!threadId || !item.id || pinBusy) return;
+    const targetPinned = !isPinned;
+    setPinBusy(true);
+    setPinError(null);
+    try {
+      const res = await pinThreadItem(threadId, item.id, targetPinned);
+      const nextPinned = typeof res?.pinned === 'boolean' ? res.pinned : targetPinned;
+      setPinnedOverride(nextPinned);
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : typeof err === 'string' && err.trim()
+            ? err
+            : 'Could not update pinned status.';
+      console.warn('[ChatItemRow] pinThreadItem failed:', err);
+      setPinError(msg);
+    } finally {
+      setPinBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!rewindOpen) return;
@@ -399,13 +447,13 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
         </motion.article>
       );
     }
-    const isLong = userMessageFolds(displayedUserText);
+    const isLong = userMessageFolds(visibleUserProse);
     const cleanUserTextForActions = parsedSwarmCommand
-      ? `${parsedSwarmCommand.command} ${parsedSwarmCommand.goal}`.trim()
-      : item.text;
+      ? `${parsedSwarmCommand.command} ${reencodeBrowserContextBlocks(parsedSwarmCommand.goal)}`.trim()
+      : reencodeBrowserContextBlocks(item.text);
     const cleanUserCopyText = parsedSwarmCommand
-      ? `${parsedSwarmCommand.command} ${expandCitations(parsedSwarmCommand.goal)}`.trim()
-      : expandCitations(item.text);
+      ? `${parsedSwarmCommand.command} ${expandBrowserContext(expandCitations(parsedSwarmCommand.goal))}`.trim()
+      : expandBrowserContext(expandCitations(item.text));
     return (
       <motion.article
         className={`chat-turn chat-turn--user chat-user-row chat-user-row--bubble ${folded ? 'chat-user-row--folded' : ''}`}
@@ -433,6 +481,25 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
             {copiedUser ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
             <span>{copiedUser ? t('copied') : t('copy')}</span>
           </button>
+          {threadId && item.id ? (
+            <button
+              type="button"
+              className="chat-turn__action-btn"
+              aria-pressed={isPinned}
+              aria-label={isPinned ? 'Unpin message' : 'Pin message'}
+              title={isPinned ? 'Pinned to context' : 'Pin message to keep across compaction'}
+              disabled={pinBusy}
+              style={
+                isPinned
+                  ? { color: 'var(--accent)', background: 'var(--selected-fill)' }
+                  : undefined
+              }
+              onClick={() => void handleTogglePin()}
+            >
+              <Pin size={12} aria-hidden="true" />
+              <span>{isPinned ? 'Pinned' : 'Pin'}</span>
+            </button>
+          ) : null}
           {onEditUserMessage && (
             <button
               type="button"
@@ -555,11 +622,15 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
           </span>
         )}
 
-        {displayedUserText.length > 0 && (
+        {parsedBrowserContext.items.length > 0 && (
+          <BrowserContextPills variant="bubble" items={parsedBrowserContext.items} />
+        )}
+
+        {visibleUserProse.length > 0 && (
           <p
             className={folded ? 'chat-user-row__text chat-user-row__text--folded' : 'chat-user-row__text'}
             onCopy={(event) => {
-              if (!draftHasCitation(displayedUserText)) return;
+              if (!draftHasCitation(visibleUserProse)) return;
               const selection = window.getSelection();
               if (!selection || selection.rangeCount === 0) return;
               const holder = document.createElement('div');
@@ -570,15 +641,15 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
               writeCitationClipboard(event.clipboardData, selected);
             }}
           >
-            {draftHasCitation(displayedUserText)
-              ? splitDraft(displayedUserText).map((part, index) =>
+            {draftHasCitation(visibleUserProse)
+              ? splitDraft(visibleUserProse).map((part, index) =>
                   part.kind === 'text' ? (
                     <span key={`text-${index}`}>{part.text}</span>
                   ) : (
                     <AssistantCitationChip key={`cite-${index}`} citation={part.citation} token={part.token} />
                   ),
                 )
-              : displayedUserText}
+              : visibleUserProse}
           </p>
         )}
         {isLong && (
@@ -590,6 +661,34 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
             {folded ? t('showMore') : t('showLess')}
           </button>
         )}
+        {isPinned ? (
+          <span
+            data-testid="chat-item-pinned-badge"
+            className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5"
+            style={{
+              borderRadius: 'var(--vl-radius-sm)',
+              background: 'var(--chip-fill)',
+              color: 'var(--accent)',
+              fontSize: 'var(--text-badge, 10px)',
+              fontWeight: 'var(--weight-semibold, 600)',
+            }}
+          >
+            <Pin size={10} aria-hidden="true" />
+            <span>Pinned to context</span>
+          </span>
+        ) : null}
+        {pinError ? (
+          <p
+            role="alert"
+            className="mt-1 mb-0"
+            style={{
+              fontSize: 'var(--text-caption, 12px)',
+              color: 'var(--danger-ink, var(--status-failed))',
+            }}
+          >
+            {pinError}
+          </p>
+        ) : null}
       </motion.article>
     );
   }
@@ -652,9 +751,56 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
               {copiedAssistant ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
               <span>{copiedAssistant ? t('copied') : t('copy')}</span>
             </button>
+            {threadId && item.id ? (
+              <button
+                type="button"
+                className="chat-turn__action-btn"
+                aria-pressed={isPinned}
+                aria-label={isPinned ? 'Unpin message' : 'Pin message'}
+                title={isPinned ? 'Pinned to context' : 'Pin message to keep across compaction'}
+                disabled={pinBusy}
+                style={
+                  isPinned
+                    ? { color: 'var(--accent)', background: 'var(--selected-fill)' }
+                    : undefined
+                }
+                onClick={() => void handleTogglePin()}
+              >
+                <Pin size={12} aria-hidden="true" />
+                <span>{isPinned ? 'Pinned' : 'Pin'}</span>
+              </button>
+            ) : null}
           </div>
         )}
         <MarkdownMessage text={displayedAssistantText} workspaceId={(item as any).workspaceId || null} />
+        {isPinned ? (
+          <span
+            data-testid="chat-item-pinned-badge"
+            className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5"
+            style={{
+              borderRadius: 'var(--vl-radius-sm)',
+              background: 'var(--chip-fill)',
+              color: 'var(--accent)',
+              fontSize: 'var(--text-badge, 10px)',
+              fontWeight: 'var(--weight-semibold, 600)',
+            }}
+          >
+            <Pin size={10} aria-hidden="true" />
+            <span>Pinned to context</span>
+          </span>
+        ) : null}
+        {pinError ? (
+          <p
+            role="alert"
+            className="mt-1 mb-0"
+            style={{
+              fontSize: 'var(--text-caption, 12px)',
+              color: 'var(--danger-ink, var(--status-failed))',
+            }}
+          >
+            {pinError}
+          </p>
+        ) : null}
         </div>
       </motion.div>
     );
@@ -843,6 +989,7 @@ function areChatItemsVisuallyEqual(prev: ChatItemWithMcpApp, next: ChatItemWithM
     prev.serverName !== next.serverName ||
     prev.createdAtUnixMs !== next.createdAtUnixMs ||
     Boolean(prev.internalDispatch) !== Boolean(next.internalDispatch) ||
+    Boolean(prev.pinned) !== Boolean(next.pinned) ||
     prev.delegatedThreadId !== next.delegatedThreadId ||
     prev.delegatedMode !== next.delegatedMode ||
     (prev as { workspaceId?: string | null }).workspaceId !==

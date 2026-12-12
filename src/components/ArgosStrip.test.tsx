@@ -9,6 +9,7 @@ import { resetWorkspaceSnapshotCacheForTests } from '../lib/operator/context/wor
 import * as ipc from '../lib/ipc';
 import * as voiceContextIpc from '../lib/ipc/voiceContext';
 import * as executor from '../lib/operator/executor';
+import * as directorActions from '../lib/operator/executor/actions/directorActions';
 import * as operatorIndex from '../lib/operator';
 import * as zedVoice from '../lib/operator/voice/zedVoice';
 import { ttsNarrator } from '../lib/operator/ttsNarrator';
@@ -168,9 +169,9 @@ describe('ArgosStrip — Manual Error Reset, Post-TTS Guard & Realtime Lifecycle
       });
 
       await waitFor(() => {
-        expect(screen.getByTestId('zed-status')).toHaveTextContent('Fallo de red previo');
+        expect(speakMock).toHaveBeenCalledWith('Fallo de red previo', expect.any(Object));
       });
-      expect(speakMock).toHaveBeenCalledWith('Fallo de red previo', expect.any(Object));
+      expect(screen.queryByTestId('zed-status')).not.toBeInTheDocument();
 
       // Restart session -> manualCommandResult and turn stage reset so new turn TTS speaks the fresh reply
       speakMock.mockClear();
@@ -195,9 +196,7 @@ describe('ArgosStrip — Manual Error Reset, Post-TTS Guard & Realtime Lifecycle
           expect.any(Object)
         );
       });
-      expect(screen.getByTestId('zed-status')).toHaveTextContent(
-        'Todo en orden tras recuperar la sesión.'
-      );
+      expect(screen.queryByTestId('zed-status')).not.toBeInTheDocument();
     } finally {
       supportSpy.mockRestore();
       startSpy.mockRestore();
@@ -530,6 +529,45 @@ describe('ArgosStrip — Manual Error Reset, Post-TTS Guard & Realtime Lifecycle
         expect.objectContaining({
           instructions: expect.stringContaining('Beta Steward'),
         })
+      );
+    });
+  });
+
+  it('S6: omits floating text/ms status pills below the Orb and materializes unbound Director call via button click', async () => {
+    const materializeSpy = vi
+      .spyOn(directorActions, 'executeControlThreadLayoutAction')
+      .mockResolvedValueOnce({
+        actionIdx: 0,
+        type: 'control_thread_layout',
+        ok: true,
+        summaryEs: 'Abrí el hilo.',
+      });
+
+    voiceSessionStore.startSession(null, 'orb');
+    expect(voiceSessionStore.getSnapshot().directorMode).toBe(true);
+
+    render(<ArgosStripHost call={activeCall} workspaceId="ws-1" />);
+
+    const materializeBtn = await screen.findByTestId('argos-materialize-thread-btn');
+    expect(materializeBtn).toBeInTheDocument();
+
+    act(() => {
+      voiceSessionStore.setLastDirectorAction({
+        label: 'Vista: Agents',
+        kind: 'navigate_view',
+        ok: true,
+      });
+    });
+
+    expect(screen.queryByTestId('argos-director-action-pill')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('zed-status')).not.toBeInTheDocument();
+
+    fireEvent.click(materializeBtn);
+    await waitFor(() => {
+      expect(materializeSpy).toHaveBeenCalledWith(
+        { operation: 'materialize_voice', target: 'thread' },
+        0,
+        expect.anything()
       );
     });
   });

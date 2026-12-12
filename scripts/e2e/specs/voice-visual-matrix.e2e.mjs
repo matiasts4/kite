@@ -145,7 +145,9 @@ export async function run(ctx) {
     await enterActiveThreadComposer(page);
 
     const startVoiceBtn = page
-      .locator('.chat-surface--thread button.chat-voice-mode-control[aria-label="Iniciar sesión de voz"]')
+      .locator(
+        '.chat-surface--thread button.chat-voice-mode-control[aria-label="Start voice session"], .chat-surface--thread button.chat-voice-mode-control[aria-label="Iniciar sesión de voz"]'
+      )
       .first();
     await assertVisibleAndClickableRect(startVoiceBtn, 'Start Voice Mode');
     await startVoiceBtn.click();
@@ -196,7 +198,7 @@ export async function run(ctx) {
     await captureArtifactScreenshot(page, artifactsDir, '03-dark-960x680-voice-live');
 
     // Switch to Light mode cleanly via Settings -> General
-    await switchAppearanceMode(page, /^Claro$/);
+    await switchAppearanceMode(page, /^(Claro|Light)$/i);
     await page.waitForTimeout(250);
 
     // 04: Light 960x680 live
@@ -212,9 +214,11 @@ export async function run(ctx) {
     await captureArtifactScreenshot(page, artifactsDir, '05-light-1366x840-voice-live');
 
     // Restore Dark mode for Settings Argos screenshot & end call
-    await switchAppearanceMode(page, /^Oscuro$/);
+    await switchAppearanceMode(page, /^(Oscuro|Dark)$/i);
     const endBtn = page
-      .locator('[data-testid="voice-call-controls"] button[aria-label="Finalizar sesión de voz"]')
+      .locator(
+        '[data-testid="voice-call-controls"] button[aria-label="End voice session"], [data-testid="voice-call-controls"] button[aria-label="Finalizar sesión de voz"]'
+      )
       .first();
     await assertVisibleAndClickableRect(endBtn, 'End Voice Call');
     await endBtn.click();
@@ -224,7 +228,7 @@ export async function run(ctx) {
     const dialog = page.locator('div[role="dialog"][aria-labelledby="settings-heading"]');
     await dialog.waitFor({ state: 'visible', timeout: 10_000 });
     await dialog.locator('button[data-settings-nav="zed"]').click();
-    await dialog.getByRole('button', { name: /^Voz$/ }).click();
+    await dialog.getByRole('button', { name: /^(Voz|Voice)$/i }).click();
     await dialog.locator('[data-testid="audio-ducking-toggle"]').scrollIntoViewIfNeeded();
     await page.waitForTimeout(200);
     await captureArtifactScreenshot(page, artifactsDir, '06-dark-1366x840-settings-argos-voz');

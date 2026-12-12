@@ -59,6 +59,7 @@ pub const KITE_CTX_INSTRUCTION: &str = r#"<!-- kite-ctx:start -->
   - `>=2` independent build/lint/test commands (or noisy `>10 KB` logs) -> `kite_run_checks` (compact pass summaries + Head-Tail failure folding under `8.8 KB`; or `kite ctx tool check`).
 - **Tiered multimodal hygiene (`>150k` context)**: In `<150k`-token sessions, `1–2` direct UI/design screenshots are fine (suggest `/compact` before long coding). In `>=150k`-token sessions or bulk screenshot/QA audits, delegate image inspection to a subagent returning **text-only** findings so prompt caches stay hot.
 - **Cache & session hygiene**: Read the `SessionStart` workspace snapshot before running `ls`/`git status`. Avoid mid-session model/Plan-Mode switching and solo progress-only turns. Wrap noisy single shell commands with `kite ctx exec -- <command>`, retrieve `<<ccr:HASH>>` blocks with `kite ctx retrieve <hash> [--search <term>] [--lines N-M]`, share handoffs via `kite ctx share put|get`, and audit with `kite ctx stats` / `kite ctx benchmark` / `kite ctx doctor`.
+- **Cross-session controls**: Inspect or adjust adaptive economy state with `kite ctx facts`, `kite ctx toolprune`, and `kite ctx loopguard`.
 - **Local overrides**: Place personal rules in `rules/AGENTS.local.md` (preserved across `kite ctx init` syncs).
 <!-- kite-ctx:end -->"#;
 
@@ -96,6 +97,35 @@ export default {
         const rewritten = rewriteCommand(args.command);
         if (rewritten) {
           args.command = rewritten;
+        }
+      },
+      "tool.execute.after": async (input: any, output: any) => {
+        try {
+          const payload = JSON.stringify({
+            session_id: input?.sessionID ?? input?.sessionId ?? input?.session_id ?? "",
+            tool_name: input?.tool ?? input?.name ?? "",
+            tool_input: input?.args ?? {},
+            tool_response: output?.output ?? output?.text ?? "",
+            is_error: Boolean(output?.isError ?? output?.is_error),
+          });
+          const res = execFileSync(
+            "kite",
+            ["ctx", "hook-event", "--agent", "opencode", "--event", "PostToolUse"],
+            {
+              input: payload,
+              encoding: "utf8",
+              timeout: 4000,
+              stdio: ["pipe", "pipe", "ignore"],
+              windowsHide: true,
+            }
+          );
+          const parsed = JSON.parse(res.trim() || "{}");
+          const msg = parsed?.additionalContext ?? parsed?.systemMessage;
+          if (typeof msg === "string" && msg.trim() && typeof output?.output === "string") {
+            output.output = `${output.output}\n\n${msg}`;
+          }
+        } catch {
+          // Fail-open passthrough
         }
       },
     };
@@ -785,6 +815,467 @@ pub fn evaluate_pre_tool_use_json(stdin_json: &str) -> Option<String> {
     evaluate_hook_input(None, stdin_json, None)
 }
 
+/// Fail-open runtime hook-event evaluator for `kite ctx hook-event --agent <target> --event <name>`.
+///
+/// Always returns valid JSON (defaulting to `"{}"` on any parse/DB/IO error or disabled config)
+/// and never panics. `PreToolUse` preserves existing command-rewrite behavior and never returns `{}`.
+pub fn evaluate_hook_event_json(
+    agent: &str,
+    event: &str,
+    stdin_json: &str,
+    store: &crate::store::ContextStore,
+) -> String {
+    evaluate_hook_event_inner(agent, event, stdin_json, store).unwrap_or_else(|| "{}".to_string())
+}
+
+fn evaluate_hook_event_inner(
+    agent: &str,
+    event: &str,
+    stdin_json: &str,
+    store: &crate::store::ContextStore,
+) -> Option<String> {
+    let target = AgentTarget::parse(agent).ok()?;
+    let trimmed = stdin_json.trim_start_matches('\u{feff}').trim();
+    if event.eq_ignore_ascii_case("pretooluse") || event.eq_ignore_ascii_case("pre_tool_use") {
+        return evaluate_hook_input(Some(target), trimmed, None);
+    }
+
+    let val: Value = if trimmed.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(trimmed).ok()?
+    };
+
+    if extract_hook_is_subagent(&val) {
+        return Some("{}".to_string());
+    }
+
+    let host_str = match target {
+        AgentTarget::Antigravity => "antigravity",
+        AgentTarget::Claude => "claude",
+        AgentTarget::Codex => "codex",
+        AgentTarget::Copilot => "copilot",
+        AgentTarget::Cursor => "cursor",
+        AgentTarget::OpenCode => "opencode",
+        AgentTarget::Grok => "grok",
+        _ => return Some("{}".to_string()),
+    };
+
+    let cwd = extract_hook_cwd(&val);
+    let repo_key = crate::economy_config::derive_canonical_repo_key(&cwd);
+    let cfg = crate::economy_config::EconomyConfigStore::new(store.clone())
+        .resolve(Some(&repo_key), None)
+        .ok()?;
+    if !cfg.enabled {
+        return Some("{}".to_string());
+    }
+
+    let event_norm = event.trim().to_ascii_lowercase();
+    let session_id = extract_hook_session_id(&val)?;
+
+    if matches!(event_norm.as_str(), "sessionend" | "session_end") {
+        if cfg.env_facts != crate::economy_config::EnvFactsMode::Off {
+            if let Some(tp) = extract_hook_transcript_path(&val) {
+                let _ = crate::env_facts::spawn_detached_fold(
+                    store,
+                    &session_id,
+                    host_str,
+                    &cwd,
+                    Path::new(&tp),
+                );
+            }
+        }
+        return Some("{}".to_string());
+    }
+
+    if cfg.loop_guard == crate::economy_config::LoopGuardMode::Off {
+        return Some("{}".to_string());
+    }
+
+    let lg_store = crate::loop_guard::LoopGuardStore::new(store.clone());
+
+    if target == AgentTarget::Antigravity {
+        return evaluate_antigravity_hook_event(
+            &event_norm,
+            &val,
+            &session_id,
+            &repo_key,
+            &cfg,
+            &lg_store,
+        );
+    }
+
+    match event_norm.as_str() {
+        "userpromptsubmit" | "user_prompt_submit" => {
+            let mut guard = lg_store
+                .load_turn(&session_id)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| {
+                    crate::loop_guard::TurnGuard::new(&session_id, host_str, &repo_key)
+                });
+            let next_key = format!("{host_str}-{}", guard.turn_seq + 1);
+            guard.reset_for_new_turn(next_key);
+            guard.repo_key = repo_key;
+            let _ = lg_store.save_turn(&guard);
+            Some("{}".to_string())
+        }
+        "posttooluse"
+        | "post_tool_use"
+        | "posttoolusefailure"
+        | "post_tool_use_failure"
+        | "tool.execute.after" => {
+            let is_failure_event = matches!(
+                event_norm.as_str(),
+                "posttoolusefailure" | "post_tool_use_failure"
+            );
+            let call = build_normalized_call_from_hook(&val, is_failure_event);
+            let failed_override = if is_failure_event { Some(true) } else { None };
+            let mut guard = lg_store
+                .load_turn(&session_id)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| {
+                    crate::loop_guard::TurnGuard::new(&session_id, host_str, &repo_key)
+                });
+            guard.repo_key = repo_key;
+            let decision = lg_store
+                .fold_and_persist(&mut guard, &call, failed_override, &cfg, None)
+                .ok()
+                .flatten();
+            if let Some(dec) = decision {
+                let msg = match dec {
+                    crate::loop_guard::LoopDecision::Nudge { text, .. } => text,
+                    crate::loop_guard::LoopDecision::Abort { notice, .. } => notice,
+                };
+                let canonical_event_name = if is_failure_event {
+                    "PostToolUseFailure"
+                } else {
+                    "PostToolUse"
+                };
+                return Some(format_loop_guard_hook_output(
+                    target,
+                    canonical_event_name,
+                    &msg,
+                ));
+            }
+            Some("{}".to_string())
+        }
+        "stop" => {
+            if let Ok(Some(guard)) = lg_store.load_turn(&session_id) {
+                let stopped_normally = !val
+                    .get("stop_hook_active")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let _ = lg_store.finish_turn(&guard, &cfg, stopped_normally, false);
+            }
+            Some("{}".to_string())
+        }
+        _ => Some("{}".to_string()),
+    }
+}
+
+fn evaluate_antigravity_hook_event(
+    event_norm: &str,
+    val: &Value,
+    session_id: &str,
+    repo_key: &str,
+    cfg: &crate::economy_config::EconomyConfig,
+    lg_store: &crate::loop_guard::LoopGuardStore,
+) -> Option<String> {
+    match event_norm {
+        "preinvocation" | "pre_invocation" => {
+            let mut guard = lg_store
+                .load_turn(session_id)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| {
+                    crate::loop_guard::TurnGuard::new(session_id, "antigravity", repo_key)
+                });
+            guard.repo_key = repo_key.to_string();
+
+            let inv_num = val
+                .get("invocationNum")
+                .or_else(|| val.get("invocation_num"))
+                .and_then(Value::as_u64);
+            if inv_num == Some(0) {
+                let next_key = format!("agy-{}", guard.turn_seq + 1);
+                guard.reset_for_new_turn(next_key);
+            }
+
+            let mut final_decision: Option<crate::loop_guard::LoopDecision> = None;
+            if let Some(tp) = extract_hook_transcript_path(val) {
+                let path = Path::new(&tp);
+                if path.is_file() {
+                    if let Ok(delta) = crate::trace::antigravity::read_incremental(
+                        path,
+                        guard.cursor_offset,
+                        guard.cursor_step_index,
+                        false,
+                    ) {
+                        guard.cursor_offset = delta.next_offset;
+                        guard.cursor_step_index = delta.last_step_index;
+                        for call in &delta.items {
+                            if let Ok(Some(dec)) =
+                                lg_store.fold_and_persist(&mut guard, call, None, cfg, None)
+                            {
+                                final_decision = Some(dec);
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = lg_store.save_turn(&guard);
+
+            if let Some(dec) = final_decision {
+                let msg = match dec {
+                    crate::loop_guard::LoopDecision::Nudge { text, .. } => text,
+                    crate::loop_guard::LoopDecision::Abort { notice, .. } => notice,
+                };
+                return Some(
+                    json!({
+                        "injectSteps": [{ "ephemeralMessage": msg }]
+                    })
+                    .to_string(),
+                );
+            }
+            Some("{}".to_string())
+        }
+        "stop" => {
+            if let Ok(Some(mut guard)) = lg_store.load_turn(session_id) {
+                if let Some(tp) = extract_hook_transcript_path(val) {
+                    let path = Path::new(&tp);
+                    if path.is_file() {
+                        if let Ok(delta) = crate::trace::antigravity::read_incremental(
+                            path,
+                            guard.cursor_offset,
+                            guard.cursor_step_index,
+                            true,
+                        ) {
+                            guard.cursor_offset = delta.next_offset;
+                            guard.cursor_step_index = delta.last_step_index;
+                            for call in &delta.items {
+                                let _ = lg_store.fold_and_persist(&mut guard, call, None, cfg, None);
+                            }
+                        }
+                    }
+                }
+                let termination_reason = val
+                    .get("terminationReason")
+                    .or_else(|| val.get("termination_reason"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let stopped_normally = termination_reason == "NO_TOOL_CALL";
+                let _ = lg_store.finish_turn(&guard, cfg, stopped_normally, false);
+                let _ = lg_store.save_turn(&guard);
+            }
+            Some("{}".to_string())
+        }
+        _ => Some("{}".to_string()),
+    }
+}
+
+fn extract_hook_is_subagent(val: &Value) -> bool {
+    if val
+        .get("is_subagent")
+        .or_else(|| val.get("isSubagent"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        return true;
+    }
+    if val
+        .get("agent_id")
+        .or_else(|| val.get("parent_session_id"))
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return true;
+    }
+    std::env::var("KITE_IS_SUBAGENT").ok().as_deref() == Some("1")
+}
+
+fn extract_hook_session_id(val: &Value) -> Option<String> {
+    for key in [
+        "session_id",
+        "sessionId",
+        "sessionID",
+        "conversation_id",
+        "conversationId",
+        "trajectory_id",
+        "trajectoryId",
+        "thread_id",
+        "threadId",
+    ] {
+        if let Some(s) = val.get(key).and_then(Value::as_str) {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_hook_cwd(val: &Value) -> PathBuf {
+    for ptr in ["/cwd", "/workspace", "/context/cwd"] {
+        if let Some(s) = val.pointer(ptr).and_then(Value::as_str) {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+    }
+    if let Some(s) = val
+        .get("workspace_roots")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(Value::as_str)
+    {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+fn extract_hook_transcript_path(val: &Value) -> Option<String> {
+    for ptr in [
+        "/transcript_path",
+        "/transcriptPath",
+        "/agentData/transcriptPath",
+        "/agent_data/transcript_path",
+    ] {
+        if let Some(s) = val.pointer(ptr).and_then(Value::as_str) {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn build_normalized_call_from_hook(
+    val: &Value,
+    is_failure_event: bool,
+) -> crate::trace::NormalizedToolCall {
+    let name = val
+        .get("tool_name")
+        .or_else(|| val.get("toolName"))
+        .or_else(|| val.get("tool"))
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_string();
+    let canonical_kind = crate::trace::canonicalize_tool_name(&name);
+
+    let input_val = val
+        .get("tool_input")
+        .or_else(|| val.get("toolArgs"))
+        .or_else(|| val.get("args"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let parsed_input = match input_val {
+        Value::String(ref s) => serde_json::from_str::<Value>(s).unwrap_or(input_val),
+        other => other,
+    };
+
+    let command = parsed_input
+        .get("command")
+        .or_else(|| parsed_input.get("CommandLine"))
+        .or_else(|| parsed_input.get("cmd"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    let mut file_paths = Vec::new();
+    for key in [
+        "file_path",
+        "filePath",
+        "path",
+        "TargetFile",
+        "target_file",
+    ] {
+        if let Some(p) = parsed_input.get(key).and_then(Value::as_str) {
+            let t = p.trim();
+            if !t.is_empty() && !file_paths.iter().any(|existing| existing == t) {
+                file_paths.push(t.to_string());
+            }
+        }
+    }
+
+    let output_text = val
+        .get("tool_response")
+        .or_else(|| val.get("toolOutput"))
+        .or_else(|| val.get("output"))
+        .or_else(|| val.get("error"))
+        .and_then(|v| {
+            v.as_str()
+                .map(str::to_string)
+                .or_else(|| serde_json::to_string(v).ok())
+        });
+
+    let exit_code = val
+        .get("exit_code")
+        .or_else(|| val.get("exitCode"))
+        .and_then(Value::as_i64)
+        .map(|c| c as i32);
+
+    let is_error = is_failure_event
+        || val
+            .get("is_error")
+            .or_else(|| val.get("isError"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        || exit_code.is_some_and(|c| c != 0);
+
+    let args_summary = command
+        .clone()
+        .or_else(|| file_paths.first().cloned())
+        .unwrap_or_default();
+
+    crate::trace::NormalizedToolCall {
+        name,
+        canonical_kind,
+        args_summary,
+        command,
+        file_paths,
+        output_text,
+        exit_code,
+        is_error,
+        cwd: val
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    }
+}
+
+fn format_loop_guard_hook_output(
+    target: AgentTarget,
+    hook_event_name: &str,
+    msg: &str,
+) -> String {
+    match target {
+        AgentTarget::Claude | AgentTarget::Grok => json!({
+            "hookSpecificOutput": {
+                "hookEventName": hook_event_name,
+                "additionalContext": msg,
+            },
+            "systemMessage": msg,
+        })
+        .to_string(),
+        AgentTarget::Cursor => json!({
+            "additional_context": msg,
+        })
+        .to_string(),
+        AgentTarget::Copilot | AgentTarget::Codex | AgentTarget::OpenCode => json!({
+            "additionalContext": msg,
+        })
+        .to_string(),
+        _ => "{}".to_string(),
+    }
+}
+
 /// Install or check mandatory hooks, plugins, and skill files under explicit `home_dir` and `workspace_dir`.
 pub fn apply_agent_setup(
     target: AgentTarget,
@@ -967,13 +1458,32 @@ fn skipped(target: &str, path: &Path) -> HookInstallAction {
     }
 }
 
+fn merge_hook_actions(
+    target_label: &str,
+    path: &Path,
+    actions: &[HookInstallAction],
+) -> HookInstallAction {
+    let status = if actions.iter().any(|a| a.status == "installed") {
+        "installed"
+    } else if actions.iter().any(|a| a.status == "would_install") {
+        "would_install"
+    } else {
+        "already_installed"
+    };
+    HookInstallAction {
+        target: target_label.to_string(),
+        path: path.to_string_lossy().into_owned(),
+        status: status.to_string(),
+    }
+}
+
 fn install_claude_hook(settings_path: &Path, check_only: bool) -> Result<HookInstallAction> {
     let hook_cmd = if cfg!(windows) {
         "kite ctx hook-rewrite --agent claude".to_string()
     } else {
         format_fail_open_hook_command("kite ctx hook-rewrite --agent claude", None)
     };
-    upsert_nested_hook_entry(
+    let mut actions = vec![upsert_nested_hook_entry(
         "claude",
         settings_path,
         "PreToolUse",
@@ -981,7 +1491,27 @@ fn install_claude_hook(settings_path: &Path, check_only: bool) -> Result<HookIns
         &hook_cmd,
         Some(5),
         check_only,
-    )
+    )?];
+    for (event_name, timeout) in [
+        ("UserPromptSubmit", Some(5)),
+        ("PostToolUse", Some(5)),
+        ("PostToolUseFailure", Some(5)),
+        ("Stop", Some(5)),
+        ("SessionEnd", Some(5)),
+    ] {
+        let raw_cmd = format!("kite ctx hook-event --agent claude --event {event_name}");
+        let cmd = format_fail_open_hook_command(&raw_cmd, Some("{}"));
+        actions.push(upsert_nested_hook_entry(
+            "claude",
+            settings_path,
+            event_name,
+            "*",
+            &cmd,
+            timeout,
+            check_only,
+        )?);
+    }
+    Ok(merge_hook_actions("claude", settings_path, &actions))
 }
 
 fn install_codex_hook(hooks_path: &Path, check_only: bool) -> Result<HookInstallAction> {
@@ -990,7 +1520,7 @@ fn install_codex_hook(hooks_path: &Path, check_only: bool) -> Result<HookInstall
     } else {
         format_fail_open_hook_command("kite ctx hook-rewrite --agent codex", None)
     };
-    upsert_nested_hook_entry(
+    let mut actions = vec![upsert_nested_hook_entry(
         "codex_hook",
         hooks_path,
         "PreToolUse",
@@ -998,7 +1528,21 @@ fn install_codex_hook(hooks_path: &Path, check_only: bool) -> Result<HookInstall
         &hook_cmd,
         None,
         check_only,
-    )
+    )?];
+    for event_name in ["UserPromptSubmit", "PostToolUse", "Stop", "SessionEnd"] {
+        let raw_cmd = format!("kite ctx hook-event --agent codex --event {event_name}");
+        let cmd = format_fail_open_hook_command(&raw_cmd, Some("{}"));
+        actions.push(upsert_nested_hook_entry(
+            "codex_hook",
+            hooks_path,
+            event_name,
+            "*",
+            &cmd,
+            Some(5),
+            check_only,
+        )?);
+    }
+    Ok(merge_hook_actions("codex_hook", hooks_path, &actions))
 }
 
 fn install_gemini_hook(settings_path: &Path, check_only: bool) -> Result<HookInstallAction> {
@@ -1085,7 +1629,12 @@ fn upsert_nested_hook_entry(
         .as_array_mut()
         .ok_or_else(|| CtxError::InvalidInput(format!("{event_key} is not an array")))?;
 
-    // Remove older `kite ctx hook-rewrite` entries so we upgrade cleanly without duplicates.
+    // Remove older `kite ctx hook-rewrite` or `kite ctx hook-event` entries in this event array so we upgrade cleanly without duplicates.
+    let needle = if hook_cmd.contains("kite ctx hook-event") {
+        "kite ctx hook-event"
+    } else {
+        "kite ctx hook-rewrite"
+    };
     event_arr.retain(|item| {
         !item
             .get("hooks")
@@ -1095,7 +1644,7 @@ fn upsert_nested_hook_entry(
                     entry
                         .get("command")
                         .and_then(Value::as_str)
-                        .is_some_and(|c| c.contains("kite ctx hook-rewrite"))
+                        .is_some_and(|c| c.contains(needle))
                 })
             })
             .unwrap_or(false)
@@ -1132,15 +1681,31 @@ fn install_cursor_hook(hooks_path: &Path, check_only: bool) -> Result<HookInstal
     };
 
     let hook_cmd = format_fail_open_hook_command("kite ctx hook-rewrite --agent cursor", Some("{}"));
-    let already_present = root
-        .get("hooks")
-        .and_then(|h| h.get("preToolUse"))
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .any(|entry| entry.get("command").and_then(Value::as_str) == Some(hook_cmd.as_str()))
-        })
-        .unwrap_or(false);
+    let post_cmd = format_fail_open_hook_command(
+        "kite ctx hook-event --agent cursor --event PostToolUse",
+        Some("{}"),
+    );
+    let stop_cmd =
+        format_fail_open_hook_command("kite ctx hook-event --agent cursor --event Stop", Some("{}"));
+    let session_end_cmd = format_fail_open_hook_command(
+        "kite ctx hook-event --agent cursor --event SessionEnd",
+        Some("{}"),
+    );
+    let has_entry = |event_key: &str, expected_cmd: &str| -> bool {
+        root.get("hooks")
+            .and_then(|h| h.get(event_key))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter().any(|entry| {
+                    entry.get("command").and_then(Value::as_str) == Some(expected_cmd)
+                })
+            })
+            .unwrap_or(false)
+    };
+    let already_present = has_entry("preToolUse", &hook_cmd)
+        && has_entry("postToolUse", &post_cmd)
+        && has_entry("stop", &stop_cmd)
+        && has_entry("sessionEnd", &session_end_cmd);
 
     if already_present {
         return Ok(HookInstallAction {
@@ -1187,6 +1752,30 @@ fn install_cursor_hook(hooks_path: &Path, check_only: bool) -> Result<HookInstal
         "matcher": "Shell",
         "command": hook_cmd
     }));
+
+    for (event_key, cmd) in [
+        ("postToolUse", post_cmd),
+        ("stop", stop_cmd),
+        ("sessionEnd", session_end_cmd),
+    ] {
+        let arr = hooks
+            .entry(event_key)
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or_else(|| {
+                CtxError::InvalidInput(format!("cursor {event_key} is not an array"))
+            })?;
+        arr.retain(|entry| {
+            !entry
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(|c| c.contains("kite ctx hook-event"))
+        });
+        arr.push(json!({
+            "matcher": "*",
+            "command": cmd
+        }));
+    }
 
     std::fs::write(hooks_path, serde_json::to_string_pretty(&root)?)?;
     Ok(HookInstallAction {
@@ -1326,6 +1915,14 @@ fn install_antigravity_plugin(
         Some(r#"{"decision":"allow"}"#),
     );
     let session_start_cmd = format_fail_open_hook_command("kite ctx session-start", Some("{}"));
+    let pre_invocation_cmd = format_fail_open_hook_command(
+        "kite ctx hook-event --agent antigravity --event PreInvocation",
+        Some("{}"),
+    );
+    let stop_cmd = format_fail_open_hook_command(
+        "kite ctx hook-event --agent antigravity --event Stop",
+        Some("{}"),
+    );
 
     let mut hooks_root: Value = if hooks_json_path.is_file() {
         std::fs::read_to_string(&hooks_json_path)
@@ -1354,6 +1951,26 @@ fn install_antigravity_plugin(
                         "type": "command",
                         "timeout": 5,
                         "command": session_start_cmd
+                    }
+                ]),
+            );
+            kite_ctx_obj.insert(
+                "PreInvocation".to_string(),
+                json!([
+                    {
+                        "type": "command",
+                        "timeout": 5,
+                        "command": pre_invocation_cmd
+                    }
+                ]),
+            );
+            kite_ctx_obj.insert(
+                "Stop".to_string(),
+                json!([
+                    {
+                        "type": "command",
+                        "timeout": 5,
+                        "command": stop_cmd
                     }
                 ]),
             );
@@ -1453,6 +2070,18 @@ fn install_opencode_plugin(plugin_path: &Path, check_only: bool) -> Result<HookI
 
 fn install_copilot_hook(hook_path: &Path, check_only: bool) -> Result<HookInstallAction> {
     let hook_cmd = format_fail_open_hook_command("kite ctx hook-rewrite --agent copilot", None);
+    let prompt_cmd = format_fail_open_hook_command(
+        "kite ctx hook-event --agent copilot --event UserPromptSubmit",
+        Some("{}"),
+    );
+    let post_cmd = format_fail_open_hook_command(
+        "kite ctx hook-event --agent copilot --event PostToolUse",
+        Some("{}"),
+    );
+    let session_end_cmd = format_fail_open_hook_command(
+        "kite ctx hook-event --agent copilot --event SessionEnd",
+        Some("{}"),
+    );
     let body = serde_json::to_string_pretty(&json!({
         "version": 1,
         "hooks": {
@@ -1460,6 +2089,30 @@ fn install_copilot_hook(hook_path: &Path, check_only: bool) -> Result<HookInstal
                 {
                     "type": "command",
                     "command": hook_cmd,
+                    "cwd": ".",
+                    "timeout": 5
+                }
+            ],
+            "UserPromptSubmit": [
+                {
+                    "type": "command",
+                    "command": prompt_cmd,
+                    "cwd": ".",
+                    "timeout": 5
+                }
+            ],
+            "PostToolUse": [
+                {
+                    "type": "command",
+                    "command": post_cmd,
+                    "cwd": ".",
+                    "timeout": 5
+                }
+            ],
+            "SessionEnd": [
+                {
+                    "type": "command",
+                    "command": session_end_cmd,
                     "cwd": ".",
                     "timeout": 5
                 }
@@ -2085,5 +2738,363 @@ mod tests {
                 .unwrap()
                 .contains("kite ctx hook-rewrite --agent antigravity")
         );
+    }
+
+    #[test]
+    fn evaluate_hook_event_antigravity_preinvocation_and_stop_cursor_and_ephemeral_message() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("repo");
+        std::fs::create_dir_all(&ws).unwrap();
+        let store = crate::store::ContextStore::open_in_memory().unwrap();
+        let repo_key = crate::economy_config::derive_canonical_repo_key(&ws);
+        let cfg_store = crate::economy_config::EconomyConfigStore::new(store.clone());
+        cfg_store
+            .set_key(
+                &crate::economy_config::ConfigScope::Repo(repo_key.clone()),
+                "loop_guard_level",
+                "aggressive",
+            )
+            .unwrap();
+
+        let transcript = tmp.path().join("transcript_full.jsonl");
+        let mut lines = Vec::new();
+        let mut step = 1_i64;
+        for _ in 0..8 {
+            lines.push(
+                json!({
+                    "stepIndex": step,
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [{ "name": "edit_file", "arguments": { "TargetFile": "src/lib.rs" } }]
+                })
+                .to_string(),
+            );
+            step += 1;
+            lines.push(
+                json!({
+                    "stepIndex": step,
+                    "type": "MODEL",
+                    "output": "updated"
+                })
+                .to_string(),
+            );
+            step += 1;
+            lines.push(
+                json!({
+                    "stepIndex": step,
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [{ "name": "run_command", "arguments": { "CommandLine": "cargo test -p kite-ctx" } }]
+                })
+                .to_string(),
+            );
+            step += 1;
+            lines.push(
+                json!({
+                    "stepIndex": step,
+                    "type": "MODEL",
+                    "output": "error[E0308]: mismatched types\nCommand exited with code 101"
+                })
+                .to_string(),
+            );
+            step += 1;
+        }
+        std::fs::write(&transcript, format!("{}\n", lines.join("\n"))).unwrap();
+
+        let pre_payload = json!({
+            "session_id": "agy-sess-1",
+            "cwd": ws.to_string_lossy(),
+            "invocationNum": 0,
+            "transcript_path": transcript.to_string_lossy(),
+        })
+        .to_string();
+        let out_raw = evaluate_hook_event_json("agy", "PreInvocation", &pre_payload, &store);
+        let out: Value = serde_json::from_str(&out_raw).unwrap();
+        let msg = out["injectSteps"][0]["ephemeralMessage"]
+            .as_str()
+            .expect("expected ephemeralMessage on spiral");
+        assert!(!msg.is_empty());
+
+        let lg = crate::loop_guard::LoopGuardStore::new(store.clone());
+        let saved = lg.load_turn("agy-sess-1").unwrap().unwrap();
+        assert!(saved.cursor_offset > 0);
+        assert!(saved.cursor_step_index >= 32);
+        assert_eq!(saved.turn_seq, 1);
+
+        // Second invocation with no new transcript lines must not replay old calls.
+        let second_payload = json!({
+            "session_id": "agy-sess-1",
+            "cwd": ws.to_string_lossy(),
+            "invocationNum": 1,
+            "transcript_path": transcript.to_string_lossy(),
+        })
+        .to_string();
+        let second_out = evaluate_hook_event_json("agy", "PreInvocation", &second_payload, &store);
+        assert_eq!(second_out, "{}");
+
+        // Clean turn + Stop with NO_TOOL_CALL feeds repo_envelopes.
+        let clean_payload = json!({
+            "session_id": "agy-sess-clean",
+            "cwd": ws.to_string_lossy(),
+            "invocationNum": 0,
+        })
+        .to_string();
+        assert_eq!(
+            evaluate_hook_event_json("agy", "PreInvocation", &clean_payload, &store),
+            "{}"
+        );
+        let mut clean_guard = lg.load_turn("agy-sess-clean").unwrap().unwrap();
+        clean_guard.cum_turns = 3;
+        lg.save_turn(&clean_guard).unwrap();
+
+        let stop_payload = json!({
+            "session_id": "agy-sess-clean",
+            "cwd": ws.to_string_lossy(),
+            "terminationReason": "NO_TOOL_CALL",
+        })
+        .to_string();
+        assert_eq!(
+            evaluate_hook_event_json("agy", "Stop", &stop_payload, &store),
+            "{}"
+        );
+        let env = crate::loop_guard::load_envelope(&store, &repo_key, "antigravity")
+            .unwrap()
+            .expect("envelope row should be recorded on NO_TOOL_CALL");
+        assert_eq!(env.resolved_turns, vec![3]);
+    }
+
+    #[test]
+    fn evaluate_hook_event_claude_post_tool_use_failure_matching_hook_event_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("repo");
+        std::fs::create_dir_all(&ws).unwrap();
+        let store = crate::store::ContextStore::open_in_memory().unwrap();
+        let repo_key = crate::economy_config::derive_canonical_repo_key(&ws);
+        let cfg_store = crate::economy_config::EconomyConfigStore::new(store.clone());
+        cfg_store
+            .set_key(
+                &crate::economy_config::ConfigScope::Repo(repo_key),
+                "loop_guard_level",
+                "aggressive",
+            )
+            .unwrap();
+
+        for _ in 0..5 {
+            let edit_in = json!({
+                "session_id": "claude-sess-1",
+                "cwd": ws.to_string_lossy(),
+                "tool_name": "Edit",
+                "tool_input": { "file_path": "src/main.rs" },
+                "tool_response": "ok"
+            })
+            .to_string();
+            assert_eq!(
+                evaluate_hook_event_json("claude", "PostToolUse", &edit_in, &store),
+                "{}"
+            );
+        }
+
+        let mut last_out = String::new();
+        for _ in 0..4 {
+            let fail_in = json!({
+                "session_id": "claude-sess-1",
+                "cwd": ws.to_string_lossy(),
+                "tool_name": "Bash",
+                "tool_input": { "command": "cargo test -p kite-ctx" },
+                "tool_response": "error[E0425]: cannot find value `x`",
+                "exit_code": 101
+            })
+            .to_string();
+            last_out = evaluate_hook_event_json("claude", "PostToolUseFailure", &fail_in, &store);
+            if last_out != "{}" {
+                break;
+            }
+        }
+
+        let parsed: Value = serde_json::from_str(&last_out).unwrap();
+        assert_eq!(
+            parsed["hookSpecificOutput"]["hookEventName"],
+            "PostToolUseFailure"
+        );
+        assert!(parsed["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()));
+        assert!(parsed["systemMessage"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()));
+    }
+
+    #[test]
+    fn evaluate_hook_event_copilot_and_cursor_response_shapes() {
+        let copilot = format_loop_guard_hook_output(
+            AgentTarget::Copilot,
+            "PostToolUse",
+            "Try another approach.",
+        );
+        let cop_val: Value = serde_json::from_str(&copilot).unwrap();
+        assert_eq!(cop_val["additionalContext"], "Try another approach.");
+
+        let cursor = format_loop_guard_hook_output(
+            AgentTarget::Cursor,
+            "PostToolUse",
+            "Try another approach.",
+        );
+        let cur_val: Value = serde_json::from_str(&cursor).unwrap();
+        assert_eq!(cur_val["additional_context"], "Try another approach.");
+    }
+
+    #[test]
+    fn evaluate_hook_event_fail_open_on_invalid_json_and_skips_subagents_and_shadow() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("repo");
+        std::fs::create_dir_all(&ws).unwrap();
+        let store = crate::store::ContextStore::open_in_memory().unwrap();
+
+        // Invalid JSON fails open cleanly.
+        assert_eq!(
+            evaluate_hook_event_json("claude", "PostToolUse", "{not-json", &store),
+            "{}"
+        );
+        assert_eq!(
+            evaluate_hook_event_json("unknown-agent", "Stop", "{}", &store),
+            "{}"
+        );
+
+        // PreToolUse never returns `{}`.
+        let pre = evaluate_hook_event_json(
+            "agy",
+            "PreToolUse",
+            r#"{"toolCall":{"name":"run_command","args":{"CommandLine":"echo hi"}}}"#,
+            &store,
+        );
+        assert_ne!(pre, "{}");
+
+        // Subagents are skipped.
+        let sub_in = json!({
+            "session_id": "sub-sess-1",
+            "cwd": ws.to_string_lossy(),
+            "is_subagent": true,
+            "tool_name": "Bash",
+            "tool_input": { "command": "cargo test" },
+            "is_error": true
+        })
+        .to_string();
+        assert_eq!(
+            evaluate_hook_event_json("claude", "PostToolUseFailure", &sub_in, &store),
+            "{}"
+        );
+        let lg = crate::loop_guard::LoopGuardStore::new(store.clone());
+        assert!(lg.load_turn("sub-sess-1").unwrap().is_none());
+
+        // Shadow mode suppresses hook output while recording shadow event.
+        let repo_key = crate::economy_config::derive_canonical_repo_key(&ws);
+        let cfg_store = crate::economy_config::EconomyConfigStore::new(store.clone());
+        cfg_store
+            .set_key(
+                &crate::economy_config::ConfigScope::Repo(repo_key.clone()),
+                "loop_guard_level",
+                "aggressive",
+            )
+            .unwrap();
+        cfg_store
+            .set_key(
+                &crate::economy_config::ConfigScope::Repo(repo_key.clone()),
+                "shadow",
+                "true",
+            )
+            .unwrap();
+        for _ in 0..8 {
+            let edit_in = json!({
+                "session_id": "shadow-sess-1",
+                "cwd": ws.to_string_lossy(),
+                "tool_name": "Edit",
+                "tool_input": { "file_path": "src/main.rs" }
+            })
+            .to_string();
+            assert_eq!(
+                evaluate_hook_event_json("claude", "PostToolUse", &edit_in, &store),
+                "{}"
+            );
+            let fail_in = json!({
+                "session_id": "shadow-sess-1",
+                "cwd": ws.to_string_lossy(),
+                "tool_name": "Bash",
+                "tool_input": { "command": "cargo test" },
+                "tool_response": "error[E0425]: cannot find value `x`",
+                "exit_code": 101
+            })
+            .to_string();
+            assert_eq!(
+                evaluate_hook_event_json("claude", "PostToolUseFailure", &fail_in, &store),
+                "{}"
+            );
+        }
+        let stats = lg.repo_stats(&repo_key, None).unwrap();
+        assert!(stats.shadow_events >= 1);
+    }
+
+    #[test]
+    fn apply_agent_setup_registers_loop_guard_hooks_and_opencode_after_hook() {
+        assert!(OPENCODE_PLUGIN_TS.contains("tool.execute.after"));
+        assert!(OPENCODE_PLUGIN_TS.contains("windowsHide: true"));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::create_dir_all(home.join(".gemini").join("antigravity")).unwrap();
+        std::fs::create_dir_all(home.join(".cursor")).unwrap();
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::create_dir_all(home.join(".copilot")).unwrap();
+
+        apply_agent_setup(AgentTarget::All, &home, &ws, false).unwrap();
+
+        let agy_hooks: Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                home.join(".gemini")
+                    .join("config")
+                    .join("plugins")
+                    .join("kite-ctx")
+                    .join("hooks.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(agy_hooks["kite-ctx"]["PreInvocation"][0]["command"]
+            .as_str()
+            .unwrap()
+            .contains("kite ctx hook-event --agent antigravity --event PreInvocation"));
+        assert!(agy_hooks["kite-ctx"]["Stop"][0]["command"]
+            .as_str()
+            .unwrap()
+            .contains("kite ctx hook-event --agent antigravity --event Stop"));
+
+        let claude_val: Value = serde_json::from_str(
+            &std::fs::read_to_string(home.join(".claude").join("settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(claude_val["hooks"]["PostToolUseFailure"].is_array());
+        assert!(claude_val["hooks"]["Stop"].is_array());
+        assert!(claude_val["hooks"]["SessionEnd"].is_array());
+
+        let codex_val: Value = serde_json::from_str(
+            &std::fs::read_to_string(home.join(".codex").join("hooks.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(codex_val["hooks"]["PostToolUse"].is_array());
+        assert!(codex_val["hooks"]["Stop"].is_array());
+
+        let cur_val: Value = serde_json::from_str(
+            &std::fs::read_to_string(home.join(".cursor").join("hooks.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(cur_val["hooks"]["postToolUse"].is_array());
+        assert!(cur_val["hooks"]["stop"].is_array());
+
+        let cop_val: Value = serde_json::from_str(
+            &std::fs::read_to_string(home.join(".copilot").join("hooks").join("kite-ctx.json"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(cop_val["hooks"]["PostToolUse"].is_array());
+        assert!(cop_val["hooks"]["SessionEnd"].is_array());
     }
 }

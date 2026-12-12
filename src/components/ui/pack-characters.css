@@ -98,6 +98,29 @@
   image-rendering: crisp-edges;
 }
 
+.pack-avatar__v2-crop {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  transform: scale(1.14);
+  transform-origin: 50% 54%;
+  pointer-events: none;
+  user-select: none;
+}
+
+.pack-avatar__v2-strip {
+  display: block;
+  width: calc(var(--px-frames, 8) * 100%);
+  max-width: none;
+  height: 100%;
+  object-fit: fill;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  pointer-events: none;
+  user-select: none;
+}
+
 .pack-avatar--state-working {
   border-color: color-mix(in srgb, var(--status-running) 62%, var(--pack-tone, var(--accent)));
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--status-running) 26%, transparent);
@@ -173,6 +196,17 @@
   padding: 0;
 }
 
+html[data-theme='light'] .pack-pose-stage {
+  --pack-ped-top-0: color-mix(in srgb, var(--pane) 94%, var(--pack-tone, var(--accent)) 6%);
+  --pack-ped-top-1: color-mix(in srgb, var(--background) 88%, var(--text-secondary) 12%);
+  --pack-ped-top-2: color-mix(in srgb, var(--background) 74%, var(--text-secondary) 26%);
+  --pack-ped-rim-0: color-mix(in srgb, var(--block-stroke) 45%, var(--text-secondary) 55%);
+  --pack-ped-rim-base: color-mix(in srgb, var(--background) 80%, var(--text-secondary) 20%);
+  --pack-ped-rim-hi: color-mix(in srgb, var(--pack-tone, var(--accent)) 65%, var(--text-primary) 35%);
+  --pack-ped-shadow: var(--text-secondary);
+  --pack-ped-shadow-opacity: 0.28;
+}
+
 .pack-pose-stage--floating {
   background: transparent;
   border: none;
@@ -234,6 +268,7 @@
   justify-content: center;
   width: var(--pack-stage-size, 64px);
   height: var(--pack-stage-size, 64px);
+  isolation: isolate;
   pointer-events: none;
   user-select: none;
 }
@@ -242,6 +277,7 @@
   position: absolute;
   left: 50%;
   bottom: 0;
+  z-index: 0;
   transform: translateX(-50%);
   display: block;
   overflow: visible;
@@ -250,14 +286,26 @@
 
 .pack-pose-stage__sprite-wrap {
   position: relative;
-  z-index: 1;
+  z-index: 2;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: var(--pack-sprite-size, 48px);
-  height: var(--pack-sprite-size, 48px);
+  width: var(--pack-sprite-w, var(--pack-sprite-size, 48px));
+  height: var(--pack-sprite-h, var(--pack-sprite-size, 48px));
   margin-bottom: calc(var(--pack-stage-size, 64px) * 0.14);
+}
+
+.pack-pose-stage--v2 .pack-pose-stage__sprite-wrap {
+  margin-bottom: calc(var(--pack-stage-size, 64px) * 0.1);
+}
+
+.pack-pose-stage__sprite-wrap[data-animated='true'][data-state='working'],
+.pack-pose-stage__sprite-wrap[data-animated='true'][data-state='needs_you'] {
   will-change: transform;
+}
+
+.pack-pedestal__shadow {
+  fill-opacity: var(--pack-ped-shadow-opacity, 0.78);
 }
 
 .pack-pose-stage__pixel-svg {
@@ -284,6 +332,77 @@
 
 .pack-pixel__badge--pulse {
   animation: pack-badge-pulse 1.2s ease-in-out infinite;
+}
+
+.pack-pixel__frame {
+  opacity: 0;
+}
+
+.pack-pixel__frame--0 {
+  opacity: 1;
+}
+
+.pack-pixel__frame--cycle-2 {
+  --pack-frame-dur: 1.05s;
+  animation: pack-frame-2 var(--pack-frame-dur) steps(1, end) infinite;
+}
+
+.pack-pixel__frame--cycle-2.pack-pixel__frame--calm {
+  --pack-frame-dur: 1.85s;
+}
+
+.pack-pixel__frame--cycle-2.pack-pixel__frame--0 {
+  animation-delay: 0s;
+}
+
+.pack-pixel__frame--cycle-2.pack-pixel__frame--1 {
+  animation-delay: calc(var(--pack-frame-dur) * -0.5);
+}
+
+.pack-pixel__frame--cycle-3 {
+  --pack-frame-dur: 1.15s;
+  animation: pack-frame-3 var(--pack-frame-dur) steps(1, end) infinite;
+}
+
+.pack-pixel__frame--cycle-3.pack-pixel__frame--calm {
+  --pack-frame-dur: 1.95s;
+}
+
+.pack-pixel__frame--cycle-3.pack-pixel__frame--0 {
+  animation-delay: 0s;
+}
+
+.pack-pixel__frame--cycle-3.pack-pixel__frame--1 {
+  animation-delay: calc(var(--pack-frame-dur) * -0.6667);
+}
+
+.pack-pixel__frame--cycle-3.pack-pixel__frame--2 {
+  animation-delay: calc(var(--pack-frame-dur) * -0.3333);
+}
+
+.pack-pixel__frame--cycle-4 {
+  --pack-frame-dur: 0.56s;
+  animation: pack-frame-4 var(--pack-frame-dur) steps(1, end) infinite;
+}
+
+.pack-pixel__frame--cycle-4.pack-pixel__frame--stride {
+  --pack-frame-dur: 0.52s;
+}
+
+.pack-pixel__frame--cycle-4.pack-pixel__frame--0 {
+  animation-delay: 0s;
+}
+
+.pack-pixel__frame--cycle-4.pack-pixel__frame--1 {
+  animation-delay: calc(var(--pack-frame-dur) * -0.75);
+}
+
+.pack-pixel__frame--cycle-4.pack-pixel__frame--2 {
+  animation-delay: calc(var(--pack-frame-dur) * -0.5);
+}
+
+.pack-pixel__frame--cycle-4.pack-pixel__frame--3 {
+  animation-delay: calc(var(--pack-frame-dur) * -0.25);
 }
 
 .pack-pose-stage__caption {
@@ -379,6 +498,39 @@
   }
 }
 
+@keyframes pack-frame-2 {
+  0%,
+  49.99% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes pack-frame-3 {
+  0%,
+  33.32% {
+    opacity: 1;
+  }
+  33.33%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes pack-frame-4 {
+  0%,
+  24.99% {
+    opacity: 1;
+  }
+  25%,
+  100% {
+    opacity: 0;
+  }
+}
+
 html[data-window-state='minimized'] .pack-shimmer-text,
 html[data-window-state='minimized'] .pack-avatar__dot--working,
 html[data-window-state='minimized'] .pack-pose-stage__sprite-wrap--working,
@@ -387,6 +539,20 @@ html[data-window-state='minimized'] .pack-pedestal__glow--pulse,
 html[data-window-state='minimized'] .pack-pixel__eyes--blink,
 html[data-window-state='minimized'] .pack-pixel__badge--pulse {
   animation-play-state: paused !important;
+}
+
+html[data-window-state='minimized'] .pack-pixel__frame {
+  animation: none !important;
+  opacity: 0;
+}
+
+html[data-window-state='minimized'] .pack-pixel__frame--0 {
+  opacity: 1;
+}
+
+html[data-window-state='minimized'] .pack-pose-stage__sprite-wrap[data-animated='true'],
+html[data-window-state='minimized'] .pack-shimmer-text {
+  will-change: auto;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -398,5 +564,19 @@ html[data-window-state='minimized'] .pack-pixel__badge--pulse {
   .pack-pixel__eyes--blink,
   .pack-pixel__badge--pulse {
     animation: none;
+  }
+
+  .pack-pixel__frame {
+    animation: none;
+    opacity: 0;
+  }
+
+  .pack-pixel__frame--0 {
+    opacity: 1;
+  }
+
+  .pack-pose-stage .pack-pose-stage__sprite-wrap[data-animated='true'][data-state],
+  .pack-shimmer-text {
+    will-change: auto;
   }
 }

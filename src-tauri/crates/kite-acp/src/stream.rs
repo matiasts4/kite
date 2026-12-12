@@ -971,6 +971,8 @@ pub fn format_acp_approval_response_with_wire(
             | "allow"
             | "allow_once"
             | "allowonce"
+            | "allow_risky_commands_for_session"
+            | "allowriskycommandsforsession"
             | "accept_for_session"
             | "acceptforsession"
             | "allow_for_session"

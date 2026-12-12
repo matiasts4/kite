@@ -136,6 +136,7 @@ fn get_host_scans(
         &BenchmarkOptions {
             recent: Some(15),
             since_iso: None,
+            ..Default::default()
         },
     );
 
@@ -149,6 +150,83 @@ fn get_host_scans(
     }
 
     (discovery, audit, benchmark)
+}
+
+fn build_economy_summary(store: &kite_ctx::ContextStore, fallback_priced_sessions: usize) -> Value {
+    let summary = store
+        .with_conn(|conn| {
+            let active_facts: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM repo_env_facts WHERE state = 'active'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            let candidate_facts: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM repo_env_facts WHERE state = 'candidate'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            let pruned_tools: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM tool_prune_applied WHERE status = 'applied'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            let mut pending_stmt = conn
+                .prepare("SELECT items_json FROM tool_prune_pending")
+                .ok();
+            let mut pending_prune_count: usize = 0;
+            if let Some(ref mut stmt) = pending_stmt {
+                if let Ok(mut rows) = stmt.query([]) {
+                    while let Ok(Some(row)) = rows.next() {
+                        if let Ok(raw) = row.get::<_, String>(0) {
+                            if let Ok(items) = serde_json::from_str::<Vec<Value>>(&raw) {
+                                pending_prune_count += items.len();
+                            }
+                        }
+                    }
+                }
+            }
+            let loop_nudges: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM loop_guard_events WHERE kind = 'nudge' AND shadow = 0",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            let loop_aborts: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM loop_guard_events WHERE kind = 'abort' AND shadow = 0",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            Ok(json!({
+                "activeEnvFacts": active_facts.max(0) as usize,
+                "candidateEnvFacts": candidate_facts.max(0) as usize,
+                "prunedToolsCount": pruned_tools.max(0) as usize,
+                "pendingPruneCount": pending_prune_count,
+                "loopNudges": loop_nudges.max(0) as usize,
+                "loopAborts": loop_aborts.max(0) as usize,
+                "fallbackPricedSessions": fallback_priced_sessions,
+            }))
+        })
+        .unwrap_or_else(|_| {
+            json!({
+                "activeEnvFacts": 0,
+                "candidateEnvFacts": 0,
+                "prunedToolsCount": 0,
+                "pendingPruneCount": 0,
+                "loopNudges": 0,
+                "loopAborts": 0,
+                "fallbackPricedSessions": fallback_priced_sessions,
+            })
+        });
+    summary
 }
 
 fn build_context_monitor_payload(force_refresh: bool) -> Value {
@@ -168,6 +246,7 @@ fn build_context_monitor_payload(force_refresh: bool) -> Value {
             snapshot.discovery = discovery;
             snapshot.audit = audit;
             snapshot.benchmark = benchmark;
+            let fallback_priced_sessions = snapshot.lifetime.fallback_priced_sessions;
             let android_cost = engine
                 .browser_cost()
                 .summary_for_origin_prefix(
@@ -176,13 +255,16 @@ fn build_context_monitor_payload(force_refresh: bool) -> Value {
                     20,
                 )
                 .ok();
+            let economy_summary = build_economy_summary(engine.store(), fallback_priced_sessions);
             match serde_json::to_value(snapshot) {
                 Ok(mut val) => {
-                    if let (Some(obj), Some(android_summary)) = (val.as_object_mut(), android_cost)
-                    {
-                        if let Ok(android_val) = serde_json::to_value(android_summary) {
-                            obj.insert("android_cost".to_string(), android_val);
+                    if let Some(obj) = val.as_object_mut() {
+                        if let Some(android_summary) = android_cost {
+                            if let Ok(android_val) = serde_json::to_value(android_summary) {
+                                obj.insert("android_cost".to_string(), android_val);
+                            }
                         }
+                        obj.insert("economy".to_string(), economy_summary);
                     }
                     val
                 }
@@ -352,6 +434,16 @@ pub fn save_model_pricing(request: Option<Value>) -> Value {
         .or_else(|| req.get("image_tokens_per_shot"))
         .and_then(Value::as_u64)
         .unwrap_or(1300) as usize;
+    let cache_write_5m_usd_per_1m = req
+        .get("cacheWrite5mUsdPer1m")
+        .or_else(|| req.get("cache_write_5m_usd_per_1m"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    let cache_write_1h_usd_per_1m = req
+        .get("cacheWrite1hUsdPer1m")
+        .or_else(|| req.get("cache_write_1h_usd_per_1m"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
 
     let engine = match shared_context_engine() {
         Ok(e) => e,
@@ -369,6 +461,8 @@ pub fn save_model_pricing(request: Option<Value>) -> Value {
         cached_input_usd_per_1m,
         output_usd_per_1m,
         image_tokens_per_shot,
+        cache_write_5m_usd_per_1m,
+        cache_write_1h_usd_per_1m,
         updated_at: 0,
     }) {
         Ok(row) => row,
@@ -394,6 +488,323 @@ pub fn save_model_pricing(request: Option<Value>) -> Value {
             "error": format!("browser_cost_failed: {err}")
         }),
     }
+}
+
+fn resolve_repo_key_from_request(req: Option<&Value>) -> String {
+    let cwd = req
+        .and_then(|r| r.get("cwd").or_else(|| r.get("repoPath")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| kite_ctx::resolve_home_dir()));
+    kite_ctx::economy_config::derive_canonical_repo_key(&cwd)
+}
+
+fn build_economy_config_payload(
+    engine: &kite_ctx::ContextEngine,
+    repo_key: &str,
+    host: &str,
+    role: &str,
+) -> Value {
+    let store = engine.store();
+    let config_store = kite_ctx::economy_config::EconomyConfigStore::new(store.clone());
+    let cfg = config_store
+        .resolve(Some(repo_key), None)
+        .unwrap_or_default();
+    let global_overrides = config_store
+        .list_keys(&kite_ctx::economy_config::ConfigScope::Global)
+        .unwrap_or_default();
+    let repo_overrides = config_store
+        .list_keys(&kite_ctx::economy_config::ConfigScope::Repo(
+            repo_key.to_string(),
+        ))
+        .unwrap_or_default();
+
+    let folder = kite_ctx::env_facts::fold::EnvFactsStore::new(store.clone());
+    let facts = folder.list_facts(repo_key, host).unwrap_or_default();
+    let forgotten_facts =
+        kite_ctx::env_facts::families::load_forgotten(store, repo_key, host).unwrap_or_default();
+
+    let prune_store = kite_ctx::tool_prune::evidence::ToolPruneStore::new(store.clone());
+    let prune_summary = prune_store
+        .status_summary(repo_key, "kite-dispatch", role)
+        .unwrap_or(kite_ctx::tool_prune::evidence::ToolPruneStatusSummary {
+            tracked_tools: 0,
+            applied_count: 0,
+            kept_count: 0,
+            pending_count: 0,
+        });
+    let applied_tools = prune_store
+        .list_applied(repo_key, "kite-dispatch", role)
+        .unwrap_or_default();
+    let pending_prune = prune_store
+        .list_pending(repo_key, "kite-dispatch", role)
+        .ok()
+        .flatten();
+
+    let guard_store = kite_ctx::loop_guard::turn::LoopGuardStore::new(store.clone());
+    let loop_stats = guard_store
+        .repo_stats(repo_key, Some(host))
+        .unwrap_or(kite_ctx::loop_guard::turn::LoopGuardRepoStats {
+            nudges: 0,
+            aborts: 0,
+            shadow_events: 0,
+            resolved_samples: 0,
+            envelope: None,
+        });
+
+    json!({
+        "ok": true,
+        "repoKey": repo_key,
+        "host": host,
+        "role": role,
+        "config": cfg,
+        "globalOverrides": global_overrides,
+        "repoOverrides": repo_overrides,
+        "facts": facts,
+        "forgottenFacts": forgotten_facts,
+        "toolPrune": {
+            "summary": prune_summary,
+            "appliedTools": applied_tools,
+            "pending": pending_prune,
+        },
+        "loopGuard": loop_stats,
+    })
+}
+
+fn get_ctx_economy_config_sync(request: Option<Value>) -> Value {
+    let req = crate::persist::body(&request);
+    let repo_key = resolve_repo_key_from_request(req);
+    let host = req
+        .and_then(|r| r.get("host"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("kite");
+    let role = req
+        .and_then(|r| r.get("role"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default");
+
+    let engine = match shared_context_engine() {
+        Ok(e) => e,
+        Err(err) => {
+            return json!({
+                "ok": false,
+                "error": format!("store_unavailable: {err}")
+            });
+        }
+    };
+
+    build_economy_config_payload(&engine, &repo_key, host, role)
+}
+
+fn json_value_to_config_str(val: &Value) -> Option<String> {
+    match val {
+        Value::Bool(b) => Some(b.to_string()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::String(s) => Some(s.trim().to_string()),
+        _ => None,
+    }
+}
+
+fn set_ctx_economy_config_sync(request: Option<Value>) -> Value {
+    let Some(req) = crate::persist::body(&request) else {
+        return json!({ "ok": false, "error": "missing economy config payload" });
+    };
+    let repo_key = resolve_repo_key_from_request(Some(req));
+    let host = req
+        .get("host")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("kite");
+    let role = req
+        .get("role")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default");
+    let scope_mode = req
+        .get("scope")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("global");
+    let config_scope = if scope_mode.eq_ignore_ascii_case("repo") {
+        kite_ctx::economy_config::ConfigScope::Repo(repo_key.clone())
+    } else {
+        kite_ctx::economy_config::ConfigScope::Global
+    };
+
+    let engine = match shared_context_engine() {
+        Ok(e) => e,
+        Err(err) => {
+            return json!({
+                "ok": false,
+                "error": format!("store_unavailable: {err}")
+            });
+        }
+    };
+
+    let store = engine.store();
+    let config_store = kite_ctx::economy_config::EconomyConfigStore::new(store.clone());
+
+    const KEY_ALIASES: &[(&str, &str)] = &[
+        ("enabled", "enabled"),
+        ("shadow", "shadow"),
+        ("loop_guard", "loop_guard"),
+        ("loopGuard", "loop_guard"),
+        ("loop_guard_level", "loop_guard_level"),
+        ("loopGuardLevel", "loop_guard_level"),
+        ("loop_guard_nudges", "loop_guard_nudges"),
+        ("loopGuardNudges", "loop_guard_nudges"),
+        ("env_facts", "env_facts"),
+        ("envFacts", "env_facts"),
+        ("tool_prune", "tool_prune"),
+        ("toolPrune", "tool_prune"),
+        ("tool_prune_quiet_minutes", "tool_prune_quiet_minutes"),
+        ("toolPruneQuietMinutes", "tool_prune_quiet_minutes"),
+        ("history_import", "history_import"),
+        ("historyImport", "history_import"),
+    ];
+
+    let updates_obj = req
+        .get("updates")
+        .and_then(Value::as_object)
+        .or_else(|| req.as_object());
+
+    if let Some(updates_map) = updates_obj {
+        for &(input_key, canonical_key) in KEY_ALIASES {
+            if let Some(raw_val) = updates_map.get(input_key) {
+                if let Some(val_str) = json_value_to_config_str(raw_val) {
+                    if let Err(err) = config_store.set_key(&config_scope, canonical_key, &val_str) {
+                        return json!({
+                            "ok": false,
+                            "error": format!("invalid_config_{canonical_key}: {err}")
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(forget_ids) = req.get("forgetFactIds").and_then(Value::as_array) {
+        let ids: Vec<String> = forget_ids
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        if !ids.is_empty() {
+            let folder = kite_ctx::env_facts::fold::EnvFactsStore::new(store.clone());
+            if let Err(err) = folder.forget_facts(&repo_key, host, &ids) {
+                return json!({ "ok": false, "error": format!("forget_facts_failed: {err}") });
+            }
+        }
+    }
+
+    if let Some(unforget_ids) = req.get("unforgetFactIds").and_then(Value::as_array) {
+        let ids: Vec<String> = unforget_ids
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        if !ids.is_empty() {
+            let folder = kite_ctx::env_facts::fold::EnvFactsStore::new(store.clone());
+            if let Err(err) = folder.unforget_facts(&repo_key, host, &ids) {
+                return json!({ "ok": false, "error": format!("unforget_facts_failed: {err}") });
+            }
+        }
+    }
+
+    let restore_all = req
+        .get("restoreAllTools")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let restore_list: Option<Vec<String>> = req
+        .get("restoreTools")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        });
+    if restore_all || restore_list.as_ref().is_some_and(|v| !v.is_empty()) {
+        let prune_store = kite_ctx::tool_prune::evidence::ToolPruneStore::new(store.clone());
+        let targets: Vec<(String, String)> = if restore_all {
+            prune_store
+                .list_applied(&repo_key, "kite-dispatch", role)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|row| (row.target_path, row.item_name))
+                .collect()
+        } else {
+            restore_list
+                .unwrap_or_default()
+                .into_iter()
+                .map(|name| (String::new(), name))
+                .collect()
+        };
+        let now = kite_ctx::now_unix_secs();
+        for (target_path, tool_name) in targets {
+            if let Err(err) = prune_store.mark_kept(
+                &repo_key,
+                "kite-dispatch",
+                role,
+                &target_path,
+                &tool_name,
+                now,
+            ) {
+                return json!({ "ok": false, "error": format!("restore_tool_failed: {err}") });
+            }
+        }
+    }
+
+    if req
+        .get("resetEnvelope")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        if let Err(err) = store.with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM repo_envelopes WHERE repo_key = ?1",
+                [&repo_key],
+            )?;
+            Ok(())
+        }) {
+            return json!({ "ok": false, "error": format!("reset_envelope_failed: {err}") });
+        }
+    }
+
+    schedule_context_monitor_updated();
+    build_economy_config_payload(&engine, &repo_key, host, role)
+}
+
+#[tauri::command]
+pub async fn get_ctx_economy_config(request: Option<Value>) -> Value {
+    tauri::async_runtime::spawn_blocking(move || get_ctx_economy_config_sync(request))
+        .await
+        .unwrap_or_else(|err| {
+            json!({
+                "ok": false,
+                "error": format!("get_ctx_economy_config_join_failed: {err}")
+            })
+        })
+}
+
+#[tauri::command]
+pub async fn set_ctx_economy_config(request: Option<Value>) -> Value {
+    tauri::async_runtime::spawn_blocking(move || set_ctx_economy_config_sync(request))
+        .await
+        .unwrap_or_else(|err| {
+            json!({
+                "ok": false,
+                "error": format!("set_ctx_economy_config_join_failed: {err}")
+            })
+        })
 }
 
 #[cfg(test)]
@@ -594,6 +1005,53 @@ mod tests {
             after_emits > before_emits,
             "debounced savings hook should emit after burst (before={before_emits}, after={after_emits})"
         );
+
+        if let Some(val) = prev {
+            std::env::set_var(kite_ctx::ENV_DB_PATH, val);
+        } else {
+            std::env::remove_var(kite_ctx::ENV_DB_PATH);
+        }
+    }
+
+    #[test]
+    fn economy_config_ipc_roundtrip_and_monitor_summary() {
+        let _guard = env_lock().lock().unwrap();
+        let dir = TestDir::new("ctx_economy_ipc");
+        let db = dir.path().join("economy_ipc.db");
+        let prev = std::env::var(kite_ctx::ENV_DB_PATH).ok();
+        std::env::set_var(kite_ctx::ENV_DB_PATH, &db);
+
+        let initial = tauri::async_runtime::block_on(get_ctx_economy_config(Some(json!({
+            "cwd": dir.path().to_string_lossy().to_string(),
+        }))));
+        assert_eq!(initial["ok"], true);
+        assert_eq!(initial["config"]["loop_guard"], "on");
+        assert_eq!(initial["config"]["env_facts"], "envfacts");
+        assert_eq!(initial["config"]["tool_prune"], "auto");
+
+        let updated = tauri::async_runtime::block_on(set_ctx_economy_config(Some(json!({
+            "cwd": dir.path().to_string_lossy().to_string(),
+            "scope": "repo",
+            "updates": {
+                "loopGuardLevel": "aggressive",
+                "envFacts": "on",
+                "toolPrune": "propose",
+                "toolPruneQuietMinutes": 45,
+                "shadow": true
+            }
+        }))));
+        assert_eq!(updated["ok"], true);
+        assert_eq!(updated["config"]["loop_guard_level"], "aggressive");
+        assert_eq!(updated["config"]["env_facts"], "on");
+        assert_eq!(updated["config"]["tool_prune"], "propose");
+        assert_eq!(updated["config"]["tool_prune_quiet_minutes"], 45);
+        assert_eq!(updated["config"]["shadow"], true);
+
+        let monitor = tauri::async_runtime::block_on(fetch_context_monitor());
+        assert_eq!(monitor["ok"], true);
+        assert!(monitor["economy"].is_object());
+        assert_eq!(monitor["economy"]["activeEnvFacts"], 0);
+        assert_eq!(monitor["economy"]["loopNudges"], 0);
 
         if let Some(val) = prev {
             std::env::set_var(kite_ctx::ENV_DB_PATH, val);

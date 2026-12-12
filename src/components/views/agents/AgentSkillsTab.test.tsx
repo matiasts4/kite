@@ -52,8 +52,9 @@ describe('AgentSkillsTab - Single Starter Control & Empty State Parity', () => {
     // Assert the empty state is displayed
     expect(screen.getByText(/Claude hasn’t written a skill yet/i)).toBeInTheDocument();
 
-    // Assert that .ui-tabs__trailing is NOT rendered when empty
-    expect(container.querySelector('.ui-tabs__trailing')).toBeNull();
+    // Assert that single-tab role="tablist" is NOT rendered and .agent-skills__bar-actions is NOT rendered when empty
+    expect(container.querySelector('[role="tablist"]')).toBeNull();
+    expect(container.querySelector('.agent-skills__bar-actions')).toBeNull();
 
     // Assert there is exactly ONE starter button on screen (in empty state)
     const starterButtons = screen.getAllByRole('button', { name: /Add starter/i });
@@ -61,7 +62,7 @@ describe('AgentSkillsTab - Single Starter Control & Empty State Parity', () => {
     expect(starterButtons[0]).toHaveTextContent('Add starter');
   });
 
-  it('renders starter control in ui-tabs__trailing when agent already has skills', () => {
+  it('renders starter control in flat header bar when agent already has skills (no single-tab tablist)', () => {
     const mindWithSkill: AgentMindSnapshot = {
       schemaVersion: 1,
       agentId: 'agent-1',
@@ -106,10 +107,11 @@ describe('AgentSkillsTab - Single Starter Control & Empty State Parity', () => {
     // Empty state should NOT be rendered
     expect(screen.queryByText(/Claude hasn’t written a skill yet/i)).toBeNull();
 
-    // Tab trailing button SHOULD be rendered
-    const tabTrailing = container.querySelector('.ui-tabs__trailing');
-    expect(tabTrailing).toBeInTheDocument();
-    expect(tabTrailing?.querySelector('button')).toBeInTheDocument();
+    // Flat header actions SHOULD be rendered without single-tab role="tablist"
+    expect(container.querySelector('[role="tablist"]')).toBeNull();
+    const barActions = container.querySelector('.agent-skills__bar-actions');
+    expect(barActions).toBeInTheDocument();
+    expect(barActions?.querySelector('button')).toBeInTheDocument();
 
     // Skill row is displayed
     expect(screen.getByText('git-commit-helper')).toBeInTheDocument();
@@ -491,7 +493,7 @@ describe('AgentSkillsTab - Single Starter Control & Empty State Parity', () => {
       readIssues: [],
     };
 
-    render(
+    const { container } = render(
       <AgentSkillsTab
         agentName="Claude"
         mind={emptyMind}
@@ -508,7 +510,8 @@ describe('AgentSkillsTab - Single Starter Control & Empty State Parity', () => {
       />
     );
 
-    expect(screen.getByRole('tab', { name: /Skills/i })).toBeInTheDocument();
+    expect(container.querySelector('[role="tablist"]')).toBeNull();
+    expect(container.querySelector('.agent-skills__bar-title')).toHaveTextContent('Skills');
     expect(screen.getByText(/Claude hasn’t written a skill yet/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /\+ New Skill/i })).toBeInTheDocument();
 
@@ -516,7 +519,7 @@ describe('AgentSkillsTab - Single Starter Control & Empty State Parity', () => {
       setAppLocale('es');
     });
 
-    expect(screen.getByRole('tab', { name: /Habilidades/i })).toBeInTheDocument();
+    expect(container.querySelector('.agent-skills__bar-title')).toHaveTextContent('Habilidades');
     expect(screen.getByText(/Claude aún no ha escrito ninguna habilidad/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /\+ Nueva habilidad/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Capturar desde chat/i })).toBeInTheDocument();
@@ -525,6 +528,6 @@ describe('AgentSkillsTab - Single Starter Control & Empty State Parity', () => {
       setAppLocale('en');
     });
 
-    expect(screen.getByRole('tab', { name: /Skills/i })).toBeInTheDocument();
+    expect(container.querySelector('.agent-skills__bar-title')).toHaveTextContent('Skills');
   });
 });

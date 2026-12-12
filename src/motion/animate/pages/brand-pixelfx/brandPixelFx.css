@@ -1,0 +1,377 @@
+/* ==========================================================================
+   Page 12: Brand Identity & PixelFX Studio (Kite Design-Token Compliant)
+   ========================================================================== */
+
+.p12-page {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.p12-intro-hero {
+  background: var(--vl-surface-raised, var(--bg-panel));
+  border: 1px solid var(--vl-stroke-subtle, var(--border-subtle));
+  border-radius: var(--card-radius, 12px);
+  padding: 22px 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.p12-intro-hero h2 {
+  font-size: 20px;
+  font-weight: 600;
+  margin: 0;
+  color: var(--text-primary);
+}
+
+.p12-intro-hero p {
+  color: var(--text-secondary);
+  font-size: 13.5px;
+  line-height: 1.6;
+  margin: 0;
+  max-width: 840px;
+}
+
+.p12-badges-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  list-style: none;
+  padding: 0;
+  margin: 6px 0 0;
+}
+
+.p12-badge-pill {
+  font-size: 11.5px;
+  padding: 4px 10px;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: var(--surface-subtle, var(--bg-elevated));
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.p12-badge-pill--highlight {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.p12-controls-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.p12-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted, var(--text-secondary));
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.p12-seg-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px;
+  border-radius: var(--control-radius, 8px);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+}
+
+.p12-seg-btn {
+  height: var(--vl-control-sm, 28px);
+  padding: 0 10px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.p12-seg-btn:hover {
+  color: var(--text-primary);
+}
+
+.p12-seg-btn--active {
+  background: var(--bg-elevated, var(--bg-panel));
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.p12-box {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+}
+
+/* Brand Identity Stage */
+.p12-logo-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.p12-logo-canvas {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  min-height: 152px;
+  padding: 20px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+}
+
+.p12-logo-canvas--light {
+  background: var(--p12-surface-override, var(--bg-panel));
+  color: var(--p12-ink-override, var(--text-primary));
+}
+
+.p12-logo-matrix {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.p12-logo-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 16px 12px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  cursor: pointer;
+  text-align: center;
+}
+
+.p12-logo-card--selected {
+  border-color: var(--accent);
+}
+
+.p12-logo-card__title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.p12-logo-card__meta {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.p12-scale-ladder {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+}
+
+.p12-scale-step {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.p12-scale-step span {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.p12-context-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.p12-context-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+}
+
+.p12-titlebar-mock {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  width: fit-content;
+}
+
+.p12-swatches {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.p12-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.p12-swatch__dot {
+  width: 10px;
+  height: 10px;
+  border-radius: var(--pill-radius, 9999px);
+  background: var(--swatch-color);
+  border: 1px solid var(--border-subtle);
+}
+
+.p12-metric-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.p12-metric-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+}
+
+.p12-metric-card strong {
+  font-size: 15px;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.p12-metric-card span {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+/* Argos & Pack PixelFX Stages */
+.p12-argos-stage-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  min-height: 204px;
+  padding: 18px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+}
+
+.p12-pack-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.p12-pack-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 8px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+}
+
+.p12-pack-cell__name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.p12-pack-cell__state {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.p12-stress-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+}
+
+.p12-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.p12-table th,
+.p12-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+  color: var(--text-secondary);
+}
+
+.p12-table th {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.p12-slider {
+  accent-color: var(--accent);
+}
+
+.p12-note {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin: 0;
+  line-height: 1.5;
+}
+
+@media (max-width: 900px) {
+  .p12-logo-matrix,
+  .p12-pack-grid,
+  .p12-context-row,
+  .p12-metric-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .p12-stress-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}

@@ -163,6 +163,54 @@ describe('AppMainStage lazy mode mounting', () => {
     }
   });
 
+  it('switches between code and chat without setting data-transition-dir on main while toggling layer visibility directly', async () => {
+    const baseProps = {
+      setWorkMode: vi.fn(),
+      loading: false,
+      error: null,
+      workspaces: [{ id: 'ws-1', displayName: 'kite', createdAtUnixMs: 1, lastOpenedAtUnixMs: 1, pinned: false, available: true }],
+      agents: [{ id: 'a-1', name: 'Agent', engine: 'claude', purpose: '', avatar: null, createdAtUnixMs: 1, pinned: false, order: 0 }],
+      setAgents: vi.fn(),
+      selectedWorkspaceId: 'ws-1',
+      setSelectedWorkspaceId: vi.fn(),
+      selectedAgentId: 'a-1',
+      setSelectedAgentId: vi.fn(),
+      selectedThreadId: null,
+      agentEditorOpen: false,
+      setAgentEditorOpen: vi.fn(),
+      agentViewMode: 'chats' as const,
+      setAgentViewMode: vi.fn(),
+      routinesOpen: false,
+      setRoutinesOpen: vi.fn(),
+      setSettingsOpen: vi.fn(),
+      hasOpenedChat: true,
+      loadBootstrap: vi.fn(),
+      loadThreads: vi.fn(),
+      handleAddWorkspace: vi.fn(),
+      handleCodeSessions: vi.fn(),
+      requestedCodeTabId: null,
+      setRequestedCodeTabId: vi.fn(),
+      newSessionRequest: 0,
+    };
+
+    const { rerender } = render(<AppMainStage {...baseProps} workMode="code" />);
+    const main = screen.getByRole('main');
+    const codeLayer = (await screen.findByTestId('stage-code-view')).closest('.mode-layer');
+    expect(main).not.toHaveAttribute('data-transition-dir');
+    expect(codeLayer).toHaveClass('mode-layer--visible');
+
+    rerender(<AppMainStage {...baseProps} workMode="chat" />);
+    const chatLayer = (await screen.findByTestId('stage-chat-view')).closest('.mode-layer');
+    expect(main).not.toHaveAttribute('data-transition-dir');
+    expect(chatLayer).toHaveClass('mode-layer--visible');
+    expect(codeLayer).not.toHaveClass('mode-layer--visible');
+
+    rerender(<AppMainStage {...baseProps} workMode="code" />);
+    expect(main).not.toHaveAttribute('data-transition-dir');
+    expect(codeLayer).toHaveClass('mode-layer--visible');
+    expect(chatLayer).not.toHaveClass('mode-layer--visible');
+  });
+
   it('isolates view render errors inside an ErrorBoundary instead of blanking the shell', async () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     mockThrowChat.value = true;

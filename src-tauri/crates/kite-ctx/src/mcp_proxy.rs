@@ -5,8 +5,9 @@
 //! responses through [`ContextEngine`], storing originals in `ccr_store` and
 //! recording `mcp:<server>` savings telemetry in [`SavingsLedger`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -17,11 +18,14 @@ use crate::browser_cache::{
     redact_sensitive_browser_text, BrowserReadMode, BrowserSnapshotInput,
 };
 use crate::crusher::SmartCrusher;
+use crate::economy_config::derive_canonical_repo_key;
 use crate::error::{CtxError, Result};
 use crate::ledger::LedgerEventInput;
 use crate::lossless::compact_lossless;
 use crate::pipeline::{detect_content_kind, ContentKind};
+use crate::store::{now_unix_secs, ContextStore};
 use crate::tokens::{estimate_tokens, sha256_hex};
+use crate::tool_prune::McpToolFilter;
 use crate::ContextEngine;
 
 pub const DEFAULT_MCP_MIN_BYTES: usize = 1024;
@@ -42,8 +46,23 @@ pub struct McpToolCallMeta {
 #[derive(Debug, Default)]
 pub struct McpProxySessionState {
     pub pending_calls: HashMap<String, McpToolCallMeta>,
+    pub pending_tools_list_ids: HashSet<String>,
     pub seen_image_hashes: HashMap<(String, String), HashMap<String, usize>>,
     pub turn_counter: usize,
+    pub repo_key: Option<String>,
+    pub role: Option<String>,
+    pending_prune_calls: HashMap<String, (String, bool)>,
+}
+
+fn mcp_scope_target(server_name: &str) -> String {
+    let trimmed = server_name.trim();
+    if trimmed.is_empty() {
+        "mcp:stdio".to_string()
+    } else if trimmed.starts_with("mcp:") {
+        trimmed.to_string()
+    } else {
+        format!("mcp:{trimmed}")
+    }
 }
 
 impl McpProxySessionState {
@@ -51,30 +70,115 @@ impl McpProxySessionState {
         Self::default()
     }
 
-    /// Inspect an outbound stdin JSON-RPC request line and record `tools/call` metadata.
+    pub fn with_context(repo_key: Option<String>, role: Option<String>) -> Self {
+        Self {
+            repo_key: repo_key.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            role: role.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            ..Self::default()
+        }
+    }
+
+    pub fn set_context(&mut self, repo_key: Option<String>, role: Option<String>) {
+        self.repo_key = repo_key.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        self.role = role.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    }
+
+    pub fn resolved_repo_key(&self) -> String {
+        if let Some(key) = self
+            .repo_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return key.to_string();
+        }
+        if let Ok(ws) = std::env::var("KITE_WORKSPACE_PATH") {
+            let trimmed = ws.trim();
+            if !trimmed.is_empty() {
+                return derive_canonical_repo_key(Path::new(trimmed));
+            }
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            return derive_canonical_repo_key(&cwd);
+        }
+        "default".to_string()
+    }
+
+    pub fn resolved_role(&self) -> String {
+        if let Some(role) = self
+            .role
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return role.to_string();
+        }
+        for key in ["KITE_SUBAGENT_ROLE", "KITE_ROLE"] {
+            if let Ok(val) = std::env::var(key) {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_string();
+                }
+            }
+        }
+        "default".to_string()
+    }
+
+    /// Inspect an outbound stdin JSON-RPC request line and record `tools/list` IDs and `tools/call` metadata.
     pub fn observe_request_line(&mut self, line: &str) {
-        if !line.contains("\"tools/call\"") {
-            return;
+        let _ = self.observe_request_line_inner(line);
+    }
+
+    /// Inspect an outbound stdin JSON-RPC request line and immediately record live `tools/call`
+    /// usage + auto-unprune via [`McpToolFilter::on_mcp_tool_call`].
+    pub fn observe_request_line_with_store(
+        &mut self,
+        store: &ContextStore,
+        server_name: &str,
+        line: &str,
+    ) {
+        if let Some((id_key, base_name)) = self.observe_request_line_inner(line) {
+            let repo_key = self.resolved_repo_key();
+            let role = self.resolved_role();
+            let scope_target = mcp_scope_target(server_name);
+            let _ = McpToolFilter::on_mcp_tool_call(
+                store,
+                &repo_key,
+                &scope_target,
+                &role,
+                &base_name,
+                now_unix_secs(),
+            );
+            if let Some(entry) = self.pending_prune_calls.get_mut(&id_key) {
+                entry.1 = true;
+            }
+        }
+    }
+
+    fn observe_request_line_inner(&mut self, line: &str) -> Option<(String, String)> {
+        if !line.contains("\"tools/call\"") && !line.contains("\"tools/list\"") {
+            return None;
         }
         let Ok(parsed) = serde_json::from_str::<Value>(line) else {
-            return;
+            return None;
         };
-        if parsed.get("method").and_then(Value::as_str) != Some("tools/call") {
-            return;
+        let method = parsed.get("method").and_then(Value::as_str)?;
+        let id_key = jsonrpc_id_key(parsed.get("id"))?;
+        if method == "tools/list" {
+            self.pending_tools_list_ids.insert(id_key);
+            return None;
         }
-        let Some(id_key) = jsonrpc_id_key(parsed.get("id")) else {
-            return;
-        };
-        let Some(params) = parsed.get("params").and_then(Value::as_object) else {
-            return;
-        };
+        if method != "tools/call" {
+            return None;
+        }
+        let params = parsed.get("params").and_then(Value::as_object)?;
         let base_name = params
             .get("name")
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
         if base_name.is_empty() {
-            return;
+            return None;
         }
         let args = params.get("arguments").and_then(Value::as_object);
         let action = args
@@ -109,7 +213,7 @@ impl McpProxySessionState {
             .unwrap_or(false);
 
         self.pending_calls.insert(
-            id_key,
+            id_key.clone(),
             McpToolCallMeta {
                 tool_name,
                 tab_id,
@@ -118,11 +222,26 @@ impl McpProxySessionState {
                 fresh,
             },
         );
+        self.pending_prune_calls
+            .insert(id_key.clone(), (base_name.to_string(), false));
+        Some((id_key, base_name.to_string()))
     }
 
     pub fn take_call_meta(&mut self, id: Option<&Value>) -> Option<McpToolCallMeta> {
         let key = jsonrpc_id_key(id)?;
         self.pending_calls.remove(&key)
+    }
+
+    pub fn take_tools_list_id(&mut self, id: Option<&Value>) -> bool {
+        let Some(key) = jsonrpc_id_key(id) else {
+            return false;
+        };
+        self.pending_tools_list_ids.remove(&key)
+    }
+
+    fn take_prune_call_meta(&mut self, id: Option<&Value>) -> Option<(String, bool)> {
+        let key = jsonrpc_id_key(id)?;
+        self.pending_prune_calls.remove(&key)
     }
 
     /// Record `sha256` for `(session_id, tab_id)` and return `Some(first_turn)` if already seen.
@@ -283,7 +402,7 @@ pub fn compress_mcp_jsonrpc_line_stateful(
     model: &str,
 ) -> String {
     let threshold = min_bytes.max(128);
-    if !line.contains("\"result\"") || !line.contains("\"content\"") {
+    if !line.contains("\"result\"") || (!line.contains("\"content\"") && !line.contains("\"tools\"")) {
         return line.to_string();
     }
 
@@ -292,7 +411,46 @@ pub fn compress_mcp_jsonrpc_line_stateful(
         return line.to_string();
     };
 
+    if state.take_tools_list_id(parsed.get("id")) {
+        if let Some(tools_arr) = parsed
+            .get_mut("result")
+            .and_then(Value::as_object_mut)
+            .and_then(|r| r.get_mut("tools"))
+            .and_then(Value::as_array_mut)
+        {
+            let repo_key = state.resolved_repo_key();
+            let role = state.resolved_role();
+            let scope_target = mcp_scope_target(server_name);
+            let pinned = HashSet::new();
+            let _ = McpToolFilter::filter_tools_list_json(
+                engine.store(),
+                &repo_key,
+                &scope_target,
+                &role,
+                tools_arr,
+                &pinned,
+            );
+            return serde_json::to_string(&parsed).unwrap_or_else(|_| line.to_string());
+        }
+        return line.to_string();
+    }
+
     let meta = state.take_call_meta(parsed.get("id"));
+    if let Some((base_name, recorded_on_outbound)) = state.take_prune_call_meta(parsed.get("id")) {
+        if !recorded_on_outbound {
+            let repo_key = state.resolved_repo_key();
+            let role = state.resolved_role();
+            let scope_target = mcp_scope_target(server_name);
+            let _ = McpToolFilter::on_mcp_tool_call(
+                engine.store(),
+                &repo_key,
+                &scope_target,
+                &role,
+                &base_name,
+                now_unix_secs(),
+            );
+        }
+    }
     let Some(result_obj) = parsed.get_mut("result").and_then(Value::as_object_mut) else {
         return line.to_string();
     };
@@ -567,6 +725,8 @@ pub fn run_mcp_stdio_proxy(
 
     let state = Arc::new(Mutex::new(McpProxySessionState::new()));
     let stdin_state = Arc::clone(&state);
+    let stdin_store = engine.store().clone();
+    let stdin_server = server_name.to_string();
 
     // Forward stdin -> child_stdin transparently on a background thread while recording tools/call metadata.
     let stdin_forwarder = std::thread::spawn(move || {
@@ -580,7 +740,7 @@ pub fn run_mcp_stdio_proxy(
             }
             if let Ok(req_line) = std::str::from_utf8(&buf) {
                 if let Ok(mut guard) = stdin_state.lock() {
-                    guard.observe_request_line(req_line);
+                    guard.observe_request_line_with_store(&stdin_store, &stdin_server, req_line);
                 }
             }
             if writer.write_all(&buf).is_err() || writer.flush().is_err() {
@@ -881,6 +1041,112 @@ mod tests {
         assert!(snap.features.iter().any(|f| f.feature == "browser:snapshot_stub"));
         assert!(snap.features.iter().any(|f| f.feature == "browser:screenshot_dedup"));
         assert!(snap.features.iter().any(|f| f.feature == "browser:network_crush"));
+    }
+
+    #[test]
+    fn mcp_proxy_filters_settled_tools_list_and_auto_unprunes_on_tools_call() {
+        use crate::tool_prune::ToolPruneStore;
+
+        let engine = ContextEngine::open_in_memory().unwrap();
+        let prune = ToolPruneStore::new(engine.store().clone());
+        prune
+            .mark_applied("repo-proxy", "mcp:context7", "reviewer", "mcp", "rare_tool", 100)
+            .unwrap();
+        // Protected tool must never be hidden even if marked applied.
+        prune
+            .mark_applied("repo-proxy", "mcp:context7", "reviewer", "mcp", "read_file", 100)
+            .unwrap();
+
+        let mut state = McpProxySessionState::with_context(
+            Some("repo-proxy".to_string()),
+            Some("reviewer".to_string()),
+        );
+
+        let list_req1 = json!({
+            "jsonrpc": "2.0",
+            "id": 100,
+            "method": "tools/list"
+        })
+        .to_string();
+        state.observe_request_line_with_store(engine.store(), "context7", &list_req1);
+
+        let list_resp1 = json!({
+            "jsonrpc": "2.0",
+            "id": 100,
+            "result": {
+                "tools": [
+                    { "name": "read_file", "description": "Read a file" },
+                    { "name": "rare_tool", "description": "Rarely used tool" },
+                    { "name": "active_tool", "description": "Common tool" }
+                ]
+            }
+        })
+        .to_string();
+        let filtered1 = compress_mcp_jsonrpc_line_stateful(
+            &engine, &mut state, &list_resp1, "context7", 1024, "s-p", "Reviewer", "google", "gemini-4",
+        );
+        let parsed1: Value = serde_json::from_str(&filtered1).unwrap();
+        let names1: Vec<&str> = parsed1["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.get("name").and_then(Value::as_str))
+            .collect();
+        assert_eq!(names1, vec!["read_file", "active_tool"]);
+
+        // Catalog was observed into tool_prune_evidence.
+        let evidence = prune
+            .list_evidence("repo-proxy", "mcp:context7", "reviewer")
+            .unwrap();
+        assert_eq!(evidence.len(), 3);
+
+        // Live tools/call on the pruned tool auto-unprunes it.
+        let call_req = json!({
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "tools/call",
+            "params": { "name": "rare_tool", "arguments": {} }
+        })
+        .to_string();
+        state.observe_request_line_with_store(engine.store(), "context7", &call_req);
+
+        let list_req2 = json!({
+            "jsonrpc": "2.0",
+            "id": 102,
+            "method": "tools/list"
+        })
+        .to_string();
+        state.observe_request_line_with_store(engine.store(), "context7", &list_req2);
+        let filtered2 = compress_mcp_jsonrpc_line_stateful(
+            &engine,
+            &mut state,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 102,
+                "result": {
+                    "tools": [
+                        { "name": "read_file", "description": "Read a file" },
+                        { "name": "rare_tool", "description": "Rarely used tool" },
+                        { "name": "active_tool", "description": "Common tool" }
+                    ]
+                }
+            })
+            .to_string(),
+            "context7",
+            1024,
+            "s-p",
+            "Reviewer",
+            "google",
+            "gemini-4",
+        );
+        let parsed2: Value = serde_json::from_str(&filtered2).unwrap();
+        let names2: Vec<&str> = parsed2["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.get("name").and_then(Value::as_str))
+            .collect();
+        assert_eq!(names2, vec!["read_file", "rare_tool", "active_tool"]);
     }
 
     #[cfg(windows)]

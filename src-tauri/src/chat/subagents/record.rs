@@ -41,7 +41,7 @@ pub(crate) fn is_invoke_subagent_tool_name(name: &str) -> bool {
         || clean.eq_ignore_ascii_case("dispatch_subagent")
 }
 
-pub(super) fn resolve_item_clean_tool_name(item: &Value) -> (Option<String>, String) {
+pub(crate) fn resolve_item_clean_tool_name(item: &Value) -> (Option<String>, String) {
     let raw_name = item.get("toolName").and_then(Value::as_str).unwrap_or("");
     let (mut server_name, mut clean) = crate::acp::strip_mcp_prefix(raw_name, item);
     if clean.trim().is_empty() {
@@ -109,12 +109,28 @@ pub(super) fn resolve_item_clean_tool_name(item: &Value) -> (Option<String>, Str
         if clean.eq_ignore_ascii_case("call_mcp_tool") {
             if let Some(title) = item.get("title").and_then(Value::as_str) {
                 if let Some((left, right)) = title.split_once('·') {
+                    let l = left.trim();
                     let r = right.trim();
-                    if !r.is_empty() && !r.contains(' ') && !r.eq_ignore_ascii_case("Subagent") {
+                    if !l.eq_ignore_ascii_case("Subagent")
+                        && !r.is_empty()
+                        && !r.contains(' ')
+                        && !r.eq_ignore_ascii_case("Subagent")
+                    {
                         clean = r.to_string();
-                        if server_name.is_none() && !left.trim().is_empty() {
-                            server_name = Some(left.trim().to_string());
+                        if server_name.is_none() && !l.is_empty() {
+                            server_name = Some(l.to_string());
                         }
+                    }
+                } else if let Some(derived) = crate::chat::normalize::normalize_acp_tool_name(title)
+                {
+                    let (t_srv, t_clean) = crate::acp::strip_mcp_prefix(&derived, item);
+                    if server_name.is_none() {
+                        server_name = t_srv;
+                    }
+                    if !t_clean.trim().is_empty()
+                        && !t_clean.eq_ignore_ascii_case("call_mcp_tool")
+                    {
+                        clean = t_clean;
                     }
                 }
             }

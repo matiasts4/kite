@@ -26,6 +26,8 @@ function localizedStageLabel(stageId: string, fallback: string, locale: AppLocal
       return translate(subagentsCampaignsMessages, 'stageOddAndBuild', undefined, locale);
     case 'verify_and_evidence':
       return translate(subagentsCampaignsMessages, 'stageVerifyAndEvidence', undefined, locale);
+    case 'refine':
+      return translate(subagentsCampaignsMessages, 'stageRefine', undefined, locale);
     case 'settle':
       return translate(subagentsCampaignsMessages, 'stageSettle', undefined, locale);
     default:
@@ -55,15 +57,11 @@ export const CampaignPipelineStrip: React.FC<CampaignPipelineStripProps> = ({
   const snap = campaign.quotaSnapshot;
   const pauseCap = Math.max(1, campaign.quotaPolicy.weeklyPausePercent);
   const delta = snap?.deltaPercent ?? 0;
+  const fallbackMax = campaign.quotaPolicy.fallbackMaxSlicesPerCycle;
   const pctFill = snap?.fallbackActive
-    ? Math.min(
-        100,
-        Math.round(
-          ((snap?.slicesInCycle ?? 0) /
-            Math.max(1, campaign.quotaPolicy.fallbackMaxSlicesPerCycle)) *
-            100,
-        ),
-      )
+    ? fallbackMax > 0
+      ? Math.min(100, Math.round(((snap?.slicesInCycle ?? 0) / fallbackMax) * 100))
+      : 0
     : Math.min(100, Math.round((delta / pauseCap) * 100));
 
   const fillTone =
@@ -102,10 +100,14 @@ export const CampaignPipelineStrip: React.FC<CampaignPipelineStripProps> = ({
             {snap?.fallbackActive ? (
               <>
                 <strong>{t('fallbackActiveLabel')}</strong>{' '}
-                {t('fallbackSlicesUsed', {
-                  used: snap.slicesInCycle,
-                  max: campaign.quotaPolicy.fallbackMaxSlicesPerCycle,
-                })}
+                {fallbackMax > 0
+                  ? t('fallbackSlicesUsed', {
+                      used: snap.slicesInCycle,
+                      max: fallbackMax,
+                    })
+                  : t('fallbackSlicesUnlimited', {
+                      used: snap.slicesInCycle,
+                    })}
                 {snap.windowName ? ` (${snap.windowName})` : ''}
               </>
             ) : (

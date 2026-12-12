@@ -52,6 +52,8 @@ const TOOL_STATUSES: readonly SessionToolStatus[] = [
 const APPROVAL_DECISIONS: readonly SessionApprovalDecision[] = [
   'allowOnce',
   'allowForSession',
+  'allowRiskyCommandsForSession',
+  'alwaysAllow',
   'deny',
   'denyAndStop',
 ];

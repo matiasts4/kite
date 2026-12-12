@@ -60,12 +60,8 @@ describe('SidebarQuickNav', () => {
     fireEvent.click(routinesBtn);
     expect(onOpenRoutines).toHaveBeenCalledTimes(1);
 
-    const campaignsBtn = screen.getByRole('button', { name: /Campaigns/i });
-    expect(campaignsBtn).toHaveAttribute('aria-pressed', 'true');
-    expect(campaignsBtn).toHaveClass('sidebar-quick-nav__item--active');
-    expect(screen.getByTestId('quick-nav-campaigns-badge')).toHaveTextContent('4');
-    fireEvent.click(campaignsBtn);
-    expect(onOpenCampaigns).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: /Campaigns/i })).toBeNull();
+    expect(screen.queryByTestId('quick-nav-campaigns-badge')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /Templates/i }));
     expect(onOpenTemplates).toHaveBeenCalledTimes(1);
@@ -119,7 +115,7 @@ describe('SidebarQuickNav', () => {
     expect(screen.getByText('Search…')).toBeInTheDocument();
     expect(screen.getByText('Needs You')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Routines' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Campaigns' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Campaigns/i })).toBeNull();
     expect(screen.getByText('Templates')).toBeInTheDocument();
     expect(screen.getByText('Group Rooms')).toBeInTheDocument();
 
@@ -130,7 +126,7 @@ describe('SidebarQuickNav', () => {
     expect(screen.getByText('Buscar…')).toBeInTheDocument();
     expect(screen.getByText('Requiere tu atención')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Rutinas' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Campañas' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Campañas/i })).toBeNull();
     expect(screen.getByText('Plantillas')).toBeInTheDocument();
     expect(screen.getByText('Salas grupales')).toBeInTheDocument();
 

@@ -109,6 +109,7 @@ pub struct BackgroundTaskRecord {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WakeupNotice {
+    pub task_ids: Vec<String>,
     pub owner_thread_id: String,
     pub from_addr: String,
     pub body: String,
@@ -158,7 +159,12 @@ mod test_wakeup_sink {
         }
     }
 
-    pub fn try_capture(owner_thread_id: &str, from_addr: &str, body: &str) -> bool {
+    pub fn try_capture_with_tasks(
+        owner_thread_id: &str,
+        from_addr: &str,
+        body: &str,
+        task_ids: &[String],
+    ) -> bool {
         let Ok(mut map) = sinks().lock() else {
             return false;
         };
@@ -166,11 +172,17 @@ mod test_wakeup_sink {
             return false;
         };
         entries.push(WakeupNotice {
+            task_ids: task_ids.to_vec(),
             owner_thread_id: owner_thread_id.to_string(),
             from_addr: from_addr.to_string(),
             body: body.to_string(),
         });
         true
+    }
+
+    #[allow(dead_code)]
+    pub fn try_capture(owner_thread_id: &str, from_addr: &str, body: &str) -> bool {
+        try_capture_with_tasks(owner_thread_id, from_addr, body, &[])
     }
 }
 
@@ -193,10 +205,13 @@ fn normalize_thread_id(raw: &str) -> String {
 fn normalize_target_kind(raw: &str) -> Result<&'static str, String> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "thread" => Ok("thread"),
-        "subagent" => Ok("subagent"),
         "teammate" => Ok("teammate"),
         "process" => Ok("process"),
         "terminal" => Ok("terminal"),
+        "subagent" => Err(
+            "Subagents are tracked natively via kite_subagent_wait / kite_subagent_read and are not background tasks."
+                .to_string(),
+        ),
         other => Err(format!("Unsupported background task target_kind: {other}")),
     }
 }
@@ -206,12 +221,6 @@ fn normalize_target_id(kind: &str, raw: &str) -> String {
     match kind {
         "thread" | "teammate" => trimmed
             .strip_prefix("thread:")
-            .unwrap_or(trimmed)
-            .trim()
-            .to_string(),
-        "subagent" => trimmed
-            .strip_prefix("thread:")
-            .or_else(|| trimmed.strip_prefix("subagent:"))
             .unwrap_or(trimmed)
             .trim()
             .to_string(),
@@ -336,15 +345,48 @@ fn map_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BackgroundTaskRecord> {
     })
 }
 
-fn enrich_live_process_fields(rec: &mut BackgroundTaskRecord) {
-    if rec.target_kind == "process" && rec.status == "running" {
+fn query_daemon_process_info(task_id: &str, max_chars: usize) -> Option<(bool, Option<u32>, Option<String>)> {
+    if !can_inspect_live_threads() || !crate::core_daemon::is_external_daemon_owner() {
+        return None;
+    }
+    let res = crate::core_daemon::send_core_daemon_rpc(
+        "bg_task.process_info",
+        Some(json!({ "taskId": task_id, "maxChars": max_chars })),
+    )
+    .ok()?;
+    let running = res.get("running").and_then(Value::as_bool).unwrap_or(false);
+    let pid = res.get("pid").and_then(Value::as_u64).map(|p| p as u32);
+    let tail = res
+        .get("outputTail")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    Some((running, pid, tail))
+}
+
+fn enrich_live_process_fields(rec: &mut BackgroundTaskRecord) -> bool {
+    if rec.target_kind != "process" || rec.status != "running" {
+        return false;
+    }
+    if process::is_process_running(&rec.id) {
         rec.pid = process::get_process_pid(&rec.id);
         if let Some(tail) = process::read_process_tail(&rec.id, LIVE_TAIL_PREVIEW_CHARS) {
             if !tail.is_empty() {
                 rec.output_tail = Some(tail);
             }
         }
+        return true;
     }
+    if let Some((running, pid, tail)) = query_daemon_process_info(&rec.id, LIVE_TAIL_PREVIEW_CHARS) {
+        if running {
+            rec.pid = pid;
+            if tail.is_some() {
+                rec.output_tail = tail;
+            }
+            return true;
+        }
+    }
+    false
 }
 
 fn read_thread_snapshot<T, F>(thread_id: &str, hydrate_gui: bool, extract: F) -> Option<T>
@@ -397,7 +439,7 @@ fn inspect_live_target_status(
     prev_status: Option<&str>,
 ) -> Option<&'static str> {
     match target_kind {
-        "thread" | "teammate" | "subagent" => {
+        "thread" | "teammate" => {
             if !can_inspect_live_threads() {
                 return if prev_status.is_none() {
                     Some("running")
@@ -410,7 +452,9 @@ fn inspect_live_target_status(
         }
         "process" => {
             if let Some(id) = task_id {
-                if process::is_process_running(id) {
+                if process::is_process_running(id)
+                    || query_daemon_process_info(id, 0).is_some_and(|(running, _, _)| running)
+                {
                     return Some("running");
                 }
             }
@@ -681,7 +725,11 @@ pub(crate) fn register_watch_with_presence_at(
 
     tx.commit()
         .map_err(|e| format!("Failed to commit watch record: {e}"))?;
+    drop(conn);
     emit_background_tasks_updated(&clean_owner);
+    if is_terminal_status(&record.status) || record.status == "waiting" {
+        evaluate_wakeups_for_row(db_path, &record);
+    }
     Ok(record)
 }
 
@@ -869,107 +917,6 @@ fn complete_process_task_at(db_path: &Path, task_id: &str, exit_code: i32, tail_
     }
 }
 
-fn map_subagent_run_status(raw: &str) -> &'static str {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "working" | "running" => "running",
-        "waiting" => "waiting",
-        "completed" | "done" => "done",
-        "failed" | "error" => "error",
-        "killed" | "stopped" => "stopped",
-        _ => "running",
-    }
-}
-
-fn map_subagent_run_to_record(
-    owner_thread_id: &str,
-    run: &Value,
-    now: i64,
-) -> Option<BackgroundTaskRecord> {
-    let sub_id = run
-        .get("subagentId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    let child_tid = run
-        .get("childThreadId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let raw_status = run
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("running");
-    let status = map_subagent_run_status(raw_status);
-
-    let started_at = run
-        .get("startedAtUnixMs")
-        .and_then(Value::as_i64)
-        .unwrap_or(now);
-    let updated_at = run
-        .get("updatedAtUnixMs")
-        .and_then(Value::as_i64)
-        .unwrap_or(started_at);
-    let completed_at = run.get("completedAtUnixMs").and_then(Value::as_i64);
-
-    if is_terminal_status(status) {
-        let settled_at = completed_at.unwrap_or(updated_at);
-        if now.saturating_sub(settled_at) > RECENT_FINISHED_WINDOW_MS {
-            return None;
-        }
-    }
-
-    let title = run
-        .get("swarmMemberName")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            run.get("role")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        })
-        .or_else(|| {
-            run.get("typeName")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or("Subagent")
-        .to_string();
-
-    let summary = run
-        .get("latestActivity")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| truncate_tail_chars(s, SUMMARY_MAX_CHARS));
-
-    Some(BackgroundTaskRecord {
-        id: format!("subagent:{sub_id}"),
-        owner_thread_id: owner_thread_id.to_string(),
-        target_kind: "subagent".to_string(),
-        target_id: child_tid.unwrap_or(sub_id).to_string(),
-        title,
-        status: status.to_string(),
-        outlive: false,
-        wake_policy: "on_each".to_string(),
-        batch_group: None,
-        command: None,
-        cwd: None,
-        pid: None,
-        exit_code: None,
-        summary,
-        output_tail: None,
-        last_notified_status: None,
-        started_at_unix_ms: started_at,
-        updated_at_unix_ms: updated_at,
-        finished_at_unix_ms: completed_at,
-        subagent_id: Some(sub_id.to_string()),
-    })
-}
-
 fn sort_and_cap_owner_tasks(tasks: &mut Vec<BackgroundTaskRecord>) {
     tasks.sort_by(|a, b| {
         let a_rank = if is_active_status(&a.status) { 0u8 } else { 1u8 };
@@ -1003,26 +950,19 @@ pub fn list_tasks_for_owner(owner_thread_id: &str, include_subagents: bool) -> V
 pub fn list_tasks_for_owner_at(
     db_path: &Path,
     owner_thread_id: &str,
-    include_subagents: bool,
+    _include_subagents: bool,
 ) -> Value {
     let clean_owner = normalize_thread_id(owner_thread_id);
     if clean_owner.is_empty() {
         return json!({ "tasks": [], "activeCount": 0, "waitingCount": 0 });
     }
-    let runs = if include_subagents {
-        read_thread_snapshot(&clean_owner, false, |t| {
-            t.get("subagentRuns").and_then(Value::as_array).cloned()
-        })
-    } else {
-        None
-    };
-    list_tasks_for_owner_with_runs_at(db_path, &clean_owner, runs.as_deref())
+    list_tasks_for_owner_with_runs_at(db_path, &clean_owner, None)
 }
 
 pub(crate) fn list_tasks_for_owner_with_runs_at(
     db_path: &Path,
     owner_thread_id: &str,
-    subagent_runs: Option<&[Value]>,
+    _subagent_runs: Option<&[Value]>,
 ) -> Value {
     let clean_owner = normalize_thread_id(owner_thread_id);
     if clean_owner.is_empty() {
@@ -1039,6 +979,7 @@ pub(crate) fn list_tasks_for_owner_with_runs_at(
         "SELECT {SELECT_COLUMNS}
          FROM background_tasks
          WHERE owner_thread_id = ?1
+           AND target_kind != 'subagent'
          ORDER BY CASE WHEN status IN ('running', 'waiting') THEN 0 ELSE 1 END ASC,
                   updated_at_unix_ms DESC"
     );
@@ -1051,14 +992,45 @@ pub(crate) fn list_tasks_for_owner_with_runs_at(
         }
     }
 
-    let mut represented_targets: HashSet<String> = HashSet::new();
+    let live_reconcile = can_inspect_live_threads();
+    let mut stale_thread_updates: Vec<(String, &'static str, Option<String>)> = Vec::new();
+    let mut stale_process_ids: Vec<String> = Vec::new();
     let mut visible: Vec<BackgroundTaskRecord> = Vec::new();
     for mut rec in all_db_rows {
-        represented_targets.insert(rec.id.clone());
-        represented_targets.insert(rec.target_id.clone());
-        if let Some(ref sid) = rec.subagent_id {
-            represented_targets.insert(sid.clone());
+        if rec.target_kind == "process" && rec.status == "running" {
+            let alive = enrich_live_process_fields(&mut rec);
+            // Allow a short grace period right after DB insert before managed_processes registers the child.
+            if !alive && live_reconcile && now.saturating_sub(rec.started_at_unix_ms) >= 5_000 {
+                rec.status = "stopped".to_string();
+                rec.summary = rec
+                    .summary
+                    .take()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| Some("Process is no longer running".to_string()));
+                rec.finished_at_unix_ms = rec.finished_at_unix_ms.or(Some(now));
+                rec.updated_at_unix_ms = now;
+                stale_process_ids.push(rec.id.clone());
+            }
+        } else if matches!(rec.target_kind.as_str(), "thread" | "teammate")
+            && is_active_status(&rec.status)
+            && live_reconcile
+        {
+            let (presence, _) = crate::dispatch_wire::protocol::thread_presence(&rec.target_id);
+            if let Some(next_status) = presence_to_watch_status(presence, Some(&rec.status)) {
+                if next_status != rec.status {
+                    let next_summary = extract_thread_summary_snippet(&rec.target_id, presence)
+                        .or_else(|| rec.summary.clone());
+                    rec.status = next_status.to_string();
+                    rec.summary = next_summary.clone();
+                    rec.updated_at_unix_ms = now;
+                    if is_terminal_status(next_status) {
+                        rec.finished_at_unix_ms = rec.finished_at_unix_ms.or(Some(now));
+                    }
+                    stale_thread_updates.push((rec.id.clone(), next_status, next_summary));
+                }
+            }
         }
+
         let include = if is_active_status(&rec.status) {
             true
         } else {
@@ -1066,34 +1038,33 @@ pub(crate) fn list_tasks_for_owner_with_runs_at(
             settled_at >= cutoff
         };
         if include {
-            enrich_live_process_fields(&mut rec);
             visible.push(rec);
         }
     }
 
-    if let Some(runs) = subagent_runs {
-        for run in runs {
-            let sub_id = run
-                .get("subagentId")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            let child_tid = run
-                .get("childThreadId")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            if (!sub_id.is_empty() && represented_targets.contains(sub_id))
-                || (!child_tid.is_empty() && represented_targets.contains(child_tid))
-                || (!sub_id.is_empty()
-                    && represented_targets.contains(&format!("subagent:{sub_id}")))
-            {
-                continue;
-            }
-            if let Some(mapped) = map_subagent_run_to_record(&clean_owner, run, now) {
-                visible.push(mapped);
-            }
-        }
+    for stale_id in stale_process_ids {
+        let _ = conn.execute(
+            "UPDATE background_tasks
+             SET status = 'stopped',
+                 summary = COALESCE(NULLIF(TRIM(summary), ''), 'Process is no longer running'),
+                 last_notified_status = COALESCE(last_notified_status, 'stopped'),
+                 updated_at_unix_ms = ?2,
+                 finished_at_unix_ms = COALESCE(finished_at_unix_ms, ?2)
+             WHERE id = ?1 AND status = 'running'",
+            params![stale_id, now],
+        );
+    }
+    for (task_id, next_status, next_summary) in stale_thread_updates {
+        let next_finished = is_terminal_status(next_status).then_some(now);
+        let _ = conn.execute(
+            "UPDATE background_tasks
+             SET status = ?2,
+                 summary = COALESCE(?3, summary),
+                 updated_at_unix_ms = ?4,
+                 finished_at_unix_ms = COALESCE(finished_at_unix_ms, ?5)
+             WHERE id = ?1",
+            params![task_id, next_status, next_summary, now, next_finished],
+        );
     }
 
     sort_and_cap_owner_tasks(&mut visible);
@@ -1116,6 +1087,7 @@ pub fn list_all_tasks_at(db_path: &Path, limit: usize) -> Value {
     let sql = format!(
         "SELECT {SELECT_COLUMNS}
          FROM background_tasks
+         WHERE target_kind != 'subagent'
          ORDER BY CASE WHEN status IN ('running', 'waiting') THEN 0 ELSE 1 END ASC,
                   updated_at_unix_ms DESC
          LIMIT ?1"
@@ -1124,7 +1096,7 @@ pub fn list_all_tasks_at(db_path: &Path, limit: usize) -> Value {
     if let Ok(mut stmt) = conn.prepare(&sql) {
         if let Ok(mapped) = stmt.query_map(params![effective_limit as i64], map_row) {
             for mut rec in mapped.flatten() {
-                enrich_live_process_fields(&mut rec);
+                let _ = enrich_live_process_fields(&mut rec);
                 rows.push(rec);
             }
         }
@@ -1174,81 +1146,6 @@ fn find_task_in_conn(
     }
 }
 
-fn find_subagent_run_for_owner(
-    owner_thread_id: &str,
-    task_id_or_target: &str,
-) -> Option<(String, Value)> {
-    let clean_owner = normalize_thread_id(owner_thread_id);
-    if clean_owner.is_empty() {
-        return None;
-    }
-    let raw = task_id_or_target.trim();
-    let stripped = raw
-        .strip_prefix("subagent:")
-        .or_else(|| raw.strip_prefix("thread:"))
-        .unwrap_or(raw)
-        .trim();
-    if stripped.is_empty() {
-        return None;
-    }
-
-    let runs = read_thread_snapshot(&clean_owner, true, |t| {
-        t.get("subagentRuns").and_then(Value::as_array).cloned()
-    })?;
-    let matched = runs.into_iter().find(|r| {
-        r.get("subagentId").and_then(Value::as_str) == Some(stripped)
-            || r.get("childThreadId").and_then(Value::as_str) == Some(stripped)
-            || r.get("parentToolCallId").and_then(Value::as_str) == Some(stripped)
-            || r.get("subagentId").and_then(Value::as_str) == Some(raw)
-            || r.get("childThreadId").and_then(Value::as_str) == Some(raw)
-    })?;
-    let sub_id = matched
-        .get("subagentId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(stripped)
-        .to_string();
-    Some((sub_id, matched))
-}
-
-fn read_subagent_detail_text(owner_thread_id: &str, subagent_id: &str) -> String {
-    let Some(detail) = crate::chat::subagents::build_subagent_detail(owner_thread_id, subagent_id)
-    else {
-        return String::new();
-    };
-    let items_text: Vec<String> = detail
-        .get("items")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| {
-                    let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
-                    if matches!(kind, "assistant" | "error") {
-                        item.get("text")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string)
-                    } else {
-                        None
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    if !items_text.is_empty() {
-        return items_text.join("\n");
-    }
-    detail
-        .get("latestActivity")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("")
-        .to_string()
-}
-
 pub fn read_task_detail(
     task_id_or_target: &str,
     owner_thread_id: Option<&str>,
@@ -1275,26 +1172,18 @@ pub fn read_task_detail_at(
     };
     let conn = open_db_at(db_path)?;
 
-    let mut rec = if let Some(found) = find_task_in_conn(&conn, task_id_or_target, owner_thread_id) {
-        found
-    } else if let Some(owner) = owner_thread_id
-        .map(normalize_thread_id)
-        .filter(|s| !s.is_empty())
-    {
-        let Some((_, run)) = find_subagent_run_for_owner(&owner, task_id_or_target) else {
-            return Err(format!("Background task '{task_id_or_target}' not found"));
-        };
-        map_subagent_run_to_record(&owner, &run, now_unix_ms())
-            .ok_or_else(|| format!("Background task '{task_id_or_target}' not found"))?
-    } else {
-        return Err(format!("Background task '{task_id_or_target}' not found"));
-    };
+    let mut rec = find_task_in_conn(&conn, task_id_or_target, owner_thread_id)
+        .filter(|r| r.target_kind != "subagent")
+        .ok_or_else(|| format!("Background task '{task_id_or_target}' not found"))?;
 
-    enrich_live_process_fields(&mut rec);
+    let _ = enrich_live_process_fields(&mut rec);
 
     let raw_output = match rec.target_kind.as_str() {
         "process" => process::read_process_tail(&rec.id, effective_max)
             .filter(|s| !s.is_empty())
+            .or_else(|| {
+                query_daemon_process_info(&rec.id, effective_max).and_then(|(_, _, tail)| tail)
+            })
             .or_else(|| rec.summary.clone())
             .unwrap_or_default(),
         "terminal" => {
@@ -1309,13 +1198,9 @@ pub fn read_task_detail_at(
                 rec.summary.clone().unwrap_or_default()
             }
         }
-        "thread" | "teammate" | "subagent" => {
-            let is_transcript_only_subagent = rec.target_kind == "subagent"
-                && rec.subagent_id.as_deref() == Some(rec.target_id.as_str());
+        "thread" | "teammate" => {
             let live_or_final = if !can_inspect_live_threads() {
                 String::new()
-            } else if is_transcript_only_subagent {
-                read_subagent_detail_text(&rec.owner_thread_id, &rec.target_id)
             } else {
                 let mut port = crate::dispatch_wire::protocol::LivePort;
                 port.read_final_response(Family::Thread, &rec.target_id)
@@ -1397,22 +1282,22 @@ pub fn stop_task_at(
 
         match rec.target_kind.as_str() {
             "process" => {
-                let _ = process::stop_managed_process(&rec.id);
+                let stopped_local = process::stop_managed_process(&rec.id).unwrap_or(false);
+                if !stopped_local
+                    && can_inspect_live_threads()
+                    && crate::core_daemon::is_external_daemon_owner()
+                {
+                    let _ = crate::core_daemon::send_core_daemon_rpc(
+                        "bg_task.stop",
+                        Some(json!({ "taskId": rec.id })),
+                    );
+                }
             }
             "terminal" => {
                 if can_inspect_live_threads() {
                     let _ = crate::terminal::terminate_terminal_sync(json!({
                         "sessionId": rec.target_id,
                     }));
-                }
-            }
-            "subagent" => {
-                if can_inspect_live_threads() {
-                    let sub_target = rec.subagent_id.as_deref().unwrap_or(&rec.target_id);
-                    let _ = crate::chat::subagents::cancel_subagent_thread(
-                        &rec.owner_thread_id,
-                        sub_target,
-                    );
                 }
             }
             "thread" | "teammate" => {
@@ -1431,29 +1316,6 @@ pub fn stop_task_at(
         }));
     }
     drop(conn);
-
-    if let Some(owner) = owner_thread_id
-        .map(normalize_thread_id)
-        .filter(|s| !s.is_empty())
-    {
-        if let Some((sub_id, run)) = find_subagent_run_for_owner(&owner, task_id_or_target) {
-            let _ = crate::chat::subagents::cancel_subagent_thread(&owner, &sub_id)?;
-            emit_background_tasks_updated(&owner);
-            let target_id = run
-                .get("childThreadId")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&sub_id);
-            return Ok(json!({
-                "ok": true,
-                "stopped": true,
-                "targetKind": "subagent",
-                "targetId": target_id,
-                "subagentId": sub_id,
-            }));
-        }
-    }
 
     Err(format!("Background task '{task_id_or_target}' not found"))
 }
@@ -1538,6 +1400,7 @@ pub fn unwatch_task_at(
 
     tx.commit()
         .map_err(|e| format!("Failed to commit unwatch tx: {e}"))?;
+    drop(conn);
 
     for owner_id in affected_owners {
         emit_background_tasks_updated(&owner_id);
@@ -1562,6 +1425,7 @@ pub fn clear_completed_tasks_at(db_path: &Path, owner_thread_id: &str) -> Result
             params![clean_owner],
         )
         .map_err(|e| format!("Failed to clear completed tasks: {e}"))?;
+    drop(conn);
     if deleted > 0 {
         emit_background_tasks_updated(&clean_owner);
     }
@@ -1642,6 +1506,9 @@ fn extract_thread_summary_snippet(thread_id: &str, state: PresenceState) -> Opti
 }
 
 pub fn on_thread_state_changed(target_thread_id: &str) {
+    if !can_inspect_live_threads() {
+        return;
+    }
     on_thread_state_changed_at(&crate::persist::db_path(), target_thread_id);
 }
 
@@ -1651,23 +1518,39 @@ pub fn on_thread_state_changed_at(db_path: &Path, target_thread_id: &str) {
         return;
     }
 
-    let has_watches = open_db_at(db_path)
+    let (has_target_watches, has_pending_owner_wakeups) = open_db_at(db_path)
         .and_then(|conn| {
-            conn.query_row(
-                "SELECT EXISTS(
-                    SELECT 1 FROM background_tasks
-                    WHERE target_kind IN ('thread', 'teammate', 'subagent')
-                      AND target_id = ?1
-                )",
-                params![clean_tid],
-                |row| row.get::<_, i64>(0),
-            )
-            .map(|v| v != 0)
-            .map_err(|e| e.to_string())
+            let target_watch = conn
+                .query_row(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM background_tasks
+                        WHERE target_kind IN ('thread', 'teammate')
+                          AND target_id = ?1
+                    )",
+                    params![clean_tid],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map(|v| v != 0)
+                .map_err(|e| e.to_string())?;
+            let pending_owner = conn
+                .query_row(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM background_tasks
+                        WHERE owner_thread_id = ?1
+                          AND wake_policy != 'none'
+                          AND status IN ('done', 'stopped', 'error', 'waiting')
+                          AND (last_notified_status IS NULL OR last_notified_status != status)
+                    )",
+                    params![clean_tid],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map(|v| v != 0)
+                .map_err(|e| e.to_string())?;
+            Ok((target_watch, pending_owner))
         })
-        .unwrap_or(false);
+        .unwrap_or((false, false));
 
-    if !has_watches {
+    if !has_target_watches && !has_pending_owner_wakeups {
         return;
     }
 
@@ -1676,13 +1559,19 @@ pub fn on_thread_state_changed_at(db_path: &Path, target_thread_id: &str) {
     } else {
         (PresenceState::Done, None)
     };
-    let summary_snippet = if can_inspect_live_threads() {
-        extract_thread_summary_snippet(&clean_tid, presence)
-    } else {
-        None
-    };
 
-    on_thread_presence_changed_at(db_path, &clean_tid, presence, summary_snippet.as_deref());
+    if has_target_watches {
+        let summary_snippet = if can_inspect_live_threads() {
+            extract_thread_summary_snippet(&clean_tid, presence)
+        } else {
+            None
+        };
+        on_thread_presence_changed_at(db_path, &clean_tid, presence, summary_snippet.as_deref());
+    }
+
+    if has_pending_owner_wakeups && !matches!(presence, PresenceState::Blocked | PresenceState::Gone) {
+        flush_pending_owner_wakeups_at(db_path, &clean_tid);
+    }
 }
 
 pub(crate) fn on_thread_presence_changed_at(
@@ -1706,7 +1595,7 @@ pub(crate) fn on_thread_presence_changed_at(
         let sql = format!(
             "SELECT {SELECT_COLUMNS}
              FROM background_tasks
-             WHERE target_kind IN ('thread', 'teammate', 'subagent')
+             WHERE target_kind IN ('thread', 'teammate')
                AND target_id = ?1"
         );
         let rows: Vec<BackgroundTaskRecord> = {
@@ -1951,6 +1840,7 @@ fn build_single_wakeup(row: &BackgroundTaskRecord) -> WakeupNotice {
         }
     }
     WakeupNotice {
+        task_ids: vec![row.id.clone()],
         owner_thread_id: row.owner_thread_id.clone(),
         from_addr,
         body: lines.join("\n"),
@@ -2001,6 +1891,7 @@ fn build_batch_wakeup(
     }
     let body = truncate_tail_chars(&lines.join("\n"), BATCH_DIGEST_MAX_CHARS);
     WakeupNotice {
+        task_ids: siblings.iter().map(|s| s.id.clone()).collect(),
         owner_thread_id: owner_thread_id.to_string(),
         from_addr,
         body,
@@ -2072,7 +1963,10 @@ pub fn evaluate_wakeup_at(
         mapped.flatten().collect()
     };
 
-    if siblings.iter().any(|s| s.status == "running") {
+    if siblings
+        .iter()
+        .any(|s| matches!(s.status.as_str(), "running" | "waiting"))
+    {
         return Ok(None);
     }
 
@@ -2082,7 +1976,7 @@ pub fn evaluate_wakeup_at(
          WHERE owner_thread_id = ?1
            AND wake_policy = 'on_all'
            AND batch_group IS ?2
-           AND status != 'running'",
+           AND status NOT IN ('running', 'waiting')",
         params![current.owner_thread_id, current.batch_group],
     )
     .map_err(|e| format!("Failed to mark batch siblings notified: {e}"))?;
@@ -2097,29 +1991,101 @@ pub fn evaluate_wakeup_at(
     )))
 }
 
-fn evaluate_wakeups_for_row(db_path: &Path, row: &BackgroundTaskRecord) {
-    if let Ok(Some(notice)) = evaluate_wakeup_at(db_path, row) {
-        deliver_reactive_wakeup(&notice.owner_thread_id, &notice.from_addr, &notice.body);
+pub fn revert_notified_status_at(db_path: &Path, task_ids: &[String]) {
+    if task_ids.is_empty() {
+        return;
+    }
+    let Ok(mut conn) = open_db_at(db_path) else {
+        return;
+    };
+    let Ok(tx) = conn.transaction_with_behavior(TransactionBehavior::Immediate) else {
+        return;
+    };
+    for id in task_ids {
+        let clean = id.trim();
+        if clean.is_empty() {
+            continue;
+        }
+        let _ = tx.execute(
+            "UPDATE background_tasks SET last_notified_status = NULL WHERE id = ?1",
+            params![clean],
+        );
+    }
+    let _ = tx.commit();
+}
+
+pub fn flush_pending_owner_wakeups_at(db_path: &Path, owner_thread_id: &str) {
+    let clean_owner = normalize_thread_id(owner_thread_id);
+    if clean_owner.is_empty() {
+        return;
+    }
+    let pending: Vec<BackgroundTaskRecord> = {
+        let Ok(conn) = open_db_at(db_path) else {
+            return;
+        };
+        let sql = format!(
+            "SELECT {SELECT_COLUMNS}
+             FROM background_tasks
+             WHERE owner_thread_id = ?1
+               AND wake_policy != 'none'
+               AND status IN ('done', 'stopped', 'error', 'waiting')
+               AND (last_notified_status IS NULL OR last_notified_status != status)
+             ORDER BY updated_at_unix_ms ASC, id ASC"
+        );
+        let Ok(mut stmt) = conn.prepare(&sql) else {
+            return;
+        };
+        let Ok(rows) = stmt.query_map(params![clean_owner], map_row) else {
+            return;
+        };
+        rows.flatten().collect()
+    };
+    for row in &pending {
+        evaluate_wakeups_for_row(db_path, row);
     }
 }
 
-pub fn deliver_reactive_wakeup(owner_thread_id: &str, from_addr: &str, body: &str) {
-    let clean_owner = normalize_thread_id(owner_thread_id);
-    if clean_owner.is_empty() || body.trim().is_empty() {
+pub(crate) fn receipt_delivery_failed(receipt: &crate::dispatch::types::Receipt) -> bool {
+    use crate::dispatch::types::ReceiptStatus;
+    !matches!(
+        receipt.status,
+        ReceiptStatus::Queued | ReceiptStatus::Submitted | ReceiptStatus::Settled
+    ) || receipt.error.is_some()
+}
+
+fn evaluate_wakeups_for_row(db_path: &Path, row: &BackgroundTaskRecord) {
+    if let Ok(Some(notice)) = evaluate_wakeup_at(db_path, row) {
+        deliver_reactive_wakeup_at(db_path, &notice);
+    }
+}
+
+pub fn deliver_reactive_wakeup_at(db_path: &Path, notice: &WakeupNotice) {
+    let clean_owner = normalize_thread_id(&notice.owner_thread_id);
+    if clean_owner.is_empty() || notice.body.trim().is_empty() {
         return;
     }
     #[cfg(test)]
-    if test_wakeup_sink::try_capture(&clean_owner, from_addr, body) {
+    if test_wakeup_sink::try_capture_with_tasks(
+        &clean_owner,
+        &notice.from_addr,
+        &notice.body,
+        &notice.task_ids,
+    ) {
         return;
     }
-    if cfg!(test) && !crate::persist::stores_initialized() {
+    if !can_inspect_live_threads() {
         return;
     }
 
-    let from_owned = from_addr.to_string();
-    let body_owned = body.to_string();
+    let db_path_owned = db_path.to_path_buf();
+    let task_ids = notice.task_ids.clone();
+    let from_owned = notice.from_addr.clone();
+    let body_owned = notice.body.clone();
     std::thread::spawn(move || {
         if crate::dispatch_wire::protocol::STOP.load(std::sync::atomic::Ordering::SeqCst) {
+            if !task_ids.is_empty() {
+                revert_notified_status_at(&db_path_owned, &task_ids);
+            }
             return;
         }
         if crate::dispatch_wire::protocol::is_thread_killed(&clean_owner) {
@@ -2127,32 +2093,52 @@ pub fn deliver_reactive_wakeup(owner_thread_id: &str, from_addr: &str, body: &st
         }
         let owner_addr = format!("thread:{clean_owner}");
         let now_ms = crate::dispatch_wire::protocol::now_ms();
-        let Ok(mut svc) = crate::dispatch_wire::protocol::service().lock() else {
-            return;
+        let should_revert = {
+            let Ok(mut svc) = crate::dispatch_wire::protocol::service().lock() else {
+                if !task_ids.is_empty() {
+                    revert_notified_status_at(&db_path_owned, &task_ids);
+                }
+                return;
+            };
+            if !crate::dispatch_wire::protocol::guard_online(&svc) {
+                true
+            } else {
+                crate::dispatch_wire::protocol::prepare(&mut svc, &owner_addr, None);
+                let receipt = svc.send(crate::dispatch::policy::types::SendInput {
+                    id: format!("bgwatch:{}:{}:{}", clean_owner, now_ms, uuid::Uuid::new_v4()),
+                    address: owner_addr,
+                    body: body_owned,
+                    caller: Caller::Agent,
+                    force: false,
+                    allow_queue: true,
+                    only_ready: false,
+                    wrap: Some(true),
+                    from: from_owned,
+                    mounted: false,
+                    source: None,
+                    label: Some("background-task-wakeup".to_string()),
+                    now_ms,
+                    profile_id: None,
+                    system: true,
+                    presentation_emitted: false,
+                });
+                receipt_delivery_failed(&receipt)
+            }
         };
-        if !crate::dispatch_wire::protocol::guard_online(&svc) {
-            return;
+        if should_revert && !task_ids.is_empty() {
+            revert_notified_status_at(&db_path_owned, &task_ids);
         }
-        crate::dispatch_wire::protocol::prepare(&mut svc, &owner_addr, None);
-        let _receipt = svc.send(crate::dispatch::policy::types::SendInput {
-            id: format!("bgwatch:{}:{}:{}", clean_owner, now_ms, uuid::Uuid::new_v4()),
-            address: owner_addr,
-            body: body_owned,
-            caller: Caller::Agent,
-            force: false,
-            allow_queue: true,
-            only_ready: false,
-            wrap: Some(true),
-            from: from_owned,
-            mounted: false,
-            source: None,
-            label: Some("background-task-wakeup".to_string()),
-            now_ms,
-            profile_id: None,
-            system: true,
-            presentation_emitted: false,
-        });
     });
+}
+
+pub fn deliver_reactive_wakeup(owner_thread_id: &str, from_addr: &str, body: &str) {
+    let notice = WakeupNotice {
+        task_ids: Vec::new(),
+        owner_thread_id: owner_thread_id.to_string(),
+        from_addr: from_addr.to_string(),
+        body: body.to_string(),
+    };
+    deliver_reactive_wakeup_at(&crate::persist::db_path(), &notice);
 }
 
 pub fn reconcile_on_startup() {
@@ -2164,6 +2150,11 @@ pub fn reconcile_on_startup_at(db_path: &Path) {
     let Ok(conn) = open_db_at(db_path) else {
         return;
     };
+
+    let _ = conn.execute(
+        "DELETE FROM background_tasks WHERE target_kind = 'subagent'",
+        [],
+    );
 
     let _ = conn.execute(
         "UPDATE background_tasks
@@ -2181,7 +2172,7 @@ pub fn reconcile_on_startup_at(db_path: &Path) {
         let Ok(mut stmt) = conn.prepare(
             "SELECT DISTINCT target_id
              FROM background_tasks
-             WHERE target_kind IN ('thread', 'teammate', 'subagent')
+             WHERE target_kind IN ('thread', 'teammate')
                AND status IN ('running', 'waiting')",
         ) else {
             return;

@@ -3,6 +3,7 @@ import {
   browserMarketplacePanelsMessages,
   type BrowserMarketplacePanelsMessageKey,
 } from '../../../lib/i18n/messages/browserMarketplacePanels';
+import { FALLBACK_AGENT_TEMPLATES } from './agentTemplatesCatalog';
 
 export interface SpecialistAgentPreset {
   id: string;
@@ -55,9 +56,9 @@ export const SPECIALIST_AGENT_PRESETS: SpecialistAgentPreset[] = [
     name: 'Atlas',
     roleBadge: 'Backend & Systems',
     engine: 'codex',
-    summary: 'Rust, Tauri IPC commands, state persistence, concurrency, and performance.',
+    summary: 'Rust, IPC contracts and service APIs, state persistence, concurrency, and performance.',
     brief:
-      'Own Rust backend modules, Tauri IPC commands, file persistence, and process management.\n\n## Execution Standards\n- Write safe, idiomatic Rust with clear error handling and no panics on user input.\n- Keep IPC contracts deterministic and backwards-compatible.\n- Validate concurrency, locks, and resource cleanup.',
+      'Own Rust backend modules, IPC contracts and service APIs, file persistence, and process management.\n\n## Execution Standards\n- Write safe, idiomatic Rust with clear error handling and no panics on user input.\n- Keep IPC contracts deterministic and backwards-compatible.\n- Validate concurrency, locks, and resource cleanup.',
   },
   {
     id: 'release',
@@ -70,28 +71,28 @@ export const SPECIALIST_AGENT_PRESETS: SpecialistAgentPreset[] = [
   },
 ];
 
-export const RECOMMENDED_SPECIALIST_TEMPLATES: SpecialistAgentPreset[] = [
-  {
-    id: 'ship-guard',
-    name: 'Ship Guard',
-    roleBadge: 'Release & Clean-Room Gate',
-    engine: 'antigravity',
-    summary:
-      'Slices dirty trees into Conventional Commits, runs active repo checks, and blocks leaks before push.',
-    brief:
-      "Prepare safe, reviewable Conventional Commit slices, run the active repository's real verification checks, and enforce repository hygiene before any commit or push.",
-  },
-  {
-    id: 'discovery-architect',
-    name: 'Discovery Architect',
-    roleBadge: 'Discovery & Planning',
-    engine: 'antigravity',
-    summary:
-      'Researches features and architecture, drafts clean-room specs, and launches orchestrator threads.',
-    brief:
-      'Investigate product capabilities, codebase architecture, and docs; produce clean-room specifications aligned with the active workspace; and launch orchestrator threads when requested.',
-  },
-];
+const RECOMMENDED_TEMPLATE_IDS = [
+  'ship-guard',
+  'discovery-architect',
+  'product-owner',
+  'evolution-architect',
+] as const;
+
+export const RECOMMENDED_SPECIALIST_TEMPLATES: SpecialistAgentPreset[] =
+  RECOMMENDED_TEMPLATE_IDS.flatMap((id) => {
+    const tpl = FALLBACK_AGENT_TEMPLATES.find((entry) => entry.id === id);
+    if (!tpl) return [];
+    return [
+      {
+        id: tpl.id,
+        name: tpl.name,
+        roleBadge: tpl.roleBadge,
+        engine: tpl.engine,
+        summary: tpl.summary,
+        brief: tpl.brief,
+      },
+    ];
+  });
 
 const PRESET_MESSAGE_KEYS: Record<
   string,

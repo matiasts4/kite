@@ -2,6 +2,7 @@
 import type { ChatItem, SubagentRun } from '../../../types';
 import { resetAppLocaleForTests } from '../../../lib/i18n/core';
 import {
+  dedupeSubagentItems,
   dedupeSubagentRuns,
   extractStartedChildThreadId,
   humanizeActivityText,
@@ -366,5 +367,153 @@ describe('dedupeSubagentRuns and matchSubagentRun parallel collision recovery', 
     );
     expect(structuredReportToMarkdown(report, 'en')).toContain('**Findings (2)**');
     expect(structuredReportToMarkdown(report, 'es')).toContain('**Hallazgos (2)**');
+  });
+
+  it('collapses non-consecutive provider twin subagent items in groupTranscriptRows and prefers live call_* metadata', () => {
+    const fallbackSentinel: ChatItem = {
+      id: 't_run1_547',
+      kind: 'tool',
+      toolName: 'call_mcp_tool',
+      toolKind: 'subagent',
+      title: 'Subagent · sentinel',
+      text: 'started thread:25f7e582-d919-4392-b51b-a9aaf4b3df03',
+      detail: '',
+      status: 'running',
+      streaming: true,
+      exitCode: null,
+      createdAtUnixMs: 1_000,
+      attachments: [],
+      subagentMeta: {
+        subagentId: '25f7e582-d919-4392-b51b-a9aaf4b3df03',
+        childThreadId: '25f7e582-d919-4392-b51b-a9aaf4b3df03',
+        action: 'spawn',
+        role: 'sentinel',
+        status: 'running',
+        stepCount: 5,
+      },
+    };
+    const interleavedManageTask: ChatItem = {
+      id: 'call_12384989908638356285',
+      kind: 'tool',
+      toolName: 'manage_task',
+      toolKind: 'other',
+      title: 'Run manage_task',
+      text: '',
+      detail: '',
+      status: 'completed',
+      streaming: false,
+      exitCode: 0,
+      createdAtUnixMs: 1_450,
+      attachments: [],
+    };
+    const liveSentinel: ChatItem = {
+      id: 'call_12384989908638358512',
+      kind: 'tool',
+      toolName: 'call_mcp_tool',
+      toolKind: 'subagent',
+      title: 'MCP Tool kite_subagent_run',
+      text: 'started thread:25f7e582-d919-4392-b51b-a9aaf4b3df03',
+      detail: 'Audit Wave 2',
+      status: 'running',
+      streaming: true,
+      exitCode: null,
+      createdAtUnixMs: 1_470,
+      attachments: [],
+      subagentMeta: {
+        subagentId: '25f7e582-d919-4392-b51b-a9aaf4b3df03',
+        childThreadId: '25f7e582-d919-4392-b51b-a9aaf4b3df03',
+        action: 'spawn',
+        role: 'sentinel',
+        model: 'gemini-4-neon',
+        prompt: 'Audit Wave 2',
+        status: 'running',
+        stepCount: 60,
+        latestActivity: 'Checking config_sync.rs',
+      },
+    };
+
+    const rows = groupTranscriptRows([fallbackSentinel, interleavedManageTask, liveSentinel]);
+    const subagentRows = rows.filter(
+      (r) =>
+        r.kind === 'subagentGroup' ||
+        (r.kind === 'item' && (r.item.toolKind === 'subagent' || Boolean(r.item.subagentMeta))),
+    );
+    expect(subagentRows).toHaveLength(1);
+    expect(subagentRows[0]?.kind).toBe('item');
+    if (subagentRows[0]?.kind === 'item') {
+      expect(subagentRows[0].item.id).toBe('call_12384989908638358512');
+      expect(subagentRows[0].item.createdAtUnixMs).toBe(1_000);
+      expect(subagentRows[0].item.subagentMeta?.model).toBe('gemini-4-neon');
+      expect(subagentRows[0].item.subagentMeta?.stepCount).toBe(60);
+    }
+  });
+
+  it('dedupes unbacked t_* and call_* provider twin items and runs within the twin window', () => {
+    const unbackedFallback: ChatItem = {
+      id: 't_run1_10',
+      kind: 'tool',
+      toolKind: 'subagent',
+      toolName: 'call_mcp_tool',
+      title: 'Subagent · backend',
+      text: '',
+      detail: '',
+      status: 'running',
+      streaming: true,
+      exitCode: null,
+      createdAtUnixMs: 5_000,
+      attachments: [],
+      subagentMeta: {
+        subagentId: 't_run1_10',
+        action: 'spawn',
+        role: 'backend',
+        prompt: 'Implement remote sync',
+        status: 'running',
+        stepCount: 0,
+      },
+    };
+    const unbackedLive: ChatItem = {
+      ...unbackedFallback,
+      id: 'call_999111222',
+      createdAtUnixMs: 5_400,
+      subagentMeta: {
+        ...unbackedFallback.subagentMeta!,
+        subagentId: 'call_999111222',
+        model: 'gemini-4-hydrogen',
+      },
+    };
+    const dedupedItems = dedupeSubagentItems([unbackedFallback, unbackedLive]);
+    expect(dedupedItems).toHaveLength(1);
+    expect(dedupedItems[0]?.id).toBe('call_999111222');
+    expect(dedupedItems[0]?.subagentMeta?.model).toBe('gemini-4-hydrogen');
+
+    const dedupedRuns = dedupeSubagentRuns([
+      {
+        subagentId: 't_run1_10',
+        parentThreadId: 'p1',
+        parentToolCallId: 't_run1_10',
+        role: 'backend',
+        prompt: 'Implement remote sync',
+        status: 'running',
+        stepCount: 0,
+        items: [],
+        startedAtUnixMs: 5_000,
+        updatedAtUnixMs: 5_000,
+      },
+      {
+        subagentId: 'call_999111222',
+        parentThreadId: 'p1',
+        parentToolCallId: 'call_999111222',
+        role: 'backend',
+        prompt: 'Implement remote sync',
+        model: 'gemini-4-hydrogen',
+        status: 'running',
+        stepCount: 0,
+        items: [],
+        startedAtUnixMs: 5_400,
+        updatedAtUnixMs: 5_400,
+      },
+    ]);
+    expect(dedupedRuns).toHaveLength(1);
+    expect(dedupedRuns[0]?.model).toBe('gemini-4-hydrogen');
   });
 });

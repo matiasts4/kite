@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import {
   ArrowDown,
   Check,
+  CheckCheck,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -21,7 +22,7 @@ import {
 import { tweens } from '../../../motion/standard/tokens';
 import { UnifiedDiffView } from './UnifiedDiffView';
 import type { ApprovalPlacement } from './approvalPlacement';
-import type { ApprovalRequest } from './types';
+import type { ApprovalRequest, ChatMode } from './types';
 import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
 import { chatViewCoreMessages } from '../../../lib/i18n/messages/chatViewCore';
 import './styles/chat-approval.css';
@@ -34,10 +35,17 @@ const RISK_LABEL_KEYS = {
   unknown: 'riskApprovalNeeded',
 } as const;
 
-export type ApprovalDecision = 'allowOnce' | 'allowForSession' | 'alwaysAllow' | 'deny' | 'denyAndStop';
+export type ApprovalDecision =
+  | 'allowOnce'
+  | 'allowForSession'
+  | 'allowRiskyCommandsForSession'
+  | 'alwaysAllow'
+  | 'deny'
+  | 'denyAndStop';
 
 export interface ChatApprovalCardProps {
   approval: ApprovalRequest;
+  threadMode?: ChatMode;
   busy?: boolean;
   disabled?: boolean;
   allowLabel?: string;
@@ -85,6 +93,7 @@ function summarizeDetailPreview(detail: string, isDiff: boolean, locale: AppLoca
 
 export const ChatApprovalCard: React.FC<ChatApprovalCardProps> = ({
   approval,
+  threadMode,
   busy = false,
   disabled = false,
   allowLabel,
@@ -102,6 +111,10 @@ export const ChatApprovalCard: React.FC<ChatApprovalCardProps> = ({
     [approval.sensitiveGate],
   );
   const isSensitive = sensitiveModules.length > 0;
+  const canAllowAllRiskyCommands =
+    isSensitive &&
+    Boolean(approval.sensitiveGate?.allowRiskyCommandsForSession) &&
+    (threadMode === undefined || threadMode === 'fullAccess');
   const highRisk = isHighRisk(approval.risk);
 
   const isDiff = Boolean(
@@ -424,15 +437,30 @@ export const ChatApprovalCard: React.FC<ChatApprovalCardProps> = ({
       <footer className="chat-approval-card__actions">
         <div className="chat-approval-card__primary-group" ref={menuContainerRef}>
           {isSensitive ? (
-            <button
-              type="button"
-              disabled={isLocked}
-              onClick={() => handleChooseDecision('allowOnce')}
-              className="chat-approval-card__allow-btn chat-approval-card__allow-btn--solo"
-            >
-              <Check size={13} strokeWidth={2.4} aria-hidden="true" />
-              <span>{allowLabel || t('approveOnce')}</span>
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={isLocked}
+                onClick={() => handleChooseDecision('allowOnce')}
+                className="chat-approval-card__allow-btn chat-approval-card__allow-btn--solo"
+              >
+                <Check size={13} strokeWidth={2.4} aria-hidden="true" />
+                <span>{allowLabel || t('approveOnce')}</span>
+              </button>
+              {canAllowAllRiskyCommands ? (
+                <button
+                  type="button"
+                  disabled={isLocked}
+                  title={t('allowAllCommandsInChatHint')}
+                  data-testid="chat-approval-allow-all-commands"
+                  onClick={() => handleChooseDecision('allowRiskyCommandsForSession')}
+                  className="chat-approval-card__allow-all-btn"
+                >
+                  <CheckCheck size={13} strokeWidth={2.2} aria-hidden="true" />
+                  <span>{t('allowAllCommandsInChat')}</span>
+                </button>
+              ) : null}
+            </>
           ) : (
             <div className="chat-approval-card__split">
               <button

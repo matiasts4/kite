@@ -14,22 +14,32 @@ pub mod cmd_filters;
 pub mod crusher;
 pub mod discover;
 pub mod doctor;
+pub mod economy_config;
+pub mod env_facts;
 pub mod error;
 pub mod hooks;
 pub mod kv_aligner;
 pub mod ledger;
+pub mod loop_guard;
 pub mod lossless;
 pub mod mcp_proxy;
+pub mod memory_guard;
 pub mod output_budget;
 pub mod pipeline;
 pub mod pricing;
 pub mod project_memory;
 pub mod read_cache;
 pub mod shared_ctx;
+pub mod skill_curator;
+pub mod skill_guard;
+pub mod skill_ledger;
 pub mod snapshot;
 pub mod store;
 pub mod tokens;
+pub mod tool_prune;
 pub mod tools;
+pub mod trace;
+pub mod trajectory_distiller;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -88,6 +98,10 @@ pub use mcp_proxy::{
     compress_mcp_jsonrpc_line, compress_mcp_jsonrpc_line_stateful, run_mcp_stdio_proxy,
     McpProxySessionState, McpToolCallMeta, DEFAULT_MCP_MIN_BYTES,
 };
+pub use memory_guard::{
+    is_invisible_control_char, sanitize_memory_fence_tags, scan_and_sanitize_memory_text,
+    strip_invisible_unicode, wrap_memory_context, MemoryFenceBlock, MemorySecurityResult,
+};
 pub use output_budget::{
     compact_failure_output, compute_water_fill_budgets, fit_sections_to_byte_budget,
     fold_green_build_lines, is_json_low_level_log_line, slice_utf8_prefix, slice_utf8_suffix,
@@ -108,6 +122,18 @@ pub use shared_ctx::{
     canonical_args_sha256, canonical_json_string, canonical_workspace_root,
     compute_workspace_tree_fingerprint, resolve_workspace_tree_fingerprint, ContextScope,
     SharedContextStore, SharedEntry, ToolCacheEntry,
+};
+pub use skill_curator::{
+    evaluate_skill_curator, CuratorPolicy, CuratorReport, CuratorSkillCandidate, CuratorTransition,
+};
+pub use skill_guard::{
+    scan_skill_patch, scan_skill_source, GuardSeverity, SkillGuardFinding, SkillGuardReport,
+    MAX_ALWAYS_INLINE_CHARS, RECOMMENDED_SKILL_BODY_MAX_CHARS, RECOMMENDED_SKILL_DESC_MAX_CHARS,
+};
+pub use skill_ledger::{
+    compute_compact_diff, diff_ledger_entry, list_skill_ledger, read_blob, record_skill_change,
+    resolve_rollback_content, validate_skill_id_token, write_blob, RollbackMode, SkillLedgerDiff,
+    SkillLedgerEntry,
 };
 pub use snapshot::{
     build_workspace_snapshot, detect_oversized_workspace_rule_files, evaluate_session_start_input,
@@ -131,6 +157,10 @@ pub use store::{
     default_db_path, now_unix_secs, ContextStore, CURRENT_SCHEMA_VERSION, ENV_DB_PATH,
 };
 pub use tokens::{estimate_tokens, sha256_hex, short_hash, SavingsReceipt};
+pub use trajectory_distiller::{
+    detect_user_correction, distill_trajectory, DistilledEpisode, EpisodeToolCall,
+    EpisodeTurnInput, DEFAULT_DISTILLED_EPISODE_MAX_CHARS,
+};
 
 /// Constructs a `std::process::Command` that never allocates a visible Windows console window.
 pub fn hidden_command<S: AsRef<std::ffi::OsStr>>(program: S) -> std::process::Command {

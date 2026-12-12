@@ -3297,4 +3297,43 @@ fn swarm_posts_preserve_short_and_budget_oversized_with_ccr_across_format_wait_r
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+#[test]
+fn swarm_status_surfaces_loop_alert_badge_for_aborted_workers() {
+    let store = kite_ctx::store::ContextStore::open_in_memory().unwrap();
+    let lg = kite_ctx::loop_guard::LoopGuardStore::new(store.clone());
+
+    let mut aborted_guard =
+        kite_ctx::loop_guard::TurnGuard::new("worker-stuck-1", "kite", "repo-1");
+    aborted_guard.aborted = true;
+    lg.save_turn(&aborted_guard).unwrap();
+
+    let mut state = SwarmState::empty_for("coord-1", None);
+    state.swarm_id = "sw-loop".into();
+    state.title = "Loop Alert Swarm".into();
+    let mut stuck = make_test_member("stuck-worker", "working", vec!["main"]);
+    stuck.child_thread_id = Some("worker-stuck-1".into());
+    let mut healthy = make_test_member("healthy-worker", "working", vec!["main"]);
+    healthy.child_thread_id = Some("worker-ok-1".into());
+    state.members = vec![stuck, healthy];
+
+    let status = super::state::format_status_with_store(&state, Some(&store));
+    let stuck_line = status
+        .lines()
+        .find(|l| l.contains("@stuck-worker"))
+        .expect("stuck-worker line");
+    assert!(
+        stuck_line.contains("[loop-alert]"),
+        "expected [loop-alert] on stuck worker: {stuck_line}"
+    );
+    let healthy_line = status
+        .lines()
+        .find(|l| l.contains("@healthy-worker"))
+        .expect("healthy-worker line");
+    assert!(
+        !healthy_line.contains("[loop-alert]"),
+        "healthy worker must not show [loop-alert]: {healthy_line}"
+    );
+}
+
+
 

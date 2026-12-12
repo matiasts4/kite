@@ -1,13 +1,17 @@
 import { invokeCommand } from './core';
 
 export type AgentSuggestionStatus = 'pending' | 'accepted' | 'dismissed' | 'resolved';
+export type AgentSuggestionImpact = 'high' | 'medium';
 
 export interface AgentSuggestion {
   id: string;
   agentId: string;
   title: string;
+  summary?: string | null;
   why: string;
+  technicalDetails?: string | null;
   ask: string;
+  impact?: AgentSuggestionImpact | string | null;
   link?: string | null;
   workspaceId?: string | null;
   sourceRoutineId?: string | null;
@@ -27,8 +31,11 @@ export interface AgentSuggestionsListResponse {
 export interface CreateAgentSuggestionParams {
   agentId: string;
   title: string;
+  summary?: string;
   why: string;
+  technicalDetails?: string;
   ask?: string;
+  impact?: AgentSuggestionImpact;
   link?: string | null;
   workspaceId?: string | null;
   sourceRoutineId?: string | null;
@@ -37,6 +44,9 @@ export interface CreateAgentSuggestionParams {
 export interface CreateAgentSuggestionResponse {
   created: boolean;
   suppressed: boolean;
+  updated?: boolean;
+  deduplicated?: boolean;
+  reason?: string;
   suggestion: AgentSuggestion | null;
   pendingCount: number;
 }
@@ -65,8 +75,11 @@ export interface UpdateAgentSuggestionParams {
   agentId: string;
   suggestionId: string;
   title?: string;
+  summary?: string | null;
   why?: string;
+  technicalDetails?: string | null;
   ask?: string;
+  impact?: AgentSuggestionImpact | null;
   link?: string | null;
 }
 
@@ -104,8 +117,11 @@ export async function createAgentSuggestion(
   return invokeCommand<CreateAgentSuggestionResponse>('create_agent_suggestion', {
     agentId: params.agentId,
     title: params.title,
+    ...(params.summary !== undefined ? { summary: params.summary } : {}),
     why: params.why,
+    ...(params.technicalDetails !== undefined ? { technicalDetails: params.technicalDetails } : {}),
     ask: params.ask ?? params.title,
+    ...(params.impact !== undefined ? { impact: params.impact } : {}),
     link: params.link ?? null,
     workspaceId: params.workspaceId ?? null,
     sourceRoutineId: params.sourceRoutineId ?? null,
@@ -147,8 +163,11 @@ export async function updateAgentSuggestion(
     agentId: params.agentId,
     suggestionId: params.suggestionId,
     ...(params.title !== undefined ? { title: params.title } : {}),
+    ...(params.summary !== undefined ? { summary: params.summary } : {}),
     ...(params.why !== undefined ? { why: params.why } : {}),
+    ...(params.technicalDetails !== undefined ? { technicalDetails: params.technicalDetails } : {}),
     ...(params.ask !== undefined ? { ask: params.ask } : {}),
+    ...(params.impact !== undefined ? { impact: params.impact } : {}),
     ...(params.link !== undefined ? { link: params.link } : {}),
   });
 }

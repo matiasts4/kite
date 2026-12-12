@@ -431,6 +431,10 @@ pub struct OddCorpusSummary {
     pub user_dislike_signals: Vec<String>,
     #[serde(default)]
     pub user_preference_signals: Vec<String>,
+    #[serde(default)]
+    pub roadmap_highlights: Vec<String>,
+    #[serde(default)]
+    pub project_memory_context: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -512,6 +516,42 @@ pub fn mine_odd_corpus_with_context(
                 .filter(|l| !l.is_empty())
                 .map(ToString::to_string)
                 .collect();
+        }
+    }
+
+    let roadmap = crate::roadmap::scan_project_roadmap_at(workspace_dir);
+    let mut modules = roadmap.modules;
+    modules.sort_by_key(|m| (!m.in_active_focus, m.status == "completed", m.progress_pct));
+    summary.roadmap_highlights = modules
+        .into_iter()
+        .filter(|m| m.status != "completed")
+        .take(8)
+        .map(|m| {
+            format!(
+                "[{}] {} ({}%, focus={}): DoD={} | Next={}",
+                m.slug,
+                m.title,
+                m.progress_pct,
+                m.in_active_focus,
+                m.definition_of_done.as_deref().unwrap_or("-"),
+                m.next_milestone.as_deref().unwrap_or("-")
+            )
+        })
+        .collect();
+
+    if let Ok(engine) = crate::context_monitor::shared_context_engine() {
+        if let Ok(val) = crate::ctx_bridge::project_memory_context_with_engine(
+            &engine,
+            Some(workspace_dir.to_string_lossy().to_string()),
+            None,
+            Some(1_800),
+        ) {
+            if let Some(md) = val.get("markdown").and_then(|v| v.as_str()) {
+                let trimmed = md.trim();
+                if !trimmed.is_empty() {
+                    summary.project_memory_context = trimmed.chars().take(1_800).collect();
+                }
+            }
         }
     }
 
@@ -671,6 +711,21 @@ pub fn build_scout_prompt(
             .collect::<Vec<_>>()
             .join("\n")
     };
+    let roadmap_list = if corpus.roadmap_highlights.is_empty() {
+        "- (none)".to_string()
+    } else {
+        corpus
+            .roadmap_highlights
+            .iter()
+            .map(|s| format!("- {s}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let memory_block = if corpus.project_memory_context.trim().is_empty() {
+        "- (none)".to_string()
+    } else {
+        corpus.project_memory_context.clone()
+    };
 
     let refs_block = format_internal_references_block(&focus.references);
     let builder_lang = crate::agent_mind::memory::resolve_builder_proposal_language();
@@ -679,10 +734,12 @@ pub fn build_scout_prompt(
         "You are the read-only Scout for Kite Code Evolution Campaign '{}'.\n\
         Focus Charter: {} (id: {})\n\
         Goal: {}\n\
-        Scope Paths: {:?}\n\
+        Scope Paths (soft focus guidance; empty = full workspace): {:?}\n\
         Forbidden Zones (NEVER modify): {:?}\n\
         Completed Slices in Focus: {} (target range {}-{})\n\n\
         Internal Design References (Clean-Room Only):\n{}\n\n\
+        Project Roadmap Highlights:\n{}\n\n\
+        Project Memory Context:\n{}\n\n\
         ODD Corpus Context ({} files scanned):\n\
         Recent Completed Patterns:\n{}\n\n\
         Open Matching ODD Tasks:\n{}\n\n\
@@ -692,7 +749,7 @@ pub fn build_scout_prompt(
         User Dislike / Rejection Signals from ODDs (NEVER repeat):\n{}\n\n\
         User Preference / Product Direction Signals from ODDs (Align with these):\n{}\n\n\
         Instructions:\n\
-        1. Inspect files strictly inside Scope Paths read-only.\n\
+        1. Prioritize inspecting files in Scope Paths read-only (or full workspace when Scope Paths is empty).\n\
         2. Either select ONE high-value, testable improvement/feature within this Focus OR set \"focusSolid\": true if the Focus already meets its goal.\n\
         3. Write all user-facing proposal fields (`title`, `proposedChange`, `expectedUserValue`, and summary explanations) in {}, while keeping code identifiers, file paths, and clean-room technical terms accurate.\n\
         4. Reply ONLY with valid JSON matching:\n\
@@ -707,6 +764,8 @@ pub fn build_scout_prompt(
         focus.target_slices_min,
         focus.target_slices_max,
         refs_block,
+        roadmap_list,
+        memory_block,
         corpus.total_odd_files,
         done_list,
         open_list,

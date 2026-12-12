@@ -69,6 +69,7 @@ export interface ApprovalSensitiveGate {
   matchedPaths?: string[];
   reason?: string;
   severity?: string;
+  allowRiskyCommandsForSession?: boolean;
 }
 
 export interface ApprovalRequest {
@@ -185,6 +186,7 @@ export interface ExtendedChatThread extends Omit<ChatThread, 'provider'> {
   parentThreadId?: string | null;
   startedByAgent?: boolean;
   sideChat?: boolean;
+  subagentRole?: string | null;
   usageReported?: boolean;
   contextWindowTokens?: number;
   queuedRuns?: QueuedRunItem[];

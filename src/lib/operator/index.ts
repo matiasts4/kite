@@ -47,6 +47,7 @@ import {
 import { ensureVoiceSessionPrewarmHook } from './voice/sessionPrewarm';
 import { ensureVoiceCallReceiptsHook } from './voice/voiceCallReceipts';
 import { formatReactObservationBatch } from './context/reactEnvelope';
+import { getLiveStageSnapshot } from './context/stageSnapshot';
 import { OperatorTurnInterruptedError } from './hooks/useOperatorTurnLogic';
 
 export { resolvePlannerProvider } from './providers/resolvePlanner';
@@ -179,7 +180,11 @@ export function captureCurrentTurnContext(mode?: string, workspaceId?: string | 
     workspacePath,
     gitBranch: resolved.gitBranch,
     boundThreadId: isVoiceSessionActive ? (voiceSnapshot.boundThreadId ?? undefined) : undefined,
+    boundAgentId: isVoiceSessionActive ? (voiceSnapshot.boundAgentId ?? null) : null,
+    boundAgentName: isVoiceSessionActive ? (voiceSnapshot.boundAgentName ?? null) : null,
     voiceSessionActive: isVoiceSessionActive,
+    stage: getLiveStageSnapshot(),
+    directorAuthorized: !isVoiceSessionActive || !voiceSnapshot.boundAgentId,
     activeTerminals: filteredTerminals.map((t, idx) => ({
       sessionId: t.sessionId,
       engine: t.engine,

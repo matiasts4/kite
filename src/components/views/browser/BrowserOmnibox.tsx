@@ -55,6 +55,7 @@ export const BrowserOmnibox: React.FC<BrowserOmniboxProps> = ({
   const internalInputRef = useRef<HTMLInputElement>(null);
   const inputRef = externalInputRef ?? internalInputRef;
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const dropdownRef = useRef<HTMLDivElement | null>(null);
 
   const [focused, setFocused] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
@@ -65,7 +66,10 @@ export const BrowserOmnibox: React.FC<BrowserOmniboxProps> = ({
   );
 
   const showSuggestions = focused && suggestions.length > 0;
-  useBrowserOverlayOcclusion(showSuggestions, 'browser-omnibox');
+  useBrowserOverlayOcclusion(showSuggestions, 'browser-omnibox', {
+    elementRef: dropdownRef,
+    radius: 12,
+  });
 
   useEffect(() => {
     setActiveIndex(-1);
@@ -78,8 +82,15 @@ export const BrowserOmnibox: React.FC<BrowserOmniboxProps> = ({
         setFocused(false);
       }
     };
+    const onWindowBlur = () => {
+      setFocused(false);
+    };
     window.addEventListener('pointerdown', onPointerDown);
-    return () => window.removeEventListener('pointerdown', onPointerDown);
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('blur', onWindowBlur);
+    };
   }, [focused]);
 
   const handleSelectSuggestion = (item: OmniboxSuggestion) => {
@@ -165,6 +176,7 @@ export const BrowserOmnibox: React.FC<BrowserOmniboxProps> = ({
             e.currentTarget.select();
           }}
           onBlur={() => {
+            setFocused(false);
             onBlurAddress?.();
           }}
           onKeyDown={handleKeyDown}
@@ -190,7 +202,7 @@ export const BrowserOmnibox: React.FC<BrowserOmniboxProps> = ({
           data-testid="browser-omnibox-reload-btn"
           aria-label={loading && onStop ? t('browserOmniboxStop') : t('browserOmniboxReload')}
           title={loading && onStop ? t('browserOmniboxStop') : t('browserOmniboxReload')}
-          disabled={busy}
+          disabled={busy && !(loading && Boolean(onStop))}
           onClick={() => (loading && onStop ? onStop() : onReload())}
         >
           {loading && onStop ? <X size={12} /> : <RotateCw size={12} />}
@@ -205,6 +217,7 @@ export const BrowserOmnibox: React.FC<BrowserOmniboxProps> = ({
 
       {showSuggestions && (
         <div
+          ref={dropdownRef}
           className="browser-omnibox__dropdown"
           role="listbox"
           aria-label={t('browserOmniboxSuggestionsAria')}

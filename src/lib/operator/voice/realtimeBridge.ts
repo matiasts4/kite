@@ -14,31 +14,37 @@ import { executePlan } from '../executor';
 import { voiceSessionStore, type RealtimeProviderId } from './voiceSessionStore';
 import { formatRealtimeToolOutput } from './realtimeContext';
 
-const REALTIME_TOOL_NAMES = new Set([
+export const ARGOS_DIRECTOR_REALTIME_TOOLS = new Set([
   'peek_work_status',
   'search_threads',
   'inspect_thread',
   'peek_changes',
-  'peek_runs',
-  'peek_agents',
+  'navigate_view',
+  'control_dock',
+  'control_thread_layout',
+  'open_browser',
+  'launch_thread',
+  'control_subagent',
+  'resolve_proactive_item',
+  'inspect_capability',
+  'run_capability',
+  'stay_silent',
+]);
+
+export const BOUND_AGENT_REALTIME_TOOLS = new Set([
+  'peek_work_status',
+  'peek_changes',
   'peek_files',
   'peek_search',
-  'read_finding',
   'read_diff',
-  'recall_conversations',
+  'read_finding',
+  'manage_tasks',
+  'manage_memory',
+  'resolve_proactive_item',
   'propose_task',
   'refine_proposal',
   'confirm_proposal',
   'cancel_proposal',
-  'spawn_subagent',
-  'control_subagent',
-  'launch_thread',
-  'launch_agent',
-  'manage_tasks',
-  'manage_routines',
-  'manage_memory',
-  'navigate_view',
-  'resolve_proactive_item',
   'stay_silent',
 ]);
 
@@ -151,6 +157,7 @@ export interface RealtimeConnectOptions {
   silenceDurationMs?: number;
   deviceId?: string | null;
   captureLocalMic?: boolean;
+  isBoundAgent?: boolean;
 }
 
 export interface RealtimeConnectResult {
@@ -183,9 +190,15 @@ export interface RealtimeBridgeHandlers {
   onHangUp?: (reason?: string) => void;
 }
 
-function buildRealtimeToolsPayload(): RealtimeToolSchema[] {
+export function buildRealtimeToolsPayload(options?: {
+  isBoundAgent?: boolean;
+}): RealtimeToolSchema[] {
+  const isBoundAgent = Boolean(options?.isBoundAgent);
+  const allowedSet = isBoundAgent
+    ? BOUND_AGENT_REALTIME_TOOLS
+    : ARGOS_DIRECTOR_REALTIME_TOOLS;
   const nativeTools: RealtimeToolSchema[] = OPERATOR_NATIVE_TOOLS.filter((t) =>
-    REALTIME_TOOL_NAMES.has(t.function.name)
+    allowedSet.has(t.function.name)
   ).map((t) => ({
     type: 'function',
     name: t.function.name,
@@ -237,7 +250,9 @@ export class RealtimeVoiceBridge {
       return { activeTransport: 'cascaded', fallbackReason: reason };
     }
 
-    const realtimeTools = buildRealtimeToolsPayload();
+    const realtimeTools = buildRealtimeToolsPayload({
+      isBoundAgent: Boolean(options.isBoundAgent),
+    });
 
     try {
       const res = await invokeFlatCommand<{

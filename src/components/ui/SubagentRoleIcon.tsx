@@ -1,15 +1,25 @@
 import React from 'react';
 import {
-  Bug,
-  Code2,
-  Compass,
-  Cpu,
-  Globe,
-  Layers,
-  ShieldCheck,
-  Waypoints,
-} from 'lucide-react';
+  resolvePackCharacter,
+  resolvePackPixelState,
+  type PackPixelState,
+} from '../../lib/packCharacters';
+import {
+  getPackPixelSpriteDataUri,
+  mapKiteArchetypeToPixel,
+  type PackPixelArchetype,
+} from '../../lib/pack/packPixelPack';
+import {
+  KITE_CHARACTERS_V2_MANIFEST,
+  type KiteCharacterV2Archetype,
+} from '../../lib/pixelfx/kiteCharactersManifest.generated';
+import { usePackPixelPreset } from './PackCharacterAvatar';
 import './agent-indicators.css';
+
+function toV2RoleArchetype(archetype: PackPixelArchetype): KiteCharacterV2Archetype {
+  if (archetype === 'alpha') return 'coordinator';
+  return archetype;
+}
 
 export type AgentRoleKind =
   | 'browser'
@@ -73,32 +83,16 @@ export function resolveAgentRoleKind(input: {
   return 'bot';
 }
 
-function renderRoleIcon(kind: AgentRoleKind, size: number): React.ReactNode {
-  const iconProps = {
-    size,
-    strokeWidth: 1.65,
-    'aria-hidden': true as const,
-    focusable: false as const,
-  };
-  switch (kind) {
-    case 'browser':
-      return <Globe {...iconProps} />;
-    case 'explore':
-      return <Compass {...iconProps} />;
-    case 'review':
-      return <ShieldCheck {...iconProps} />;
-    case 'architect':
-      return <Layers {...iconProps} />;
-    case 'debug':
-      return <Bug {...iconProps} />;
-    case 'code':
-      return <Code2 {...iconProps} />;
-    case 'orchestrator':
-      return <Waypoints {...iconProps} />;
-    case 'bot':
-    default:
-      return <Cpu {...iconProps} />;
+function resolveRolePixelState(status?: string | null): PackPixelState {
+  const normalized = (status ?? '').trim().toLowerCase();
+  if (!normalized) return 'working';
+  if (normalized === 'blocked' || normalized === 'needsinput' || normalized === 'pendingapproval') {
+    return 'needs_you';
   }
+  if (normalized === 'cancelled') {
+    return 'retired';
+  }
+  return resolvePackPixelState(status);
 }
 
 export interface SubagentRoleIconProps {
@@ -112,7 +106,7 @@ export interface SubagentRoleIconProps {
   className?: string;
 }
 
-/** Crisp role-semantic Lucide icon used for specialist agents and subagents across sidebars and cards. */
+/** Pixel Pack role avatar used for specialist agents and subagents across sidebars and cards. */
 export const SubagentRoleIcon: React.FC<SubagentRoleIconProps> = ({
   typeName,
   role,
@@ -123,6 +117,7 @@ export const SubagentRoleIcon: React.FC<SubagentRoleIconProps> = ({
   variant = 'plain',
   className = '',
 }) => {
+  const [pixelPreset] = usePackPixelPreset();
   const kind = resolveAgentRoleKind({ typeName, role, id, name });
   const normalizedStatus = (status ?? '').trim().toLowerCase();
   const statusClass =
@@ -149,14 +144,72 @@ export const SubagentRoleIcon: React.FC<SubagentRoleIconProps> = ({
       ? ` subagent-role-icon--badge subagent-role-icon--kind-${kind}`
       : '';
 
+  const isCoordinator =
+    kind === 'orchestrator' ||
+    (name ?? '').trim().replace(/^@/, '').toLowerCase() === 'coordinator';
+  const packChar = resolvePackCharacter({
+    name: name ?? id,
+    role,
+    typeName,
+    isCoordinator,
+  });
+  const pixelArchetype = mapKiteArchetypeToPixel(packChar.id, isCoordinator);
+  const pixelState = resolveRolePixelState(status);
+  const useV2Sculpted = pixelPreset === 'pack';
+  const v2Entry = useV2Sculpted
+    ? KITE_CHARACTERS_V2_MANIFEST[toV2RoleArchetype(pixelArchetype)][pixelState]
+    : null;
+  const spriteUri = useV2Sculpted
+    ? ''
+    : getPackPixelSpriteDataUri(pixelArchetype, pixelState, pixelPreset);
+  const spritePx =
+    variant === 'badge'
+      ? Math.max(16, Math.round(size * 1.25))
+      : Math.max(14, Math.round(size * 1.15));
+
   return (
     <span
       aria-hidden="true"
       data-testid="subagent-role-icon"
       data-role-kind={kind}
+      data-pack-render="pixel"
+      data-pack-engine={useV2Sculpted ? 'v2-sculpted' : 'preset-svg'}
+      data-pack-pixel-archetype={pixelArchetype}
+      data-pack-pixel-state={pixelState}
+      data-pack-preset={pixelPreset}
       className={`subagent-role-icon${variantClass}${statusClass ? ` ${statusClass}` : ''}${className ? ` ${className}` : ''}`}
     >
-      {renderRoleIcon(kind, size)}
+      {v2Entry ? (
+        <span
+          className="subagent-role-icon__v2-crop"
+          style={
+            {
+              '--role-icon-size': `${spritePx}px`,
+              '--px-frames': v2Entry.frames,
+            } as React.CSSProperties
+          }
+        >
+          <img
+            src={v2Entry.src}
+            width={v2Entry.width * v2Entry.frames}
+            height={v2Entry.height}
+            alt=""
+            decoding="async"
+            draggable={false}
+            className="subagent-role-icon__v2-strip"
+          />
+        </span>
+      ) : (
+        <img
+          src={spriteUri}
+          width={spritePx}
+          height={spritePx}
+          alt=""
+          decoding="async"
+          draggable={false}
+          className="subagent-role-icon__pixel"
+        />
+      )}
     </span>
   );
 };

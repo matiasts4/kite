@@ -1,5 +1,11 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import type { AgentProfile } from '../../../types';
+import {
+  resolveAgentDefaultWorkspaceId,
+  workspaceLabel,
+  workspaceSelectRows,
+  type WorkspaceLike,
+} from '../agents/agentWorkspace';
 import { invokeCommand } from '../../../lib/ipc';
 import { getAppLocale, useMessages } from '../../../lib/i18n';
 import { routinesPluginsNotificationsMessages } from '../../../lib/i18n/messages/routinesPluginsNotifications';
@@ -43,6 +49,7 @@ export interface RoutineEditorDrawerProps {
     name: string;
     prompt: string;
     agentId: string;
+    workspaceId?: string | null;
     cadence: RoutineCadence;
     triggerType: RoutineTriggerType;
     permissionMode: RoutinePermissionMode;
@@ -63,6 +70,7 @@ export interface RoutineEditorDrawerProps {
   editingRoutine: RoutineItem | null;
   agents: AgentProfile[];
   workspaceId?: string | null;
+  workspaces?: WorkspaceLike[];
   initialPresetId?: Exclude<SafeBackgroundPreset, 'custom'> | null;
   busy: boolean;
   error?: string | null;
@@ -140,6 +148,7 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
   editingRoutine,
   agents,
   workspaceId = null,
+  workspaces = [],
   initialPresetId = null,
   busy,
   error,
@@ -148,6 +157,7 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
   const [name, setName] = useState('');
   const [prompt, setPrompt] = useState('');
   const [agentId, setAgentId] = useState('');
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState('');
   const [triggerType, setTriggerType] = useState<RoutineTriggerType>('schedule');
   const [permissionMode, setPermissionMode] = useState<RoutinePermissionMode>('fullAccess');
   const [presetId, setPresetId] = useState('every-hour');
@@ -208,6 +218,7 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
       setName(editingRoutine.name);
       setPrompt(editingRoutine.prompt || '');
       setAgentId(editingRoutine.agentId || agents[0]?.id || '');
+      setSelectedWorkspaceId(editingRoutine.workspaceId || '');
       const isSessionOpenEdit =
         editingRoutine.triggerType === 'on_session_open' ||
         editingRoutine.cadence?.kind === 'on_session_open';
@@ -296,7 +307,11 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
     } else {
       setName('');
       setPrompt('');
-      setAgentId(agents[0]?.id || '');
+      const initialAgent = agents[0] || null;
+      setAgentId(initialAgent?.id || '');
+      setSelectedWorkspaceId(
+        resolveAgentDefaultWorkspaceId(initialAgent, workspaces, workspaceId ?? null) ?? ''
+      );
       setTriggerType('schedule');
       setPermissionMode(routinePermissionFromAgentMode(agents[0]?.defaultMode));
       setPresetId('every-hour');
@@ -345,7 +360,7 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
         eligible?: boolean;
       }>;
     }>('list_discoverable_skills', {
-      workspaceId: workspaceId ?? undefined,
+      workspaceId: (selectedWorkspaceId || workspaceId) ?? undefined,
       agentId: agentId || undefined,
     })
       .then((res) => {
@@ -372,7 +387,7 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, routineMode, workspaceId, agentId]);
+  }, [isOpen, routineMode, selectedWorkspaceId, workspaceId, agentId]);
 
   // Handle escape key
   useEffect(() => {
@@ -536,6 +551,7 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
         name: name.trim(),
         prompt: prompt.trim(),
         agentId: agentId || selectedAgent?.id,
+        workspaceId: selectedWorkspaceId.trim() ? selectedWorkspaceId.trim() : null,
         cadence: resolvedCadence,
         triggerType,
         permissionMode,
@@ -835,7 +851,15 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
                     }
                     triggerEngine={selectedAgent?.engine}
                     disabled={busy || (Boolean(editingRoutine) && Boolean(editingRoutine?.agentId))}
-                    onSelect={(id) => setAgentId(id)}
+                    onSelect={(id) => {
+                      setAgentId(id);
+                      if (!editingRoutine) {
+                        const nextAgent = agents.find((a) => a.id === id) || null;
+                        setSelectedWorkspaceId(
+                          resolveAgentDefaultWorkspaceId(nextAgent, workspaces, workspaceId ?? null) ?? ''
+                        );
+                      }
+                    }}
                     rows={
                       agents.length > 0
                         ? agents.map((ag) => ({
@@ -865,6 +889,34 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
                     {selectedAgent.engine}
                   </span>
                 )}
+              </div>
+            </div>
+
+            {/* Bound Project / Workspace Selector */}
+            <div className="routine-form__field">
+              <span className="routine-form__label">{t('editorWorkspaceLabel')}</span>
+              <div className="routine-form__select">
+                <SelectMenu
+                  label={t('editorWorkspaceLabel')}
+                  variant="field"
+                  value={selectedWorkspaceId || '__inherit__'}
+                  triggerLabel={
+                    selectedWorkspaceId
+                      ? workspaceLabel(workspaces.find((w) => w.id === selectedWorkspaceId)) ||
+                        selectedWorkspaceId
+                      : t('editorWorkspaceInherit')
+                  }
+                  disabled={busy}
+                  rows={[
+                    { id: '__inherit__', title: t('editorWorkspaceInherit') },
+                    ...workspaceSelectRows(workspaces),
+                    ...(selectedWorkspaceId &&
+                    !workspaces.some((w) => w.id === selectedWorkspaceId)
+                      ? [{ id: selectedWorkspaceId, title: selectedWorkspaceId }]
+                      : []),
+                  ]}
+                  onSelect={(id) => setSelectedWorkspaceId(id === '__inherit__' ? '' : id)}
+                />
               </div>
             </div>
 
@@ -931,9 +983,9 @@ export const RoutineEditorDrawer: React.FC<RoutineEditorDrawerProps> = ({
                 })}
               </div>
               {routineMode === 'look_around' && (
-                <span className="routine-quiet-summary">
+                <p className="routine-form__note" style={{ marginTop: '8px' }}>
                   {t('editorLookAroundHint')}
-                </span>
+                </p>
               )}
               {routineMode === 'safe_background' && (
                 <div

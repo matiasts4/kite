@@ -11,6 +11,7 @@ import {
   QUOTA_PREFS_CHANGED_EVENT,
   saveQuotaCache,
   saveQuotaPreferences,
+  subscriptionQuotaManager,
 } from '../quota/quotaManager';
 
 vi.mock('../ipc', () => ({
@@ -171,21 +172,21 @@ describe('quotasPanelData', () => {
 
   it('hydrates from cache/prefs immediately, refreshes via IPC, and reacts to preference changes', async () => {
     saveQuotaPreferences({ enabledProviders: ['claude'] });
-    saveQuotaCache({
-      claude: makeStatus({
-        providerId: 'claude',
-        windows: [
-          {
-            name: '5h',
-            usagePercent: 70,
-            remainingFraction: 0.3,
-            resetsAt: null,
-            timeUntilResetMs: 1_800_000,
-            isExhausted: false,
-          },
-        ],
-      }),
+    const initialClaude = makeStatus({
+      providerId: 'claude',
+      windows: [
+        {
+          name: '5h',
+          usagePercent: 70,
+          remainingFraction: 0.3,
+          resetsAt: null,
+          timeUntilResetMs: 1_800_000,
+          isExhausted: false,
+        },
+      ],
     });
+    saveQuotaCache({ claude: initialClaude });
+    subscriptionQuotaManager.applyExternalQuotas({ claude: initialClaude });
 
     vi.mocked(getSubscriptionQuotas).mockResolvedValueOnce({
       claude: makeStatus({
@@ -249,6 +250,9 @@ describe('quotasPanelData', () => {
 
   it('surfaces explicit error state when refresh fails instead of swallowing errors', async () => {
     saveQuotaPreferences({ enabledProviders: ['claude'] });
+    subscriptionQuotaManager.applyExternalQuotas({
+      claude: makeStatus({ providerId: 'claude' }),
+    });
     vi.mocked(getSubscriptionQuotas).mockRejectedValueOnce(
       new Error('Quota daemon unreachable')
     );
@@ -272,5 +276,77 @@ describe('quotasPanelData', () => {
     });
     expect(result.current.error).toBeNull();
     expect(result.current.providers).toHaveLength(1);
+  });
+
+  it('does not poll all providers when enabledProviders is empty and protects usable cache on SWR updates', async () => {
+    saveQuotaPreferences({ enabledProviders: [] });
+    subscriptionQuotaManager.applyExternalQuotas({
+      claude: makeStatus({ providerId: 'claude', primaryRemainingPercent: 75 }),
+    });
+
+    const { result, unmount } = renderHook(() => useQuotasPanelData());
+    expect(result.current.providers).toEqual([]);
+    expect(getSubscriptionQuotas).not.toHaveBeenCalled();
+    unmount();
+
+    // Now enable claude with fresh cached data and verify SWR background pushes update hook
+    // without triggering redundant IPC calls or overwriting usable data with error payloads.
+    saveQuotaPreferences({ enabledProviders: ['claude'] });
+    const freshClaude = makeStatus({
+      providerId: 'claude',
+      lastUpdatedMs: Date.now(),
+      windows: [
+        {
+          name: '5h',
+          usagePercent: 40,
+          remainingFraction: 0.6,
+          resetsAt: null,
+          timeUntilResetMs: 3_600_000,
+          isExhausted: false,
+        },
+      ],
+    });
+    subscriptionQuotaManager.applyExternalQuotas({ claude: freshClaude });
+
+    const { result: liveResult } = renderHook(() => useQuotasPanelData());
+    expect(liveResult.current.providers).toHaveLength(1);
+    expect(liveResult.current.providers[0].lowestRemainingPct).toBe(60);
+    expect(getSubscriptionQuotas).not.toHaveBeenCalled();
+
+    // Background SWR pushes new valid usage -> reflected immediately
+    act(() => {
+      subscriptionQuotaManager.applyExternalQuotas({
+        claude: makeStatus({
+          providerId: 'claude',
+          lastUpdatedMs: Date.now(),
+          windows: [
+            {
+              name: '5h',
+              usagePercent: 15,
+              remainingFraction: 0.85,
+              resetsAt: null,
+              timeUntilResetMs: 3_600_000,
+              isExhausted: false,
+            },
+          ],
+        }),
+      });
+    });
+    expect(liveResult.current.providers[0].lowestRemainingPct).toBe(85);
+
+    // Unusable failure update does NOT wipe cached 85% window
+    act(() => {
+      subscriptionQuotaManager.applyExternalQuotas({
+        claude: makeStatus({
+          providerId: 'claude',
+          isAvailable: false,
+          isAuth: false,
+          windows: [],
+          error: 'Temporary timeout',
+        }),
+      });
+    });
+    expect(liveResult.current.providers[0].lowestRemainingPct).toBe(85);
+    expect(liveResult.current.providers[0].windows).toHaveLength(1);
   });
 });

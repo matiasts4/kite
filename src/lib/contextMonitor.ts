@@ -29,6 +29,21 @@ export interface ContextTotals {
   grossTokensSaved: number;
   ccrRetrievedTokens: number;
   ccrRetrieveCalls: number;
+  effectiveTokens: number;
+  mechanismOverheadTokens: number;
+  mechanismOverheadFrac: number;
+  fallbackPricedSessions: number;
+  overheadByKind: Record<string, number>;
+}
+
+export interface ContextEconomySummary {
+  activeEnvFacts: number;
+  candidateEnvFacts: number;
+  prunedToolsCount: number;
+  pendingPruneCount: number;
+  loopNudges: number;
+  loopAborts: number;
+  fallbackPricedSessions: number;
 }
 
 export interface ContextAgentRow {
@@ -149,6 +164,7 @@ export interface ContextMonitorView {
   kvPrefixHits: number;
   toolCacheEntries: number;
   quotaPreservation: QuotaPreservationView;
+  economy?: ContextEconomySummary;
   browserCost?: BrowserCostSummaryView;
   androidCost?: BrowserCostSummaryView;
 }
@@ -398,6 +414,17 @@ export function formatUsdCompact(usd: number): string {
   return `$${usd.toFixed(2)}`;
 }
 
+function parseOverheadByKind(raw: unknown): Record<string, number> {
+  const rec = asRecord(raw);
+  if (!rec) return {};
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(rec)) {
+    const parsed = num(v, -1);
+    if (parsed >= 0) out[k] = parsed;
+  }
+  return out;
+}
+
 function parseTotals(raw: Record<string, unknown> | null): ContextTotals {
   const tokensSaved = num(raw?.tokens_saved);
   return {
@@ -416,6 +443,11 @@ function parseTotals(raw: Record<string, unknown> | null): ContextTotals {
         : tokensSaved,
     ccrRetrievedTokens: num(raw?.ccr_retrieved_tokens),
     ccrRetrieveCalls: num(raw?.ccr_retrieve_calls),
+    effectiveTokens: num(raw?.effective_tokens ?? raw?.effectiveTokens),
+    mechanismOverheadTokens: num(raw?.mechanism_overhead_tokens ?? raw?.mechanismOverheadTokens),
+    mechanismOverheadFrac: num(raw?.mechanism_overhead_frac ?? raw?.mechanismOverheadFrac),
+    fallbackPricedSessions: num(raw?.fallback_priced_sessions ?? raw?.fallbackPricedSessions),
+    overheadByKind: parseOverheadByKind(raw?.overhead_by_kind ?? raw?.overheadByKind),
   };
 }
 
@@ -613,6 +645,23 @@ export function parseContextMonitorEnvelope(payload: unknown): ContextMonitorSta
         tier5xPct: num(quotaRaw?.tier_5x_pct),
         tier20xPct: num(quotaRaw?.tier_20x_pct),
       },
+      economy: (() => {
+        const econRaw = asRecord(root.economy);
+        const fallbackPriced = num(
+          econRaw?.fallbackPricedSessions ?? econRaw?.fallback_priced_sessions,
+          lifetime.fallbackPricedSessions
+        );
+        if (!econRaw && fallbackPriced <= 0) return undefined;
+        return {
+          activeEnvFacts: num(econRaw?.activeEnvFacts ?? econRaw?.active_env_facts),
+          candidateEnvFacts: num(econRaw?.candidateEnvFacts ?? econRaw?.candidate_env_facts),
+          prunedToolsCount: num(econRaw?.prunedToolsCount ?? econRaw?.pruned_tools_count),
+          pendingPruneCount: num(econRaw?.pendingPruneCount ?? econRaw?.pending_prune_count),
+          loopNudges: num(econRaw?.loopNudges ?? econRaw?.loop_nudges),
+          loopAborts: num(econRaw?.loopAborts ?? econRaw?.loop_aborts),
+          fallbackPricedSessions: fallbackPriced,
+        };
+      })(),
       browserCost: parseBrowserCostSummary(root.browser_cost ?? root.browserCost),
       androidCost:
         root.android_cost != null || root.androidCost != null

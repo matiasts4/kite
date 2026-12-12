@@ -92,11 +92,17 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
 
   const grossSaved = Math.max(view.lifetime.grossTokensSaved, view.lifetime.tokensSaved);
   const ccrRetrieved = view.lifetime.ccrRetrievedTokens || view.ccrRetrieveTokens;
+  const overheadTokens = view.lifetime.mechanismOverheadTokens;
+  const effectiveTokens = view.lifetime.effectiveTokens;
+  const fallbackPricedSessions =
+    view.economy?.fallbackPricedSessions ?? view.lifetime.fallbackPricedSessions;
+  const pendingPruneCount = view.economy?.pendingPruneCount ?? 0;
 
   const hasTurn0Alert = view.audit.wastedTokens > 0;
   const hasMedia180kAlert = (view.benchmark?.multimodal180kTurns ?? 0) > 0;
   const hasMissedCmdsAlert = view.discovery.missedCommands > 0;
-  const hasAnyAlert = hasTurn0Alert || hasMedia180kAlert || hasMissedCmdsAlert;
+  const hasEconomyAlert = pendingPruneCount > 0 || fallbackPricedSessions > 0;
+  const hasAnyAlert = hasTurn0Alert || hasMedia180kAlert || hasMissedCmdsAlert || hasEconomyAlert;
 
   const visibleFindings = auditFindingsExpanded
     ? view.audit.findings
@@ -126,13 +132,27 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
                 : t('ctxEstimated')}
             </span>
           </div>
-          <div className="ctx-hero-breakdown">
-            {ccrRetrieved > 0
-              ? t('ctxGrossMinusCcr', {
+          <div className="ctx-hero-breakdown" data-testid="ctx-hero-breakdown">
+            {ccrRetrieved > 0 && overheadTokens > 0
+              ? t('ctxGrossMinusCcrOverhead', {
                   gross: formatTokenCount(grossSaved),
                   ccr: formatTokenCount(ccrRetrieved),
+                  overhead: formatTokenCount(overheadTokens),
                 })
-              : t('ctxGrossOnly', { gross: formatTokenCount(grossSaved) })}
+              : overheadTokens > 0
+                ? t('ctxGrossMinusOverhead', {
+                    gross: formatTokenCount(grossSaved),
+                    overhead: formatTokenCount(overheadTokens),
+                  })
+                : ccrRetrieved > 0
+                  ? t('ctxGrossMinusCcr', {
+                      gross: formatTokenCount(grossSaved),
+                      ccr: formatTokenCount(ccrRetrieved),
+                    })
+                  : t('ctxGrossOnly', { gross: formatTokenCount(grossSaved) })}
+            {effectiveTokens > 0
+              ? t('ctxEffectiveNetHint', { tokens: formatTokenCount(effectiveTokens) })
+              : null}
           </div>
         </div>
         <div className="ctx-hero-meta">
@@ -216,6 +236,25 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
               {t('ctxBadgeMissedCmds', { count: formatTokenCount(view.discovery.missedCommands) })}
             </button>
           ) : null}
+          {pendingPruneCount > 0 ? (
+            <button
+              type="button"
+              className="ctx-alert-pill"
+              data-testid="ctx-badge-economy"
+              onClick={() => setSubTab('audits')}
+            >
+              {t('ctxBadgePendingPrune', { count: formatTokenCount(pendingPruneCount) })}
+            </button>
+          ) : fallbackPricedSessions > 0 ? (
+            <button
+              type="button"
+              className="ctx-alert-pill ctx-alert-pill--warn"
+              data-testid="ctx-badge-economy"
+              onClick={() => setSubTab('models')}
+            >
+              {t('ctxBadgeFallbackPricing', { count: formatTokenCount(fallbackPricedSessions) })}
+            </button>
+          ) : null}
         </div>
       ) : null}
 
@@ -272,6 +311,12 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
               label={t('ctxQuotaPreserved')}
               value={`${formatPercent(view.quotaPreservation.proEquivalentPct)} · ${formatPercent(view.quotaPreservation.tier5xPct)}`}
             />
+            {view.session.mechanismOverheadTokens > 0 ? (
+              <MetricLine
+                label={t('ctxMechanismOverhead')}
+                value={`${formatTokenCount(view.session.mechanismOverheadTokens)} (${formatPercent(view.session.mechanismOverheadFrac * 100)})`}
+              />
+            ) : null}
           </div>
 
           <ExpandableList
@@ -337,6 +382,12 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
             )}
           />
 
+          {fallbackPricedSessions > 0 ? (
+            <div className="ctx-muted-note" data-testid="ctx-fallback-pricing-note">
+              {t('ctxFallbackPricingNote', { count: formatTokenCount(fallbackPricedSessions) })}
+            </div>
+          ) : null}
+
           {view.models.length === 0 && view.agents.length === 0 ? (
             <div className="ctx-muted-note">{t('ctxNoModelsOrAgents')}</div>
           ) : null}
@@ -349,6 +400,30 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
             browserCost={view.browserCost}
             androidCost={view.androidCost}
           />
+
+          {view.economy &&
+          view.economy.activeEnvFacts +
+            view.economy.candidateEnvFacts +
+            view.economy.prunedToolsCount +
+            view.economy.pendingPruneCount +
+            view.economy.loopNudges +
+            view.economy.loopAborts >
+            0 ? (
+            <div className="ctx-section ctx-section--divided" data-testid="ctx-economy-summary">
+              <div className="ctx-section-title">{t('ctxCrossSessionEconomy')}</div>
+              <MetricLine
+                label={t('ctxEconomySummaryRow')}
+                value={t('ctxEconomySummaryVal', {
+                  facts: formatTokenCount(view.economy.activeEnvFacts),
+                  candidates: formatTokenCount(view.economy.candidateEnvFacts),
+                  pruned: formatTokenCount(view.economy.prunedToolsCount),
+                  pending: formatTokenCount(view.economy.pendingPruneCount),
+                  nudges: formatTokenCount(view.economy.loopNudges),
+                  aborts: formatTokenCount(view.economy.loopAborts),
+                })}
+              />
+            </div>
+          ) : null}
 
           {view.benchmark && view.benchmark.sessions > 0 ? (
             <div className="ctx-section ctx-section--divided">

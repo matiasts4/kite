@@ -624,6 +624,16 @@ fn approval_response_normalizes_camelcase_decisions_preserves_wire_id_type_and_m
         serde_json::json!("allow_always")
     );
 
+    // Chat-scoped risky-command opt-in must stay single-request (`allow_once`) on the wire so
+    // shared ACP servers never widen other threads.
+    let risky_chat = format_acp_approval_response("perm-44", "allowRiskyCommandsForSession");
+    let parsed_risky: serde_json::Value = serde_json::from_str(risky_chat.trim()).unwrap();
+    assert_eq!(parsed_risky["result"]["approved"], serde_json::json!(true));
+    assert_eq!(
+        parsed_risky["result"]["outcome"]["optionId"],
+        serde_json::json!("allow_once")
+    );
+
     let options = vec![
         AcpApprovalOption {
             option_id: "allow".to_string(),

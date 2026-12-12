@@ -34,8 +34,6 @@ export async function run(ctx) {
     throw new Error(`Expected Thread mode button aria-pressed="true", got ${JSON.stringify(pressed)}`);
   }
 
-  await captureArtifactScreenshot(page, artifactsDir, '01-thread-mode-entered');
-
   // 3. Either ChatView empty state ("New thread") or ChatHome (#chat-composer) renders immediately.
   const newThreadBtn = page.locator('section.chat-surface--empty button.secondary-button', {
     hasText: 'New thread',
@@ -53,6 +51,8 @@ export async function run(ctx) {
     null,
     { timeout: 15_000 }
   );
+
+  await captureArtifactScreenshot(page, artifactsDir, '01-thread-mode-entered');
 
   if (await newThreadBtn.isVisible().catch(() => false)) {
     await assertVisibleAndClickableRect(newThreadBtn, 'Thread empty state New thread button');

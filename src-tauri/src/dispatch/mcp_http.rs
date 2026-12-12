@@ -822,6 +822,7 @@ struct ResolvedMcpHttpCallHeaders {
     swarm_member: Option<String>,
     multiplexed: bool,
     tool_subset: Option<Vec<String>>,
+    role: Option<String>,
 }
 
 fn strip_thread_prefix(raw: &str) -> Option<String> {
@@ -943,6 +944,7 @@ fn resolve_mcp_http_call_headers(
         swarm_member,
         multiplexed,
         tool_subset,
+        role: effective_role,
     }
 }
 
@@ -1117,6 +1119,8 @@ async fn dispatch_http_request(
                             swarm_member: resolved_headers.swarm_member.clone(),
                             multiplexed: resolved_headers.multiplexed,
                             tool_subset: resolved_headers.tool_subset.clone(),
+                            allow_learning_mutations: false,
+                            role: resolved_headers.role.clone(),
                         };
                         if let Err(reason) = crate::dispatch::mcp::check_http_mcp_tool_call_allowed(
                             "kite_swarm",
@@ -1231,6 +1235,8 @@ async fn dispatch_http_request(
                 swarm_member: resolved_headers.swarm_member,
                 multiplexed: resolved_headers.multiplexed,
                 tool_subset: resolved_headers.tool_subset,
+                allow_learning_mutations: false,
+                role: resolved_headers.role,
             };
             let runner = |argv: &[String]| {
                 crate::dispatch::cli_wire::execute_cli_captured_with_options(
@@ -1320,10 +1326,22 @@ async fn dispatch_http_request(
             .map(str::to_string)
             .unwrap_or_else(|| format!("http-conn-{conn_id}"));
 
+        let resolved_pool_headers = resolve_mcp_http_call_headers(&req.target, &req.headers);
+        let hub_scope = crate::dispatch::mcp_hub::McpHubRequestScope {
+            workspace_path: resolved_pool_headers.workspace_path_override,
+            role: resolved_pool_headers.role,
+        };
+
         let mut pool_result = state
             .hub
             .as_ref()
-            .forward_jsonrpc(server_name, &client_id, &body, DEFAULT_MCP_REQUEST_TIMEOUT)
+            .forward_jsonrpc_with_scope(
+                server_name,
+                &client_id,
+                &body,
+                DEFAULT_MCP_REQUEST_TIMEOUT,
+                &hub_scope,
+            )
             .await;
         if matches!(pool_result, Err(McpHubError::ServerNotRegistered(_)))
             && matches!(state.hub, HubBackend::Global)
@@ -1341,7 +1359,13 @@ async fn dispatch_http_request(
             pool_result = state
                 .hub
                 .as_ref()
-                .forward_jsonrpc(server_name, &client_id, &body, DEFAULT_MCP_REQUEST_TIMEOUT)
+                .forward_jsonrpc_with_scope(
+                    server_name,
+                    &client_id,
+                    &body,
+                    DEFAULT_MCP_REQUEST_TIMEOUT,
+                    &hub_scope,
+                )
                 .await;
         }
 

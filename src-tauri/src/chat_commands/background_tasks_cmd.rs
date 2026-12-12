@@ -17,7 +17,7 @@ pub fn list_thread_background_tasks(request: Option<Value>) -> Value {
     let Some(thread_id) = extract_str(req, &["threadId", "thread_id"]) else {
         return json!({ "tasks": [], "activeCount": 0, "waitingCount": 0 });
     };
-    crate::background_tasks::list_tasks_for_owner(thread_id, true)
+    crate::background_tasks::list_tasks_for_owner(thread_id, false)
 }
 
 pub fn stop_background_task(request: Option<Value>) -> Value {

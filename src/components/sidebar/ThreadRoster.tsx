@@ -3,7 +3,6 @@ import {
   Check,
   Clock,
   Columns2,
-  Compass,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -37,7 +36,7 @@ import type {
   SidebarChildSubagentItem,
 } from './types';
 import type { ThreadStatusFilter } from './SidebarQuickNav';
-import { formatThreadTrailing } from './types';
+import { engineDisplayNames, formatRelativeTime, formatThreadTrailing } from './types';
 import {
   THREAD_GRID_CHANGED_EVENT,
   requestThreadSplit,
@@ -281,9 +280,9 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
   renderAgentsBand,
   onOpenRoutines,
   routinesOpen = false,
-  onOpenCampaigns,
-  campaignsOpen = false,
-  campaignsReadyCount = 0,
+  onOpenCampaigns: _onOpenCampaigns,
+  campaignsOpen: _campaignsOpen = false,
+  campaignsReadyCount: _campaignsReadyCount = 0,
 }) => {
   const { t, locale } = useMessages(sidebarNavigationMessages);
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
@@ -380,6 +379,29 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
       isSettled: false,
     };
   };
+
+  const runningThreadsCount = React.useMemo(() => {
+    let count = 0;
+    for (const thread of threads) {
+      if (thread.sideChat || (thread.parentThreadId && thread.startedByAgent)) continue;
+      const activeChildren = activeChildrenByParent.get(thread.id) ?? [];
+      const status =
+        activeChildren.length > 0
+          ? parentThreadRollupStatus(thread, activeChildren).effectiveStatus
+          : thread.status;
+      if (status === 'running') {
+        count += 1;
+      }
+    }
+    return count;
+  }, [threads, activeChildrenByParent]);
+
+  const searchShortcut =
+    typeof navigator !== 'undefined' && /Mac OS X|Macintosh/i.test(navigator.userAgent)
+      ? '⌘F'
+      : 'Ctrl+F';
+  const liveBadgeLabel =
+    locale === 'es' ? `${runningThreadsCount} en vivo` : `${runningThreadsCount} live`;
 
   useEffect(() => {
     setExpandedWorkspaces((prev) => {
@@ -1128,16 +1150,42 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
     folderName?: string,
   ) => {
     const isSelected = thread.id === selectedThreadId;
-    const isPinned = thread.isPinned || thread.pinned;
+    const isPinned = Boolean(thread.isPinned || thread.pinned);
     const isMenuOpen = menuTargetId === thread.id;
     const activeChildren = activeChildrenByParent.get(thread.id) ?? [];
     const rollup = parentThreadRollupStatus(thread, activeChildren);
     const effectiveStatus = (rollup.effectiveStatus as ChatThreadSummary['status']) ?? thread.status;
+    const rollupLabel = formatLocalizedRollupBadge(rollup);
     const trailingText =
-      formatLocalizedRollupBadge(rollup) ??
+      rollupLabel ??
       formatThreadTrailing({ ...thread, status: effectiveStatus }, undefined, locale);
     const trailingMod = getTrailingModifier(effectiveStatus);
     const childrenExpanded = activeChildren.length > 0 && expandedChildGroups.has(thread.id);
+    const rosterThread = thread as RosterThread;
+    const relativeTimestamp = thread.updatedAtUnixMs
+      ? formatRelativeTime(thread.updatedAtUnixMs, undefined, locale)
+      : '';
+    const statusMetaLabel =
+      rollupLabel ??
+      (effectiveStatus === 'waiting'
+        ? t('statusNeedsYou')
+        : effectiveStatus === 'error'
+          ? t('statusFailed')
+          : thread.hasContent === false
+            ? t('statusDraft')
+            : '');
+    const workspaceMetaLabel =
+      !nested && thread.workspaceId ? workspaceNameById.get(thread.workspaceId) : undefined;
+    const engineLabel = thread.provider
+      ? engineDisplayNames[thread.provider] || thread.provider
+      : '';
+    const diffstatLabel =
+      rosterThread.diffstat && (rosterThread.diffstat.added || rosterThread.diffstat.removed)
+        ? `+${rosterThread.diffstat.added ?? 0} -${rosterThread.diffstat.removed ?? 0}`
+        : '';
+    const hasMetaRow = Boolean(
+      statusMetaLabel || workspaceMetaLabel || engineLabel || diffstatLabel,
+    );
 
     if (renamingThreadId === thread.id) {
       return (
@@ -1193,44 +1241,13 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
         ? contentMatch.snippet.trim()
         : null;
 
-    const rowClassName = `chat-thread-row${isSelected ? ' chat-thread-row--selected' : ''}${
+    const rowClassName = `chat-thread-row${isSelected ? ' chat-thread-row--selected chat-thread-row--active' : ''}${
       isInSplit ? ' chat-thread-row--in-split' : ''
     }${nested ? ' chat-thread-row--nested' : ''}${
       isMenuOpen ? ' chat-thread-row--menu-open' : ''
     }${isSettled ? ' chat-thread-row--settled' : ''}${
-      snippetText ? ' chat-thread-row--has-snippet' : ''
-    }`;
-    const rowHeadline = (
-      <>
-        {effectiveStatus === 'running' ? (
-          <AgentStatusIndicator status="running" size={12} />
-        ) : (
-          <i
-            aria-hidden="true"
-            className={getStatusDotClass(effectiveStatus, Boolean(thread.unread))}
-            data-unread={thread.unread ? 'true' : undefined}
-          />
-        )}
-        <BrandLogo engine={thread.provider || 'antigravity'} size={14} className="chat-thread-row__logo" />
-        <span
-          className={`chat-thread-row__title${
-            isTitleRecentlyUpdated ? ' chat-thread-row__title--updated' : ''
-          }`}
-        >
-          {thread.title}
-        </span>
-        {(rollup.rollupBadge || effectiveStatus !== 'running') && (
-          <span
-            aria-hidden="true"
-            className={`chat-thread-row__trailing${trailingMod}${
-              effectiveStatus === 'running' ? ' chat-working-live' : ''
-            }`}
-          >
-            {trailingText}
-          </span>
-        )}
-      </>
-    );
+      hasMetaRow ? ' chat-thread-row--two-line' : ''
+    }${snippetText ? ' chat-thread-row--has-snippet' : ''}`;
     const row = (
       <>
         <button
@@ -1263,16 +1280,60 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           onContextMenu={(e) => handleOpenThreadMenu(thread, e)}
           title={folderName ? `${thread.title} · ${folderName}` : thread.title}
         >
-          {snippetText ? (
-            <span className="chat-thread-row__copy">
-              <span className="chat-thread-row__headline">{rowHeadline}</span>
+          <span className="chat-thread-row__lead" aria-hidden="true">
+            {effectiveStatus === 'running' ? (
+              <AgentStatusIndicator status="running" size={12} />
+            ) : (
+              <i
+                aria-hidden="true"
+                className={getStatusDotClass(effectiveStatus, Boolean(thread.unread))}
+                data-unread={thread.unread ? 'true' : undefined}
+              />
+            )}
+          </span>
+          <span className="chat-thread-row__copy">
+            <span className="chat-thread-row__headline">
+              <BrandLogo engine={thread.provider || 'antigravity'} size={13} className="chat-thread-row__logo" />
+              <span
+                className={`chat-thread-row__title${
+                  isTitleRecentlyUpdated ? ' chat-thread-row__title--updated' : ''
+                }`}
+              >
+                {thread.title}
+              </span>
+              {relativeTimestamp ? (
+                <span
+                  aria-hidden="true"
+                  className="chat-thread-row__trailing chat-thread-row__timestamp"
+                >
+                  {relativeTimestamp}
+                </span>
+              ) : null}
+            </span>
+            {hasMetaRow ? (
+              <span className="chat-thread-row__meta">
+                {statusMetaLabel ? (
+                  <span className={`chat-thread-row__status${trailingMod}`}>
+                    {statusMetaLabel}
+                  </span>
+                ) : null}
+                {workspaceMetaLabel ? (
+                  <span className="chat-thread-row__workspace-tag">{workspaceMetaLabel}</span>
+                ) : null}
+                {engineLabel ? (
+                  <span className="chat-thread-row__engine">{engineLabel}</span>
+                ) : null}
+                {diffstatLabel ? (
+                  <span className="chat-thread-row__diff">{diffstatLabel}</span>
+                ) : null}
+              </span>
+            ) : null}
+            {snippetText ? (
               <span className="chat-thread-row__snippet" title={snippetText}>
                 {renderHighlightedSnippet(snippetText, trimmedSearchQuery)}
               </span>
-            </span>
-          ) : (
-            rowHeadline
-          )}
+            ) : null}
+          </span>
         </button>
 
         <RosterRowDecoratorBadges
@@ -1336,6 +1397,8 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           ) : null}
           <button
             type="button"
+            aria-pressed={isPinned}
+            data-pinned={isPinned ? 'true' : undefined}
             aria-label={
               isPinned
                 ? t('unpinNamed', { name: thread.title })
@@ -1417,6 +1480,8 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           ref={(el) => registerThreadRowRef(thread.id, el)}
           className={rowClassName}
           data-thread-id={thread.id}
+          data-active={isSelected ? 'true' : undefined}
+          data-unread={thread.unread ? 'true' : undefined}
           draggable={true}
           onPointerDown={(e) =>
             handleThreadRowPointerDown(
@@ -1496,8 +1561,9 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
     return (
       <div
         key={thread.id}
-        className={`triage-inbox__row${isSelected ? ' triage-inbox__row--selected' : ''}`}
+        className={`triage-inbox__row${isSelected ? ' triage-inbox__row--selected triage-inbox__row--active' : ''}`}
         data-thread-id={thread.id}
+        data-active={isSelected ? 'true' : undefined}
         data-triage-section={sectionId}
       >
         <div className="triage-inbox__row-main">
@@ -1613,6 +1679,162 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
     );
   };
 
+  const renderToolbar = (includeStatusFilter: boolean) => (
+    <div className="chat-rail__toolbar" data-testid="thread-sidebar-toolbar">
+      <div className="chat-rail__search">
+        <span aria-hidden="true" className="chat-rail__search-icon">
+          <SearchIcon size={13} />
+        </span>
+        <input
+          type="text"
+          aria-label={t('searchThreads')}
+          title={t('searchThreadsTitle')}
+          className="chat-rail__search-input"
+          value={searchQuery}
+          onChange={(event) => setSearchQuery(event.currentTarget.value)}
+          placeholder={
+            includeStatusFilter ? t('searchThreadsPlaceholder') : t('searchInboxPlaceholder')
+          }
+        />
+        {searchQuery ? (
+          <button
+            type="button"
+            className="chat-rail__search-clear"
+            aria-label={t('clearSearchAria')}
+            onClick={() => setSearchQuery('')}
+          >
+            <CloseIcon size={11} />
+          </button>
+        ) : (
+          <kbd aria-hidden="true" className="chat-rail__search-kbd">
+            {searchShortcut}
+          </kbd>
+        )}
+      </div>
+
+      {runningThreadsCount > 0 ? (
+        <span
+          className="chat-rail__live-badge"
+          data-testid="thread-sidebar-live-count"
+          title={t('runningCountLabel', { count: runningThreadsCount })}
+          aria-label={t('runningCountLabel', { count: runningThreadsCount })}
+        >
+          <span aria-hidden="true" className="chat-rail__live-dot" />
+          <span>{liveBadgeLabel}</span>
+        </span>
+      ) : null}
+
+      <div className="chat-rail__toolbar-actions">
+        {includeStatusFilter ? (
+          <div className="chat-rail__filter-wrap" ref={filterMenuRef}>
+            <button
+              type="button"
+              className={`chat-rail__toolbar-btn${
+                effectiveStatusFilter !== 'all' ? ' chat-rail__toolbar-btn--active' : ''
+              }`}
+              aria-label={t('filterThreads')}
+              title={t('filterThreads')}
+              aria-expanded={filterMenuOpen}
+              aria-haspopup="menu"
+              data-active={effectiveStatusFilter !== 'all' ? 'true' : undefined}
+              onClick={() => setFilterMenuOpen((prev) => !prev)}
+            >
+              <ListFilter size={14} aria-hidden="true" />
+            </button>
+            {filterMenuOpen && (
+              <div
+                className="chat-rail__filter-menu"
+                role="menu"
+                aria-label={t('threadStatusFilterAria')}
+              >
+                {THREAD_STATUS_FILTERS.map((option) => {
+                  const selected = effectiveStatusFilter === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={selected}
+                      className={`chat-rail__filter-option${
+                        selected ? ' chat-rail__filter-option--selected' : ''
+                      }`}
+                      onClick={() => selectStatusFilter(option.id)}
+                    >
+                      <span>{t(option.labelKey)}</span>
+                      {selected ? <Check size={12} aria-hidden="true" /> : null}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : null}
+
+        {onAddWorkspace ? (
+          <button
+            type="button"
+            className="chat-rail__toolbar-btn"
+            aria-label={t('addProject')}
+            title={t('addProject')}
+            onClick={onAddWorkspace}
+          >
+            <FolderPlus size={14} aria-hidden="true" />
+          </button>
+        ) : null}
+
+        {onNewChat ? (
+          <button
+            type="button"
+            className="chat-rail__toolbar-btn sidebar__add"
+            aria-label={t('newThread')}
+            title={t('newThread')}
+            onClick={onNewChat}
+          >
+            <PlusIcon size={14} />
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+
+  const renderBottomDockActions = () => (
+    <>
+      {onOpenRoutines ? (
+        <button
+          type="button"
+          aria-label={t('routines')}
+          aria-pressed={routinesOpen}
+          className={`chat-rail__more sidebar__routines-button${
+            routinesOpen ? ' sidebar__routines-button--active' : ''
+          }`}
+          onClick={onOpenRoutines}
+        >
+          <Clock size={13} aria-hidden="true" />
+          <span>{t('routines')}</span>
+        </button>
+      ) : null}
+
+      <button
+        type="button"
+        aria-label={
+          typeof archivedCount === 'number' && archivedCount > 0
+            ? t('archivedThreadsWithCountAria', { count: archivedCount })
+            : t('archivedThreads')
+        }
+        className="chat-rail__more"
+        onClick={onOpenArchivedChats}
+      >
+        <ArchiveIcon size={13} />
+        <span>{t('archivedThreads')}</span>
+        {typeof archivedCount === 'number' && archivedCount > 0 && (
+          <span className="chat-rail__badge" aria-hidden="true">
+            {archivedCount}
+          </span>
+        )}
+      </button>
+    </>
+  );
+
   if (isTriageInboxMode) {
     const totalTriageActive = triageSections.needsYou.length + triageSections.running.length;
     return (
@@ -1622,55 +1844,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
         data-sidebar-mode="triage-inbox"
         onKeyDown={handleTriageKeyDown}
       >
-        <div className="chat-rail__toolbar" data-testid="thread-sidebar-toolbar">
-          <div className="chat-rail__search">
-            <SearchIcon size={14} />
-            <input
-              type="text"
-              aria-label={t('searchThreads')}
-              title={t('searchThreadsTitle')}
-              className="chat-rail__search-input"
-              value={searchQuery}
-              onChange={(event) => setSearchQuery(event.currentTarget.value)}
-              placeholder={t('searchInboxPlaceholder')}
-            />
-            {searchQuery ? (
-              <button
-                type="button"
-                className="chat-rail__search-clear"
-                aria-label={t('clearSearchAria')}
-                onClick={() => setSearchQuery('')}
-              >
-                <CloseIcon size={11} />
-              </button>
-            ) : null}
-          </div>
-
-          <div className="chat-rail__toolbar-actions">
-            {onAddWorkspace ? (
-              <button
-                type="button"
-                className="chat-rail__toolbar-btn"
-                aria-label={t('addProject')}
-                title={t('addProject')}
-                onClick={onAddWorkspace}
-              >
-                <FolderPlus size={14} aria-hidden="true" />
-              </button>
-            ) : null}
-            {onNewChat ? (
-              <button
-                type="button"
-                className="chat-rail__toolbar-btn sidebar__add"
-                aria-label={t('newThread')}
-                title={t('newThread')}
-                onClick={onNewChat}
-              >
-                <PlusIcon size={14} />
-              </button>
-            ) : null}
-          </div>
-        </div>
+        {renderToolbar(false)}
 
         <div className="chat-rail__body triage-inbox">
           {renderAgentsBand?.({ searchQuery: query, statusFilter: effectiveStatusFilter })}
@@ -1755,58 +1929,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
         </div>
 
         <div className="chat-rail__bottom" data-testid="thread-rail-bottom">
-          {onOpenRoutines ? (
-            <button
-              type="button"
-              aria-label={t('routines')}
-              aria-pressed={routinesOpen}
-              className={`chat-rail__more sidebar__routines-button${
-                routinesOpen ? ' sidebar__routines-button--active' : ''
-              }`}
-              onClick={onOpenRoutines}
-            >
-              <Clock size={13} aria-hidden="true" />
-              <span>{t('routines')}</span>
-            </button>
-          ) : null}
-
-          {onOpenCampaigns ? (
-            <button
-              type="button"
-              aria-label={t('campaigns')}
-              aria-pressed={campaignsOpen}
-              className={`chat-rail__more sidebar__routines-button${
-                campaignsOpen ? ' sidebar__routines-button--active' : ''
-              }`}
-              onClick={onOpenCampaigns}
-            >
-              <Compass size={13} aria-hidden="true" />
-              <span>
-                {campaignsReadyCount > 0
-                  ? t('campaignsWithCount', { count: campaignsReadyCount })
-                  : t('campaigns')}
-              </span>
-            </button>
-          ) : null}
-
-          <button
-            type="button"
-            aria-label={
-              typeof archivedCount === 'number' && archivedCount > 0
-                ? t('archivedThreadsWithCountAria', { count: archivedCount })
-                : t('archivedThreads')
-            }
-            className="chat-rail__more"
-            onClick={onOpenArchivedChats}
-          >
-            <ArchiveIcon size={13} />
-            <span>{t('archivedThreads')}</span>
-            {typeof archivedCount === 'number' && archivedCount > 0 && (
-              <span className="chat-rail__badge" aria-hidden="true">
-                {archivedCount}
-              </span>
-            )}
-          </button>
+          {renderBottomDockActions()}
         </div>
       </nav>
     );
@@ -1819,99 +1942,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
       data-workspace-dragging={dragState ? 'true' : undefined}
       data-thread-dragging={threadDragState ? 'true' : undefined}
     >
-      <div className="chat-rail__toolbar" data-testid="thread-sidebar-toolbar">
-        <div className="chat-rail__search">
-          <SearchIcon size={14} />
-          <input
-            type="text"
-            aria-label={t('searchThreads')}
-            title={t('searchThreadsTitle')}
-            className="chat-rail__search-input"
-            value={searchQuery}
-            onChange={(event) => setSearchQuery(event.currentTarget.value)}
-            placeholder={t('searchThreadsPlaceholder')}
-          />
-          {searchQuery ? (
-            <button
-              type="button"
-              className="chat-rail__search-clear"
-              aria-label={t('clearSearchAria')}
-              onClick={() => setSearchQuery('')}
-            >
-              <CloseIcon size={11} />
-            </button>
-          ) : null}
-        </div>
-
-        <div className="chat-rail__toolbar-actions">
-          <div className="chat-rail__filter-wrap" ref={filterMenuRef}>
-            <button
-              type="button"
-              className={`chat-rail__toolbar-btn${
-                effectiveStatusFilter !== 'all' ? ' chat-rail__toolbar-btn--active' : ''
-              }`}
-              aria-label={t('filterThreads')}
-              title={t('filterThreads')}
-              aria-expanded={filterMenuOpen}
-              aria-haspopup="menu"
-              data-active={effectiveStatusFilter !== 'all' ? 'true' : undefined}
-              onClick={() => setFilterMenuOpen((prev) => !prev)}
-            >
-              <ListFilter size={14} aria-hidden="true" />
-            </button>
-            {filterMenuOpen && (
-              <div
-                className="chat-rail__filter-menu"
-                role="menu"
-                aria-label={t('threadStatusFilterAria')}
-              >
-                {THREAD_STATUS_FILTERS.map((option) => {
-                  const selected = effectiveStatusFilter === option.id;
-                  return (
-                    <button
-                      key={option.id}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={selected}
-                      className={`chat-rail__filter-option${
-                        selected ? ' chat-rail__filter-option--selected' : ''
-                      }`}
-                      onClick={() => selectStatusFilter(option.id)}
-                    >
-                      <span>{t(option.labelKey)}</span>
-                      {selected ? <Check size={12} aria-hidden="true" /> : null}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {onAddWorkspace ? (
-            <button
-              type="button"
-              className="chat-rail__toolbar-btn"
-              aria-label={t('addProject')}
-              title={t('addProject')}
-              onClick={onAddWorkspace}
-            >
-              <FolderPlus size={14} aria-hidden="true" />
-            </button>
-          ) : null}
-
-          {onNewChat ? (
-            <button
-              type="button"
-              className="chat-rail__toolbar-btn sidebar__add"
-              aria-label={t('newThread')}
-              title={t('newThread')}
-              onClick={onNewChat}
-            >
-              <PlusIcon size={14} />
-            </button>
-          ) : null}
-        </div>
-      </div>
+      {renderToolbar(true)}
 
       <div className="chat-rail__body">
         {/* 0. Fixed Agents Team Band */}
@@ -2033,7 +2064,11 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
                 <div
                   ref={(el) => registerHeaderRef(ws.id, el)}
                   onPointerDown={(e) => handleHeaderPointerDown(ws, e)}
-                  className={`workspace-item${hasSelected ? ' workspace-item--dimmed' : ''}${
+                  className={`workspace-item chat-thread-workspace__header${
+                    hasSelected ? ' workspace-item--dimmed' : ''
+                  }${
+                    effectiveExpanded ? ' chat-thread-workspace__header--expanded' : ''
+                  }${
                     ws.pinned ? ' workspace-item--pinned' : ''
                   }${isWsMenuOpen ? ' workspace-item--menu-open' : ''}${
                     isUnavailable ? ' workspace-item--unavailable' : ''
@@ -2054,9 +2089,9 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
                     }
                   >
                     {effectiveExpanded ? (
-                      <FolderOpen size={15} aria-hidden="true" className="workspace-item__folder-icon" />
+                      <FolderOpen size={14} aria-hidden="true" className="workspace-item__folder-icon" />
                     ) : (
-                      <Folder size={15} aria-hidden="true" className="workspace-item__folder-icon" />
+                      <Folder size={14} aria-hidden="true" className="workspace-item__folder-icon" />
                     )}
                     <span className="workspace-item__label">{ws.displayName}</span>
                     <span className="workspace-item__meta" aria-hidden="true">
@@ -2075,7 +2110,9 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
                         />
                       )}
                       {wsThreads.length > 0 && (
-                        <span className="workspace-item__count">{wsThreads.length}</span>
+                        <span className="workspace-item__count chat-thread-workspace__count">
+                          {wsThreads.length}
+                        </span>
                       )}
                       <ChevronRightIcon
                         size={11}
@@ -2207,58 +2244,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           </div>
         ) : null}
 
-        {onOpenRoutines ? (
-          <button
-            type="button"
-            aria-label={t('routines')}
-            aria-pressed={routinesOpen}
-            className={`chat-rail__more sidebar__routines-button${
-              routinesOpen ? ' sidebar__routines-button--active' : ''
-            }`}
-            onClick={onOpenRoutines}
-          >
-            <Clock size={13} aria-hidden="true" />
-            <span>{t('routines')}</span>
-          </button>
-        ) : null}
-
-        {onOpenCampaigns ? (
-          <button
-            type="button"
-            aria-label={t('campaigns')}
-            aria-pressed={campaignsOpen}
-            className={`chat-rail__more sidebar__routines-button${
-              campaignsOpen ? ' sidebar__routines-button--active' : ''
-            }`}
-            onClick={onOpenCampaigns}
-          >
-            <Compass size={13} aria-hidden="true" />
-            <span>
-              {campaignsReadyCount > 0
-                ? t('campaignsWithCount', { count: campaignsReadyCount })
-                : t('campaigns')}
-            </span>
-          </button>
-        ) : null}
-
-        <button
-          type="button"
-          aria-label={
-            typeof archivedCount === 'number' && archivedCount > 0
-              ? t('archivedThreadsWithCountAria', { count: archivedCount })
-              : t('archivedThreads')
-          }
-          className="chat-rail__more"
-          onClick={onOpenArchivedChats}
-        >
-          <ArchiveIcon size={13} />
-          <span>{t('archivedThreads')}</span>
-          {typeof archivedCount === 'number' && archivedCount > 0 && (
-            <span className="chat-rail__badge" aria-hidden="true">
-              {archivedCount}
-            </span>
-          )}
-        </button>
+        {renderBottomDockActions()}
       </div>
       <WorkspaceDragGhost dragState={dragState} />
       <ThreadDragGhost dragState={threadDragState} />

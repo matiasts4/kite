@@ -1487,8 +1487,8 @@ async function applyMinimalPrivacyHygiene(page) {
         .system-resource-container,
         [data-testid="system-resource-badge"],
         .notification-bell__badge,
-        [data-sileo-toast],
-        [data-sileo-viewport] {
+        [data-slot="island-toast"],
+        [data-slot="island-toaster"] {
           display: none !important;
         }
         .notification-bell--active svg {

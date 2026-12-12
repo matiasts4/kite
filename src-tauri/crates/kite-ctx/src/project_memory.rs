@@ -363,16 +363,24 @@ impl ProjectMemoryStore {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let title = redact_sensitive_memory_text(if raw_title.is_empty() {
+        let title_scan = crate::memory_guard::scan_and_sanitize_memory_text(if raw_title.is_empty() {
             raw_content.lines().next().unwrap_or("Untitled")
         } else {
             raw_title
         });
-        let content = redact_sensitive_memory_text(if raw_content.is_empty() {
+        let content_scan = crate::memory_guard::scan_and_sanitize_memory_text(if raw_content.is_empty() {
             raw_title
         } else {
             raw_content
         });
+        if title_scan.blocked || content_scan.blocked {
+            return Err(CtxError::InvalidInput(
+                "memory observation rejected by security scan (prompt injection or exfiltration pattern detected)"
+                    .to_string(),
+            ));
+        }
+        let title = title_scan.sanitized_text;
+        let content = content_scan.sanitized_text;
         let summary = build_summary(&content);
         let source_kind = {
             let s = input.source_kind.trim().to_ascii_lowercase();
@@ -959,6 +967,123 @@ impl ProjectMemoryStore {
             project_key: pk,
             markdown,
             entry_count,
+            needs_review_count,
+            char_count,
+        })
+    }
+
+    /// Pull-first digest for system prompts: emits ONLY pinned or non-ODD architecture/decision
+    /// entries within `max_chars`, plus a concise pointer count of total indexed FTS5 records
+    /// so raw ODD logs and verbose observations stay pull-only via `search_observations`.
+    pub fn get_pull_first_project_digest(
+        &self,
+        project_key: &str,
+        max_chars: usize,
+    ) -> Result<ProjectContextDigest> {
+        let pk = project_key.trim().to_string();
+        if max_chars == 0 || pk.is_empty() {
+            return Ok(ProjectContextDigest {
+                project_key: pk,
+                markdown: String::new(),
+                entry_count: 0,
+                needs_review_count: 0,
+                char_count: 0,
+            });
+        }
+
+        let now = now_unix_secs();
+        let (rows, total_indexed) = self.store.with_conn(|conn| {
+            let total: usize = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM pm_observations
+                     WHERE project_key = ?1 AND status NOT IN ('superseded', 'parked')",
+                    params![pk],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map(|n| n.max(0) as usize)?;
+            let mut stmt = conn.prepare(
+                "SELECT id, sync_id, project_key, scope, obs_type, topic_key, title, content, summary,
+                        source_kind, source_ref, source_agent, session_id, pinned, status,
+                        review_after, revision_count, created_at, updated_at
+                 FROM pm_observations
+                 WHERE project_key = ?1
+                   AND status NOT IN ('superseded', 'parked')
+                   AND (pinned = 1 OR (source_kind != 'odd' AND obs_type IN ('architecture', 'decision')))
+                 ORDER BY pinned DESC, updated_at DESC, id DESC
+                 LIMIT 24",
+            )?;
+            let items = stmt
+                .query_map(params![pk], map_observation_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok((items, total))
+        })?;
+
+        if total_indexed == 0 {
+            return Ok(ProjectContextDigest {
+                project_key: pk,
+                markdown: String::new(),
+                entry_count: 0,
+                needs_review_count: 0,
+                char_count: 0,
+            });
+        }
+
+        let pointer_line = format!(
+            "- {total_indexed} indexed project/ODD record(s) available on demand via `kite_memory(action=\"search_project\", query=\"...\")`."
+        );
+        let pointer_chars = pointer_line.chars().count();
+        if pointer_chars > max_chars {
+            let clipped = clip_chars_with_ellipsis(&pointer_line, max_chars);
+            let char_count = clipped.chars().count();
+            return Ok(ProjectContextDigest {
+                project_key: pk,
+                markdown: clipped,
+                entry_count: 1,
+                needs_review_count: 0,
+                char_count,
+            });
+        }
+
+        let mut lines: Vec<String> = Vec::new();
+        let mut used_chars = pointer_chars;
+        let mut needs_review_count = 0usize;
+
+        for obs in rows {
+            let is_overdue = is_observation_due(&obs.status, obs.review_after, now);
+            let mut tags = Vec::new();
+            if obs.pinned {
+                tags.push("[pinned]");
+            }
+            let type_tag = format!("[{}]", obs.obs_type);
+            tags.push(&type_tag);
+            if is_overdue {
+                tags.push("[needs_review]");
+            }
+            let body = if obs.summary.trim().is_empty() {
+                build_summary(&obs.content)
+            } else {
+                obs.summary.trim().to_string()
+            };
+            let line = format!("- {} **{}**: {}", tags.join(" "), obs.title, body);
+            let line_chars = line.chars().count();
+            let sep_chars = 1usize; // newline before pointer
+            if used_chars + sep_chars + line_chars > max_chars {
+                break;
+            }
+            used_chars += sep_chars + line_chars;
+            lines.push(line);
+            if is_overdue {
+                needs_review_count += 1;
+            }
+        }
+        lines.push(pointer_line);
+
+        let markdown = lines.join("\n");
+        let char_count = markdown.chars().count();
+        Ok(ProjectContextDigest {
+            project_key: pk,
+            markdown,
+            entry_count: total_indexed,
             needs_review_count,
             char_count,
         })

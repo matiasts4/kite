@@ -55,6 +55,12 @@ fn session_auto_approved_threads() -> &'static Mutex<HashSet<String>> {
     SESSION_AUTO_APPROVED_THREADS.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
+static RISKY_COMMANDS_APPROVED_THREADS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+fn risky_commands_approved_threads() -> &'static Mutex<HashSet<String>> {
+    RISKY_COMMANDS_APPROVED_THREADS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
 pub(crate) fn clear_acp_approval_wire(thread_id: &str) {
     let tid = clean_thread_id(thread_id);
     if let Ok(mut wire) = pending_acp_approval_wire().lock() {
@@ -98,6 +104,158 @@ pub(crate) fn clear_ram_proposal_approval_for_test(thread_id: &str) {
         approved.remove(tid);
         approved.remove(thread_id.trim());
     }
+}
+
+pub(crate) fn clear_thread_risky_commands_approval_ram(thread_id: &str) {
+    let tid = clean_thread_id(thread_id);
+    if let Ok(mut approved) = risky_commands_approved_threads().lock() {
+        approved.remove(tid);
+        approved.remove(thread_id.trim());
+    }
+}
+
+pub fn clear_thread_risky_commands_approval(thread_id: &str) {
+    let tid = clean_thread_id(thread_id);
+    clear_thread_risky_commands_approval_ram(thread_id);
+    if tid.is_empty() {
+        return;
+    }
+    let mut mutated = false;
+    if let Ok(mut items) = threads().lock() {
+        if let Some(thread) = items.iter_mut().find(|t| {
+            t.get("id").and_then(Value::as_str).map(clean_thread_id) == Some(tid)
+        }) {
+            if thread
+                .get("riskyCommandsApproved")
+                .is_some_and(|v| !v.is_null())
+            {
+                thread["riskyCommandsApproved"] = Value::Null;
+                touch(thread);
+                mutated = true;
+            }
+        }
+    }
+    if mutated {
+        crate::persist::persist();
+    }
+}
+
+/// Grants chat-scoped bypass for risky/sensitive shell commands ONLY when the thread is
+/// currently an interactive (non-routine) `fullAccess` chat. Fails closed otherwise.
+pub fn grant_thread_risky_commands_approval(thread_id: &str) -> bool {
+    let tid = clean_thread_id(thread_id);
+    if tid.is_empty() {
+        return false;
+    }
+    let snapshot = {
+        let Ok(items) = threads().lock() else {
+            return false;
+        };
+        if resolve_thread_routine_id_from_list(&items, tid).is_some() {
+            return false;
+        }
+        items
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str).map(clean_thread_id) == Some(tid))
+            .map(|thread| {
+                (
+                    thread
+                        .get("provider")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    thread
+                        .get("mode")
+                        .and_then(Value::as_str)
+                        .unwrap_or("supervised")
+                        .to_string(),
+                    thread
+                        .get("profileId")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
+                )
+            })
+    };
+    let Some((provider, mode, profile_id)) = snapshot else {
+        return false;
+    };
+    let (effective_mode, auto_shell) = resolve_live_agent_tool_auto_approve(
+        profile_id.as_deref(),
+        &mode,
+        &provider,
+        "bash",
+        false,
+        None,
+    );
+    if effective_mode != "fullAccess" || !auto_shell {
+        return false;
+    }
+
+    if let Ok(mut approved) = risky_commands_approved_threads().lock() {
+        approved.insert(tid.to_string());
+    }
+    let mut mutated = false;
+    if let Ok(mut items) = threads().lock() {
+        if let Some(thread) = items.iter_mut().find(|t| {
+            t.get("id").and_then(Value::as_str).map(clean_thread_id) == Some(tid)
+        }) {
+            if thread.get("riskyCommandsApproved").and_then(Value::as_bool) != Some(true) {
+                thread["riskyCommandsApproved"] = json!(true);
+                touch(thread);
+                mutated = true;
+            }
+        }
+    }
+    if mutated {
+        crate::persist::persist();
+    }
+    true
+}
+
+pub fn is_thread_risky_commands_approved(thread_id: &str) -> bool {
+    let tid = clean_thread_id(thread_id);
+    if tid.is_empty() {
+        return false;
+    }
+
+    let mut candidate_ids: Vec<String> = Vec::with_capacity(4);
+    if let Ok(items) = threads().lock() {
+        let mut visited: HashSet<String> = HashSet::new();
+        let mut current = tid.to_string();
+        for _hop in 0..=3 {
+            if current.is_empty() || !visited.insert(current.clone()) {
+                break;
+            }
+            candidate_ids.push(current.clone());
+            let Some(thread) = items.iter().find(|t| {
+                t.get("id").and_then(Value::as_str).map(clean_thread_id) == Some(current.as_str())
+            }) else {
+                break;
+            };
+            if thread.get("riskyCommandsApproved").and_then(Value::as_bool) == Some(true) {
+                return true;
+            }
+            let Some(parent_raw) = thread.get("parentThreadId").and_then(Value::as_str) else {
+                break;
+            };
+            let parent_clean = clean_thread_id(parent_raw);
+            if parent_clean.is_empty() {
+                break;
+            }
+            current = parent_clean.to_string();
+        }
+    } else {
+        candidate_ids.push(tid.to_string());
+    }
+
+    risky_commands_approved_threads()
+        .lock()
+        .is_ok_and(|approved| {
+            approved.contains(thread_id.trim())
+                || candidate_ids.iter().any(|id| approved.contains(id.as_str()))
+        })
 }
 
 pub fn grant_thread_proposal_approval(thread_id: &str) {
@@ -376,11 +534,36 @@ pub(crate) fn should_veto_sensitive_action(
     has_routine_id: bool,
     is_attended_full_or_approved: bool,
 ) -> bool {
-    let is_hard_protected = ev.is_dangerous_command
+    should_veto_sensitive_action_with_worktree(
+        ev,
+        is_autonomous_or_routine,
+        has_routine_id,
+        is_attended_full_or_approved,
+        false,
+    )
+}
+
+pub(crate) fn should_veto_sensitive_action_with_worktree(
+    ev: &crate::sensitive_guard::SensitiveEvaluation,
+    is_autonomous_or_routine: bool,
+    has_routine_id: bool,
+    is_attended_full_or_approved: bool,
+    is_isolated_worktree: bool,
+) -> bool {
+    let is_hard_safety_invariant = ev.is_dangerous_command
         || ev.matched_modules.iter().any(|m| {
             m.eq_ignore_ascii_case("Protected Shell")
                 || m.eq_ignore_ascii_case("Sensitive Paths")
         });
+    if is_hard_safety_invariant {
+        return true;
+    }
+    if is_isolated_worktree {
+        return false;
+    }
+    let is_hard_protected = ev.matched_modules.iter().any(|m| {
+        m.eq_ignore_ascii_case("Core Runtime & Security") || m.eq_ignore_ascii_case("Swarm")
+    });
     if is_hard_protected {
         true
     } else if is_attended_full_or_approved {
@@ -388,12 +571,47 @@ pub(crate) fn should_veto_sensitive_action(
     } else if has_routine_id {
         true
     } else {
-        let is_strict_zone = ev.matched_modules.iter().any(|m| {
-            m.eq_ignore_ascii_case("Core Runtime & Security")
-                || m.eq_ignore_ascii_case("Swarm")
-        });
-        is_strict_zone || is_autonomous_or_routine || ev.is_built_in_locked
+        is_autonomous_or_routine || ev.is_built_in_locked
     }
+}
+
+fn is_protected_shell_eval(ev: &crate::sensitive_guard::SensitiveEvaluation) -> bool {
+    ev.matched_modules
+        .iter()
+        .any(|m| m.eq_ignore_ascii_case("Protected Shell"))
+}
+
+fn is_command_approval_action(
+    tool_name: &str,
+    command: Option<&str>,
+    risk: Option<&str>,
+    parameters: &Value,
+    ev: &crate::sensitive_guard::SensitiveEvaluation,
+) -> bool {
+    ev.is_dangerous_command
+        || risk.is_some_and(|r| r.eq_ignore_ascii_case("command"))
+        || command.is_some_and(|c| !c.trim().is_empty())
+        || tool_family_for_approval(tool_name) == "shell"
+        || crate::sensitive_guard::has_command_in_parameters(parameters)
+}
+
+pub(crate) fn can_bypass_risky_command_in_chat(
+    effective_mode: &str,
+    has_routine_id: bool,
+    is_command_action: bool,
+    ev: &crate::sensitive_guard::SensitiveEvaluation,
+) -> bool {
+    effective_mode == "fullAccess"
+        && !has_routine_id
+        && is_command_action
+        && !is_protected_shell_eval(ev)
+}
+
+fn is_risky_commands_session_decision(decision: &str) -> bool {
+    matches!(
+        crate::chat::approval::normalized_token(decision).as_str(),
+        "allowriskycommandsforsession" | "allowallriskycommands" | "allowallcommands"
+    )
 }
 
 fn is_session_auto_approve_decision(decision: &str) -> bool {
@@ -489,6 +707,7 @@ fn settle_host_approval_thread_state(
     crate::chat::subagents::sync_child_thread_to_parent(thread_id);
     persist_async();
     crate::notifications::emit_notifications_updated();
+    crate::background_tasks::on_thread_state_changed(thread_id);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -753,6 +972,7 @@ fn settle_prompt_ui_state(thread_id: &str, request_id: &str, decision: &str) {
     }
     persist_async();
     crate::notifications::emit_notifications_updated();
+    crate::background_tasks::on_thread_state_changed(thread_id);
 }
 
 pub(crate) fn format_user_input_reply_line(
@@ -875,12 +1095,14 @@ pub fn write_user_input_to_run(thread_id: &str, request_id: &str, answers: &Valu
     settle_prompt_ui_state(thread_id, request_id, "allowOnce");
     let _ = write_session_frame(thread_id, &line);
     set_thread_field(thread_id, "pendingUserInput", Value::Null);
+    crate::background_tasks::on_thread_state_changed(thread_id);
 }
 
 pub fn respond_approval(thread_id: &str, request_id: &str, decision: ApprovalDecision) {
     let decision_str = decision.as_str();
     write_approval_to_run(thread_id, request_id, decision_str);
     if decision == ApprovalDecision::DenyAndStop {
+        clear_thread_risky_commands_approval(thread_id);
         cancel_host_approvals_for_thread(thread_id);
         super::turn::cancel_turn(thread_id);
     }
@@ -910,6 +1132,7 @@ pub fn respond_approval(thread_id: &str, request_id: &str, decision: ApprovalDec
     if touched {
         persist_async();
     }
+    crate::background_tasks::on_thread_state_changed(thread_id);
 }
 
 pub fn write_approval_to_run(thread_id: &str, request_id: &str, decision: &str) {
@@ -956,10 +1179,15 @@ pub fn write_approval_to_run(thread_id: &str, request_id: &str, decision: &str) 
 
     settle_prompt_ui_state(thread_id, request_id, decision);
 
-    if is_session_auto_approve_decision(decision) {
+    let is_risky_commands_session = is_risky_commands_session_decision(decision);
+    if is_risky_commands_session {
+        let _ = grant_thread_risky_commands_approval(tid);
+    } else if is_session_auto_approve_decision(decision) {
         if let Ok(mut approved) = session_auto_approved_threads().lock() {
             approved.insert(tid.to_string());
         }
+    } else if parse_decision(decision) == Some(ApprovalDecision::DenyAndStop) {
+        clear_thread_risky_commands_approval(tid);
     }
 
     let wire_meta = pending_acp_approval_wire().lock().ok().and_then(|mut wire| {
@@ -980,11 +1208,18 @@ pub fn write_approval_to_run(thread_id: &str, request_id: &str, decision: &str) 
         });
 
     let driver = active_session_driver(thread_id);
+    // Keep provider wire replies single-request (`allowOnce`) for chat-scoped risky-command
+    // grants so multiplexed provider servers never widen other threads.
+    let wire_decision = if is_risky_commands_session {
+        "allowOnce"
+    } else {
+        decision
+    };
     let line = format_approval_reply_line(
         driver.as_deref(),
         claude_subtype.as_deref(),
         request_id,
-        decision,
+        wire_decision,
         wire_id_is_string,
         &wire_options,
     );
@@ -1891,23 +2126,88 @@ pub fn upsert_tool_snapshot(thread_id: &str, run_id: &str, snap: &ToolCallSnapsh
         }
     }
     register_or_finish_in_flight_dispatch(thread_id, snap, &item, streaming);
-    {
-        let mut live = live_turns().lock().unwrap();
-        if let Some(run) = live.runs.get_mut(run_id) {
-            push_event(run, json!({ "kind": "upsert", "item": item.clone() }));
-        }
-    }
-    live_cv().notify_all();
+    let mut superseded_fallback_id: Option<String> = None;
     {
         let mut items = threads().lock().unwrap();
         if let Some(thread) = items
             .iter_mut()
             .find(|thread| thread.get("id").and_then(|v| v.as_str()) == Some(thread_id))
         {
+            if snap.id.starts_with("call_") && !run_id.is_empty() {
+                let run_prefix = format!("t_{run_id}_");
+                let live_ts = item
+                    .get("createdAtUnixMs")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let matched_fb_idx = thread
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .and_then(|list| {
+                        list.iter()
+                            .enumerate()
+                            .filter(|(_, fb)| {
+                                fb.get("id")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|id| id.starts_with(&run_prefix))
+                                    && crate::chat::subagents::items_match_as_provider_tool_twin(
+                                        fb, &item,
+                                    )
+                            })
+                            .filter_map(|(idx, fb)| {
+                                let fb_ts = fb
+                                    .get("createdAtUnixMs")
+                                    .and_then(Value::as_i64)
+                                    .unwrap_or(0);
+                                let dt = if fb_ts > 0 && live_ts > 0 {
+                                    let diff = (fb_ts - live_ts).abs();
+                                    if diff > crate::chat::subagents::TWIN_PAIR_WINDOW_MS {
+                                        return None;
+                                    }
+                                    diff
+                                } else {
+                                    0
+                                };
+                                Some((idx, dt))
+                            })
+                            .min_by_key(|&(_, dt)| dt)
+                            .map(|(idx, _)| idx)
+                    });
+                if let Some(fb_idx) = matched_fb_idx {
+                    if let Some(list) = thread.get_mut("items").and_then(Value::as_array_mut) {
+                        let fb_item = list.remove(fb_idx);
+                        if let Some(fb_id) = fb_item
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            crate::chat::subagents::fold_superseded_fallback_into_live_item(
+                                &fb_item, &mut item,
+                            );
+                            superseded_fallback_id = Some(fb_id.to_string());
+                        }
+                    }
+                    if let Some(ref fb_id) = superseded_fallback_id {
+                        let mut repointed = std::collections::HashMap::new();
+                        repointed.insert(fb_id.clone(), snap.id.clone());
+                        crate::chat::subagents::repoint_subagent_run_call_ids(thread, &repointed);
+                    }
+                }
+            }
             upsert_item(thread, &item);
             touch(thread);
         }
     }
+    {
+        let mut live = live_turns().lock().unwrap();
+        if let Some(run) = live.runs.get_mut(run_id) {
+            if let Some(ref fb_id) = superseded_fallback_id {
+                push_event(run, json!({ "kind": "remove", "itemId": fb_id }));
+            }
+            push_event(run, json!({ "kind": "upsert", "item": item.clone() }));
+        }
+    }
+    live_cv().notify_all();
     // Schedule diff calculation only after thread["items"] holds the item so kite-diff-worker can patch it reliably.
     crate::chat::checkpoints::schedule_turn_tool_diff(thread_id, run_id, &item, streaming);
     if item.get("subagentMeta").is_some() {
@@ -1966,6 +2266,7 @@ pub fn project_approval_with_meta(
         is_autonomous_or_routine,
         raw_cwd,
         workspace_id,
+        is_isolated_worktree,
     ) = {
         let items = threads().lock().unwrap();
         let thread = items
@@ -2016,6 +2317,26 @@ pub fn project_approval_with_meta(
             .map(str::to_string);
         let is_auto_or_routine =
             profile_id.is_some() || routine_id.is_some() || started_by_agent;
+        let workspace_mode = thread
+            .and_then(|thread| thread.get("workspaceMode"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let worktree_path = thread
+            .and_then(|thread| thread.get("worktreePath"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let normalized_wt = worktree_path.replace('\\', "/");
+        let has_parent_traversal = normalized_wt
+            .split('/')
+            .any(|seg| seg == "..");
+        let has_valid_worktree_path = !normalized_wt.is_empty()
+            && !has_parent_traversal
+            && (normalized_wt.contains("/.kite/worktrees/")
+                || normalized_wt.starts_with(".kite/worktrees/"));
+        let is_isolated_wt = has_valid_worktree_path
+            && (workspace_mode.is_empty() || workspace_mode.eq_ignore_ascii_case("branch"));
         (
             provider,
             mode,
@@ -2024,6 +2345,7 @@ pub fn project_approval_with_meta(
             is_auto_or_routine,
             raw_cwd,
             workspace_id,
+            is_isolated_wt,
         )
     };
     let thread_cwd = raw_cwd.or_else(|| {
@@ -2053,14 +2375,28 @@ pub fn project_approval_with_meta(
         thread_routine_id.as_deref(),
     );
     let is_attended_full_or_approved = effective_mode == "fullAccess" || session_auto;
-    let sensitive_veto = sensitive_eval.as_ref().is_some_and(|ev| {
-        should_veto_sensitive_action(
-            ev,
-            is_autonomous_or_routine,
-            thread_routine_id.is_some(),
-            is_attended_full_or_approved,
-        )
-    });
+    let can_bypass_risky_commands = auto_approve
+        && sensitive_eval.as_ref().is_some_and(|ev| {
+            let is_cmd = is_command_approval_action(tool_name, command, risk, parameters, ev);
+            can_bypass_risky_command_in_chat(
+                &effective_mode,
+                thread_routine_id.is_some(),
+                is_cmd,
+                ev,
+            )
+        });
+    let risky_commands_bypassed =
+        can_bypass_risky_commands && is_thread_risky_commands_approved(tid);
+    let sensitive_veto = !risky_commands_bypassed
+        && sensitive_eval.as_ref().is_some_and(|ev| {
+            should_veto_sensitive_action_with_worktree(
+                ev,
+                is_autonomous_or_routine,
+                thread_routine_id.is_some(),
+                is_attended_full_or_approved,
+                is_isolated_worktree,
+            )
+        });
 
     if !sensitive_veto && auto_approve
     {
@@ -2098,6 +2434,7 @@ pub fn project_approval_with_meta(
                 "matchedPaths": ev.matched_paths,
                 "reason": ev.reason,
                 "severity": ev.severity,
+                "allowRiskyCommandsForSession": can_bypass_risky_commands,
             });
         }
     }
@@ -2191,7 +2528,7 @@ pub fn project_approval_with_meta(
             } else {
                 ev.matched_paths.join(", ")
             };
-            let _ = crate::agent_items::upsert_sensitive_approval_work_item(
+            let _ = crate::agent_items::upsert_sensitive_approval_work_item_with_options(
                 crate::agent_items::SensitiveApprovalWorkItemRequest {
                     agent_id: pid.to_string(),
                     gate_kind: "live_tool_approval".to_string(),
@@ -2208,6 +2545,7 @@ pub fn project_approval_with_meta(
                     worktree_branch: None,
                     worktree_path: None,
                 },
+                can_bypass_risky_commands,
             );
         }
     }
@@ -2706,6 +3044,68 @@ mod tests {
             &dangerous_cmd_eval,
             true,
             false,
+            true
+        ));
+
+        // Worktree trust: isolated worktrees allow Swarm, Chat, and Core Runtime & Security
+        // edits without mid-turn stalls, while still strictly vetoing hard safety invariants.
+        for module in ["Swarm", "Chat", "Core Runtime & Security"] {
+            let worktree_ok_eval = crate::sensitive_guard::SensitiveEvaluation {
+                severity: "medium".to_string(),
+                matched_modules: vec![module.to_string()],
+                matched_paths: vec!["src-tauri/src/dispatch/mcp.rs".to_string()],
+                matches: vec![],
+                reason: "isolated worktree edit".to_string(),
+                is_built_in_locked: true,
+                is_dangerous_command: false,
+            };
+            assert!(
+                !should_veto_sensitive_action_with_worktree(
+                    &worktree_ok_eval,
+                    true,
+                    true,
+                    false,
+                    true
+                ),
+                "isolated worktree should allow {module}"
+            );
+        }
+
+        let kite_internal_eval = crate::sensitive_guard::SensitiveEvaluation {
+            severity: "high".to_string(),
+            matched_modules: vec!["Sensitive Paths".to_string()],
+            matched_paths: vec![".kite/tasks/secret.md".to_string()],
+            matches: vec![],
+            reason: "sensitive paths".to_string(),
+            is_built_in_locked: true,
+            is_dangerous_command: false,
+        };
+        assert!(should_veto_sensitive_action_with_worktree(
+            &sensitive_paths_eval,
+            true,
+            true,
+            true,
+            true
+        ));
+        assert!(should_veto_sensitive_action_with_worktree(
+            &kite_internal_eval,
+            true,
+            true,
+            true,
+            true
+        ));
+        assert!(should_veto_sensitive_action_with_worktree(
+            &protected_shell_eval,
+            true,
+            false,
+            true,
+            true
+        ));
+        assert!(should_veto_sensitive_action_with_worktree(
+            &dangerous_cmd_eval,
+            true,
+            false,
+            true,
             true
         ));
 

@@ -25,8 +25,10 @@ import {
   matchesCompanionHotkey,
   registerOsCompanionGlobalShortcut,
   transferVoiceCallSurface,
+  type VisualContextSnapshot,
 } from './lib/operator/voice/companionTransfer';
-import { sendUiAck, type UiBusRequestPayload, type NavigateViewPayload } from './lib/operator/executor/ui-bus';
+import { sendUiAck, type ControlDockPayload, type ControlThreadLayoutPayload, type NavigateViewPayload, type UiBusRequestPayload } from './lib/operator/executor/ui-bus';
+import { getLiveStageSnapshot, publishStageSnapshot, type LiveStageSnapshot } from './lib/operator/context/stageSnapshot';
 
 const RightDock = lazy(() => import('./components/RightDock').then((m) => ({ default: m.RightDock })));
 const SettingsView = lazy(() => import('./components/views/SettingsView').then((m) => ({ default: m.SettingsView })));
@@ -57,6 +59,8 @@ import { startTerminalNotificationBridge } from './lib/notifications/terminalNot
 import { Toaster } from './lib/toast';
 import { requestNewThread, resolveHeldThreadSelection } from './lib/newThreadRequest';
 import { isEphemeralDraftId } from './lib/ephemeralDraft';
+import './lib/sessionThreadActivity';
+import { readLastSelectedAgentThread } from './components/views/chat/hooks/useChatGridPersistence';
 import { getPlatform } from './lib/shortcuts/shortcutsRegistry';
 import type { Workspace, AgentProfile, BootstrapResponse, ProviderSlashCommand } from './types';
 import type { AgentViewMode } from './components/views/AgentsView';
@@ -120,7 +124,7 @@ import { openDiffsInRightDock } from './lib/diffPreviewNav';
 import { openFileInRightDock } from './lib/filePreviewNav';
 import { openBrowserInRightDock } from './lib/terminalLinkNav';
 import { openSubagentInRightDock } from './lib/subagentNav';
-import { THREAD_GRID_CHANGED_EVENT, type ThreadGridChangedDetail } from './lib/threadSplitNav';
+import { THREAD_GRID_CHANGED_EVENT, requestThreadSplit, type ThreadGridChangedDetail } from './lib/threadSplitNav';
 import { readCachedSavedGrid } from './components/views/chat/hooks/useChatGridPersistence';
 import { subscribeLiveChatRuns } from './lib/liveChatRunsStore';
 import { useBrowserOverlayOcclusion } from './lib/browserOcclusion';
@@ -141,7 +145,6 @@ export const App: React.FC = () => {
   const [threadSurface, setThreadSurfaceState] = useState<'thread' | 'agent'>(
     () => initialModeState.threadSurface
   );
-  const [modeTransitionDir, setModeTransitionDir] = useState<'to-thread' | 'to-code' | null>(null);
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
 
   const workModeRef = useRef<WorkMode>(workMode);
@@ -163,10 +166,6 @@ export const App: React.FC = () => {
       nextWorkMode = 'chat';
     } else {
       nextWorkMode = resolved;
-    }
-    const prevWorkMode = workModeRef.current;
-    if (prevWorkMode !== nextWorkMode) {
-      setModeTransitionDir(nextWorkMode === 'chat' ? 'to-thread' : 'to-code');
     }
     workModeRef.current = nextWorkMode;
     hadSavedWorkModeRef.current = true;
@@ -232,7 +231,11 @@ export const App: React.FC = () => {
   const dockScopeKeyRef = useRef<DockScopeKey>(dockScopeKey);
   dockScopeKeyRef.current = dockScopeKey;
   const dockScopeState = useDockScopeState(dockScopeKey);
+  const dockScopeStateRef = useRef(dockScopeState);
+  dockScopeStateRef.current = dockScopeState;
   const rightDockVisible = dockScopeState.visible;
+  const rightDockVisibleRef = useRef(rightDockVisible);
+  rightDockVisibleRef.current = rightDockVisible;
   const setRightDockVisible = useCallback<React.Dispatch<React.SetStateAction<boolean>>>((next) => {
     setDockScopeVisible(dockScopeKeyRef.current, next);
   }, []);
@@ -430,6 +433,12 @@ export const App: React.FC = () => {
     return [];
   });
   const [threads, setThreads] = useState<ChatThreadSummary[]>([]);
+  const agentsRef = useRef<AgentProfile[]>(agents);
+  agentsRef.current = agents;
+  const selectedThreadIdRef = useRef<string | null>(selectedThreadId);
+  selectedThreadIdRef.current = selectedThreadId;
+  const selectedWorkspaceIdRef = useRef<string | null>(selectedWorkspaceId);
+  selectedWorkspaceIdRef.current = selectedWorkspaceId;
 
   const [agentEditorOpen, setAgentEditorOpen] = useState<boolean>(false);
   const [agentViewMode, setAgentViewMode] = useState<AgentViewMode>('chats');
@@ -437,6 +446,7 @@ export const App: React.FC = () => {
   const [_route, _setRoute] = useState<ShellRoute>({ kind: 'agent' });
   const [routinesOpen, setRoutinesOpen] = useState<boolean>(false);
   const [campaignsOpen, setCampaignsOpen] = useState<boolean>(false);
+  const [selectedCampaignId, setSelectedCampaignId] = useState<string | null>(null);
   const [marketplaceOpen, setMarketplaceOpen] = useState<boolean>(false);
   const [campaignsReadyCount, setCampaignsReadyCount] = useState<number>(0);
   useEffect(() => {
@@ -462,13 +472,25 @@ export const App: React.FC = () => {
     const handleOpenWorkspaceStage = () => {
       setMarketplaceOpen(false);
     };
+    const handleOpenCampaigns = (e: Event) => {
+      const detail = (e as CustomEvent<{ campaignId?: string }>).detail;
+      if (detail?.campaignId) {
+        setSelectedCampaignId(detail.campaignId);
+      }
+      setCampaignsOpen(true);
+      setSettingsOpen(false);
+      setRoutinesOpen(false);
+      setMarketplaceOpen(false);
+    };
     window.addEventListener(OPEN_MARKETPLACE_EVENT, handleOpenMarketplace);
     window.addEventListener(CLOSE_MARKETPLACE_EVENT, handleCloseMarketplace);
     window.addEventListener(OPEN_WORKSPACE_STAGE_EVENT, handleOpenWorkspaceStage);
+    window.addEventListener('kite:open-campaigns', handleOpenCampaigns);
     return () => {
       window.removeEventListener(OPEN_MARKETPLACE_EVENT, handleOpenMarketplace);
       window.removeEventListener(CLOSE_MARKETPLACE_EVENT, handleCloseMarketplace);
       window.removeEventListener(OPEN_WORKSPACE_STAGE_EVENT, handleOpenWorkspaceStage);
+      window.removeEventListener('kite:open-campaigns', handleOpenCampaigns);
     };
   }, []);
   useEffect(() => {
@@ -614,6 +636,10 @@ export const App: React.FC = () => {
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
   const appPlatform = getPlatform();
   const [companionBarOpen, setCompanionBarOpen] = useState<boolean>(false);
+  const [companionContextSnapshot, setCompanionContextSnapshot] =
+    useState<VisualContextSnapshot | null>(null);
+  const companionBarOpenRef = useRef<boolean>(false);
+  companionBarOpenRef.current = companionBarOpen;
   const [zedCallState] = useState<ZedCallState>({
     isActive: false,
     status: 'connected',
@@ -624,10 +650,10 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     ensureVoiceSessionPrewarmHook();
-    const summonCompanion = () => {
-      void attachContextSnapshotToVoiceTurn(
-        captureVisualContextSnapshot({ activeSurface: 'companion' })
-      ).catch(() => undefined);
+    const openWithContext = () => {
+      const snap = captureVisualContextSnapshot({ activeSurface: 'companion' });
+      setCompanionContextSnapshot(snap);
+      void attachContextSnapshotToVoiceTurn(snap).catch(() => undefined);
       setCompanionBarOpen(true);
       const snapshot = voiceSessionStore.getSnapshot();
       if (snapshot.phase === 'active' || snapshot.phase === 'starting') {
@@ -635,26 +661,30 @@ export const App: React.FC = () => {
       }
     };
 
+    const toggleCompanionFromHotkey = (allowClose: boolean) => {
+      const next = allowClose ? !companionBarOpenRef.current : true;
+      companionBarOpenRef.current = next;
+      if (next) {
+        openWithContext();
+      } else {
+        setCompanionBarOpen(false);
+        setCompanionContextSnapshot(null);
+      }
+    };
+
+    const handleWindowCompanionEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ wasFocused?: boolean }> | undefined)?.detail;
+      toggleCompanionFromHotkey(Boolean(detail?.wasFocused));
+    };
+
     const handleCompanionHotkey = (event: KeyboardEvent) => {
       if (!matchesCompanionHotkey(event, loadCompanionGlobalShortcut())) return;
       event.preventDefault();
-      setCompanionBarOpen((prev) => {
-        const next = !prev;
-        if (next) {
-          void attachContextSnapshotToVoiceTurn(
-            captureVisualContextSnapshot({ activeSurface: 'companion' })
-          ).catch(() => undefined);
-          const snapshot = voiceSessionStore.getSnapshot();
-          if (snapshot.phase === 'active' || snapshot.phase === 'starting') {
-            transferVoiceCallSurface('companion');
-          }
-        }
-        return next;
-      });
+      toggleCompanionFromHotkey(true);
     };
 
     window.addEventListener('keydown', handleCompanionHotkey);
-    window.addEventListener(COMPANION_GLOBAL_HOTKEY_EVENT, summonCompanion);
+    window.addEventListener(COMPANION_GLOBAL_HOTKEY_EVENT, handleWindowCompanionEvent);
 
     let unlistenOsHotkey: (() => void) | undefined;
     let cancelled = false;
@@ -662,10 +692,9 @@ export const App: React.FC = () => {
       void registerOsCompanionGlobalShortcut(loadCompanionGlobalShortcut());
       void import('@tauri-apps/api/event')
         .then(({ listen }) =>
-          listen(COMPANION_GLOBAL_HOTKEY_EVENT, () => {
+          listen<{ wasFocused?: boolean }>(COMPANION_GLOBAL_HOTKEY_EVENT, (event) => {
             if (!cancelled) {
-              summonCompanion();
-              window.dispatchEvent(new CustomEvent(COMPANION_GLOBAL_HOTKEY_EVENT));
+              toggleCompanionFromHotkey(Boolean(event.payload?.wasFocused));
             }
           })
         )
@@ -680,7 +709,7 @@ export const App: React.FC = () => {
       cancelled = true;
       unlistenOsHotkey?.();
       window.removeEventListener('keydown', handleCompanionHotkey);
-      window.removeEventListener(COMPANION_GLOBAL_HOTKEY_EVENT, summonCompanion);
+      window.removeEventListener(COMPANION_GLOBAL_HOTKEY_EVENT, handleWindowCompanionEvent);
     };
   }, []);
   const [loading, setLoading] = useState<boolean>(() => {
@@ -937,7 +966,6 @@ export const App: React.FC = () => {
     isWhatsNewOpen ||
     isArchivedChatsOpen ||
     isSshModalOpen ||
-    isNotificationsOpen ||
     settingsOpen ||
     isCommandPaletteOpen;
   useBrowserOverlayOcclusion(appOverlaysOpen, 'app-overlays');
@@ -1010,6 +1038,7 @@ export const App: React.FC = () => {
     loadThreads,
     setAgents,
     selectedAgentId,
+    threads,
   });
 
   useEffect(() => {
@@ -1017,10 +1046,313 @@ export const App: React.FC = () => {
     return initArgosRemoteBridge();
   }, []);
 
+  const threadsRef = useRef(threads);
+  threadsRef.current = threads;
+
+  const resolveOpenThreadsForStage = useCallback((openIds: readonly string[]) => {
+    const list = threadsRef.current;
+    return openIds.map((id) => {
+      const found = list.find((th) => th.id === id);
+      return { id, title: found?.title?.trim() || id };
+    });
+  }, []);
+
   useEffect(() => {
+    const onGridChanged = (event: Event) => {
+      const detail = (event as CustomEvent<ThreadGridChangedDetail | undefined>).detail;
+      if (!detail || !Array.isArray(detail.openThreadIds)) return;
+      publishStageSnapshot({
+        openThreads: resolveOpenThreadsForStage(detail.openThreadIds),
+      });
+    };
+    window.addEventListener(THREAD_GRID_CHANGED_EVENT, onGridChanged);
+    return () => {
+      window.removeEventListener(THREAD_GRID_CHANGED_EVENT, onGridChanged);
+    };
+  }, [resolveOpenThreadsForStage]);
+
+  useEffect(() => {
+    const activeOverlay: LiveStageSnapshot['activeOverlay'] = settingsOpen
+      ? 'settings'
+      : routinesOpen
+        ? 'routines'
+        : campaignsOpen
+          ? 'campaigns'
+          : marketplaceOpen
+            ? 'marketplace'
+            : 'none';
+    const selectedThreadTitle = selectedThreadId
+      ? threads.find((th) => th.id === selectedThreadId)?.title ?? null
+      : null;
+    const selectedAgentName = selectedAgentId
+      ? agents.find((ag) => ag.id === selectedAgentId)?.name ?? null
+      : null;
+    const liveOpenIds = getLiveStageSnapshot().openThreadIds;
+    publishStageSnapshot({
+      workMode,
+      threadSurface,
+      activeOverlay,
+      selectedThreadId,
+      selectedThreadTitle,
+      selectedAgentId,
+      selectedAgentName,
+      sidebarVisible,
+      openThreads: resolveOpenThreadsForStage(liveOpenIds),
+      rightDockVisible,
+      rightDockScopeKey: dockScopeKey,
+      rightDockTabs: dockScopeState.tabs.map((tab) => tab.kind || tab.id),
+      rightDockActiveTab: dockScopeState.activeTabId ?? null,
+    });
+  }, [
+    workMode,
+    threadSurface,
+    settingsOpen,
+    routinesOpen,
+    campaignsOpen,
+    marketplaceOpen,
+    selectedThreadId,
+    threads,
+    selectedAgentId,
+    agents,
+    sidebarVisible,
+    resolveOpenThreadsForStage,
+    rightDockVisible,
+    dockScopeKey,
+    dockScopeState.tabs,
+    dockScopeState.activeTabId,
+  ]);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      (window as unknown as { __kiteAppUiBusMounted?: boolean }).__kiteAppUiBusMounted = true;
+    }
+
     const handleNavigateViewRequest = (e: Event) => {
       const custom = e as CustomEvent<UiBusRequestPayload>;
-      if (!custom.detail || custom.detail.kind !== 'navigate-view') return;
+      if (!custom.detail) return;
+
+      if (custom.detail.kind === 'control-dock') {
+        const payload = (custom.detail.payload || {}) as Partial<ControlDockPayload>;
+        const operation = payload.operation;
+        const panel = typeof payload.panel === 'string' ? payload.panel.trim() : '';
+        const region =
+          payload.region === 'left-sidebar' || panel === 'sidebar' || panel === 'left-sidebar'
+            ? 'left-sidebar'
+            : payload.region || 'right-dock';
+        if (!operation) {
+          sendUiAck({ reqId: custom.detail.reqId, ok: false, reason: 'missing_operation' });
+          return;
+        }
+        if (region === 'left-sidebar') {
+          const nextVisible =
+            typeof payload.visible === 'boolean'
+              ? payload.visible
+              : operation === 'open' || operation === 'focus'
+                ? true
+                : operation === 'close'
+                  ? false
+                  : !sidebarVisibleRef.current;
+          setSidebarVisible(nextVisible);
+          sendUiAck({
+            reqId: custom.detail.reqId,
+            ok: true,
+            data: { operation, region: 'left-sidebar', visible: nextVisible },
+          });
+          return;
+        }
+        if (operation === 'toggle_dock') {
+          let nextVisible: boolean;
+          if (region === 'bottom-drawer') {
+            const currentOpen = dockScopeStateRef.current.bottomDrawerVisibility === 'open';
+            nextVisible =
+              typeof payload.visible === 'boolean' ? payload.visible : !currentOpen;
+            setBottomDrawerVisibility(
+              dockScopeKeyRef.current,
+              nextVisible ? 'open' : 'closed'
+            );
+          } else {
+            nextVisible =
+              typeof payload.visible === 'boolean'
+                ? payload.visible
+                : !rightDockVisibleRef.current;
+            setRightDockVisible(nextVisible);
+          }
+          sendUiAck({
+            reqId: custom.detail.reqId,
+            ok: true,
+            data: { operation, region, visible: nextVisible },
+          });
+          return;
+        }
+        if (!panel) {
+          sendUiAck({ reqId: custom.detail.reqId, ok: false, reason: 'missing_panel' });
+          return;
+        }
+        if (panel === 'browser' && operation === 'open') {
+          setSettingsOpen(false);
+          setRoutinesOpen(false);
+          setCampaignsOpen(false);
+          setMarketplaceOpen(false);
+          setRightDockVisible(true);
+          openBrowserInRightDock({
+            ...(typeof payload.url === 'string' && payload.url.trim()
+              ? { url: payload.url.trim() }
+              : {}),
+            workspaceId: selectedWorkspaceIdRef.current ?? null,
+            threadId:
+              typeof payload.threadId === 'string' && payload.threadId.trim()
+                ? payload.threadId.trim()
+                : selectedThreadIdRef.current,
+          });
+          sendUiAck({ reqId: custom.detail.reqId, ok: true, data: { panel: 'browser', operation } });
+          return;
+        }
+        if (
+          panel === 'agents' &&
+          (operation === 'open' || operation === 'focus') &&
+          (payload.childThreadId || payload.subagentId)
+        ) {
+          const targetChildId =
+            (typeof payload.childThreadId === 'string' && payload.childThreadId.trim()) ||
+            (typeof payload.subagentId === 'string' && payload.subagentId.trim()) ||
+            '';
+          const targetThreadId =
+            (typeof payload.threadId === 'string' && payload.threadId.trim()) || targetChildId;
+          setSettingsOpen(false);
+          setRoutinesOpen(false);
+          setCampaignsOpen(false);
+          setMarketplaceOpen(false);
+          setRightDockVisible(true);
+          dispatchPanelCommand({
+            type: 'panel.open',
+            panelId: 'agents',
+            region: 'right-dock',
+            source: 'argos-director',
+            payload: custom.detail.payload,
+          });
+          openSubagentInRightDock({
+            threadId: targetThreadId,
+            subagentId:
+              (typeof payload.subagentId === 'string' && payload.subagentId.trim()) ||
+              targetChildId,
+            childThreadId: targetChildId || undefined,
+            mode: 'subagent',
+            workspaceId: selectedWorkspaceIdRef.current ?? null,
+          });
+          sendUiAck({
+            reqId: custom.detail.reqId,
+            ok: true,
+            data: {
+              panel: 'agents',
+              operation,
+              threadId: targetThreadId,
+              subagentId: payload.subagentId ?? targetChildId,
+              childThreadId: targetChildId,
+            },
+          });
+          return;
+        }
+        if (panel === 'voice-transcript' && (operation === 'open' || operation === 'focus')) {
+          setSettingsOpen(false);
+          setRoutinesOpen(false);
+          setCampaignsOpen(false);
+          setMarketplaceOpen(false);
+          setRightDockVisible(true);
+          window.dispatchEvent(
+            new CustomEvent('kite:open-voice-transcript', {
+              detail: { threadId: payload.threadId ?? selectedThreadIdRef.current ?? null },
+            })
+          );
+        }
+        const cmdType =
+          operation === 'close'
+            ? 'panel.close'
+            : operation === 'focus'
+              ? 'panel.focus'
+              : 'panel.open';
+        const panelRes = dispatchPanelCommand({
+          type: cmdType,
+          panelId: panel,
+          region,
+          source: 'argos-director',
+          payload: custom.detail.payload,
+        });
+        if (!panelRes.ok && operation === 'close' && panelRes.reason === 'panel-pinned') {
+          if (region === 'bottom-drawer') {
+            setBottomDrawerVisibility(dockScopeKeyRef.current, 'closed');
+          } else {
+            setRightDockVisible(false);
+          }
+          sendUiAck({
+            reqId: custom.detail.reqId,
+            ok: true,
+            data: {
+              panel,
+              operation: 'toggle_dock',
+              region,
+              visible: false,
+              collapsedPinnedPanel: true,
+            },
+          });
+          return;
+        }
+        if (panelRes.ok && operation !== 'close' && region === 'right-dock') {
+          setSettingsOpen(false);
+          setRoutinesOpen(false);
+          setCampaignsOpen(false);
+          setMarketplaceOpen(false);
+          setRightDockVisible(true);
+        }
+        sendUiAck({
+          reqId: custom.detail.reqId,
+          ok: panelRes.ok,
+          ...(panelRes.ok ? { data: { panel, operation } } : { reason: panelRes.reason }),
+        });
+        return;
+      }
+
+      if (custom.detail.kind === 'control-thread-layout') {
+        const payload = (custom.detail.payload || {}) as Partial<ControlThreadLayoutPayload>;
+        const op = payload.operation;
+        if (!op) {
+          sendUiAck({ reqId: custom.detail.reqId, ok: false, reason: 'missing_operation' });
+          return;
+        }
+        setThreadSurface('thread');
+        setWorkMode('chat');
+        setSettingsOpen(false);
+        setRoutinesOpen(false);
+        setCampaignsOpen(false);
+        setMarketplaceOpen(false);
+        if (op === 'open') {
+          if (payload.threadId) {
+            setSelectedThreadId(payload.threadId);
+          }
+        } else if (op === 'split_open' && payload.threadId) {
+          requestThreadSplit({
+            action: 'open-in-split',
+            threadId: payload.threadId,
+            axis: payload.axis === 'horizontal' ? 'horizontal' : 'vertical',
+          });
+        } else if (op === 'split_picker') {
+          requestThreadSplit({
+            action: 'split-picker',
+            axis: payload.axis === 'horizontal' ? 'horizontal' : 'vertical',
+          });
+        } else if (op === 'equalize') {
+          requestThreadSplit({ action: 'equalize' });
+        } else if (op === 'close_split') {
+          requestThreadSplit({ action: 'close-focused' });
+        } else if (op === 'remove_from_split' && payload.threadId) {
+          requestThreadSplit({ action: 'remove-thread', threadId: payload.threadId });
+        } else if (op === 'keep_only' && Array.isArray(payload.threadIds) && payload.threadIds.length > 0) {
+          requestThreadSplit({ action: 'keep-only', threadIds: payload.threadIds });
+        }
+        sendUiAck({ reqId: custom.detail.reqId, ok: true, data: payload });
+        return;
+      }
+
+      if (custom.detail.kind !== 'navigate-view') return;
       const payload = (custom.detail.payload || {}) as Partial<NavigateViewPayload>;
       const view = payload.view;
       if (!view) {
@@ -1058,6 +1390,21 @@ export const App: React.FC = () => {
         setRoutinesOpen(false);
         setCampaignsOpen(false);
         setMarketplaceOpen(false);
+        const rawAgentId = typeof payload.agentId === 'string' ? payload.agentId.trim() : '';
+        const rawAgentQuery = typeof payload.agentQuery === 'string' ? payload.agentQuery.trim() : '';
+        if (rawAgentId || rawAgentQuery) {
+          const list = agentsRef.current || [];
+          const q = (rawAgentId || rawAgentQuery).toLowerCase();
+          const matched =
+            list.find((a) => a.id.toLowerCase() === q || a.name.toLowerCase() === q) ||
+            list.find((a) => a.name.toLowerCase().includes(q) || q.includes(a.name.toLowerCase()));
+          if (!matched) {
+            sendUiAck({ reqId: custom.detail.reqId, ok: false, reason: 'agent_not_found' });
+            return;
+          }
+          setSelectedAgentId(matched.id);
+          setAgentViewMode('chats');
+        }
       } else if (view === 'diffs') {
         setRightDockVisible(true);
         const cmd = panelCommandFromUiRequest(custom.detail.kind, custom.detail.payload);
@@ -1091,6 +1438,11 @@ export const App: React.FC = () => {
       } else if (view === 'settings') {
         setSettingsOpen(true);
         setMarketplaceOpen(false);
+      } else if (view === 'marketplace') {
+        setMarketplaceOpen(true);
+        setSettingsOpen(false);
+        setRoutinesOpen(false);
+        setCampaignsOpen(false);
       }
       sendUiAck({ reqId: custom.detail.reqId, ok: true, data: { view } });
     };
@@ -1125,10 +1477,13 @@ export const App: React.FC = () => {
       }
     });
     return () => {
+      if (typeof window !== 'undefined') {
+        (window as unknown as { __kiteAppUiBusMounted?: boolean }).__kiteAppUiBusMounted = false;
+      }
       window.removeEventListener('kite:op-request', handleNavigateViewRequest);
       unsubscribePanelCommands();
     };
-  }, [setWorkMode]);
+  }, [setWorkMode, setRightDockVisible]);
 
   useEffect(() => {
     const handleOpenSidecarInDock = (e: Event) => {
@@ -1179,11 +1534,11 @@ export const App: React.FC = () => {
   const handleSelectAgent = useCallback(
     (id: string) => {
       if (id !== selectedAgentIdRef.current) {
-        setSelectedAgentThreadId(null);
+        setSelectedAgentThreadId(readLastSelectedAgentThread(id));
       }
       setSelectedAgentId(id);
       setAgentEditorOpen(false);
-      setAgentViewMode((prev) => (prev === 'hub' ? 'chats' : prev));
+      setAgentViewMode('chats');
       setThreadSurface('agent');
       setWorkMode('chat');
       setRoutinesOpen(false);
@@ -1865,7 +2220,6 @@ export const App: React.FC = () => {
     isWhatsNewOpen ||
     isArchivedChatsOpen ||
     isSshModalOpen ||
-    isNotificationsOpen ||
     settingsOpen ||
     isCommandPaletteOpen;
 
@@ -2100,7 +2454,6 @@ export const App: React.FC = () => {
               workMode={workMode}
               setWorkMode={setWorkMode}
               threadSurface={threadSurface}
-              transitionDirection={modeTransitionDir}
               loading={loading}
               error={error}
               workspaces={workspaces}
@@ -2126,6 +2479,7 @@ export const App: React.FC = () => {
               setRoutinesOpen={setRoutinesOpen}
               campaignsOpen={campaignsOpen}
               setCampaignsOpen={setCampaignsOpen}
+              initialCampaignId={selectedCampaignId}
               marketplaceOpen={marketplaceOpen}
               setMarketplaceOpen={setMarketplaceOpen}
               onCampaignDigestCountChange={setCampaignsReadyCount}
@@ -2329,8 +2683,15 @@ export const App: React.FC = () => {
           <Suspense fallback={null}>
             <ArgosCompanionBar
               open={companionBarOpen}
-              onOpenChange={setCompanionBarOpen}
+              onOpenChange={(nextOpen) => {
+                companionBarOpenRef.current = nextOpen;
+                setCompanionBarOpen(nextOpen);
+                if (!nextOpen) {
+                  setCompanionContextSnapshot(null);
+                }
+              }}
               enableGlobalHotkey={false}
+              initialSnapshot={companionContextSnapshot}
               threadId={voiceSession.boundThreadId ?? activeDockThreadId}
               workspaceId={selectedWorkspaceId}
               onTransferToThread={(tid) => {
@@ -2352,9 +2713,15 @@ export const App: React.FC = () => {
                 setRoutinesOpen(false);
                 setCampaignsOpen(false);
                 setMarketplaceOpen(false);
+                companionBarOpenRef.current = false;
                 setCompanionBarOpen(false);
+                setCompanionContextSnapshot(null);
               }}
-              onEndSession={() => setCompanionBarOpen(false)}
+              onEndSession={() => {
+                companionBarOpenRef.current = false;
+                setCompanionBarOpen(false);
+                setCompanionContextSnapshot(null);
+              }}
             />
           </Suspense>
         )}

@@ -48,6 +48,12 @@ import {
   executeReadDiffAction,
   executeRunCheckAction,
 } from './actions/workspaceOps';
+import {
+  executeControlDockAction,
+  executeControlThreadLayoutAction,
+  executeInspectCapabilityAction,
+  executeRunCapabilityAction,
+} from './actions/directorActions';
 import { executeResolveProactiveAction } from './actions/resolveProactive';
 
 export function composeReplyFromReceipts(
@@ -100,6 +106,7 @@ const PARALLELIZABLE_ACTION_TYPES = new Set<OperatorAction['type']>([
   'read_finding',
   'read_diff',
   'recall_conversations',
+  'inspect_capability',
   'spawn_subagent',
   'launch_thread',
   'launch_agent',
@@ -180,7 +187,7 @@ async function executeActionItem(
         break;
 
       case 'open_browser':
-        receipt = await executeOpenBrowserAction(action, idx);
+        receipt = await executeOpenBrowserAction(action, idx, context);
         break;
 
       case 'narrate_summary':
@@ -304,7 +311,23 @@ async function executeActionItem(
         break;
 
       case 'navigate_view':
-        receipt = await executeNavigateViewAction(action, idx);
+        receipt = await executeNavigateViewAction(action, idx, context);
+        break;
+
+      case 'inspect_capability':
+        receipt = await executeInspectCapabilityAction(action, idx, context);
+        break;
+
+      case 'run_capability':
+        receipt = await executeRunCapabilityAction(action, idx, context);
+        break;
+
+      case 'control_dock':
+        receipt = await executeControlDockAction(action, idx, context);
+        break;
+
+      case 'control_thread_layout':
+        receipt = await executeControlThreadLayoutAction(action, idx, context);
         break;
 
       case 'resolve_proactive_item':

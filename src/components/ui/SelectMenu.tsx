@@ -276,13 +276,17 @@ export const SelectMenu: React.FC<SelectMenuProps> = ({
   const resolvedEmptyLabel = emptyLabel ?? t('selectMenuEmptyLabel');
   const [query, setQuery] = useState('');
   const [isOpen, setIsOpen] = useState(false);
-  useBrowserOverlayOcclusion(isOpen, 'select-menu');
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [coords, setCoords] = useState<CoordsState | null>(null);
   const [panelEl, setPanelEl] = useState<HTMLDivElement | null>(null);
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  useBrowserOverlayOcclusion(isOpen, 'select-menu', {
+    element: panelEl,
+    elementRef: panelRef,
+    radius: 10,
+  });
   const rowsRef = useRef<HTMLDivElement | null>(null);
   const rafIdRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);

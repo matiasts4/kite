@@ -881,7 +881,20 @@ pub struct CampaignCliRequest {
     pub action: String,
     pub campaign_id: Option<String>,
     pub slice_id: Option<String>,
+    pub focus_id: Option<String>,
     pub agent_id: Option<String>,
+    pub workspace_id: Option<String>,
+    pub name: Option<String>,
+    pub goal: Option<String>,
+    pub title: Option<String>,
+    pub module_slug: Option<String>,
+    pub execution_mode: Option<String>,
+    pub debate_mode: Option<String>,
+    pub require_visual_pair: bool,
+    pub request_approval: bool,
+    pub odd_filters: Vec<String>,
+    pub scope_paths: Vec<String>,
+    pub message: Option<String>,
     pub add_quota_budget_percent: Option<f64>,
     pub auto_start: bool,
     pub reason: Option<String>,
@@ -894,7 +907,7 @@ pub fn parse_campaign_cli_args(args: &[String]) -> Result<CampaignCliRequest, St
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
-            "Usage: kite agent campaign <list|status|digest|start|pause|resume|approve-proposal|accept-slice|reject-slice> [flags]".to_string()
+            "Usage: kite agent campaign <list|status|digest|create|draft-from-roadmap|upsert-focus|request-launch|start|pause|resume|approve-proposal|accept-slice|accept-all-ready|reject-slice> [flags]".to_string()
         })?;
     let action = raw_action.to_ascii_lowercase();
     if !matches!(
@@ -902,15 +915,20 @@ pub fn parse_campaign_cli_args(args: &[String]) -> Result<CampaignCliRequest, St
         "list"
             | "status"
             | "digest"
+            | "create"
+            | "draft-from-roadmap"
+            | "upsert-focus"
+            | "request-launch"
             | "start"
             | "pause"
             | "resume"
             | "approve-proposal"
             | "accept-slice"
+            | "accept-all-ready"
             | "reject-slice"
     ) {
         return Err(format!(
-            "Unknown campaign action '{raw_action}'. Expected: list, status, digest, start, pause, resume, approve-proposal, accept-slice, reject-slice."
+            "Unknown campaign action '{raw_action}'. Expected: list, status, digest, create, draft-from-roadmap, upsert-focus, request-launch, start, pause, resume, approve-proposal, accept-slice, accept-all-ready, reject-slice."
         ));
     }
 
@@ -918,7 +936,20 @@ pub fn parse_campaign_cli_args(args: &[String]) -> Result<CampaignCliRequest, St
         action: action.clone(),
         campaign_id: None,
         slice_id: None,
+        focus_id: None,
         agent_id: None,
+        workspace_id: None,
+        name: None,
+        goal: None,
+        title: None,
+        module_slug: None,
+        execution_mode: None,
+        debate_mode: None,
+        require_visual_pair: false,
+        request_approval: false,
+        odd_filters: Vec::new(),
+        scope_paths: Vec::new(),
+        message: None,
         add_quota_budget_percent: None,
         auto_start: false,
         reason: None,
@@ -938,10 +969,81 @@ pub fn parse_campaign_cli_args(args: &[String]) -> Result<CampaignCliRequest, St
                 let val = args.get(i).ok_or_else(|| format!("{tok} requires a value"))?;
                 req.slice_id = Some(val.trim().to_string());
             }
+            "--focus-id" | "--focus" => {
+                i += 1;
+                let val = args.get(i).ok_or_else(|| format!("{tok} requires a value"))?;
+                req.focus_id = Some(val.trim().to_string());
+            }
             "--agent-id" | "--agent" => {
                 i += 1;
                 let val = args.get(i).ok_or_else(|| format!("{tok} requires a value"))?;
                 req.agent_id = Some(val.trim().to_string());
+            }
+            "--workspace-id" | "--workspace" => {
+                i += 1;
+                let val = args.get(i).ok_or_else(|| format!("{tok} requires a value"))?;
+                req.workspace_id = Some(val.trim().to_string());
+            }
+            "--name" => {
+                i += 1;
+                let val = args.get(i).ok_or_else(|| "--name requires a value".to_string())?;
+                req.name = Some(val.trim().to_string());
+            }
+            "--goal" => {
+                i += 1;
+                let val = args.get(i).ok_or_else(|| "--goal requires a value".to_string())?;
+                req.goal = Some(val.trim().to_string());
+            }
+            "--title" => {
+                i += 1;
+                let val = args.get(i).ok_or_else(|| "--title requires a value".to_string())?;
+                req.title = Some(val.trim().to_string());
+            }
+            "--module-slug" | "--module" => {
+                i += 1;
+                let val = args.get(i).ok_or_else(|| format!("{tok} requires a value"))?;
+                req.module_slug = Some(val.trim().to_string());
+            }
+            "--execution-mode" => {
+                i += 1;
+                let val = args.get(i).ok_or_else(|| "--execution-mode requires a value".to_string())?;
+                req.execution_mode = Some(val.trim().to_string());
+            }
+            "--debate-mode" => {
+                i += 1;
+                let val = args.get(i).ok_or_else(|| "--debate-mode requires a value".to_string())?;
+                req.debate_mode = Some(val.trim().to_string());
+            }
+            "--require-visual-pair" => {
+                req.require_visual_pair = true;
+            }
+            "--request-approval" => {
+                req.request_approval = true;
+            }
+            "--odd-filters" => {
+                i += 1;
+                let val = args.get(i).ok_or_else(|| "--odd-filters requires a value".to_string())?;
+                req.odd_filters = val
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .collect();
+            }
+            "--scope-paths" => {
+                i += 1;
+                let val = args.get(i).ok_or_else(|| "--scope-paths requires a value".to_string())?;
+                req.scope_paths = val
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .collect();
+            }
+            "--message" => {
+                i += 1;
+                let val = args.get(i).ok_or_else(|| "--message requires a value".to_string())?;
+                req.message = Some(val.trim().to_string());
             }
             "--add-quota" | "--add-quota-budget-percent" => {
                 i += 1;
@@ -982,8 +1084,22 @@ pub fn parse_campaign_cli_args(args: &[String]) -> Result<CampaignCliRequest, St
     }
 
     match action.as_str() {
-        "status" | "start" | "pause" | "resume" if req.campaign_id.as_deref().is_none_or(str::is_empty) => {
+        "status" | "start" | "pause" | "resume" | "upsert-focus" | "request-launch"
+            if req.campaign_id.as_deref().is_none_or(str::is_empty) =>
+        {
             return Err(format!("`kite agent campaign {action}` requires --campaign-id <id>"));
+        }
+        "create"
+            if req.name.as_deref().is_none_or(str::is_empty)
+                && req.goal.as_deref().is_none_or(str::is_empty) =>
+        {
+            return Err("`kite agent campaign create` requires --goal <text> or --name <text>".to_string());
+        }
+        "upsert-focus"
+            if req.title.as_deref().is_none_or(str::is_empty)
+                && req.goal.as_deref().is_none_or(str::is_empty) =>
+        {
+            return Err("`kite agent campaign upsert-focus` requires --title <text> or --goal <text>".to_string());
         }
         "approve-proposal" | "accept-slice" | "reject-slice"
             if req.slice_id.as_deref().is_none_or(str::is_empty) =>
@@ -3553,6 +3669,7 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentCommand, (DispatchError,
 
 #[cfg(test)]
 mod swarm_parse_tests {
+    use super::parse_campaign_cli_args;
     use super::parse_run::parse_args;
     use crate::dispatch::cli::types::{Command, SwarmCommand};
 
@@ -4337,6 +4454,69 @@ mod swarm_parse_tests {
             "0",
         ]))
         .is_err());
+    }
+
+    #[test]
+    fn parse_campaign_cli_args_supports_zero_config_actions() {
+        let create = parse_campaign_cli_args(&owned(&[
+            "create",
+            "--goal",
+            "Polish UX",
+            "--workspace-id",
+            "ws-1",
+            "--debate-mode",
+            "adaptive",
+        ]))
+        .unwrap();
+        assert_eq!(create.action, "create");
+        assert_eq!(create.goal.as_deref(), Some("Polish UX"));
+        assert_eq!(create.workspace_id.as_deref(), Some("ws-1"));
+        assert_eq!(create.debate_mode.as_deref(), Some("adaptive"));
+
+        let draft = parse_campaign_cli_args(&owned(&[
+            "draft-from-roadmap",
+            "--module-slug",
+            "core-ux",
+            "--request-approval",
+        ]))
+        .unwrap();
+        assert_eq!(draft.action, "draft-from-roadmap");
+        assert_eq!(draft.module_slug.as_deref(), Some("core-ux"));
+        assert!(draft.request_approval);
+
+        let focus = parse_campaign_cli_args(&owned(&[
+            "upsert-focus",
+            "--campaign-id",
+            "camp-1",
+            "--title",
+            "New Focus",
+            "--odd-filters",
+            "campaigns,roadmap",
+        ]))
+        .unwrap();
+        assert_eq!(focus.action, "upsert-focus");
+        assert_eq!(focus.campaign_id.as_deref(), Some("camp-1"));
+        assert_eq!(focus.odd_filters, vec!["campaigns", "roadmap"]);
+
+        let launch = parse_campaign_cli_args(&owned(&[
+            "request-launch",
+            "--campaign-id",
+            "camp-1",
+            "--message",
+            "Ready",
+        ]))
+        .unwrap();
+        assert_eq!(launch.action, "request-launch");
+        assert_eq!(launch.message.as_deref(), Some("Ready"));
+
+        let accept_all = parse_campaign_cli_args(&owned(&[
+            "accept-all-ready",
+            "--campaign-id",
+            "camp-1",
+        ]))
+        .unwrap();
+        assert_eq!(accept_all.action, "accept-all-ready");
+        assert_eq!(accept_all.campaign_id.as_deref(), Some("camp-1"));
     }
 }
 

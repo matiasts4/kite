@@ -30,10 +30,13 @@ import { subscribeNativeAudioEvents } from '../lib/operator/voice/nativeAudioBri
 import { voiceTurnArbitrator } from '../lib/operator/voice/turnArbitrator';
 import { SpeechSentenceQueue } from '../lib/operator/voice/speechProsody';
 import {
+  ARGOS_DIRECTOR_SESSION_KEY,
   shallowEqualVoiceSlice,
   useVoiceSessionSelector,
   voiceSessionStore,
 } from '../lib/operator/voice/voiceSessionStore';
+import { captureCurrentTurnContext } from '../lib/operator';
+import { executeControlThreadLayoutAction } from '../lib/operator/executor/actions/directorActions';
 import {
   playVoiceConnectCue,
   playVoiceDisconnectCue,
@@ -312,6 +315,7 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
       draftProposal: s.draftProposal,
       boundThreadId: s.boundThreadId,
       boundAgentId: s.boundAgentId,
+      directorMode: s.directorMode,
     }),
     shallowEqualVoiceSlice
   );
@@ -449,7 +453,11 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         completedAt,
       });
 
-      if (!isEphemeralDraftId(targetThreadId) && isTauriEnvironment()) {
+      if (
+        targetThreadId !== ARGOS_DIRECTOR_SESSION_KEY &&
+        !isEphemeralDraftId(targetThreadId) &&
+        isTauriEnvironment()
+      ) {
         void syncVoiceTurnToThread({
           threadId: targetThreadId,
           voiceTurnId: res.turnId,
@@ -652,13 +660,14 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         }
       } else {
         const vsBefore = voiceSessionStore.getSnapshot();
-        const targetThreadId = vsBefore.boundThreadId;
+        const targetThreadId =
+          vsBefore.boundThreadId || voiceSessionStore.getActiveSessionScopeKey();
         const effectiveMode =
-          vsBefore.activeSurface === 'thread' || Boolean(targetThreadId) ? 'thread' : 'code';
+          vsBefore.activeSurface === 'thread' || Boolean(vsBefore.boundThreadId) ? 'thread' : 'code';
         const turnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         const startedAt = Date.now();
 
-        // T20: Immediately project the user's spoken prompt into the thread timeline and clear
+        // T20: Immediately project the user's spoken prompt into the thread/director timeline and clear
         // the composer textarea so long LLM turns never look frozen or unsent.
         if (targetThreadId) {
           voiceSessionStore.addThreadVoiceTurn(targetThreadId, {
@@ -769,7 +778,8 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
               }
             }
           }
-          const resolvedThreadId = targetThreadId || voiceSessionStore.getSnapshot().boundThreadId;
+          const resolvedThreadId =
+            voiceSessionStore.getSnapshot().boundThreadId || targetThreadId;
           const expectedTurnKey = res ? `turn-${res.turnId || res.reply}` : null;
           if (
             res?.reply &&
@@ -811,7 +821,8 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
               ? err.message
               : translate(modsSecondaryAndArgosUiMessages, 'argosStripCmdError');
           setManualCommandResult({ reply: message, ok: false });
-          const resolvedThreadId = targetThreadId || voiceSessionStore.getSnapshot().boundThreadId;
+          const resolvedThreadId =
+            voiceSessionStore.getSnapshot().boundThreadId || targetThreadId;
           if (resolvedThreadId) {
             voiceSessionStore.addThreadVoiceTurn(resolvedThreadId, {
               turnId,
@@ -1019,7 +1030,7 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
           }
           scheduleRealtimeSpeechDuckRelease(120);
           const activeRt = realtimeActiveTurnRef.current;
-          const boundTid = voiceSessionStore.getSnapshot().boundThreadId;
+          const boundTid = voiceSessionStore.getActiveSessionScopeKey();
           const trimmedReply = (activeRt?.replyAcc || '').trim();
           const isTurnTerminal =
             ev.type === 'response.done' ||
@@ -1042,7 +1053,12 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
                 createdAt: activeRt.createdAt,
                 completedAt,
               });
-              if (trimmedReply && !isEphemeralDraftId(boundTid) && isTauriEnvironment()) {
+              if (
+                trimmedReply &&
+                boundTid !== ARGOS_DIRECTOR_SESSION_KEY &&
+                !isEphemeralDraftId(boundTid) &&
+                isTauriEnvironment()
+              ) {
                 void syncVoiceTurnToThread({
                   threadId: boundTid,
                   voiceTurnId: activeRt.turnId,
@@ -1094,12 +1110,12 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
             voiceSessionStore.setVoiceError(null);
           }
           if (!ev.interim && fullText) {
-            const snap = voiceSessionStore.getSnapshot();
-            if (snap.boundThreadId) {
+            const scopeTid = voiceSessionStore.getActiveSessionScopeKey();
+            if (scopeTid) {
               const existingRt = realtimeActiveTurnRef.current;
               if (existingRt && !existingRt.userPrompt.trim()) {
                 existingRt.userPrompt = fullText;
-                voiceSessionStore.addThreadVoiceTurn(snap.boundThreadId, {
+                voiceSessionStore.addThreadVoiceTurn(scopeTid, {
                   turnId: existingRt.turnId,
                   userPrompt: fullText,
                   source: existingRt.source ?? 'voz',
@@ -1119,7 +1135,7 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
                   replyAcc: '',
                   receipts: [],
                 };
-                voiceSessionStore.addThreadVoiceTurn(snap.boundThreadId, {
+                voiceSessionStore.addThreadVoiceTurn(scopeTid, {
                   turnId,
                   userPrompt: fullText,
                   source: 'voz',
@@ -1134,8 +1150,8 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
       onToolExecuted: (ev) => {
         const incoming = ev.receipts ?? [];
         if (incoming.length === 0) return;
-        const boundTid = voiceSessionStore.getSnapshot().boundThreadId;
-        if (!boundTid) return;
+        const scopeTid = voiceSessionStore.getActiveSessionScopeKey();
+        if (!scopeTid) return;
         const now = Date.now();
         if (!realtimeActiveTurnRef.current) {
           realtimeActiveTurnRef.current = {
@@ -1148,7 +1164,7 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         }
         const activeRt = realtimeActiveTurnRef.current;
         activeRt.receipts = [...activeRt.receipts, ...incoming];
-        voiceSessionStore.addThreadVoiceTurn(boundTid, {
+        voiceSessionStore.addThreadVoiceTurn(scopeTid, {
           turnId: activeRt.turnId,
           userPrompt: activeRt.userPrompt,
           source: 'voz',
@@ -1207,6 +1223,7 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
           ...(model ? { model } : {}),
           instructions,
           deviceId: micDeviceId || null,
+          isBoundAgent: Boolean(voiceSessionStore.getSnapshot().boundAgentId),
         });
       })
       .then(async (res) => {
@@ -1333,8 +1350,9 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
       }
       const turnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const startedAt = Date.now();
-      if (threadId) {
-        voiceSessionStore.addThreadVoiceTurn(threadId, {
+      const scopeThreadId = threadId || voiceSessionStore.getActiveSessionScopeKey();
+      if (scopeThreadId) {
+        voiceSessionStore.addThreadVoiceTurn(scopeThreadId, {
           turnId,
           userPrompt: text,
           source: 'texto',
@@ -1377,14 +1395,21 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
             rate: opCfg.ttsRate || 1.0,
           });
         }
-        recordThreadVoiceTurn(threadId, text, 'texto', res, startedAt);
+        recordThreadVoiceTurn(
+          voiceSessionStore.getSnapshot().boundThreadId || scopeThreadId,
+          text,
+          'texto',
+          res,
+          startedAt
+        );
       } catch (err) {
         const message =
           err instanceof Error
             ? err.message
             : translate(modsSecondaryAndArgosUiMessages, 'argosStripCmdError');
-        if (threadId) {
-          voiceSessionStore.addThreadVoiceTurn(threadId, {
+        const errScopeId = voiceSessionStore.getSnapshot().boundThreadId || scopeThreadId;
+        if (errScopeId) {
+          voiceSessionStore.addThreadVoiceTurn(errScopeId, {
             turnId,
             userPrompt: text,
             source: 'texto',
@@ -2188,10 +2213,6 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
     return null;
   })();
 
-  // Latency to show in note badge
-  const displayedLatency: number | undefined =
-    manualCommandResult?.latencyMs ?? turn.lastTurn?.durationMs;
-
   // Shared orb text submission helper (routes through active Realtime session when connected).
   const submitOrbText = useCallback(
     async (text: string) => {
@@ -2223,8 +2244,9 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         };
         const sent = await realtimeBridgeRef.current.sendUserText(text);
         if (sent) {
-          if (vsBefore.boundThreadId) {
-            voiceSessionStore.addThreadVoiceTurn(vsBefore.boundThreadId, {
+          const scopeTid = voiceSessionStore.getActiveSessionScopeKey();
+          if (scopeTid) {
+            voiceSessionStore.addThreadVoiceTurn(scopeTid, {
               turnId,
               userPrompt: text,
               source: 'texto',
@@ -2244,8 +2266,10 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         workspaceId,
         mode: vsBefore.activeSurface === 'thread' ? 'thread' : 'code',
       });
-      const vs = voiceSessionStore.getSnapshot();
-      recordThreadVoiceTurn(vs.boundThreadId, text, 'texto', res, startedAt);
+      const scopeAfter =
+        voiceSessionStore.getSnapshot().boundThreadId ||
+        voiceSessionStore.getActiveSessionScopeKey();
+      recordThreadVoiceTurn(scopeAfter, text, 'texto', res, startedAt);
     },
     [onExecuteCommand, recordThreadVoiceTurn, turn, workspaceId]
   );
@@ -2397,6 +2421,30 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
           )}
         </button>
 
+        {/* Button 2b: Materialize Director Conversation as Persistent Thread */}
+        {voiceSession.directorMode && !voiceSession.boundThreadId && isVoiceSessionActive && (
+          <button
+            type="button"
+            data-testid="argos-materialize-thread-btn"
+            className="argos-float__control zed-float__control"
+            onClick={() => {
+              void executeControlThreadLayoutAction(
+                { operation: 'materialize_voice', target: 'thread' },
+                0,
+                captureCurrentTurnContext()
+              );
+            }}
+            title={t('argosStripMaterializeTitle')}
+            aria-label={t('argosStripMaterializeAria')}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+              <path d="M12 7v6" />
+              <path d="M9 10h6" />
+            </svg>
+          </button>
+        )}
+
         {/* Button 3: Cerrar (✕ Close Assistant) */}
         <button
           type="button"
@@ -2419,43 +2467,17 @@ export const ArgosStrip: React.FC<ArgosStripProps> = ({
         </button>
       </div>
 
-      {/* 3. Active Floating Status Note Pill (Omitted when idle; dismissible when completed) */}
-      {(displayedNote || (browserTestUi && turn.stageLabel)) && (
+      {/* 3. Browser Test Lane Status Hook (Desktop Orb stays clean without floating text/ms pills) */}
+      {browserTestUi && (displayedNote || turn.stageLabel) && (
         <div
-          className={
-            browserTestUi
-              ? 'argos-float__browser-status zed-float__browser-status'
-              : `argos-float__note zed-float__note${
-                  voice.error || call.lastError || turn.stage === 'error'
-                    ? ' argos-float__note--error zed-float__note--error'
-                    : voice.isListening || voice.isTranscribing
-                    ? ' argos-float__note--listening zed-float__note--listening'
-                    : ''
-                }`
-          }
+          className="argos-float__browser-status zed-float__browser-status"
           data-testid="zed-status"
           role="status"
           aria-live="polite"
-          title={
-            !voice.isListening && !voice.isTranscribing && !turn.busy
-              ? t('argosStripDismissNoteTitle')
-              : undefined
-          }
-          onClick={() => {
-            if (voice.isListening || voice.isTranscribing || turn.busy) return;
-            if (voice.error) voice.clearError();
-            setManualCommandResult(null);
-            turn.resetStage();
-          }}
         >
           <span className="argos-float__note-text zed-float__note-text">
             {displayedNote || turn.stageLabel}
           </span>
-          {typeof displayedLatency === 'number' && displayedLatency > 0 && (
-            <span className="argos-float__latency-badge zed-float__latency-badge">
-              {displayedLatency}ms
-            </span>
-          )}
         </div>
       )}
 

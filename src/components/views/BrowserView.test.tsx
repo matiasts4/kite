@@ -3,6 +3,8 @@ import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import type { BrowserSurfaceView } from '../../types';
 import {
   acquireBrowserOcclusion,
+  getActiveBrowserCutouts,
+  isBrowserGloballyOccluded,
   resetBrowserOcclusionForTests,
 } from '../../lib/browserOcclusion';
 import { requestAttachBrowserSurface } from './browser/browserSurfaceRegistry';
@@ -911,5 +913,234 @@ describe('BrowserView (Multi-Tab, Agent Takeover/Resume, Dev-Server Picker & Scr
 
     fireEvent.click(screen.getByTestId('browser-viewport-menu-btn'));
     expect(await screen.findByTestId('browser-viewport-popover')).toBeInTheDocument();
+  });
+
+  it('reveals the native browser surface (visible: true) when transitioning from animated occluded mount to unoccluded', async () => {
+    const tab = makeSurface({
+      surfaceId: 'tab-anim-reveal',
+      descriptorId: 'desc-anim-reveal',
+      workspaceId: 'ws-anim-reveal',
+      visible: false,
+    });
+    ipcMocks.isTauriEnvironment.mockReturnValue(true);
+    ipcMocks.listBrowserSurfaces.mockResolvedValue({ surfaces: [tab] });
+    ipcMocks.updateBrowserSurfacePresentation.mockImplementation(
+      async (_sid: string, _desc: string, _bounds: unknown, visible: boolean) => ({
+        ...tab,
+        revision: visible ? 3 : 2,
+        visible,
+      }),
+    );
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      x: 420,
+      y: 80,
+      left: 420,
+      top: 80,
+      right: 1320,
+      bottom: 820,
+      width: 900,
+      height: 740,
+      toJSON: () => ({}),
+    } as DOMRect);
+
+    try {
+      const { rerender } = render(
+        <BrowserView workspaceId="ws-anim-reveal" scopeKey="code" isOccluded={true} />,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId('browser-tab-tab-anim-reveal')).toBeInTheDocument();
+      });
+
+      act(() => {
+        requestAttachBrowserSurface({ surface: tab, scopeKey: 'code' });
+      });
+
+      await waitFor(() => {
+        expect(ipcMocks.updateBrowserSurfacePresentation).toHaveBeenCalledWith(
+          'tab-anim-reveal',
+          'desc-anim-reveal',
+          expect.objectContaining({ width: expect.any(Number), height: expect.any(Number) }),
+          false,
+        );
+      });
+
+      ipcMocks.updateBrowserSurfacePresentation.mockClear();
+
+      // RightDock entry animation completes -> isOccluded flips to false -> native surface MUST become visible!
+      rerender(<BrowserView workspaceId="ws-anim-reveal" scopeKey="code" isOccluded={false} />);
+
+      await waitFor(() => {
+        expect(ipcMocks.updateBrowserSurfacePresentation).toHaveBeenCalledWith(
+          'tab-anim-reveal',
+          'desc-anim-reveal',
+          expect.objectContaining({ width: expect.any(Number), height: expect.any(Number) }),
+          true,
+        );
+      });
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
+
+  it('releases omnibox occlusion on blur and allows clicking Stop loading', async () => {
+    const loadingTab = makeSurface({
+      surfaceId: 'tab-loading-stop',
+      descriptorId: 'desc-loading-stop',
+      workspaceId: 'ws-loading-stop',
+      displayUrl: 'https://slow.example.com/',
+      loading: true,
+    });
+    const stoppedTab = makeSurface({
+      ...loadingTab,
+      revision: 2,
+      loading: false,
+    });
+    ipcMocks.isTauriEnvironment.mockReturnValue(true);
+    ipcMocks.listBrowserSurfaces.mockResolvedValue({ surfaces: [loadingTab] });
+    ipcMocks.controlBrowserSurface.mockResolvedValue(stoppedTab);
+
+    const originalGetRect = HTMLElement.prototype.getBoundingClientRect;
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.dataset?.testid === 'browser-omnibox-suggestions') {
+          return {
+            x: 680,
+            y: 84,
+            left: 680,
+            top: 84,
+            width: 340,
+            height: 168,
+            right: 1020,
+            bottom: 252,
+            toJSON: () => ({}),
+          } as DOMRect;
+        }
+        return originalGetRect.call(this);
+      });
+
+    try {
+      render(<BrowserView workspaceId="ws-loading-stop" />);
+      await waitFor(() => {
+        expect(screen.getByTestId('browser-tab-tab-loading-stop')).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByTestId('browser-tab-tab-loading-stop'));
+
+      const input = document.querySelector('#browser-toolbar-address-app-browser') as HTMLInputElement;
+      fireEvent.focus(input);
+      fireEvent.change(input, { target: { value: 'localhost' } });
+      await waitFor(() => {
+        expect(screen.getByTestId('browser-omnibox-suggestions')).toBeInTheDocument();
+        expect(isBrowserGloballyOccluded()).toBe(false);
+        expect(getActiveBrowserCutouts()).toEqual([
+          { x: 680, y: 84, width: 340, height: 168, radius: 12 },
+        ]);
+      });
+
+      fireEvent.blur(input);
+      await waitFor(() => {
+        expect(screen.queryByTestId('browser-omnibox-suggestions')).toBeNull();
+        expect(isBrowserGloballyOccluded()).toBe(false);
+        expect(getActiveBrowserCutouts()).toEqual([]);
+      });
+
+      const stopBtn = screen.getByTestId('browser-omnibox-reload-btn');
+      expect(stopBtn).not.toBeDisabled();
+      fireEvent.click(stopBtn);
+      await waitFor(() => {
+        expect(ipcMocks.controlBrowserSurface).toHaveBeenCalledWith(
+          'tab-loading-stop',
+          'desc-loading-stop',
+          'stop',
+        );
+      });
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
+
+  it('maps Rust console url/line fields and dispatches diagnostic kind on Inspector Send to Chat', async () => {
+    const tab = makeSurface({
+      surfaceId: 'tab-diag-send',
+      descriptorId: 'desc-diag-send',
+      workspaceId: 'ws-diag-send',
+    });
+    ipcMocks.isTauriEnvironment.mockReturnValue(true);
+    ipcMocks.listBrowserSurfaces.mockResolvedValue({ surfaces: [tab] });
+    ipcMocks.getBrowserDiagnostics.mockResolvedValue({
+      ok: true,
+      console: [
+        {
+          level: 'error',
+          text: 'TypeError: cannot read x',
+          url: 'http://localhost:5173/main.tsx',
+          line: 88,
+          tsMs: 1700000000,
+        },
+      ],
+      network: [],
+    });
+
+    const received: Array<{ kind?: string; source?: string; text?: string }> = [];
+    const onCtx = (ev: Event) => {
+      received.push((ev as CustomEvent).detail);
+    };
+    window.addEventListener('kite:attach-browser-context', onCtx);
+
+    try {
+      render(<BrowserView workspaceId="ws-diag-send" />);
+      await waitFor(() => {
+        expect(screen.getByTestId('browser-tab-tab-diag-send')).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByTestId('browser-tab-tab-diag-send'));
+      await waitFor(() => {
+        expect(screen.getByTestId('browser-omnibox-bookmark-btn')).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByTestId('browser-overflow-btn'));
+      const popover = await screen.findByTestId('browser-overflow-popover');
+      fireEvent.click(popover.querySelectorAll('button[role="menuitem"]')[1]);
+
+      await waitFor(() => {
+        expect(screen.getByText('http://localhost:5173/main.tsx:88')).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByTestId('browser-inspector-send-chat-btn'));
+      expect(received).toHaveLength(1);
+      expect(received[0]).toMatchObject({
+        kind: 'diagnostic',
+        source: 'console',
+      });
+      expect(received[0].text).toContain('TypeError: cannot read x');
+      expect(received[0].text).toContain('http://localhost:5173/main.tsx:88');
+    } finally {
+      window.removeEventListener('kite:attach-browser-context', onCtx);
+    }
+  });
+
+  it('keeps browser chrome, buttons, and floating menus opaque without translucent glass bleed tokens', async () => {
+    const fsSpecifier = ['node', 'fs'].join(':');
+    const pathSpecifier = ['node', 'path'].join(':');
+    const fsMod = (await import(/* @vite-ignore */ fsSpecifier)) as {
+      readFileSync: (filePath: string, encoding: 'utf8') => string;
+    };
+    const pathMod = (await import(/* @vite-ignore */ pathSpecifier)) as {
+      resolve: (...segments: string[]) => string;
+    };
+    const browserCss = fsMod.readFileSync(pathMod.resolve('src/components/views/browser.css'), 'utf8');
+    const browserV2Css = fsMod.readFileSync(pathMod.resolve('src/components/views/browser/browser-v2.css'), 'utf8');
+    const browserProCss = fsMod.readFileSync(pathMod.resolve('src/components/views/browser/browser-pro.css'), 'utf8');
+    const combined = `${browserCss}\n${browserV2Css}\n${browserProCss}`;
+
+    expect(combined).not.toContain('var(--glass-nested-bg');
+    expect(combined).not.toContain('var(--glass-elevated-bg');
+    expect(browserProCss).toMatch(
+      /\.browser-omnibox__dropdown[\s\S]*?background:\s*var\(--browser-surface-bg,\s*var\(--menu-plate,\s*var\(--pane\)\)\)/,
+    );
+    expect(browserV2Css).toMatch(
+      /\.browser-pane-host\s*\{[\s\S]*?--browser-chrome-bg:\s*var\(--pane\);/,
+    );
   });
 });

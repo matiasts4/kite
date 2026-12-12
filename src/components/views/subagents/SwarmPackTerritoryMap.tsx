@@ -1,10 +1,18 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { LocateFixed, Minus, Plus, X } from 'lucide-react';
+import { Minus, Plus, X } from 'lucide-react';
+import {
+  CommandMatrixIcon,
+  GridMorphIcon,
+  LayersIcon,
+  PackCrestIcon,
+  RadarScanIcon,
+} from '@canto-ui/icons';
+import { Icon } from '../../ui/Icon';
 import { PACK_CHARACTERS } from '../../../lib/packCharacters';
 import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
 import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import type { SubagentRun, SwarmMember, SwarmState } from '../../../types';
-import { PackCharacterAvatar, PackPoseFigure } from '../../ui/PackCharacterAvatar';
+import { PackCharacterAvatar, PackPoseFigure, usePackPixelPreset } from '../../ui/PackCharacterAvatar';
 import { formatCompactSwarmActivity } from './swarmBoardHelpers';
 import { buildSwarmLivingModel, type SwarmLivingMember, type SwarmTerritoryCell } from './swarmPackModel';
 import './swarm-pack-territory.css';
@@ -254,6 +262,7 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
   const beamId = `${uid}-latest-beam`;
 
   const [territoryMode, setTerritoryMode] = useState<TerritoryLayoutMode>('open');
+  const [pixelPreset, setPixelPreset] = usePackPixelPreset();
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [isPanning, setIsPanning] = useState(false);
@@ -467,7 +476,12 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
   };
 
   return (
-    <div className="swarm-territory" data-testid="swarm-territory-map" data-territory-mode={territoryMode}>
+    <div
+      className="swarm-territory"
+      data-testid="swarm-territory-map"
+      data-territory-mode={territoryMode}
+      data-pixel-preset={pixelPreset}
+    >
       <div
         ref={viewportRef}
         className={`swarm-territory__viewport${zoom > 1 ? ' swarm-territory__viewport--pannable' : ''}${isPanning ? ' swarm-territory__viewport--panning' : ''}`}
@@ -489,7 +503,8 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
               className={`swarm-territory__mode-btn${territoryMode === 'open' ? ' swarm-territory__mode-btn--active' : ''}`}
               onClick={() => setTerritoryMode('open')}
             >
-              {t('territoryModeOpen')}
+              <LayersIcon size={12} aria-hidden="true" />
+              <span>{t('territoryModeOpen')}</span>
             </button>
             <button
               type="button"
@@ -498,7 +513,61 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
               className={`swarm-territory__mode-btn${territoryMode === 'hex' ? ' swarm-territory__mode-btn--active' : ''}`}
               onClick={() => setTerritoryMode('hex')}
             >
-              {t('territoryModeHex')}
+              <CommandMatrixIcon size={12} aria-hidden="true" />
+              <span>{t('territoryModeHex')}</span>
+            </button>
+          </div>
+          <div
+            className="swarm-territory__mode-switch swarm-territory__preset-switch"
+            role="group"
+            aria-label={locale === 'es' ? 'Estilo de sprites de la manada' : 'Pack sprite preset'}
+          >
+            <button
+              type="button"
+              data-testid="swarm-territory-preset-pack"
+              aria-pressed={pixelPreset === 'pack'}
+              className={`swarm-territory__mode-btn${pixelPreset === 'pack' ? ' swarm-territory__mode-btn--active' : ''}`}
+              onClick={() => setPixelPreset('pack')}
+            >
+              <PackCrestIcon size={12} aria-hidden="true" />
+              <span>{locale === 'es' ? 'La Manada' : 'The Pack'}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="swarm-territory-preset-prowl"
+              aria-pressed={pixelPreset === 'prowl'}
+              className={`swarm-territory__mode-btn${pixelPreset === 'prowl' ? ' swarm-territory__mode-btn--active' : ''}`}
+              onClick={() => setPixelPreset('prowl')}
+            >
+              <span>{locale === 'es' ? 'Manada · 4 Patas' : 'Pack · Side Prowl'}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="swarm-territory-preset-kittens"
+              aria-pressed={pixelPreset === 'kittens'}
+              className={`swarm-territory__mode-btn${pixelPreset === 'kittens' ? ' swarm-territory__mode-btn--active' : ''}`}
+              onClick={() => setPixelPreset('kittens')}
+            >
+              <GridMorphIcon size={12} aria-hidden="true" />
+              <span>{locale === 'es' ? 'Gatitos' : 'Kittens'}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="swarm-territory-preset-owls"
+              aria-pressed={pixelPreset === 'owls'}
+              className={`swarm-territory__mode-btn${pixelPreset === 'owls' ? ' swarm-territory__mode-btn--active' : ''}`}
+              onClick={() => setPixelPreset('owls')}
+            >
+              <span>{locale === 'es' ? 'Búhos' : 'Night Owls'}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="swarm-territory-preset-bots"
+              aria-pressed={pixelPreset === 'bots'}
+              className={`swarm-territory__mode-btn${pixelPreset === 'bots' ? ' swarm-territory__mode-btn--active' : ''}`}
+              onClick={() => setPixelPreset('bots')}
+            >
+              <span>Astro Bots</span>
             </button>
           </div>
           <div className="swarm-territory__zoom" data-testid="swarm-territory-zoom">
@@ -507,10 +576,10 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
             </button>
             <span className="swarm-territory__zoom-pct">{Math.round(zoom * 100)}%</span>
             <button type="button" className="swarm-territory__zoom-btn" aria-label={t('zoomInAria')} onClick={() => setZoom((z) => clampZoom(z + 0.15))}>
-              <Plus size={11} strokeWidth={1.8} aria-hidden="true" />
+              <Icon icon={Plus} size={12} />
             </button>
             <button type="button" className="swarm-territory__zoom-btn swarm-territory__zoom-btn--fit" aria-label={t('fitTerritoryAria')} onClick={handleFit}>
-              <LocateFixed size={11} strokeWidth={1.8} aria-hidden="true" />
+              <RadarScanIcon size={12} aria-hidden="true" />
               <span>{t('fitLabel')}</span>
             </button>
           </div>
@@ -767,12 +836,13 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
                           living.status === 'needs_you' ||
                           living.status === 'issue'
                         }
+                        pixelPreset={pixelPreset}
                         size="stage"
                         rigSize={living.isCoordinator ? ALPHA_RIG_SIZE : WORKER_RIG_SIZE}
                       />
                     </span>
                   ) : (
-                    <PackCharacterAvatar {...idProps} size="xs" showStateDot />
+                    <PackCharacterAvatar {...idProps} pixelPreset={pixelPreset} size="sm" showStateDot />
                   )}
                   {lod !== 'tiny' && (
                     <span className="swarm-territory__token-name">
@@ -837,7 +907,7 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
               aria-label={t('closeTerritoryDetailsAria')}
               onClick={() => setSelectedCellId(null)}
             >
-              <X size={11} strokeWidth={1.8} aria-hidden="true" />
+              <Icon icon={X} size={12} />
             </button>
           </div>
           <div className="swarm-territory__detail-list">
@@ -853,7 +923,7 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
                     if (!m.isCoordinator) onInspectWorker?.(m.member);
                   }}
                 >
-                  <PackCharacterAvatar {...packIdentityProps(m)} size="sm" showStateDot />
+                  <PackCharacterAvatar {...packIdentityProps(m)} pixelPreset={pixelPreset} size="sm" showStateDot />
                   <span className="swarm-territory__detail-member-text">
                     <span className="swarm-territory__detail-member-name">{m.isCoordinator ? 'Alpha (@coordinator)' : `@${m.rawName}`}</span>
                     <span className="swarm-territory__detail-member-now">{localizeCoordNowLine(m.nowLine, locale)}</span>

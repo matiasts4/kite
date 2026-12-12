@@ -21,6 +21,33 @@ export interface LaunchThreadActionPayload {
   focusThread?: boolean;
 }
 
+const MAX_PROVISIONAL_TITLE_CHARS = 60;
+
+/**
+ * Derives a concise provisional thread title from the first clean prompt line
+ * so Argos-launched threads never remain stuck as "New Chat" when no title is given.
+ */
+export function deriveProvisionalThreadTitle(body?: string): string | undefined {
+  const raw = body?.trim();
+  if (!raw) return undefined;
+
+  const firstLine = raw
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s*(?:[#>*\-•+]|\d+[.)])\s*/, '').trim())
+    .find(Boolean);
+  if (!firstLine) return undefined;
+
+  const normalized = firstLine.replace(/\s+/g, ' ').trim();
+  if (normalized.length <= MAX_PROVISIONAL_TITLE_CHARS) {
+    return normalized;
+  }
+
+  const slice = normalized.slice(0, MAX_PROVISIONAL_TITLE_CHARS);
+  const lastSpace = slice.lastIndexOf(' ');
+  const clipped = lastSpace > 24 ? slice.slice(0, lastSpace).trimEnd() : slice.trimEnd();
+  return `${clipped}…`;
+}
+
 function normalizeProvider(raw?: string): string | undefined {
   if (!raw) return undefined;
   const lower = raw.trim().toLowerCase();
@@ -115,8 +142,10 @@ export async function executeLaunchThreadAction(
     }
   }
 
-  // Optionally set thread title when provided for a newly created thread
-  const cleanTitle = action.title?.trim();
+  // Resolve an explicit or derived title so new Argos-launched threads never remain "New Chat"
+  const explicitTitle = action.title?.trim() || undefined;
+  const cleanTitle =
+    explicitTitle ?? (createdNewThread ? deriveProvisionalThreadTitle(action.body) : undefined);
   if (createdNewThread && cleanTitle) {
     try {
       await invokeCommand('rename_chat_thread', {
@@ -180,7 +209,7 @@ export async function executeLaunchThreadAction(
         id: createDispatchRequestId('send'),
         address: `thread:${targetThreadId}`,
         body: preparedBody,
-        caller: 'agent',
+        caller: 'human',
       });
 
       const okDispatchStatuses = new Set(['submitted', 'queued', 'settled']);

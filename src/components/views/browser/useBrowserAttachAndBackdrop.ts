@@ -31,6 +31,7 @@ export interface UseBrowserAttachAndBackdropOptions {
 export interface UseBrowserAttachAndBackdropResult {
   freezeFrameSrc: string | null;
   freezeFrame: BrowserFreezeFrameEntry | null;
+  isDraggingResize: boolean;
   onMouseLeavePane: (event?: ReactMouseEvent<HTMLElement>) => void;
   invalidateFreezeFrame: (surfaceId: string) => void;
 }
@@ -73,16 +74,45 @@ export function useBrowserAttachAndBackdrop({
   const lastLeaveCaptureMsRef = useRef<number>(0);
   const lastAgentCaptureMsRef = useRef<number>(0);
   const isDraggingResizeRef = useRef<boolean>(false);
+  const [isDraggingResize, setIsDraggingResize] = useState<boolean>(false);
   const [cacheVersion, setCacheVersion] = useState<number>(0);
+  const postDragCaptureTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const viewSurfaceIdRef = useRef<string | null>(view?.surfaceId ?? null);
+  viewSurfaceIdRef.current = view?.surfaceId ?? null;
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
     const onDragState = (event: Event) => {
       const detail = (event as CustomEvent<{ dragging?: boolean }>).detail;
-      isDraggingResizeRef.current = Boolean(detail?.dragging);
+      const nextDragging = Boolean(detail?.dragging);
+      const wasDragging = isDraggingResizeRef.current;
+      isDraggingResizeRef.current = nextDragging;
+      setIsDraggingResize(nextDragging);
+      if (wasDragging && !nextDragging) {
+        const sid = viewSurfaceIdRef.current;
+        if (sid) {
+          invalidateBrowserFreezeFrame(sid);
+          setCacheVersion((prev) => prev + 1);
+          if (postDragCaptureTimerRef.current) {
+            clearTimeout(postDragCaptureTimerRef.current);
+          }
+          postDragCaptureTimerRef.current = setTimeout(() => {
+            postDragCaptureTimerRef.current = null;
+            if (!isDraggingResizeRef.current && viewSurfaceIdRef.current === sid) {
+              void captureFreezeFrameRef.current(sid);
+            }
+          }, 220);
+        }
+      }
     };
     window.addEventListener(BROWSER_DRAG_STATE_EVENT, onDragState);
-    return () => window.removeEventListener(BROWSER_DRAG_STATE_EVENT, onDragState);
+    return () => {
+      window.removeEventListener(BROWSER_DRAG_STATE_EVENT, onDragState);
+      if (postDragCaptureTimerRef.current) {
+        clearTimeout(postDragCaptureTimerRef.current);
+        postDragCaptureTimerRef.current = null;
+      }
+    };
   }, []);
 
   const attachByRequest = useCallback(
@@ -134,9 +164,10 @@ export function useBrowserAttachAndBackdrop({
     }
 
     if (phase !== 'blank' || surfaces.length === 0) return;
-    const activeAgentTab = surfaces.find(
-      (s) => s.ownerKind === 'agent' && (s.agentActive || s.pausedForAuth)
-    );
+    const activeAgentTab =
+      surfaces.find(
+        (s) => s.ownerKind === 'agent' && !s.takeoverRequested && (s.agentActive || s.pausedForAuth)
+      ) ?? surfaces.find((s) => s.ownerKind === 'agent' && !s.takeoverRequested);
     if (activeAgentTab) {
       void session.attachSurface(activeAgentTab);
     }
@@ -172,6 +203,9 @@ export function useBrowserAttachAndBackdrop({
       inFlightCaptureRef.current.delete(surfaceId);
     }
   }, [anchorRef]);
+
+  const captureFreezeFrameRef = useRef(captureFreezeFrame);
+  captureFreezeFrameRef.current = captureFreezeFrame;
 
   const viewSurfaceId = view?.surfaceId ?? null;
   const viewDisplayUrl = view?.displayUrl ?? null;
@@ -283,6 +317,7 @@ export function useBrowserAttachAndBackdrop({
   return {
     freezeFrameSrc,
     freezeFrame,
+    isDraggingResize,
     onMouseLeavePane,
     invalidateFreezeFrame,
   };

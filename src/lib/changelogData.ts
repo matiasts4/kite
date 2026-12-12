@@ -19,6 +19,178 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.124',
+    tag: 'v0.1.124',
+    date: 'Dec 11, 2026',
+    title: 'Argos Companion Bar Overlay & Hotkey Toggle Fix',
+    items: [
+      {
+        kind: 'fixed',
+        description: 'Style Argos Companion Bar with a dedicated fixed-position semantic stylesheet above StageBackdrop so summoning via Alt+Space never shifts workspace layout or hides controls behind wallpapers',
+      },
+      {
+        kind: 'fixed',
+        description: 'Add focus-aware Alt+Space toggling in Rust and App.tsx, removing duplicate global hotkey dispatch and one-way lock-in',
+      },
+      {
+        kind: 'added',
+        description: 'Auto-focus input, visual context snapshot handoff, Escape dismissal, and non-destructive Close button on Argos Companion Bar',
+      },
+    ],
+  },
+  {
+    version: '0.1.123',
+    tag: 'v0.1.123',
+    date: 'Dec 10, 2026',
+    title: 'Agent-Native Continuous Evolution, Zero-Config Campaigns & Sidebar Polish',
+    items: [
+      {
+        kind: 'added',
+        description: 'Agent-native Continuous Evolution capability with multi-pass refinement loops (1x-3x) and Swarm-first orchestration inside AgentControlPanel',
+      },
+      {
+        kind: 'added',
+        description: 'Zero-config 1-step campaigns, isolated worktree trust boundary, 1-click Roadmap and Suggestions bridges, and Needs You campaign launch approval',
+      },
+      {
+        kind: 'added',
+        description: 'Bounded 1-hop kite_teammate anti-loop guard and AGENT_CONTRACT_VERSION v4 template reconciliation',
+      },
+      {
+        kind: 'changed',
+        description: 'Decluttered left sidebar by moving Group Rooms to the footer (replacing fixed Gallery) and removing standalone Campaigns entry',
+      },
+      {
+        kind: 'fixed',
+        description: 'Sticky modal header clearance in CampaignEditorDrawer and 4-tab legibility in 360px AgentControlPanel',
+      },
+    ],
+  },
+  {
+    version: '0.1.122',
+    tag: 'v0.1.122',
+    date: 'Dec 10, 2026',
+    title: 'Argos Director Sidebars, Split Focus, Orb Contrast & Standalone Subagents',
+    items: [
+      {
+        kind: 'added',
+        description: 'Support left-sidebar toggling, pinned RightDock collapse fallback, and threads keep_only split focus in Argos Director',
+      },
+      {
+        kind: 'added',
+        description: 'Surface standalone Argos-launched subagents in RightDock (All Threads, Sub-agents, direct inspector, live events, stop) and add agents.open_subagent',
+      },
+      {
+        kind: 'fixed',
+        description: 'Restrict remove_from_split strictly to currently open split panes using LiveStageSnapshot openThreads',
+      },
+      {
+        kind: 'fixed',
+        description: 'Render RightDock side-panel toggle only on the top-rightmost split pane',
+      },
+      {
+        kind: 'fixed',
+        description: 'Increase opacity and contrast of the Argos floating Orb control pill',
+      },
+      {
+        kind: 'changed',
+        description: 'chore: Expand clean-artifacts temp cleanup rules and prune redundant installers from active feed and bundle folders',
+      },
+    ],
+  },
+  {
+    version: '0.1.121',
+    tag: 'v0.1.121',
+    date: 'Dec 10, 2026',
+    title: 'Argos Hands-Free App Director, Embedded Browser Choreography & Toast Polish',
+    items: [
+      {
+        kind: 'added',
+        description: 'Add Argos Hands-Free App Director separating the persistent voice channel from live stage navigation with Argos-only authority gating',
+      },
+      {
+        kind: 'added',
+        description: 'Add progressive-disclosure 7-pack capability registry (stage, dock, threads, browser, agents, code_panes, planning) with full Realtime and Cascaded parity',
+      },
+      {
+        kind: 'added',
+        description: 'Route open_browser to Kite embedded RightDock Browser by default with parallel live QA subagent choreography, thread split controls, and one-click voice-to-thread materialization',
+      },
+      {
+        kind: 'fixed',
+        description: 'Dispatch Argos-launched threads as visible human turns with automatic provisional titles and immediate live-stream attachment in useChatSession',
+      },
+      {
+        kind: 'fixed',
+        description: 'Preserve Canto UI IslandToaster styles in Tailwind compilation and defensive toast viewport anchoring so notifications stay compact in corners',
+      },
+      {
+        kind: 'fixed',
+        description: 'Keep the floating Argos Orb HUD clean by removing floating text and latency badges beneath desktop controls',
+      },
+    ],
+  },
+  {
+    version: '0.1.120',
+    tag: 'v0.1.120',
+    date: 'Dec 9, 2026',
+    title: 'Agent Reconciliation Engine, Template Upgrades & Context Detox',
+    items: [
+      {
+        kind: 'added',
+        description: 'Add non-destructive Agent Reconciliation Engine with 3-way template sync, pre-upgrade backups, and Agent Doctor health diagnostics',
+      },
+      {
+        kind: 'added',
+        description: 'Prompt detox with pull-only project knowledge FTS5 index, Progressive Skill Disclosure, iterative kite_skill refinement, skill ledger rollback, and global ESTOP',
+      },
+      {
+        kind: 'added',
+        description: 'Add routine KV notepad, missed-run catch-up policy, script_only routines, rolling compaction, message pinning, and /btw side-questions',
+      },
+      {
+        kind: 'changed',
+        description: 'Upgrade all 25 built-in agent templates, 17 bundled skills, 5 starters, and frontend catalog to full parity with verify:agent-contracts enforcement',
+      },
+      {
+        kind: 'fixed',
+        description: 'Fix memoryWriteApproval creation persistence, bundled skill export, legacy ODD learning purge, and clean-room sanitizer skill guard false positive',
+      },
+    ],
+  },
+  {
+    version: '0.1.119',
+    tag: 'v0.1.119',
+    date: 'Dec 9, 2026',
+    title: 'Calm Agents UX, Connected Thread Continuity & Reactive Watches',
+    items: [
+      {
+        kind: 'added',
+        description: 'Add Option A unified 44px Agent header with searchable Chat Switcher isolating routine runs from manual conversations, single Inbox panel closed by default, and connected cross-thread recent conversation continuity in agent_mind',
+      },
+      {
+        kind: 'added',
+        description: 'Add reactive background task, thread, teammate, and process watches with SQLite persistence (kite_thread launch watch=true, kite_teammate send watch=true, kite_bg_task) and BackgroundTasksPill composer controls',
+      },
+      {
+        kind: 'changed',
+        description: 'Consolidate Agent Edit bar into 4 tabs (General, Memory, Skills, Automation), decouple Group Rooms with its own header, elevate top-level Create with AI mode, hide duplicate inline Briefing when Inbox is open, and streamline topbar popovers and settings navigation',
+      },
+      {
+        kind: 'fixed',
+        description: 'Resolve dropped reactive wakeups on blocked owner threads, premature on_all barriers on waiting siblings, stuck Waiting approval status, fast-settle watch races, teammate Open routing to Agents Mode, unclickable sidebar Needs You hover badge, and eager RightDock thread activity registration',
+      },
+      {
+        kind: 'fixed',
+        description: 'Support mutable agent suggestions without dismissing memory pollution and render localized compact chips for answered work items',
+      },
+      {
+        kind: 'security',
+        description: 'Restore Core Runtime & Security and Swarm into hard-protected veto zones under fullAccess and session proposal approval while preserving normal feature auto-approval',
+      },
+    ],
+  },
+  {
     version: '0.1.118',
     tag: 'v0.1.118',
     date: 'Dec 8, 2026',

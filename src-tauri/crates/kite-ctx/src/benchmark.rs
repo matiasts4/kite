@@ -17,6 +17,10 @@ use serde_json::Value;
 pub struct BenchmarkOptions {
     pub recent: Option<usize>,
     pub since_iso: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub effective: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -60,6 +64,12 @@ pub struct BenchmarkSummary {
     pub readonly_search_shell_ratio: f64,
     pub solo_ui_turns: usize,
     pub weighted_billable_quota_per_op: f64,
+    #[serde(default)]
+    pub effective_tokens: f64,
+    #[serde(default)]
+    pub fallback_priced_sessions: usize,
+    #[serde(default)]
+    pub host_breakdown: BTreeMap<String, usize>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -99,6 +109,10 @@ struct AggregateStats {
     redundant_edit_calls: usize,
     readonly_search_shell_calls: usize,
     solo_ui_turns: usize,
+    effective_tokens: f64,
+    fallback_priced_sessions: usize,
+    host_breakdown: BTreeMap<String, usize>,
+    use_effective_quota: bool,
 }
 
 /// Discover local Antigravity `transcript.jsonl` files under `.gemini/antigravity-cli/brain`
@@ -168,9 +182,136 @@ pub fn analyze_transcript_files(paths: &[PathBuf], opts: &BenchmarkOptions) -> B
 }
 
 /// Discover and analyze local transcripts under `home`.
+///
+/// Preserves byte-exact Antigravity behavior when `opts.host` is `None` or `"antigravity"`,
+/// and delegates to [`analyze_multi_host_transcripts`] for `"all"` or any other host.
 pub fn analyze_local_transcripts(home: &Path, opts: &BenchmarkOptions) -> BenchmarkSummary {
+    if let Some(ref raw_host) = opts.host {
+        let trimmed = raw_host.trim();
+        if !trimmed.is_empty()
+            && !matches!(
+                crate::trace::AgentHost::parse(trimmed),
+                Some(crate::trace::AgentHost::Antigravity)
+            )
+        {
+            return analyze_multi_host_transcripts(home, opts);
+        }
+    }
     let files = discover_local_transcript_files(home, opts.recent);
     analyze_transcript_files(&files, opts)
+}
+
+/// Discover and analyze normalized session traces across all supported hosts under `home`.
+pub fn analyze_multi_host_transcripts(home: &Path, opts: &BenchmarkOptions) -> BenchmarkSummary {
+    let filter = opts
+        .host
+        .as_deref()
+        .and_then(crate::trace::HostFilter::parse)
+        .unwrap_or(crate::trace::HostFilter::All);
+    let since_ms = opts.since_iso.as_deref().and_then(parse_iso8601_to_unix_ms);
+    let discovered = crate::trace::discover_host_sessions(home, filter, opts.recent);
+
+    let mut agg = AggregateStats {
+        use_effective_quota: opts.effective,
+        ..AggregateStats::default()
+    };
+
+    for item in discovered {
+        if let Some(cutoff) = since_ms {
+            if item.modified_unix_secs > 0
+                && (item.modified_unix_secs as i64).saturating_mul(1000) < cutoff
+            {
+                continue;
+            }
+        }
+        let Ok(trace) = crate::trace::parse_session_trace(item.host, &item.path) else {
+            continue;
+        };
+
+        agg.sessions += 1;
+        *agg.host_breakdown
+            .entry(trace.host.as_str().to_string())
+            .or_insert(0) += 1;
+
+        let turns = trace
+            .usage
+            .as_ref()
+            .map(|u| u.requests)
+            .filter(|&r| r > 0)
+            .unwrap_or_else(|| {
+                if trace.prompts > 0 {
+                    trace.prompts
+                } else if !trace.tool_calls.is_empty() {
+                    1
+                } else {
+                    0
+                }
+            });
+        agg.llm_turns += turns;
+        agg.tool_calls += trace.tool_calls.len();
+        agg.logical_ops += trace.tool_calls.len();
+
+        let mut prev_single_edit: Option<String> = None;
+        for call in &trace.tool_calls {
+            match call.canonical_kind {
+                crate::trace::CanonicalToolKind::Edit
+                | crate::trace::CanonicalToolKind::Write => {
+                    agg.total_edit_calls += 1;
+                    let cur = call
+                        .file_paths
+                        .first()
+                        .map(|p| p.replace('\\', "/").to_ascii_lowercase());
+                    if let (Some(prev), Some(c)) = (&prev_single_edit, &cur) {
+                        if prev == c {
+                            agg.redundant_edit_calls += 1;
+                        }
+                    }
+                    prev_single_edit = cur;
+                }
+                crate::trace::CanonicalToolKind::Shell => {
+                    prev_single_edit = None;
+                    if let Some(cmd) = call.command.as_deref() {
+                        let args = serde_json::json!({ "CommandLine": cmd });
+                        if is_readonly_search_shell("run_command", &args) {
+                            agg.readonly_search_shell_calls += 1;
+                        }
+                    }
+                }
+                _ => {
+                    prev_single_edit = None;
+                }
+            }
+        }
+
+        if let Some(ref usage) = trace.usage {
+            let model_ref = usage.model.as_deref().or(trace.model.as_deref());
+            let (weights, priced_by) = crate::pricing::resolve_effective_weights(model_ref);
+            if priced_by == crate::pricing::PricedBy::Fallback {
+                agg.fallback_priced_sessions += 1;
+            }
+            agg.effective_tokens += crate::pricing::effective_tokens(usage, &weights);
+
+            let uncached = usage
+                .input_tokens
+                .saturating_add(usage.cache_creation_5m_input_tokens)
+                .saturating_add(usage.cache_creation_1h_input_tokens);
+            let cached = usage.cache_read_input_tokens;
+            let ctx = uncached.saturating_add(cached);
+            agg.total_uncached_input = agg.total_uncached_input.saturating_add(uncached);
+            agg.total_cached_input = agg.total_cached_input.saturating_add(cached);
+            agg.total_output_tokens = agg.total_output_tokens.saturating_add(usage.output_tokens);
+            agg.total_context_tokens = agg.total_context_tokens.saturating_add(ctx);
+            let reqs = usage.requests.max(1);
+            agg.turns_with_usage += reqs;
+            if ctx >= 150_000 {
+                agg.turns_ge_150k += 1;
+            }
+        } else {
+            agg.fallback_priced_sessions += 1;
+        }
+    }
+
+    finalize_summary(agg)
 }
 
 /// Compute A/B percentage and percentage-point deltas between two [`BenchmarkSummary`] snapshots.
@@ -201,7 +342,7 @@ pub fn compare_benchmarks(
 /// Render a human-readable Markdown report for a single [`BenchmarkSummary`].
 pub fn format_benchmark_markdown(summary: &BenchmarkSummary) -> String {
     let m = &summary.cache_misses;
-    format!(
+    let mut md = format!(
         "## Kite Context Benchmark\n\
          \n\
          | Metric | Value |\n\
@@ -223,6 +364,8 @@ pub fn format_benchmark_markdown(summary: &BenchmarkSummary) -> String {
          | Read-Only Search Shell Ratio | {:.1}% |\n\
          | Solo UI Turns | {} |\n\
          | Weighted Billable Quota / Op | {:.1} |\n\
+         | Effective Tokens | {:.1} |\n\
+         | Fallback-Priced Sessions | {} |\n\
          \n\
          ### Cache Miss Attribution\n\
          - model_switch: {}\n\
@@ -259,6 +402,8 @@ pub fn format_benchmark_markdown(summary: &BenchmarkSummary) -> String {
         summary.readonly_search_shell_ratio * 100.0,
         summary.solo_ui_turns,
         summary.weighted_billable_quota_per_op,
+        summary.effective_tokens,
+        summary.fallback_priced_sessions,
         m.model_switch,
         m.plan_mode_switch,
         m.error_retry,
@@ -266,7 +411,14 @@ pub fn format_benchmark_markdown(summary: &BenchmarkSummary) -> String {
         m.active_slow_gap_60s,
         m.async_wakeup,
         m.fast_other,
-    )
+    );
+    if !summary.host_breakdown.is_empty() {
+        md.push_str("\n### Host Breakdown\n");
+        for (host, count) in &summary.host_breakdown {
+            md.push_str(&format!("- {host}: {count}\n"));
+        }
+    }
+    md
 }
 
 /// Render a Markdown Before/After comparison table for [`BenchmarkComparison`].
@@ -1087,10 +1239,14 @@ fn finalize_summary(mut agg: AggregateStats) -> BenchmarkSummary {
     };
 
     let weighted_billable_quota_per_op = if agg.logical_ops > 0 {
-        let weighted = (agg.total_uncached_input as f64)
-            + 0.1 * (agg.total_cached_input as f64)
-            + 5.0 * (agg.total_output_tokens as f64);
-        round2(weighted / agg.logical_ops as f64)
+        if agg.use_effective_quota {
+            round2(agg.effective_tokens / agg.logical_ops as f64)
+        } else {
+            let weighted = (agg.total_uncached_input as f64)
+                + 0.1 * (agg.total_cached_input as f64)
+                + 5.0 * (agg.total_output_tokens as f64);
+            round2(weighted / agg.logical_ops as f64)
+        }
     } else {
         0.0
     };
@@ -1121,6 +1277,9 @@ fn finalize_summary(mut agg: AggregateStats) -> BenchmarkSummary {
         readonly_search_shell_ratio,
         solo_ui_turns: agg.solo_ui_turns,
         weighted_billable_quota_per_op,
+        effective_tokens: round2(agg.effective_tokens),
+        fallback_priced_sessions: agg.fallback_priced_sessions,
+        host_breakdown: agg.host_breakdown,
     }
 }
 
@@ -1441,6 +1600,7 @@ mod tests {
             &BenchmarkOptions {
                 recent: None,
                 since_iso: Some("2026-12-03T10:30:00Z".to_string()),
+                ..Default::default()
             },
         );
         assert_eq!(after.sessions, 1);
@@ -1458,5 +1618,71 @@ mod tests {
         let cmp_md = format_comparison_markdown(&cmp);
         assert!(cmp_md.contains("Before"));
         assert!(cmp_md.contains("After"));
+    }
+
+    #[test]
+    fn analyzes_multi_host_traces_and_effective_tokens() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+
+        // 1. Claude session with known model + 5m/1h cache writes
+        let claude_dir = home.join(".claude").join("projects").join("proj-a");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        std::fs::write(
+            claude_dir.join("claude-sess-1.jsonl"),
+            concat!(
+                r#"{"type":"user","message":{"role":"user","content":"Fix tests"}}"#, "\n",
+                r#"{"type":"assistant","message":{"model":"claude-fable-5","usage":{"input_tokens":1000,"cache_read_input_tokens":20000,"cache_creation":{"ephemeral_5m_input_tokens":1000,"ephemeral_1h_input_tokens":500},"output_tokens":200},"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"rg foo src"}}]}}"#, "\n",
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok","is_error":false}]}}"#, "\n"
+            ),
+        )
+        .unwrap();
+
+        // 2. Codex session with unknown model -> counts as fallback_priced_sessions
+        let codex_dir = home.join(".codex").join("sessions").join("2026").join("12").join("10");
+        std::fs::create_dir_all(&codex_dir).unwrap();
+        std::fs::write(
+            codex_dir.join("rollout-codex-1.jsonl"),
+            concat!(
+                r#"{"type":"session_meta","payload":{"id":"codex-1","model":"local-unknown-model"}}"#, "\n",
+                r#"{"type":"item.completed","item":{"type":"command_execution","command":"cargo test","exit_code":0,"aggregated_output":"ok"}}"#, "\n",
+                r#"{"type":"token_count","info":{"total_token_usage":{"input_tokens":500,"cached_input_tokens":1000,"output_tokens":100}}}"#, "\n"
+            ),
+        )
+        .unwrap();
+
+        let summary = analyze_local_transcripts(
+            home,
+            &BenchmarkOptions {
+                host: Some("all".to_string()),
+                effective: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(summary.sessions, 2);
+        assert_eq!(summary.tool_calls, 2);
+        assert_eq!(summary.fallback_priced_sessions, 1);
+        assert!(summary.effective_tokens > 0.0);
+        assert_eq!(summary.host_breakdown.get("claude"), Some(&1));
+        assert_eq!(summary.host_breakdown.get("codex"), Some(&1));
+        assert!((summary.weighted_billable_quota_per_op - (summary.effective_tokens / 2.0)).abs() < 0.05);
+
+        let claude_only = analyze_multi_host_transcripts(
+            home,
+            &BenchmarkOptions {
+                host: Some("claude".to_string()),
+                effective: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(claude_only.sessions, 1);
+        assert_eq!(claude_only.fallback_priced_sessions, 0);
+        assert_eq!(claude_only.host_breakdown.get("claude"), Some(&1));
+        assert_eq!(claude_only.host_breakdown.get("codex"), None);
+
+        let md = format_benchmark_markdown(&summary);
+        assert!(md.contains("Effective Tokens"));
+        assert!(md.contains("Fallback-Priced Sessions"));
+        assert!(md.contains("Host Breakdown"));
     }
 }

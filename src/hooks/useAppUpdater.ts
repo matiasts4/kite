@@ -15,9 +15,14 @@ export type UpdaterState =
   | { status: 'checking' }
   | { status: 'uptodate' }
   | { status: 'available'; version: string; notes?: string | null }
-  | { status: 'downloading'; percent: number | null }
-  | { status: 'ready'; version?: string | null }
-  | { status: 'error'; error: UpdateError };
+  | {
+      status: 'downloading';
+      percent: number | null;
+      version?: string | null;
+      notes?: string | null;
+    }
+  | { status: 'ready'; version?: string | null; notes?: string | null }
+  | { status: 'error'; error: UpdateError; version?: string | null; notes?: string | null };
 
 export interface UpdateInfo {
   available: boolean;
@@ -50,7 +55,9 @@ function notify() {
 }
 
 function setGlobalState(nextState: UpdaterState | ((prev: UpdaterState) => UpdaterState)) {
-  globalState = typeof nextState === 'function' ? nextState(globalState) : nextState;
+  const resolved = typeof nextState === 'function' ? nextState(globalState) : nextState;
+  if (resolved === globalState) return;
+  globalState = resolved;
   notify();
 }
 
@@ -61,8 +68,23 @@ function setGlobalVersion(v: string) {
   }
 }
 
-let isInitialized = false;
+let teardownListeners: (() => void) | null = null;
 let lastCheckTimestamp = 0;
+
+function getUpdateMeta(state: UpdaterState): { version?: string | null; notes?: string | null } {
+  if (
+    state.status === 'available' ||
+    state.status === 'downloading' ||
+    state.status === 'ready' ||
+    state.status === 'error'
+  ) {
+    return {
+      version: state.version ?? null,
+      notes: state.notes ?? null,
+    };
+  }
+  return {};
+}
 
 /**
  * Checks for updates in the background without clearing the UI with a full loading spinner.
@@ -80,14 +102,23 @@ export async function checkSilently(): Promise<UpdateInfo | undefined> {
   try {
     const info = await invoke<UpdateInfo>('updater_check');
     if (info.current_version) setGlobalVersion(info.current_version);
+
     if (info.available && info.version) {
-      setGlobalState({
-        status: 'available',
-        version: info.version,
-        notes: info.notes,
+      setGlobalState((prev) => {
+        if (prev.status === 'downloading') return prev;
+        if (prev.status === 'ready' && prev.version && info.version === prev.version) {
+          return prev;
+        }
+        return {
+          status: 'available',
+          version: info.version!,
+          notes: info.notes ?? null,
+        };
       });
-    } else if (!info.available && (globalState.status === 'available' || globalState.status === 'ready')) {
-      setGlobalState({ status: 'uptodate' });
+    } else if (!info.available) {
+      setGlobalState((prev) =>
+        prev.status === 'available' || prev.status === 'ready' ? { status: 'uptodate' } : prev
+      );
     }
     return info;
   } catch {
@@ -95,63 +126,131 @@ export async function checkSilently(): Promise<UpdateInfo | undefined> {
   }
 }
 
-function initTauriListeners() {
-  if (isInitialized || !inTauri()) return;
-  isInitialized = true;
+function setupTauriListeners(): () => void {
+  if (!inTauri()) return () => {};
+
+  let disposed = false;
+  let focusTimer: ReturnType<typeof setTimeout> | null = null;
+  const unlistenFns: Array<() => void> = [];
 
   // Immediately query active runtime binary version
   invoke<string>('get_app_version')
     .then((ver) => {
-      if (ver) setGlobalVersion(ver);
+      if (!disposed && ver) setGlobalVersion(ver);
     })
     .catch(() => {});
 
-  listen<UpdateInfo>('updater://available', (e) => {
+  const registerListener = <T,>(
+    event: string,
+    handler: (event: { payload: T }) => void
+  ) => {
+    Promise.resolve(listen<T>(event, handler))
+      .then((unlisten) => {
+        if (typeof unlisten !== 'function') return;
+        if (disposed) {
+          unlisten();
+        } else {
+          unlistenFns.push(unlisten);
+        }
+      })
+      .catch(() => {});
+  };
+
+  registerListener<UpdateInfo>('updater://available', (e) => {
     if (e.payload.current_version) setGlobalVersion(e.payload.current_version);
-    setGlobalState({
-      status: 'available',
-      version: e.payload.version ?? '',
-      notes: e.payload.notes,
+    setGlobalState((prev) => {
+      if (prev.status === 'downloading') return prev;
+      if (prev.status === 'ready' && prev.version && e.payload.version === prev.version) {
+        return prev;
+      }
+      return {
+        status: 'available',
+        version: e.payload.version ?? '',
+        notes: e.payload.notes ?? null,
+      };
     });
   });
 
-  listen<UpdateInfo>('updater://uptodate', (e) => {
+  registerListener<UpdateInfo>('updater://uptodate', (e) => {
     if (e.payload.current_version) setGlobalVersion(e.payload.current_version);
-    setGlobalState({ status: 'uptodate' });
+    setGlobalState((prev) => (prev.status === 'downloading' ? prev : { status: 'uptodate' }));
   });
 
-  listen<{ downloaded: number; total?: number | null }>('updater://progress', (e) => {
+  registerListener<{ downloaded: number; total?: number | null }>('updater://progress', (e) => {
     const { downloaded, total } = e.payload;
-    setGlobalState({
+    setGlobalState((prev) => ({
       status: 'downloading',
       percent: total ? Math.round((downloaded / total) * 100) : null,
-    });
-  });
-
-  listen('updater://ready', () => {
-    setGlobalState((prev) => ({
-      status: 'ready',
-      version: prev.status === 'available' || prev.status === 'ready' ? prev.version : null,
+      ...getUpdateMeta(prev),
     }));
   });
 
-  if (typeof window !== 'undefined') {
-    let focusTimer: any = null;
-    const scheduleFocusCheck = () => {
-      if (focusTimer) clearTimeout(focusTimer);
-      // Defer focus check by 2.5s so window activation, rendering and memory unpaging complete smoothly
-      focusTimer = setTimeout(() => {
-        checkSilently();
-      }, 2500);
-    };
+  registerListener<void>('updater://ready', () => {
+    setGlobalState((prev) => ({
+      status: 'ready',
+      ...getUpdateMeta(prev),
+    }));
+  });
 
-    window.addEventListener('focus', scheduleFocusCheck);
-    window.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
-        scheduleFocusCheck();
+  const scheduleFocusCheck = () => {
+    if (disposed) return;
+    if (focusTimer) clearTimeout(focusTimer);
+    // Defer focus check by 2.5s so window activation, rendering and memory unpaging complete smoothly
+    focusTimer = setTimeout(() => {
+      focusTimer = null;
+      if (!disposed) {
+        void checkSilently();
       }
-    });
+    }, 2500);
+  };
+
+  const handleVisibilityChange = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      scheduleFocusCheck();
+    }
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('focus', scheduleFocusCheck);
   }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+  }
+
+  return () => {
+    disposed = true;
+    if (focusTimer) {
+      clearTimeout(focusTimer);
+      focusTimer = null;
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('focus', scheduleFocusCheck);
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    }
+    while (unlistenFns.length > 0) {
+      const unlisten = unlistenFns.pop();
+      try {
+        unlisten?.();
+      } catch {
+        // Ignore cleanup errors on unmount
+      }
+    }
+  };
+}
+
+/** Reset singleton updater store & listeners (intended for unit tests). */
+export function resetAppUpdaterForTests(): void {
+  if (teardownListeners) {
+    const teardown = teardownListeners;
+    teardownListeners = null;
+    teardown();
+  }
+  listeners.clear();
+  globalState = { status: 'idle' };
+  globalCurrentVersion = CURRENT_APP_VERSION;
+  lastCheckTimestamp = 0;
 }
 
 /** Drives the Rust updater commands (src-tauri/src/updater.rs) with a synchronized global store. */
@@ -160,20 +259,27 @@ export function useAppUpdater() {
   const [currentVersion, setCurrentVersion] = useState<string>(globalCurrentVersion);
 
   useEffect(() => {
-    initTauriListeners();
-    // Defer initial check by 3.5s so startup renders cleanly without feed requests
-    const timer = setTimeout(() => {
-      checkSilently();
-    }, 3500);
     const update = () => {
       setState(globalState);
       setCurrentVersion(globalCurrentVersion);
     };
     listeners.add(update);
+    if (!teardownListeners) {
+      teardownListeners = setupTauriListeners();
+    }
+    // Defer initial check by 3.5s so startup renders cleanly without feed requests
+    const timer = setTimeout(() => {
+      void checkSilently();
+    }, 3500);
     update();
     return () => {
       clearTimeout(timer);
       listeners.delete(update);
+      if (listeners.size === 0 && teardownListeners) {
+        const teardown = teardownListeners;
+        teardownListeners = null;
+        teardown();
+      }
     };
   }, []);
 
@@ -187,7 +293,7 @@ export function useAppUpdater() {
         setGlobalState({
           status: 'available',
           version: info.version ?? '',
-          notes: info.notes,
+          notes: info.notes ?? null,
         });
       } else {
         setGlobalState({ status: 'uptodate' });
@@ -201,11 +307,19 @@ export function useAppUpdater() {
   }, []);
 
   const install = useCallback(async () => {
-    setGlobalState({ status: 'downloading', percent: null });
+    setGlobalState((prev) => ({
+      status: 'downloading',
+      percent: null,
+      ...getUpdateMeta(prev),
+    }));
     try {
       await invoke('updater_install');
     } catch (e) {
-      setGlobalState({ status: 'error', error: asError(e) });
+      setGlobalState((prev) => ({
+        status: 'error',
+        error: asError(e),
+        ...getUpdateMeta(prev),
+      }));
     }
   }, []);
 
@@ -213,11 +327,19 @@ export function useAppUpdater() {
 
   /** One-click update: downloads, installs, and reloads the app. */
   const updateAndRestart = useCallback(async () => {
-    setGlobalState({ status: 'downloading', percent: null });
+    setGlobalState((prev) => ({
+      status: 'downloading',
+      percent: null,
+      ...getUpdateMeta(prev),
+    }));
     try {
       await invoke('updater_update_and_restart');
     } catch (e) {
-      setGlobalState({ status: 'error', error: asError(e) });
+      setGlobalState((prev) => ({
+        status: 'error',
+        error: asError(e),
+        ...getUpdateMeta(prev),
+      }));
     }
   }, []);
 

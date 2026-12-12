@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, Suspense, lazy } from 'react';
-import { Cpu } from 'lucide-react';
+import { CpuChipIcon } from '@canto-ui/icons';
 import {
   type SystemMetricsSnapshot,
   type SystemMetricsHistoryPoint,
@@ -10,10 +10,9 @@ import {
   SYSTEM_METRICS_PREFS_EVENT,
 } from '../../lib/systemMetrics';
 import { usePresence } from '../../motion/usePresence';
-import { useBrowserOverlayOcclusion } from '../../lib/browserOcclusion';
-import { Icon } from '../ui/Icon';
 import { useMessages } from '../../lib/i18n';
 import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
+import './telemetry-popover.css';
 
 const SystemResourcePopover = lazy(() =>
   import('./SystemResourcePopover').then((m) => ({ default: m.SystemResourcePopover }))
@@ -24,6 +23,7 @@ export interface SystemResourceBadgeProps {
 }
 
 const MAX_HISTORY_POINTS = 24;
+const IDLE_POLL_FLOOR_MS = 10000;
 
 export const SystemResourceBadge: React.FC<SystemResourceBadgeProps> = ({ className = '' }) => {
   const { t } = useMessages(rightDockChromeMessages);
@@ -32,13 +32,16 @@ export const SystemResourceBadge: React.FC<SystemResourceBadgeProps> = ({ classN
   const [prefs, setPrefs] = useState(() => readSystemMetricsPreferences());
   const [isOpen, setIsOpen] = useState(false);
   const popoverPresence = usePresence(isOpen);
-  useBrowserOverlayOcclusion(popoverPresence.mounted, 'resource-monitor');
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const mountedRef = useRef<boolean>(true);
+  const inFlightRef = useRef<boolean>(false);
+  const visibilityTimerRef = useRef<number | null>(null);
 
   const pollMetrics = useCallback(async (manual = false) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     if (manual && mountedRef.current) setIsRefreshing(true);
     try {
       const data = await fetchSystemMetricsSnapshot();
@@ -56,33 +59,59 @@ export const SystemResourceBadge: React.FC<SystemResourceBadgeProps> = ({ classN
         return next.length > MAX_HISTORY_POINTS ? next.slice(next.length - MAX_HISTORY_POINTS) : next;
       });
     } finally {
+      inFlightRef.current = false;
       if (manual && mountedRef.current) setIsRefreshing(false);
     }
   }, []);
 
-  // Periodic polling based on preferences
+  // Defer initial poll so startup frames render instantly without process table scanning (0ms in tests)
   useEffect(() => {
     mountedRef.current = true;
-    // Defer initial poll so startup frames render instantly without process table scanning (0ms in tests)
-    const isTest = typeof globalThis !== 'undefined' && (globalThis as { process?: { env?: { NODE_ENV?: string } } }).process?.env?.NODE_ENV === 'test';
+    const isTest =
+      typeof globalThis !== 'undefined' &&
+      (globalThis as { process?: { env?: { NODE_ENV?: string } } }).process?.env?.NODE_ENV === 'test';
     const initialDelay = isTest ? 0 : 2500;
     const initialTimer = window.setTimeout(() => {
       if (mountedRef.current) {
-        pollMetrics(false);
+        void pollMetrics(false);
       }
     }, initialDelay);
 
+    return () => {
+      mountedRef.current = false;
+      window.clearTimeout(initialTimer);
+    };
+  }, [pollMetrics]);
+
+  // Calm closed-popover polling (>=10s) vs full preference rate while popover is open
+  const effectiveIntervalMs = isOpen
+    ? prefs.refreshIntervalMs
+    : Math.max(prefs.refreshIntervalMs, IDLE_POLL_FLOOR_MS);
+
+  useEffect(() => {
     const intervalId = window.setInterval(() => {
-      if (mountedRef.current && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) {
-        pollMetrics(false);
+      if (
+        mountedRef.current &&
+        (typeof document === 'undefined' || document.visibilityState !== 'hidden')
+      ) {
+        void pollMetrics(false);
       }
-    }, prefs.refreshIntervalMs);
+    }, effectiveIntervalMs);
 
     const handleVisibility = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && mountedRef.current) {
-        window.setTimeout(() => {
+      if (visibilityTimerRef.current !== null) {
+        window.clearTimeout(visibilityTimerRef.current);
+        visibilityTimerRef.current = null;
+      }
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible' &&
+        mountedRef.current
+      ) {
+        visibilityTimerRef.current = window.setTimeout(() => {
+          visibilityTimerRef.current = null;
           if (mountedRef.current && document.visibilityState === 'visible') {
-            pollMetrics(false);
+            void pollMetrics(false);
           }
         }, 2000);
       }
@@ -92,14 +121,16 @@ export const SystemResourceBadge: React.FC<SystemResourceBadgeProps> = ({ classN
     }
 
     return () => {
-      mountedRef.current = false;
-      window.clearTimeout(initialTimer);
       window.clearInterval(intervalId);
+      if (visibilityTimerRef.current !== null) {
+        window.clearTimeout(visibilityTimerRef.current);
+        visibilityTimerRef.current = null;
+      }
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibility);
       }
     };
-  }, [prefs.refreshIntervalMs, pollMetrics]);
+  }, [effectiveIntervalMs, pollMetrics]);
 
   // Listen to preference updates from popover
   useEffect(() => {
@@ -123,6 +154,7 @@ export const SystemResourceBadge: React.FC<SystemResourceBadgeProps> = ({ classN
   const pressure = snapshot?.memory.pressure ?? 'normal';
   const pressureTheme = getPressureColors(pressure);
   const sysPct = snapshot?.memory.systemUsagePercent ?? 0;
+  const isElevatedPressure = pressure === 'critical' || pressure === 'high';
 
   // Mini ring math (13x13 svg)
   const ringSize = 13;
@@ -144,11 +176,13 @@ export const SystemResourceBadge: React.FC<SystemResourceBadgeProps> = ({ classN
       })
     : t('telemetryBadgeLoading');
 
+  const badgeVars = {
+    '--sr-pressure-color': pressureTheme.color,
+    '--sr-pressure-stroke': pressureTheme.stroke,
+  } as React.CSSProperties;
+
   return (
-    <div
-      className={`system-resource-container ${className}`}
-      style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}
-    >
+    <div className={`system-resource-container ${className}`.trim()}>
       <button
         ref={buttonRef}
         type="button"
@@ -159,52 +193,27 @@ export const SystemResourceBadge: React.FC<SystemResourceBadgeProps> = ({ classN
         aria-expanded={isOpen}
         aria-haspopup="dialog"
         className="system-resource-badge"
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: '6px',
-          padding: '0 10px',
-          height: '24px',
-          width: 'auto',
-          borderRadius: '9999px',
-          border: isOpen
-            ? `1px solid ${pressureTheme.stroke}`
-            : '1px solid var(--block-stroke)',
-          backgroundColor: isOpen ? 'var(--block-stroke)' : 'var(--block-fill)',
-          color: 'var(--text-primary)',
-          fontSize: '11px',
-          fontWeight: 500,
-          cursor: 'pointer',
-          transition: 'all 120ms ease',
-          outline: 'none',
-          whiteSpace: 'nowrap',
-          flexShrink: 0,
-          lineHeight: 1,
-        }}
+        style={badgeVars}
       >
-        {/* Micro RAM Chip Icon */}
-        <Icon
-          icon={Cpu}
-          size={12}
-          strokeWidth={2}
-          color={pressureTheme.color}
-          style={{
-            flexShrink: 0,
-            opacity: 0.92,
-            animation: isRefreshing ? 'spin 1s linear infinite' : 'none',
-          }}
+        <span
+          aria-hidden="true"
+          data-slot="resource-status-dot"
+          data-pressure={pressure}
+          className="system-resource-badge__status-dot"
+        />
+
+        <CpuChipIcon
+          size={14}
+          primaryColor={pressureTheme.color}
+          secondaryColor={pressureTheme.color}
+          className={`system-resource-badge__icon${isRefreshing ? ' system-resource-badge__icon--refreshing' : ''}`}
         />
 
         {/* Micro Progress Ring */}
         <svg
           width={ringSize}
           height={ringSize}
-          style={{
-            transform: 'rotate(-90deg)',
-            display: 'block',
-            overflow: 'visible',
-            flexShrink: 0,
-          }}
+          className="system-resource-badge__ring"
           aria-hidden="true"
         >
           <circle
@@ -225,36 +234,16 @@ export const SystemResourceBadge: React.FC<SystemResourceBadgeProps> = ({ classN
             strokeDashoffset={dashOffset}
             strokeLinecap="round"
             fill="transparent"
-            style={{
-              transition:
-                'stroke-dashoffset 400ms cubic-bezier(0.16, 1, 0.3, 1), stroke 300ms ease',
-            }}
+            className="system-resource-badge__ring-arc"
           />
         </svg>
 
         {/* Label & Primary RAM Metric */}
-        <span
-          style={{
-            fontSize: '10px',
-            fontWeight: 600,
-            color: 'var(--text-secondary)',
-            letterSpacing: '0.02em',
-          }}
-        >
-          RAM
-        </span>
+        <span className="system-resource-badge__label">RAM</span>
 
         <span
           data-testid="system-resource-ram-value"
-          style={{
-            fontWeight: 700,
-            fontSize: '11px',
-            fontVariantNumeric: 'tabular-nums',
-            color:
-              pressure === 'critical' || pressure === 'high'
-                ? pressureTheme.color
-                : 'var(--text-primary)',
-          }}
+          className={`system-resource-badge__ram${isElevatedPressure ? ' system-resource-badge__ram--elevated' : ''}`}
         >
           {prefs.badgeMode === 'ram_percent' && snapshot
             ? `${snapshot.memory.systemUsagePercent}%`
@@ -263,22 +252,9 @@ export const SystemResourceBadge: React.FC<SystemResourceBadgeProps> = ({ classN
 
         {/* Optional CPU readout when badgeMode === 'ram_and_cpu' */}
         {prefs.badgeMode === 'ram_and_cpu' && snapshot && (
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '4px',
-              borderLeft: '1px solid var(--block-stroke)',
-              paddingLeft: '6px',
-              fontSize: '10px',
-              fontVariantNumeric: 'tabular-nums',
-              color: 'var(--text-secondary)',
-            }}
-          >
+          <span className="system-resource-badge__cpu">
             <span>CPU</span>
-            <strong style={{ color: 'var(--accent, #5c8fff)', fontWeight: 700 }}>
-              {snapshot.cpu.appUsagePercent.toFixed(1)}%
-            </strong>
+            <strong>{snapshot.cpu.appUsagePercent.toFixed(1)}%</strong>
           </span>
         )}
       </button>
@@ -290,7 +266,7 @@ export const SystemResourceBadge: React.FC<SystemResourceBadgeProps> = ({ classN
             history={history}
             prefs={prefs}
             isRefreshing={isRefreshing}
-            onRefresh={() => pollMetrics(true)}
+            onRefresh={() => void pollMetrics(true)}
             onClose={() => setIsOpen(false)}
             anchorRect={anchorRect}
             phase={popoverPresence.phase}

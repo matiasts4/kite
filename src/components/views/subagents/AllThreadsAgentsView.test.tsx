@@ -376,12 +376,16 @@ describe('Unified Agents Dock Panel (All Threads | Sub-agents | This Thread)', (
       expect(cancelChatTurnMock).toHaveBeenCalledWith('thread-running-no-subs');
     });
 
-    // Return to All and filter by current project (ws-kite)
+    // Return to All and filter by current project (ws-kite) via compact SelectMenu
     fireEvent.click(screen.getByRole('tab', { name: /^All \(/i }));
-    fireEvent.click(screen.getByRole('tab', { name: /This project/i }));
+    fireEvent.click(screen.getByRole('combobox', { name: /Workspace filter/i }));
+    fireEvent.click(screen.getByRole('option', { name: /This project/i }));
     expect(screen.getByText('Refactor Auth Middleware')).toBeInTheDocument();
     expect(screen.queryByText('Fix Notification Chime')).toBeNull();
-    fireEvent.click(screen.getByRole('tab', { name: /All projects/i }));
+    fireEvent.click(screen.getByRole('combobox', { name: /Workspace filter/i }));
+    fireEvent.click(screen.getByRole('option', { name: /All projects/i }));
+    // Only 1 segmented switch bar lives inside AllThreadsAgentsView (status filter; project & session use compact SelectMenus)
+    expect(view.querySelectorAll('.subagent-inspector__segmented')).toHaveLength(1);
 
     // Clicking nested subagent card drills into detail stream and Back returns to All Threads
     fireEvent.click(screen.getByRole('button', { name: /Inspect Schema Auditor/i }));
@@ -553,10 +557,8 @@ describe('Unified Agents Dock Panel (All Threads | Sub-agents | This Thread)', (
     render(<SubagentInspectorView workspaceId="ws-kite" workspaces={WORKSPACES} />);
     await screen.findByTestId('all-threads-agents-view');
 
-    const sessionTab = screen.getByRole('tab', { name: /This session/i });
-    const allHistoryTab = screen.getByRole('tab', { name: /All history \(50\)/i });
-    expect(sessionTab).toHaveAttribute('aria-selected', 'true');
-    expect(allHistoryTab).toHaveAttribute('aria-selected', 'false');
+    const historyCombo = screen.getByRole('combobox', { name: /Session history scope/i });
+    expect(historyCombo).toHaveTextContent(/This session/i);
 
     expect(await screen.findByTestId('all-threads-agents-empty')).toHaveTextContent(
       'No threads active in this session yet',
@@ -576,12 +578,14 @@ describe('Unified Agents Dock Panel (All Threads | Sub-agents | This Thread)', (
     expect(screen.getByText('Old Session Thread 7')).toBeInTheDocument();
 
     // Toggling All history shows historical threads, and toggling back hides them again
-    fireEvent.click(screen.getByRole('tab', { name: /All history/i }));
+    fireEvent.click(screen.getByRole('combobox', { name: /Session history scope/i }));
+    fireEvent.click(screen.getByRole('option', { name: /All history \(49\)/i }));
     await waitFor(() => {
       expect(screen.getAllByTestId('all-threads-agent-card').length).toBeGreaterThan(1);
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: /This session/i }));
+    fireEvent.click(screen.getByRole('combobox', { name: /Session history scope/i }));
+    fireEvent.click(screen.getByRole('option', { name: /This session/i }));
     await waitFor(() => {
       expect(screen.getAllByTestId('all-threads-agent-card')).toHaveLength(1);
     });
@@ -644,7 +648,7 @@ describe('Unified Agents Dock Panel (All Threads | Sub-agents | This Thread)', (
 
     expect(screen.getByRole('tab', { name: /All Threads/i })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /Sub-agents/i })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: /This session/i })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: /Session history scope/i })).toHaveTextContent(/This session/i);
     expect(screen.getByText('No threads active in this session yet')).toBeInTheDocument();
 
     act(() => {
@@ -653,7 +657,7 @@ describe('Unified Agents Dock Panel (All Threads | Sub-agents | This Thread)', (
 
     expect(screen.getByRole('tab', { name: /Todos los hilos/i })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /Subagentes/i })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: /Esta sesión/i })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: /Alcance del historial de sesión/i })).toHaveTextContent(/Esta sesión/i);
     expect(screen.getByText('Aún no hay hilos activos en esta sesión')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('tab', { name: /Subagentes/i }));
@@ -663,5 +667,43 @@ describe('Unified Agents Dock Panel (All Threads | Sub-agents | This Thread)', (
       setAppLocale('en');
     });
     expect(screen.getByText('No subagents in this session yet')).toBeInTheDocument();
+  });
+
+  it('surfaces standalone Argos subagents in All Threads scope without promoting parented children', async () => {
+    const now = Date.now();
+    listChatSummariesMock.mockResolvedValue([
+      {
+        id: 'argos-standalone-1',
+        title: 'Inspect CSS Overlap',
+        workspaceId: 'ws-kite',
+        provider: 'claude',
+        status: 'running',
+        startedByAgent: true,
+        sideChat: true,
+        subagentRole: 'Explorer',
+        parentThreadId: null,
+        hasContent: true,
+        createdAtUnixMs: now - 2_000,
+        updatedAtUnixMs: now - 500,
+      },
+      {
+        id: 'parent-bound-child-1',
+        title: 'Parented Child Worker',
+        workspaceId: 'ws-kite',
+        provider: 'gemini',
+        status: 'running',
+        startedByAgent: true,
+        sideChat: true,
+        subagentRole: 'Worker',
+        parentThreadId: 'regular-parent-1',
+        hasContent: true,
+        createdAtUnixMs: now - 2_000,
+        updatedAtUnixMs: now - 500,
+      },
+    ]);
+
+    render(<SubagentInspectorView workspaceId="ws-kite" workspaces={WORKSPACES} />);
+    await screen.findByText(/Explorer: Inspect CSS Overlap/);
+    expect(screen.queryByText(/Parented Child Worker/)).not.toBeInTheDocument();
   });
 });

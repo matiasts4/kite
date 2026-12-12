@@ -25,6 +25,17 @@ import {
   useAgentActivityIndicatorStyle,
 } from '../../ui/AgentStatusIndicator';
 import { SubagentRoleIcon } from '../../ui/SubagentRoleIcon';
+import { usePackPixelPreset } from '../../ui/PackCharacterAvatar';
+import {
+  PACK_PIXEL_PRESETS,
+  ensureAllPixelPacksLoaded,
+  type PackPixelPreset,
+} from '../../../lib/pack/packPixelPack';
+import {
+  PIXELFX_BUDGET_OPTIONS,
+  usePixelFxBudget,
+  type PixelFxBudget,
+} from '../../../lib/pixelfx/pixelFxPrefs';
 import {
   writeAgentActivityIndicatorColor,
   writeAgentActivityIndicatorStyle,
@@ -180,6 +191,20 @@ const CHARACTER_COPY_KEYS: Record<
   'argos-pack-sentinel': { labelKey: 'charSentinelLabel', shortKey: 'charSentinelShort', blurbKey: 'charSentinelBlurb' },
   'argos-pack-arctic': { labelKey: 'charArcticLabel', shortKey: 'charArcticShort', blurbKey: 'charArcticBlurb' },
   'argos-pack-watcher': { labelKey: 'charWatcherLabel', shortKey: 'charWatcherShort', blurbKey: 'charWatcherBlurb' },
+};
+
+const PIXEL_PRESET_LABEL_KEYS: Record<PackPixelPreset, SettingsCustomizationMessageKey> = {
+  pack: 'pixelPresetPack',
+  prowl: 'pixelPresetProwl',
+  kittens: 'pixelPresetKittens',
+  owls: 'pixelPresetOwls',
+  bots: 'pixelPresetBots',
+};
+
+const PIXELFX_BUDGET_LABEL_KEYS: Record<PixelFxBudget, SettingsCustomizationMessageKey> = {
+  balanced: 'pixelFxBudgetBalanced',
+  eco: 'pixelFxBudgetEco',
+  off: 'pixelFxBudgetOff',
 };
 
 const FIGURE_COLOR_KEYS: Record<string, SettingsCustomizationMessageKey> = {
@@ -384,6 +409,11 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const indicatorStyle = useAgentActivityIndicatorStyle();
   const indicatorColor = useAgentActivityIndicatorColor();
+  const [packPixelPreset, setPackPixelPreset] = usePackPixelPreset();
+  const [pixelFxBudget, setPixelFxBudget] = usePixelFxBudget();
+  useEffect(() => {
+    void ensureAllPixelPacksLoaded();
+  }, []);
   const isCustomIndicatorHex = /^#[0-9a-fA-F]{6}$/.test(indicatorColor);
   const INDICATOR_PRESET_HEX: Record<string, string> = {
     status: '#4ade80',
@@ -1137,6 +1167,58 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                         <span className="customizations-indicator-custom__hex">{figureColor}</span>
                       )}
                     </span>
+                  </div>
+                </div>
+
+                <div className="ui-card__row settings-row">
+                  <div className="settings-row__copy">
+                    <h3 className="settings-row__title">{t('pixelPresetTitle')}</h3>
+                    <p>{t('pixelPresetDesc')}</p>
+                  </div>
+                  <div
+                    aria-label={t('pixelPresetAria')}
+                    className="customizations-lab__states"
+                    data-testid="customizations-pixel-preset-toggle"
+                    role="group"
+                  >
+                    {PACK_PIXEL_PRESETS.map((presetId) => (
+                      <button
+                        key={presetId}
+                        aria-pressed={packPixelPreset === presetId}
+                        className="customizations-lab__state-pill"
+                        data-testid={`customizations-pixel-preset-${presetId}`}
+                        onClick={() => setPackPixelPreset(presetId)}
+                        type="button"
+                      >
+                        {t(PIXEL_PRESET_LABEL_KEYS[presetId])}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="ui-card__row settings-row">
+                  <div className="settings-row__copy">
+                    <h3 className="settings-row__title">{t('pixelFxBudgetTitle')}</h3>
+                    <p>{t('pixelFxBudgetDesc')}</p>
+                  </div>
+                  <div
+                    aria-label={t('pixelFxBudgetAria')}
+                    className="customizations-lab__states"
+                    data-testid="customizations-pixelfx-budget-toggle"
+                    role="group"
+                  >
+                    {PIXELFX_BUDGET_OPTIONS.map((budgetId) => (
+                      <button
+                        key={budgetId}
+                        aria-pressed={pixelFxBudget === budgetId}
+                        className="customizations-lab__state-pill"
+                        data-testid={`customizations-pixelfx-budget-${budgetId}`}
+                        onClick={() => setPixelFxBudget(budgetId)}
+                        type="button"
+                      >
+                        {t(PIXELFX_BUDGET_LABEL_KEYS[budgetId])}
+                      </button>
+                    ))}
                   </div>
                 </div>
               </div>

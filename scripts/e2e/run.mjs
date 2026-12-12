@@ -13,6 +13,7 @@ const REPO_ROOT = path.resolve(__dirname, '..', '..');
 function parseArgs(argv) {
   const specFilters = [];
   let sabotageMode = null;
+  let showWindow = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--spec' && argv[i + 1]) {
@@ -24,9 +25,11 @@ function parseArgs(argv) {
       sabotageMode = 'overlay';
     } else if (arg.startsWith('--sabotage=')) {
       sabotageMode = arg.slice('--sabotage='.length) || 'overlay';
+    } else if (arg === '--show-window' || arg === '--headed') {
+      showWindow = true;
     }
   }
-  return { specFilters, sabotageMode };
+  return { specFilters, sabotageMode, showWindow };
 }
 
 async function applySabotageFault(page, mode) {
@@ -133,7 +136,7 @@ async function discoverSpecs(filters) {
   return selected.map((file) => path.join(SPECS_DIR, file));
 }
 
-async function runSingleSpec(specPath, runArtifactsRoot, sabotageMode) {
+async function runSingleSpec(specPath, runArtifactsRoot, sabotageMode, showWindow = false) {
   const specModule = await import(pathToFileURL(specPath).href);
   const specId = specModule.meta?.id || path.basename(specPath, '.e2e.mjs');
   const specArtifactsDir = path.join(runArtifactsRoot, specId);
@@ -144,8 +147,9 @@ async function runSingleSpec(specPath, runArtifactsRoot, sabotageMode) {
   let failed = false;
   try {
     session = await launchIsolatedDesktop({
-      artifactsDir: specArtifactsDir,
       ...(specModule.launchOptions || {}),
+      artifactsDir: specArtifactsDir,
+      ...(showWindow ? { showWindow: true } : {}),
     });
 
     if (sabotageMode) {
@@ -199,7 +203,7 @@ async function runSingleSpec(specPath, runArtifactsRoot, sabotageMode) {
 }
 
 async function main() {
-  const { specFilters, sabotageMode } = parseArgs(process.argv.slice(2));
+  const { specFilters, sabotageMode, showWindow } = parseArgs(process.argv.slice(2));
   const specPaths = await discoverSpecs(specFilters);
   if (specPaths.length === 0) {
     throw new Error(`No desktop E2E specs matched filters: ${JSON.stringify(specFilters)}`);
@@ -209,14 +213,15 @@ async function main() {
   const runArtifactsRoot = path.join(REPO_ROOT, 'test-results', 'e2e', timestamp);
   await fs.mkdir(runArtifactsRoot, { recursive: true });
 
+  const modeLabel = showWindow ? 'visible window (--show-window)' : 'background non-intrusive mode';
   console.log(
     sabotageMode
-      ? `Running sabotage check (--sabotage=${sabotageMode}) across ${specPaths.length} desktop E2E spec(s)...`
-      : `Running ${specPaths.length} isolated desktop E2E spec(s)...`,
+      ? `Running sabotage check (--sabotage=${sabotageMode}, ${modeLabel}) across ${specPaths.length} desktop E2E spec(s)...`
+      : `Running ${specPaths.length} isolated desktop E2E spec(s) (${modeLabel})...`,
   );
   const results = [];
   for (const specPath of specPaths) {
-    results.push(await runSingleSpec(specPath, runArtifactsRoot, sabotageMode));
+    results.push(await runSingleSpec(specPath, runArtifactsRoot, sabotageMode, showWindow));
   }
 
   try {

@@ -72,8 +72,8 @@
 }
 
 .bg-tasks-pill__dot--done {
-  background: var(--status-running);
-  opacity: 0.72;
+  background: var(--text-tertiary, var(--status-idle));
+  opacity: 0.85;
 }
 
 @keyframes bg-tasks-dot-pulse {
@@ -201,6 +201,16 @@
   outline-offset: -2px;
 }
 
+.bg-tasks-popover__error {
+  padding: 5px 7px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid var(--danger-fill-hover);
+  background: var(--danger-fill);
+  color: var(--danger-ink, var(--status-failed));
+  font-size: var(--text-meta, 11.5px);
+  line-height: 1.35;
+}
+
 .bg-tasks-popover__list {
   display: flex;
   flex-direction: column;
@@ -257,11 +267,6 @@
   line-height: 1.25;
   white-space: nowrap;
   flex-shrink: 0;
-}
-
-.bg-tasks-row__kind--subagent {
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 26%, transparent);
 }
 
 .bg-tasks-row__kind--teammate {
@@ -376,8 +381,8 @@
 }
 
 .bg-tasks-row__status--done .bg-tasks-row__status-dot {
-  background: var(--status-running);
-  opacity: 0.72;
+  background: var(--text-tertiary, var(--status-idle));
+  opacity: 0.85;
 }
 
 .bg-tasks-row__status--error {

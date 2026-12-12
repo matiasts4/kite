@@ -732,7 +732,19 @@ fn evaluate_autopilot_turn(turn: &AcceptedTurn, remaining: i64) -> Value {
     })
 }
 
-fn check_loop_guardrails(turn: &AcceptedTurn, remaining: i64, now_ms: i64) -> Option<Value> {
+fn check_loop_guardrails(
+    turn: &AcceptedTurn,
+    remaining: i64,
+    now_ms: i64,
+    loop_guard_aborted: bool,
+) -> Option<Value> {
+    if loop_guard_aborted {
+        return Some(stuck_decision_with_reason(
+            remaining,
+            "Loop guard escalated: repeated failure loop persisted after redirect.",
+        ));
+    }
+
     if turn.turns_completed >= turn.max_turns {
         return Some(stuck_decision_with_reason(
             0,
@@ -833,12 +845,25 @@ pub(crate) fn evaluate_autopilot_with_runner<F>(
     turn: &AcceptedTurn,
     remaining: i64,
     now_ms: i64,
+    runner: F,
+) -> Value
+where
+    F: FnMut(&str, &str) -> Result<String, String>,
+{
+    evaluate_autopilot_with_runner_and_guard(turn, remaining, now_ms, false, runner)
+}
+
+pub(crate) fn evaluate_autopilot_with_runner_and_guard<F>(
+    turn: &AcceptedTurn,
+    remaining: i64,
+    now_ms: i64,
+    loop_guard_aborted: bool,
     mut runner: F,
 ) -> Value
 where
     F: FnMut(&str, &str) -> Result<String, String>,
 {
-    if let Some(guardrail) = check_loop_guardrails(turn, remaining, now_ms) {
+    if let Some(guardrail) = check_loop_guardrails(turn, remaining, now_ms, loop_guard_aborted) {
         return guardrail;
     }
 
@@ -1031,10 +1056,18 @@ pub fn autopilot_next_sync(request: Option<Value>) -> Value {
     }
 
     let cwd = resolve_autopilot_cwd(&turn);
-    let decision = evaluate_autopilot_with_runner(
+    let loop_guard_aborted = crate::context_monitor::shared_context_engine()
+        .ok()
+        .is_some_and(|engine| {
+            let tid = turn.thread_id.as_deref().unwrap_or("");
+            loop_guard_aborted_for_session(engine.store(), tid)
+                || loop_guard_aborted_for_session(engine.store(), session_id)
+        });
+    let decision = evaluate_autopilot_with_runner_and_guard(
         &turn,
         remaining,
         now_unix_ms(),
+        loop_guard_aborted,
         |provider, prompt| run_provider_autopilot_prompt(provider, prompt, cwd.as_deref()),
     );
     let action = decision.get("action").and_then(Value::as_str).unwrap_or("");
@@ -1215,6 +1248,21 @@ pub async fn run_autopilot_verification_gates(request: Option<Value>) -> Result<
     tokio::task::spawn_blocking(move || run_autopilot_verification_gates_sync(request))
         .await
         .map_err(|e| format!("Verification gate task failed: {e}"))?
+}
+
+fn loop_guard_aborted_for_session(
+    store: &kite_ctx::store::ContextStore,
+    session_id: &str,
+) -> bool {
+    let sid = session_id.trim();
+    if sid.is_empty() {
+        return false;
+    }
+    kite_ctx::loop_guard::LoopGuardStore::new(store.clone())
+        .load_turn(sid)
+        .ok()
+        .flatten()
+        .is_some_and(|guard| guard.aborted)
 }
 
 #[cfg(test)]
@@ -1457,5 +1505,32 @@ mod tests {
         assert_eq!(res["results"][0]["command"], "npx tsc --noEmit");
         assert_eq!(res["results"][1]["command"], "npm test");
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn guardrails_escalate_immediately_when_loop_guard_aborted_is_true() {
+        let store = kite_ctx::store::ContextStore::open_in_memory().unwrap();
+        let lg = kite_ctx::loop_guard::LoopGuardStore::new(store.clone());
+
+        let mut guard = kite_ctx::loop_guard::TurnGuard::new("ap-sess-1", "kite", "repo-1");
+        guard.aborted = true;
+        lg.save_turn(&guard).unwrap();
+
+        assert!(loop_guard_aborted_for_session(&store, "ap-sess-1"));
+        assert!(!loop_guard_aborted_for_session(&store, "ap-sess-missing"));
+
+        let turn = sample_turn("complete", 2, "Still trying to fix test.");
+        let decision = evaluate_autopilot_with_runner_and_guard(
+            &turn,
+            8,
+            10_000,
+            loop_guard_aborted_for_session(&store, "ap-sess-1"),
+            |_, _| panic!("runner must not be called when loop_guard_aborted is true"),
+        );
+        assert_eq!(decision["action"], "stuck");
+        assert!(decision["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Loop guard escalated"));
     }
 }

@@ -248,6 +248,8 @@ describe('T6 Audit Tab, Dry-Run Eval & Portable Bundles', () => {
     expect(RECOMMENDED_SPECIALIST_TEMPLATES.map((t) => t.id)).toEqual([
       'ship-guard',
       'discovery-architect',
+      'product-owner',
+      'evolution-architect',
     ]);
     expect(RECOMMENDED_SPECIALIST_TEMPLATES.every((t) => t.engine === 'antigravity')).toBe(true);
 

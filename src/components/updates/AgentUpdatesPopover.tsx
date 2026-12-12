@@ -1,6 +1,14 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
+import {
+  ArrowRightIcon,
+  ArrowUpRightIcon,
+  DownloadIcon,
+  ShieldCheckIcon,
+} from '@canto-ui/icons';
+import { Check, ChevronRight, RefreshCw, X } from 'lucide-react';
+import { Icon } from '../ui/Icon';
 import { BrandLogo } from '../views/agents/engineMetadata';
 import { openSettingsTab } from '../../lib/settingsNav';
 import type { AgentUpdatesSummary, ToolJobProgress } from '../../types/agentUpdates';
@@ -8,15 +16,6 @@ import { triggerAgentToolJob } from '../../lib/agentUpdates';
 import { useBrowserOverlayOcclusion } from '../../lib/browserOcclusion';
 import { useMessages } from '../../lib/i18n';
 import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
-import {
-  ArrowRightIcon,
-  ArrowUpIcon,
-  CheckCircleIcon,
-  CheckIcon,
-  ChevronRightIcon,
-  CloseIcon,
-  RefreshIcon,
-} from '../titlebar/TopbarPopoverIcons';
 import '../titlebar/topbar-popovers.css';
 import './agent-updates-popover.css';
 
@@ -41,7 +40,10 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
   const popoverRef = useRef<HTMLDivElement>(null);
   const [updatingEngines, setUpdatingEngines] = useState<Record<string, boolean>>({});
   const [startErrors, setStartErrors] = useState<Record<string, string>>({});
-  useBrowserOverlayOcclusion(true, 'agent-updates');
+  useBrowserOverlayOcclusion(true, 'agent-updates', {
+    elementRef: popoverRef,
+    radius: 14,
+  });
 
   // Compute fixed position anchored directly under the badge
   const [position, setPosition] = useState<{ top: number; right: number }>({ top: 44, right: 16 });
@@ -110,7 +112,8 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
       ref={popoverRef}
       role="dialog"
       aria-label={t('agentUpdatesDialogLabel')}
-      className="tp-popover agent-updates-popover"
+      data-runtime="desktop"
+      className="tp-popover agent-updates-popover canto-kite-scope"
       initial={{ opacity: 0, scale: 0.97, y: -4 }}
       animate={{ opacity: 1, scale: 1, y: 0 }}
       exit={{ opacity: 0, scale: 0.97, y: -4 }}
@@ -124,13 +127,13 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
       <div className="tp-popover__header">
         <div className="tp-popover__identity">
           <div className="tp-popover__emblem" aria-hidden="true">
-            <ArrowUpIcon size={14} strokeWidth={2.1} />
+            <ArrowUpRightIcon size={15} />
           </div>
           <div className="tp-popover__title-group">
             <div className="tp-popover__title-row">
               <h3 className="tp-popover__title">{t('updatesAvailableTitle')}</h3>
               {outdatedList.length > 0 && (
-                <span className="tp-pill tp-pill--accent">{outdatedList.length}</span>
+                <span className="tp-pill tp-pill--accent canto-tabular">{outdatedList.length}</span>
               )}
             </div>
             <span className="tp-popover__subtitle">
@@ -146,22 +149,22 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
         <div className="tp-popover__actions">
           <button
             type="button"
-            className="tp-icon-btn"
+            className="tp-icon-btn canto-focus"
             aria-label={t('checkForUpdates')}
             title={t('checkForUpdates')}
             onClick={onRefresh}
             disabled={isChecking}
           >
-            <RefreshIcon size={13} className={isChecking ? 'tp-spin' : undefined} />
+            <Icon icon={RefreshCw} size={14} className={isChecking ? 'tp-spin' : undefined} />
           </button>
           <button
             type="button"
-            className="tp-icon-btn"
+            className="tp-icon-btn canto-focus"
             aria-label={t('close')}
             title={t('close')}
             onClick={onClose}
           >
-            <CloseIcon size={14} />
+            <Icon icon={X} size={14} />
           </button>
         </div>
       </div>
@@ -171,7 +174,7 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
         {outdatedList.length === 0 ? (
           <div className="tp-empty">
             <span className="tp-empty__halo" aria-hidden="true">
-              <CheckCircleIcon size={18} />
+              <ShieldCheckIcon size={18} />
             </span>
             <strong className="tp-empty__title">
               {t('allInstalledAgentsUpToDateTitle')}
@@ -205,11 +208,11 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
                       <div className="au-row__name" title={adv.displayName}>
                         {adv.displayName}
                       </div>
-                      <div className="au-version-track">
+                      <div className="au-version-track canto-tabular">
                         <span className="au-version-chip au-version-chip--from">
                           v{adv.currentVersion || '—'}
                         </span>
-                        <ArrowRightIcon size={10} className="au-version-arrow" />
+                        <ArrowRightIcon size={11} className="au-version-arrow" />
                         <span className="au-version-chip au-version-chip--to">
                           v{adv.latestVersion}
                         </span>
@@ -221,29 +224,31 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
                   <div className="au-row__action">
                     {isRunning ? (
                       <div className="au-status-pill au-status-pill--running" role="status">
-                        <RefreshIcon size={12} className="tp-spin" />
+                        <Icon icon={RefreshCw} size={12} className="tp-spin" />
                         <span>{t('updatingEllipsis')}</span>
                       </div>
                     ) : isSucceeded ? (
                       <div className="au-status-pill au-status-pill--done" role="status">
-                        <CheckIcon size={12} />
+                        <Icon icon={Check} size={12} />
                         <span>{t('upToDate')}</span>
                       </div>
                     ) : isFailed ? (
                       <button
                         type="button"
-                        className="tp-btn tp-btn--sm tp-btn--danger"
+                        className="tp-btn tp-btn--sm tp-btn--danger canto-focus"
                         onClick={() => handleUpdate(adv.engine)}
                       >
-                        {t('retry')}
+                        <Icon icon={RefreshCw} size={12} />
+                        <span>{t('retry')}</span>
                       </button>
                     ) : (
                       <button
                         type="button"
-                        className="tp-btn tp-btn--sm tp-btn--primary"
+                        className="tp-btn tp-btn--sm tp-btn--primary canto-focus"
                         onClick={() => handleUpdate(adv.engine)}
                       >
-                        {t('updateAction')}
+                        <DownloadIcon size={12} />
+                        <span>{t('updateAction')}</span>
                       </button>
                     )}
                   </div>
@@ -264,14 +269,16 @@ export const AgentUpdatesPopover: React.FC<AgentUpdatesPopoverProps> = ({
       <div className="tp-footer">
         <button
           type="button"
-          className="tp-footer-link"
+          className="tp-footer-link canto-focus"
           onClick={() => handleOpenSettings(outdatedList[0]?.engine)}
         >
           <span>{t('providerAndAgentSettings')}</span>
-          <ChevronRightIcon size={12} />
+          <Icon icon={ChevronRight} size={12} />
         </button>
 
-        <span className="tp-footer-meta">{t('installedCountLabel', { count: summary.installedCount })}</span>
+        <span className="tp-footer-meta canto-tabular">
+          {t('installedCountLabel', { count: summary.installedCount })}
+        </span>
       </div>
     </motion.div>
   );

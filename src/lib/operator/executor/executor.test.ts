@@ -641,7 +641,7 @@ describe('T3 / S3 — launch_thread', () => {
         id: expect.stringMatching(/^send-/),
         address: 'thread:thread-new',
         body: expect.stringMatching(/revisar el login/i),
-        caller: 'agent',
+        caller: 'human',
       })
     );
     expect(invokeCommand).not.toHaveBeenCalledWith('start_chat_turn', expect.anything());
@@ -669,7 +669,7 @@ describe('T3 / S3 — launch_thread', () => {
         id: expect.stringMatching(/^send-/),
         address: 'thread:auth-1',
         body: 'revisa el login',
-        caller: 'agent',
+        caller: 'human',
       })
     );
     expect(invokeCommand).not.toHaveBeenCalledWith('start_chat_turn', expect.anything());
@@ -828,7 +828,7 @@ describe('T17 / S9-S10 — Spoken summary separation & real Thread/Subagent/Agen
       expect.objectContaining({
         address: 'thread:delegated-thread-99',
         body: expect.stringMatching(/odd\/tasks\/<slug>\.md/i),
-        caller: 'agent',
+        caller: 'human',
       })
     );
     // Must not steal UI focus away from active Thread Voice Mode call unless focusThread: true
@@ -1450,5 +1450,42 @@ describe('T9/S4.2 — Parallel DAG action wave execution', () => {
     } finally {
       sharePutSpy.mockRestore();
     }
+  });
+
+  it('derives a clean provisional thread title automatically and dispatches with caller human when title is omitted', async () => {
+    vi.mocked(invokeCommand).mockImplementation(async (cmd: string) => {
+      if (cmd === 'create_general_chat') return { id: 'thread-auto-title-1' };
+      if (cmd === 'rename_chat_thread') return {};
+      if (cmd === 'dispatch_send') return { status: 'submitted' };
+      return {};
+    });
+
+    const res = await executePlan(
+      {
+        strategy: 'llm',
+        actions: [
+          {
+            type: 'launch_thread',
+            body: '# Consultame cuántos tests exactos hay en toda la aplicación sin ejecutarlos todavía',
+          },
+        ],
+      },
+      { workspaceId: 'ws-kite' }
+    );
+
+    expect(res.overallSuccess).toBe(true);
+    expect(invokeCommand).toHaveBeenCalledWith('rename_chat_thread', {
+      supportedSchemaVersion: 1,
+      threadId: 'thread-auto-title-1',
+      title: 'Consultame cuántos tests exactos hay en toda la aplicación…',
+      origin: 'provisional',
+    });
+    expect(invokeCommand).toHaveBeenCalledWith(
+      'dispatch_send',
+      expect.objectContaining({
+        address: 'thread:thread-auto-title-1',
+        caller: 'human',
+      })
+    );
   });
 });

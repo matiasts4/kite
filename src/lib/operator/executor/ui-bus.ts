@@ -6,16 +6,56 @@ import { emitTrace } from '../trace/trace';
 export type UiRequestKind =
   | 'navigate'
   | 'navigate-view'
+  | 'control-dock'
+  | 'control-thread-layout'
   | 'spawn-terminal'
   | 'close-terminal'
   | 'inject-prompt'
   | 'query-status';
 
 export interface NavigateViewPayload {
-  view: 'threads' | 'code' | 'agents' | 'diffs' | 'tasks' | 'routines' | 'campaigns' | 'settings';
+  view:
+    | 'threads'
+    | 'code'
+    | 'agents'
+    | 'diffs'
+    | 'tasks'
+    | 'routines'
+    | 'campaigns'
+    | 'settings'
+    | 'marketplace';
   threadId?: string;
+  agentId?: string;
+  agentQuery?: string;
   filePath?: string;
   taskId?: string;
+}
+
+export interface ControlDockPayload {
+  operation: 'open' | 'close' | 'focus' | 'toggle_dock';
+  panel?: string;
+  region?: 'right-dock' | 'bottom-drawer' | 'left-sidebar';
+  visible?: boolean;
+  url?: string;
+  threadId?: string;
+  subagentId?: string;
+  childThreadId?: string;
+  filePath?: string;
+  taskId?: string;
+}
+
+export interface ControlThreadLayoutPayload {
+  operation:
+    | 'open'
+    | 'split_open'
+    | 'split_picker'
+    | 'equalize'
+    | 'close_split'
+    | 'remove_from_split'
+    | 'keep_only';
+  threadId?: string;
+  threadIds?: string[];
+  axis?: 'vertical' | 'horizontal';
 }
 
 export interface UiBusRequestPayload {

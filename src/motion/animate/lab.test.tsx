@@ -55,17 +55,17 @@ afterEach(() => {
 });
 
 describe('page shell and expansion (S9, S10, S11)', () => {
-  it('exposes eleven numbered pages, keeps the nav and syncs ?animate=<n>', () => {
+  it('exposes twelve numbered pages, keeps the nav and syncs ?animate=<n>', () => {
     const { container } = renderPage('1');
     const nav = container.querySelectorAll('.alab-pagenav__item');
-    expect(nav).toHaveLength(11);
+    expect(nav).toHaveLength(12);
     fireEvent.click(nav[5]);
     expect(window.location.search).toBe('?animate=6');
-    expect(container.querySelectorAll('.alab-pagenav__item')).toHaveLength(11);
+    expect(container.querySelectorAll('.alab-pagenav__item')).toHaveLength(12);
     expect(container.querySelector('.alab-pagenav__item[aria-current="page"]')).not.toBeNull();
   });
 
-  it.each(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11'])(
+  it.each(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12'])(
     'page %s renders through the shared frame and is not a placeholder',
     (id) => {
       const { container, unmount } = renderPage(id);

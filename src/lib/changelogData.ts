@@ -19,6 +19,30 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.125',
+    tag: 'v0.1.125',
+    date: 'Dec 11, 2026',
+    title: 'Linux Port, Persistent Remote Nodes & Live Desktop Execution Surface',
+    items: [
+      {
+        kind: 'added',
+        description: 'Cross-platform Linux port (XDG paths, Unix shell/pipes, WebKitGTK CDP transport) and headless --server daemon mode',
+      },
+      {
+        kind: 'added',
+        description: 'Persistent BYO Remote Nodes (autoConnect, zero-polling WebSocket heartbeat/backoff, portable config.snapshot/config.apply sync, and SidebarFooter presence pill)',
+      },
+      {
+        kind: 'added',
+        description: 'Full-stage Remote Node Desktop Execution Surface (multiplexed remote_node_rpc, live streaming threads, HITL approvals inbox, and remote Git changes/diff viewer)',
+      },
+      {
+        kind: 'added',
+        description: 'Multi-agent browser concurrency, scale-factor sync, and smooth resize presentation improvements',
+      },
+    ],
+  },
+  {
     version: '0.1.124',
     tag: 'v0.1.124',
     date: 'Dec 11, 2026',

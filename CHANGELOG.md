@@ -6,6 +6,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.125] - 2026-12-12
+
+> Linux Port, Persistent Remote Nodes & Live Desktop Execution Surface
+
+### Added
+- Cross-platform Linux port (XDG paths, Unix shell/pipes, WebKitGTK CDP transport) and headless --server daemon mode
+- Persistent BYO Remote Nodes (autoConnect, zero-polling WebSocket heartbeat/backoff, portable config.snapshot/config.apply sync, and SidebarFooter presence pill)
+- Full-stage Remote Node Desktop Execution Surface (multiplexed remote_node_rpc, live streaming threads, HITL approvals inbox, and remote Git changes/diff viewer)
+- Multi-agent browser concurrency, scale-factor sync, and smooth resize presentation improvements
+
+---
+
 ## [0.1.124] - 2026-12-11
 
 > Argos Companion Bar Overlay & Hotkey Toggle Fix

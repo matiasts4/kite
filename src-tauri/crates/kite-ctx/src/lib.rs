@@ -82,8 +82,9 @@ pub use discover::{discover_from_host, scan_command_strings, DiscoverCandidate, 
 pub use doctor::{format_doctor_text, run_doctor, DoctorCheck, DoctorReport};
 pub use error::{CtxError, Result};
 pub use hooks::{
-    apply_agent_setup, evaluate_hook_input, evaluate_pre_tool_use_json, resolve_home_dir,
-    rewrite_hook_command, AgentTarget, HookInstallAction,
+    apply_agent_setup, detect_build_cache_violation, evaluate_hook_input,
+    evaluate_pre_tool_use_json, resolve_home_dir, rewrite_hook_command, AgentTarget,
+    HookInstallAction,
 };
 pub use kv_aligner::{
     evaluate_net_cost, scan_volatile_tokens, CacheEconomics, KvAligner, LiveZonePlan,
@@ -150,8 +151,9 @@ pub use tools::outline_slices::{
     OutlineSlicesResponse, ReadSlicesRequest,
 };
 pub use tools::run_checks::{
-    execute_run_checks, try_parse_direct_allowlisted_exec, unwrap_trivial_windows_powershell,
-    CheckCommandItem, CheckCommandResult, RunChecksRequest, RunChecksResponse,
+    acquire_workspace_heavy_check_lock, execute_run_checks, is_heavy_check_command,
+    try_parse_direct_allowlisted_exec, unwrap_trivial_windows_powershell, CheckCommandItem,
+    CheckCommandResult, HeavyCheckLockGuard, RunChecksRequest, RunChecksResponse,
 };
 pub use store::{
     default_db_path, now_unix_secs, ContextStore, CURRENT_SCHEMA_VERSION, ENV_DB_PATH,
@@ -574,7 +576,10 @@ impl ContextEngine {
         Ok(res)
     }
 
-    /// Look up cached compressed output for a HEAD-immutable read-only git command (`log`, `show`, `ls-files`).
+    /// Look up cached compressed output for a HEAD-immutable read-only git command
+    /// (`log`, `show`, `ls-files`) or a deterministic read-only verification command
+    /// (`verify:ipc`, `verify:design`, `verify:agent-contracts`, `audit-references`, `tsc --noEmit`,
+    /// `cargo check`) keyed by canonical workspace root + worktree git/dirty fingerprint.
     #[allow(clippy::too_many_arguments)]
     pub fn try_exec_tool_cache(
         &self,
@@ -585,8 +590,7 @@ impl ContextEngine {
         provider: &str,
         model: &str,
     ) -> Result<Option<String>> {
-        let Some((ws_root, state_hash, label, args_key)) =
-            cacheable_git_exec_key(command, cwd)
+        let Some((ws_root, state_hash, label, args_key)) = cacheable_exec_key(command, cwd)
         else {
             return Ok(None);
         };
@@ -612,7 +616,8 @@ impl ContextEngine {
         Ok(Some(hit.compressed_output))
     }
 
-    /// Persist a filtered `exec` output into `tool_cache` if the command is HEAD-immutable.
+    /// Persist a filtered `exec` output into `tool_cache` if the command is deterministically
+    /// cacheable (HEAD-immutable git or read-only verification command).
     pub fn store_exec_tool_cache(
         &self,
         command: &[String],
@@ -620,8 +625,7 @@ impl ContextEngine {
         compressed_output: &str,
         raw_tokens: usize,
     ) -> Result<bool> {
-        let Some((ws_root, state_hash, label, args_key)) =
-            cacheable_git_exec_key(command, cwd)
+        let Some((ws_root, state_hash, label, args_key)) = cacheable_exec_key(command, cwd)
         else {
             return Ok(false);
         };
@@ -792,6 +796,78 @@ impl ContextEngine {
             ccr_hash,
         })
     }
+}
+
+fn is_cacheable_readonly_check_command(command: &[String]) -> bool {
+    let Some(first) = command.first() else {
+        return false;
+    };
+    let bin = cmd_filters::normalize_bin_name(first);
+    let rest = &command[1..];
+    let joined_lower = rest
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    match bin.as_str() {
+        "node" => {
+            rest.iter().any(|arg| {
+                let norm = arg.replace('\\', "/").to_ascii_lowercase();
+                norm.ends_with("scripts/quality/verify-ipc.mjs")
+                    || norm.ends_with("scripts/quality/verify-design.mjs")
+                    || norm.ends_with("scripts/quality/verify-agent-contracts.mjs")
+                    || norm.ends_with(".kite/sanitizer/audit-references.mjs")
+            }) && !rest.iter().any(|a| a == "--fix" || a == "--write")
+        }
+        "npm" | "pnpm" | "yarn" | "bun" => {
+            (joined_lower == "run verify:ipc"
+                || joined_lower == "run verify:design"
+                || joined_lower == "run verify:agent-contracts"
+                || joined_lower.starts_with("run verify:design --")
+                || joined_lower.starts_with("run verify:agent-contracts --"))
+                && !rest.iter().any(|a| a == "--fix" || a == "--write")
+        }
+        "tsc" => rest.iter().any(|a| a == "--noEmit") && !rest.iter().any(|a| a == "--watch" || a == "-w"),
+        "npx" => {
+            rest.first().is_some_and(|s| s.eq_ignore_ascii_case("tsc"))
+                && rest.iter().any(|a| a == "--noEmit")
+                && !rest.iter().any(|a| a == "--watch" || a == "-w")
+        }
+        "cargo" => {
+            rest.first().is_some_and(|s| s == "check")
+                && !rest.iter().any(|a| a == "--fix")
+        }
+        _ => false,
+    }
+}
+
+fn cacheable_readonly_check_exec_key(
+    command: &[String],
+    cwd: &Path,
+) -> Option<(String, String, String, String)> {
+    if !is_cacheable_readonly_check_command(command) {
+        return None;
+    }
+    // Fingerprint the actual working tree (HEAD + dirty files + content hashes) while
+    // normalizing the cache namespace to the canonical repo root across linked worktrees.
+    let (ws_root, state_hash) = shared_ctx::resolve_workspace_tree_fingerprint(cwd)?;
+    let norm_cwd = shared_ctx::canonical_workspace_root(cwd);
+    let rel_cwd = norm_cwd
+        .strip_prefix(&ws_root)
+        .map(|s| s.trim_start_matches('/'))
+        .unwrap_or(&norm_cwd);
+    let label = format!("check:{}", cmd_filters::canonical_command_label(command));
+    let args_key = format!("rel:{rel_cwd}\u{0}{}", command.join("\u{0}"));
+    Some((ws_root, state_hash, label, args_key))
+}
+
+fn cacheable_exec_key(
+    command: &[String],
+    cwd: &Path,
+) -> Option<(String, String, String, String)> {
+    cacheable_git_exec_key(command, cwd)
+        .or_else(|| cacheable_readonly_check_exec_key(command, cwd))
 }
 
 fn cacheable_git_exec_key(
@@ -1520,5 +1596,67 @@ mod tests {
             detect_content_kind("GET 200 https://localhost:5173/a 10ms\nPOST 201 https://localhost:5173/b 20ms"),
             ContentKind::NetworkWaterfall
         );
+    }
+
+    #[test]
+    fn exec_tool_cache_caches_readonly_verification_checks_and_invalidates_on_dirty_edit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let init_ok = hidden_command("git")
+            .args(["init"])
+            .current_dir(repo)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !init_ok {
+            return;
+        }
+        let _ = hidden_command("git")
+            .args(["config", "user.email", "test@kite.local"])
+            .current_dir(repo)
+            .status();
+        let _ = hidden_command("git")
+            .args(["config", "user.name", "Kite Test"])
+            .current_dir(repo)
+            .status();
+        std::fs::write(repo.join("sample.ts"), "export const v = 1;\n").unwrap();
+        let _ = hidden_command("git")
+            .args(["add", "."])
+            .current_dir(repo)
+            .status();
+        let _ = hidden_command("git")
+            .args(["commit", "-m", "init"])
+            .current_dir(repo)
+            .status();
+
+        let engine = ContextEngine::open_in_memory().unwrap();
+        let verify_cmd = vec![
+            "node".to_string(),
+            "scripts/quality/verify-ipc.mjs".to_string(),
+        ];
+        let mutating_cmd = vec![
+            "node".to_string(),
+            "scripts/quality/verify-design.mjs".to_string(),
+            "--fix".to_string(),
+        ];
+        assert!(is_cacheable_readonly_check_command(&verify_cmd));
+        assert!(!is_cacheable_readonly_check_command(&mutating_cmd));
+
+        assert!(engine
+            .store_exec_tool_cache(&verify_cmd, repo, "[PASS] ipc\n", 120)
+            .unwrap());
+        assert_eq!(
+            engine
+                .try_exec_tool_cache(&verify_cmd, repo, "s-1", "cli", "local", "gemini-4")
+                .unwrap()
+                .as_deref(),
+            Some("[PASS] ipc\n")
+        );
+
+        // Editing any tracked file must invalidate the cached check immediately.
+        std::fs::write(repo.join("sample.ts"), "export const v = 2;\n").unwrap();
+        assert!(engine
+            .try_exec_tool_cache(&verify_cmd, repo, "s-1", "cli", "local", "gemini-4")
+            .unwrap()
+            .is_none());
     }
 }

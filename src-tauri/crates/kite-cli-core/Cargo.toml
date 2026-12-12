@@ -6,6 +6,7 @@ description = "Shared CLI dispatch, user PATH registration, sensitive-action gua
 
 [dependencies]
 kite-ctx = { path = "../kite-ctx" }
+kite-exec = { path = "../kite-exec" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

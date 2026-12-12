@@ -1219,9 +1219,16 @@ fn parse_mandate_trailers_from_log(wt_path: &Path) -> Vec<(String, String, Strin
     entries
 }
 
-/// Ensures the persistent local integration worktree exists at `<repo_root>/.kite/worktrees/integration`
-/// on branch `kite/integration` without mutating `repo_root`'s working tree or checked-out branch.
-pub fn ensure_integration_worktree(repo_root: &Path) -> Result<IntegrationWorktreeInfo, String> {
+static INTEGRATION_WORKTREE_MUTEX: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn integration_worktree_lock() -> std::sync::MutexGuard<'static, ()> {
+    INTEGRATION_WORKTREE_MUTEX
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn ensure_integration_worktree_locked(repo_root: &Path) -> Result<IntegrationWorktreeInfo, String> {
     let main_root = canonical_main_repo_root(repo_root);
     let worktrees_dir = main_root.join(".kite").join("worktrees");
     fs::create_dir_all(&worktrees_dir).map_err(|err| err.to_string())?;
@@ -1296,6 +1303,13 @@ pub fn ensure_integration_worktree(repo_root: &Path) -> Result<IntegrationWorktr
         merged_mandates,
         created,
     })
+}
+
+/// Ensures the persistent local integration worktree exists at `<repo_root>/.kite/worktrees/integration`
+/// on branch `kite/integration` without mutating `repo_root`'s working tree or checked-out branch.
+pub fn ensure_integration_worktree(repo_root: &Path) -> Result<IntegrationWorktreeInfo, String> {
+    let _guard = integration_worktree_lock();
+    ensure_integration_worktree_locked(repo_root)
 }
 
 fn resolve_mandate_merge_ref(wt_path: &Path, branch_input: &str) -> Result<String, String> {
@@ -1405,7 +1419,8 @@ pub fn auto_merge_ready_mandate_into_integration(
         return Err("Mandate id is required.".to_string());
     }
     let clean_branch = branch_name.trim();
-    let integ = ensure_integration_worktree(repo_root)?;
+    let _guard = integration_worktree_lock();
+    let integ = ensure_integration_worktree_locked(repo_root)?;
 
     let pre_status = crate::git::run_git(&integ.worktree_path, &["status", "--porcelain"])
         .map_err(|err| err.message)?;
@@ -1896,5 +1911,61 @@ mod mandate_worktree_tests {
             local_branch
         );
         assert!(!local.join("remote_slice.txt").exists());
+    }
+
+    #[test]
+    fn concurrent_integration_worktree_ensure_and_merge_serialize_without_deadlock() {
+        let (tmp, _cleanup) = init_temp_git_repo("concurrent-merge");
+
+        let prov_a = provision_mandate_worktree(&tmp, "mandate-c1", "c1").unwrap();
+        fs::write(prov_a.worktree_path.join("c1.txt"), "c1\n").unwrap();
+        assert!(crate::git::run_git(&prov_a.worktree_path, &["add", "c1.txt"])
+            .unwrap()
+            .status
+            .success());
+        assert!(
+            crate::git::run_git(&prov_a.worktree_path, &["commit", "-m", "feat: c1"])
+                .unwrap()
+                .status
+                .success()
+        );
+
+        let prov_b = provision_mandate_worktree(&tmp, "mandate-c2", "c2").unwrap();
+        fs::write(prov_b.worktree_path.join("c2.txt"), "c2\n").unwrap();
+        assert!(crate::git::run_git(&prov_b.worktree_path, &["add", "c2.txt"])
+            .unwrap()
+            .status
+            .success());
+        assert!(
+            crate::git::run_git(&prov_b.worktree_path, &["commit", "-m", "feat: c2"])
+                .unwrap()
+                .status
+                .success()
+        );
+
+        let tmp_a = tmp.clone();
+        let branch_a = prov_a.branch_name.clone();
+        let t1 = thread::spawn(move || {
+            let _ = ensure_integration_worktree(&tmp_a)?;
+            auto_merge_ready_mandate_into_integration(&tmp_a, "mandate-c1", &branch_a, &[])
+        });
+
+        let tmp_b = tmp.clone();
+        let branch_b = prov_b.branch_name.clone();
+        let t2 = thread::spawn(move || {
+            let _ = ensure_integration_worktree(&tmp_b)?;
+            auto_merge_ready_mandate_into_integration(&tmp_b, "mandate-c2", &branch_b, &[])
+        });
+
+        let r1 = t1.join().expect("thread 1 panicked").unwrap();
+        let r2 = t2.join().expect("thread 2 panicked").unwrap();
+        assert!(r1.merged);
+        assert!(r2.merged);
+
+        let integ = ensure_integration_worktree(&tmp).unwrap();
+        assert!(integ.worktree_path.join("c1.txt").is_file());
+        assert!(integ.worktree_path.join("c2.txt").is_file());
+        assert!(integ.merged_mandates.iter().any(|m| m.mandate_id == "mandate-c1"));
+        assert!(integ.merged_mandates.iter().any(|m| m.mandate_id == "mandate-c2"));
     }
 }

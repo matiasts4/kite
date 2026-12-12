@@ -1757,7 +1757,7 @@ async fn handle_mandates(method: &str, params: Value) -> Result<Value, RpcError>
         }
         "mandates.update_status" => {
             blocking(move || {
-                crate::mandates::update_mandate_status(Some(params))
+                crate::mandates::update_mandate_status_sync(Some(params))
                     .map_err(|e| RpcError::new("mandate_error", e))
             })
             .await?

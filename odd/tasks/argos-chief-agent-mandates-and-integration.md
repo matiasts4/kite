@@ -1,0 +1,107 @@
+# Argos as the Primary Agent — Mandates, Integration Worktree & Autonomy Behavior Contract
+
+Objective: Make Argos the primary agent of Kite: one identity that is both the existing voice/orb/companion assistant and a backend agent in the Agents section, able to delegate to other agents, launch threads, spawn subagents and swarms, and run lightweight assistant duties (briefs, reminders, pending consolidation, "what each agent did"). Implement the agreed autonomy behavior contract: act-and-notify with undo for reversible work, always ask for irreversible work, mandate-based work lanes, one worktree per mandate plus an integration worktree, a consolidated agent team, charters aligned with full access, and a narrowed `.kite/**` hard veto.
+Status: ready. Branch: dedicated feature worktree branch `feat/argos-chief-agent` cut from `feat/linux-port-and-remote-nodes` HEAD (the main checkout carries parallel agents' dirty work and must not be touched). Delivery: `ask-on-risk`; work-unit Conventional Commits on the feature branch, no push. Test runner: `cargo check --manifest-path src-tauri/Cargo.toml --bins`, `cargo test --manifest-path src-tauri/Cargo.toml -p kite-cli-core sensitive_guard::`, `cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code <touched module>::` (never unfiltered), `npx vitest run <touched files>`, `npx tsc --noEmit`, `npm run verify:ipc`, `npm run verify:design`, `npm run verify:agent-contracts`, `node .kite/sanitizer/audit-references.mjs --check`, final `npm run verify:gate -- --tier large`.
+Agent Impact: yes — new pinned `Argos` agent template and profile, consolidated team templates (Product Owner, Git Steward, Spec Keeper, Evolution, Verifier), rewritten charters/never-lists and tool policies, new prompt sections (mandates, brief, reminders), routine consolidation, and an updated sensitive-path contract. Requires `BUNDLED_SKILLS`/`STARTERS`/`AGENT_TEMPLATES` updates (`agent_templates.rs`, `agent_mind/types.rs`), frontend catalog parity (`agentTemplatesCatalog.ts`, `agentPresets.ts`), an `AGENT_CONTRACT_VERSION` bump with 3-way reconciliation that preserves existing agents' memory/SOUL, Doctor rules, and `npm run verify:agent-contracts`.
+Does not change protected zones (`TitleBar.tsx` mode switcher).
+
+---
+
+## Specs
+
+> Consensus reached with the builder on 2026-12-12 (`## Log` L1–L6). Items tagged **Assumption** use the recommended default; Argos must surface each one as a single `Needs You` confirmation before the task that depends on it merges, never as repeated prompts.
+
+- **S1 — Argos is the primary agent (one identity, two bodies)**:
+  - Verbatim:
+    > "Quiero que Argos sea como el agente principal de nuestro sistema. Y bueno, pueda utilizar otros agentes, pueda delegar, pueda lanzar threads, puede hacer de todo. En nuestro sistema. Es decir, como el enfoque principal, también que nos ayude en estas tareas como ligeras, de asistente, y demás."
+    > "No sé si implementar un asistente en la parte, un agente en la parte de A, de agentes. Que se llame Argos. Que tenga básicamente el, capacidades similares."
+  - Behavior:
+    - A pinned, non-deletable `Argos` agent profile appears in the Agents section, seeded from a new template. It shares memory/SOUL/user model with the existing voice operator (`src/lib/operator/`), so voice, orb, companion bar, and the Agents chat are surfaces of the same Argos.
+    - The backend half runs in the Rust core (desktop core daemon, or `kite-code --server` on a remote node) so it keeps living without the renderer.
+    - Argos gets the full orchestration toolset: delegate to teammates (`kite_teammate delegate`), launch threads, spawn subagents/swarms, and manage routines, campaigns, tasks, and memory.
+    - The existing voice capabilities (peeks, `inspect_thread`, `DraftTaskProposal` confirm-by-voice) stay unchanged and route through the agent identity.
+  - Checks: `agents::`/`agent_templates::` tests for the seeded pinned profile and non-deletability; reconciliation test; Vitest for the Agents roster pin; regression tests proving voice operator flows still work (existing `src/lib/operator` suites).
+
+- **S2 — Single voice, briefs, and "what each agent did"**:
+  - Verbatim:
+    > "Un asistente un poco más general con resúmenes, eh, recordatorios o con bueno, que nos ayude en el flujo del desarrollo de la aplicación. Que nos consolide tal vez qué cosas quedaron pendientes, em... qué hizo cada agente."
+  - Behavior:
+    - Argos is the only agent that proactively addresses the builder. Other agents' suggestions, work items, and completions go to Argos, which dedupes and batches them.
+    - Morning and evening brief: done (per agent), ready to review (branches/slices), needs-you decisions in one batch, pending items (open ODD tasks, `Needs You`, unmerged mandate branches, dirty files), plus cost spent. Available on desktop, mobile (`agent.items.*`), and voice.
+    - Notification tiers: silent (ledger only), digest (brief), now (push), with a daily cap on "now" per source.
+  - Checks: digest builder unit tests (per-agent grouping, dedupe, pending sources); Vitest for brief cards and batch decisions.
+
+- **S3 — Reminders**:
+  - Behavior: Time-based reminders ("mañana a las 10") and condition-based reminders ("avisame cuando termine X para probarlo") are built on the existing reactive background tasks and thread watches. They are created by voice or chat and delivered through the S2 tiers.
+  - Checks: `background_tasks::` tests for time and condition triggers; one Vitest for creation from chat.
+
+- **S4 — Work lanes and mandates**:
+  - Verbatim:
+    > "me parece correcto el hecho de que avancen solos. los agentes, eso es algo bastante bueno. Ahora, claro, ojalá que avancen en temas que yo proponga, o sea. Claro, que yo proponga o que ellos me propongan y que yo autorice. Porque si es que son temas que consumen bastante o que son temas grandes. Van a consumir harto. Entonces, es son temas a validar igualmente."
+  - Behavior:
+    - Three lanes: **Free** (small, reversible, cheap housekeeping — commits per work unit, ODD hygiene, worktree cleanup, verification — runs without asking, under a daily budget); **Proposal → Mandate** (any new or big topic: the agent proposes scope + estimated cost, the builder authorizes through Argos, and it becomes a mandate); **Builder mandate** (topics the builder proposes go straight to a mandate).
+    - A persisted mandate record holds: title, scope, linked ODD, budget (tokens/time), host (local/node), worktree/branch, status, and spend. Inside a mandate, agents act autonomously under S9/D1–D2 until done or out of budget, then park one `Needs You` item.
+    - **Assumption**: "big" = more than one ODD task, or >~400 authored lines, or >~30 min / estimated cost above the free-lane budget.
+    - **Assumption**: free-lane daily budget defaults to a conservative value editable in Settings.
+  - Checks: `agents::`/new module tests for lane classification, mandate lifecycle, budget pause; Vitest for the mandate approval card (desktop) and mobile/voice parity.
+
+- **S5 — One worktree per mandate + integration worktree**:
+  - Verbatim:
+    > "a veces, eh, se nos complica el trabajar en paralelo con, y poder revisar los cambios. Por ejemplo yo, lanzo agentes y me gusta que podamos ir actualizando sobre la marcha. Quiero decir, hicimos los cambios, probamos, actualizamos. ¿Qué pasa si es que cambiamos muchas veces de rama? Bueno tenemos que estar haciendo merge entre los cambios y ese tipo de cosas. Ahora, si es que utilizamos la VPS, ese problema desaparecería un poco, porque ahí sí podríamos utilizar los work trees. eh, con mejor facilidad. Y bueno, podríamos traer también los cambios con mayor facilidad."
+  - Behavior:
+    - Every mandate runs in its own worktree + branch, reusing the existing worktree provisioning (`chat/subagents/worktree.rs`). The builder's main checkout is never written by mandate agents.
+    - A persistent **integration worktree** is where the Git Steward auto-merges mandates marked ready. The builder runs and tests the combined app there without switching branches. Conflicts are detected and reported there first, with the conflicting mandates named.
+    - When a remote node is connected, mandates can run in node worktrees, and the integration worktree fetches their branches (per `remote-execution-host-targeting.md` S6). Without a node, everything works locally.
+    - **Assumption**: local worktrees share a Rust build cache (`CARGO_TARGET_DIR` per worktree family or a shared cache) so each worktree does not cold-compile.
+    - **Assumption**: the integration worktree is local by default; a node-side one is optional.
+  - Checks: temp-repo tests for mandate worktree creation, ready → integration auto-merge, conflict report, and main checkout untouched.
+
+- **S6 — Consolidated agent team and routines**:
+  - Behavior:
+    - **Product Owner** becomes a specialist Argos consults for roadmap/WIP judgement (no longer a proactive voice). **Ship Guard** becomes the **Git Steward** (implementation per `git-steward-autonomous-repo-hygiene.md`). **ODD Architect + Discovery Architect** merge into **Spec Keeper** (ODD hygiene with evidence, ROADMAP concordance, specs from conversation). **Evolution Architect** stays, mandate-driven, night-time, budget-capped. A new **Verifier** role pinned to `gemini-4-neon` runs `verify:gate` on finished mandate slices.
+    - The overlapping routines (`Discovery Spec & Gap Pulse`, `Campaign Charter & Slice Scout`, and `Session Open Roadmap & Focus Pulse` on session open; `Roadmap, Spec & Task Concordance Sync` every 6 h; `Ship Guard — Proactive Look-Around` hourly) are replaced by one Argos heartbeat (zero-token precheck, silent if nothing actionable) plus the S2 briefs. The on-commit audits fold into Git Steward/Verifier.
+    - Reconciliation migrates existing persisted agents, preserving memory, SOUL, and threads.
+    - **Assumption**: old routines are disabled (not deleted) and can be re-enabled.
+  - Checks: reconciliation tests (memory preserved, merged profiles, routines disabled not deleted); `npm run verify:agent-contracts`.
+
+- **S7 — Charters aligned with full access**:
+  - Finding: persisted charters contradict effective autonomy. Product Owner's never-list says "Never execute shell commands or mutate repository files without explicit builder approval"; Discovery Architect's autonomy block says `shell: ask | filesystem_write: ask`. Even when `autonomy.rs` resolves `allow`, the agent obeys its prompt and asks.
+  - Behavior: All bundled charters and never-lists are rewritten to D1/D2 wording (ask only for irreversible or external actions). `ask` tool policies are removed from full-access templates. A Doctor rule flags any charter or tool policy that contradicts the agent's effective autonomy, offering a one-click fix.
+  - Checks: template lint test (no "without explicit builder approval" for reversible actions in full-access templates); Doctor rule test.
+
+- **S8 — Narrow the `.kite/**` hard veto**:
+  - Finding: `Sensitive Paths` patterns are `[".env*", ".kite/**"]` (`crates/kite-cli-core/src/sensitive_guard.rs:71`), and any token starting with `.kite` counts as a path (`:1519`). Agents are instructed to write `.kite/tasks/**` and run `.kite/` scripts, so they hit a hard veto constantly.
+  - Behavior: Sensitive stays: `.env*`, `.kite/vps/**`, private keys (`*id_ed25519*`, `*id_rsa*`, `*.pem`, `*.key`), and writes to `.kite/sanitizer/**`. Allowed under full access: `.kite/tasks/**`, `.kite/cache/**`, `.kite/diagnostics/**`, `.kite/art-archive/**`, `.kite/chat/**`, and `.kite/worktrees/**` (already special-cased). The read-only sanitizer check stays read-only.
+  - Checks: RED/GREEN `sensitive_guard::` tests for each allowed and each still-protected path; regression tests for every existing `.env*` and dangerous-command case.
+
+- **S9 — Act-and-notify with undo (D1)**:
+  - Behavior: Full-access threads take a checkpoint (existing `refs/kite/checkpoints/...`) before the first mutating action of a turn. Every autonomous action writes a ledger entry with "why" (deciding layer from `autonomy.rs`) and a one-click **Undo** (checkpoint restore or branch revert), shown in Argos briefs and the thread. Irreversible actions keep asking (D2).
+  - Checks: `chat::checkpoints::` tests for auto-checkpoint and restore; ledger entry test; Vitest for the Undo action.
+
+---
+
+## Tasks
+
+- [ ] **T1** (`S8`, Risk: `item 2 (sensitive path guard)`, route: `delegated (Hydrogen writer)` — parallel wave A): Narrow `.kite/**` patterns + tests.
+- [ ] **T2** (`S7`, Risk: `item 3 (template contract)`, route: `delegated (Hydrogen writer)` — wave A): Rewrite charters/never-lists/tool policies + template lint + Doctor rule.
+- [ ] **T3** (`S9`, Risk: `item 1 (checkpoint refs), item 4 (turn ordering)`, route: `delegated (Hydrogen writer)` — wave A): Auto-checkpoint + ledger + Undo.
+- [ ] **T4** (`S1`, Risk: `item 3 (agent profile + operator identity), item 1 (seeded record)`, route: `delegated (Hydrogen writer)` — wave B): Pinned Argos agent, shared identity with the voice operator, backend residency, full toolset.
+- [ ] **T5** (`S4`, Risk: `item 1 (new persisted mandate records), item 3`, route: `delegated (Hydrogen writer)` — wave B): Lanes + mandate lifecycle + approval card + budgets.
+- [ ] **T6** (`S2`, `S3`, Risk: `none`, route: `delegated (Hydrogen writer)` — wave C): Briefs, single voice routing, notification tiers, reminders.
+- [ ] **T7** (`S5`, Risk: `item 1 (worktree/branch lifecycle), item 4 (auto-merge ordering)`, route: `delegated (Hydrogen writer)` — wave C): Mandate worktrees + integration worktree + conflict reporting + build-cache sharing.
+- [ ] **T8** (`S6`, Risk: `item 1 (agent/routine migration), item 3`, route: `delegated (Hydrogen writer)` — wave C): Team consolidation + routine consolidation + reconciliation + contract bump.
+- [ ] **T9** (`S1–S9`, Risk: `item 1, 2, 3, 4`, route: `inline + independent Neon verifier`): Full `verify:gate -- --tier large`, `verify:agent-contracts`, sanitizer, independent `gemini-4-neon` blind review of the whole branch diff, ODD close-out with evidence and commit ids.
+
+---
+
+## Log
+
+- **L1 (2026-12-12 — Verbatim: agreement on reversible/irreversible + parallel work pain)**:
+  > "Okay, mira, perfecto, me parece bastante lógico lo que me propones. La separabilidad o el poder deshacer. Eh, los cambios es algo bastante bueno. Por eso tenemos que trabajar con word trees y demás cosas. Hay algo que eso sí me molesta tal vez el local y que, bueno, por eso hemos tenido tantos commits en una, en una rama específica. Y es el hecho de que a veces, eh, se nos complica el trabajar en paralelo con, y poder revisar los cambios. Por ejemplo yo, lanzo agentes y me gusta que podamos ir actualizando sobre la marcha. Quiero decir, hicimos los cambios, probamos, actualizamos. ¿Qué pasa si es que cambiamos muchas veces de rama? Bueno tenemos que estar haciendo merge entre los cambios y ese tipo de cosas. Ahora, si es que utilizamos la VPS, ese problema desaparecería un poco, porque ahí sí podríamos utilizar los work trees. eh, con mejor facilidad. Y bueno, podríamos traer también los cambios con mayor facilidad. Son buenas cosas eso. Em... y bueno, creo que podríamos llegar a continuar con todo esto. Mejorando las propuestas y demás. Eh, me parece correcto el hecho de que avancen solos. los agentes, eso es algo bastante bueno. Ahora, claro, ojalá que avancen en temas que yo proponga, o sea. Claro, que yo proponga o que ellos me propongan y que yo autorice. Porque si es que son temas que consumen bastante o que son temas grandes. Van a consumir harto. Entonces, es son temas a validar igualmente."
+- **L2 (2026-12-12 — Verbatim: assistant-style agent, external product name redacted per public-ODD policy)**:
+  > "También me gustaría analizar el comportamiento de un asistente que implementó [producto externo omitido] hace poco [...] en nuestra aplicación deberíamos poder llegar a tener un asistente como este tipo. Un asistente un poco más general con resúmenes, eh, recordatorios o con bueno, que nos ayude en el flujo del desarrollo de la aplicación. Que nos consolide tal vez qué cosas quedaron pendientes, em... qué hizo cada agente. Bueno, para eso también tenemos a Argos que podríamos llegar a utilizar, pero no lo sé. No sé si implementar un asistente en la parte, un agente en la parte de A, de agentes. Que se llame Argos. Que tenga básicamente el, capacidades similares. Y ahí agregarle estos plus de que, no lo sé, tenga más capacidades así, de asistente. Que esté conectado a ciertas cosas y demás."
+- **L3 (2026-12-12 — Verbatim: Argos primary + delegation instructions)**:
+  > "Eh, sí, correcto. Quiero que Argos sea como el agente principal de nuestro sistema. Y bueno, pueda utilizar otros agentes, pueda delegar, pueda lanzar threads, puede hacer de todo. En nuestro sistema. Es decir, como el enfoque principal, también que nos ayude en estas tareas como ligeras, de asistente, y demás. Pero claro, quiero que consolides todo esto. En En este, no lo sé, planeación, o de D, y demás, para que pasemos a delegar a otro agente. O tú mismo puedes lanzar un nuevo triage, consolidando todo esto. Utilizando como en este nuevo triage. Modelo Google 4 Neon. Y con varios subagentes Google 4 Hydrogen. Por último, revisar con 4 Neon también."
+- **L4 (2026-12-12 — Agreed decisions)**: D1 reversible → act and notify with undo. D2 irreversible/external → always ask. D3 agents work only on builder-proposed or builder-authorized topics, and big/expensive topics are always validated. D4 Argos is the primary agent and single voice; Product Owner becomes a specialist Argos consults.
+- **L5 (2026-12-12 — Evidence)**: Current team = 5 agents (Ship Guard, Discovery Architect, ODD Architect, Evolution Architect, Product Owner) and 8 routines (7 enabled: 3 on session open, 2 on git commit, concordance every 6 h, Ship Guard look-around hourly). The effective-autonomy resolver (`autonomy.rs`, `e8980ad`, released in `v0.1.127`) is in place; remaining friction sources are the S7 charter contradictions and the S8 `.kite/**` veto. Argos today is renderer-resident (`src/lib/operator/`, `docs/argos-assistant/README.md`) with no agent profile, memory, or routines of its own.
+- **L6 (2026-12-12 — Execution plan)**: Orchestrator thread on `gemini-4-neon`; parallel `gemini-4-hydrogen` writers per wave (A: T1–T3, B: T4–T5, C: T6–T8) with declared disjoint edit surfaces; final independent `gemini-4-neon` review (T9). Related specs: `agents-v5-intent-and-learning-loop.md` (heartbeat/backlog/learning — Argos consumes S1/S3), `git-steward-autonomous-repo-hygiene.md`, `global-agent-routine-full-access.md` (S6/S7), `remote-execution-host-targeting.md`, `argos-hands-free-app-director.md` (voice surfaces; do not regress).

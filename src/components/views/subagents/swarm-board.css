@@ -137,12 +137,8 @@
   --swarm-author-accent: color-mix(in srgb, var(--accent) 55%, var(--status-running));
 }
 
-.swarm-post-card--reply {
-  border-left: 2px solid color-mix(in srgb, var(--swarm-author-accent, var(--accent)) 70%, transparent);
-}
-
 .swarm-post-card--stall {
-  border-left: 2px solid color-mix(in srgb, var(--warning, var(--brand-amber)) 80%, transparent);
+  border-color: color-mix(in srgb, var(--warning, var(--brand-amber)) 38%, var(--separator));
   background: color-mix(
     in srgb,
     var(--warning, var(--brand-amber)) 6%,
@@ -560,7 +556,7 @@
 }
 
 .swarm-graph__edge--stall {
-  border-left: 2px solid color-mix(in srgb, var(--warning, var(--brand-amber)) 75%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warning, var(--brand-amber)) 38%, transparent);
 }
 
 .swarm-graph__edge-flow {

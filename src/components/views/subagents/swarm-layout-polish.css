@@ -71,7 +71,6 @@
 .swarm-post-card {
   padding: 9px 11px;
   gap: 5px;
-  border-left: 2px solid color-mix(in srgb, var(--pack-tone, var(--swarm-author-accent, var(--block-stroke))) 52%, transparent);
 }
 
 .swarm-post-card--grouped {
@@ -83,7 +82,7 @@
 }
 
 .swarm-post-card--done {
-  border-left: 2px solid color-mix(in srgb, var(--status-running) 80%, transparent);
+  border-color: color-mix(in srgb, var(--status-running) 34%, var(--separator));
   background: color-mix(
     in srgb,
     var(--status-running) 5%,
@@ -92,7 +91,7 @@
 }
 
 .swarm-post-card--stall {
-  border-left: 2px solid color-mix(in srgb, var(--warning, var(--brand-amber)) 82%, transparent);
+  border-color: color-mix(in srgb, var(--warning, var(--brand-amber)) 40%, var(--separator));
 }
 
 .swarm-post-badge {

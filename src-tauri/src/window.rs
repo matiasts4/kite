@@ -4,6 +4,50 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 static MAIN_WINDOW_REVEALED: AtomicBool = AtomicBool::new(false);
+const BACKGROUND_WINDOW_ENV: &str = "KITE_BACKGROUND_WINDOW";
+const BACKGROUND_WINDOW_LOGICAL_WIDTH: f64 = 1400.0;
+const BACKGROUND_WINDOW_LOGICAL_HEIGHT: f64 = 900.0;
+
+fn parse_background_window_env(value: Option<&str>) -> bool {
+    value
+        .map(str::trim)
+        .map(|v| {
+            v.eq_ignore_ascii_case("1")
+                || v.eq_ignore_ascii_case("true")
+                || v.eq_ignore_ascii_case("yes")
+                || v.eq_ignore_ascii_case("on")
+        })
+        .unwrap_or(false)
+}
+
+/// Returns `true` when Kite should place and run its main window off-screen without
+/// activating, stealing focus, showing on the taskbar, or claiming global hotkeys.
+pub fn is_background_window_mode() -> bool {
+    parse_background_window_env(std::env::var(BACKGROUND_WINDOW_ENV).ok().as_deref())
+}
+
+fn compute_background_window_origin(
+    virtual_x: i32,
+    virtual_y: i32,
+    virtual_w: i32,
+) -> (i32, i32) {
+    if virtual_w > 0 {
+        (virtual_x.saturating_add(virtual_w).saturating_add(200), virtual_y)
+    } else {
+        (4096, 0)
+    }
+}
+
+fn compute_background_window_styles(style: i32, ex_style: i32) -> (i32, i32) {
+    const WS_MAXIMIZE: i32 = 0x0100_0000;
+    const WS_EX_TOOLWINDOW: i32 = 0x0000_0080;
+    const WS_EX_APPWINDOW: i32 = 0x0004_0000;
+    const WS_EX_NOACTIVATE: i32 = 0x0800_0000;
+
+    let next_style = style & !WS_MAXIMIZE;
+    let next_ex_style = (ex_style & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    (next_style, next_ex_style)
+}
 
 fn try_claim_reveal(flag: &AtomicBool) -> bool {
     !flag.swap(true, Ordering::AcqRel)
@@ -59,11 +103,115 @@ pub fn set_webview_default_background_color(
 ) {
 }
 
+/// Places the main window off-screen on Windows with non-activating tool-window styles
+/// so WebView2 renders and responds to CDP without overlaying user windows or stealing focus.
+#[cfg(windows)]
+pub fn present_background_window(window: &tauri::WebviewWindow) {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::RECT;
+
+    const SM_XVIRTUALSCREEN: i32 = 76;
+    const SM_YVIRTUALSCREEN: i32 = 77;
+    const SM_CXVIRTUALSCREEN: i32 = 78;
+    const GWL_STYLE: i32 = -16;
+    const GWL_EXSTYLE: i32 = -20;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
+    const SWP_SHOWWINDOW: u32 = 0x0040;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetSystemMetrics(n_index: i32) -> i32;
+        fn GetWindowLongW(hwnd: *mut c_void, n_index: i32) -> i32;
+        fn SetWindowLongW(hwnd: *mut c_void, n_index: i32, dw_new_long: i32) -> i32;
+        fn SetWindowPos(
+            hwnd: *mut c_void,
+            hwnd_insert_after: *mut c_void,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            u_flags: u32,
+        ) -> i32;
+        fn GetClientRect(hwnd: *mut c_void, lp_rect: *mut RECT) -> i32;
+    }
+
+    let win = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        let Ok(hwnd) = win.hwnd() else {
+            return;
+        };
+        let scale = win.scale_factor().unwrap_or(1.0).clamp(0.5, 4.0);
+        let target_w = (BACKGROUND_WINDOW_LOGICAL_WIDTH * scale).round() as i32;
+        let target_h = (BACKGROUND_WINDOW_LOGICAL_HEIGHT * scale).round() as i32;
+
+        let (offscreen_x, offscreen_y, client_rect) = unsafe {
+            let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            let (ox, oy) = compute_background_window_origin(vx, vy, vw);
+
+            let style = GetWindowLongW(hwnd.0, GWL_STYLE);
+            let ex_style = GetWindowLongW(hwnd.0, GWL_EXSTYLE);
+            let (next_style, next_ex_style) = compute_background_window_styles(style, ex_style);
+            let _ = SetWindowLongW(hwnd.0, GWL_STYLE, next_style);
+            let _ = SetWindowLongW(hwnd.0, GWL_EXSTYLE, next_ex_style);
+
+            let hwnd_bottom = 1isize as *mut c_void;
+            let _ = SetWindowPos(
+                hwnd.0,
+                hwnd_bottom,
+                ox,
+                oy,
+                target_w,
+                target_h,
+                SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+            );
+
+            let mut rect = RECT::default();
+            let got_rect = GetClientRect(hwnd.0, &mut rect) != 0
+                && (rect.right - rect.left) > 0
+                && (rect.bottom - rect.top) > 0;
+            let final_rect = if got_rect {
+                rect
+            } else {
+                RECT {
+                    left: 0,
+                    top: 0,
+                    right: target_w,
+                    bottom: target_h,
+                }
+            };
+            (ox, oy, final_rect)
+        };
+
+        let _ = win.set_skip_taskbar(true);
+        let _ = win.with_webview(move |platform_wv| {
+            let controller = platform_wv.controller();
+            let _ = unsafe { controller.SetIsVisible(true) };
+            let _ = unsafe { controller.SetBounds(client_rect) };
+            let _ = unsafe { controller.NotifyParentWindowPositionChanged() };
+        });
+
+        log_trace(&format!(
+            "Main window placed in background non-activating mode at ({offscreen_x}, {offscreen_y}) size={}x{}",
+            target_w, target_h
+        ));
+    });
+}
+
+#[cfg(not(windows))]
+pub fn present_background_window(_window: &tauri::WebviewWindow) {}
+
 /// Reveals and focuses the main window without unmaximizing an already-visible
 /// maximized window on Windows (`unminimize` runs only when actually minimized).
 /// When `ensure_maximized` is true (initial startup / post-update launch),
 /// guarantees the window opens maximized.
 pub fn present_main_window(window: &tauri::WebviewWindow, ensure_maximized: bool) {
+    if is_background_window_mode() {
+        present_background_window(window);
+        return;
+    }
     if window.is_minimized().unwrap_or(false) {
         let _ = window.unminimize();
     }
@@ -72,6 +220,16 @@ pub fn present_main_window(window: &tauri::WebviewWindow, ensure_maximized: bool
     }
     let _ = window.show();
     let _ = window.set_focus();
+}
+
+/// Returns true when the OS global Companion hotkey should raise/focus the main
+/// window instead of treating the window as already focused for an in-place toggle.
+pub fn should_present_on_companion_hotkey(
+    is_visible: bool,
+    is_minimized: bool,
+    is_focused: bool,
+) -> bool {
+    !(is_visible && !is_minimized && is_focused)
 }
 
 #[tauri::command]
@@ -86,6 +244,9 @@ pub fn app_window_minimize(window: tauri::Window) {
 
 #[tauri::command]
 pub fn app_window_toggle_maximize(window: tauri::Window) {
+    if is_background_window_mode() {
+        return;
+    }
     if let Ok(max) = window.is_maximized() {
         if max {
             let _ = window.unmaximize();
@@ -363,14 +524,26 @@ mod win_hotkey {
                 let mut msg = Msg::default();
                 while GetMessageW(&mut msg as *mut Msg, std::ptr::null_mut(), 0, 0) > 0 {
                     if msg.message == WM_HOTKEY && msg.wparam == HOTKEY_ID as usize {
+                        let mut was_focused = false;
                         if let Some(w) = app.get_webview_window("main") {
-                            super::present_main_window(&w, false);
+                            let visible = w.is_visible().unwrap_or(false);
+                            let minimized = w.is_minimized().unwrap_or(false);
+                            let focused = w.is_focused().unwrap_or(false);
+                            was_focused = !super::should_present_on_companion_hotkey(
+                                visible,
+                                minimized,
+                                focused,
+                            );
+                            if !was_focused {
+                                super::present_main_window(&w, false);
+                            }
                         }
                         let _ = app.emit(
                             COMPANION_HOTKEY_EVENT,
                             serde_json::json!({
                                 "shortcut": shortcut_label,
                                 "source": "os-global-hotkey",
+                                "wasFocused": was_focused,
                             }),
                         );
                     }
@@ -411,6 +584,10 @@ pub fn init_companion_global_shortcut(app: tauri::AppHandle) {
     {
         let mut state = shortcut_state().lock().unwrap();
         state.app_handle = Some(app.clone());
+    }
+    if is_background_window_mode() {
+        log_trace("Skipping OS global shortcut registration in background window mode");
+        return;
     }
     let _ = apply_companion_global_shortcut(DEFAULT_COMPANION_SHORTCUT, Some(app));
 }
@@ -569,6 +746,15 @@ mod tests {
     }
 
     #[test]
+    fn companion_hotkey_presents_window_only_when_hidden_minimized_or_unfocused() {
+        assert!(!should_present_on_companion_hotkey(true, false, true));
+        assert!(should_present_on_companion_hotkey(true, false, false));
+        assert!(should_present_on_companion_hotkey(true, true, true));
+        assert!(should_present_on_companion_hotkey(false, false, true));
+        assert!(should_present_on_companion_hotkey(false, false, false));
+    }
+
+    #[test]
     fn debug_tauri_context_preserves_borderless_main_window_config() {
         let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
         let config = context.config();
@@ -616,5 +802,60 @@ mod tests {
         assert!(try_claim_reveal(&flag));
         assert!(!try_claim_reveal(&flag));
         assert!(!try_claim_reveal(&flag));
+    }
+
+    #[test]
+    fn parses_background_window_env_flags() {
+        assert!(!parse_background_window_env(None));
+        assert!(!parse_background_window_env(Some("")));
+        assert!(!parse_background_window_env(Some("0")));
+        assert!(!parse_background_window_env(Some("false")));
+        assert!(parse_background_window_env(Some("1")));
+        assert!(parse_background_window_env(Some(" true ")));
+        assert!(parse_background_window_env(Some("YES")));
+        assert!(parse_background_window_env(Some("On")));
+    }
+
+    #[test]
+    fn computes_offscreen_background_origin_across_monitor_topologies() {
+        let cases = [
+            (0, 0, 1920),
+            (0, 0, 3840),
+            (-1920, 0, 3840),
+            (0, -1080, 2560),
+        ];
+        for (vx, vy, vw) in cases {
+            let (ox, oy) = compute_background_window_origin(vx, vy, vw);
+            assert!(
+                ox >= vx + vw + 200,
+                "origin x={ox} must lie beyond virtual desktop right edge {}",
+                vx + vw
+            );
+            assert_eq!(oy, vy);
+            assert!(
+                (ox - -32000).abs() > 1000 && (oy - -32000).abs() > 1000,
+                "origin ({ox}, {oy}) must avoid Windows -32000 minimized sentinel"
+            );
+        }
+
+        let fallback = compute_background_window_origin(0, 0, 0);
+        assert_eq!(fallback, (4096, 0));
+    }
+
+    #[test]
+    fn background_window_styles_strip_maximize_and_taskbar_and_block_activation() {
+        const WS_MAXIMIZE: i32 = 0x0100_0000;
+        const WS_CAPTION: i32 = 0x00C0_0000;
+        const WS_EX_TOOLWINDOW: i32 = 0x0000_0080;
+        const WS_EX_APPWINDOW: i32 = 0x0004_0000;
+        const WS_EX_NOACTIVATE: i32 = 0x0800_0000;
+
+        let (next_style, next_ex) =
+            compute_background_window_styles(WS_CAPTION | WS_MAXIMIZE, WS_EX_APPWINDOW);
+        assert_eq!(next_style & WS_MAXIMIZE, 0);
+        assert_ne!(next_style & WS_CAPTION, 0);
+        assert_eq!(next_ex & WS_EX_APPWINDOW, 0);
+        assert_ne!(next_ex & WS_EX_TOOLWINDOW, 0);
+        assert_ne!(next_ex & WS_EX_NOACTIVATE, 0);
     }
 }

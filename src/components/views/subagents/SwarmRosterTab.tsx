@@ -18,7 +18,7 @@ import { useMessages } from '../../../lib/i18n';
 import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import type { SubagentRun, SwarmBoardPost, SwarmMember } from '../../../types';
 import { BrandLogo } from '../../ui/BrandLogo';
-import { PackPoseFigure } from '../../ui/PackCharacterAvatar';
+import { PackPoseFigure, usePackPixelPreset } from '../../ui/PackCharacterAvatar';
 import { SelectMenu } from '../../ui/SelectMenu';
 import {
   formatCompactSwarmActivity,
@@ -117,6 +117,7 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
   onOpenWorkerThread,
 }) => {
   const { locale, t } = useMessages(subagentsCampaignsMessages);
+  const [pixelPreset] = usePackPixelPreset();
   const [modelCatalogByProvider, setModelCatalogByProvider] = useState<
     Record<string, ChatProviderModelOption[]>
   >({});
@@ -326,6 +327,7 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
             state={anyWorking ? 'working' : 'waiting'}
             variant="floating"
             animated={anyWorking}
+            pixelPreset={pixelPreset}
             size="md"
             rigSize={64}
           />
@@ -432,6 +434,7 @@ export const SwarmRosterTab: React.FC<SwarmRosterTabProps> = ({
                         member.state !== 'killed' &&
                         (isWorking || Boolean(member.failureKind || member.failureMessage))
                       }
+                      pixelPreset={pixelPreset}
                       size="md"
                       rigSize={64}
                     />

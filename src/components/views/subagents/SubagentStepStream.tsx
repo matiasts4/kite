@@ -49,7 +49,13 @@ interface SubagentStepStreamProps {
   childApproval: ApprovalRequest | null;
   resolvingApproval: boolean;
   onChildApprovalDecision: (
-    decision: 'allowOnce' | 'allowForSession' | 'deny' | 'denyAndStop',
+    decision:
+      | 'allowOnce'
+      | 'allowForSession'
+      | 'allowRiskyCommandsForSession'
+      | 'alwaysAllow'
+      | 'deny'
+      | 'denyAndStop',
     requestId: string,
   ) => void;
   actionError: string | null;

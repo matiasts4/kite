@@ -592,14 +592,16 @@ describe('StageBackdrop & ThemeHeroFigure visual components', () => {
     }
   });
 
-  it('switches ThemeHeroFigure aria-label and image alt text live between English and Spanish', () => {
+  it('switches ThemeHeroFigure aria-label and Pixel Pack accessible role label live between English and Spanish', () => {
     resetAppLocaleForTests('en');
     try {
       render(<ThemeHeroFigure character="argos-hound-profile" figure="argos-presence" variant="hero" />);
       const fig = screen.getByTestId('theme-hero-figure-argos-presence');
       expect(fig).toHaveAttribute('aria-label', 'Interact with Argos Perfil');
       expect(fig).toHaveAttribute('title', 'Click to trigger Argos optical pulse');
-      expect(screen.getByAltText('Argos Profile · Geometric Hound')).toBeInTheDocument();
+      expect(
+        screen.getByRole('img', { name: 'Argos Profile · Geometric Hound' })
+      ).toBeInTheDocument();
 
       act(() => {
         setAppLocale('es');
@@ -607,7 +609,9 @@ describe('StageBackdrop & ThemeHeroFigure visual components', () => {
 
       expect(fig).toHaveAttribute('aria-label', 'Interactuar con Argos Perfil');
       expect(fig).toHaveAttribute('title', 'Haz clic para activar el pulso óptico de Argos');
-      expect(screen.getByAltText('Argos Perfil · Sabueso Geométrico')).toBeInTheDocument();
+      expect(
+        screen.getByRole('img', { name: 'Argos Perfil · Sabueso Geométrico' })
+      ).toBeInTheDocument();
     } finally {
       resetAppLocaleForTests();
     }

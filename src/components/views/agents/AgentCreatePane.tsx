@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { invokeCommand } from '../../../lib/ipc';
 import { translate, useMessages } from '../../../lib/i18n';
 import { agentShellHubMessages } from '../../../lib/i18n/messages/agentShellHub';
@@ -7,10 +7,16 @@ import {
   listAgentTemplateCatalog,
   type AgentTemplateCatalogItem,
 } from '../../../lib/ipc/agentTemplates';
-import type { AgentProfile, ProactivePosture } from '../../../types';
+import type { AgentProfile, ProactivePosture, Workspace } from '../../../types';
 import type { AvatarChoice } from '../../AgentAvatar';
 import { AgentAvatarCustomizer } from './AgentAvatarCustomizer';
 import { SelectMenu } from '../../ui/SelectMenu';
+import {
+  matchWorkspaceForPlace,
+  workspaceLabel,
+  workspacePathValue,
+  workspaceSelectRows,
+} from './agentWorkspace';
 import { AUTOMATIC_MODEL_ID, engineToChatProvider, type ModelOption } from '../chat/types';
 import { reconcileEffortForModel, resolveEffortChoicesForModel } from '../chat/driverDeclaration';
 import { catalogEmptyMessage, type CatalogEmptyKind } from '../chat/catalogEmptyState';
@@ -23,7 +29,6 @@ import {
 import {
   SparklesIcon,
   UserRoundPlusIcon,
-  AudioLinesIcon,
   CheckIcon,
   CloseIcon,
 } from './agentIcons';
@@ -81,7 +86,9 @@ function resolveTemplateDraftName(
 
 export interface AgentCreatePaneProps {
   agents?: AgentProfile[];
-  initialMode?: 'gallery' | 'custom';
+  workspaces?: Workspace[];
+  workspaceId?: string | null;
+  initialMode?: 'gallery' | 'ai' | 'custom';
   initialTemplateDraft?: CustomizeTemplatePayload | null;
   onCreated: (agent: AgentProfile) => void;
   onCancel: () => void;
@@ -89,6 +96,8 @@ export interface AgentCreatePaneProps {
 
 export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
   agents = [],
+  workspaces = [],
+  workspaceId = null,
   initialMode = 'gallery',
   initialTemplateDraft = null,
   onCreated,
@@ -107,6 +116,17 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
   const [proactivePosture, setProactivePosture] = useState<ProactivePosture>(
     () => initialTemplateDraft?.template.proactivePosture ?? 'on_demand',
   );
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string>(() => {
+    if (initialTemplateDraft?.workspacePath !== undefined) {
+      return initialTemplateDraft.workspacePath
+        ? matchWorkspaceForPlace(initialTemplateDraft.workspacePath, workspaces)?.id ||
+            workspaces[0]?.id ||
+            ''
+        : '__home__';
+    }
+    if (workspaceId && workspaces.some((w) => w.id === workspaceId)) return workspaceId;
+    return workspaces[0]?.id ?? '';
+  });
   const [effort, setEffort] = useState<string | null>(null);
   const [liveModels, setLiveModels] = useState<ModelOption[]>([]);
   const [modelsNote, setModelsNote] = useState<string | null>(null);
@@ -114,8 +134,10 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
   const [avatar, setAvatar] = useState<AvatarChoice | null>(null);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [stage, setStage] = useState<DraftStage | null>(null);
-  const [createMode, setCreateMode] = useState<'gallery' | 'custom'>(() =>
+  const [stage, setStage] = useState<DraftStage | null>(() =>
+    !initialTemplateDraft && initialMode === 'ai' ? { kind: 'idle', seed: '' } : null,
+  );
+  const [createMode, setCreateMode] = useState<'gallery' | 'ai' | 'custom'>(() =>
     initialTemplateDraft ? 'custom' : initialMode,
   );
   const [catalogTemplates, setCatalogTemplates] = useState<AgentTemplateCatalogItem[]>(
@@ -135,7 +157,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
   const agentsRef = useRef(agents);
   agentsRef.current = agents;
   const prevDraftRef = useRef<CustomizeTemplatePayload | null | undefined>(initialTemplateDraft);
-  const prevModeRef = useRef<'gallery' | 'custom'>(initialMode);
+  const prevModeRef = useRef<'gallery' | 'ai' | 'custom'>(initialMode);
 
   useEffect(() => {
     if (
@@ -152,9 +174,20 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
       setEngine(initialTemplateDraft.engine);
       setDefaultMode(initialTemplateDraft.template.defaultMode ?? 'fullAccess');
       setProactivePosture(initialTemplateDraft.template.proactivePosture ?? 'on_demand');
+      if (initialTemplateDraft.workspacePath !== undefined) {
+        setSelectedWorkspaceId(
+          initialTemplateDraft.workspacePath
+            ? matchWorkspaceForPlace(initialTemplateDraft.workspacePath, workspaces)?.id ||
+                workspaces[0]?.id ||
+                ''
+            : '__home__'
+        );
+      }
       setError(null);
+      setStage(null);
       setCreateMode('custom');
     } else {
+      setStage(initialMode === 'ai' ? { kind: 'idle', seed: '' } : null);
       setCreateMode(initialMode);
     }
   }, [initialTemplateDraft, initialMode]);
@@ -300,6 +333,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
         templateId: submission.template.id,
         customName: submission.customName,
         engine: submission.engine,
+        ...(submission.workspacePath !== undefined ? { workspacePath: submission.workspacePath } : {}),
         enabledSkillIds: submission.enabledSkillIds,
         enabledRoutineIds: submission.enabledRoutineIds,
         activateRoutinesOnInstall: submission.activateRoutinesOnInstall,
@@ -326,9 +360,23 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
     setEngine(payload.engine);
     setDefaultMode(payload.template.defaultMode ?? 'fullAccess');
     setProactivePosture(payload.template.proactivePosture ?? 'on_demand');
+    if (payload.workspacePath !== undefined) {
+      setSelectedWorkspaceId(
+        payload.workspacePath
+          ? matchWorkspaceForPlace(payload.workspacePath, workspaces)?.id || workspaces[0]?.id || ''
+          : '__home__'
+      );
+    }
     setError(null);
     setCreateMode('custom');
   };
+
+  const selectedPlaceEntries = useMemo(() => {
+    if (!selectedWorkspaceId || selectedWorkspaceId === '__home__') return [];
+    const matched = workspaces.find((w) => w.id === selectedWorkspaceId);
+    const entry = workspacePathValue(matched);
+    return entry ? [entry] : [];
+  }, [selectedWorkspaceId, workspaces]);
 
   const handleCreate = async () => {
     if (!canSubmit) return;
@@ -345,6 +393,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
         defaultMode,
         effort,
         proactivePosture,
+        ...(selectedPlaceEntries.length > 0 ? { placeDisplayNames: selectedPlaceEntries } : {}),
         confirmedByBuilder: true,
       });
       onCreated(created);
@@ -457,6 +506,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
         defaultMode,
         effort,
         proactivePosture,
+        ...(selectedPlaceEntries.length > 0 ? { placeDisplayNames: selectedPlaceEntries } : {}),
         confirmedByBuilder: true,
       });
       stageRef.current = null;
@@ -513,7 +563,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
     <section aria-labelledby="agent-editor-title" className="pane agent-editor">
       <header className="pane-titlebar pane-titlebar--large">
         <span aria-hidden="true" className="pane-titlebar__icon">
-          {stage ? <SparklesIcon size={14} /> : <UserRoundPlusIcon size={14} />}
+          {createMode === 'ai' || stage ? <SparklesIcon size={14} /> : <UserRoundPlusIcon size={14} />}
         </span>
         <span className="pane-titlebar__copy">
           <strong id="agent-editor-title">
@@ -539,7 +589,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
         </button>
       </header>
 
-      {stage === null ? (
+      {stage === null || stage.kind === 'idle' || stage.kind === 'error' ? (
         <>
           <div className="agent-editor__mode-bar">
             <div className="agent-editor__mode-tabs" role="tablist" aria-label={t('createModeAria')}>
@@ -551,10 +601,29 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
                 disabled={creating || galleryInstalling}
                 onClick={() => {
                   setError(null);
+                  setStage(null);
                   setCreateMode('gallery');
                 }}
               >
                 {t('createModeGallery')}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={createMode === 'ai'}
+                className={`agent-editor__mode-tab${createMode === 'ai' ? ' agent-editor__mode-tab--active' : ''}`}
+                disabled={creating || galleryInstalling}
+                onClick={() => {
+                  setError(null);
+                  setCreateMode('ai');
+                  setStage((prev) =>
+                    prev && (prev.kind === 'idle' || prev.kind === 'error')
+                      ? prev
+                      : { kind: 'idle', seed: purpose },
+                  );
+                }}
+              >
+                {t('createModeAi')}
               </button>
               <button
                 type="button"
@@ -564,6 +633,7 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
                 disabled={creating || galleryInstalling}
                 onClick={() => {
                   setError(null);
+                  setStage(null);
                   setCreateMode('custom');
                 }}
               >
@@ -575,13 +645,51 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
           {createMode === 'gallery' ? (
             <AgentTemplatesGallery
               templates={catalogTemplates}
+              workspaces={workspaces}
+              workspaceId={workspaceId}
               installing={galleryInstalling}
               error={error}
               onInstallTemplate={(submission) => void handleInstallGalleryTemplate(submission)}
               onCustomizeInEditor={handleCustomizeTemplateInEditor}
               onSelectBlankAgent={() => {
                 setError(null);
+                setStage(null);
                 setCreateMode('custom');
+              }}
+            />
+          ) : createMode === 'ai' ? (
+            <AgentDraftStagePanel
+              stage={stage ?? { kind: 'idle', seed: purpose }}
+              engine={engine}
+              workspaces={workspaces}
+              selectedWorkspaceId={selectedWorkspaceId}
+              onSelectWorkspaceId={setSelectedWorkspaceId}
+              error={error}
+              onStartDraft={handleStartDraft}
+              onCancelDraft={handleCancelDraft}
+              onAbandonReady={handleAbandonReady}
+              onAcceptReady={handleAcceptReady}
+              onRetryCleanup={handleRetryCleanup}
+              onBackToDetails={() => {
+                setStage(null);
+                setCreateMode('custom');
+              }}
+              onUpdateDraftName={(draftName) => {
+                setStage((prev) =>
+                  prev?.kind === 'ready'
+                    ? { ...prev, draft: { ...prev.draft, name: draftName } }
+                    : prev,
+                );
+              }}
+              onUpdateDraftBrief={(draftBrief) => {
+                setStage((prev) =>
+                  prev?.kind === 'ready'
+                    ? { ...prev, draft: { ...prev.draft, brief: draftBrief } }
+                    : prev,
+                );
+              }}
+              onSelectPresetForDraft={(preset) => {
+                setEngine(preset.engine);
               }}
             />
           ) : (
@@ -607,26 +715,6 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
         >
           <div className="agent-editor__scroll">
             <div className="agent-editor__fields">
-              <button
-                type="button"
-                className="ai-create-row"
-                disabled={creating}
-                onClick={() => {
-                  setError(null);
-                  setStage({ kind: 'idle', seed: purpose });
-                }}
-                title={t('createAiRowTitle')}
-              >
-                <span aria-hidden="true" className="ai-create-row__icon">
-                  <SparklesIcon size={12} strokeWidth={2.25} />
-                </span>
-                <span className="ai-create-row__copy">
-                  <strong>{t('createWithAiTitle')}</strong>
-                  <small>{t('createAiRowSubtitle')}</small>
-                </span>
-                <AudioLinesIcon size={13} className="ai-create-row__wave" />
-              </button>
-
               <div className="form-field">
                 <label htmlFor="agent-name">{t('createNameLabel')}</label>
                 <input
@@ -749,6 +837,29 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
                 />
               </div>
 
+              {workspaces.length > 0 && (
+                <div className="form-field">
+                  <label>{t('galleryProjectLabel')}</label>
+                  <SelectMenu
+                    variant="field"
+                    label={t('galleryProjectLabel')}
+                    value={selectedWorkspaceId || '__home__'}
+                    triggerLabel={
+                      selectedWorkspaceId === '__home__' || !selectedWorkspaceId
+                        ? t('galleryProjectHomeOnly')
+                        : workspaceLabel(workspaces.find((w) => w.id === selectedWorkspaceId)) ||
+                          selectedWorkspaceId
+                    }
+                    disabled={creating}
+                    rows={[
+                      ...workspaceSelectRows(workspaces),
+                      { id: '__home__', title: t('galleryProjectHomeOnly') },
+                    ]}
+                    onSelect={(id) => setSelectedWorkspaceId(id)}
+                  />
+                </div>
+              )}
+
               <fieldset className="form-field">
                 <legend>{t('createProactivePostureLegend')}</legend>
                 <div
@@ -848,21 +959,6 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
               {t('cancel')}
             </button>
             <button
-              type="button"
-              className="secondary-button action-button--row agent-editor__ai"
-              disabled={creating}
-              onClick={() => {
-                setError(null);
-                setStage({ kind: 'idle', seed: purpose });
-              }}
-              title={t('createAiRowTitle')}
-            >
-              <span aria-hidden="true" className="action-button__icon">
-                <SparklesIcon strokeWidth={2.25} />
-              </span>
-              {t('createWithAiTitle')}
-            </button>
-            <button
               type="submit"
               className="primary-button action-button--row agent-editor__create"
               disabled={!canSubmit}
@@ -878,13 +974,19 @@ export const AgentCreatePane: React.FC<AgentCreatePaneProps> = ({
         <AgentDraftStagePanel
           stage={stage}
           engine={engine}
+          workspaces={workspaces}
+          selectedWorkspaceId={selectedWorkspaceId}
+          onSelectWorkspaceId={setSelectedWorkspaceId}
           error={error}
           onStartDraft={handleStartDraft}
           onCancelDraft={handleCancelDraft}
           onAbandonReady={handleAbandonReady}
           onAcceptReady={handleAcceptReady}
           onRetryCleanup={handleRetryCleanup}
-          onBackToDetails={() => setStage(null)}
+          onBackToDetails={() => {
+            setStage(null);
+            setCreateMode('custom');
+          }}
           onUpdateDraftName={(draftName) => {
             if (stage.kind === 'ready') {
               setStage({

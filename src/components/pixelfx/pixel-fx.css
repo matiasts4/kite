@@ -1,0 +1,272 @@
+/* ==========================================================================
+   Kite PixelFX — GPU-Composited 12-fps Sprite-Strip Player & Character Acting
+   Zero JS rAF loops · Zero Canvas putImageData · Zero WebGL contexts
+   ========================================================================== */
+
+.kite-pxfx {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: var(--px-size, 96px);
+  height: var(--px-size, 96px);
+  transform: translate(-50%, -50%);
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  contain: layout paint style;
+}
+
+.kite-pxfx--back {
+  z-index: 1;
+}
+
+.kite-pxfx--front {
+  z-index: 3;
+}
+
+.kite-pxfx__strip {
+  display: block;
+  width: calc(var(--px-frames, 16) * 100%);
+  max-width: none;
+  height: 100%;
+  object-fit: fill;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  will-change: transform;
+  transform: translate3d(0, 0, 0);
+}
+
+.kite-pxfx--playing .kite-pxfx__strip {
+  animation: kite-pxfx-strip var(--px-dur, 1333ms) steps(var(--px-frames, 16), end)
+    var(--px-iter, infinite);
+}
+
+.kite-pxfx--oneshot.kite-pxfx--playing .kite-pxfx__strip {
+  animation-fill-mode: forwards;
+}
+
+.kite-pxfx--static .kite-pxfx__strip {
+  animation: none;
+  transform: translate3d(var(--px-static-shift, 0%), 0, 0);
+}
+
+@keyframes kite-pxfx-strip {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-100%, 0, 0);
+  }
+}
+
+/* ==========================================================================
+   PixelFX Character Stage (Depth-Layered: Back FX -> Acting Sprite -> Front FX)
+   ========================================================================== */
+
+.kite-pxstage {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--px-stage-size, 112px);
+  height: var(--px-stage-size, 112px);
+  isolation: isolate;
+  flex: none;
+}
+
+.kite-pxstage--interactive {
+  cursor: pointer;
+}
+
+.kite-pxstage__actor {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 8%;
+  transform-origin: 50% 82%;
+  will-change: transform;
+}
+
+.kite-pxstage--v2 .kite-pxstage__actor {
+  margin-top: 2%;
+}
+
+.kite-pxchar-v2 {
+  display: block;
+  width: var(--px-size, 72px);
+  height: var(--px-size, 72px);
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  contain: layout paint style;
+  filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.45));
+}
+
+.kite-pxstage__sprite {
+  display: block;
+  width: var(--px-actor-size, 56px);
+  height: var(--px-actor-size, 56px);
+  object-fit: contain;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.45));
+}
+
+/* 12-fps Acting Choreography (compositor-only transform/opacity) */
+.kite-pxstage--acting-working .kite-pxstage__actor {
+  animation: kite-pxact-breathe 1.5s steps(4, end) infinite;
+}
+
+.kite-pxstage--acting-thinking .kite-pxstage__actor {
+  animation: kite-pxact-float 1.5s steps(6, end) infinite;
+}
+
+.kite-pxstage--acting-speaking .kite-pxstage__actor {
+  transform: scale(var(--px-voice-scale, 1));
+  animation: kite-pxact-speak 0.66s steps(4, end) infinite;
+}
+
+.kite-pxstage--acting-alert .kite-pxstage__actor {
+  animation: kite-pxact-hop 1.33s steps(4, end) infinite;
+}
+
+.kite-pxstage--acting-done .kite-pxstage__actor {
+  animation: kite-pxact-celebrate 0.72s steps(5, end) 1;
+}
+
+.kite-pxstage--acting-glitch .kite-pxstage__actor {
+  animation: kite-pxact-glitch 1.33s steps(2, end) infinite;
+}
+
+.kite-pxstage--acting-warp .kite-pxstage__actor {
+  animation: kite-pxact-warp 0.85s steps(6, end) 1;
+}
+
+.kite-pxstage--acting-retired .kite-pxstage__actor {
+  opacity: 0.48;
+  filter: grayscale(0.85);
+}
+
+.kite-pxstage--eco .kite-pxstage__actor {
+  animation-duration: 2.4s;
+}
+
+.kite-pxstage--reduced .kite-pxstage__actor {
+  animation: none;
+}
+
+/* Argos circular stage housing for orb parity */
+.kite-pxstage--orb {
+  border-radius: var(--pill-radius, 9999px);
+  background: radial-gradient(
+    circle at 50% 45%,
+    var(--surface-panel-elevated, var(--bg-panel)),
+    var(--bg-canvas)
+  );
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-md);
+}
+
+@keyframes kite-pxact-breathe {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1, 1);
+  }
+  50% {
+    transform: translate3d(0, -1.5px, 0) scale(0.985, 1.025);
+  }
+}
+
+@keyframes kite-pxact-float {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -3px, 0);
+  }
+}
+
+@keyframes kite-pxact-speak {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(var(--px-voice-scale, 1));
+  }
+  50% {
+    transform: translate3d(0, -2px, 0) scale(calc(var(--px-voice-scale, 1) * 1.035));
+  }
+}
+
+@keyframes kite-pxact-hop {
+  0%, 72%, 100% {
+    transform: translate3d(0, 0, 0) scale(1, 1);
+  }
+  12% {
+    transform: translate3d(0, 1.5px, 0) scale(1.06, 0.93);
+  }
+  30% {
+    transform: translate3d(0, -5px, 0) scale(0.95, 1.07);
+  }
+  48% {
+    transform: translate3d(0, 1px, 0) scale(1.04, 0.96);
+  }
+}
+
+@keyframes kite-pxact-celebrate {
+  0% {
+    transform: translate3d(0, 2px, 0) scale(1.08, 0.9);
+  }
+  35% {
+    transform: translate3d(0, -7px, 0) scale(0.94, 1.08);
+  }
+  70% {
+    transform: translate3d(0, 1px, 0) scale(1.04, 0.96);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1, 1);
+  }
+}
+
+@keyframes kite-pxact-glitch {
+  0%, 62%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  12% {
+    transform: translate3d(-2px, 0, 0);
+  }
+  18% {
+    transform: translate3d(2px, -1px, 0);
+  }
+  74% {
+    transform: translate3d(-1.5px, 1px, 0);
+  }
+}
+
+@keyframes kite-pxact-warp {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.78, 1.25);
+  }
+  45% {
+    opacity: 0.72;
+    transform: translate3d(0, -3px, 0) scale(0.94, 1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1, 1);
+  }
+}
+
+/* Global battery / window-minimized / reduced-motion pauses (0 GPU wakeups) */
+html[data-window-state='minimized'] .kite-pxfx__strip,
+html[data-window-state='minimized'] .kite-pxstage__actor,
+html[data-motion='reduce'] .kite-pxfx__strip,
+html[data-motion='reduce'] .kite-pxstage__actor {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kite-pxfx__strip,
+  .kite-pxstage__actor {
+    animation: none !important;
+  }
+}

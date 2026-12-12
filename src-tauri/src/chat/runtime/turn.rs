@@ -489,53 +489,68 @@ pub(crate) fn pump_persistent_session_with_permit(
                 let has_async_subagent = crate::chat::subagents::has_active_child_subagent(&thread_id);
                 let stalled_long_enough =
                     last_stdout_event.elapsed() >= super::antigravity_fallback::STALL_PROBE_DELAY;
+                // Legacy `agy --output-format stream-json` emits `step_update.step_index`, which
+                // floors fallback projection cleanly. Live ACP (`agy acp --stdio`) does not emit
+                // step indices, so polling transcript catchup while stdout is still active races
+                // ahead of stdout and duplicates tool/subagent cards (`t_*` + `call_*`).
+                let has_stream_json_steps = last_stdout_step_index.is_some();
+                let should_poll_transcript_catchup = stalled_long_enough
+                    || (has_stream_json_steps
+                        && (has_in_flight_bg_cmd
+                            || has_async_subagent
+                            || fallback.has_open_async_work()));
                 if is_ag_driver
-                    && (stalled_long_enough
-                        || has_in_flight_bg_cmd
-                        || has_async_subagent
-                        || fallback.has_open_async_work())
+                    && (should_poll_transcript_catchup || has_async_subagent)
                     && last_transcript_probe.elapsed() >= super::antigravity_fallback::STALL_PROBE_INTERVAL
                 {
                     last_transcript_probe = Instant::now();
                     let prev_open_async = fallback.has_open_async_work();
                     let mut projected_updates = false;
                     if let Some(ref cid) = observed_conversation_id {
-                        let poll_res = super::antigravity_fallback::poll_transcript_catchup_for_session(
-                            &thread_id,
-                            &run_id,
-                            &assistant_id,
-                            cid,
-                            turn_started_at_ms,
-                            last_stdout_step_index,
-                            &mut fallback,
-                            false,
-                        );
-                        projected_updates = poll_res.projected_updates;
-                        if poll_res.projected_updates {
-                            last_progress = Instant::now();
-                            if quiet_noted {
-                                prune_quiet_turn_note(&thread_id, Some(&run_id));
-                                quiet_noted = false;
-                            }
-                        }
-                        if stalled_long_enough {
-                            if let Some((ok, err_msg)) = fallback.ready_to_settle(
-                                &poll_res.verdict,
-                                Instant::now(),
-                                last_stdout_event.elapsed(),
-                            ) {
-                                super::antigravity_fallback::reconcile_subagents_with_session(
-                                    &thread_id,
-                                    &run_id,
-                                    cid,
-                                );
-                                prune_quiet_turn_note(&thread_id, Some(&run_id));
-                                if let Ok(mut manager) = session_manager().lock() {
-                                    let _ = manager.stop(&thread_id);
+                        if should_poll_transcript_catchup {
+                            let poll_res = super::antigravity_fallback::poll_transcript_catchup_for_session(
+                                &thread_id,
+                                &run_id,
+                                &assistant_id,
+                                cid,
+                                turn_started_at_ms,
+                                last_stdout_step_index,
+                                &mut fallback,
+                                false,
+                            );
+                            projected_updates = poll_res.projected_updates;
+                            if poll_res.projected_updates {
+                                last_progress = Instant::now();
+                                if quiet_noted {
+                                    prune_quiet_turn_note(&thread_id, Some(&run_id));
+                                    quiet_noted = false;
                                 }
-                                settle_persistent_turn_outcome(&thread_id, &run_id, ok, &err_msg);
-                                return;
                             }
+                            if stalled_long_enough {
+                                if let Some((ok, err_msg)) = fallback.ready_to_settle(
+                                    &poll_res.verdict,
+                                    Instant::now(),
+                                    last_stdout_event.elapsed(),
+                                ) {
+                                    super::antigravity_fallback::reconcile_subagents_with_session(
+                                        &thread_id,
+                                        &run_id,
+                                        cid,
+                                    );
+                                    prune_quiet_turn_note(&thread_id, Some(&run_id));
+                                    if let Ok(mut manager) = session_manager().lock() {
+                                        let _ = manager.stop(&thread_id);
+                                    }
+                                    settle_persistent_turn_outcome(&thread_id, &run_id, ok, &err_msg);
+                                    return;
+                                }
+                            }
+                        } else if has_async_subagent {
+                            super::antigravity_fallback::reconcile_subagents_with_session(
+                                &thread_id,
+                                &run_id,
+                                cid,
+                            );
                         }
                     }
                     let curr_open_async = fallback.has_open_async_work();
@@ -782,10 +797,14 @@ pub(crate) fn resolve_antigravity_poll_outcome_in_dir(
                         .and_then(|t| t.get("items").and_then(Value::as_array))
                         .map(|items| {
                             items.iter().any(|it| {
-                                it.get("text")
-                                    .and_then(Value::as_str)
-                                    .and_then(super::antigravity_fallback::extract_background_task_id)
-                                    .is_some()
+                                it.get("status").and_then(Value::as_str) == Some("running")
+                                    && it
+                                        .get("text")
+                                        .and_then(Value::as_str)
+                                        .and_then(
+                                            super::antigravity_fallback::extract_background_task_id,
+                                        )
+                                        .is_some()
                             })
                         })
                 })
@@ -1144,6 +1163,7 @@ fn start_turn_with_display_prompt_inner(
         live.runs.insert(run_id.clone(), run);
     }
     crate::dispatch_wire::on_thread_started(thread_id);
+    crate::background_tasks::on_thread_state_changed(thread_id);
     launch_provider(thread_id.to_string(), run_id.clone(), &thread, &provider_prompt, binding);
     json!({
         "schemaVersion": 1,
@@ -1706,13 +1726,18 @@ pub fn assemble_thread_context(thread: &Value, current_prompt: &str) -> String {
     } else {
         planned_window_start
     };
-    let dropped_items: Vec<&Value> = if window_start > 0 && window_start < past_items.len() {
-        let dropped = past_items[..window_start].to_vec();
+    let mut preserved_pinned_items: Vec<&Value> = Vec::new();
+    let mut dropped_items: Vec<&Value> = Vec::new();
+    if window_start > 0 && window_start < past_items.len() {
+        for item in &past_items[..window_start] {
+            if item.get("pinned").and_then(Value::as_bool) == Some(true) {
+                preserved_pinned_items.push(*item);
+            } else {
+                dropped_items.push(*item);
+            }
+        }
         past_items = past_items[window_start..].to_vec();
-        dropped
-    } else {
-        Vec::new()
-    };
+    }
 
     let mut cold_superseded_indices = std::collections::HashSet::new();
     if is_browser_thread && is_cold_cache {
@@ -1750,132 +1775,337 @@ pub fn assemble_thread_context(thread: &Value, current_prompt: &str) -> String {
             context_buffer.push_str(&trail);
         }
     }
-
-    for (idx, item) in past_items.into_iter().enumerate() {
-        let kind = item.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-        let text = item.get("text").and_then(|v| v.as_str()).unwrap_or("");
-        match kind {
-            "user" => {
-                let atts = item
-                    .get("attachments")
-                    .and_then(|v| v.as_array())
-                    .map(|a| a.as_slice())
-                    .unwrap_or(&[]);
-                let formatted = crate::chat::format_prompt_with_attachments(text.trim(), atts);
-                context_buffer.push_str("\n[User]:\n");
-                context_buffer.push_str(formatted.trim());
+    if !dropped_items.is_empty() {
+        if let Some(rolling) =
+            build_rolling_thread_summary_cached(session_id, &dropped_items, is_browser_thread)
+        {
+            context_buffer.push('\n');
+            context_buffer.push_str(&rolling);
+            if !rolling.ends_with('\n') {
                 context_buffer.push('\n');
             }
-            "assistant" => {
-                context_buffer.push_str("\n[Assistant]:\n");
-                let trimmed = text.trim();
-                if trimmed.chars().count() > 4000 || trimmed.len() > 1200 {
-                    if let Some(compressed) = compress_thread_segment_cached(
-                        ctx_engine.as_deref(),
-                        trimmed,
-                        4000,
-                        session_id,
-                        agent_name,
-                        provider_name,
-                        model_name,
-                    ) {
-                        context_buffer.push_str(&compressed);
-                        context_buffer.push('\n');
-                    } else {
-                        let clipped: String = trimmed.chars().take(4000).collect();
-                        context_buffer.push_str(&clipped);
-                        context_buffer.push_str("\n... [output truncated for brevity] ...\n");
-                    }
-                } else {
-                    context_buffer.push_str(trimmed);
-                    context_buffer.push('\n');
-                }
-            }
-            "tool" => {
-                let tool_name = item
-                    .get("toolName")
-                    .or_else(|| item.get("title"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("tool");
-                let status = item
-                    .get("status")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("completed");
-                context_buffer.push_str(&format!("\n[Tool Call: {} ({})]\n", tool_name, status));
-                let trimmed = text.trim();
-                if cold_superseded_indices.contains(&idx) {
-                    let collapsed = collapse_superseded_browser_snapshot(
-                        ctx_engine.as_deref(),
-                        trimmed,
-                        session_id,
-                        agent_name,
-                        provider_name,
-                        model_name,
-                    );
-                    context_buffer.push_str(&collapsed);
-                    context_buffer.push('\n');
-                } else if !is_browser_tool_item(&item)
-                    && (trimmed.chars().count() > 600
-                        || trimmed.len() > 800
-                        || (looks_like_json_payload(trimmed) && trimmed.len() > 400))
-                {
-                    if let Some(filtered) = filter_non_browser_tool_payload_cached(
-                        ctx_engine.as_deref(),
-                        &item,
-                        tool_name,
-                        trimmed,
-                        session_id,
-                        agent_name,
-                        provider_name,
-                        model_name,
-                    ) {
-                        context_buffer.push_str(&filtered);
-                        context_buffer.push('\n');
-                    } else if trimmed.chars().count() > 1500 || trimmed.len() > 900 {
-                        let clipped: String = trimmed.chars().take(1500).collect();
-                        let total_chars = trimmed.chars().count();
-                        context_buffer.push_str(&clipped);
-                        context_buffer.push_str(&format!(
-                            "\n... [clipped {} characters] ...\n",
-                            total_chars.saturating_sub(1500)
-                        ));
-                    } else {
-                        context_buffer.push_str(trimmed);
-                        context_buffer.push('\n');
-                    }
-                } else if trimmed.chars().count() > 1500 || trimmed.len() > 900 {
-                    if let Some(compressed) = compress_thread_segment_cached(
-                        ctx_engine.as_deref(),
-                        trimmed,
-                        1500,
-                        session_id,
-                        agent_name,
-                        provider_name,
-                        model_name,
-                    ) {
-                        context_buffer.push_str(&compressed);
-                        context_buffer.push('\n');
-                    } else {
-                        let clipped: String = trimmed.chars().take(1500).collect();
-                        let total_chars = trimmed.chars().count();
-                        context_buffer.push_str(&clipped);
-                        context_buffer.push_str(&format!(
-                            "\n... [clipped {} characters] ...\n",
-                            total_chars.saturating_sub(1500)
-                        ));
-                    }
-                } else {
-                    context_buffer.push_str(trimmed);
-                    context_buffer.push('\n');
-                }
-            }
-            _ => {}
         }
+    }
+    if !preserved_pinned_items.is_empty() {
+        context_buffer.push_str("\n[Pinned Earlier Context]\n");
+        for item in preserved_pinned_items {
+            append_thread_history_item(
+                &mut context_buffer,
+                item,
+                false,
+                ctx_engine.as_deref(),
+                session_id,
+                agent_name,
+                provider_name,
+                model_name,
+            );
+        }
+    }
+
+    for (idx, item) in past_items.into_iter().enumerate() {
+        append_thread_history_item(
+            &mut context_buffer,
+            item,
+            cold_superseded_indices.contains(&idx),
+            ctx_engine.as_deref(),
+            session_id,
+            agent_name,
+            provider_name,
+            model_name,
+        );
     }
 
     context_buffer.push_str("\n--- Current Request ---\n");
     context_buffer.push_str(current_prompt);
     context_buffer
+}
+
+const ROLLING_SUMMARY_HEADER: &str = "## Rolling Thread Summary (Compacted Earlier Turns)";
+const ROLLING_SUMMARY_MAX_CHARS: usize = 2_400;
+const ROLLING_SUMMARY_CACHE_CAPACITY: usize = 128;
+
+#[derive(Default)]
+struct RollingSummaryCache {
+    order: std::collections::VecDeque<(String, usize)>,
+    entries: std::collections::HashMap<(String, usize), (String, String)>,
+}
+
+fn rolling_summary_cache() -> &'static std::sync::Mutex<RollingSummaryCache> {
+    static CELL: std::sync::OnceLock<std::sync::Mutex<RollingSummaryCache>> =
+        std::sync::OnceLock::new();
+    CELL.get_or_init(|| std::sync::Mutex::new(RollingSummaryCache::default()))
+}
+
+fn format_rolling_summary_line(item: &Value, is_browser_thread: bool) -> Option<String> {
+    let kind = item.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+    let text = item.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
+    match kind {
+        "user" => {
+            if text.is_empty() {
+                return None;
+            }
+            let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let clipped: String = collapsed.chars().take(160).collect();
+            Some(format!("- User: {clipped}"))
+        }
+        "assistant" => {
+            if text.is_empty() {
+                return None;
+            }
+            let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let clipped: String = collapsed.chars().take(200).collect();
+            Some(format!("- Assistant: {clipped}"))
+        }
+        "tool" => {
+            if is_browser_thread && is_browser_tool_item(item) {
+                return None;
+            }
+            let tool_name = item
+                .get("toolName")
+                .or_else(|| item.get("title"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("tool");
+            let status = item
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("completed");
+            let first_line = text
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("");
+            let clipped: String = first_line.chars().take(100).collect();
+            if clipped.is_empty() {
+                Some(format!("- Tool {tool_name} ({status})"))
+            } else {
+                Some(format!("- Tool {tool_name} ({status}): {clipped}"))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn build_rolling_thread_summary_cached(
+    session_id: &str,
+    dropped_items: &[&Value],
+    is_browser_thread: bool,
+) -> Option<String> {
+    if dropped_items.is_empty() {
+        return None;
+    }
+    let dropped_count = dropped_items.len();
+    let cache_key = (session_id.to_string(), dropped_count);
+
+    let mut digest_src = String::new();
+    let mut lines: Vec<String> = Vec::new();
+    for item in dropped_items {
+        let id = item.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let kind = item.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+        let text = item.get("text").and_then(|v| v.as_str()).unwrap_or("");
+        digest_src.push_str(id);
+        digest_src.push('|');
+        digest_src.push_str(kind);
+        digest_src.push('|');
+        digest_src.push_str(text);
+        digest_src.push('\n');
+        if let Some(line) = format_rolling_summary_line(item, is_browser_thread) {
+            lines.push(line);
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+
+    let content_digest = kite_ctx::sha256_hex(&digest_src);
+    if let Ok(mut guard) = rolling_summary_cache().lock() {
+        if let Some((cached_digest, cached_summary)) = guard.entries.get(&cache_key).cloned() {
+            if cached_digest == content_digest {
+                if let Some(pos) = guard.order.iter().position(|k| k == &cache_key) {
+                    guard.order.remove(pos);
+                }
+                guard.order.push_back(cache_key);
+                return Some(cached_summary);
+            }
+        }
+    }
+
+    let prefix = format!(
+        "{ROLLING_SUMMARY_HEADER}\nCompacted {} earlier item(s):\n",
+        lines.len()
+    );
+    let body = lines.join("\n");
+    let mut rendered = format!("{prefix}{body}");
+    if rendered.chars().count() > ROLLING_SUMMARY_MAX_CHARS {
+        let prefix_chars = prefix.chars().count();
+        let budget = ROLLING_SUMMARY_MAX_CHARS.saturating_sub(prefix_chars);
+        let folded_body = if budget > 32 {
+            let candidate = kite_ctx::truncate_utf8_head_tail(
+                &body,
+                budget,
+                kite_ctx::GENERAL_HEAD_RATIO,
+                None,
+            );
+            if candidate.chars().count() <= budget {
+                candidate
+            } else {
+                candidate.chars().take(budget).collect()
+            }
+        } else {
+            body.chars().take(budget).collect()
+        };
+        rendered = format!("{prefix}{folded_body}");
+        if rendered.chars().count() > ROLLING_SUMMARY_MAX_CHARS {
+            rendered = rendered.chars().take(ROLLING_SUMMARY_MAX_CHARS).collect();
+        }
+    }
+
+    if let Ok(mut guard) = rolling_summary_cache().lock() {
+        if let Some(pos) = guard.order.iter().position(|k| k == &cache_key) {
+            guard.order.remove(pos);
+        } else if guard.order.len() >= ROLLING_SUMMARY_CACHE_CAPACITY {
+            if let Some(oldest) = guard.order.pop_front() {
+                guard.entries.remove(&oldest);
+            }
+        }
+        guard.order.push_back(cache_key.clone());
+        guard
+            .entries
+            .insert(cache_key, (content_digest, rendered.clone()));
+    }
+
+    Some(rendered)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_thread_history_item(
+    context_buffer: &mut String,
+    item: &Value,
+    is_cold_superseded: bool,
+    ctx_engine: Option<&kite_ctx::ContextEngine>,
+    session_id: &str,
+    agent_name: &str,
+    provider_name: &str,
+    model_name: &str,
+) {
+    let kind = item.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+    let text = item.get("text").and_then(|v| v.as_str()).unwrap_or("");
+    match kind {
+        "user" => {
+            let atts = item
+                .get("attachments")
+                .and_then(|v| v.as_array())
+                .map(|a| a.as_slice())
+                .unwrap_or(&[]);
+            let formatted = crate::chat::format_prompt_with_attachments(text.trim(), atts);
+            context_buffer.push_str("\n[User]:\n");
+            context_buffer.push_str(formatted.trim());
+            context_buffer.push('\n');
+        }
+        "assistant" => {
+            context_buffer.push_str("\n[Assistant]:\n");
+            let trimmed = text.trim();
+            if trimmed.chars().count() > 4000 || trimmed.len() > 1200 {
+                if let Some(compressed) = compress_thread_segment_cached(
+                    ctx_engine,
+                    trimmed,
+                    4000,
+                    session_id,
+                    agent_name,
+                    provider_name,
+                    model_name,
+                ) {
+                    context_buffer.push_str(&compressed);
+                    context_buffer.push('\n');
+                } else {
+                    let clipped: String = trimmed.chars().take(4000).collect();
+                    context_buffer.push_str(&clipped);
+                    context_buffer.push_str("\n... [output truncated for brevity] ...\n");
+                }
+            } else {
+                context_buffer.push_str(trimmed);
+                context_buffer.push('\n');
+            }
+        }
+        "tool" => {
+            let tool_name = item
+                .get("toolName")
+                .or_else(|| item.get("title"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("tool");
+            let status = item
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("completed");
+            context_buffer.push_str(&format!("\n[Tool Call: {} ({})]\n", tool_name, status));
+            let trimmed = text.trim();
+            if is_cold_superseded {
+                let collapsed = collapse_superseded_browser_snapshot(
+                    ctx_engine,
+                    trimmed,
+                    session_id,
+                    agent_name,
+                    provider_name,
+                    model_name,
+                );
+                context_buffer.push_str(&collapsed);
+                context_buffer.push('\n');
+            } else if !is_browser_tool_item(item)
+                && (trimmed.chars().count() > 600
+                    || trimmed.len() > 800
+                    || (looks_like_json_payload(trimmed) && trimmed.len() > 400))
+            {
+                if let Some(filtered) = filter_non_browser_tool_payload_cached(
+                    ctx_engine,
+                    item,
+                    tool_name,
+                    trimmed,
+                    session_id,
+                    agent_name,
+                    provider_name,
+                    model_name,
+                ) {
+                    context_buffer.push_str(&filtered);
+                    context_buffer.push('\n');
+                } else if trimmed.chars().count() > 1500 || trimmed.len() > 900 {
+                    let clipped: String = trimmed.chars().take(1500).collect();
+                    let total_chars = trimmed.chars().count();
+                    context_buffer.push_str(&clipped);
+                    context_buffer.push_str(&format!(
+                        "\n... [clipped {} characters] ...\n",
+                        total_chars.saturating_sub(1500)
+                    ));
+                } else {
+                    context_buffer.push_str(trimmed);
+                    context_buffer.push('\n');
+                }
+            } else if trimmed.chars().count() > 1500 || trimmed.len() > 900 {
+                if let Some(compressed) = compress_thread_segment_cached(
+                    ctx_engine,
+                    trimmed,
+                    1500,
+                    session_id,
+                    agent_name,
+                    provider_name,
+                    model_name,
+                ) {
+                    context_buffer.push_str(&compressed);
+                    context_buffer.push('\n');
+                } else {
+                    let clipped: String = trimmed.chars().take(1500).collect();
+                    let total_chars = trimmed.chars().count();
+                    context_buffer.push_str(&clipped);
+                    context_buffer.push_str(&format!(
+                        "\n... [clipped {} characters] ...\n",
+                        total_chars.saturating_sub(1500)
+                    ));
+                }
+            } else {
+                context_buffer.push_str(trimmed);
+                context_buffer.push('\n');
+            }
+        }
+        _ => {}
+    }
 }
 
 fn strip_swarm_command_prefix(text: &str) -> &str {
@@ -2589,5 +2819,103 @@ mod turn_pump_tests {
             append_active_subagents_context(&swarm_only, "Continue task"),
             "Continue task"
         );
+    }
+
+    #[test]
+    fn assemble_thread_context_preserves_pinned_items_and_builds_bounded_rolling_summary() {
+        let sid = format!("rolling-pin-{}", Uuid::new_v4().simple());
+        let mut items: Vec<Value> = Vec::new();
+        for idx in 0..12 {
+            let pinned_user = idx == 0;
+            let pinned_asst = idx == 1;
+            let u_text = if pinned_user {
+                "PINNED_ARCHITECTURE_DECISION_ALPHA".to_string()
+            } else {
+                format!("Earlier user prompt {idx}: {}", "detail ".repeat(24))
+            };
+            let a_text = if pinned_asst {
+                "PINNED_ASSISTANT_CONSTRAINT_BETA".to_string()
+            } else {
+                format!("Earlier assistant response {idx}: {}", "analysis ".repeat(24))
+            };
+            items.push(json!({
+                "id": format!("u-{idx}"),
+                "kind": "user",
+                "text": u_text,
+                "pinned": pinned_user,
+            }));
+            items.push(json!({
+                "id": format!("a-{idx}"),
+                "kind": "assistant",
+                "text": a_text,
+                "pinned": pinned_asst,
+            }));
+        }
+
+        let thread = json!({
+            "id": sid,
+            "provider": "antigravity",
+            "model": "gemini-4-hydrogen",
+            "idleSecs": 4000,
+            "items": items.clone(),
+        });
+
+        let assembled = assemble_thread_context(&thread, "Latest follow-up");
+        assert!(
+            assembled.contains("PINNED_ARCHITECTURE_DECISION_ALPHA"),
+            "pinned early user message must survive window trimming"
+        );
+        assert!(
+            assembled.contains("PINNED_ASSISTANT_CONSTRAINT_BETA"),
+            "pinned early assistant message must survive window trimming"
+        );
+        assert!(
+            assembled.contains(ROLLING_SUMMARY_HEADER),
+            "non-pinned dropped items must produce rolling thread summary"
+        );
+        assert!(
+            assembled.contains("Earlier user prompt 11"),
+            "recent window tail must remain intact"
+        );
+
+        let (_, after_header) = assembled
+            .split_once(ROLLING_SUMMARY_HEADER)
+            .expect("rolling summary header present");
+        let rolling_block = after_header
+            .split("\n[Pinned Earlier Context]")
+            .next()
+            .unwrap_or(after_header)
+            .trim_end();
+        let full_rolling_chars =
+            ROLLING_SUMMARY_HEADER.chars().count() + rolling_block.chars().count();
+        assert!(
+            full_rolling_chars <= ROLLING_SUMMARY_MAX_CHARS,
+            "rolling summary must stay <= 2400 chars (got {full_rolling_chars})"
+        );
+
+        // Direct unit check on rolling summary cache & hard 2_400 char cap
+        let long_dropped: Vec<Value> = (0..30)
+            .map(|i| {
+                json!({
+                    "id": format!("drop-{i}"),
+                    "kind": if i % 2 == 0 { "user" } else { "assistant" },
+                    "text": format!("Compacted segment {i}: {}", "payload ".repeat(30)),
+                })
+            })
+            .collect();
+        let dropped_refs: Vec<&Value> = long_dropped.iter().collect();
+        let s1 = build_rolling_thread_summary_cached(&sid, &dropped_refs, false)
+            .expect("non-empty rolling summary");
+        assert!(s1.starts_with(ROLLING_SUMMARY_HEADER));
+        assert!(
+            s1.chars().count() <= ROLLING_SUMMARY_MAX_CHARS,
+            "summary exceeded 2400 chars: {}",
+            s1.chars().count()
+        );
+        assert!(s1.contains("Compacted segment 0"));
+
+        let s2 = build_rolling_thread_summary_cached(&sid, &dropped_refs, false)
+            .expect("cached rolling summary hit");
+        assert_eq!(s1, s2);
     }
 }

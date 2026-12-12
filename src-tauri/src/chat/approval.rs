@@ -1,8 +1,9 @@
 //! Approval settlement mapping and approval normalization structures.
 //!
-//! The approval vocabulary is `allowOnce`, `allowForSession`, `alwaysAllow`,
-//! `deny`, and `denyAndStop`. [`map_approval`] reads a provider settlement frame and
-//! returns the canonical decision or an explicit [`ApprovalMapping::Unsupported`].
+//! The approval vocabulary is `allowOnce`, `allowForSession`,
+//! `allowRiskyCommandsForSession`, `alwaysAllow`, `deny`, and `denyAndStop`.
+//! [`map_approval`] reads a provider settlement frame and returns the canonical
+//! decision or an explicit [`ApprovalMapping::Unsupported`].
 //! It is pure: it owns no state and performs no I/O, so an unknown or
 //! already-settled request cannot mutate a thread through this module.
 
@@ -102,6 +103,9 @@ pub fn parse_decision(token: &str) -> Option<ApprovalDecision> {
         "allowforsession" | "acceptforsession" | "allowalways" => {
             Some(ApprovalDecision::AllowForSession)
         }
+        "allowriskycommandsforsession" | "allowallriskycommands" | "allowallcommands" => {
+            Some(ApprovalDecision::AllowRiskyCommandsForSession)
+        }
         "alwaysallow" => Some(ApprovalDecision::AlwaysAllow),
         "deny" | "reject" | "rejected" | "rejectonce" | "decline" | "declined" => {
             Some(ApprovalDecision::Deny)
@@ -117,6 +121,7 @@ pub fn decision_from_token(provider: &str, token: &str) -> Option<ApprovalDecisi
     match normalized.as_str() {
         "allowonce" => Some(ApprovalDecision::AllowOnce),
         "allowforsession" => Some(ApprovalDecision::AllowForSession),
+        "allowriskycommandsforsession" => Some(ApprovalDecision::AllowRiskyCommandsForSession),
         "alwaysallow" => Some(ApprovalDecision::AlwaysAllow),
         "deny" => Some(ApprovalDecision::Deny),
         "denyandstop" => Some(ApprovalDecision::DenyAndStop),

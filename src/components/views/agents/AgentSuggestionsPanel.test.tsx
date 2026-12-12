@@ -81,7 +81,7 @@ describe('AgentSuggestionsPanel (S3)', () => {
     });
   });
 
-  it('renders pending suggestions with Why and Link and starts chat on accept', async () => {
+  it('renders pending suggestions with plain summary without raw local path clutter and starts chat on accept', async () => {
     const onStartInChat = vi.fn();
     render(<AgentSuggestionsPanel agentId="agent-1" onStartInChat={onStartInChat} />);
 
@@ -90,7 +90,8 @@ describe('AgentSuggestionsPanel (S3)', () => {
       expect(
         screen.getByText('Precheck exit non-zero path had no regression assertion.'),
       ).toBeInTheDocument();
-      expect(screen.getByText('src-tauri/src/routines.rs')).toBeInTheDocument();
+      // Raw local file paths stay inside Detail View instead of cluttering the summary card
+      expect(screen.queryByText('src-tauri/src/routines.rs')).not.toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'Start in chat' }));
@@ -102,6 +103,67 @@ describe('AgentSuggestionsPanel (S3)', () => {
       });
       expect(onStartInChat).toHaveBeenCalledTimes(1);
       expect(screen.getByText('No pending suggestions')).toBeInTheDocument();
+    });
+  });
+
+  it('prefers simplified behavior summary on the card face, shows high-impact pill, and forwards technicalDetails to campaign', async () => {
+    mockInvokeCommand.mockImplementation(async (cmd: string) => {
+      if (cmd === 'list_agent_suggestions') {
+        return {
+          agentId: 'agent-1',
+          suggestions: [
+            {
+              id: 'sug-beh-1',
+              agentId: 'agent-1',
+              title: 'Mejorar precisión del motor de contexto',
+              summary: 'Las sesiones largas conservan mejor el contexto relevante sin ruido.',
+              why: 'Fallback rationale',
+              technicalDetails: 'Tune kite-ctx recall weights in src-tauri/crates/kite-ctx/src/crusher.rs.',
+              ask: 'Implement recall tuning and regression tests in kite-ctx.',
+              impact: 'high',
+              link: 'src-tauri/crates/kite-ctx/src/crusher.rs',
+              workspaceId: 'ws-1',
+              status: 'pending',
+              createdAtUnixMs: Date.now() - 60_000,
+            },
+          ],
+          dismissedTitles: [],
+          pendingCount: 1,
+        };
+      }
+      if (cmd === 'list_agent_campaigns') {
+        return { campaigns: [{ id: 'camp-evo', status: 'idle' }] };
+      }
+      if (cmd === 'upsert_campaign_focus') {
+        return { campaign: { id: 'camp-evo' } };
+      }
+      return null;
+    });
+
+    render(<AgentSuggestionsPanel agentId="agent-1" />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('suggestion-impact-high')).toHaveTextContent('High impact');
+      expect(screen.getByTestId('suggestion-summary-sug-beh-1')).toHaveTextContent(
+        'Las sesiones largas conservan mejor el contexto relevante sin ruido.',
+      );
+    });
+
+    // Technical internals and file paths must NOT pollute the scanning card
+    expect(screen.queryByText(/crusher\.rs/)).not.toBeInTheDocument();
+
+    // Forwarding to Evolution Campaign still carries the full technical details
+    fireEvent.click(screen.getByTestId('suggestion-to-campaign-sug-beh-1'));
+    await waitFor(() => {
+      expect(mockInvokeCommand).toHaveBeenCalledWith('upsert_campaign_focus', {
+        campaignId: 'camp-evo',
+        focus: {
+          title: 'Mejorar precisión del motor de contexto',
+          goal: 'Tune kite-ctx recall weights in src-tauri/crates/kite-ctx/src/crusher.rs.',
+          oddFilters: [],
+          scopePaths: [],
+        },
+      });
     });
   });
 
@@ -359,5 +421,85 @@ describe('AgentSuggestionsPanel (S3)', () => {
     expect(screen.getByRole('button', { name: /Clear dismissed memory/i })).toHaveTextContent(
       'Clear dismissed memory (1)',
     );
+  });
+
+  it('queues a pending suggestion into an active campaign focus or creates a new campaign (S4)', async () => {
+    const campaignEvents: Array<{ agentId?: string }> = [];
+    const onCampaignsChanged = (ev: Event) => {
+      campaignEvents.push((ev as CustomEvent<{ agentId?: string }>).detail);
+    };
+    window.addEventListener('kite:agent-campaigns-changed', onCampaignsChanged);
+
+    let campaignsList: Array<{ id: string; status: string }> = [{ id: 'camp-active', status: 'idle' }];
+    mockInvokeCommand.mockImplementation(async (cmd: string) => {
+      if (cmd === 'list_agent_suggestions') {
+        return {
+          agentId: 'agent-1',
+          suggestions: [
+            {
+              id: 'sug-1',
+              agentId: 'agent-1',
+              title: 'Add unit tests for precheck skips',
+              why: 'Precheck exit non-zero path had no regression assertion.',
+              ask: 'Add Rust unit tests verifying skipped run creation.',
+              workspaceId: 'ws-1',
+              status: 'pending',
+              createdAtUnixMs: Date.now() - 120_000,
+            },
+          ],
+          dismissedTitles: [],
+          pendingCount: 1,
+        };
+      }
+      if (cmd === 'list_agent_campaigns') {
+        return { campaigns: campaignsList };
+      }
+      if (cmd === 'upsert_campaign_focus') {
+        return { campaign: { id: 'camp-active' } };
+      }
+      if (cmd === 'save_agent_campaign') {
+        return { campaign: { id: 'camp-created' } };
+      }
+      return null;
+    });
+
+    try {
+      render(<AgentSuggestionsPanel agentId="agent-1" />);
+      await waitFor(() => {
+        expect(screen.getByTestId('suggestion-to-campaign-sug-1')).toHaveTextContent('To campaign');
+      });
+
+      fireEvent.click(screen.getByTestId('suggestion-to-campaign-sug-1'));
+      await waitFor(() => {
+        expect(mockInvokeCommand).toHaveBeenCalledWith('upsert_campaign_focus', {
+          campaignId: 'camp-active',
+          focus: {
+            title: 'Add unit tests for precheck skips',
+            goal: 'Precheck exit non-zero path had no regression assertion.',
+            oddFilters: [],
+            scopePaths: [],
+          },
+        });
+        expect(screen.getByTestId('suggestion-to-campaign-sug-1')).toHaveTextContent('In campaign');
+      });
+
+      campaignsList = [];
+      fireEvent.click(screen.getByTestId('suggestion-to-campaign-sug-1'));
+      await waitFor(() => {
+        expect(mockInvokeCommand).toHaveBeenCalledWith('save_agent_campaign', {
+          campaign: {
+            name: 'Add unit tests for precheck skips',
+            goal: 'Precheck exit non-zero path had no regression assertion.',
+            agentId: 'agent-1',
+            workspaceId: 'ws-1',
+            executionMode: 'autonomous',
+            debateMode: 'adaptive',
+          },
+        });
+      });
+      expect(campaignEvents).toEqual([{ agentId: 'agent-1' }, { agentId: 'agent-1' }]);
+    } finally {
+      window.removeEventListener('kite:agent-campaigns-changed', onCampaignsChanged);
+    }
   });
 });

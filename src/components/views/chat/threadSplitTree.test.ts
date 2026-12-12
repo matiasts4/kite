@@ -8,6 +8,7 @@ import {
   findLeafById,
   findLeafByThreadId,
   getAllThreadLeaves,
+  getRightmostTopLeafId,
   getThreadIdsInTree,
   moveThreadLeafToZone,
   removeThreadLeaf,
@@ -185,5 +186,21 @@ describe('threadSplitTree', () => {
     const replaceDrop = moveThreadLeafToZone(topDrop!.root, 't4', 'leaf-1', 'replace');
     expect(replaceDrop).not.toBeNull();
     expect(getThreadIdsInTree(replaceDrop!.root)).toEqual(['t2', 't3', 't4']);
+  });
+
+  it('identifies the top-right leaf for placing a single side-panel toggle across splits', () => {
+    const l1 = createThreadLeaf('t1', 'leaf-1');
+    expect(getRightmostTopLeafId(l1)).toBe('leaf-1');
+
+    const vSplit = splitThreadLeaf(l1, 'leaf-1', 't2', 'vertical', 'after', 'leaf-2');
+    expect(getRightmostTopLeafId(vSplit?.root)).toBe('leaf-2');
+
+    // Splitting horizontally (top/bottom) under the right column keeps the top leaf of that column
+    const hvSplit = splitThreadLeaf(vSplit!.root, 'leaf-2', 't3', 'horizontal', 'after', 'leaf-3');
+    expect(getRightmostTopLeafId(hvSplit?.root)).toBe('leaf-2');
+
+    // Pure horizontal top-bottom split uses the top pane
+    const hSplit = splitThreadLeaf(l1, 'leaf-1', 't2', 'horizontal', 'after', 'leaf-2');
+    expect(getRightmostTopLeafId(hSplit?.root)).toBe('leaf-1');
   });
 });

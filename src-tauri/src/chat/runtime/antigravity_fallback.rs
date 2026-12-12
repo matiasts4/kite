@@ -84,6 +84,7 @@ pub struct TranscriptCatchupState {
     pub projected_planner_steps: HashSet<i64>,
     pub emitted_running_tool_steps: HashSet<i64>,
     pub completed_generic_steps: HashSet<i64>,
+    pub superseded_tool_steps: HashSet<i64>,
     pub projected_misc_steps: HashSet<i64>,
     pub settled_task_ids: HashSet<String>,
     pub pending_tool_map: HashMap<i64, (String, TranscriptToolCall)>,
@@ -1325,17 +1326,50 @@ pub fn analyze_turn_verdict(
     .verdict
 }
 
-fn normalize_fallback_command(raw: &str) -> String {
-    raw.replace("kite ctx exec --", " ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+#[derive(Clone, Debug)]
+struct LiveAcpToolRef {
+    id: String,
+    tool_name: String,
+    file_path: Option<String>,
+    command: Option<String>,
+    is_subagent: bool,
+    subagent_role: Option<String>,
+    subagent_prompt: Option<String>,
 }
 
-fn collect_turn_acp_tools(
-    thread_id: &str,
-    turn_started_at_ms: i64,
-) -> Vec<(String, Option<String>, Option<String>)> {
+fn unwrap_transcript_mcp_args(args: &Value) -> Value {
+    let inner = args.get("Arguments").or_else(|| args.get("arguments"));
+    match inner {
+        Some(Value::String(s)) => serde_json::from_str::<Value>(s.trim()).unwrap_or_else(|_| args.clone()),
+        Some(other) if !other.is_null() => other.clone(),
+        _ => args.clone(),
+    }
+}
+
+fn extract_transcript_subagent_role_prompt(tc: &TranscriptToolCall) -> (Option<String>, Option<String>) {
+    let args = unwrap_transcript_mcp_args(&tc.args);
+    let pick = |keys: &[&str]| -> Option<String> {
+        for k in keys {
+            if let Some(s) = args
+                .get(*k)
+                .or_else(|| tc.args.get(*k))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(s.to_string());
+            }
+        }
+        None
+    };
+    let role = pick(&["role", "Role"])
+        .filter(|r| !r.eq_ignore_ascii_case("subagent"))
+        .map(|r| r.to_ascii_lowercase());
+    let prompt = pick(&["task", "Task", "prompt", "Prompt", "brief", "Brief"]);
+    (role, prompt)
+}
+
+fn collect_turn_acp_tools(thread_id: &str, turn_started_at_ms: i64) -> Vec<LiveAcpToolRef> {
     let Ok(items) = threads().lock() else {
         return Vec::new();
     };
@@ -1362,68 +1396,207 @@ fn collect_turn_acp_tools(
             if created_ms + 5_000 < turn_started_at_ms {
                 return None;
             }
-            let tool_name = it
-                .get("toolName")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| crate::acp::strip_mcp_prefix(s, it).1)
-                .or_else(|| {
-                    it.get("title")
-                        .and_then(Value::as_str)
-                        .and_then(crate::chat::normalize::normalize_acp_tool_name)
-                        .map(|s| crate::acp::strip_mcp_prefix(&s, it).1)
-                })
-                .unwrap_or_default()
-                .trim()
-                .to_string();
+            let (_, resolved_name) = crate::chat::subagents::resolve_item_clean_tool_name(it);
+            let tool_name = resolved_name.trim().to_string();
             let file_path = it
                 .get("filePath")
+                .and_then(Value::as_str)
+                .map(crate::chat::subagents::normalize_tool_match_path)
+                .filter(|s| !s.is_empty());
+            let command = it
+                .get("command")
+                .and_then(Value::as_str)
+                .map(crate::chat::subagents::normalize_tool_match_command)
+                .filter(|s| !s.is_empty());
+            let is_subagent = it.get("toolKind").and_then(Value::as_str) == Some("subagent")
+                || it.get("subagentMeta").is_some()
+                || crate::acp::is_subagent_tool_name(&tool_name)
+                || crate::chat::subagents::is_invoke_subagent_tool_name(&tool_name);
+            let subagent_role = it
+                .pointer("/subagentMeta/role")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("subagent"))
+                .map(|s| s.to_ascii_lowercase());
+            let subagent_prompt = it
+                .pointer("/subagentMeta/prompt")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
-            let cmd = it
-                .get("command")
-                .and_then(Value::as_str)
-                .map(normalize_fallback_command)
-                .filter(|s| !s.is_empty());
-            Some((tool_name, file_path, cmd))
+            Some(LiveAcpToolRef {
+                id: id.to_string(),
+                tool_name,
+                file_path,
+                command,
+                is_subagent,
+                subagent_role,
+                subagent_prompt,
+            })
         })
         .collect()
 }
 
-fn has_live_acp_tool_match(
-    live_acp_tools: &[(String, Option<String>, Option<String>)],
+fn find_live_acp_tool_match_idx(
+    live_acp_tools: &[LiveAcpToolRef],
+    used: &mut HashSet<usize>,
     tc: &TranscriptToolCall,
-) -> bool {
+) -> Option<usize> {
     if live_acp_tools.is_empty() {
-        return false;
+        return None;
     }
-    let (_kind, _srv, _title, cmd, path, _, _) =
+    let (tool_kind, _srv, _title, cmd, path, _, _) =
         crate::acp::classify_tool_metadata(&tc.name, &tc.args);
     let norm_cmd = cmd
         .as_deref()
-        .map(normalize_fallback_command)
+        .map(crate::chat::subagents::normalize_tool_match_command)
         .filter(|s| !s.is_empty());
     let norm_path = path
         .as_deref()
-        .map(str::trim)
+        .map(crate::chat::subagents::normalize_tool_match_path)
         .filter(|s| !s.is_empty());
     let tc_clean = crate::acp::strip_mcp_prefix(&tc.name, &tc.args).1;
-    live_acp_tools.iter().any(|(item_name, item_path, item_cmd)| {
-        if let (Some(c), Some(ic)) = (norm_cmd.as_ref(), item_cmd.as_ref()) {
-            return ic == c;
+    let is_subagent_tc = tool_kind == "subagent"
+        || crate::acp::is_subagent_tool_name(&tc_clean)
+        || crate::chat::subagents::is_invoke_subagent_tool_name(&tc_clean);
+
+    let matched_idx = if is_subagent_tc {
+        let (tc_role, tc_prompt) = extract_transcript_subagent_role_prompt(tc);
+        // Prefer exact prompt match first, then role match, then any unused non-conflicting subagent call.
+        let by_prompt = tc_prompt.as_deref().and_then(|p| {
+            live_acp_tools.iter().enumerate().find_map(|(i, item)| {
+                (!used.contains(&i)
+                    && item.is_subagent
+                    && item.subagent_prompt.as_deref() == Some(p))
+                .then_some(i)
+            })
+        });
+        let by_role = by_prompt.or_else(|| {
+            tc_role.as_deref().and_then(|r| {
+                live_acp_tools.iter().enumerate().find_map(|(i, item)| {
+                    if used.contains(&i) || !item.is_subagent {
+                        return None;
+                    }
+                    let prompts_conflict = tc_prompt.is_some()
+                        && item.subagent_prompt.is_some()
+                        && tc_prompt != item.subagent_prompt;
+                    (!prompts_conflict && item.subagent_role.as_deref() == Some(r)).then_some(i)
+                })
+            })
+        });
+        by_role.or_else(|| {
+            live_acp_tools.iter().enumerate().find_map(|(i, item)| {
+                if used.contains(&i) || !item.is_subagent {
+                    return None;
+                }
+                let prompts_conflict = tc_prompt.is_some()
+                    && item.subagent_prompt.is_some()
+                    && tc_prompt != item.subagent_prompt;
+                let roles_conflict = tc_role.is_some()
+                    && item.subagent_role.is_some()
+                    && tc_role != item.subagent_role;
+                (!prompts_conflict && !roles_conflict).then_some(i)
+            })
+        })
+    } else if let Some(ref c) = norm_cmd {
+        live_acp_tools.iter().enumerate().find_map(|(i, item)| {
+            (!used.contains(&i) && item.command.as_deref() == Some(c.as_str())).then_some(i)
+        })
+    } else if let Some(ref p) = norm_path {
+        live_acp_tools.iter().enumerate().find_map(|(i, item)| {
+            if used.contains(&i) || item.file_path.as_deref() != Some(p.as_str()) {
+                return None;
+            }
+            let compatible_name = tc_clean.is_empty()
+                || item.tool_name.is_empty()
+                || item.tool_name.eq_ignore_ascii_case(&tc_clean);
+            compatible_name.then_some(i)
+        })
+    } else if !tc_clean.is_empty() && !tc_clean.eq_ignore_ascii_case("call_mcp_tool") {
+        live_acp_tools.iter().enumerate().find_map(|(i, item)| {
+            if used.contains(&i)
+                || item.is_subagent
+                || item.command.is_some()
+                || item.file_path.is_some()
+            {
+                return None;
+            }
+            (!item.tool_name.is_empty()
+                && !item.tool_name.eq_ignore_ascii_case("call_mcp_tool")
+                && item.tool_name.eq_ignore_ascii_case(&tc_clean))
+            .then_some(i)
+        })
+    } else {
+        None
+    };
+
+    if let Some(idx) = matched_idx {
+        used.insert(idx);
+    }
+    matched_idx
+}
+
+fn supersede_fallback_tool_item(
+    thread_id: &str,
+    run_id: &str,
+    fallback_id: &str,
+    live_call_id: &str,
+) -> bool {
+    let updated_live_item: Option<Value> = {
+        let Ok(mut all_threads) = threads().lock() else {
+            return false;
+        };
+        let Some(thread) = all_threads
+            .iter_mut()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))
+        else {
+            return false;
+        };
+        let removed_and_live = if let Some(items) = thread.get_mut("items").and_then(Value::as_array_mut) {
+            let fb_pos = items
+                .iter()
+                .position(|it| it.get("id").and_then(Value::as_str) == Some(fallback_id));
+            let live_pos = items
+                .iter()
+                .position(|it| it.get("id").and_then(Value::as_str) == Some(live_call_id));
+            if let (Some(fb_idx), Some(live_idx)) = (fb_pos, live_pos) {
+                let fb_clone = items[fb_idx].clone();
+                crate::chat::subagents::fold_superseded_fallback_into_live_item(
+                    &fb_clone,
+                    &mut items[live_idx],
+                );
+                let live_clone = items[live_idx].clone();
+                items.remove(fb_idx);
+                Some(live_clone)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(live_clone) = removed_and_live {
+            let mut repointed = HashMap::new();
+            repointed.insert(fallback_id.to_string(), live_call_id.to_string());
+            crate::chat::subagents::repoint_subagent_run_call_ids(thread, &repointed);
+            touch(thread);
+            Some(live_clone)
+        } else {
+            None
         }
-        if let (Some(p), Some(ip)) = (norm_path, item_path.as_deref()) {
-            return ip.eq_ignore_ascii_case(p);
+    };
+
+    let Some(live_item) = updated_live_item else {
+        return false;
+    };
+    if let Ok(mut live) = live_turns().lock() {
+        if let Some(run) = live.runs.get_mut(run_id) {
+            append_event(run, json!({ "kind": "remove", "itemId": fallback_id }), true);
+            append_event(run, json!({ "kind": "upsert", "item": live_item }), true);
         }
-        !tc_clean.is_empty()
-            && !item_name.is_empty()
-            && item_name.eq_ignore_ascii_case(&tc_clean)
-            && norm_cmd.is_none()
-            && norm_path.is_none()
-    })
+    }
+    live_cv().notify_all();
+    persist_async();
+    true
 }
 
 fn record_tool_step(
@@ -1826,15 +1999,24 @@ pub fn poll_transcript_catchup_in_dir(
     let mut projected = false;
     let mut saw_system_or_subagent = false;
     let live_acp_tools = collect_turn_acp_tools(thread_id, turn_started_at_ms);
+    let mut used_acp_indices: HashSet<usize> = HashSet::new();
+    let mut superseded_steps: Vec<(i64, String, String)> = Vec::new();
 
     for step in turn_slice {
         if step.step_type == "PLANNER_RESPONSE" && !step.tool_calls.is_empty() {
             for (idx, tc) in step.tool_calls.iter().enumerate() {
-                if has_live_acp_tool_match(&live_acp_tools, tc) {
-                    continue;
-                }
                 let expected_step = step.step_index + 1 + idx as i64;
                 let tool_id = format!("t_{run_id}_{expected_step}");
+                if let Some(match_idx) =
+                    find_live_acp_tool_match_idx(&live_acp_tools, &mut used_acp_indices, tc)
+                {
+                    superseded_steps.push((
+                        expected_step,
+                        tool_id,
+                        live_acp_tools[match_idx].id.clone(),
+                    ));
+                    continue;
+                }
                 state
                     .pending_tool_map
                     .entry(expected_step)
@@ -1842,9 +2024,29 @@ pub fn poll_transcript_catchup_in_dir(
             }
         }
     }
-    state
+    let extra_superseded: Vec<(i64, String, String)> = state
         .pending_tool_map
-        .retain(|_, (_, tc)| !has_live_acp_tool_match(&live_acp_tools, tc));
+        .iter()
+        .filter_map(|(&step_idx, (tool_id, tc))| {
+            find_live_acp_tool_match_idx(&live_acp_tools, &mut used_acp_indices, tc)
+                .map(|match_idx| (step_idx, tool_id.clone(), live_acp_tools[match_idx].id.clone()))
+        })
+        .collect();
+    superseded_steps.extend(extra_superseded);
+    for (expected_step, fallback_id, live_call_id) in superseded_steps {
+        state.pending_tool_map.remove(&expected_step);
+        state
+            .pending_bg_task_tools
+            .retain(|_, (step_idx, _, _)| *step_idx != expected_step);
+        state.completed_generic_steps.insert(expected_step);
+        let was_emitted = state.emitted_running_tool_steps.remove(&expected_step);
+        let first_supersede = state.superseded_tool_steps.insert(expected_step);
+        if (was_emitted || first_supersede)
+            && supersede_fallback_tool_item(thread_id, run_id, &fallback_id, &live_call_id)
+        {
+            projected = true;
+        }
+    }
 
     for step in turn_slice {
         if step.step_type == "GENERIC" && !state.completed_generic_steps.contains(&step.step_index) {
@@ -4816,5 +5018,253 @@ mod tests {
         assert!(notice.contains("call:default_api:call_mcp_tool"), "{notice}");
         assert!(notice.contains("Retries remaining: 3"), "{notice}");
         assert!(!notice.contains("fetch_quota"), "{notice}");
+    }
+
+    #[test]
+    fn fallback_skips_mcp_and_subagent_acp_calls_and_supersedes_earlier_twins() {
+        let uid = uuid::Uuid::new_v4().simple().to_string();
+        let tid = format!("fb-mcp-twin-t-{uid}");
+        let rid = format!("fb-mcp-twin-r-{uid}");
+        let asst_id = format!("fb-mcp-twin-a-{uid}");
+        let dir = std::env::temp_dir().join(format!("kite-agy-fb-mcp-twin-{uid}"));
+        fs::create_dir_all(&dir).unwrap();
+        let _guard = CleanupGuard {
+            tid: tid.clone(),
+            rid: rid.clone(),
+            dir: dir.clone(),
+        };
+
+        let turn_start_ms = now_ms();
+        threads().lock().unwrap().push(json!({
+            "id": tid,
+            "status": "running",
+            "title": "MCP Twin Dedup Test",
+            "provider": "antigravity",
+            "subagentRuns": [{
+                "subagentId": "25f7e582-d919-4392-b51b-a9aaf4b3df03",
+                "childThreadId": "25f7e582-d919-4392-b51b-a9aaf4b3df03",
+                "parentThreadId": tid,
+                "parentToolCallId": format!("t_{rid}_11"),
+                "role": "sentinel",
+                "status": "running",
+                "stepCount": 5,
+                "items": []
+            }],
+            "items": [
+                { "id": "u1", "kind": "user", "text": "audit" },
+                // Already-streamed live MCP tool with ACP "MCP Tool <name>" title
+                {
+                    "id": "call_17839334224951154135",
+                    "kind": "tool",
+                    "toolKind": "execute",
+                    "toolName": "call_mcp_tool",
+                    "title": "MCP Tool kite_thread",
+                    "status": "completed",
+                    "streaming": false,
+                    "createdAtUnixMs": turn_start_ms + 100
+                },
+                // Already-streamed write_file with Windows path separator vs /C:/... in transcript
+                {
+                    "id": "call_17036784291863242785",
+                    "kind": "tool",
+                    "toolKind": "fileChange",
+                    "toolName": "write_file",
+                    "title": "File /C:/repo/src/main.rs",
+                    "filePath": "C:\\repo\\src\\main.rs",
+                    "status": "completed",
+                    "streaming": false,
+                    "createdAtUnixMs": turn_start_ms + 200
+                }
+            ]
+        }));
+        live_turns().lock().unwrap().runs.insert(
+            rid.clone(),
+            TurnRun {
+                revision: "rev-mcp-twin".into(),
+                events: Vec::new(),
+                next_sequence: 0,
+                assistant_id: asst_id.clone(),
+                assistant_text: String::new(),
+                child: None,
+                stdin: None,
+                closing: false,
+                finished: false,
+                started_at_ms: turn_start_ms,
+                finished_at_ms: None,
+                routine_id: None,
+                delivered_through: 0,
+                file_baselines: HashMap::new(),
+            },
+        );
+        live_turns()
+            .lock()
+            .unwrap()
+            .by_thread
+            .insert(tid.clone(), rid.clone());
+
+        // Poll 1: transcript has kite_thread (already live), write_file (already live),
+        // plus manage_task (step 10) and kite_subagent_run (step 11) NOT yet on stdout.
+        let rows_poll1 = [
+            json!({ "step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "audit" }),
+            json!({
+                "step_index": 5,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [
+                    { "name": "call_mcp_tool", "args": { "ServerName": "kite-dispatch_1", "ToolName": "kite_thread", "Arguments": { "action": "read" } } },
+                    { "name": "write_file", "args": { "Path": "/C:/repo/src/main.rs", "Content": "fn main() {}" } }
+                ],
+                "content": ""
+            }),
+            json!({ "step_index": 6, "type": "GENERIC", "status": "DONE", "content": "ok" }),
+            json!({ "step_index": 7, "type": "GENERIC", "status": "DONE", "content": "ok" }),
+            json!({
+                "step_index": 9,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [
+                    { "name": "manage_task", "args": { "Action": "list" } },
+                    { "name": "call_mcp_tool", "args": { "ServerName": "kite-dispatch_1", "ToolName": "kite_subagent_run", "Arguments": { "role": "sentinel", "task": "Audit Wave 2" } } }
+                ],
+                "content": ""
+            }),
+        ];
+        fs::write(
+            dir.join("transcript_full.jsonl"),
+            rows_poll1
+                .iter()
+                .map(|v| v.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n",
+        )
+        .unwrap();
+
+        let mut state = TranscriptCatchupState::default();
+        let _ = poll_transcript_catchup_in_dir(
+            &tid,
+            &rid,
+            &asst_id,
+            None,
+            &dir,
+            turn_start_ms,
+            None,
+            &mut state,
+            true,
+        );
+
+        let tool_ids_after_poll1: Vec<String> = threads()
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == tid)
+            .unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["kind"] == "tool")
+            .filter_map(|i| i["id"].as_str().map(str::to_string))
+            .collect();
+        // Steps 6 & 7 (kite_thread & write_file) MUST NOT be duplicated; only steps 10 & 11 project.
+        assert_eq!(
+            tool_ids_after_poll1,
+            vec![
+                "call_17839334224951154135".to_string(),
+                "call_17036784291863242785".to_string(),
+                format!("t_{rid}_10"),
+                format!("t_{rid}_11"),
+            ]
+        );
+
+        // Now live ACP stdout catches up and emits call_* items for manage_task & kite_subagent_run!
+        {
+            let mut all = threads().lock().unwrap();
+            let thread = all.iter_mut().find(|t| t["id"] == tid).unwrap();
+            let items = thread["items"].as_array_mut().unwrap();
+            items.push(json!({
+                "id": "call_12384989908638356285",
+                "kind": "tool",
+                "toolKind": "other",
+                "toolName": "manage_task",
+                "title": "Run manage_task",
+                "status": "completed",
+                "streaming": false,
+                "createdAtUnixMs": turn_start_ms + 900
+            }));
+            items.push(json!({
+                "id": "call_12384989908638358512",
+                "kind": "tool",
+                "toolKind": "subagent",
+                "toolName": "call_mcp_tool",
+                "title": "MCP Tool kite_subagent_run",
+                "status": "running",
+                "streaming": true,
+                "createdAtUnixMs": turn_start_ms + 910,
+                "subagentMeta": {
+                    "subagentId": "25f7e582-d919-4392-b51b-a9aaf4b3df03",
+                    "childThreadId": "25f7e582-d919-4392-b51b-a9aaf4b3df03",
+                    "role": "sentinel",
+                    "prompt": "Audit Wave 2",
+                    "status": "running",
+                    "stepCount": 5
+                }
+            }));
+        }
+
+        // Poll 2: fallback must REMOVE earlier t_* twins instead of leaving them orphaned in running!
+        let _ = poll_transcript_catchup_in_dir(
+            &tid,
+            &rid,
+            &asst_id,
+            None,
+            &dir,
+            turn_start_ms,
+            None,
+            &mut state,
+            true,
+        );
+
+        let stored = threads()
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == tid)
+            .cloned()
+            .unwrap();
+        let tool_ids_after_poll2: Vec<&str> = stored["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["kind"] == "tool")
+            .filter_map(|i| i["id"].as_str())
+            .collect();
+        assert_eq!(
+            tool_ids_after_poll2,
+            vec![
+                "call_17839334224951154135",
+                "call_17036784291863242785",
+                "call_12384989908638356285",
+                "call_12384989908638358512",
+            ]
+        );
+        assert_eq!(
+            stored["subagentRuns"][0]["parentToolCallId"],
+            json!("call_12384989908638358512"),
+            "subagentRun parentToolCallId must repoint to live call_* when fallback twin is superseded"
+        );
+
+        let removed_ids: Vec<String> = live_turns()
+            .lock()
+            .unwrap()
+            .runs
+            .get(&rid)
+            .unwrap()
+            .events
+            .iter()
+            .filter(|ev| ev.get("kind").and_then(Value::as_str) == Some("remove"))
+            .filter_map(|ev| ev.get("itemId").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        assert!(removed_ids.contains(&format!("t_{rid}_10")), "{removed_ids:?}");
+        assert!(removed_ids.contains(&format!("t_{rid}_11")), "{removed_ids:?}");
     }
 }

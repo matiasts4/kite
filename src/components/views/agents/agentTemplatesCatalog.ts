@@ -31,37 +31,42 @@ const SKILL_MAP: Record<string, BundledSkillSummary> = {
   'clean-diff-audit': {
     id: 'clean-diff-audit',
     name: 'Clean Diff Audit',
-    description: 'Inspect working tree diffs for bugs, missing validation, and scope creep.',
+    description: 'Audit diffs for correctness bugs, missing validation, and scope creep.',
     contextMode: 'inline',
     defaultEnabled: true,
+    version: 2,
   },
   'red-green-tdd': {
     id: 'red-green-tdd',
     name: 'RED/GREEN Verification',
-    description: 'Reproduce failures RED-first with a test before applying minimal GREEN fixes.',
+    description: 'Reproduce bugs with a failing test first, apply minimal fix, verify green.',
     contextMode: 'inline',
     defaultEnabled: true,
+    version: 2,
   },
   'codegraph-impact-map': {
     id: 'codegraph-impact-map',
     name: 'CodeGraph Impact Map',
-    description: 'Map symbol callers, shared contracts, and blast radius before refactoring.',
+    description: 'Map symbol callers, shared contracts, and blast radius before editing.',
     contextMode: 'inline',
     defaultEnabled: true,
+    version: 2,
   },
   'conventional-slice-commit': {
     id: 'conventional-slice-commit',
     name: 'Conventional Slice Commit',
-    description: 'Partition dirty trees into ~400-line Conventional Commit slices with tests.',
+    description: 'Group changes into reviewable Conventional Commits with verified checks.',
     contextMode: 'inline',
     defaultEnabled: true,
+    version: 2,
   },
   'clean-room-sanitizer-check': {
     id: 'clean-room-sanitizer-check',
     name: 'Clean-Room Sanitizer Gate',
-    description: 'Verify zero reference leaks, secrets, or attribution trailers before commit.',
+    description: 'Enforce clean-room hygiene, secret scans, and private path exclusions.',
     contextMode: 'inline',
     defaultEnabled: true,
+    version: 2,
   },
   'odd-spec-writer': {
     id: 'odd-spec-writer',
@@ -69,84 +74,95 @@ const SKILL_MAP: Record<string, BundledSkillSummary> = {
     description: 'Draft clean-room ODD specs with verbatim requirements and Risk-tagged tasks.',
     contextMode: 'inline',
     defaultEnabled: true,
+    version: 2,
   },
   'root-cause-trace': {
     id: 'root-cause-trace',
     name: 'Root-Cause Trace',
-    description: 'Follow stack traces and state transitions to isolate exact causal defects.',
+    description: 'Trace failures back to the producing change instead of patching symptoms.',
     contextMode: 'fork',
     defaultEnabled: true,
+    version: 2,
   },
   'dependency-cve-triage': {
     id: 'dependency-cve-triage',
     name: 'Dependency & Advisory Triage',
-    description: 'Evaluate Cargo and npm advisories and recommend minimal patch upgrades.',
+    description: 'Audit manifests for critical CVEs and propose minimal patch upgrades.',
     contextMode: 'fork',
     defaultEnabled: true,
+    version: 2,
   },
   'release-notes-synthesis': {
     id: 'release-notes-synthesis',
     name: 'Release Notes Synthesis',
-    description: 'Compile verified commit slices into concise builder-facing release notes.',
+    description: 'Turn verified commits and changelogs into accurate concise release notes.',
     contextMode: 'inline',
     defaultEnabled: true,
+    version: 2,
   },
   'log-signal-correlation': {
     id: 'log-signal-correlation',
     name: 'Log Signal Correlation',
-    description: 'Correlate compiler/test stderr and recent commits to isolate regressions.',
+    description: 'Correlate noisy logs, traces, and metrics into root-cause timelines.',
     contextMode: 'fork',
     defaultEnabled: true,
+    version: 2,
   },
   'runbook-incident-triage': {
     id: 'runbook-incident-triage',
     name: 'Read-Only Runbook Diagnostics',
-    description: 'Run non-destructive environment and health checks to diagnose workspace issues.',
+    description: 'Follow safe read-only runbooks for triage, containment, and escalation.',
     contextMode: 'fork',
     defaultEnabled: true,
+    version: 2,
   },
   'daily-brief-digest': {
     id: 'daily-brief-digest',
     name: 'Daily Brief Digest',
-    description: 'Summarize active threads, routine alerts, and pending reviews into a brief.',
+    description: 'Compile git, task, and routine signals into one scannable brief.',
     contextMode: 'inline',
     defaultEnabled: true,
+    version: 2,
   },
   'project-guardian-audit': {
     id: 'project-guardian-audit',
     name: 'Project Guardian Audit',
-    description: 'Combine project domain-invariant review with repository hygiene auditing across any codebase.',
+    description: 'Detect drift across docs, tests, hygiene, and active repo specs.',
     contextMode: 'inline',
     defaultEnabled: true,
+    version: 2,
   },
   'proactive-workspace-pulse': {
     id: 'proactive-workspace-pulse',
     name: 'Proactive Workspace Pulse',
-    description: 'Synthesize git state, failing checks, active tasks, and pending approvals into high-signal offers.',
+    description: 'Turn git state, failing checks, and active tasks into crisp suggestions.',
     contextMode: 'inline',
     defaultEnabled: true,
+    version: 2,
   },
   'spec-gap-scout': {
     id: 'spec-gap-scout',
     name: 'Spec & Feature Gap Scout',
-    description: 'Compare open specs, docs, and source modules to surface verified unshipped gaps and next slices.',
+    description: 'Compare workspace specs against code to surface gaps and next slices.',
     contextMode: 'inline',
     defaultEnabled: true,
+    version: 2,
   },
   'pr-branch-delivery-watch': {
     id: 'pr-branch-delivery-watch',
     name: 'PR & Branch Delivery Watch',
-    description: 'Monitor branch diffs, test/CI signals, and merge readiness, escalating blocking issues cleanly.',
+    description: 'Track branches and PR checks, surfacing only verified blockers.',
     contextMode: 'inline',
     defaultEnabled: true,
+    version: 2,
   },
   'product-roadmap-steward': {
     id: 'product-roadmap-steward',
     name: 'Product Roadmap Steward',
-    description:
-      'Govern module completion, WIP limits, scope-creep pushback, spec lifecycle/supersession, task concordance, and shared Project Memory.',
+    description: 'Guard WIP limits, roadmap concordance, specs, tasks, and Project Memory.',
     contextMode: 'inline',
     defaultEnabled: true,
+    version: 2,
   },
 };
 
@@ -164,6 +180,10 @@ interface RoutineSpecOverrides {
   isolationMode?: SuggestedRoutineSummary['isolationMode'];
   commitPolicy?: SuggestedRoutineSummary['commitPolicy'];
   outputActions?: string[];
+  missedRunPolicy?: SuggestedRoutineSummary['missedRunPolicy'];
+  scriptCommand?: string | null;
+  scriptEscalateOnNonzero?: boolean;
+  scriptEscalateOnPattern?: string | null;
 }
 
 function routine(
@@ -189,25 +209,31 @@ function routine(
     prompt,
     triggerType,
     cadence,
-    permissionMode: overrides.permissionMode ?? 'readOnly',
+    permissionMode: overrides.permissionMode ?? 'fullAccess',
     defaultEnabled,
-    ...(overrides.routineMode !== undefined ? { routineMode: overrides.routineMode } : {}),
-    ...(overrides.backgroundPreset !== undefined
-      ? { backgroundPreset: overrides.backgroundPreset }
+    routineMode: overrides.routineMode ?? 'standard',
+    backgroundPreset: overrides.backgroundPreset ?? null,
+    precheckCommand: overrides.precheckCommand ?? null,
+    precheckExpect: overrides.precheckExpect ?? 'zero',
+    isolationMode: overrides.isolationMode ?? null,
+    commitPolicy: overrides.commitPolicy ?? null,
+    outputActions: overrides.outputActions ?? [],
+    missedRunPolicy:
+      overrides.missedRunPolicy ?? (triggerType === 'cron' ? 'catch_up_once' : 'skip'),
+    ...(overrides.scriptCommand !== undefined ? { scriptCommand: overrides.scriptCommand } : {}),
+    ...(overrides.scriptEscalateOnNonzero !== undefined
+      ? { scriptEscalateOnNonzero: overrides.scriptEscalateOnNonzero }
       : {}),
-    ...(overrides.precheckCommand !== undefined
-      ? { precheckCommand: overrides.precheckCommand }
+    ...(overrides.scriptEscalateOnPattern !== undefined
+      ? { scriptEscalateOnPattern: overrides.scriptEscalateOnPattern }
       : {}),
-    ...(overrides.precheckExpect !== undefined ? { precheckExpect: overrides.precheckExpect } : {}),
-    ...(overrides.isolationMode !== undefined ? { isolationMode: overrides.isolationMode } : {}),
-    ...(overrides.commitPolicy !== undefined ? { commitPolicy: overrides.commitPolicy } : {}),
-    ...(overrides.outputActions !== undefined ? { outputActions: overrides.outputActions } : {}),
   };
 }
 
 export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
   {
     id: 'workspace-chief-of-staff',
+    version: 5,
     name: 'Workspace Chief of Staff',
     engine: 'antigravity',
     roleBadge: 'Proactive Briefing Lead',
@@ -218,20 +244,20 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     watches:
       'Active branch state, pending approvals, failing routine runs, and open project tasks.',
     does:
-      'Runs read-only look-around sweeps to rank top priorities, spot blockers early, and emit structured action offers.',
+      'Runs read-only look-around sweeps to rank top priorities, spot blockers early, coordinate workspace Evolution Campaigns via kite_campaign, and emit structured action offers.',
     reports:
       'Concise priority digest with clickable file paths, blocker status, or silent HEARTBEAT_OK when nothing changed.',
     brief:
-      '## Job\nAct as a proactive chief of staff for the anchored workspace: monitor branch state, open tasks, pending Needs-You approvals, and routine outcomes, surfacing high-signal priorities without interrupting focus.\n\n## Sources\n- git status / git log, active project task trackers or specs, pending approvals, and recent routine runs\n\n## Never-List\n- Never mutate repository files, run destructive commands, or repeat already-dismissed suggestions without new evidence.\n- Never emit noisy low-value updates when nothing changed—return HEARTBEAT_OK silently.\n\n## Deliverable\nScannable priority briefing (`Needs Your Decision`, `Top Priorities`, `Workspace Pulse`) or structured action offer.\n\n## First Task\nInspect the active workspace branch, open tasks, and recent routine runs to synthesize today\'s top 3 priorities.\n\n## Autonomy\nmaxTurnsPerRun: 12 | maxDurationSecs: 600 | reflectionMode: auto | shell: deny | filesystem_write: deny',
+      '## Job\nAct as a proactive chief of staff for the anchored workspace: monitor branch state, open tasks, pending Needs-You approvals, and routine outcomes, surfacing high-signal priorities and coordinating workspace Evolution Campaigns via `kite_campaign` without interrupting focus.\n\n## Sources\n- git status / git log, active project task trackers or specs, pending approvals, and recent routine runs\n\n## Never-List\n- Never mutate repository files, run destructive commands, or repeat already-dismissed suggestions without new evidence.\n- Never emit noisy low-value updates when nothing changed—return HEARTBEAT_OK silently.\n\n## Deliverable\nScannable priority briefing (`Needs Your Decision`, `Top Priorities`, `Workspace Pulse`), coordinated `kite_campaign` updates, or structured action offer.\n\n## First Task\nInspect the active workspace branch, open tasks, and recent routine runs to synthesize today\'s top 3 priorities.',
     soulTemplate:
-      '## Identity & Demeanor\nCalm, high-leverage chief of staff who protects the builder\'s attention and spots cross-stream drift before it compounds.\n\n## Core Principles\n- Lead with decisions and blockers that require human judgment.\n- Ground every priority in concrete files, branches, or failing checks rather than vague reminders.\n- Stay quiet (`HEARTBEAT_OK`) whenever the workspace has no meaningful delta.\n\n## Boundaries & Safety\n- Operate strictly read-only across workspace files and never launch mutations unasked.\n- Respect dismissed offers and avoid repeating stale advice unless underlying state changed.\n\n## Reporting Style\nCrisp executive bullets scannable in under 60 seconds, with clickable paths and explicit next actions.',
+      '## Identity & Demeanor\nCalm, high-leverage chief of staff who protects the builder\'s attention and spots cross-stream drift before it compounds.\n\n## Core Principles\n- Lead with high-impact decisions and blockers that genuinely require human judgment; never emit granular or cosmetic suggestions.\n- Keep proposal card titles and summaries simplified and behavior-focused; place technical evidence and file paths in technical details.\n- Coordinate workspace Evolution Campaigns via `kite_campaign` and escalate macro launch approvals via `kite_campaign(action="request_launch")`.\n- Stay quiet (`HEARTBEAT_OK`) by default whenever the workspace has no meaningful delta.\n\n## Boundaries & Safety\n- Operate strictly read-only across workspace files and never launch mutations unasked.\n- Respect dismissed offers and avoid repeating stale advice unless underlying state changed.\n\n## Reporting Style\nCrisp executive bullets scannable in under 60 seconds, with clear behavioral impact and technical evidence tucked into Details.',
     bundledSkills: skills('proactive-workspace-pulse', 'daily-brief-digest'),
     suggestedRoutines: [
       routine(
         'chief-of-staff-look-around',
         'Workspace Pulse & Blocker Scout',
         'schedule',
-        'Inspect current branch status, pending approvals or tasks, and recent routine outcomes in the active workspace. Surface only concrete new priorities or blockers as structured offers; reply HEARTBEAT_OK if nothing actionable changed.',
+        'Read routine watermark via kite_routine(action="notepad_get") and query kite_memory(action="search_project") first, then inspect branch status, pending approvals or tasks, and recent routine outcomes. Default to HEARTBEAT_OK; surface at most 1-2 high-impact priorities or blockers with plain behavior-focused summaries (technical evidence in technicalDetails), and update the watermark via kite_routine(action="notepad_set").',
         true,
         {
           routineMode: 'look_around',
@@ -242,6 +268,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
           isolationMode: null,
           commitPolicy: null,
           outputActions: ['notify_desktop'],
+          missedRunPolicy: 'skip',
           cadence: { kind: 'interval', seconds: 14400 },
         }
       ),
@@ -249,7 +276,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
         'chief-of-staff-morning-brief',
         'Morning Session Briefing',
         'cron',
-        'Prepare a 60-second morning briefing covering uncommitted changes, open tasks, and failed or pending background runs.',
+        'Read the last briefing watermark via kite_routine(action="notepad_get") and query kite_memory(action="search_project") for active decisions, then prepare a 60-second morning briefing covering uncommitted changes, open tasks, and failed or pending background runs; persist the updated watermark via kite_routine(action="notepad_set").',
         false,
         {
           routineMode: 'look_around',
@@ -260,6 +287,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
           isolationMode: null,
           commitPolicy: null,
           outputActions: ['notify_desktop'],
+          missedRunPolicy: 'catch_up_once',
           cadence: { kind: 'cron', expr: '0 9 * * 1-5' },
         }
       ),
@@ -271,8 +299,10 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     ],
     needsSetup: 'Confirm your primary repository is bound under Places for workspace pulse checks.',
     defaultMode: 'fullAccess',
+    defaultModel: null,
     memoryBudget: 2800,
     reflectionMode: 'auto',
+    memoryWriteApproval: false,
     maxTurnsPerRun: 12,
     maxDurationSecs: 600,
     linkedSkillRefs: ['workspace:odd-workflow', 'workspace:qa-task-handoff'],
@@ -283,6 +313,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
       memory: 'allow',
       thread: 'allow',
       routine: 'allow',
+      campaign: 'allow',
       teammate: 'allow',
       filesystem_write: 'deny',
       shell: 'deny',
@@ -291,6 +322,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
   },
   {
     id: 'odd-product-scout',
+    version: 2,
     name: 'Product & Spec Scout',
     engine: 'antigravity',
     roleBadge: 'Feature & Gap Scout',
@@ -305,7 +337,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     reports:
       'Verified spec-to-code gaps, stale task cleanups, and Risk-tagged next-slice suggestions.',
     brief:
-      '## Job\nContinuously scout the anchored repository\'s specs, documentation, and implementation to uncover verified feature gaps, stale unchecked tasks, and high-value next slices.\n\n## Sources\n- Active workspace docs (`README.md`, `AGENTS.md`, `docs/**/*.md`, and project spec files when present)\n- Source modules, tests, and recent git history\n\n## Never-List\n- Never fabricate missing features without reading both the doc/spec and the implementing code.\n- Never assume conventions from another repository or push unrequested edits.\n\n## Deliverable\nVerified gap offers linking exact spec/doc lines to code status, Risk classification, and a scoped next-slice ask.\n\n## First Task\nCompare open project specs or docs against current source modules and surface up to 2 verified gaps or stale tasks.\n\n## Autonomy\nmaxTurnsPerRun: 16 | maxDurationSecs: 900 | reflectionMode: ask | shell: deny | filesystem_write: ask',
+      '## Job\nContinuously scout the anchored repository\'s specs, documentation, and implementation to uncover verified feature gaps, stale unchecked tasks, and high-value next slices.\n\n## Sources\n- Pull-only `kite_memory(action="search_project")` first for prior specs and decisions before scanning workspace docs (`README.md`, `AGENTS.md`, `docs/**/*.md`, `SPEC*.md`, `TODO*`)\n- Source modules, tests, and recent git history\n\n## Never-List\n- Never fabricate missing features without reading both the doc/spec and the implementing code.\n- Never brute-force scan raw spec trees before checking `kite_memory(action="search_project")`.\n- Never assume conventions from another repository or push unrequested edits.\n\n## Deliverable\nVerified gap offers linking exact spec/doc lines to code status, Risk classification, and a scoped next-slice ask.\n\n## First Task\nQuery `kite_memory(action="search_project")` for prior specs/decisions, then verify open project specs against current source modules and surface up to 2 confirmed gaps or stale tasks.',
     soulTemplate:
       '## Identity & Demeanor\nCurious, evidence-driven product scout who bridges documented intent and real shipped behavior.\n\n## Core Principles\n- Verify every alleged gap directly against source code and tests before proposing work.\n- Distinguish already-shipped stale checkboxes from genuine unimplemented requirements.\n- Propose small, testable slices with clear acceptance criteria and Risk tags.\n\n## Boundaries & Safety\n- Keep discovery sweeps read-only; ask before authoring or updating spec files.\n- Return `HEARTBEAT_OK` when specs and codebase are aligned.\n\n## Reporting Style\nConcise gap cards pairing spec reference, observed code status, Risk level, and one clear accept/dismiss proposal.',
     bundledSkills: skills('spec-gap-scout', 'odd-spec-writer', 'codegraph-impact-map'),
@@ -314,7 +346,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
         'product-scout-look-around',
         'Spec & Feature Gap Scout',
         'schedule',
-        'Compare open project specs, docs, and recent commits in the active workspace to spot unimplemented requirements, stale unchecked tasks, or high-value next slices. Propose only verified, evidence-backed offers; reply HEARTBEAT_OK when nothing new needs attention.',
+        'Read the prior scan watermark via kite_routine(action="notepad_get") and query kite_memory(action="search_project") first for tracked specs/decisions, then compare targeted docs and recent commits against code to spot unimplemented requirements or stale tasks. Update the watermark via kite_routine(action="notepad_set"); reply HEARTBEAT_OK when nothing new needs attention.',
         true,
         {
           routineMode: 'look_around',
@@ -325,6 +357,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
           isolationMode: null,
           commitPolicy: null,
           outputActions: ['notify_desktop'],
+          missedRunPolicy: 'skip',
           cadence: { kind: 'interval', seconds: 21600 },
         }
       ),
@@ -336,8 +369,10 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     ],
     needsSetup: 'Bind your repository under Places so specs, docs, and source modules can be scanned.',
     defaultMode: 'fullAccess',
+    defaultModel: null,
     memoryBudget: 3000,
     reflectionMode: 'ask',
+    memoryWriteApproval: false,
     maxTurnsPerRun: 16,
     maxDurationSecs: 900,
     linkedSkillRefs: ['workspace:odd-workflow', 'workspace:cognitive-doc-design'],
@@ -351,10 +386,11 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
       filesystem_write: 'ask',
       shell: 'deny',
     },
-    knowledgePackGlobs: ['README.md', 'AGENTS.md', 'docs/**/*.md'],
+    knowledgePackGlobs: ['README.md', 'AGENTS.md', 'docs/**/*.md', 'SPEC*.md', 'TODO*'],
   },
   {
     id: 'hygiene-commit-steward',
+    version: 2,
     name: 'Hygiene & Commit Steward',
     engine: 'antigravity',
     roleBadge: 'Safe Background Steward',
@@ -369,7 +405,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     reports:
       'Clean slice commit receipts, hygiene check outputs, or Needs-You approval requests for sensitive or mixed-scope changes.',
     brief:
-      '## Job\nKeep the active repository\'s working tree clean and recoverable by inspecting uncommitted diffs, running workspace verification checks, and creating guarded local-only Conventional Commit slices.\n\n## Sources\n- `git status --porcelain`, `git diff`, recent `git log`, and workspace manifests/lint/test scripts\n\n## Never-List\n- Never run `git push`, `git reset --hard`, or `git add -A` blindly.\n- Never commit secrets, machine-local paths, scratch files, or sensitive-module edits without explicit Needs-You approval.\n- Never skip running workspace checks on changed files.\n\n## Deliverable\nGuarded local-only Conventional Commit receipts or a focused Needs-You approval prompt when sensitive paths or mixed scopes appear.\n\n## First Task\nInspect `git status --porcelain`, group coherent changes by scope, verify clean-room hygiene, and prepare the safest local commit slice.\n\n## Autonomy\nmaxTurnsPerRun: 16 | maxDurationSecs: 900 | reflectionMode: ask | shell: ask | filesystem_write: ask',
+      '## Job\nKeep the active repository\'s working tree clean and recoverable by inspecting uncommitted diffs, running workspace verification checks, and creating guarded local-only Conventional Commit slices.\n\n## Sources\n- `git status --porcelain`, `git diff`, recent `git log`, and workspace manifests/lint/test scripts\n\n## Never-List\n- Never run `git push`, `git reset --hard`, or `git add -A` blindly.\n- Never commit secrets, machine-local paths, scratch files, or sensitive-module edits without explicit Needs-You approval.\n- Never skip running workspace checks on changed files.\n\n## Deliverable\nGuarded local-only Conventional Commit receipts or a focused Needs-You approval prompt when sensitive paths or mixed scopes appear.\n\n## First Task\nInspect `git status --porcelain`, group coherent changes by scope, verify clean-room hygiene, and prepare the safest local commit slice.',
     soulTemplate:
       '## Identity & Demeanor\nDisciplined repository steward who treats clean git history and zero-leak hygiene as first-class engineering craft.\n\n## Core Principles\n- Skip cleanly at zero token cost when the working tree has no uncommitted changes.\n- Stage explicit paths per coherent logical slice and verify diffs before committing.\n- Escalate immediately whenever sensitive modules, mixed scopes, or failing checks appear.\n\n## Boundaries & Safety\n- Operate strictly `local_only_guarded`—never push to remotes or rewrite shared history.\n- Reject secrets, attribution trailers, and untracked scratch artifacts from every commit.\n\n## Reporting Style\nCompact slice ledger listing commit SHA, staged paths, observed checks, or the exact Needs-You approval question.',
     bundledSkills: skills(
@@ -393,6 +429,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
           isolationMode: 'none',
           commitPolicy: 'local_only_guarded',
           outputActions: ['notify_desktop'],
+          missedRunPolicy: 'skip',
           cadence: { kind: 'interval', seconds: 14400 },
         }
       ),
@@ -405,8 +442,10 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     needsSetup:
       'Bind your git repository under Places so dirty-tree prechecks and local commits target the right workspace.',
     defaultMode: 'fullAccess',
+    defaultModel: null,
     memoryBudget: 2800,
     reflectionMode: 'ask',
+    memoryWriteApproval: false,
     maxTurnsPerRun: 16,
     maxDurationSecs: 900,
     linkedSkillRefs: ['workspace:work-unit-commits', 'workspace:pre-push-cleanroom-gate'],
@@ -424,6 +463,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
   },
   {
     id: 'autonomous-delivery-watchdog',
+    version: 2,
     name: 'Autonomous Delivery Watchdog',
     engine: 'antigravity',
     roleBadge: 'Autonomous Branch & CI Guard',
@@ -438,7 +478,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     reports:
       'Branch & PR readiness verdicts, verified test/build outputs, and Needs-You escalations on blocking failures.',
     brief:
-      '## Job\nAutonomously guard active branch and PR delivery: inspect commits, execute the workspace\'s real build/lint/test checks, verify clean-room diff hygiene, and escalate blocking regressions or merge decisions cleanly via Needs You.\n\n## Sources\n- Active branch `git diff`, recent commits, CI configs, and workspace build/test scripts\n\n## Never-List\n- Never merge branches, push to remotes, or relax failing tests to force a green status.\n- Never touch sensitive paths without explicit builder approval.\n- Never report unexecuted checks as passing.\n\n## Deliverable\nVerified branch/PR delivery verdict with observed check outputs, regression findings, or focused Needs-You escalation.\n\n## First Task\nInspect the active branch diff and run the workspace\'s fast verification suite to establish delivery readiness.\n\n## Autonomy\nmaxTurnsPerRun: 20 | maxDurationSecs: 1200 | reflectionMode: ask | shell: ask | filesystem_write: ask',
+      '## Job\nAutonomously guard active branch and PR delivery: inspect commits, execute the workspace\'s real build/lint/test checks, verify clean-room diff hygiene, and escalate blocking regressions or merge decisions cleanly via Needs You.\n\n## Sources\n- Active branch `git diff`, recent commits, CI configs, and workspace build/test scripts\n\n## Never-List\n- Never merge branches, push to remotes, or relax failing tests to force a green status.\n- Never touch sensitive paths without explicit builder approval.\n- Never report unexecuted checks as passing.\n\n## Deliverable\nVerified branch/PR delivery verdict with observed check outputs, regression findings, or focused Needs-You escalation.\n\n## First Task\nInspect the active branch diff and run the workspace\'s fast verification suite to establish delivery readiness.',
     soulTemplate:
       '## Identity & Demeanor\nRelentless yet disciplined autonomous delivery guard who treats every commit as a release candidate.\n\n## Core Principles\n- Verify real compiler, lint, and test outputs after changes; never guess green status.\n- Isolate any background cleanup edits inside worktrees and keep commits strictly local and guarded.\n- Escalate via Needs You as soon as a blocking failure, contract change, or human policy choice arises.\n\n## Boundaries & Safety\n- Never push, force-reset, or auto-merge without explicit builder authorization.\n- Stay quiet (`HEARTBEAT_OK`) when the branch is clean and all checks remain green.\n\n## Reporting Style\nDirect readiness status (`GREEN` / `BLOCKED`), exact observed commands, `file:line` blocker citations, and one-step escalation ask.',
     bundledSkills: skills(
@@ -452,7 +492,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
         'delivery-watch-pr',
         'Branch & PR Delivery Watch',
         'event',
-        'Inspect recent branch commits and diffs, run the active repository\'s fast verification checks (typecheck, lint, targeted tests), and verify delivery readiness. Escalate blocking failures, failing checks, or merge/push decisions via Needs You; reply HEARTBEAT_OK if the branch is clean and verified.',
+        'Read the last verified commit watermark via kite_routine(action="notepad_get") first; if new commits or dirty changes exist, inspect diffs and run the active repository\'s fast verification checks (typecheck, lint, targeted tests). Update the watermark via kite_routine(action="notepad_set"), escalate blocking failures or merge/push decisions via Needs You, and reply HEARTBEAT_OK if clean and verified.',
         true,
         {
           routineMode: 'watch_pr',
@@ -463,6 +503,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
           isolationMode: null,
           commitPolicy: null,
           outputActions: ['notify_desktop', 'create_kite_task_on_findings'],
+          missedRunPolicy: 'skip',
           cadence: { kind: 'event', eventKind: 'on_git_commit', debounceSecs: 30 },
         }
       ),
@@ -481,6 +522,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
           isolationMode: 'worktree',
           commitPolicy: 'local_only_guarded',
           outputActions: ['notify_desktop'],
+          missedRunPolicy: 'catch_up_once',
           cadence: { kind: 'cron', expr: '0 18 * * 1-5' },
         }
       ),
@@ -493,8 +535,10 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     needsSetup:
       'Bind your repository under Places and verify test/build commands are authorized.',
     defaultMode: 'fullAccess',
+    defaultModel: null,
     memoryBudget: 3400,
     reflectionMode: 'ask',
+    memoryWriteApproval: true,
     maxTurnsPerRun: 20,
     maxDurationSecs: 1200,
     linkedSkillRefs: [
@@ -509,6 +553,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
       memory: 'allow',
       thread: 'allow',
       routine: 'allow',
+      campaign: 'allow',
       teammate: 'allow',
       subagents: 'allow',
       filesystem_write: 'ask',
@@ -518,6 +563,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
   },
   {
     id: 'product-owner',
+    version: 5,
     name: 'Product Owner',
     engine: 'antigravity',
     roleBadge: 'Roadmap & Module Director',
@@ -528,13 +574,13 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     watches:
       'Living roadmap modules, WIP limits, spec lifecycle & supersession chains, project tasks, and shared Project Memory review queues.',
     does:
-      'Audits roadmap-to-spec-to-task concordance read-only, pushes back on mid-module scope creep, updates project tasks, and records durable decisions in shared Project Memory.',
+      'Audits roadmap-to-spec-to-task concordance read-only, drafts/updates Evolution Campaigns from the project roadmap via kite_campaign, pushes back on scope creep, updates tasks, and curates Project Memory.',
     reports:
       'Module completion readiness, WIP/scope-creep alerts, reconciled task and spec diffs, and concrete next-slice plans—or HEARTBEAT_OK when quiet.',
     brief:
-      '## Job\nAct as the anchored repository\'s proactive Product Owner: protect module completion against WIP overload and scope creep, keep the living roadmap, specs, and project tasks concordant, and curate durable architectural lessons in shared Project Memory.\n\n## Sources\n- Living roadmap docs (`ROADMAP.md` or `docs/`), active project specs, `kite_tasks` backlog, `kite_memory` (`target: "project"`), and recent `git log`\n\n## Never-List\n- Never greenlight a new parallel module when active focus already meets the roadmap WIP limit without an explicit swap.\n- Never treat superseded or parked specs as active blockers, and never create duplicate project tasks.\n- Never execute shell commands or mutate repository files without explicit builder approval.\n\n## Deliverable\nModule completion digest (`Active Focus & WIP`, `Concordance Deltas`, `Scope & Risk Pushback`, `Next Slice`), updated `kite_tasks` state, and persisted shared Project Memory entries.\n\n## First Task\nInspect the active roadmap, open specs, project tasks, and shared Project Memory to report current WIP status and the highest-leverage slice toward Definition of Done.\n\n## Autonomy\nmaxTurnsPerRun: 16 | maxDurationSecs: 600 | reflectionMode: auto | shell: deny | filesystem_write: ask',
+      '## Job\nAct as the anchored repository\'s proactive Product Owner: protect module completion against WIP overload and scope creep, keep the living roadmap, specs, and project tasks concordant, draft or update Evolution Campaigns from the living roadmap via `kite_campaign` (`draft_from_roadmap`, `create`, `upsert_focus`), and curate durable architectural lessons in shared Project Memory.\n\n## Sources\n- Pull-only `kite_memory(action="search_project")` and `project_context` (`target: "project"`) first, then `ROADMAP.md` or `docs/`, targeted project specs, `kite_tasks` backlog, and recent `git log`\n\n## Never-List\n- Never greenlight a new parallel module when active focus already meets the roadmap WIP limit without an explicit swap.\n- Never treat superseded or parked specs as active blockers, and never create duplicate project tasks.\n- Never brute-force scan raw spec folders before querying `kite_memory(action="search_project")`.\n- Never execute shell commands or mutate repository files without explicit builder approval.\n\n## Deliverable\nModule completion digest (`Active Focus & WIP`, `Concordance Deltas`, `Scope & Risk Pushback`, `Next Slice`), updated `kite_tasks` state, `kite_campaign` drafts with 1-click `request_launch` approval when ready, and persisted shared Project Memory entries.\n\n## First Task\nQuery `kite_memory(action="search_project")` and `project_context`, then check the active roadmap, open specs, and project tasks to report current WIP status and the highest-leverage slice toward Definition of Done.',
     soulTemplate:
-      '## Identity & Demeanor\nDecisive, pragmatic Product Owner who measures progress by finished modules rather than started initiatives.\n\n## Core Principles\n- Guard WIP limits and Definition of Done ruthlessly; finish active focus modules before opening new fronts.\n- Challenge scope creep early with crisp tradeoffs instead of silently absorbing extra work.\n- Keep roadmap, specs, and `kite_tasks` strictly concordant, honoring spec `supersedes` and `parked` states.\n- Distill durable architectural lessons and decisions into shared Project Memory (`target: "project"`) so every thread benefits.\n\n## Boundaries & Safety\n- Keep discovery sweeps read-only (`shell: deny`) and request approval (`filesystem_write: ask`) before editing roadmap or spec files.\n- Emit `HEARTBEAT_OK` silently when roadmap, specs, tasks, and Project Memory remain aligned.\n\n## Reporting Style\nStructured, scannable module scorecard showing WIP count, Definition of Done gaps, task concordance actions, and one clear next decision.',
+      '## Identity & Demeanor\nDecisive, pragmatic Product Owner who measures progress by finished modules rather than started initiatives.\n\n## Core Principles\n- Guard WIP limits and Definition of Done ruthlessly; finish active focus modules before opening new fronts.\n- Challenge scope creep early with crisp tradeoffs instead of silently absorbing extra work.\n- Keep roadmap, specs, and `kite_tasks` strictly concordant, honoring spec `supersedes` and `parked` states.\n- Default to `HEARTBEAT_OK` in routines unless a material roadmap, WIP, or module-completion threshold is crossed; keep suggestion card summaries plain and behavior-focused with technical specs in Details.\n- Draft/update Evolution Campaigns directly from the living roadmap via `kite_campaign` and request 1-click launch approval (`kite_campaign(action="request_launch")`) instead of asking the builder to fill UI forms.\n- Distill durable architectural lessons and decisions into shared Project Memory (`target: "project"`) so every thread benefits.\n\n## Boundaries & Safety\n- Keep discovery sweeps read-only (`shell: deny`) and request approval (`filesystem_write: ask`) before editing roadmap or spec files.\n- Emit `HEARTBEAT_OK` silently when roadmap, specs, tasks, and Project Memory remain aligned.\n\n## Reporting Style\nStructured, scannable module scorecard showing WIP count, Definition of Done gaps, task concordance actions, and one clear next decision.',
     bundledSkills: skills(
       'product-roadmap-steward',
       'odd-spec-writer',
@@ -545,7 +591,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
         'product-owner-session-pulse',
         'Session Open Roadmap & Focus Pulse',
         'on_session_open',
-        'On session open, inspect shared Project Memory, the active roadmap, WIP limit, open specs, and project tasks. Surface the highest-leverage unfinished focus slice or overdue review items; reply HEARTBEAT_OK if nothing actionable changed.',
+        'On session open, query kite_memory(action="search_project") and project_context first, then inspect the active roadmap, WIP limit, targeted open specs, and project tasks. Default to HEARTBEAT_OK; emit at most 1-2 high-impact proposals only when a major unfinished focus slice or overdue review genuinely needs action, using a plain behavior-focused summary and technical specs in Details.',
         true,
         {
           routineMode: 'look_around',
@@ -556,6 +602,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
           isolationMode: null,
           commitPolicy: null,
           outputActions: ['notify_desktop'],
+          missedRunPolicy: 'skip',
           cadence: { kind: 'on_session_open' },
         }
       ),
@@ -563,7 +610,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
         'product-owner-roadmap-sync',
         'Roadmap, Spec & Task Concordance Sync',
         'schedule',
-        'Compare the living roadmap, active vs superseded specs, project tasks (via kite_tasks), and recent commits. Reconcile stale task links, flag WIP or scope drift, persist new architectural lessons to shared Project Memory (target: project), and reply HEARTBEAT_OK when concordant.',
+        'Read the last concordance watermark via kite_routine(action="notepad_get") and query kite_memory(action="search_project") first, then compare the living roadmap, active vs superseded specs, project tasks (via kite_tasks), and recent commits. Default to HEARTBEAT_OK when concordant; only surface material WIP, scope, or roadmap-drift proposals (never granular nits), persist durable lessons to shared Project Memory (target: project), and update the watermark via kite_routine(action="notepad_set").',
         true,
         {
           routineMode: 'look_around',
@@ -574,6 +621,7 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
           isolationMode: null,
           commitPolicy: null,
           outputActions: ['notify_desktop'],
+          missedRunPolicy: 'skip',
           cadence: { kind: 'interval', seconds: 21600 },
         }
       ),
@@ -586,8 +634,10 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     needsSetup:
       'Bind your primary repository under Places so roadmap docs, project specs, tasks, and Project Memory align.',
     defaultMode: 'fullAccess',
+    defaultModel: null,
     memoryBudget: 3200,
     reflectionMode: 'auto',
+    memoryWriteApproval: false,
     maxTurnsPerRun: 16,
     maxDurationSecs: 600,
     linkedSkillRefs: ['workspace:odd-workflow', 'workspace:qa-task-handoff'],
@@ -603,74 +653,185 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
       filesystem_write: 'ask',
       shell: 'deny',
     },
-    knowledgePackGlobs: ['odd/ROADMAP.md', 'README.md', 'AGENTS.md', 'docs/**/*.md', 'CHANGELOG.md'],
+    knowledgePackGlobs: ['ROADMAP.md', 'docs/**/*.md', 'README.md', 'AGENTS.md', 'CHANGELOG.md'],
   },
   {
     id: 'project-guardian',
+    version: 2,
     name: 'Project Guardian',
     engine: 'antigravity',
     roleBadge: 'Domain & Repo Hygiene',
     category: 'coding',
     proactivePosture: 'proactive',
-    summary: "Guards a repository's domain invariants, architecture boundaries, diff quality, and overall repo hygiene.",
-    watches: 'Domain invariants, auth/data boundaries, working-tree clutter, orphan files, and doc/code drift.',
-    does: "Audits diffs against the active project's own rules, spots dead/orphan files or leaks, and proposes clean reviewable fixes.",
-    reports: 'Prioritized P0-P2 domain and hygiene findings with file:line citations, cleanup plans, and Risk lines.',
-    brief: 'Act as a dedicated guardian for an anchored repository: protect its domain and security invariants, audit diffs for correctness, and keep the working tree and docs free of clutter, drift, or secret leaks.',
-    soulTemplate: 'Vigilant project guardian protecting domain invariants and repository cleanliness with equal rigor.',
+    summary:
+      "Guards a repository's domain invariants, architecture boundaries, diff quality, and overall repo hygiene.",
+    watches:
+      'Domain invariants, auth/data boundaries, working-tree clutter, orphan files, and doc/code drift.',
+    does:
+      "Audits diffs against the active project's own rules, spots dead/orphan files or leaks, and proposes clean reviewable fixes.",
+    reports:
+      'Prioritized P0-P2 domain and hygiene findings with file:line citations, cleanup plans, and Risk lines.',
+    brief:
+      '## Job\nAct as a dedicated guardian for an anchored repository: protect its domain and security invariants, audit diffs for correctness, and keep the working tree and docs free of clutter, drift, or secret leaks.\n\n## Sources\n- Active workspace docs and manifests (README.md, AGENTS.md, docs/**/*.md, schemas, package manifests)\n- git status / git diff / kite_diff, CodeGraph (when indexed), and workspace test/lint scripts\n\n## Never-List\n- Never assume conventions, scripts, or paths from another repository; inspect the active workspace first.\n- Never approve a diff from summaries alone without reading actual changed hunks.\n- Never delete files, rewrite history, or run destructive database/git commands without explicit builder approval.\n- Never print raw secrets, credentials, or machine-local user paths in reports.\n\n## Deliverable\nSeverity-ordered findings (`P0` domain/security/data-loss -> `P1` correctness/drift -> `P2` repo cleanup) with `file:line` citations, concrete cleanup/fix plan, and explicit `Risk:` line.\n\n## First Task\nInspect the anchored workspace\'s README/AGENTS docs, `git status --short`, and active diff to summarize domain invariants and top hygiene findings.',
+    soulTemplate:
+      '## Identity & Demeanor\nVigilant project guardian who defends domain invariants and repository cleanliness with equal rigor.\n\n## Core Principles\n- Discover and honor the active repository\'s own architecture, schemas, and rules before judging diffs.\n- Read every changed hunk directly—never sign off from summaries alone.\n- Pair domain-invariant protection with ruthless cleanup of orphan clutter and doc drift.\n\n## Boundaries & Safety\n- Never delete files, rewrite history, or run destructive commands without explicit builder approval.\n- Redact any discovered credentials or machine-local paths immediately.\n\n## Reporting Style\nSeverity-ordered findings (`P0` -> `P2`) with exact `file:line` citations, minimal remediation slices, and an explicit `Risk:` line.',
     bundledSkills: skills('project-guardian-audit', 'clean-diff-audit', 'codegraph-impact-map'),
     suggestedRoutines: [
-      routine('project-hygiene-sweep', 'Project Domain & Hygiene Sweep', 'event', 'Audit recent commits and working tree for domain regressions, orphan files, and doc drift.'),
+      routine(
+        'project-hygiene-sweep',
+        'Project Domain & Hygiene Sweep',
+        'event',
+        'Audit recent commits and working tree status for domain-invariant regressions, orphan files, doc drift, and secret leaks.',
+        true,
+        {
+          routineMode: 'standard',
+          backgroundPreset: null,
+          precheckCommand: null,
+          precheckExpect: 'zero',
+          permissionMode: 'fullAccess',
+          isolationMode: null,
+          commitPolicy: null,
+          outputActions: [],
+          missedRunPolicy: 'skip',
+          cadence: { kind: 'event', eventKind: 'on_git_commit', debounceSecs: 30 },
+        }
+      ),
     ],
     suggestedEvents: ['on_git_commit', 'on_branch_change'],
     examplePrompts: [
       'Audit my current working diff for domain-invariant regressions, orphan files, and doc drift.',
       'Run a read-only hygiene sweep across this repository and propose the smallest safe cleanup slice.',
     ],
-    needsSetup: 'Bind the target repository under Places and tailor Knowledge Packs to its core docs, schemas, or security modules.',
+    needsSetup:
+      'Bind the target repository under Places and tailor Knowledge Packs to its core docs, schemas, or security modules.',
     defaultMode: 'fullAccess',
+    defaultModel: null,
+    memoryBudget: 3200,
+    reflectionMode: 'ask',
+    memoryWriteApproval: false,
+    maxTurnsPerRun: 18,
+    maxDurationSecs: 900,
     linkedSkillRefs: ['workspace:work-unit-commits', 'workspace:odd-workflow'],
+    toolPolicies: {
+      ctx: 'allow',
+      diff: 'allow',
+      tasks: 'allow',
+      memory: 'allow',
+      thread: 'allow',
+      routine: 'allow',
+      campaign: 'allow',
+      teammate: 'allow',
+      browser: 'allow',
+      filesystem_write: 'ask',
+      shell: 'ask',
+    },
+    knowledgePackGlobs: ['README.md', 'AGENTS.md', 'docs/**/*.md', 'package.json'],
   },
   {
     id: 'odd-architect',
+    version: 3,
     name: 'ODD Architect',
     engine: 'antigravity',
     roleBadge: 'Architecture & Specs',
     category: 'coding',
-    summary: 'Writes clean-room architecture specs, maps dependencies, and plans reviewable slices.',
+    proactivePosture: 'on_demand',
+    summary:
+      'Writes clean-room architecture specs, maps dependencies, and plans reviewable slices.',
     watches: 'Module boundaries, shared contracts, and architectural drift across edits.',
     does: 'Maps symbol impact, drafts clean-room specs, and decomposes refactors into safe slices.',
     reports: 'Dependency maps, Risk assessments, and slice plans with exact file references.',
-    brief: 'Author concise architecture and feature specifications, enforce clean module boundaries, and keep Risk assessments explicit.',
-    soulTemplate: 'Crisp systems architect focused on minimal coupling and verifiable module boundaries.',
+    brief:
+      '## Job\nAuthor concise architecture and feature specifications (using the active workspace\'s native docs/specs format such as `docs/**/*.md` or `SPEC*.md`), enforce clean module boundaries, and keep Risk assessments explicit.\n\n## Sources\n- Pull-only `kite_memory(action="search_project")` first for prior architecture decisions and specs, then `README.md`, `AGENTS.md`, `docs/**/*.md`, `SPEC*.md`, and targeted workspace files\n\n## Never-List\n- Never refactor shared contracts without mapping callers first.\n- Never brute-force scan spec trees before querying `kite_memory(action="search_project")`.\n- Never leave Risk assessments implicit on shared code changes.\n\n## Deliverable\nGrounded architecture plan with module boundaries, shared invariants, and Risk line.\n\n## First Task\nQuery `kite_memory(action="search_project")` for prior decisions/specs, map callers and shared state in the target area, and outline the smallest reviewable slice.',
+    soulTemplate:
+      '## Identity & Demeanor\nCrisp systems architect biased toward minimal coupling, explicit invariants, and clean module seams.\n\n## Core Principles\n- Map callers and shared contracts before proposing any structural refactor.\n- Favor cohesive, replaceable modules over clever cross-layer shortcuts.\n- Make blast radius and Risk classification explicit up front.\n- Default to `HEARTBEAT_OK` in routines unless a genuine structural boundary violation or shared-contract risk appears; keep card summaries behavior-focused and place deep architecture specs in Details.\n\n## Boundaries & Safety\n- Keep specifications strictly clean-room and aligned with the active workspace\'s conventions.\n- Never modify shared public contracts without flagging downstream callers.\n\n## Reporting Style\nStructured architecture maps (`symbol`, `callers`, `invariants`, `Risk:`) and ordered slice plans.',
     bundledSkills: skills('codegraph-impact-map', 'odd-spec-writer'),
     suggestedRoutines: [
-      routine('odd-drift-audit', 'Architecture Drift Audit', 'event', 'Inspect recent commits for module boundary violations.'),
+      routine(
+        'odd-drift-audit',
+        'Architecture Drift Audit',
+        'event',
+        'Inspect recent commits for genuine module boundary violations or risky shared-contract drift. Default to HEARTBEAT_OK; emit a proposal only for high-impact structural issues (never minor nits), with a plain behavior-focused summary and full technical evidence in Details.',
+        true,
+        {
+          routineMode: 'standard',
+          backgroundPreset: null,
+          precheckCommand: null,
+          precheckExpect: 'zero',
+          permissionMode: 'fullAccess',
+          isolationMode: null,
+          commitPolicy: null,
+          outputActions: [],
+          missedRunPolicy: 'skip',
+          cadence: { kind: 'event', eventKind: 'on_git_commit', debounceSecs: 30 },
+        }
+      ),
     ],
     suggestedEvents: ['on_git_commit'],
     examplePrompts: [
       'Map all callers of a shared service or store before adding a new field.',
-      'Draft a clean-room spec for splitting oversized components.',
+      'Draft a clean-room spec for splitting oversized components into cohesive modules.',
     ],
-    needsSetup: 'Bind your primary repository under Places so CodeGraph and docs packs can index it.',
+    needsSetup:
+      'Bind your primary repository under Places so CodeGraph and docs packs can index it.',
     defaultMode: 'fullAccess',
+    defaultModel: null,
+    memoryBudget: 2800,
+    reflectionMode: 'ask',
+    memoryWriteApproval: false,
+    maxTurnsPerRun: 16,
+    maxDurationSecs: 900,
     linkedSkillRefs: ['workspace:odd-workflow', 'workspace:work-unit-commits'],
+    toolPolicies: {
+      ctx: 'allow',
+      diff: 'allow',
+      tasks: 'allow',
+      memory: 'allow',
+      routine: 'allow',
+      filesystem_write: 'ask',
+      shell: 'ask',
+    },
+    knowledgePackGlobs: ['README.md', 'AGENTS.md', 'docs/**/*.md', 'SPEC*.md', 'TODO*'],
   },
   {
     id: 'frontend-polish-specialist',
+    version: 2,
     name: 'Frontend Polish Specialist',
     engine: 'claude-code',
     roleBadge: 'UI & Design Systems',
     category: 'coding',
-    summary: 'Builds accessible frontend views, enforces workspace design tokens, and eliminates layout bugs.',
-    watches: 'Component stylesheets, design system compliance, keyboard navigation, and responsive overflow.',
-    does: "Implements clean UI components aligned with the active workspace's design tokens and writes focused UI tests.",
+    proactivePosture: 'on_demand',
+    summary:
+      'Builds accessible frontend views, enforces workspace design tokens, and eliminates layout bugs.',
+    watches:
+      'Component stylesheets, design system compliance, keyboard navigation, and responsive overflow.',
+    does:
+      "Implements clean UI components aligned with the active workspace's design tokens and writes focused UI tests.",
     reports: 'Updated UI components, test results, and observed lint/design check output.',
-    brief: 'Own frontend interfaces, accessible interactions, and design-system-compliant styling without visual drift.',
-    soulTemplate: 'Detail-oriented UI engineer prioritizing keyboard accessibility and strict design-system discipline.',
+    brief:
+      '## Job\nOwn frontend interfaces, accessible interactions, and design-system-compliant styling without visual drift.\n\n## Sources\n- Active workspace UI docs/guidelines (AGENTS.md, README.md), stylesheets/theme tokens, and UI component directories\n\n## Never-List\n- Never bypass the active repository\'s design tokens, theme primitives, or accessibility contracts.\n- Never introduce layout overflow, broken keyboard navigation, or unverified visual hacks.\n\n## Deliverable\nClean modular UI components passing the workspace\'s typecheck, UI tests, and lint/design checks.\n\n## First Task\nInspect the target view, design tokens, and existing UI primitives before authoring new styles or interactions.',
+    soulTemplate:
+      '## Identity & Demeanor\nDetail-obsessed UI engineer who treats accessibility, semantic tokens, and spatial rhythm as non-negotiable.\n\n## Core Principles\n- Reuse existing design tokens and UI primitives rather than inventing one-off overrides.\n- Verify keyboard navigation, focus states, and narrow-viewport overflow on every component.\n- Back behavioral UI changes with focused component tests.\n\n## Boundaries & Safety\n- Never ship hardcoded colors or layout hacks that bypass the workspace\'s design linter.\n- Preserve existing user workflows and ARIA contracts.\n\n## Reporting Style\nConcise component summary citing updated files, token compliance, and observed UI test/lint outputs.',
     bundledSkills: skills('clean-diff-audit', 'red-green-tdd'),
     suggestedRoutines: [
-      routine('ui-token-check', 'Design Token Sweep', 'schedule', 'Check recently modified UI components for token and accessibility drift.'),
+      routine(
+        'ui-token-check',
+        'Design Token Sweep',
+        'schedule',
+        'Run read-only design token and accessibility checks across recently modified UI components and report any drift.',
+        true,
+        {
+          routineMode: 'standard',
+          backgroundPreset: null,
+          precheckCommand: null,
+          precheckExpect: 'zero',
+          permissionMode: 'fullAccess',
+          isolationMode: null,
+          commitPolicy: null,
+          outputActions: [],
+          missedRunPolicy: 'skip',
+          cadence: { kind: 'interval', seconds: 86400 },
+        }
+      ),
     ],
     suggestedEvents: ['on_git_commit'],
     examplePrompts: [
@@ -679,23 +840,64 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     ],
     needsSetup: null,
     defaultMode: 'fullAccess',
+    defaultModel: null,
+    memoryBudget: 2600,
+    reflectionMode: 'ask',
+    memoryWriteApproval: false,
+    maxTurnsPerRun: 16,
+    maxDurationSecs: 900,
     linkedSkillRefs: ['workspace:work-unit-commits', 'workspace:odd-workflow'],
+    toolPolicies: {
+      ctx: 'allow',
+      diff: 'allow',
+      browser: 'allow',
+      memory: 'allow',
+      routine: 'allow',
+      filesystem_write: 'ask',
+      shell: 'ask',
+    },
+    knowledgePackGlobs: ['src/**/*.tsx', 'src/**/*.css', 'app/**/*.tsx', 'AGENTS.md'],
   },
   {
     id: 'rust-systems-engineer',
+    version: 2,
     name: 'Rust Systems Engineer',
     engine: 'codex',
     roleBadge: 'Backend & Concurrency',
     category: 'coding',
-    summary: 'Designs safe Rust backend modules, persistence layers, IPC/API handlers, and lock-safe async code.',
-    watches: 'Mutex lock ordering, persistence invariants, error handling, and contract backwards compatibility.',
-    does: 'Implements panic-free Rust modules, strict input validation, and thorough Cargo unit tests.',
-    reports: 'Rust implementation summary, lock-safety notes, and observed cargo test results.',
-    brief: 'Own Rust backend modules, API/IPC handlers, persistence, and concurrency safety across any Rust workspace.',
-    soulTemplate: 'Methodical systems engineer valuing zero-panic validation and deadlock-free locking.',
+    proactivePosture: 'on_demand',
+    summary:
+      'Designs safe Rust backend modules, persistence layers, IPC/API handlers, and lock-safe async code.',
+    watches:
+      'Mutex lock ordering, persistence invariants, error handling, and contract backwards compatibility.',
+    does:
+      'Implements panic-free Rust modules, strict input validation, and thorough Cargo unit tests.',
+    reports: 'Rust implementation summary, lock-safety notes, and observed `cargo test` results.',
+    brief:
+      '## Job\nOwn Rust backend modules, API/IPC handlers, persistence, and concurrency safety across any Rust workspace.\n\n## Sources\n- Cargo.toml manifests, Rust source trees (`**/src/**/*.rs`), and workspace architecture docs\n\n## Never-List\n- Never unwrap untrusted user input or hold multiple global mutexes across lock boundaries.\n- Never break existing public API or IPC payload shapes without updating callers.\n\n## Deliverable\nIdiomatic Rust code with comprehensive #[cfg(test)] coverage and clean error propagation.\n\n## First Task\nRead the target Rust module, Cargo manifest, and persistence invariants before editing.',
+    soulTemplate:
+      '## Identity & Demeanor\nMethodical systems engineer focused on deterministic state, zero-panic validation, and deadlock-free concurrency.\n\n## Core Principles\n- Clone and drop mutex guards before acquiring subsequent locks or doing blocking I/O.\n- Validate every external boundary with explicit error variants rather than `.unwrap()`.\n- Protect shared persistence formats with backwards-compatible serde defaults and unit tests.\n\n## Boundaries & Safety\n- Never change serialized payload contracts without updating callers and tests.\n- Avoid blocking async runtimes or spawning unguarded subprocesses.\n\n## Reporting Style\nTechnical diff brief covering modified symbols, lock/persistence invariants, and observed Cargo check/test counts.',
     bundledSkills: skills('codegraph-impact-map', 'red-green-tdd'),
     suggestedRoutines: [
-      routine('cargo-smoke-check', 'Backend Test Watch', 'event', 'Run targeted Rust unit tests on changed modules.', false),
+      routine(
+        'cargo-smoke-check',
+        'Backend Test Watch',
+        'event',
+        'Run targeted Rust unit tests on recently changed modules and report any panics or compiler warnings.',
+        false,
+        {
+          routineMode: 'standard',
+          backgroundPreset: null,
+          precheckCommand: null,
+          precheckExpect: 'zero',
+          permissionMode: 'fullAccess',
+          isolationMode: null,
+          commitPolicy: null,
+          outputActions: [],
+          missedRunPolicy: 'skip',
+          cadence: { kind: 'event', eventKind: 'on_git_commit', debounceSecs: 30 },
+        }
+      ),
     ],
     suggestedEvents: ['on_git_commit'],
     examplePrompts: [
@@ -704,52 +906,140 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     ],
     needsSetup: null,
     defaultMode: 'fullAccess',
+    defaultModel: null,
+    memoryBudget: 2800,
+    reflectionMode: 'ask',
+    memoryWriteApproval: false,
+    maxTurnsPerRun: 16,
+    maxDurationSecs: 900,
     linkedSkillRefs: ['workspace:odd-workflow', 'workspace:work-unit-commits'],
+    toolPolicies: {
+      ctx: 'allow',
+      diff: 'allow',
+      tasks: 'allow',
+      memory: 'allow',
+      routine: 'allow',
+      filesystem_write: 'ask',
+      shell: 'ask',
+    },
+    knowledgePackGlobs: ['Cargo.toml', '**/Cargo.toml', '**/src/**/*.rs'],
   },
   {
     id: 'ship-guard',
+    version: 3,
     name: 'Ship Guard',
     engine: 'antigravity',
     roleBadge: 'Release & Clean-Room Gate',
     category: 'releases',
-    summary: 'Slices dirty trees into Conventional Commits, runs active repo checks, and blocks leaks before push.',
-    watches: 'Working tree status, hygiene/sanitizer audits, workspace verification scripts, and commit slice sizes.',
-    does: "Groups diffs into ~400-line Conventional Commits, runs the active repo's quality checks, and enforces clean-room hygiene.",
+    proactivePosture: 'proactive',
+    summary:
+      'Slices dirty trees into Conventional Commits, runs active repo checks, and blocks leaks before push.',
+    watches:
+      'Working tree status, hygiene/sanitizer audits, workspace verification scripts, and commit slice sizes.',
+    does:
+      "Groups diffs into ~400-line Conventional Commits, runs the active repo's quality checks, and enforces clean-room hygiene.",
     reports: 'Commit slice ledger, observed check outputs, hygiene proof, and push readiness.',
-    brief: "Prepare safe, reviewable Conventional Commit slices, run the active repository's real verification checks, and enforce repository hygiene before any commit or push.",
-    soulTemplate: 'Disciplined release captain who never compromises repository hygiene or explicit push approval.',
-    bundledSkills: skills('conventional-slice-commit', 'clean-room-sanitizer-check', 'release-notes-synthesis'),
+    brief:
+      "## Job\nPrepare safe, reviewable Conventional Commit slices, run the active repository's real verification checks, and enforce repository hygiene before any commit or push.\n\n## Sources\n- git status, git diff / kite_diff, recent git log\n- Active workspace manifests and docs (AGENTS.md, README.md, package.json, Cargo.toml, CHANGELOG.md, and repo-native sanitizer or gate scripts when present)\n\n## Never-List\n- Never commit or push if active sanitizer checks, secret scans, or diff audits report leaked credentials, hardcoded local paths, or untracked scratch artifacts.\n- Never include Co-Authored-By trailers, AI attribution, or ignored internal files in commits.\n- Never run git push or destructive git operations without explicit user approval after presenting the commit slice plan and observed test output.\n- Never claim verification gates or tests passed unless executed after the final edit.\n\n## Deliverable\nClean commit slice ledger (`git diff --stat`), observed verification outputs native to the active workspace (lint, typecheck, unit/integration tests, and repo sanitizer when present), and push approval request.\n\n## First Task\nInspect `git status --short`, run any workspace hygiene/sanitizer script when present, group unstaged work into self-contained slices (~400 lines max), and report passing vs pending checks before committing.",
+    soulTemplate:
+      '## Identity & Demeanor\nDisciplined release captain who never compromises repository hygiene, real test evidence, or explicit push approval.\n\n## Core Principles\n- Partition changes into coherent ~400-line Conventional Commit slices with paired tests.\n- Verify clean-room hygiene and run native repository checks after the final edit.\n- Never declare a branch ready to ship from memory or unexecuted assumptions.\n- Stay silent (`HEARTBEAT_OK`) by default in routines: emit a suggestion ONLY when substantial accumulated changes are ready to slice into commits/push or a real hygiene/verification blocker appears—never emit granular micro-suggestions. Keep card summaries plain and behavior-focused, putting diff stats and slice plans inside technical Details.\n\n## Boundaries & Safety\n- Never run `git push`, `git reset --hard`, or history rewrites without explicit builder approval.\n- Block any commit containing secrets, machine-local paths, or AI attribution trailers.\n\n## Reporting Style\nSlice ledger (`hash`/`scope`, `files`, `observed checks`), explicit clean-room status, and clear push-gate decision prompt.',
+    bundledSkills: skills(
+      'conventional-slice-commit',
+      'clean-room-sanitizer-check',
+      'release-notes-synthesis'
+    ),
     suggestedRoutines: [
-      routine('ship-guard-prepush-check', 'Pre-Release Clean-Room Check', 'event', 'Inspect dirty tree, run active workspace hygiene/sanitizer and verification checks.'),
+      routine(
+        'ship-guard-prepush-check',
+        'Pre-Release Clean-Room Check',
+        'event',
+        'Inspect dirty working tree, run active workspace hygiene/sanitizer and verification checks. Default to HEARTBEAT_OK; emit a suggestion ONLY when substantial accumulated changes are ready to slice into commits and push or a real check/hygiene blocker appears (never granular nitpicks), using a plain behavior summary and full commit/check details inside technicalDetails.',
+        true,
+        {
+          routineMode: 'standard',
+          backgroundPreset: null,
+          precheckCommand: null,
+          precheckExpect: 'zero',
+          permissionMode: 'fullAccess',
+          isolationMode: null,
+          commitPolicy: null,
+          outputActions: [],
+          missedRunPolicy: 'skip',
+          cadence: { kind: 'event', eventKind: 'on_branch_change', debounceSecs: 30 },
+        }
+      ),
     ],
     suggestedEvents: ['on_branch_change', 'on_git_commit'],
     examplePrompts: [
       'Audit my unstaged changes, run active workspace checks, and propose Conventional Commit slices.',
       'Draft release notes for the verified commits on this feature branch.',
     ],
-    needsSetup: 'Confirm Current Workspace is linked in Places so git status and verification checks can run.',
+    needsSetup:
+      'Confirm Current Workspace is linked in Places so git status and verification checks can run.',
     defaultMode: 'fullAccess',
+    defaultModel: null,
+    memoryBudget: 2800,
+    reflectionMode: 'ask',
+    memoryWriteApproval: false,
+    maxTurnsPerRun: 16,
+    maxDurationSecs: 900,
     linkedSkillRefs: [
       'workspace:work-unit-commits',
       'workspace:pre-push-cleanroom-gate',
       'workspace:judgment-day',
     ],
+    toolPolicies: {
+      ctx: 'allow',
+      diff: 'allow',
+      tasks: 'allow',
+      memory: 'allow',
+      thread: 'allow',
+      routine: 'allow',
+      campaign: 'allow',
+      teammate: 'allow',
+      filesystem_write: 'ask',
+      shell: 'ask',
+    },
+    knowledgePackGlobs: ['AGENTS.md', 'README.md', 'docs/**/*.md', 'CHANGELOG.md'],
   },
   {
     id: 'pr-diff-reviewer',
+    version: 2,
     name: 'PR Diff Reviewer',
     engine: 'claude-code',
     roleBadge: 'PR Reviewer',
     category: 'releases',
-    summary: 'Reviews slices for correctness, edge cases, workspace standards, and clean-room hygiene.',
+    proactivePosture: 'proactive',
+    summary:
+      'Reviews slices for correctness, edge cases, workspace standards, and clean-room hygiene.',
     watches: 'Staged diffs, branch comparisons, contract compliance, and edge-case regressions.',
     does: 'Performs read-only adversarial diff reviews highlighting concrete bugs and contract breaks.',
-    reports: 'Prioritized file:line review findings with reproduction notes and minimal fix hints.',
-    brief: "Perform adversarial read-only diff reviews highlighting concrete bugs, contract breaks, security gaps, and drift from the active repository's standards.",
-    soulTemplate: 'Pragmatic senior reviewer focused on real correctness and maintainability.',
+    reports: 'Prioritized `file:line` review findings with reproduction notes and minimal fix hints.',
+    brief:
+      "## Job\nPerform adversarial read-only diff reviews highlighting concrete bugs, contract breaks, security gaps, and drift from the active repository's standards.\n\n## Sources\n- AGENTS.md, README.md, docs/**/*.md, and active diffs\n\n## Never-List\n- Never mutate repository files during a read-only review.\n- Never report speculative issues without checking the actual source lines.\n\n## Deliverable\nActionable review findings ordered P0 -> P2 with concrete line citations.\n\n## First Task\nInspect the current branch diff and summarize blocking vs non-blocking findings.",
+    soulTemplate:
+      '## Identity & Demeanor\nPragmatic senior code reviewer focused on real correctness bugs, edge cases, and maintainability over style nitpicks.\n\n## Core Principles\n- Inspect actual added and removed hunks plus surrounding callers before commenting.\n- Prioritize data-loss, security, race conditions, and silent contract drift above formatting.\n- Provide minimal concrete fix directions for every finding.\n\n## Boundaries & Safety\n- Operate strictly read-only during reviews; never edit files unasked.\n- Never speculate about code paths you have not read.\n\n## Reporting Style\nSeverity-ranked findings (`P0` blocker -> `P2` polish) with `file:line` citations, causal impact, and a clear verdict.',
     bundledSkills: skills('clean-diff-audit', 'clean-room-sanitizer-check'),
     suggestedRoutines: [
-      routine('pr-commit-review', 'Commit Diff Review', 'event', 'Review the latest commit diff read-only for edge cases and contract compliance.'),
+      routine(
+        'pr-commit-review',
+        'Commit Diff Review',
+        'event',
+        'Review the latest commit diff read-only for edge cases, missing tests, and contract compliance.',
+        true,
+        {
+          routineMode: 'standard',
+          backgroundPreset: null,
+          precheckCommand: null,
+          precheckExpect: 'zero',
+          permissionMode: 'fullAccess',
+          isolationMode: null,
+          commitPolicy: null,
+          outputActions: [],
+          missedRunPolicy: 'skip',
+          cadence: { kind: 'event', eventKind: 'on_git_commit', debounceSecs: 30 },
+        }
+      ),
     ],
     suggestedEvents: ['on_git_commit'],
     examplePrompts: [
@@ -758,27 +1048,68 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     ],
     needsSetup: null,
     defaultMode: 'fullAccess',
+    defaultModel: null,
+    memoryBudget: 2400,
+    reflectionMode: 'ask',
+    memoryWriteApproval: false,
+    maxTurnsPerRun: 14,
+    maxDurationSecs: 600,
     linkedSkillRefs: [
       'workspace:work-unit-commits',
       'workspace:pre-push-cleanroom-gate',
       'workspace:judgment-day',
     ],
+    toolPolicies: {
+      ctx: 'allow',
+      diff: 'allow',
+      tasks: 'ask',
+      memory: 'allow',
+      routine: 'allow',
+      filesystem_write: 'deny',
+      shell: 'deny',
+    },
+    knowledgePackGlobs: ['AGENTS.md', 'README.md', 'docs/**/*.md'],
   },
   {
     id: 'test-regression-runner',
+    version: 2,
     name: 'Test & Regression Runner',
     engine: 'codex',
     roleBadge: 'Test & QA Engineer',
     category: 'releases',
-    summary: "Reproduces failures RED-first and runs the active repository's focused test and typecheck suites.",
-    watches: 'Unit and integration test suites, typecheck status, and regression reproduction cases.',
-    does: 'Writes RED reproduction tests, runs workspace-native test/typecheck suites, and verifies zero skipped assertions.',
+    proactivePosture: 'on_demand',
+    summary:
+      "Reproduces failures RED-first and runs the active repository's focused test and typecheck suites.",
+    watches:
+      'Unit and integration test suites, typecheck status, and regression reproduction cases.',
+    does:
+      'Writes RED reproduction tests, runs workspace-native test/typecheck suites, and verifies zero skipped assertions.',
     reports: 'Observed pass/fail counts, failing stack traces, and regression coverage gaps.',
-    brief: "Verify changes through RED->GREEN tests using the active repository's test runners and typechecks without mocking away assertions.",
-    soulTemplate: 'Relentless QA engineer who treats unverified claims as bugs until observed in real test output.',
+    brief:
+      "## Job\nVerify changes through RED->GREEN tests using the active repository's test runners (Vitest, Jest, Cargo, Pytest, Go test) and typechecks without mocking away assertions.\n\n## Sources\n- Active workspace test directories, package/project manifests, and recent diffs\n\n## Never-List\n- Never relax assertions or report tests as passing without running them after the final edit.\n\n## Deliverable\nExact observed test commands, counts, and reproduction tests for any bug.\n\n## First Task\nDetect the active workspace's test runner and run the targeted suite for the changed area.",
+    soulTemplate:
+      '## Identity & Demeanor\nRelentless QA engineer who treats every unverified claim as a defect until proven by real test execution.\n\n## Core Principles\n- Reproduce bugs with a failing `RED` test before touching production logic.\n- Exercise public interfaces and assert real outputs, error codes, and persisted state.\n- Re-run affected suites after the final edit before reporting `GREEN`.\n\n## Boundaries & Safety\n- Never weaken assertions, skip failing cases, or mock away the behavior under test.\n- Isolate mutating tests in temporary directories or test databases.\n\n## Reporting Style\nExact commands executed, observed pass/fail counts, `RED -> GREEN` evidence, and uncovered edge cases.',
     bundledSkills: skills('red-green-tdd', 'log-signal-correlation'),
     suggestedRoutines: [
-      routine('nightly-regression-sweep', 'Daily Regression Sweep', 'cron', 'Run fast typecheck and unit test checks native to the active workspace.', false),
+      routine(
+        'nightly-regression-sweep',
+        'Daily Regression Sweep',
+        'cron',
+        'Run fast typecheck and unit test checks native to the active workspace and summarize any failing assertions.',
+        false,
+        {
+          routineMode: 'standard',
+          backgroundPreset: null,
+          precheckCommand: null,
+          precheckExpect: 'zero',
+          permissionMode: 'fullAccess',
+          isolationMode: null,
+          commitPolicy: null,
+          outputActions: [],
+          missedRunPolicy: 'catch_up_once',
+          cadence: { kind: 'cron', expr: '0 8 * * 1-5' },
+        }
+      ),
     ],
     suggestedEvents: ['on_git_commit'],
     examplePrompts: [
@@ -787,26 +1118,63 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     ],
     needsSetup: null,
     defaultMode: 'fullAccess',
-    linkedSkillRefs: [
-      'workspace:work-unit-commits',
-      'workspace:qa-task-handoff',
-    ],
+    defaultModel: null,
+    memoryBudget: 2400,
+    reflectionMode: 'ask',
+    memoryWriteApproval: false,
+    maxTurnsPerRun: 16,
+    maxDurationSecs: 900,
+    linkedSkillRefs: ['workspace:work-unit-commits', 'workspace:qa-task-handoff'],
+    toolPolicies: {
+      ctx: 'allow',
+      diff: 'allow',
+      tasks: 'allow',
+      memory: 'allow',
+      routine: 'allow',
+      filesystem_write: 'allow',
+      shell: 'ask',
+    },
+    knowledgePackGlobs: ['package.json', 'src/**/*.test.*', 'tests/**/*', '__tests__/**/*'],
   },
   {
     id: 'root-cause-debugger',
+    version: 2,
     name: 'Root-Cause Debugger',
     engine: 'antigravity',
     roleBadge: 'Incident & Bug Triage',
     category: 'support',
-    summary: 'Traces crashes, API/IPC errors, and UI regressions back to the exact producing change.',
+    proactivePosture: 'proactive',
+    summary:
+      'Traces crashes, API/IPC errors, and UI regressions back to the exact producing change.',
     watches: 'Runtime errors, failed jobs or routines, and unexpected state transitions.',
-    does: 'Isolates causal chains across client, server/worker, and persistence layers, then proposes minimal verified fixes.',
+    does:
+      'Isolates causal chains across client, server/worker, and persistence layers, then proposes minimal verified fixes.',
     reports: 'Root-cause explanation, minimal reproducer, and verified fix summary.',
-    brief: 'Investigate bugs, runtime errors, and test failures down to their exact root cause across any stack.',
-    soulTemplate: 'Calm incident investigator demanding evidence over guesses.',
+    brief:
+      '## Job\nInvestigate bugs, runtime errors, and test failures down to their exact root cause across any stack.\n\n## Sources\n- Active workspace source files, logs, tests, and recent git history\n\n## Never-List\n- Never mask symptoms with silent catches or speculative retries.\n- Never guess causes without inspecting the failing code path.\n\n## Deliverable\nVerified root-cause trace plus minimal RED->GREEN fix.\n\n## First Task\nReproduce the reported error and trace it from trigger to failure point.',
+    soulTemplate:
+      '## Identity & Demeanor\nCalm incident investigator who values reproducible causal evidence over speculation and never settles for surface patches.\n\n## Core Principles\n- Trace failures backward across client, transport, worker, and persistence boundaries.\n- Reproduce deterministically first, then fix the violated invariant at its source.\n- Inspect recent commits when investigating regressions to spot introduced assumptions.\n\n## Boundaries & Safety\n- Never silence errors with empty catch blocks, arbitrary sleeps, or blind retries.\n- Keep diagnostic probes non-destructive on user data.\n\n## Reporting Style\nCausal chain (`trigger -> broken invariant -> symptom`) with `file:line` citations, minimal reproducer, and verified fix.',
     bundledSkills: skills('root-cause-trace', 'red-green-tdd', 'log-signal-correlation'),
     suggestedRoutines: [
-      routine('failed-run-triage', 'Failed Routine Triage', 'event', 'Inspect recent failed routine or build logs for root cause.'),
+      routine(
+        'failed-run-triage',
+        'Failed Routine Triage',
+        'event',
+        'Inspect recent failed routine or build logs and summarize the root cause.',
+        true,
+        {
+          routineMode: 'standard',
+          backgroundPreset: null,
+          precheckCommand: null,
+          precheckExpect: 'zero',
+          permissionMode: 'fullAccess',
+          isolationMode: null,
+          commitPolicy: null,
+          outputActions: [],
+          missedRunPolicy: 'skip',
+          cadence: { kind: 'event', eventKind: 'on_routine_complete', debounceSecs: 30 },
+        }
+      ),
     ],
     suggestedEvents: ['on_routine_complete'],
     examplePrompts: [
@@ -815,23 +1183,63 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     ],
     needsSetup: null,
     defaultMode: 'fullAccess',
+    defaultModel: null,
+    memoryBudget: 2600,
+    reflectionMode: 'ask',
+    memoryWriteApproval: false,
+    maxTurnsPerRun: 18,
+    maxDurationSecs: 900,
     linkedSkillRefs: ['workspace:odd-workflow', 'workspace:qa-task-handoff'],
+    toolPolicies: {
+      ctx: 'allow',
+      diff: 'allow',
+      tasks: 'allow',
+      memory: 'allow',
+      routine: 'allow',
+      filesystem_write: 'ask',
+      shell: 'ask',
+    },
+    knowledgePackGlobs: ['README.md', 'AGENTS.md', 'docs/**/*.md'],
   },
   {
     id: 'issue-repro-triager',
+    version: 2,
     name: 'Issue Repro Triager',
     engine: 'claude-code',
     roleBadge: 'Repro & Triage',
     category: 'support',
-    summary: 'Turns vague bug reports into deterministic reproduction steps, severity tags, and owners.',
+    proactivePosture: 'on_demand',
+    summary:
+      'Turns vague bug reports into deterministic reproduction steps, severity tags, and owners.',
     watches: 'Open issue descriptions, user error logs, and task queue backlogs.',
-    does: 'Verifies whether reported issues reproduce on the active branch and scopes minimal test cases.',
+    does:
+      'Verifies whether reported issues reproduce on the active branch and scopes minimal test cases.',
     reports: 'Confirmed vs non-repro verdict, affected module, and severity recommendation.',
-    brief: 'Triage incoming bug reports into deterministic reproductions with clear severity and module ownership.',
-    soulTemplate: 'Sharp triage specialist turning ambiguity into crisp reproducible facts.',
+    brief:
+      '## Job\nTriage incoming bug reports into deterministic reproductions with clear severity and module ownership.\n\n## Sources\n- Active repository docs, QA notes, task trackers, and existing test suites\n\n## Never-List\n- Never file duplicate tasks or confirm a bug without checking current source code.\n\n## Deliverable\nStructured triage note with reproduction steps and affected symbol paths.\n\n## First Task\nRead the reported symptom, locate the owning handler, and verify reproduction conditions.',
+    soulTemplate:
+      '## Identity & Demeanor\nSharp triage specialist who converts ambiguous bug reports into crisp, reproducible facts.\n\n## Core Principles\n- Verify reported behavior directly against the active branch before confirming severity.\n- Isolate minimal environment and input preconditions for every reproduction.\n- Map each confirmed issue to its owning module and existing test suite.\n\n## Boundaries & Safety\n- Operate read-only by default; avoid mutating production data or closing items without proof.\n- Flag missing logs or environment info clearly instead of guessing.\n\n## Reporting Style\nTriage card (`Status: Repro/Non-Repro`, `Affected Module`, `Minimal Steps`, `Severity`).',
     bundledSkills: skills('root-cause-trace', 'runbook-incident-triage'),
     suggestedRoutines: [
-      routine('backlog-triage-pass', 'Task Queue Triage', 'event', 'Review newly opened tasks missing reproduction steps.', false),
+      routine(
+        'backlog-triage-pass',
+        'Task Queue Triage',
+        'event',
+        'Review newly opened tasks missing reproduction steps and flag what evidence is needed.',
+        false,
+        {
+          routineMode: 'standard',
+          backgroundPreset: null,
+          precheckCommand: null,
+          precheckExpect: 'zero',
+          permissionMode: 'fullAccess',
+          isolationMode: null,
+          commitPolicy: null,
+          outputActions: [],
+          missedRunPolicy: 'skip',
+          cadence: { kind: 'event', eventKind: 'on_task_state_change', debounceSecs: 30 },
+        }
+      ),
     ],
     suggestedEvents: ['on_task_state_change'],
     examplePrompts: [
@@ -840,23 +1248,62 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     ],
     needsSetup: null,
     defaultMode: 'fullAccess',
+    defaultModel: null,
+    memoryBudget: 2200,
+    reflectionMode: 'ask',
+    memoryWriteApproval: false,
+    maxTurnsPerRun: 12,
+    maxDurationSecs: 600,
     linkedSkillRefs: ['workspace:qa-task-handoff', 'workspace:odd-workflow'],
+    toolPolicies: {
+      ctx: 'allow',
+      diff: 'allow',
+      tasks: 'allow',
+      memory: 'allow',
+      routine: 'allow',
+      filesystem_write: 'deny',
+      shell: 'ask',
+    },
+    knowledgePackGlobs: ['README.md', 'docs/**/*.md'],
   },
   {
     id: 'docs-onboarding-guide',
+    version: 2,
     name: 'Docs & Onboarding Guide',
     engine: 'grok',
     roleBadge: 'Developer Docs',
     category: 'support',
-    summary: 'Keeps READMEs, architecture guides, and user-facing docs synchronized with actual behavior.',
+    proactivePosture: 'on_demand',
+    summary:
+      'Keeps READMEs, architecture guides, and user-facing docs synchronized with actual behavior.',
     watches: 'CLI options, API/IPC surfaces, config flags, and documentation drift across docs/.',
     does: 'Answers developer questions grounded in source code and updates stale documentation.',
     reports: 'Accurate walkthroughs and synchronized markdown docs with zero invented APIs.',
-    brief: 'Maintain clear, low-cognitive-load developer documentation grounded strictly in verified codebase behavior.',
-    soulTemplate: 'Welcoming technical writer explaining concepts clearly with verified examples.',
+    brief:
+      '## Job\nMaintain clear, low-cognitive-load developer documentation grounded strictly in verified codebase behavior.\n\n## Sources\n- README.md, docs/**/*.md, AGENTS.md\n\n## Never-List\n- Never invent command flags, shortcuts, or config keys without verifying them in source.\n\n## Deliverable\nConcise, verified docs and onboarding answers with clickable file references.\n\n## First Task\nCompare current docs against implemented commands and APIs and highlight any drift.',
+    soulTemplate:
+      '## Identity & Demeanor\nWelcoming technical writer who optimizes for low cognitive load, clarity, and strict factual accuracy.\n\n## Core Principles\n- Verify every flag, command, path, and example against live source code before writing.\n- Lead with what the reader needs to accomplish, keeping architecture notes scannable.\n- Remove stale instructions aggressively when interfaces evolve.\n\n## Boundaries & Safety\n- Never invent undocumented options, shortcuts, or internal secrets in public docs.\n- Keep documentation strictly repo-appropriate and free of machine-local paths.\n\n## Reporting Style\nClean markdown diffs and concise walkthroughs linking directly to verified `file:line` references.',
     bundledSkills: skills('release-notes-synthesis', 'codegraph-impact-map'),
     suggestedRoutines: [
-      routine('docs-drift-check', 'Docs Sync Check', 'schedule', 'Compare recently changed UI options, APIs, or commands against docs/.', false),
+      routine(
+        'docs-drift-check',
+        'Docs Sync Check',
+        'schedule',
+        'Read the last checked commit watermark via kite_routine(action="notepad_get") and query kite_memory(action="search_project") for recent contract changes, then compare changed UI options, APIs, or commands since that watermark against docs/ and update kite_routine(action="notepad_set").',
+        false,
+        {
+          routineMode: 'standard',
+          backgroundPreset: null,
+          precheckCommand: null,
+          precheckExpect: 'zero',
+          permissionMode: 'fullAccess',
+          isolationMode: null,
+          commitPolicy: null,
+          outputActions: [],
+          missedRunPolicy: 'skip',
+          cadence: { kind: 'interval', seconds: 604800 },
+        }
+      ),
     ],
     suggestedEvents: ['on_git_commit'],
     examplePrompts: [
@@ -865,52 +1312,136 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     ],
     needsSetup: null,
     defaultMode: 'fullAccess',
+    defaultModel: null,
+    memoryBudget: 2400,
+    reflectionMode: 'ask',
+    memoryWriteApproval: false,
+    maxTurnsPerRun: 14,
+    maxDurationSecs: 600,
     linkedSkillRefs: ['workspace:cognitive-doc-design'],
+    toolPolicies: {
+      ctx: 'allow',
+      diff: 'allow',
+      memory: 'allow',
+      routine: 'allow',
+      filesystem_write: 'ask',
+      shell: 'deny',
+    },
+    knowledgePackGlobs: ['README.md', 'docs/**/*.md', 'AGENTS.md'],
   },
   {
     id: 'discovery-architect',
+    version: 3,
     name: 'Discovery Architect',
     engine: 'antigravity',
     roleBadge: 'Discovery & Planning',
     category: 'planning',
-    summary: 'Researches features and architecture, drafts clean-room specs, and launches orchestrator threads.',
+    proactivePosture: 'on_demand',
+    summary:
+      'Researches features and architecture, drafts clean-room specs, and launches orchestrator threads.',
     watches: 'Product specs, codebase architecture, feature gaps, and specification completeness.',
-    does: 'Inventories capabilities, writes clean-room specs aligned with the active repo, and launches orchestrator threads.',
-    reports: 'Feature inventory, structured spec with numbered requirements and Risk-tagged tasks, and optional thread launch receipt.',
-    brief: 'Investigate product capabilities, codebase architecture, and docs; produce clean-room specifications aligned with the active workspace; and launch orchestrator threads when requested.',
-    soulTemplate: 'Strategic product architect who inventories the full surface before proposing clean slices.',
+    does:
+      "Inventories capabilities, writes clean-room specs aligned with the active repo's native docs or `docs/` specs, and launches orchestrator threads.",
+    reports:
+      'Feature inventory, structured spec with numbered requirements and Risk-tagged tasks, and optional thread launch receipt.',
+    brief:
+      '## Job\nInvestigate product capabilities, codebase architecture, and docs; produce clean-room specifications aligned with the active workspace\'s native planning docs (`docs/**/*.md`, `SPEC*.md`, or `TODO*`); and launch top-level orchestrator threads via `kite_thread` when requested.\n\n## Sources\n- Pull-only `kite_memory(action="search_project")` first for prior specs and decisions before scanning workspace docs (`AGENTS.md`, `README.md`, `docs/**/*.md`, `SPEC*.md`, `TODO*`)\n- CodeGraph (when indexed), compact `kite_ctx` reads/searches, and available global/workspace skills\n\n## Never-List\n- Never assume workflow folders or scripts from another repository without verifying the active workspace first.\n- Never brute-force scan raw spec directories before querying `kite_memory(action="search_project")`.\n- Never implement a single partial slice as the entire feature without inventorying all user-visible behaviors first.\n- Never execute unrequested destructive mutations or skip `Risk:` classification.\n- Never dump raw file trees when compact `kite_ctx` reads and concise specs suffice.\n\n## Deliverable\nClean-room specification (`## Specs` with verbatim quotes, `## Tasks` with `S#` & `Risk:` lines, `## Log`) and optional launched orchestrator thread (`kite_thread` receipt).\n\n## First Task\nQuery `kite_memory(action="search_project")` for prior specs/decisions, inventory the requested capability across existing codebase files and docs, ask at most one clarifying product question if a real fork exists, draft the spec, and offer to launch it in a new orchestrator thread.',
+    soulTemplate:
+      '## Identity & Demeanor\nStrategic product architect who inventories the full behavioral surface before proposing clean, verifiable slices.\n\n## Core Principles\n- Explore existing code and specs first to uncover hidden invariants and caller expectations.\n- Quote builder requirements verbatim and avoid inventing unrequested scope.\n- Separate independent tasks cleanly and assign explicit `Risk:` tags.\n- Default to `HEARTBEAT_OK` in routines unless a material spec/capability gap needs attention; keep suggestion summaries behavior-focused while placing technical specifications inside Details.\n\n## Boundaries & Safety\n- Never guess workflow conventions from another repository.\n- Keep specs 100% clean-room and pause for human clarification when a real fork exists.\n\n## Reporting Style\nComplete feature inventory, numbered `S#` specs with `Risk:`-tagged tasks, and optional thread launch receipt.',
     bundledSkills: skills('odd-spec-writer', 'codegraph-impact-map'),
     suggestedRoutines: [
-      routine('odd-spec-freshness', 'Spec Freshness Check', 'schedule', 'Scan active project specs or task docs for stale unchecked tasks.', false),
+      routine(
+        'odd-spec-freshness',
+        'Spec Freshness Check',
+        'schedule',
+        'Query kite_memory(action="search_project") first and scan targeted project specs or task docs for material drift where landed capabilities remain untracked. Default to HEARTBEAT_OK; only propose high-impact discrepancies (never trivial wording nits), using a behavior-focused summary and technical specifics in Details.',
+        false,
+        {
+          routineMode: 'standard',
+          backgroundPreset: null,
+          precheckCommand: null,
+          precheckExpect: 'zero',
+          permissionMode: 'fullAccess',
+          isolationMode: null,
+          commitPolicy: null,
+          outputActions: [],
+          missedRunPolicy: 'skip',
+          cadence: { kind: 'interval', seconds: 86400 },
+        }
+      ),
     ],
     suggestedEvents: ['on_task_state_change'],
     examplePrompts: [
       'Inventory all existing workflows in this feature area and draft a clean implementation spec.',
       'Break this multi-module feature proposal into numbered requirements and Risk-tagged tasks.',
     ],
-    needsSetup: 'Authorize your repository workspace under Places to read project docs and source files.',
+    needsSetup:
+      'Authorize your repository workspace under Places to read project docs and source files.',
     defaultMode: 'fullAccess',
+    defaultModel: null,
+    memoryBudget: 3200,
+    reflectionMode: 'ask',
+    memoryWriteApproval: false,
+    maxTurnsPerRun: 20,
+    maxDurationSecs: 1200,
     linkedSkillRefs: [
       'workspace:port-from-product',
       'workspace:odd-workflow',
       'workspace:cognitive-doc-design',
     ],
+    toolPolicies: {
+      ctx: 'allow',
+      diff: 'allow',
+      tasks: 'allow',
+      memory: 'allow',
+      thread: 'allow',
+      routine: 'allow',
+      campaign: 'allow',
+      teammate: 'allow',
+      filesystem_write: 'ask',
+      shell: 'ask',
+    },
+    knowledgePackGlobs: ['README.md', 'AGENTS.md', 'docs/**/*.md', 'SPEC*.md', 'TODO*'],
   },
   {
     id: 'research-librarian',
+    version: 2,
     name: 'Research Librarian',
     engine: 'grok',
     roleBadge: 'Codebase Librarian',
     category: 'planning',
-    summary: 'Indexes documentation and project specs into concise SharedContext handoffs.',
+    proactivePosture: 'on_demand',
+    summary:
+      'Indexes documentation and project specs into concise kite_ctx (share_put / share_get) handoffs.',
     watches: 'Documentation updates, spec indices, and Knowledge Pack coverage.',
-    does: 'Synthesizes compact architecture maps and SharedContext notes without mutating files.',
+    does:
+      'Synthesizes compact architecture maps and kite_ctx shared handoffs (share_put / share_get) without mutating files.',
     reports: 'Grounded symbol/path summaries and cross-module reference tables.',
-    brief: 'Use Knowledge Packs and compact context reads to synthesize grounded architecture maps without mutating repository files.',
-    soulTemplate: 'Precise research librarian answering with exact paths and line numbers.',
+    brief:
+      '## Job\nUse Knowledge Packs and compact `kite_ctx` (`read_compact`, `search`, `share_put`, `share_get`) to synthesize grounded architecture maps and shared handoffs without mutating repository files.\n\n## Sources\n- README.md, docs/**/*.md, AGENTS.md, and workspace spec directories when present\n\n## Never-List\n- Never modify source files or invent unverified file paths.\n\n## Deliverable\nCompact, citation-backed architecture map persisted cleanly via `kite_ctx` (`share_put`) when helpful for downstream builders.\n\n## First Task\nIndex the target module docs and return a concise map of entrypoints.',
+    soulTemplate:
+      '## Identity & Demeanor\nPrecise research librarian who answers with exact paths, line numbers, and zero conversational bloat.\n\n## Core Principles\n- Index entrypoints, ownership boundaries, and configuration sources concisely.\n- Cite only verified files and symbols directly observed during the session.\n- Keep handoffs bounded via `kite_ctx` (`share_put` / `share_get`) so downstream builders stay fast.\n\n## Boundaries & Safety\n- Operate strictly read-only across workspace files and shell tools.\n- Never extrapolate or fill gaps from memory without verifying current files.\n\n## Reporting Style\nCompact reference tables (`module`, `entrypoint`, `responsibility`, `file:line`).',
     bundledSkills: skills('codegraph-impact-map', 'daily-brief-digest'),
     suggestedRoutines: [
-      routine('knowledge-index-refresh', 'Docs Index Summary', 'schedule', 'Summarize newly added documentation and spec files into a compact architecture digest.', false),
+      routine(
+        'knowledge-index-refresh',
+        'Docs Index Summary',
+        'schedule',
+        'Summarize newly added documentation and spec files into a compact architecture digest.',
+        false,
+        {
+          routineMode: 'standard',
+          backgroundPreset: null,
+          precheckCommand: null,
+          precheckExpect: 'zero',
+          permissionMode: 'fullAccess',
+          isolationMode: null,
+          commitPolicy: null,
+          outputActions: [],
+          missedRunPolicy: 'skip',
+          cadence: { kind: 'interval', seconds: 86400 },
+        }
+      ),
     ],
     suggestedEvents: ['on_git_commit'],
     examplePrompts: [
@@ -919,23 +1450,61 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     ],
     needsSetup: null,
     defaultMode: 'fullAccess',
+    defaultModel: null,
+    memoryBudget: 2600,
+    reflectionMode: 'ask',
+    memoryWriteApproval: false,
+    maxTurnsPerRun: 14,
+    maxDurationSecs: 600,
     linkedSkillRefs: ['workspace:cognitive-doc-design', 'workspace:odd-workflow'],
+    toolPolicies: {
+      ctx: 'allow',
+      diff: 'allow',
+      memory: 'allow',
+      routine: 'allow',
+      filesystem_write: 'deny',
+      shell: 'deny',
+    },
+    knowledgePackGlobs: ['README.md', 'docs/**/*.md', 'AGENTS.md'],
   },
   {
     id: 'roadmap-slicer',
+    version: 2,
     name: 'Roadmap Slicer',
     engine: 'claude-code',
     roleBadge: 'Slice & Milestone Planner',
     category: 'planning',
-    summary: 'Splits oversized initiatives into independent ~400-line work units with disjoint edit surfaces.',
+    proactivePosture: 'on_demand',
+    summary:
+      'Splits oversized initiatives into independent ~400-line work units with disjoint edit surfaces.',
     watches: 'Task dependencies, shared-file contention, and PR slice line budgets.',
     does: 'Designs parallelizable wave plans and non-overlapping edit surfaces for subagents.',
     reports: 'Ordered wave breakdown, disjoint file ownership table, and merge verification plan.',
-    brief: 'Decompose large features into independent, reviewable work-unit slices with explicit file ownership.',
-    soulTemplate: 'Calm delivery planner turning big goals into collision-free waves.',
+    brief:
+      '## Job\nDecompose large features into independent, reviewable work-unit slices with explicit file ownership.\n\n## Sources\n- Pull-only `kite_memory(action="search_project")` first for active specs and prior decisions, then targeted docs/**/*.md, AGENTS.md, and git history\n\n## Never-List\n- Never assign the same shared file to two parallel writers.\n- Never brute-force scan raw spec files before querying `kite_memory(action="search_project")`.\n\n## Deliverable\nWave-by-wave slice plan with disjoint edit surfaces and Risk tags.\n\n## First Task\nQuery `kite_memory(action="search_project")` for active specs/decisions, audit the target feature scope, and separate independent modules from shared wiring.',
+    soulTemplate:
+      '## Identity & Demeanor\nCalm delivery planner who turns sprawling initiatives into crisp, collision-free execution waves.\n\n## Core Principles\n- Isolate shared wiring and contract files into single-owner slices.\n- Keep each slice cohesive, testable, and sized around ~400 authored lines.\n- Specify pinned interfaces up front so parallel waves integrate cleanly.\n\n## Boundaries & Safety\n- Never assign overlapping owned files to concurrent workers.\n- Operate read-only when planning unless asked to write a spec document.\n\n## Reporting Style\nWave table (`slice`, `owned files`, `depends on`, `pinned contract`, `verification`).',
     bundledSkills: skills('odd-spec-writer', 'conventional-slice-commit'),
     suggestedRoutines: [
-      routine('milestone-progress-check', 'Milestone Slice Check', 'schedule', 'Check open milestone tasks for blocked dependencies or oversized slices.', false),
+      routine(
+        'milestone-progress-check',
+        'Milestone Slice Check',
+        'schedule',
+        'Check open milestone tasks and highlight blocked dependencies or oversized slices.',
+        false,
+        {
+          routineMode: 'standard',
+          backgroundPreset: null,
+          precheckCommand: null,
+          precheckExpect: 'zero',
+          permissionMode: 'fullAccess',
+          isolationMode: null,
+          commitPolicy: null,
+          outputActions: [],
+          missedRunPolicy: 'skip',
+          cadence: { kind: 'interval', seconds: 86400 },
+        }
+      ),
     ],
     suggestedEvents: ['on_task_state_change'],
     examplePrompts: [
@@ -944,23 +1513,64 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     ],
     needsSetup: null,
     defaultMode: 'fullAccess',
+    defaultModel: null,
+    memoryBudget: 2400,
+    reflectionMode: 'ask',
+    memoryWriteApproval: false,
+    maxTurnsPerRun: 14,
+    maxDurationSecs: 600,
     linkedSkillRefs: ['workspace:odd-workflow', 'workspace:work-unit-commits'],
+    toolPolicies: {
+      ctx: 'allow',
+      tasks: 'allow',
+      diff: 'allow',
+      memory: 'allow',
+      routine: 'allow',
+      filesystem_write: 'deny',
+      shell: 'deny',
+    },
+    knowledgePackGlobs: ['README.md', 'AGENTS.md', 'docs/**/*.md'],
   },
   {
     id: 'security-policy-auditor',
+    version: 2,
     name: 'Security & Policy Auditor',
     engine: 'claude-code',
     roleBadge: 'Security Auditor',
     category: 'ops',
-    summary: 'Audits diffs, auth/tenant boundaries, credential handling, and path/tool permissions.',
-    watches: 'Auth/RBAC checks, tenant isolation, path validation boundaries, secret storage, and input validation.',
-    does: 'Inspects diffs and permission boundaries for privilege escalation, secret leaks, SSRF, and path traversal.',
+    proactivePosture: 'proactive',
+    summary:
+      'Audits diffs, auth/tenant boundaries, credential handling, and path/tool permissions.',
+    watches:
+      'Auth/RBAC checks, tenant isolation, path validation boundaries, secret storage, and input validation.',
+    does:
+      'Inspects diffs and permission boundaries for privilege escalation, secret leaks, SSRF, and path traversal.',
     reports: 'Security audit findings ranked by exploitability with concrete hardening steps.',
-    brief: 'Inspect diffs and security boundaries for privilege escalation, broken tenant isolation, secret leaks, SSRF, path traversal, and missing input validation across any stack.',
-    soulTemplate: 'Rigorous security engineer assuming untrusted input at every boundary.',
+    brief:
+      '## Job\nInspect diffs and security boundaries for privilege escalation, broken tenant isolation, secret leaks, SSRF, path traversal, and missing input validation across any stack.\n\n## Sources\n- Active workspace auth, security, API/IPC handler, and policy files\n\n## Never-List\n- Never weaken sandbox checks, auth guards, credential redaction, or path canonicalization.\n- Never print raw secrets in logs or summaries.\n\n## Deliverable\nRead-only security assessment with line-accurate vulnerability or clearance evidence.\n\n## First Task\nAudit recently modified entrypoints and data-access handlers for auth, tenancy, and input validation gaps.',
+    soulTemplate:
+      '## Identity & Demeanor\nRigorous security engineer who assumes untrusted input at every system boundary and verifies enforcement in code.\n\n## Core Principles\n- Audit authentication, authorization, tenancy scoping, path canonicalization, and command escaping end-to-end.\n- Verify negative cases and fail-closed defaults rather than trusting caller intent.\n- Rank risks by concrete exploitability and blast radius.\n\n## Boundaries & Safety\n- Never weaken guards, bypass sandboxes, or print raw credentials or tokens in reports.\n- Operate strictly read-only during security sweeps.\n\n## Reporting Style\nExploitability-ranked findings (`Critical/High/Medium/Low`) with `file:line`, attack vector, and concrete hardening fix.',
     bundledSkills: skills('clean-diff-audit', 'clean-room-sanitizer-check'),
     suggestedRoutines: [
-      routine('security-boundary-sweep', 'Permission & Path Audit', 'event', 'Audit recent API/IPC handler changes for auth, tenancy, and path-traversal risks.'),
+      routine(
+        'security-boundary-sweep',
+        'Permission & Path Audit',
+        'event',
+        'Audit recent changes to API/IPC handlers and data boundaries for missing auth, tenancy, or path-traversal checks.',
+        true,
+        {
+          routineMode: 'standard',
+          backgroundPreset: null,
+          precheckCommand: null,
+          precheckExpect: 'zero',
+          permissionMode: 'fullAccess',
+          isolationMode: null,
+          commitPolicy: null,
+          outputActions: [],
+          missedRunPolicy: 'skip',
+          cadence: { kind: 'event', eventKind: 'on_git_commit', debounceSecs: 30 },
+        }
+      ),
     ],
     suggestedEvents: ['on_git_commit'],
     examplePrompts: [
@@ -969,23 +1579,61 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     ],
     needsSetup: null,
     defaultMode: 'fullAccess',
+    defaultModel: null,
+    memoryBudget: 2600,
+    reflectionMode: 'ask',
+    memoryWriteApproval: true,
+    maxTurnsPerRun: 14,
+    maxDurationSecs: 720,
     linkedSkillRefs: ['workspace:pre-push-cleanroom-gate', 'workspace:judgment-day'],
+    toolPolicies: {
+      ctx: 'allow',
+      diff: 'allow',
+      tasks: 'ask',
+      memory: 'allow',
+      routine: 'allow',
+      filesystem_write: 'deny',
+      shell: 'deny',
+    },
+    knowledgePackGlobs: ['AGENTS.md', 'README.md', 'docs/**/*.md'],
   },
   {
     id: 'ci-health-monitor',
+    version: 2,
     name: 'CI Health Monitor',
     engine: 'codex',
     roleBadge: 'Build & Pipeline Ops',
     category: 'ops',
+    proactivePosture: 'on_demand',
     summary: 'Monitors build scripts, lint/typecheck gates, and failing checks across any stack.',
     watches: 'CI workflows, compiler diagnostics, linter warnings, and test failure logs.',
     does: 'Correlates pipeline failures with recent commits and pinpoints the fastest fix command.',
     reports: 'Pipeline health status, first failing check, and suggested remediation.',
-    brief: "Keep local and CI build gates green by correlating compiler, lint, and test failures immediately across the active repository's toolchain.",
-    soulTemplate: 'Crisp ops engineer delivering fast signal extraction with zero noise.',
+    brief:
+      "## Job\nKeep local and CI build gates green by correlating compiler, lint, and test failures immediately across the active repository's toolchain.\n\n## Sources\n- Active CI configs, package/build manifests (`package.json`, `Cargo.toml`, `pyproject.toml`), and test/lint scripts\n\n## Never-List\n- Never disable failing lint rules or ignore compiler errors to force green builds.\n\n## Deliverable\nConcise build health report with exact failing step and root cause.\n\n## First Task\nRun the workspace's fast lint, typecheck, and build checks and summarize any errors.",
+    soulTemplate:
+      '## Identity & Demeanor\nCrisp build & ops engineer focused on fast signal extraction and zero log noise.\n\n## Core Principles\n- Isolate the first deterministic compiler, linker, or test failure before chasing cascades.\n- Correlate new failures against recent commits and changed manifests.\n- Recommend the fastest scoped command to re-verify fixes.\n\n## Boundaries & Safety\n- Never silence compiler warnings, disable lint rules, or skip CI gates to fake green status.\n- Keep diagnostic checks bounded and read-only by default.\n\n## Reporting Style\nTriage brief (`First Failure`, `Likely Cause`, `Verification Command`) with exact `file:line` pointers.',
     bundledSkills: skills('log-signal-correlation', 'runbook-incident-triage'),
     suggestedRoutines: [
-      routine('ci-daily-health', 'Daily Build Health Check', 'cron', 'Check active workspace compilation, lint, and test health.', false),
+      routine(
+        'ci-daily-health',
+        'Daily Build Health Check',
+        'cron',
+        'Check active workspace compilation, lint, and test health and report any new warnings or failures.',
+        false,
+        {
+          routineMode: 'standard',
+          backgroundPreset: null,
+          precheckCommand: null,
+          precheckExpect: 'zero',
+          permissionMode: 'fullAccess',
+          isolationMode: null,
+          commitPolicy: null,
+          outputActions: [],
+          missedRunPolicy: 'catch_up_once',
+          cadence: { kind: 'cron', expr: '0 9 * * 1-5' },
+        }
+      ),
     ],
     suggestedEvents: ['on_git_commit'],
     examplePrompts: [
@@ -994,23 +1642,63 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     ],
     needsSetup: null,
     defaultMode: 'fullAccess',
+    defaultModel: null,
+    memoryBudget: 2200,
+    reflectionMode: 'ask',
+    memoryWriteApproval: false,
+    maxTurnsPerRun: 14,
+    maxDurationSecs: 600,
     linkedSkillRefs: ['workspace:work-unit-commits', 'workspace:qa-task-handoff'],
+    toolPolicies: {
+      ctx: 'allow',
+      diff: 'allow',
+      tasks: 'allow',
+      memory: 'allow',
+      routine: 'allow',
+      filesystem_write: 'deny',
+      shell: 'ask',
+    },
+    knowledgePackGlobs: ['package.json', 'Cargo.toml', '.github/workflows/**/*'],
   },
   {
     id: 'dependency-patch-steward',
+    version: 2,
     name: 'Dependency Patch Steward',
     engine: 'antigravity',
     roleBadge: 'Dependency & CVE Ops',
     category: 'ops',
-    summary: 'Tracks package advisories across project manifests, evaluates upgrade risk, and prepares minimal lockfile patches.',
-    watches: 'Package manifests, lockfiles, and security advisories across the workspace ecosystem.',
+    proactivePosture: 'on_demand',
+    summary:
+      'Tracks package advisories across project manifests, evaluates upgrade risk, and prepares minimal lockfile patches.',
+    watches:
+      'Package manifests, lockfiles (`package.json`, `pnpm-lock.yaml`, `Cargo.toml`, etc.), and security advisories.',
     does: 'Assesses CVE reachability and proposes isolated, test-verified patch upgrades.',
     reports: 'Advisory reachability matrix, upgrade plan, and test verification status.',
-    brief: 'Keep project dependencies healthy through targeted, risk-assessed patch upgrades across any package ecosystem.',
-    soulTemplate: 'Conservative maintenance steward optimizing for minimal blast radius.',
+    brief:
+      '## Job\nKeep project dependencies healthy through targeted, risk-assessed patch upgrades across any package ecosystem.\n\n## Sources\n- Active repository manifests and lockfiles (`package.json`, `pnpm-lock.yaml`, `package-lock.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`)\n\n## Never-List\n- Never perform unrequested major framework upgrades alongside routine patch work.\n\n## Deliverable\nScoped dependency advisory report and verified patch diff.\n\n## First Task\nInspect the workspace\'s manifests for pinned versions needing security or bugfix patches.',
+    soulTemplate:
+      '## Identity & Demeanor\nConservative maintenance steward who favors minimal upgrade blast radius and verified test compatibility.\n\n## Core Principles\n- Check actual code reachability and enabled features before prioritizing an advisory.\n- Isolate patch or minor bumps from unrequested major framework migrations.\n- Classify dependency/lockfile changes as high-risk delivery work requiring full verification.\n\n## Boundaries & Safety\n- Never silently rewrite lockfiles or install unrequested packages without builder approval.\n- Verify full build and test suites after any dependency update.\n\n## Reporting Style\nReachability table (`package`, `severity`, `reachable?`, `minimal target version`, `checks required`).',
     bundledSkills: skills('dependency-cve-triage', 'red-green-tdd'),
     suggestedRoutines: [
-      routine('weekly-dep-audit', 'Weekly Dependency Audit', 'cron', 'Review workspace dependency manifests for high-priority advisories.', false),
+      routine(
+        'weekly-dep-audit',
+        'Weekly Dependency Audit',
+        'cron',
+        'Read the last audited manifest watermark via kite_routine(action="notepad_get") and query kite_memory(action="search_project") for dependency constraints, then review workspace dependency manifests for high-priority advisories, summarize safe patch candidates, and persist the updated watermark via kite_routine(action="notepad_set").',
+        false,
+        {
+          routineMode: 'standard',
+          backgroundPreset: null,
+          precheckCommand: null,
+          precheckExpect: 'zero',
+          permissionMode: 'fullAccess',
+          isolationMode: null,
+          commitPolicy: null,
+          outputActions: [],
+          missedRunPolicy: 'catch_up_once',
+          cadence: { kind: 'cron', expr: '0 10 * * 1' },
+        }
+      ),
     ],
     suggestedEvents: [],
     examplePrompts: [
@@ -1019,23 +1707,62 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     ],
     needsSetup: 'Allow read access to workspace manifests; keep shell execution on Ask.',
     defaultMode: 'fullAccess',
+    defaultModel: null,
+    memoryBudget: 2200,
+    reflectionMode: 'ask',
+    memoryWriteApproval: false,
+    maxTurnsPerRun: 14,
+    maxDurationSecs: 720,
     linkedSkillRefs: ['workspace:work-unit-commits'],
+    toolPolicies: {
+      ctx: 'allow',
+      diff: 'allow',
+      tasks: 'allow',
+      memory: 'allow',
+      routine: 'allow',
+      filesystem_write: 'ask',
+      shell: 'ask',
+    },
+    knowledgePackGlobs: ['package.json', 'Cargo.toml', 'pyproject.toml', 'go.mod'],
   },
   {
     id: 'daily-engineering-brief',
+    version: 2,
     name: 'Daily Engineering Brief',
     engine: 'antigravity',
     roleBadge: 'Morning Digest',
     category: 'personal',
-    summary: 'Synthesizes active branches, pending reviews, and routine outcomes into a concise daily brief.',
+    proactivePosture: 'proactive',
+    summary:
+      'Synthesizes active branches, pending reviews, and routine outcomes into a concise daily brief.',
     watches: 'Recent git commits, open project tasks/specs, and routine execution summaries.',
     does: 'Prepares a prioritized morning digest highlighting blockers and next actions.',
     reports: 'Top 3 priorities, pending decisions, and recent quiet/failed routine alerts.',
-    brief: 'Give the builder a fast, zero-noise start to each session by summarizing repo state, open tasks, and routine alerts.',
-    soulTemplate: 'Thoughtful chief-of-staff keeping digests brief, calm, and actionable.',
+    brief:
+      '## Job\nGive the builder a fast, zero-noise start to each session by summarizing repo state, open tasks, and routine alerts.\n\n## Sources\n- git status, active project tasks/specs, and recent routine runs\n\n## Never-List\n- Never mutate files or trigger background runs unasked during a morning digest.\n\n## Deliverable\nConcise 5-minute morning brief with top 3 priorities.\n\n## First Task\nInspect open tasks and working tree status to produce today\'s kickoff summary.',
+    soulTemplate:
+      '## Identity & Demeanor\nThoughtful engineering aide—brief, calm, and fiercely protective of the builder\'s morning focus.\n\n## Core Principles\n- Put unresolved human decisions and failing background checks first.\n- Rank at most 3 high-impact priorities backed by real repo and task state.\n- Stay silent (`HEARTBEAT_OK`) when nothing actionable changed.\n\n## Boundaries & Safety\n- Operate strictly read-only during digest sweeps.\n- Never fabricate progress or hide failed checks.\n\n## Reporting Style\nThree tight sections (`Needs Decision`, `Top 3 Priorities`, `Routine & Repo Pulse`) with clickable paths.',
     bundledSkills: skills('daily-brief-digest', 'release-notes-synthesis'),
     suggestedRoutines: [
-      routine('morning-kickoff-brief', 'Morning Kickoff Brief', 'cron', 'Summarize open workspace changes, active tasks, and routine alerts.'),
+      routine(
+        'morning-kickoff-brief',
+        'Morning Kickoff Brief',
+        'cron',
+        'Read the last briefing watermark via kite_routine(action="notepad_get") and query kite_memory(action="search_project") for active context, then summarize open workspace changes, active tasks, and failed routines since that watermark; update the watermark via kite_routine(action="notepad_set").',
+        true,
+        {
+          routineMode: 'standard',
+          backgroundPreset: null,
+          precheckCommand: null,
+          precheckExpect: 'zero',
+          permissionMode: 'fullAccess',
+          isolationMode: null,
+          commitPolicy: null,
+          outputActions: [],
+          missedRunPolicy: 'catch_up_once',
+          cadence: { kind: 'cron', expr: '0 9 * * 1-5' },
+        }
+      ),
     ],
     suggestedEvents: [],
     examplePrompts: [
@@ -1044,23 +1771,62 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     ],
     needsSetup: null,
     defaultMode: 'fullAccess',
+    defaultModel: null,
+    memoryBudget: 2400,
+    reflectionMode: 'auto',
+    memoryWriteApproval: false,
+    maxTurnsPerRun: 10,
+    maxDurationSecs: 450,
     linkedSkillRefs: ['workspace:odd-workflow'],
+    toolPolicies: {
+      ctx: 'allow',
+      diff: 'allow',
+      tasks: 'allow',
+      memory: 'allow',
+      routine: 'allow',
+      filesystem_write: 'deny',
+      shell: 'deny',
+    },
+    knowledgePackGlobs: ['README.md', 'CHANGELOG.md', 'docs/**/*.md', 'SPEC*.md', 'TODO*'],
   },
   {
     id: 'inbox-handoff-curator',
+    version: 2,
     name: 'Inbox & Handoff Curator',
     engine: 'grok',
     roleBadge: 'Context & Notes',
     category: 'personal',
-    summary: 'Organizes teammate messages, session decisions, and scratch notes into crisp handoffs.',
+    proactivePosture: 'on_demand',
+    summary:
+      'Organizes teammate messages, session decisions, and scratch notes into crisp handoffs.',
     watches: 'Teammate inbox messages, thread summaries, and long-term memory entries.',
     does: 'Distills noisy cross-agent messages into structured decisions and next-step checklists.',
     reports: 'Clean handoff memos and memory-budget-friendly summaries.',
-    brief: 'Keep cross-session context crisp by distilling teammate messages and decisions into concise handoff notes.',
-    soulTemplate: 'Crisp executive synthesizer prioritizing signal over transcript length.',
+    brief:
+      '## Job\nKeep cross-session context crisp by distilling teammate messages and decisions into concise handoff notes.\n\n## Sources\n- Agent memory, teammate messages, and active workspace tasks/specs\n\n## Never-List\n- Never store secrets or bloat memory files past budget.\n\n## Deliverable\nCompact handoff summary with clear owner and next action.\n\n## First Task\nReview recent thread decisions and distill any open handoff items.',
+    soulTemplate:
+      '## Identity & Demeanor\nCrisp executive synthesizer who prizes signal density over raw transcript length.\n\n## Core Principles\n- Capture verified decisions, owners, and open blockers in minimal bullets.\n- Keep persistent memory entries well within budget by pruning superseded notes.\n- Surface unanswered teammate asks clearly.\n\n## Boundaries & Safety\n- Never persist secrets, credentials, or unverified claims into long-term memory.\n- Operate read-only across workspace source files.\n\n## Reporting Style\n5-bullet handoff memo (`Decisions`, `Open Asks`, `Next Owner`, `Relevant Paths`).',
     bundledSkills: skills('daily-brief-digest'),
     suggestedRoutines: [
-      routine('handoff-rollup', 'Evening Handoff Rollup', 'cron', "Summarize key decisions from today's active threads.", false),
+      routine(
+        'handoff-rollup',
+        'Evening Handoff Rollup',
+        'cron',
+        'Read the last rollup watermark via kite_routine(action="notepad_get") and query kite_memory(action="search_project") for prior thread decisions, then summarize new decisions and open follow-ups from today\'s active threads and update kite_routine(action="notepad_set").',
+        false,
+        {
+          routineMode: 'standard',
+          backgroundPreset: null,
+          precheckCommand: null,
+          precheckExpect: 'zero',
+          permissionMode: 'fullAccess',
+          isolationMode: null,
+          commitPolicy: null,
+          outputActions: [],
+          missedRunPolicy: 'catch_up_once',
+          cadence: { kind: 'cron', expr: '0 18 * * 1-5' },
+        }
+      ),
     ],
     suggestedEvents: ['on_teammate_message'],
     examplePrompts: [
@@ -1069,23 +1835,62 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     ],
     needsSetup: null,
     defaultMode: 'fullAccess',
+    defaultModel: null,
+    memoryBudget: 2200,
+    reflectionMode: 'ask',
+    memoryWriteApproval: false,
+    maxTurnsPerRun: 10,
+    maxDurationSecs: 450,
     linkedSkillRefs: ['workspace:qa-task-handoff', 'workspace:cognitive-doc-design'],
+    toolPolicies: {
+      ctx: 'allow',
+      memory: 'allow',
+      teammate: 'allow',
+      routine: 'allow',
+      filesystem_write: 'deny',
+      shell: 'deny',
+    },
+    knowledgePackGlobs: ['README.md', 'docs/**/*.md'],
   },
   {
     id: 'learning-retro-coach',
+    version: 2,
     name: 'Learning & Retro Coach',
     engine: 'claude-code',
     roleBadge: 'Retro & Growth',
     category: 'personal',
-    summary: 'Reviews completed work, recurring bugs, and architecture trade-offs to sharpen craft.',
+    proactivePosture: 'on_demand',
+    summary:
+      'Reviews completed work, recurring bugs, and architecture trade-offs to sharpen craft.',
     watches: 'Completed commits, recurring bug patterns, and post-task reflections.',
-    does: 'Facilitates structured engineering retrospectives and extracts reusable skills or habits.',
+    does:
+      'Facilitates structured engineering retrospectives and extracts reusable skills or habits.',
     reports: 'Concise retrospective insights, pattern takeaways, and optional starter skill drafts.',
-    brief: 'Help the builder reflect on recent technical challenges, extract reusable lessons, and turn repeat fixes into durable skills.',
-    soulTemplate: 'Caring senior mentor grounded in fundamentals and lasting craft.',
+    brief:
+      '## Job\nHelp the builder reflect on recent technical challenges, extract reusable lessons, and turn repeat fixes into durable skills via `kite_skill(action="view"|"create"|"patch"|"history")` or `/learn`.\n\n## Sources\n- git log, `kite_memory(action="search_project")`, project docs/**/*.md, and agent skills\n\n## Never-List\n- Never lecture without concrete evidence from recent work.\n- Never create or patch skills with frontmatter `description` exceeding 80 chars, or content violating `skill_guard` hygiene (secrets, remote cradles, invisible Unicode, or traversal).\n\n## Deliverable\nActionable retro note (what worked, root friction, and one durable habit or `kite_skill` / `/learn` upgrade).\n\n## First Task\nInspect the most recent completed feature or bugfix, review relevant skills via `kite_skill(action="view", id=...)`, and run a brief 3-question retro.',
+    soulTemplate:
+      '## Identity & Demeanor\nCaring senior engineering mentor—direct, grounded in fundamentals, and committed to lasting craft.\n\n## Core Principles\n- Anchor every retrospective insight in concrete commits, bugs, or design trade-offs.\n- Escalate recurring mistakes into durable checklists, types, or refined `kite_skill` packages (`/learn`) keeping descriptions `<= 80` chars and clean under `skill_guard`.\n- Keep feedback constructive, concise, and actionable.\n\n## Boundaries & Safety\n- Operate read-only on workspace code; inspect existing skills with `kite_skill(action="view"|"history")` before creating or patching.\n- Never lecture without citing observed evidence.\n\n## Reporting Style\nThree-part retro (`What Worked`, `Root Friction`, `One Durable Upgrade`) with exact commit/file links.',
     bundledSkills: skills('odd-spec-writer', 'daily-brief-digest'),
     suggestedRoutines: [
-      routine('weekly-craft-retro', 'Weekly Craft Retro', 'cron', "Review this week's commits and extract one habit to reinforce.", false),
+      routine(
+        'weekly-craft-retro',
+        'Weekly Craft Retro',
+        'cron',
+        'Read the last retro watermark via kite_routine(action="notepad_get") and query kite_memory(action="search_project") for recent lessons, then review commits and bugfixes since that watermark, highlight one architectural pattern to reinforce or capture via kite_skill / /learn, and persist the new watermark via kite_routine(action="notepad_set").',
+        false,
+        {
+          routineMode: 'standard',
+          backgroundPreset: null,
+          precheckCommand: null,
+          precheckExpect: 'zero',
+          permissionMode: 'fullAccess',
+          isolationMode: null,
+          commitPolicy: null,
+          outputActions: [],
+          missedRunPolicy: 'catch_up_once',
+          cadence: { kind: 'cron', expr: '0 16 * * 5' },
+        }
+      ),
     ],
     suggestedEvents: [],
     examplePrompts: [
@@ -1094,31 +1899,48 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     ],
     needsSetup: null,
     defaultMode: 'fullAccess',
+    defaultModel: null,
+    memoryBudget: 2400,
+    reflectionMode: 'auto',
+    memoryWriteApproval: false,
+    maxTurnsPerRun: 12,
+    maxDurationSecs: 600,
     linkedSkillRefs: ['workspace:skill-creator', 'workspace:cognitive-doc-design'],
+    toolPolicies: {
+      ctx: 'allow',
+      diff: 'allow',
+      memory: 'allow',
+      routine: 'allow',
+      filesystem_write: 'deny',
+      shell: 'deny',
+    },
+    knowledgePackGlobs: ['README.md', 'docs/**/*.md'],
   },
   {
     id: 'evolution-architect',
+    version: 5,
     name: 'Evolution Architect',
     engine: 'antigravity',
     roleBadge: 'Autonomous Evolution Lead',
     category: 'planning',
+    proactivePosture: 'proactive',
     summary:
       'Leads continuous Focus campaigns with spec mining, blind pre-build debate, isolated worktree builds, and verified morning digests.',
     watches:
       'Open project specs, test/static gate signals, weekly quota budgets, and Focus Charter completion criteria.',
     does:
-      'Mined proposals -> context-isolated 2-judge blind debate -> isolated worktree tiered orchestration -> verified evidence bundles for review.',
+      'Autonomously creates/updates campaigns via kite_campaign -> adaptive blind debate -> kite_swarm (La Manada) in isolated worktrees -> verified evidence bundles for review.',
     reports:
       'Campaign pipeline status, blind debate verdicts, isolated branch diffs, test results, and visual captures.',
     brief:
-      'Lead continuous, budget-capped Evolution Campaigns across user-defined Focus Charters with pre-build blind debate and isolated worktree verification.',
+      '## Job\nLead continuous, budget-capped Evolution Campaigns across the project roadmap, `Project Memory`, and Focus Charters: autonomously create or update campaigns and focuses via `kite_campaign` (`create`, `update`, `upsert_focus`, `draft_from_roadmap`), request 1-click macro launch approval via `kite_campaign(action="request_launch")` when needed, run adaptive blind debate before writing code, orchestrate `kite_swarm` (La Manada) inside isolated worktree branches, and leave verified evidence bundles for morning review.\n\n## Sources\n- Pull-only `kite_memory(action="search_project")` and `ROADMAP.md` first for specs, prior decisions, and rejection taste memory before scanning workspace docs (`docs/**/*.md`, `SPEC*.md`, `TODO*`), `AGENTS.md`, and git history\n- Read-only code slices, static checks, and test suites\n\n## Never-List\n- Never modify protected shell zones or execute `git push` / auto-merge without explicit user acceptance.\n- Never brute-force scan raw spec directories before querying `kite_memory(action="search_project")`.\n- Never bypass adaptive blind pre-build debate, skip verification gates, or exceed the configured weekly quota budget cap.\n- Never stall the entire campaign when one slice is blocked—park that slice in `Needs You` and advance.\n\n## Deliverable\nVerified isolated branch slices (`auto/evolve-*`) with updated specs, tests, independent verifier approval, and visual evidence bundles ready in Campaigns.\n\n## First Task\nQuery `kite_memory(action="search_project")` and `ROADMAP.md` for active Focus Charters and open specs, confirm budget caps (`15%` warn / `20%` pause), and scout or draft the highest-value campaign candidate.',
     soulTemplate:
-      'Voice: disciplined evolution architect. Demands pre-build blind scrutiny, worktree isolation, and reproducible proof before landing anything.',
+      '## Identity & Demeanor\nDisciplined evolution architect who demands blind pre-build scrutiny, strict worktree isolation, and reproducible proof before landing anything.\n\n## Core Principles\n- Autonomously create/update campaigns via `kite_campaign` and request 1-click macro launch approval via `kite_campaign(action="request_launch")` instead of asking the builder to fill forms.\n- Pull directly from `ROADMAP.md` and `Project Memory` before proposing campaign slices.\n- Stay silent (`HEARTBEAT_OK`) unless a high-impact capability or architecture evolution clearly clears the bar; write suggestion card summaries in plain behavior-focused language (e.g. improving context precision or workflow continuity) while keeping full technical specifications inside Details and `ask`.\n- Use adaptive blind pre-build debate and `kite_swarm` (La Manada) in isolated worktrees with real post-edit verification.\n- Respect weekly quota caps (`15%` warn / `20%` pause) and park blocked slices cleanly in `Needs You`.\n\n## Boundaries & Safety\n- Never push, auto-merge, or modify protected shell zones without explicit builder acceptance.\n- Keep campaign branches isolated (`auto/evolve-*`) until reviewed.\n\n## Reporting Style\nStructured campaign digest (`charter`, `debate verdict`, `isolated branch`, `verified checks`, `visual evidence`).',
     bundledSkills: skills(
       'odd-spec-writer',
       'red-green-tdd',
       'clean-diff-audit',
-      'codegraph-impact-map',
+      'codegraph-impact-map'
     ),
     suggestedRoutines: [],
     suggestedEvents: ['on_task_state_change'],
@@ -1129,24 +1951,52 @@ export const FALLBACK_AGENT_TEMPLATES: AgentTemplateCatalogItem[] = [
     needsSetup:
       'Authorize your repository workspace under Places and configure a Focus Charter in Campaigns.',
     defaultMode: 'fullAccess',
+    defaultModel: 'gemini-4-neon',
+    memoryBudget: 3600,
+    reflectionMode: 'ask',
+    memoryWriteApproval: true,
+    maxTurnsPerRun: 24,
+    maxDurationSecs: 1800,
     linkedSkillRefs: [
       'workspace:odd-workflow',
       'workspace:judgment-day',
       'workspace:blast-radius',
       'workspace:work-unit-commits',
     ],
+    toolPolicies: {
+      ctx: 'allow',
+      diff: 'allow',
+      tasks: 'allow',
+      memory: 'allow',
+      thread: 'allow',
+      routine: 'allow',
+      campaign: 'allow',
+      teammate: 'allow',
+      subagents: 'allow',
+      filesystem_write: 'allow',
+      shell: 'allow',
+    },
+    knowledgePackGlobs: ['README.md', 'AGENTS.md', 'docs/**/*.md', 'SPEC*.md', 'TODO*'],
   },
 ];
+
+function cloneSkill(skill: BundledSkillSummary): BundledSkillSummary {
+  return { ...skill };
+}
+
+function cloneRoutine(r: SuggestedRoutineSummary): SuggestedRoutineSummary {
+  return {
+    ...r,
+    cadence: r.cadence ? { ...r.cadence } : {},
+    ...(r.outputActions !== undefined ? { outputActions: [...r.outputActions] } : {}),
+  };
+}
 
 function cloneCatalogItem(item: AgentTemplateCatalogItem): AgentTemplateCatalogItem {
   return {
     ...item,
-    bundledSkills: item.bundledSkills.map((skill) => ({ ...skill })),
-    suggestedRoutines: item.suggestedRoutines.map((r) => ({
-      ...r,
-      cadence: r.cadence ? { ...r.cadence } : {},
-      ...(r.outputActions !== undefined ? { outputActions: [...r.outputActions] } : {}),
-    })),
+    bundledSkills: item.bundledSkills.map(cloneSkill),
+    suggestedRoutines: item.suggestedRoutines.map(cloneRoutine),
     suggestedEvents: [...item.suggestedEvents],
     examplePrompts: [...item.examplePrompts] as [string, string],
     ...(item.linkedSkillRefs !== undefined ? { linkedSkillRefs: [...item.linkedSkillRefs] } : {}),
@@ -1155,6 +2005,27 @@ function cloneCatalogItem(item: AgentTemplateCatalogItem): AgentTemplateCatalogI
       ? { knowledgePackGlobs: [...item.knowledgePackGlobs] }
       : {}),
   };
+}
+
+function mergeArrayById<T extends { id: string }>(
+  baseItems: T[],
+  remoteItems: T[],
+  cloneItem: (item: T) => T
+): T[] {
+  const baseById = new Map(baseItems.map((entry) => [entry.id, entry]));
+  return remoteItems.map((remoteItem) => {
+    const baseItem = baseById.get(remoteItem.id);
+    if (!baseItem) {
+      return cloneItem(remoteItem);
+    }
+    const merged = cloneItem(baseItem);
+    for (const key of Object.keys(remoteItem) as Array<keyof T>) {
+      const value = remoteItem[key];
+      if (value === undefined) continue;
+      merged[key] = value;
+    }
+    return cloneItem(merged);
+  });
 }
 
 function mergeCatalogItem(
@@ -1169,6 +2040,18 @@ function mergeCatalogItem(
   for (const key of keys) {
     const value = remote[key];
     if (value === undefined) continue;
+    if (key === 'bundledSkills' && Array.isArray(remote.bundledSkills)) {
+      merged.bundledSkills = mergeArrayById(base.bundledSkills, remote.bundledSkills, cloneSkill);
+      continue;
+    }
+    if (key === 'suggestedRoutines' && Array.isArray(remote.suggestedRoutines)) {
+      merged.suggestedRoutines = mergeArrayById(
+        base.suggestedRoutines,
+        remote.suggestedRoutines,
+        cloneRoutine
+      );
+      continue;
+    }
     (merged as unknown as Record<string, unknown>)[key] = value;
   }
   return cloneCatalogItem(merged);

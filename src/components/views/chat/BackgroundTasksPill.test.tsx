@@ -1,22 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n/core';
-import type { SubagentRun } from '../../../types';
 import {
   BACKGROUND_TASKS_UPDATED_EVENT,
   clearCompletedBackgroundTasks,
   listThreadBackgroundTasks,
+  normalizeBackgroundTasksSnapshot,
   stopBackgroundTask,
   unwatchBackgroundTask,
   type BackgroundTaskItem,
   type BackgroundTasksSnapshot,
 } from '../../../lib/ipc/backgroundTasks';
 import * as ipcCore from '../../../lib/ipc/core';
-import {
-  OPEN_RIGHT_DOCK_SUBAGENT_EVENT,
-  setActiveSubagentInspection,
-  type OpenRightDockSubagentDetail,
-} from '../../../lib/subagentNav';
 import { BackgroundTasksPill } from './BackgroundTasksPill';
 
 const mockListen = vi.fn();
@@ -37,17 +32,17 @@ function makeTask(partial: Partial<BackgroundTaskItem> = {}): BackgroundTaskItem
     ownerThreadId: 'thread-1',
     targetKind: 'process',
     targetId: 'proc-1',
-    title: 'cargo test --bin kite-code',
+    title: 'npm run dev',
     status: 'running',
     outlive: true,
     wakePolicy: 'on_each',
     batchGroup: null,
-    command: 'cargo test --bin kite-code',
+    command: 'npm run dev',
     cwd: '/repo',
     pid: 4242,
     exitCode: null,
-    summary: 'Running unit tests',
-    outputTail: 'test result: ok. 12 passed',
+    summary: 'Listening on http://localhost:5173',
+    outputTail: 'VITE v5 ready in 120 ms',
     startedAtUnixMs: now - 12_000,
     updatedAtUnixMs: now - 1_000,
     finishedAtUnixMs: null,
@@ -56,32 +51,8 @@ function makeTask(partial: Partial<BackgroundTaskItem> = {}): BackgroundTaskItem
   };
 }
 
-function makeSubagentRun(partial: Partial<SubagentRun> = {}): SubagentRun {
-  const now = Date.now();
-  return {
-    subagentId: 'sub-1',
-    parentThreadId: 'thread-1',
-    parentToolCallId: 'call-sub-1',
-    role: 'Codebase Explorer',
-    typeName: 'research',
-    status: 'running',
-    childThreadId: 'child-thread-1',
-    latestActivity: 'Reading dispatch/policy',
-    stepCount: 2,
-    items: [],
-    startedAtUnixMs: now - 8_000,
-    updatedAtUnixMs: now - 1_000,
-    completedAtUnixMs: null,
-    ...partial,
-  };
-}
-
 function mockSnapshot(tasks: BackgroundTaskItem[]): BackgroundTasksSnapshot {
-  return {
-    tasks,
-    activeCount: tasks.filter((t) => t.status === 'running' || t.status === 'waiting').length,
-    waitingCount: tasks.filter((t) => t.status === 'waiting').length,
-  };
+  return normalizeBackgroundTasksSnapshot({ tasks });
 }
 
 describe('backgroundTasks IPC wrappers', () => {
@@ -89,16 +60,27 @@ describe('backgroundTasks IPC wrappers', () => {
     vi.clearAllMocks();
   });
 
-  it('calls expected Tauri commands and logs console.warn on errors without throwing', async () => {
+  it('calls expected Tauri commands, strips any legacy subagent rows, and logs console.warn on errors without throwing', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const invokeMock = vi.mocked(ipcCore.invokeCommand);
 
-    invokeMock.mockResolvedValueOnce(mockSnapshot([makeTask()]));
+    invokeMock.mockResolvedValueOnce({
+      tasks: [
+        makeTask(),
+        {
+          ...makeTask({ id: 'subagent:legacy-1', title: 'Legacy Subagent' }),
+          targetKind: 'subagent',
+        },
+      ],
+      activeCount: 2,
+      waitingCount: 0,
+    });
     const snap = await listThreadBackgroundTasks('thread-1');
     expect(invokeMock).toHaveBeenCalledWith('list_thread_background_tasks', {
       threadId: 'thread-1',
     });
     expect(snap.tasks).toHaveLength(1);
+    expect(snap.tasks[0].id).toBe('task-1');
     expect(snap.activeCount).toBe(1);
 
     invokeMock.mockResolvedValueOnce({ ok: true });
@@ -154,7 +136,6 @@ describe('BackgroundTasksPill', () => {
   });
 
   afterEach(() => {
-    setActiveSubagentInspection(null);
     resetAppLocaleForTests();
   });
 
@@ -185,7 +166,7 @@ describe('BackgroundTasksPill', () => {
     invokeMock.mockResolvedValue(
       mockSnapshot([
         makeTask({ id: 't1', status: 'running' }),
-        makeTask({ id: 't2', status: 'waiting', title: 'Approval needed' }),
+        makeTask({ id: 't2', status: 'waiting', targetKind: 'thread', title: 'Approval needed' }),
       ]),
     );
 
@@ -207,7 +188,7 @@ describe('BackgroundTasksPill', () => {
     expect(pill).toHaveTextContent('1 esperando');
   });
 
-  it('renders error dot when only failed tasks exist and done dot when only done tasks exist', async () => {
+  it('uses distinct failed/finished labels (never claiming finished tasks are running in background)', async () => {
     const invokeMock = vi.mocked(ipcCore.invokeCommand);
     invokeMock.mockResolvedValueOnce(
       mockSnapshot([makeTask({ id: 't-err', status: 'error', exitCode: 1 })]),
@@ -215,87 +196,82 @@ describe('BackgroundTasksPill', () => {
 
     const { rerender } = render(<BackgroundTasksPill threadId="thread-err" />);
     const errPill = await screen.findByTestId('background-tasks-pill');
-    expect(errPill).toHaveTextContent('1 background task');
+    expect(errPill).toHaveTextContent('1 failed task');
     expect(errPill.querySelector('.bg-tasks-pill__dot--error')).not.toBeNull();
 
     invokeMock.mockResolvedValueOnce(
-      mockSnapshot([makeTask({ id: 't-done', status: 'done', exitCode: 0 })]),
+      mockSnapshot([
+        makeTask({ id: 't-done-1', status: 'done', exitCode: 0 }),
+        makeTask({ id: 't-done-2', status: 'stopped', exitCode: 0 }),
+      ]),
     );
-    rerender(<BackgroundTasksPill threadId="thread-done" />);
+    await act(async () => {
+      rerender(<BackgroundTasksPill threadId="thread-done" />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
     const donePill = await screen.findByTestId('background-tasks-pill');
+    expect(donePill).toHaveTextContent('2 finished tasks');
     expect(donePill.querySelector('.bg-tasks-pill__dot--done')).not.toBeNull();
+
+    await act(async () => {
+      setAppLocale('es');
+    });
+    expect(donePill).toHaveTextContent('2 tareas finalizadas');
   });
 
-  it('merges live subagentRuns immediately, dedupes against backend tasks, and ignores stale historical runs', async () => {
+  it('never renders subagents even if an unexpected payload includes targetKind="subagent"', async () => {
     const invokeMock = vi.mocked(ipcCore.invokeCommand);
-    let resolvePending!: (val: BackgroundTasksSnapshot) => void;
-    invokeMock.mockImplementationOnce(
-      () =>
-        new Promise<BackgroundTasksSnapshot>((resolve) => {
-          resolvePending = resolve;
+    invokeMock.mockResolvedValueOnce({
+      tasks: [
+        {
+          ...makeTask({ id: 'subagent:s1', title: 'Codebase Explorer', status: 'running' }),
+          targetKind: 'subagent',
+        },
+        {
+          ...makeTask({ id: 'subagent:s2', title: 'Finished Subagent', status: 'done' }),
+          targetKind: 'subagent',
+        },
+      ],
+      activeCount: 1,
+      waitingCount: 0,
+    });
+
+    render(<BackgroundTasksPill threadId="thread-sub-only" />);
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith('list_thread_background_tasks', {
+        threadId: 'thread-sub-only',
+      });
+    });
+    expect(screen.queryByTestId('background-tasks-pill')).toBeNull();
+
+    // Also verify live event payload carrying a subagent is ignored
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(BACKGROUND_TASKS_UPDATED_EVENT, {
+          detail: {
+            ownerThreadId: 'thread-sub-only',
+            tasks: [
+              {
+                ...makeTask({ id: 'subagent:s3', title: 'Swarm Worker', status: 'running' }),
+                targetKind: 'subagent',
+              },
+            ],
+          },
         }),
-    );
-
-    const staleCompletedRun = makeSubagentRun({
-      subagentId: 'sub-old',
-      childThreadId: 'child-old',
-      role: 'Historical Worker',
-      status: 'completed',
-      startedAtUnixMs: 100,
-      updatedAtUnixMs: 200,
-      completedAtUnixMs: 200,
-    });
-    const liveRun = makeSubagentRun({
-      subagentId: 'sub-live',
-      childThreadId: 'child-live',
-      role: 'Live Researcher',
-      status: 'running',
-    });
-
-    render(
-      <BackgroundTasksPill
-        threadId="thread-1"
-        subagentRuns={[staleCompletedRun, liveRun]}
-      />,
-    );
-
-    // Appears immediately before IPC resolves, excluding stale completed run
-    const pill = screen.getByTestId('background-tasks-pill');
-    expect(pill).toHaveTextContent('1 background task');
-
-    // Backend resolves with matching childThreadId -> deduped cleanly
-    await act(async () => {
-      resolvePending(
-        mockSnapshot([
-          makeTask({
-            id: 'bg-sub-live',
-            targetKind: 'subagent',
-            targetId: 'child-live',
-            subagentId: 'sub-live',
-            title: 'Live Researcher',
-            status: 'running',
-            updatedAtUnixMs: Date.now() + 5_000,
-          }),
-        ]),
       );
     });
-
-    expect(screen.getByTestId('background-tasks-pill')).toHaveTextContent('1 background task');
+    expect(screen.queryByTestId('background-tasks-pill')).toBeNull();
   });
 
-  it('opens upward popover via portal, routes thread/teammate/subagent open actions, and toggles process output', async () => {
+  it('opens upward popover via portal, routes thread/teammate open actions, and toggles process output', async () => {
     const invokeMock = vi.mocked(ipcCore.invokeCommand);
     const selectThreadEvents: unknown[] = [];
-    const subagentDockEvents: OpenRightDockSubagentDetail[] = [];
 
     const onSelectThread = (ev: Event) => {
       selectThreadEvents.push((ev as CustomEvent).detail);
     };
-    const onOpenSubagent = (ev: Event) => {
-      subagentDockEvents.push((ev as CustomEvent<OpenRightDockSubagentDetail>).detail);
-    };
     window.addEventListener('kite:select-thread', onSelectThread);
-    window.addEventListener(OPEN_RIGHT_DOCK_SUBAGENT_EVENT, onOpenSubagent);
 
     try {
       invokeMock.mockResolvedValue(
@@ -315,18 +291,10 @@ describe('BackgroundTasksPill', () => {
             status: 'waiting',
           }),
           makeTask({
-            id: 'bg-sub',
-            targetKind: 'subagent',
-            targetId: 'sub-child-55',
-            subagentId: 'sub-55',
-            title: 'QA Reviewer',
-            status: 'running',
-          }),
-          makeTask({
             id: 'bg-proc',
             targetKind: 'process',
             targetId: 'proc-11',
-            title: 'Dev build',
+            title: 'Dev server',
             status: 'error',
             exitCode: 2,
             outputTail: 'error[E0425]: cannot find value',
@@ -353,40 +321,26 @@ describe('BackgroundTasksPill', () => {
       expect(selectThreadEvents).toEqual([{ threadId: 'child-thread-99' }]);
       expect(screen.queryByTestId('background-tasks-popover')).toBeNull();
 
-      // Re-open & open teammate -> dispatches kite:select-thread and closes popover
+      // Re-open & open teammate -> dispatches kite:select-thread with preferAgentMode and closes popover
       fireEvent.click(pill);
       await screen.findByTestId('background-tasks-popover');
       fireEvent.click(screen.getByTestId('background-task-open-bg-team'));
       expect(selectThreadEvents).toEqual([
         { threadId: 'child-thread-99' },
-        { threadId: 'teammate-thread-77' },
-      ]);
-      expect(screen.queryByTestId('background-tasks-popover')).toBeNull();
-
-      // Re-open & open subagent -> opens RightDock and closes popover
-      fireEvent.click(pill);
-      await screen.findByTestId('background-tasks-popover');
-      fireEvent.click(screen.getByTestId('background-task-open-bg-sub'));
-      expect(subagentDockEvents).toEqual([
-        {
-          threadId: 'thread-1',
-          subagentId: 'sub-55',
-          childThreadId: 'sub-child-55',
-        },
+        { threadId: 'teammate-thread-77', preferAgentMode: true },
       ]);
       expect(screen.queryByTestId('background-tasks-popover')).toBeNull();
     } finally {
       window.removeEventListener('kite:select-thread', onSelectThread);
-      window.removeEventListener(OPEN_RIGHT_DOCK_SUBAGENT_EVENT, onOpenSubagent);
     }
   });
 
-  it('handles per-row Stop pending state, Unwatch/Dismiss, Clear finished, and Stop all active', async () => {
+  it('prevents silently unwatching an active hidden process, supports Stop -> Dismiss, Unwatch non-process, and Clear finished', async () => {
     const invokeMock = vi.mocked(ipcCore.invokeCommand);
     let currentTasks: BackgroundTaskItem[] = [
-      makeTask({ id: 't1', title: 'Task One', status: 'running' }),
-      makeTask({ id: 't2', title: 'Task Two', status: 'waiting' }),
-      makeTask({ id: 't3', title: 'Task Done', status: 'done', exitCode: 0 }),
+      makeTask({ id: 'p1', targetKind: 'process', title: 'Vite Dev Server', status: 'running' }),
+      makeTask({ id: 't2', targetKind: 'thread', targetId: 'child-2', title: 'Watched Thread', status: 'waiting' }),
+      makeTask({ id: 'p3', targetKind: 'process', title: 'Build Done', status: 'done', exitCode: 0 }),
     ];
 
     let resolveStop!: (res: { ok: boolean }) => void;
@@ -397,7 +351,7 @@ describe('BackgroundTasksPill', () => {
       }
       if (cmd === 'stop_background_task') {
         const taskId = String(args?.taskId || '');
-        if (taskId === 't1') {
+        if (taskId === 'p1') {
           return new Promise<{ ok: boolean }>((resolve) => {
             resolveStop = resolve;
           });
@@ -416,7 +370,7 @@ describe('BackgroundTasksPill', () => {
         currentTasks = currentTasks.filter(
           (t) => t.status === 'running' || t.status === 'waiting',
         );
-        return { ok: true, cleared: 1 };
+        return { ok: true, cleared: 2 };
       }
       return null;
     });
@@ -425,17 +379,20 @@ describe('BackgroundTasksPill', () => {
     const pill = await screen.findByTestId('background-tasks-pill');
     fireEvent.click(pill);
 
-    // Stop button only on active rows, hidden on done row
-    expect(screen.getByTestId('background-task-stop-t1')).toBeInTheDocument();
-    expect(screen.getByTestId('background-task-stop-t2')).toBeInTheDocument();
-    expect(screen.queryByTestId('background-task-stop-t3')).toBeNull();
+    // Active hidden process exposes Stop, NOT Unwatch (never leaks an orphan hidden process)
+    expect(screen.getByTestId('background-task-stop-p1')).toBeInTheDocument();
+    expect(screen.queryByTestId('background-task-unwatch-p1')).toBeNull();
 
-    // Active row unwatch tooltip vs finished row dismiss tooltip
-    expect(screen.getByTestId('background-task-unwatch-t1')).toHaveAttribute(
+    // Active thread watch exposes both Stop and Unwatch
+    expect(screen.getByTestId('background-task-stop-t2')).toBeInTheDocument();
+    expect(screen.getByTestId('background-task-unwatch-t2')).toHaveAttribute(
       'aria-label',
       'Stop watching (keeps running)',
     );
-    expect(screen.getByTestId('background-task-unwatch-t3')).toHaveAttribute(
+
+    // Finished process exposes Dismiss (no Stop)
+    expect(screen.queryByTestId('background-task-stop-p3')).toBeNull();
+    expect(screen.getByTestId('background-task-unwatch-p3')).toHaveAttribute(
       'aria-label',
       'Dismiss',
     );
@@ -443,45 +400,67 @@ describe('BackgroundTasksPill', () => {
     // Footer "Stop all active" visible when >= 2 active tasks
     expect(screen.getByTestId('background-tasks-stop-all')).toBeInTheDocument();
 
-    // Click Stop on t1 -> enters pending state
-    fireEvent.click(screen.getByTestId('background-task-stop-t1'));
-    expect(screen.getByTestId('background-task-stop-t1')).toBeDisabled();
-    expect(screen.getByTestId('background-task-unwatch-t1')).toBeDisabled();
-    expect(screen.getByTestId('background-task-row-t1')).toHaveTextContent('Stopping…');
+    // Click Stop on p1 -> enters pending state
+    fireEvent.click(screen.getByTestId('background-task-stop-p1'));
+    expect(screen.getByTestId('background-task-stop-p1')).toBeDisabled();
+    expect(screen.getByTestId('background-task-row-p1')).toHaveTextContent('Stopping…');
 
     await act(async () => {
       currentTasks = currentTasks.map((t) =>
-        t.id === 't1' ? { ...t, status: 'stopped', finishedAtUnixMs: Date.now() } : t,
+        t.id === 'p1' ? { ...t, status: 'stopped', finishedAtUnixMs: Date.now() } : t,
       );
       resolveStop({ ok: true });
     });
 
     await waitFor(() => {
-      expect(screen.queryByTestId('background-task-stop-t1')).toBeNull();
+      expect(screen.queryByTestId('background-task-stop-p1')).toBeNull();
+      // Once stopped, Dismiss button appears cleanly on p1
+      expect(screen.getByTestId('background-task-unwatch-p1')).toHaveAttribute(
+        'aria-label',
+        'Dismiss',
+      );
     });
-    // Now only 1 active task (t2) remains, so Stop all footer disappears
     expect(screen.queryByTestId('background-tasks-stop-all')).toBeNull();
 
-    // Clear finished removes t1 (stopped) and t3 (done)
+    // Clear finished removes p1 (stopped) and p3 (done)
     fireEvent.click(screen.getByTestId('background-tasks-clear'));
     await waitFor(() => {
-      expect(screen.queryByTestId('background-task-row-t1')).toBeNull();
-      expect(screen.queryByTestId('background-task-row-t3')).toBeNull();
+      expect(screen.queryByTestId('background-task-row-p1')).toBeNull();
+      expect(screen.queryByTestId('background-task-row-p3')).toBeNull();
       expect(screen.getByTestId('background-task-row-t2')).toBeInTheDocument();
     });
 
-    // Unwatch remaining active task t2 -> pill disappears cleanly
+    // Unwatch remaining active thread task t2 -> pill disappears cleanly
     fireEvent.click(screen.getByTestId('background-task-unwatch-t2'));
     await waitFor(() => {
       expect(screen.queryByTestId('background-tasks-pill')).toBeNull();
     });
   });
 
+  it('surfaces inline error alert instead of failing silently when dismiss or stop IPC fails', async () => {
+    const invokeMock = vi.mocked(ipcCore.invokeCommand);
+    const task = makeTask({ id: 't-fail', status: 'done', exitCode: 0 });
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'list_thread_background_tasks') return mockSnapshot([task]);
+      if (cmd === 'unwatch_background_task') return { ok: false, error: 'SQLite database locked' };
+      return { ok: true };
+    });
+
+    render(<BackgroundTasksPill threadId="thread-1" />);
+    fireEvent.click(await screen.findByTestId('background-tasks-pill'));
+    fireEvent.click(screen.getByTestId('background-task-unwatch-t-fail'));
+
+    const alert = await screen.findByTestId('background-tasks-error');
+    expect(alert).toHaveAttribute('role', 'alert');
+    expect(alert).toHaveTextContent('SQLite database locked');
+    expect(screen.getByTestId('background-task-row-t-fail')).toBeInTheDocument();
+  });
+
   it('triggers Stop all active when 2+ active tasks exist', async () => {
     const invokeMock = vi.mocked(ipcCore.invokeCommand);
     let currentTasks: BackgroundTaskItem[] = [
-      makeTask({ id: 'a1', title: 'Worker 1', status: 'running' }),
-      makeTask({ id: 'a2', title: 'Worker 2', status: 'waiting' }),
+      makeTask({ id: 'a1', title: 'Server 1', status: 'running' }),
+      makeTask({ id: 'a2', targetKind: 'thread', title: 'Worker 2', status: 'waiting' }),
     ];
 
     invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
@@ -517,6 +496,7 @@ describe('BackgroundTasksPill', () => {
 
     await waitFor(() => {
       expect(screen.queryByTestId('background-tasks-stop-all')).toBeNull();
+      expect(screen.getByTestId('background-tasks-pill')).toHaveTextContent('2 finished tasks');
     });
   });
 
@@ -583,7 +563,7 @@ describe('BackgroundTasksPill', () => {
             ownerThreadId: 'thread-1',
             snapshot: mockSnapshot([
               makeTask({ id: 't1', status: 'running' }),
-              makeTask({ id: 't2', status: 'waiting' }),
+              makeTask({ id: 't2', targetKind: 'thread', status: 'waiting' }),
             ]),
           },
         }),
@@ -605,20 +585,123 @@ describe('BackgroundTasksPill', () => {
     });
     expect(screen.getByTestId('background-tasks-pill')).toHaveTextContent('2 background tasks');
 
-    // Tauri event without inline snapshot triggers IPC refresh
+    // Tauri event without inline snapshot triggers IPC refresh (including `thread:` prefix normalization)
     invokeMock.mockResolvedValueOnce(
       mockSnapshot([
         makeTask({ id: 't1', status: 'done' }),
       ]),
     );
     await act(async () => {
-      tauriCallback?.({ payload: { ownerThreadId: 'thread-1' } });
+      tauriCallback?.({ payload: { ownerThreadId: 'thread:thread-1' } });
     });
     await waitFor(() => {
-      expect(screen.getByTestId('background-tasks-pill')).toHaveTextContent('1 background task');
+      expect(screen.getByTestId('background-tasks-pill')).toHaveTextContent('1 finished task');
     });
 
     unmount();
     expect(unlistenMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes immediately on running preview expand, polls every 2000ms while open & running, and cleans up on collapse or settle', async () => {
+    vi.useFakeTimers();
+    try {
+      const invokeMock = vi.mocked(ipcCore.invokeCommand);
+      let currentStatus: BackgroundTaskItem['status'] = 'running';
+      let currentOutput = 'line 1: starting';
+
+      invokeMock.mockImplementation(async (cmd: string) => {
+        if (cmd === 'list_thread_background_tasks') {
+          return mockSnapshot([
+            makeTask({
+              id: 'proc-live',
+              targetKind: 'process',
+              targetId: 'proc-live',
+              status: currentStatus,
+              outputTail: currentOutput,
+            }),
+          ]);
+        }
+        return null;
+      });
+
+      render(<BackgroundTasksPill threadId="thread-live" />);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const listCallCount = () =>
+        invokeMock.mock.calls.filter(([cmd]) => cmd === 'list_thread_background_tasks').length;
+
+      expect(listCallCount()).toBe(1);
+
+      const pill = screen.getByTestId('background-tasks-pill');
+      fireEvent.click(pill);
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // Open without expanded preview -> does not poll
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(listCallCount()).toBe(1);
+
+      // Expand preview -> triggers immediate refresh
+      currentOutput = 'line 2: running step';
+      fireEvent.click(screen.getByTestId('background-task-preview-proc-live'));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(listCallCount()).toBe(2);
+      expect(screen.getByTestId('background-task-output-proc-live')).toHaveTextContent(
+        'line 2: running step',
+      );
+
+      // 2000ms interval refreshes live output while open & running
+      currentOutput = 'line 3: almost done';
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+        await Promise.resolve();
+      });
+      expect(listCallCount()).toBe(3);
+      expect(screen.getByTestId('background-task-output-proc-live')).toHaveTextContent(
+        'line 3: almost done',
+      );
+
+      // Collapse preview -> does not trigger extra immediate refresh and stops interval
+      fireEvent.click(screen.getByTestId('background-task-preview-proc-live'));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(listCallCount()).toBe(3);
+
+      // Re-expand and let task settle to done -> stops interval after settling
+      fireEvent.click(screen.getByTestId('background-task-preview-proc-live'));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(listCallCount()).toBe(4);
+
+      currentStatus = 'done';
+      currentOutput = 'line 4: finished ok';
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+        await Promise.resolve();
+      });
+      expect(listCallCount()).toBe(5);
+      expect(screen.getByTestId('background-task-output-proc-live')).toHaveTextContent(
+        'line 4: finished ok',
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(listCallCount()).toBe(5);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

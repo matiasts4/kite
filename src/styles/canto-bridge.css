@@ -1,0 +1,210 @@
+/* Canto UI <-> Kite Desktop Theme & Geometry Bridge
+   Loaded before ./index.css so Kite selectors retain cascade precedence while
+   @canto-ui primitives and components inherit Kite's live theme, surface, and
+   4-tier radius tokens strictly inside [data-canto-root] / .canto-kite-scope. */
+
+@import '@canto-ui/tokens/tokens.css';
+@import '@canto-ui/shapes/shapes.css';
+@import '@canto-ui/motion/motion.css';
+@import '@canto-ui/ui/ui.css';
+
+/* Tailwind v3 PostCSS requires a @tailwind components hook to expand @layer components from @canto-ui/ui */
+@tailwind components;
+
+/* Keep Canto root/motion wrappers layout-transparent inside #root */
+#root > [data-motion-intensity] {
+  display: contents;
+}
+
+[data-canto-root] {
+  border-radius: 0;
+  clip-path: none;
+}
+
+/* Scope bridging strictly to Canto mount boundaries so existing Kite CSS never drifts */
+[data-canto-root],
+.canto-kite-scope {
+  /* Typography bridge — honor Kite's font family & tight UI tracking */
+  --canto-font-sans: var(
+    --font-sans,
+    'Geist Variable',
+    'Geist',
+    -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI Variable Text',
+    'Segoe UI',
+    system-ui,
+    sans-serif
+  );
+  --canto-font-display: var(
+    --font-display,
+    'Geist Variable',
+    'Geist',
+    -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI Variable Display',
+    'Segoe UI',
+    system-ui,
+    sans-serif
+  );
+  --canto-font-mono: var(
+    --font-mono,
+    'Cascadia Mono',
+    'Cascadia Code',
+    ui-monospace,
+    'SFMono-Regular',
+    monospace
+  );
+  --canto-tracking: -0.008em;
+
+  /* 4-tier concentric radius & 3-tier control height bridge (AGENTS.md §1 & §2) */
+  --canto-radius-none: 0px;
+  --canto-radius-xs: var(--vl-radius-xs, 4px);
+  --canto-radius-sm: var(--vl-radius-sm, 6px);
+  --canto-radius-md: var(--control-radius, 8px);
+  --canto-radius-lg: var(--card-radius, 12px);
+  --canto-radius-xl: var(--dialog-radius, 14px);
+  --canto-radius-2xl: var(--dialog-radius, 14px);
+  --canto-radius-pill: var(--pill-radius, 9999px);
+  --canto-radius-soft-md: var(--control-radius, 8px);
+  --canto-radius-soft-lg: var(--card-radius, 12px);
+  --canto-radius-soft-xl: var(--dialog-radius, 14px);
+  --canto-control-h-sm: var(--vl-control-sm, 26px);
+  --canto-control-h-md: var(--vl-control-md, 32px);
+  --canto-control-h-lg: var(--vl-control-lg, 38px);
+
+  /* Surface & Canvas bridge (Dark default) */
+  --p-canvas: var(--background, oklch(0.125 0.002 260));
+  --p-surface: var(--pane, var(--menu-plate, oklch(0.165 0.003 260)));
+  --p-surface-raised: var(--menu-plate, var(--pane, oklch(0.205 0.003 260)));
+  --p-surface-hover: var(
+    --hover-fill,
+    color-mix(in srgb, var(--text-primary, oklch(0.96 0.002 260)) 6%, transparent)
+  );
+  --p-surface-press: var(
+    --selected-fill,
+    color-mix(in srgb, var(--text-primary, oklch(0.96 0.002 260)) 11%, transparent)
+  );
+
+  /* Borders & Hairline seams */
+  --p-border: var(--block-stroke, var(--shell-seam, oklch(1 0 0 / 0.08)));
+  --p-border-strong: var(
+    --vl-stroke-strong,
+    color-mix(
+      in srgb,
+      var(--text-primary, oklch(0.96 0.002 260)) 22%,
+      var(--shell-seam, transparent)
+    )
+  );
+
+  /* Ink hierarchy */
+  --p-ink: var(--text-primary, oklch(0.96 0.002 260));
+  --p-ink-muted: var(--text-muted, var(--text-secondary, oklch(0.705 0.005 260)));
+
+  /* Live Accent & Focus ring (tracks built-in + custom theme packs) */
+  --p-accent: var(--accent, var(--accent-fill, oklch(0.66 0.175 262)));
+  --p-accent-hover: color-mix(
+    in srgb,
+    var(--accent, var(--accent-fill, oklch(0.66 0.175 262))) 86%,
+    var(--text-primary, oklch(1 0 0))
+  );
+  --p-accent-soft: color-mix(
+    in srgb,
+    var(--accent, var(--accent-fill, oklch(0.66 0.175 262))) 15%,
+    transparent
+  );
+  --p-accent-ring: color-mix(
+    in srgb,
+    var(--accent, var(--accent-fill, oklch(0.66 0.175 262))) 28%,
+    transparent
+  );
+  --p-accent-fg: var(--accent-ink, oklch(1 0 0));
+  --p-accent-ink: var(--accent, var(--accent-fill, oklch(0.66 0.175 262)));
+  --p-on-accent: var(--accent-ink, oklch(1 0 0));
+  --p-focus: var(--vl-focus, var(--accent, var(--accent-fill, oklch(0.66 0.175 262))));
+
+  /* Depth & Rim */
+  --p-rim: color-mix(in srgb, var(--text-primary, oklch(1 0 0)) 9%, transparent);
+  --p-shadow-color: oklch(0.04 0.004 260 / 0.56);
+
+  /* 4-tier Glass & Material sync */
+  --p-glass-island: var(--glass-island-bg, var(--pane, oklch(0.165 0.003 260)));
+  --p-glass-elevated: var(
+    --glass-elevated-bg,
+    var(--menu-plate, var(--pane, oklch(0.205 0.003 260)))
+  );
+  --p-glass-overlay: var(
+    --glass-overlay-bg,
+    var(--menu-plate, var(--pane, oklch(0.205 0.003 260)))
+  );
+  --p-glass-recessed: var(--glass-nested-bg, var(--background, oklch(0.125 0.002 260)));
+  --p-glass-border: var(--glass-border, var(--block-stroke, var(--shell-seam, oklch(1 0 0 / 0.1))));
+  --p-glass-highlight: var(--glass-highlight, var(--vl-inset, inset 0 1px 0 oklch(1 0 0 / 0.07)));
+  --p-glass-shadow: var(--glass-shadow, var(--vl-shadow-card, 0 14px 28px -18px oklch(0 0 0 / 0.8)));
+  --p-glass-blur: var(--glass-blur, none);
+  --p-glass-overlay-blur: var(--glass-overlay-blur, none);
+}
+
+/* Light theme protection (tracks Kite html[data-theme='light'] and explicit Canto light mode) */
+html[data-theme='light'] [data-canto-root],
+html[data-theme='light'] .canto-kite-scope,
+[data-canto-root][data-mode='light'],
+.canto-kite-scope[data-mode='light'] {
+  --p-canvas: var(--background, oklch(0.925 0.002 260));
+  --p-surface: var(--pane, var(--menu-plate, oklch(0.99 0 0)));
+  --p-surface-raised: var(--menu-plate, var(--pane, oklch(1 0 0)));
+  --p-surface-hover: var(
+    --hover-fill,
+    color-mix(in srgb, var(--text-primary, oklch(0.15 0.005 260)) 5%, transparent)
+  );
+  --p-surface-press: var(
+    --selected-fill,
+    color-mix(in srgb, var(--text-primary, oklch(0.15 0.005 260)) 9%, transparent)
+  );
+  --p-border: var(--block-stroke, var(--shell-seam, oklch(0 0 0 / 0.1)));
+  --p-border-strong: var(
+    --vl-stroke-strong,
+    color-mix(
+      in srgb,
+      var(--text-primary, oklch(0.15 0.005 260)) 20%,
+      var(--shell-seam, transparent)
+    )
+  );
+  --p-ink: var(--text-primary, oklch(0.15 0.005 260));
+  --p-ink-muted: var(--text-muted, var(--text-secondary, oklch(0.45 0.005 260)));
+  --p-accent: var(--accent, var(--accent-fill, oklch(0.49 0.185 260)));
+  --p-accent-hover: color-mix(
+    in srgb,
+    var(--accent, var(--accent-fill, oklch(0.49 0.185 260))) 88%,
+    var(--text-primary, oklch(0.12 0.005 260))
+  );
+  --p-accent-soft: color-mix(
+    in srgb,
+    var(--accent, var(--accent-fill, oklch(0.49 0.185 260))) 12%,
+    transparent
+  );
+  --p-accent-ring: color-mix(
+    in srgb,
+    var(--accent, var(--accent-fill, oklch(0.49 0.185 260))) 24%,
+    transparent
+  );
+  --p-accent-fg: var(--accent-ink, oklch(1 0 0));
+  --p-accent-ink: var(--accent, var(--accent-fill, oklch(0.49 0.185 260)));
+  --p-on-accent: var(--accent-ink, oklch(1 0 0));
+  --p-focus: var(--vl-focus, var(--accent, var(--accent-fill, oklch(0.49 0.185 260))));
+  --p-rim: oklch(1 0 0 / 0.85);
+  --p-shadow-color: oklch(0.15 0.005 260 / 0.12);
+  --p-glass-island: var(--glass-island-bg, var(--pane, oklch(0.99 0 0)));
+  --p-glass-elevated: var(
+    --glass-elevated-bg,
+    var(--menu-plate, var(--pane, oklch(1 0 0)))
+  );
+  --p-glass-overlay: var(
+    --glass-overlay-bg,
+    var(--menu-plate, var(--pane, oklch(1 0 0)))
+  );
+  --p-glass-recessed: var(--glass-nested-bg, var(--background, oklch(0.925 0.002 260)));
+  --p-glass-border: var(--glass-border, var(--block-stroke, var(--shell-seam, oklch(0 0 0 / 0.12))));
+  --p-glass-highlight: var(--glass-highlight, var(--vl-inset, inset 0 1px 0 oklch(1 0 0)));
+  --p-glass-shadow: var(--glass-shadow, var(--vl-shadow-card, 0 14px 28px -18px oklch(0 0 0 / 0.18)));
+}

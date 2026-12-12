@@ -1,13 +1,17 @@
 //! Comprehensive diagnostic health check (`kite ctx doctor`).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
 use crate::audit::audit_host_prompts;
+use crate::economy_config::{derive_canonical_repo_key, last_repo_activity, EconomyConfigStore};
 use crate::hooks::{apply_agent_setup, resolve_home_dir, AgentTarget};
 use crate::snapshot::{build_workspace_snapshot, SnapshotOptions, MAX_SNAPSHOT_BYTES};
+use crate::store::now_unix_secs;
+use crate::trace::{discover_host_sessions, HostFilter};
 use crate::CURRENT_SCHEMA_VERSION;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -28,12 +32,17 @@ pub struct DoctorReport {
 /// Run diagnostic checks against the SQLite store, `SessionStart` snapshot generator,
 /// installed agent hooks/skills, Turn-0 prompt audit, and `kite` binary reachability.
 pub fn run_doctor(engine: &crate::ContextEngine, home: &Path, workspace: &Path) -> DoctorReport {
+    let repo_key = derive_canonical_repo_key(workspace);
     let checks = vec![
         check_sqlite_store(engine),
         check_session_start_snapshot(workspace),
         check_agent_hooks(home, workspace),
         check_prompt_audit(home, workspace),
         check_kite_binary(home),
+        check_multi_host_traces_and_economy_schema(engine, home),
+        check_fallback_priced_sessions(engine),
+        check_tool_prune_quiet_window(engine, &repo_key),
+        check_loop_guard_and_overhead(engine, &repo_key),
     ];
     let ok = checks.iter().all(|c| c.status != "fail");
 
@@ -321,6 +330,218 @@ fn check_kite_binary(home: &Path) -> DoctorCheck {
     }
 }
 
+fn check_multi_host_traces_and_economy_schema(
+    engine: &crate::ContextEngine,
+    home: &Path,
+) -> DoctorCheck {
+    let started = Instant::now();
+    const V7_TABLES: &[&str] = &[
+        "ctx_economy_config",
+        "turn_guard_state",
+        "repo_envelopes",
+        "loop_guard_events",
+        "repo_env_facts",
+        "forgotten_env_facts",
+        "folded_sessions",
+        "session_injections",
+        "tool_prune_evidence",
+        "tool_prune_pending",
+        "tool_prune_applied",
+        "repo_activity",
+    ];
+
+    let missing_res: crate::Result<Vec<&'static str>> = engine.store().with_conn(|conn| {
+        let mut missing = Vec::new();
+        for &tbl in V7_TABLES {
+            let exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                [tbl],
+                |r| r.get(0),
+            )?;
+            if !exists {
+                missing.push(tbl);
+            }
+        }
+        Ok(missing)
+    });
+
+    let discovered = discover_host_sessions(home, HostFilter::All, Some(50));
+    let hosts: BTreeSet<&'static str> = discovered.iter().map(|s| s.host.as_str()).collect();
+    let latency_ms = started.elapsed().as_millis() as u64;
+
+    match missing_res {
+        Ok(missing) if missing.is_empty() => DoctorCheck {
+            name: "multi_host_traces_and_economy_schema".to_string(),
+            status: "ok".to_string(),
+            latency_ms,
+            detail: format!(
+                "v7 economy schema ({} tables) healthy; {} trace(s) discovered across {} host(s)",
+                V7_TABLES.len(),
+                discovered.len(),
+                hosts.len()
+            ),
+        },
+        Ok(missing) => DoctorCheck {
+            name: "multi_host_traces_and_economy_schema".to_string(),
+            status: "fail".to_string(),
+            latency_ms,
+            detail: format!("missing v7 economy table(s): {}", missing.join(", ")),
+        },
+        Err(err) => DoctorCheck {
+            name: "multi_host_traces_and_economy_schema".to_string(),
+            status: "fail".to_string(),
+            latency_ms,
+            detail: format!("economy schema check failed: {err}"),
+        },
+    }
+}
+
+fn check_fallback_priced_sessions(engine: &crate::ContextEngine) -> DoctorCheck {
+    let started = Instant::now();
+    let res: crate::Result<i64> = engine.store().with_conn(|conn| {
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM folded_sessions WHERE priced_by = 'fallback'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(count)
+    });
+    let latency_ms = started.elapsed().as_millis() as u64;
+
+    match res {
+        Ok(0) => DoctorCheck {
+            name: "fallback_priced_sessions".to_string(),
+            status: "ok".to_string(),
+            latency_ms,
+            detail: "0 fallback-priced folded sessions".to_string(),
+        },
+        Ok(count) => DoctorCheck {
+            name: "fallback_priced_sessions".to_string(),
+            status: "warn".to_string(),
+            latency_ms,
+            detail: format!(
+                "{count} folded session(s) used fallback pricing (configure model pricing for exact effective_tokens)"
+            ),
+        },
+        Err(err) => DoctorCheck {
+            name: "fallback_priced_sessions".to_string(),
+            status: "fail".to_string(),
+            latency_ms,
+            detail: format!("fallback-priced sessions check failed: {err}"),
+        },
+    }
+}
+
+fn check_tool_prune_quiet_window(
+    engine: &crate::ContextEngine,
+    repo_key: &str,
+) -> DoctorCheck {
+    let started = Instant::now();
+    let now = now_unix_secs();
+    let quiet_mins = EconomyConfigStore::new(engine.store().clone())
+        .resolve(Some(repo_key), None)
+        .map(|c| c.tool_prune_quiet_minutes)
+        .unwrap_or(60);
+    let quiet_secs = (quiet_mins as i64).saturating_mul(60);
+
+    let res: crate::Result<(i64, Option<i64>, i64)> = engine.store().with_conn(|conn| {
+        let pending_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM tool_prune_pending",
+            [],
+            |r| r.get(0),
+        )?;
+        let earliest_proposed: Option<i64> = conn.query_row(
+            "SELECT MIN(proposed_at) FROM tool_prune_pending",
+            [],
+            |r| r.get(0),
+        )?;
+        let applied_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM tool_prune_applied WHERE status = 'applied'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok((pending_count, earliest_proposed, applied_count))
+    });
+    let last_act = last_repo_activity(engine.store(), repo_key, "kite-dispatch").ok().flatten();
+    let latency_ms = started.elapsed().as_millis() as u64;
+
+    match res {
+        Ok((0, _, applied)) => DoctorCheck {
+            name: "tool_prune_quiet_window".to_string(),
+            status: "ok".to_string(),
+            latency_ms,
+            detail: format!("0 pending quiet-window proposals ({applied} applied)"),
+        },
+        Ok((pending, earliest, applied)) => {
+            let remaining = match last_act {
+                Some(act) => quiet_secs.saturating_sub(now.saturating_sub(act)).max(0),
+                None => earliest
+                    .map(|p| quiet_secs.saturating_sub(now.saturating_sub(p)).max(0))
+                    .unwrap_or(0),
+            };
+            DoctorCheck {
+                name: "tool_prune_quiet_window".to_string(),
+                status: "warn".to_string(),
+                latency_ms,
+                detail: format!(
+                    "{pending} pending tool-prune proposal(s), ~{remaining}s quiet-window remaining ({applied} applied)"
+                ),
+            }
+        }
+        Err(err) => DoctorCheck {
+            name: "tool_prune_quiet_window".to_string(),
+            status: "fail".to_string(),
+            latency_ms,
+            detail: format!("tool-prune quiet-window check failed: {err}"),
+        },
+    }
+}
+
+fn check_loop_guard_and_overhead(
+    engine: &crate::ContextEngine,
+    repo_key: &str,
+) -> DoctorCheck {
+    let started = Instant::now();
+    let env_res: crate::Result<(i64, i64)> = engine.store().with_conn(|conn| {
+        let env_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM repo_envelopes WHERE repo_key = ?1",
+            [repo_key],
+            |r| r.get(0),
+        )?;
+        let total_envs: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM repo_envelopes",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok((env_count, total_envs))
+    });
+    let ledger_res = engine.ledger().snapshot(None);
+    let latency_ms = started.elapsed().as_millis() as u64;
+
+    match (env_res, ledger_res) {
+        (Ok((repo_envs, total_envs)), Ok(snap)) => {
+            let overhead_tok = snap.lifetime.mechanism_overhead_tokens;
+            let overhead_frac = snap.lifetime.mechanism_overhead_frac;
+            let overhead_pct = overhead_frac * 100.0;
+            let status = if overhead_frac > 0.25 { "warn" } else { "ok" };
+            DoctorCheck {
+                name: "loop_guard_and_overhead".to_string(),
+                status: status.to_string(),
+                latency_ms,
+                detail: format!(
+                    "envelopes: {repo_envs} repo / {total_envs} total; mechanism overhead {overhead_pct:.1}% ({overhead_tok} tok)"
+                ),
+            }
+        }
+        (Err(err), _) | (_, Err(err)) => DoctorCheck {
+            name: "loop_guard_and_overhead".to_string(),
+            status: "fail".to_string(),
+            latency_ms,
+            detail: format!("loop-guard/overhead check failed: {err}"),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,7 +568,7 @@ mod tests {
 
         let report = run_doctor(&engine, &home, &ws);
         assert!(report.ok);
-        assert_eq!(report.checks.len(), 5);
+        assert_eq!(report.checks.len(), 9);
 
         let by_name = |name: &str| {
             report
@@ -362,6 +583,10 @@ mod tests {
         assert_eq!(by_name("agent_hooks").status, "ok");
         assert_eq!(by_name("prompt_audit").status, "ok");
         assert_eq!(by_name("kite_binary").status, "ok");
+        assert_eq!(by_name("multi_host_traces_and_economy_schema").status, "ok");
+        assert_eq!(by_name("fallback_priced_sessions").status, "ok");
+        assert_eq!(by_name("tool_prune_quiet_window").status, "ok");
+        assert_eq!(by_name("loop_guard_and_overhead").status, "ok");
 
         let rendered = format_doctor_text(&report);
         assert!(rendered.contains("sqlite_store"));
@@ -414,5 +639,57 @@ mod tests {
             .find(|c| c.name == "kite_binary")
             .unwrap();
         assert_eq!(bin.status, "warn");
+    }
+
+    #[test]
+    fn doctor_warns_on_fallback_pricing_and_pending_tool_prune() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&ws).unwrap();
+
+        let engine = ContextEngine::open_in_memory().unwrap();
+        let repo_key = derive_canonical_repo_key(&ws);
+        let now = now_unix_secs();
+
+        engine
+            .store()
+            .with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO folded_sessions (
+                        session_id, host, repo_key, transcript_path, status, imported,
+                        prompts, effective_tokens, priced_by, optimizer_tokens, folded_at
+                     ) VALUES ('s-fb', 'codex', ?1, NULL, 'folded', 0, 2, 100.0, 'fallback', 0, ?2)",
+                    rusqlite::params![repo_key, now],
+                )?;
+                conn.execute(
+                    "INSERT INTO tool_prune_pending (
+                        repo_key, scope_target, role, items_json, target_root, proposed_at, refused_reason, updated_at
+                     ) VALUES (?1, 'kite-dispatch', 'default', '[{\"tool_name\":\"x\",\"unused_sessions\":2,\"unused_prompts\":10,\"live_unused_sessions\":2,\"live_unused_prompts\":10,\"high_risk\":false,\"auto_eligible\":true}]', '.', ?2, NULL, ?2)",
+                    rusqlite::params![repo_key, now],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let report = run_doctor(&engine, &home, &ws);
+        assert!(report.ok);
+
+        let fb = report
+            .checks
+            .iter()
+            .find(|c| c.name == "fallback_priced_sessions")
+            .unwrap();
+        assert_eq!(fb.status, "warn");
+        assert!(fb.detail.contains("1 folded session(s)"));
+
+        let tp = report
+            .checks
+            .iter()
+            .find(|c| c.name == "tool_prune_quiet_window")
+            .unwrap();
+        assert_eq!(tp.status, "warn");
+        assert!(tp.detail.contains("1 pending tool-prune proposal(s)"));
     }
 }

@@ -1,4 +1,4 @@
-import React, { useCallback, useRef } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import './chat.css';
 import {
   ChatProvider,
@@ -18,7 +18,7 @@ import {
   formatBytes,
 } from './chat/types';
 import { ChatHome } from './chat/ChatHome';
-import { AgentChatSurface } from './agents/AgentChatShell';
+import { AgentChatSurface, type AgentUnifiedHeaderConfig } from './agents/AgentChatShell';
 import { EffortPicker } from './chat/EffortPicker';
 import { UnifiedDiffView } from './chat/UnifiedDiffView';
 import { SpinnerIcon } from './chat/ChatIcons';
@@ -27,6 +27,11 @@ import { ThemeHeroFigure } from '../theme/ThemeHeroFigure';
 import { ChatComposer } from './chat/ChatComposer';
 import { ChatRail } from './chat/ChatRail';
 import { emitMarkThreadRead, useChatSession } from './chat/useChatSession';
+import {
+  readLastSelectedAgentThread,
+  writeLastSelectedAgentThread,
+} from './chat/hooks/useChatGridPersistence';
+import { isEphemeralDraftId } from './chat/ephemeralDraft';
 import type { DriverDeclaration, SessionProjection } from '../../lib/session/types';
 import { useMessages } from '../../lib/i18n';
 import { chatViewCoreMessages } from '../../lib/i18n/messages/chatViewCore';
@@ -77,6 +82,16 @@ export interface ChatViewProps {
   sessionProjections?: Record<string, SessionProjection> | null;
   /** Driver declarations supplied by the parent, keyed by thread id. */
   driverDeclarations?: Record<string, DriverDeclaration> | null;
+  /** Optional unified header configuration when hosted inside AgentsView. */
+  unifiedHeader?: AgentUnifiedHeaderConfig;
+  /** Notifies parent when the active agent thread resolves or changes. */
+  onActiveAgentThreadChange?: (threadId: string | null) => void;
+}
+
+function isRoutineThreadRow(row: unknown): boolean {
+  if (!row || typeof row !== 'object') return false;
+  const rec = row as { routineId?: string | null; routine_id?: string | null };
+  return Boolean(rec.routineId ?? rec.routine_id);
 }
 
 const ChatViewInner: React.FC<ChatViewProps> = (props) => {
@@ -91,6 +106,71 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
   const session = useChatSession(props);
   const sessionRef = useRef(session);
   sessionRef.current = session;
+  const explicitAgentSelectRef = useRef<{ agentId: string | null; threadId: string | null }>({
+    agentId: agentId ?? null,
+    threadId: null,
+  });
+  const loadedManualFallbackRef = useRef<string | null>(null);
+  if (explicitAgentSelectRef.current.agentId !== (agentId ?? null)) {
+    explicitAgentSelectRef.current = { agentId: agentId ?? null, threadId: null };
+    loadedManualFallbackRef.current = null;
+  }
+
+  useEffect(() => {
+    if (!agentId || !props.threadId || isEphemeralDraftId(props.threadId)) return;
+    writeLastSelectedAgentThread(agentId, props.threadId);
+    explicitAgentSelectRef.current = { agentId, threadId: props.threadId };
+  }, [agentId, props.threadId]);
+
+  const savedAgentThreadId = agentId ? readLastSelectedAgentThread(agentId) : null;
+  const firstManualThreadId = agentId
+    ? session.knownThreadsList.find((item) => !isRoutineThreadRow(item))?.id ?? null
+    : null;
+  const focusedSummary =
+    agentId && session.focusedThreadId
+      ? session.knownThreadsList.find((item) => item.id === session.focusedThreadId) ?? null
+      : null;
+  const focusedLoaded =
+    agentId && session.focusedThreadId ? session.threadsMap[session.focusedThreadId] ?? null : null;
+  const focusedIsRoutine = Boolean(
+    isRoutineThreadRow(focusedSummary) || isRoutineThreadRow(focusedLoaded)
+  );
+  const resolvedAgentThreadId = !agentId
+    ? null
+    : !session.focusedThreadId
+    ? savedAgentThreadId && session.knownThreadsList.some((item) => item.id === savedAgentThreadId)
+      ? savedAgentThreadId
+      : firstManualThreadId
+    : focusedIsRoutine &&
+        props.threadId !== session.focusedThreadId &&
+        explicitAgentSelectRef.current.threadId !== session.focusedThreadId &&
+        savedAgentThreadId !== session.focusedThreadId
+    ? firstManualThreadId
+    : session.focusedThreadId;
+
+  const onActiveAgentThreadChangeRef = useRef(props.onActiveAgentThreadChange);
+  onActiveAgentThreadChangeRef.current = props.onActiveAgentThreadChange;
+  useEffect(() => {
+    if (!agentId || session.isLoadingInitial) return;
+    if (resolvedAgentThreadId && resolvedAgentThreadId !== (props.threadId ?? null)) {
+      onActiveAgentThreadChangeRef.current?.(resolvedAgentThreadId);
+    }
+  }, [agentId, props.threadId, resolvedAgentThreadId, session.isLoadingInitial]);
+
+  useEffect(() => {
+    if (
+      session.isLoadingInitial ||
+      !agentId ||
+      !resolvedAgentThreadId ||
+      resolvedAgentThreadId === session.focusedThreadId
+    ) {
+      return;
+    }
+    const loadKey = `${agentId}:${resolvedAgentThreadId}`;
+    if (loadedManualFallbackRef.current === loadKey) return;
+    loadedManualFallbackRef.current = loadKey;
+    void sessionRef.current.handleLoadThread(resolvedAgentThreadId);
+  }, [agentId, resolvedAgentThreadId, session.focusedThreadId, session.isLoadingInitial]);
 
   const handleFocusThread = useCallback((tid: string) => {
     const prevFocused = sessionRef.current.focusedThreadId;
@@ -196,7 +276,7 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
 
   // Agent chat mode -> Dedicated AgentChatSurface (no ThreadGrid, no SingleThreadPane)
   if (agentId) {
-    const activeThreadId = session.focusedThreadId || session.knownThreadsList[0]?.id || null;
+    const activeThreadId = resolvedAgentThreadId;
     const activeThread = activeThreadId ? session.threadsMap[activeThreadId] ?? null : null;
     const draftKey = activeThreadId || `draft-${agentId}`;
     const effectiveProvider = activeThread?.provider || session.draftConfig.provider;
@@ -216,6 +296,7 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
         agentName={agentName || t('agentFallback')}
         agentAvatar={props.agentAvatar ?? null}
         engineLabel={engineLabel || t('agentFallback')}
+        unifiedHeader={props.unifiedHeader}
         workspaceId={workspaceId}
         workspaces={props.workspaces}
         agents={props.agents}
@@ -227,17 +308,48 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
         draftEffort={session.draftConfig.effort}
         draftOrchestrator={session.draftConfig.orchestrator ?? null}
         draftAgent={session.draftConfig.agent}
+        draftWorkspaceId={session.draftConfig.workspaceId}
         activeThread={activeThread}
-        tabs={session.knownThreadsList.map((t) => ({
-          id: t.id,
-          title: t.title,
-          status: t.status,
-          unread: Boolean(session.threadsMap[t.id]?.unread ?? t.unread),
-          running: Boolean(session.isRunning[t.id]) || t.status === 'running',
-          routineId: (t as any).routineId ?? (t as any).routine_id ?? null,
-          placeCount: (t as any).place_display_names?.length || (t as any).placeDisplayNames?.length || 1,
-          updatedAtUnixMs: (t as any).updatedAt ?? (t as any).createdAt ?? Date.now(),
-        }))}
+        tabs={session.knownThreadsList.map((t) => {
+          const loadedThread = session.threadsMap[t.id];
+          const rawRoutineId =
+            (t as any).routineId ??
+            (t as any).routine_id ??
+            (loadedThread as any)?.routineId ??
+            (loadedThread as any)?.routine_id ??
+            null;
+          const hasPendingDecision = Boolean(
+            (t as any).pendingApproval ??
+              (loadedThread as any)?.pendingApproval ??
+              (t as any).pendingUserInput ??
+              (loadedThread as any)?.pendingUserInput
+          );
+          const runningThread = Boolean(session.isRunning[t.id]) || t.status === 'running';
+          const rawStatus = String(t.status ?? 'idle');
+          const resolvedStatus = runningThread
+            ? 'running'
+            : hasPendingDecision && rawStatus !== 'error' && rawStatus !== 'failed'
+              ? 'waiting'
+              : t.status;
+          const resolvedUpdatedAt =
+            (t as any).updatedAtUnixMs ??
+            (loadedThread as any)?.updatedAtUnixMs ??
+            (t as any).updatedAt ??
+            (t as any).createdAtUnixMs ??
+            (loadedThread as any)?.createdAtUnixMs ??
+            (t as any).createdAt ??
+            undefined;
+          return {
+            id: t.id,
+            title: t.title,
+            status: resolvedStatus,
+            unread: Boolean(loadedThread?.unread ?? t.unread),
+            running: runningThread,
+            routineId: rawRoutineId,
+            placeCount: (t as any).place_display_names?.length || (t as any).placeDisplayNames?.length || 1,
+            updatedAtUnixMs: resolvedUpdatedAt,
+          };
+        })}
         selectedId={activeThreadId}
         isDraft={isDraft}
         running={running}
@@ -252,8 +364,18 @@ const ChatViewInner: React.FC<ChatViewProps> = (props) => {
           activeThreadId ? props.driverDeclarations?.[activeThreadId] ?? null : null
         }
         session={activeThreadId ? props.sessionProjections?.[activeThreadId] ?? null : null}
-        onNew={() => session.handleCreateNewThread()}
-        onSelect={(id) => void session.handleLoadThread(id)}
+        onNew={() => {
+          explicitAgentSelectRef.current = { agentId: agentId ?? null, threadId: null };
+          return session.handleCreateNewThread();
+        }}
+        onSelect={(id) => {
+          if (agentId) {
+            writeLastSelectedAgentThread(agentId, id);
+          }
+          explicitAgentSelectRef.current = { agentId: agentId ?? null, threadId: id };
+          props.onActiveAgentThreadChange?.(id);
+          void session.handleLoadThread(id);
+        }}
         onRename={(id, title) => void session.handleRenameThread(id, title)}
         onArchive={(id) => void session.handleArchiveThread(id)}
         onReorder={(draggedId, targetId, insertAfter) => {

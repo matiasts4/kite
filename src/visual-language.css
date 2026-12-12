@@ -2128,11 +2128,14 @@ html[data-layout-template]:not([data-layout-template='default'])[data-border-sty
 
 html[data-layout-template]:not([data-layout-template='default'])[data-border-style='crisp']
   body.kite-app
-  .chat-thread-row--selected,
+  .chat-thread-row--selected {
+  border-color: var(--vl-stroke-strong);
+}
+
 html[data-layout-template]:not([data-layout-template='default'])[data-border-style='crisp']
   body.kite-app
   .settings-rail__row.sidebar-row--selected {
-  box-shadow: inset 2px 0 0 var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--vl-stroke));
 }
 
 /* Elevated depth borders */

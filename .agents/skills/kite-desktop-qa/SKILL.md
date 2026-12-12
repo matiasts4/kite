@@ -14,6 +14,7 @@ Load this skill before running, extending, or debugging desktop UI, IPC streamin
 ## Hard Rules
 
 - Test the real Tauri + WebView2 desktop binary over CDP (`npm run verify:desktop:e2e`); never treat the legacy `dev:browser` mock lane as desktop proof.
+- **Background non-intrusive default**: `verify:desktop:e2e` sets `KITE_BACKGROUND_WINDOW=1` by default so the dev WebView2 window runs off-screen without stealing foreground focus, occupying the taskbar, registering `Alt+Space`, or popping OS toasts; pass `--show-window` (or `KITE_E2E_SHOW_WINDOW=1`) only when live visual debugging is explicitly needed.
 - Isolate every run in a fresh sandbox (`HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `KITE_STATE_DIR`, `KITE_SETTINGS_PATH`, isolated SQLite DB, and workspace copy); never mutate developer state or credentials.
 - Interact through real focus and pointer hit-testing (`assertVisibleAndClickableRect`); never bypass hit-testing with forced pointer options or fake state shortcuts.
 - On Windows, inject scripted providers via native executable shims (`win-shim-v2.exe`, which spawns `node.exe` with `CREATE_NO_WINDOW`), never `.cmd` wrappers that truncate multiline prompts at newlines, and pass `windowsHide: true` on every harness `child_process` call.

@@ -12,6 +12,21 @@ const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
 const VALID_TIERS = new Set(['micro', 'scoped', 'large']);
 
+const AGENT_CONTRACT_GATE_PATTERNS = [
+  'src-tauri/src/agent_templates.rs',
+  'src-tauri/src/agent_reconcile.rs',
+  'src-tauri/src/agent_mind/**',
+  'src-tauri/src/agents.rs',
+  'src-tauri/src/routines.rs',
+  'src-tauri/src/estop.rs',
+  'src-tauri/src/dispatch/mcp.rs',
+  'src/components/views/agents/agentTemplatesCatalog.ts',
+  'src/components/views/agents/agentPresets.ts',
+  'src/lib/ipc/agentTemplates.ts',
+  '.agents/skills/**',
+  'scripts/quality/verify-agent-contracts.mjs',
+];
+
 /**
  * Return true if the repo-relative path points to a unit/integration test file.
  */
@@ -150,6 +165,12 @@ export function planGateExecution(config, changedFiles, options = {}) {
   const vitestRelatedFiles = canUseVitestRelated ? changedSrcFiles : [];
   const shouldRunTsc = Boolean(options.all || profileName === 'full' || hasSrcChanges || hasContractChanges);
   const shouldRunQualityTests = Boolean(options.all || profileName === 'full' || hasQualityScriptChanges);
+  const hasAgentContractChanges = normalizedFiles.some((f) =>
+    matchesAnyGlob(f, AGENT_CONTRACT_GATE_PATTERNS),
+  );
+  const shouldRunAgentContracts = Boolean(
+    options.all || profileName === 'full' || hasAgentContractChanges,
+  );
 
   if (hasUiFileChanges && tier !== 'micro') {
     needsVisualReview = true;
@@ -182,12 +203,19 @@ export function planGateExecution(config, changedFiles, options = {}) {
   const effectiveTier =
     tier || (profileName === 'fast' ? 'fast' : explicitSpecs.length > 0 ? 'scoped' : 'large');
 
+  const stages = [...profile.stages];
+  if (!stages.includes('agent-contracts')) {
+    const designIdx = stages.indexOf('design');
+    if (designIdx !== -1) stages.splice(designIdx + 1, 0, 'agent-contracts');
+    else stages.unshift('agent-contracts');
+  }
+
   return {
     profile: profileName,
     tier: effectiveTier,
     visualReviewMode,
     explicitSpecs,
-    stages: [...profile.stages],
+    stages,
     changedFiles: normalizedFiles,
     matchedAreas,
     vitestPaths: [...vitestPaths],
@@ -199,6 +227,8 @@ export function planGateExecution(config, changedFiles, options = {}) {
     hasSrcChanges,
     hasContractChanges,
     hasQualityScriptChanges,
+    hasAgentContractChanges,
+    shouldRunAgentContracts,
     shouldRunTsc,
     shouldRunQualityTests,
     hasRustChanges,
@@ -284,7 +314,7 @@ export function buildCargoStageCommands(plan) {
   if (monolithFilters.length > 0) {
     stages.push({
       id: 'cargo:kite-code',
-      command: `cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code -- ${monolithFilters.join(' ')}`,
+      command: `cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code -- --test-threads=1 ${monolithFilters.join(' ')}`,
     });
   }
   for (const custom of customFilters) {
@@ -575,6 +605,14 @@ function buildDesignCommand(opts) {
   return parts.join(' ');
 }
 
+function buildAgentContractsCommand(opts) {
+  const parts = ['node', 'scripts/quality/verify-agent-contracts.mjs', '--diff'];
+  if (opts.files.length > 0) parts.push('--files', opts.files.join(','));
+  else if (opts.staged) parts.push('--staged');
+  else if (opts.baseRef) parts.push('--base', opts.baseRef);
+  return parts.join(' ');
+}
+
 function runCli() {
   const opts = parseCliArgs(process.argv.slice(2));
   const config = JSON.parse(fs.readFileSync(opts.configPath, 'utf8'));
@@ -599,6 +637,19 @@ function runCli() {
       stageCommands.push({ id: 'ipc', command: 'node scripts/quality/verify-ipc.mjs' });
     } else if (stageId === 'design') {
       stageCommands.push({ id: 'design', command: buildDesignCommand(opts) });
+    } else if (stageId === 'agent-contracts') {
+      if (plan.shouldRunAgentContracts) {
+        stageCommands.push({
+          id: 'agent-contracts',
+          command: buildAgentContractsCommand(opts),
+        });
+      } else {
+        stageCommands.push({
+          id: 'agent-contracts',
+          command: null,
+          notApplicableReason: 'No agent, template, routine, or dispatch contract files changed',
+        });
+      }
     } else if (stageId === 'sanitizer') {
       const sanitizerPath = path.join(REPO_ROOT, '.kite', 'sanitizer', 'audit-references.mjs');
       stageCommands.push({

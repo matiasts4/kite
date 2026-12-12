@@ -282,6 +282,17 @@
   display: block;
 }
 
+.kite-hc__pixel-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  image-rendering: pixelated;
+}
+
+.kite-hc[data-pack-render='pixel'] .kite-hc__sculpture-shadow {
+  opacity: 0;
+}
+
 .kite-hc__vector-emblem {
   overflow: visible;
 }

@@ -607,3 +607,100 @@
     transform: rotate(360deg);
   }
 }
+
+/* AgentReconcileBanner --------------------------------------------------- */
+
+.agents-reconcile__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--control-row, 28px);
+  min-height: var(--control-row, 28px);
+  padding: 0 8px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--block-stroke);
+  background: var(--glass-field-bg, var(--chip-fill));
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.agents-reconcile__toggle input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.agents-reconcile__summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+}
+
+.agents-reconcile__stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.agents-reconcile__details {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--separator);
+}
+
+.agents-reconcile__section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agents-reconcile__section-title {
+  margin: 0;
+  font-size: var(--text-meta);
+  font-weight: var(--weight-semibold);
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.agents-reconcile__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agents-reconcile__item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--separator);
+  background: var(--glass-field-bg, var(--pane));
+}
+
+.agents-reconcile__item-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.agents-reconcile__item-msg {
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}

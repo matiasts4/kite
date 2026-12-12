@@ -9,6 +9,7 @@ import {
 } from '../../mods/ProjectRoadmapRegionWidget';
 import { useProjectRoadmapData } from '../../../lib/panels/projectRoadmapData';
 import * as projectMemoryIpc from '../../../lib/ipc/projectMemory';
+import * as agentCampaignsIpc from '../../../lib/ipc/agentCampaigns';
 import * as panelCommands from '../../../lib/panels/panelCommands';
 import {
   createEmptyProjectRoadmapSnapshot,
@@ -35,6 +36,14 @@ vi.mock('../../../lib/ipc/projectMemory', async (importOriginal) => {
     markProjectMemoryReviewed: vi.fn(),
     syncProjectMemoryOdds: vi.fn(),
     importProjectMemoryDb: vi.fn(),
+  };
+});
+
+vi.mock('../../../lib/ipc/agentCampaigns', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../lib/ipc/agentCampaigns')>();
+  return {
+    ...actual,
+    draftCampaignFromRoadmap: vi.fn(),
   };
 });
 
@@ -438,6 +447,41 @@ describe('ProjectRoadmapPanel', () => {
     expect(screen.getByRole('tab', { name: /Memoria base/i })).toBeInTheDocument();
     expect(summary).toHaveTextContent('Foco WIP');
     expect(summary).toHaveTextContent('Módulos');
+  });
+
+  it('drafts a campaign from a non-completed module and dispatches kite:open-campaigns', async () => {
+    mockRoadmapHook();
+    vi.mocked(agentCampaignsIpc.draftCampaignFromRoadmap).mockResolvedValueOnce({
+      campaign: { id: 'camp-roadmap-1' } as any,
+      started: false,
+    });
+    const openEvents: Array<{ campaignId?: string }> = [];
+    const onOpenCampaigns = (ev: Event) => {
+      openEvents.push((ev as CustomEvent<{ campaignId?: string }>).detail);
+    };
+    window.addEventListener('kite:open-campaigns', onOpenCampaigns);
+
+    try {
+      render(<ProjectRoadmapPanel workspaceId="ws-1" initialTab="roadmap" />);
+
+      const launchBtn = screen.getByTestId('roadmap-create-campaign-project-memory');
+      expect(launchBtn).toHaveTextContent('Campaña');
+      expect(screen.queryByTestId('roadmap-create-campaign-theme-system')).not.toBeInTheDocument();
+
+      fireEvent.click(launchBtn);
+
+      await waitFor(() => {
+        expect(agentCampaignsIpc.draftCampaignFromRoadmap).toHaveBeenCalledWith({
+          workspaceId: 'ws-1',
+          moduleSlug: 'project-memory',
+          requestApproval: false,
+        });
+        expect(launchBtn).toHaveTextContent('Campaña lista');
+        expect(openEvents).toEqual([{ campaignId: 'camp-roadmap-1' }]);
+      });
+    } finally {
+      window.removeEventListener('kite:open-campaigns', onOpenCampaigns);
+    }
   });
 });
 

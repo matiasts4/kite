@@ -310,7 +310,7 @@
 .chat-approval-card--panel .chat-approval-card__actions { padding: 7px 12px 7px 14px; }
 .chat-approval-card--flush .chat-approval-card__actions { border-radius: 0; }
 
-.chat-approval-card__primary-group { position: relative; display: inline-flex; align-items: center; }
+.chat-approval-card__primary-group { position: relative; display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .chat-approval-card__split {
   display: inline-flex;
   align-items: stretch;
@@ -353,7 +353,34 @@
 }
 .chat-approval-card__allow-btn:active:not(:disabled) { transform: scale(0.985); }
 .chat-approval-card__allow-btn:disabled,
-.chat-approval-card__split-caret:disabled { opacity: 0.55; cursor: not-allowed; }
+.chat-approval-card__split-caret:disabled,
+.chat-approval-card__allow-all-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.chat-approval-card__allow-all-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: var(--control-row);
+  min-height: var(--control-row);
+  padding: 0 10px;
+  border-radius: var(--control-radius);
+  border: 1px solid color-mix(in srgb, var(--warning) 44%, var(--block-stroke));
+  background: color-mix(in srgb, var(--warning) 12%, var(--glass-elevated-bg, var(--chip-fill)));
+  color: var(--warning-text);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--duration-ink) var(--ease-ink), border-color var(--duration-ink) var(--ease-ink), color var(--duration-ink) var(--ease-ink), transform var(--duration-press) var(--ease-snappy);
+}
+.chat-approval-card__allow-all-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--warning) 68%, var(--block-stroke));
+  background: color-mix(in srgb, var(--warning) 20%, var(--glass-elevated-bg, var(--chip-fill)));
+  color: var(--text-primary);
+}
+.chat-approval-card__allow-all-btn:active:not(:disabled) { transform: scale(0.985); }
+.chat-approval-card__allow-all-btn:focus-visible { outline: 2px solid var(--focus-ring, var(--accent)); outline-offset: -2px; }
 
 .chat-approval-card__split-caret {
   display: inline-flex;

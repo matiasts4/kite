@@ -55,7 +55,10 @@ export const AppNotificationsPopover: React.FC<AppNotificationsPopoverProps> = (
 }) => {
   const { t } = useMessages(rightDockChromeMessages);
   const popoverRef = useRef<HTMLDivElement>(null);
-  useBrowserOverlayOcclusion(isOpen, 'notifications');
+  useBrowserOverlayOcclusion(isOpen, 'notifications', {
+    elementRef: popoverRef,
+    radius: 14,
+  });
   const [position, setPosition] = useState<{ top: number; right: number }>({
     top: 44,
     right: 16,

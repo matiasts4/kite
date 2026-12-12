@@ -1,7 +1,6 @@
 import React, { useState, useRef } from 'react';
-import { ArrowUp } from 'lucide-react';
+import { ArrowUpRightIcon } from '@canto-ui/icons';
 import { useAgentUpdates } from '../../lib/agentUpdates';
-import { Icon } from '../ui/Icon';
 import { AgentUpdatesPopover } from './AgentUpdatesPopover';
 import { useMessages } from '../../lib/i18n';
 import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
@@ -40,27 +39,47 @@ export const AgentUpdatesBadge: React.FC<AgentUpdatesBadgeProps> = ({ className 
       : t('agentUpdatesAvailableMany', { count: outdatedCount });
 
   return (
-    <div className={`agent-updates-container ${className}`.trim()}>
+    <div className={`agent-updates-container canto-kite-scope ${className}`.trim()}>
       <button
         ref={buttonRef}
         type="button"
         data-agent-updates-badge=""
-        className="agent-updates-badge"
+        data-slot="agent-updates-pill"
+        data-edition="renewed"
+        data-active={isOpen ? 'true' : undefined}
+        data-has-updates="true"
+        className="agent-updates-badge canto-updates-pill canto-focus"
         aria-label={badgeTooltip}
         title={badgeTooltip}
         aria-expanded={isOpen}
         aria-haspopup="dialog"
         onClick={handleToggle}
+        style={{
+          height: 'var(--vl-control-sm, 26px)',
+          minHeight: 'var(--vl-control-sm, 26px)',
+        }}
       >
-        <span className="agent-updates-badge__icon-wrap" aria-hidden="true">
-          <Icon icon={ArrowUp} size={12} strokeWidth={2.25} className="agent-updates-badge__icon" />
+        <span
+          aria-hidden="true"
+          data-slot="agent-updates-dot"
+          className="canto-updates-pill__dot"
+        />
+
+        <span
+          className="agent-updates-badge__icon-wrap canto-updates-pill__arrow"
+          aria-hidden="true"
+        >
+          <ArrowUpRightIcon size={13} className="agent-updates-badge__icon lucide" />
         </span>
 
         <span className="agent-updates-badge__label" aria-hidden="true">
           {t('updatesBadgeLabel')}
         </span>
 
-        <span className="agent-updates-badge__count">
+        <span
+          data-slot="agent-updates-count"
+          className="agent-updates-badge__count canto-tabular"
+        >
           {outdatedCount}
         </span>
       </button>

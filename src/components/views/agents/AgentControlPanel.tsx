@@ -6,13 +6,17 @@ import {
   Brain,
   ChevronRight,
   Clock,
+  Compass,
   FlaskConical,
   FolderGit2,
+  GitBranch,
+  Hand,
   ListChecks,
   MessagesSquare,
   Package,
   Settings,
   ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Wand2,
@@ -20,6 +24,7 @@ import {
 } from 'lucide-react';
 import { invokeCommand } from '../../../lib/ipc/core';
 import { updateAgentProfile } from '../../../lib/ipc/agents';
+import { listAgentCampaigns, listCampaignSlices } from '../../../lib/ipc/agentCampaigns';
 import { loadAgentSoul } from '../../../lib/ipc/agentHome';
 import {
   getAgentLearningSummary,
@@ -28,7 +33,6 @@ import {
 import type { AgentItemsRailSummary } from '../../../lib/ipc/agentItems';
 import type { AgentSuggestion } from '../../../lib/ipc/agentSuggestions';
 import type { AgentProfile, ProactivePosture, Workspace } from '../../../types';
-import { formatAgentPurpose } from '../../sidebar/types';
 import { AgentItemsPanel, type ItemsFilterTab } from './AgentItemsPanel';
 import { ChatApprovalCard } from '../chat/ChatApprovalCard';
 import {
@@ -43,6 +47,8 @@ import {
   type InspectedAgentEntry,
 } from './AgentProposalDetailView';
 import { AgentSuggestionsPanel } from './AgentSuggestionsPanel';
+import { AgentEvolutionPanel, type AgentEvolutionSummary } from './AgentEvolutionPanel';
+import { PendingWritesQueuePanel } from './sections/PendingWritesQueuePanel';
 import { getEngineDisplayName } from './engineMetadata';
 import {
   parseMemoryEntries,
@@ -56,7 +62,7 @@ import { agentControlPanelMessages } from '../../../lib/i18n/messages/agentContr
 import './agent-hub.css';
 import './agent-home.css';
 
-export type AgentControlPanelTab = 'items' | 'suggestions' | 'overview';
+export type AgentControlPanelTab = 'items' | 'suggestions' | 'evolution' | 'overview';
 
 export type { InspectedAgentEntry } from './AgentProposalDetailView';
 
@@ -70,21 +76,25 @@ const PROACTIVE_POSTURE_OPTIONS: ReadonlyArray<{
   id: ProactivePosture;
   labelKey: AgentControlPanelMessageKey;
   descriptionKey: AgentControlPanelMessageKey;
+  Icon: typeof Hand;
 }> = [
   {
     id: 'on_demand',
     labelKey: 'postureOnDemandLabel',
     descriptionKey: 'postureOnDemandDescription',
+    Icon: Hand,
   },
   {
     id: 'proactive',
     labelKey: 'postureProactiveLabel',
     descriptionKey: 'postureProactiveDescription',
+    Icon: Compass,
   },
   {
     id: 'autonomous',
     labelKey: 'postureAutonomousLabel',
     descriptionKey: 'postureAutonomousDescription',
+    Icon: ShieldCheck,
   },
 ];
 
@@ -143,6 +153,7 @@ export interface AgentControlPanelProps {
   sensitiveModules?: string[];
   pendingSuggestionsCount?: number;
   itemsFilterRequest?: { filter: ItemsFilterTab; seq: number } | null;
+  isDrawer?: boolean;
   onClose: () => void;
   onOpenThread?: (threadId: string) => void;
   onItemsSummaryChange?: (summary: AgentItemsRailSummary) => void;
@@ -179,6 +190,36 @@ function formatLinkedSkillLabel(refKey: string): string {
   return cleaned || refKey;
 }
 
+function stripInlineMarkdown(text: string): string {
+  return text
+    .replace(/\[([^\]]+)\]\((?:[^)]+)\)/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/(\*\*|__)([^\n]+?)\1/g, '$2')
+    .replace(/(^|[\s(])\*([^*\n]+?)\*(?=$|[\s).,!?:;])/g, '$1$2')
+    .replace(/(^|[\s(])_([^_\n]+?)_(?=$|[\s).,!?:;])/g, '$1$2')
+    .replace(/^\s{0,3}[-*+]\s+/gm, '')
+    .replace(/^\s{0,3}\d+\.\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const OVERVIEW_CONTRACT_HEADING_RE =
+  /^#+\s*(?:Role\s*&\s*Charter|Role|Charter|Job|Sources|Never-List|Deliverable|First\s*Task|Autonomy|Brief|Summary|Operating\s*Contract|Execution\s*Standards|Standards|Context|Propósito|Rol|Misión)\s*:?\s*$/gim;
+
+function formatOverviewBrief(rawBrief: string, fallback: string): string {
+  const normalized = rawBrief.replace(/\r\n?/g, '\n').trim();
+  if (!normalized) return fallback;
+  const sections = normalized
+    .split(/\n(?=#{1,6}\s+)/)
+    .map((sec) =>
+      stripInlineMarkdown(
+        sec.replace(OVERVIEW_CONTRACT_HEADING_RE, '').replace(/^#+\s*/gm, ''),
+      ),
+    )
+    .filter(Boolean);
+  return sections[0] || stripInlineMarkdown(normalized) || fallback;
+}
+
 function formatSoulPreview(rawSoul?: string | null): string {
   if (!rawSoul) return '';
   const lines = rawSoul
@@ -186,9 +227,9 @@ function formatSoulPreview(rawSoul?: string | null): string {
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line.length > 0 && !line.startsWith('#'));
-  const joined = lines.join(' ').replace(/\s+/g, ' ').trim();
+  const joined = stripInlineMarkdown(lines.join(' '));
   if (!joined) return '';
-  return joined.length > 140 ? `${joined.slice(0, 140)}…` : joined;
+  return joined.length > 160 ? `${joined.slice(0, 160)}…` : joined;
 }
 
 export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
@@ -203,6 +244,7 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
   sensitiveModules = [],
   pendingSuggestionsCount = 0,
   itemsFilterRequest = null,
+  isDrawer = false,
   onClose,
   onOpenThread,
   onItemsSummaryChange,
@@ -232,6 +274,14 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
   const [postureState, setPostureState] = useState<ProactivePosture>(propPosture);
   const [savingPosture, setSavingPosture] = useState(false);
   const [postureError, setPostureError] = useState<string | null>(null);
+  const [evolutionSummary, setEvolutionSummary] = useState<AgentEvolutionSummary>({
+    readyCount: 0,
+    isRunning: false,
+    campaignsCount: 0,
+  });
+  const [evolutionEnabledOverride, setEvolutionEnabledOverride] = useState<boolean | null>(null);
+  const [enablingEvolution, setEnablingEvolution] = useState(false);
+  const [evolutionEnableError, setEvolutionEnableError] = useState<string | null>(null);
   const postureRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [localFilterRequest, setLocalFilterRequest] = useState<{
     filter: ItemsFilterTab;
@@ -243,6 +293,97 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
     setPostureState(propPosture);
     setPostureError(null);
   }, [agent.id, propPosture]);
+
+  useEffect(() => {
+    setEvolutionEnabledOverride(null);
+    setEvolutionEnableError(null);
+  }, [agent.id]);
+
+  useEffect(() => {
+    if (!agent.id) return;
+    let active = true;
+    const refreshEvolutionSummary = async () => {
+      try {
+        const res = await listAgentCampaigns(agent.id);
+        const campaigns = res?.campaigns ?? [];
+        const isRunning = campaigns.some((c) => c.status === 'running');
+        const target = campaigns.find((c) => c.status === 'running') ?? campaigns[0];
+        let readyCount = 0;
+        if (target?.id) {
+          const sliceRes = await listCampaignSlices(target.id);
+          readyCount = (sliceRes?.slices ?? []).filter(
+            (s) => s.status === 'ready_for_review',
+          ).length;
+        }
+        if (active) {
+          setEvolutionSummary({
+            readyCount,
+            isRunning,
+            campaignsCount: campaigns.length,
+          });
+        }
+      } catch (err) {
+        console.warn('[AgentControlPanel] Failed to load evolution summary:', err);
+      }
+    };
+    void refreshEvolutionSummary();
+    if (typeof window === 'undefined') {
+      return () => {
+        active = false;
+      };
+    }
+    const onChanged = () => {
+      void refreshEvolutionSummary();
+    };
+    window.addEventListener('kite:agent-campaigns-changed', onChanged);
+    return () => {
+      active = false;
+      window.removeEventListener('kite:agent-campaigns-changed', onChanged);
+    };
+  }, [agent.id]);
+
+  const explicitEvolutionFlag =
+    evolutionEnabledOverride ??
+    (profile?.id === agent.id
+      ? profile.continuousEvolutionEnabled
+      : agent.continuousEvolutionEnabled);
+  const isEvolutionEnabled = Boolean(
+    (explicitEvolutionFlag ??
+      (agent.templateId === 'evolution-architect' ||
+        agent.templateId === 'product-owner' ||
+        agent.templateId === 'workspace-chief-of-staff' ||
+        agent.id === 'evolution-architect')) ||
+      evolutionSummary.campaignsCount > 0,
+  );
+
+  const handleEnableEvolution = useCallback(async () => {
+    if (enablingEvolution) return;
+    setEnablingEvolution(true);
+    setEvolutionEnableError(null);
+    try {
+      const updatedProfile = await updateAgentProfile({
+        agentId: agent.id,
+        continuousEvolutionEnabled: true,
+      });
+      setEvolutionEnabledOverride(true);
+      if (updatedProfile) {
+        onAgentUpdated?.(updatedProfile);
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('kite:agents-changed'));
+      }
+      onTabChange('evolution');
+    } catch (err: unknown) {
+      console.warn('[AgentControlPanel] Failed to enable continuous evolution:', err);
+      setEvolutionEnableError(
+        err instanceof Error
+          ? err.message
+          : translate(agentControlPanelMessages, 'overviewEvolutionEnableError'),
+      );
+    } finally {
+      setEnablingEvolution(false);
+    }
+  }, [agent.id, enablingEvolution, onAgentUpdated, onTabChange]);
 
   const handleSelectPosture = useCallback(
     async (nextPosture: ProactivePosture) => {
@@ -505,9 +646,7 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
     (profile?.id === agent.id ? profile.brief || profile.purpose : undefined) ||
     agent.purpose ||
     '';
-  const brief = rawBrief.trim()
-    ? formatAgentPurpose({ ...agent, purpose: rawBrief })
-    : t('overviewBriefEmpty');
+  const brief = formatOverviewBrief(rawBrief, t('overviewBriefEmpty'));
   const engineLabel = getEngineDisplayName(agent.engine);
   const defaultModel =
     (profile?.id === agent.id ? profile.defaultModel : undefined) ||
@@ -553,7 +692,9 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
 
   return (
     <aside
-      className={`agent-control-panel${isResizing ? ' agent-control-panel--resizing' : ''}`}
+      className={`agent-control-panel${isResizing ? ' agent-control-panel--resizing' : ''}${
+        isDrawer ? ' agent-control-panel--drawer' : ''
+      }`}
       data-testid="agent-control-panel"
       aria-label={t('panelAriaLabel')}
       style={{ flexBasis: `${panelWidth}px`, width: `${panelWidth}px` }}
@@ -573,9 +714,7 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
       />
       <header className="agent-control-panel__header">
         <div className="agent-control-panel__title-group">
-          <span className="agent-control-panel__title-emblem" aria-hidden="true">
-            <SlidersHorizontal size={12} />
-          </span>
+          <SlidersHorizontal size={13} className="agent-control-panel__title-icon" aria-hidden="true" />
           <h2 className="agent-control-panel__title">{t('panelTitle')}</h2>
         </div>
         <div className="agent-control-panel__header-actions">
@@ -647,6 +786,34 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
             </span>
           )}
         </button>
+
+        {isEvolutionEnabled && (
+          <button
+            type="button"
+            role="tab"
+            data-testid="control-panel-tab-evolution"
+            aria-selected={activeTab === 'evolution'}
+            className={`agent-control-panel__tab${activeTab === 'evolution' ? ' agent-control-panel__tab--active' : ''}`}
+            onClick={() => handleTabClick('evolution')}
+          >
+            <GitBranch size={13} aria-hidden="true" />
+            <span className="agent-control-panel__tab-label">{t('tabEvolution')}</span>
+            {evolutionSummary.readyCount > 0 ? (
+              <span
+                className="agent-control-panel__badge agent-control-panel__badge--accent"
+                data-testid="control-panel-evolution-badge"
+              >
+                {evolutionSummary.readyCount}
+              </span>
+            ) : evolutionSummary.isRunning ? (
+              <span
+                className="agent-control-panel__live-dot"
+                data-testid="control-panel-evolution-running-dot"
+                aria-hidden="true"
+              />
+            ) : null}
+          </button>
+        )}
 
         <button
           type="button"
@@ -721,15 +888,33 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
         ) : (
           <>
             {activeTab === 'items' && (
-              <AgentItemsPanel
-                agentId={agent.id}
-                embedded
-                filterRequest={effectiveFilterRequest}
-                onOpenThread={onOpenThread}
-                onSummaryChange={onItemsSummaryChange}
-                onActiveApprovalRequestIdsChange={setActiveItemApprovalIds}
-                onSelectItem={(item) => selectEntry({ kind: 'item', item })}
-              />
+              <>
+                <PendingWritesQueuePanel
+                  agentId={agent.id}
+                  compact
+                  onMutated={() => {
+                    void loadLearningSummary().then((summary) => {
+                      if (summary) setLearningSummary(summary);
+                    });
+                    if (typeof window !== 'undefined') {
+                      window.dispatchEvent(
+                        new CustomEvent('kite:agent-learning-updated', {
+                          detail: { agentId: agent.id },
+                        }),
+                      );
+                    }
+                  }}
+                />
+                <AgentItemsPanel
+                  agentId={agent.id}
+                  embedded
+                  filterRequest={effectiveFilterRequest}
+                  onOpenThread={onOpenThread}
+                  onSummaryChange={onItemsSummaryChange}
+                  onActiveApprovalRequestIdsChange={setActiveItemApprovalIds}
+                  onSelectItem={(item) => selectEntry({ kind: 'item', item })}
+                />
+              </>
             )}
 
             {activeTab === 'suggestions' && (
@@ -739,6 +924,14 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
                 onStartInChat={onStartSuggestionInChat}
                 onOpenRoutines={onOpenRoutines}
                 onSelectSuggestion={(suggestion) => selectEntry({ kind: 'suggestion', suggestion })}
+              />
+            )}
+
+            {activeTab === 'evolution' && isEvolutionEnabled && (
+              <AgentEvolutionPanel
+                agent={agent}
+                workspaces={workspaces}
+                onSummaryChange={setEvolutionSummary}
               />
             )}
 
@@ -795,10 +988,9 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
                 </button>
               </section>
             )}
-            <section className="agent-overview-card" aria-label={t('overviewIdentityAriaLabel')}>
+            <section className="agent-overview-card agent-overview-card--identity" aria-label={t('overviewIdentityAriaLabel')}>
               <div className="agent-overview-card__head">
                 <span className="agent-overview-card__eyebrow">
-                  <Activity size={12} aria-hidden="true" />
                   {t('overviewIdentityHeading')}
                 </span>
                 <span className="agent-overview-card__engine-pill">{engineLabel}</span>
@@ -817,20 +1009,19 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
               </div>
             </section>
 
-            <section className="agent-overview-card" aria-label={t('overviewPostureAriaLabel')}>
+            <section className="agent-overview-card agent-overview-card--posture" aria-label={t('overviewPostureAriaLabel')}>
               <div className="agent-overview-card__head">
                 <span className="agent-overview-card__eyebrow">
-                  <Sparkles size={12} aria-hidden="true" />
                   {t('overviewPostureHeading')}
                 </span>
                 {savingPosture ? (
-                  <span className="agent-overview-card__engine-pill">
+                  <span className="agent-overview-card__saving-status">
                     {t('overviewPostureSaving')}
                   </span>
                 ) : null}
               </div>
               <div
-                className="agent-settings__choice-row agent-settings__choice-row--three"
+                className="agent-posture-selector"
                 role="radiogroup"
                 aria-label={t('overviewPostureRadiogroupAriaLabel')}
                 data-testid="control-panel-proactive-posture"
@@ -839,6 +1030,7 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
                   const active = postureState === opt.id;
                   const label = t(opt.labelKey);
                   const description = t(opt.descriptionKey);
+                  const OptionIcon = opt.Icon;
                   return (
                     <button
                       key={opt.id}
@@ -851,23 +1043,35 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
                       tabIndex={active ? 0 : -1}
                       disabled={savingPosture}
                       data-testid={`proactive-posture-${opt.id}`}
+                      data-posture={opt.id}
+                      className={`agent-posture-card${active ? ' agent-posture-card--active' : ''}`}
                       title={description}
                       onClick={() => void handleSelectPosture(opt.id)}
                       onKeyDown={(e) => handlePostureKeyDown(e, idx)}
                     >
-                      <strong>{label}</strong>
+                      <span className="agent-posture-card__dot" aria-hidden="true" />
+                      <span className="agent-posture-card__icon" aria-hidden="true">
+                        <OptionIcon size={15} strokeWidth={1.75} />
+                      </span>
+                      <span className="agent-posture-card__label">{label}</span>
                     </button>
                   );
                 })}
               </div>
-              <p className="agent-overview-fallback">
-                {(() => {
-                  const activeOpt = PROACTIVE_POSTURE_OPTIONS.find(
-                    (opt) => opt.id === postureState,
-                  );
-                  return activeOpt ? t(activeOpt.descriptionKey) : null;
-                })()}
-              </p>
+              <div
+                className="agent-posture-detail"
+                data-testid="agent-posture-detail"
+                data-posture={postureState}
+              >
+                <p className="agent-posture-detail__copy">
+                  {(() => {
+                    const activeOpt = PROACTIVE_POSTURE_OPTIONS.find(
+                      (opt) => opt.id === postureState,
+                    );
+                    return activeOpt ? t(activeOpt.descriptionKey) : null;
+                  })()}
+                </p>
+              </div>
               {postureError ? (
                 <p className="agent-feedback agent-feedback--error" role="alert">
                   {postureError}
@@ -875,20 +1079,52 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
               ) : null}
             </section>
 
+            {!isEvolutionEnabled && (
+              <section
+                className="agent-overview-card"
+                data-testid="control-panel-enable-evolution-card"
+                aria-label={t('overviewEvolutionAriaLabel')}
+              >
+                <div className="agent-overview-card__head">
+                  <span className="agent-overview-card__eyebrow">
+                    {t('overviewEvolutionHeading')}
+                  </span>
+                  <button
+                    type="button"
+                    className="primary-button agent-evolution-btn-sm"
+                    data-testid="control-panel-enable-evolution"
+                    disabled={enablingEvolution}
+                    onClick={() => void handleEnableEvolution()}
+                  >
+                    {enablingEvolution
+                      ? t('overviewEnablingEvolutionBtn')
+                      : t('overviewEnableEvolutionBtn')}
+                  </button>
+                </div>
+                <p className="agent-overview-fallback">
+                  {t('overviewEvolutionDescription')}
+                </p>
+                {evolutionEnableError ? (
+                  <p className="agent-feedback agent-feedback--error" role="alert">
+                    {evolutionEnableError}
+                  </p>
+                ) : null}
+              </section>
+            )}
+
             <section className="agent-overview-card" aria-label={t('overviewKnowledgeAriaLabel')}>
               <div className="agent-overview-card__head">
                 <span className="agent-overview-card__eyebrow">
-                  <Brain size={12} aria-hidden="true" />
                   {t('overviewKnowledgeHeading')}
                 </span>
               </div>
-              <div className="agent-overview-chips">
+              <div className="agent-overview-stats">
                 <button
                   type="button"
-                  className="agent-overview-chip"
+                  className="agent-overview-stat"
                   onClick={() => onOpenModule('memory')}
                 >
-                  <Brain size={12} aria-hidden="true" />
+                  <Brain size={13} aria-hidden="true" />
                   <span>
                     {memoryCount === null
                       ? t('overviewOpenMemory')
@@ -903,7 +1139,7 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
 
                 <button
                   type="button"
-                  className="agent-overview-chip"
+                  className="agent-overview-stat"
                   title={
                     knowledgeSnapshot?.totalChunks
                       ? t('overviewKnowledgeChunksTitle', {
@@ -913,7 +1149,7 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
                   }
                   onClick={() => onOpenModule('memory')}
                 >
-                  <BookOpen size={12} aria-hidden="true" />
+                  <BookOpen size={13} aria-hidden="true" />
                   <span>
                     {packCount > 0
                       ? t(
@@ -925,7 +1161,9 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
                       : t('overviewKnowledgePacksEmpty')}
                   </span>
                 </button>
+              </div>
 
+              <div className="agent-overview-chips">
                 {visibleSkills.map((skill) => (
                   <button
                     key={skill.id}
@@ -1001,7 +1239,6 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
             <section className="agent-overview-card" aria-label={t('overviewLearnedAriaLabel')}>
               <div className="agent-overview-card__head">
                 <span className="agent-overview-card__eyebrow">
-                  <Sparkles size={12} aria-hidden="true" />
                   {t('overviewLearnedHeading')}
                 </span>
               </div>
@@ -1060,7 +1297,6 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
             <section className="agent-overview-card" aria-label={t('overviewWorkspacesAriaLabel')}>
               <div className="agent-overview-card__head">
                 <span className="agent-overview-card__eyebrow">
-                  <FolderGit2 size={12} aria-hidden="true" />
                   {t('overviewWorkspacesHeading')}
                 </span>
               </div>

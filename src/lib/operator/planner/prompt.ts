@@ -7,6 +7,8 @@ import type { ConsultChatsResult } from '../chatIndex';
 import { cleanAgentTitle } from '../../agentNames';
 import { loadOperatorConfig, loadZedMemoryNotes, type ZedMemoryNote } from '../operatorConfig';
 import { ctxClient } from '../context/ctxClient';
+import { formatStageSnapshotForPrompt } from '../context/stageSnapshot';
+import { buildCapabilityIndexPrompt } from '../capabilities/registry';
 import { formatWorkspaceRosterForPrompt } from '../context/workspaceSnapshot';
 import {
   formatEpisodicMemoryForPrompt,
@@ -48,6 +50,7 @@ function buildActiveAutonomousAgentSection(context?: TurnContext): string {
   const lines: string[] = [
     `Identidad activa: "${agentName}"${ag?.engine ? ` (Motor: ${ag.engine})` : ''}${boundAgentId ? ` [ID: ${boundAgentId}]` : ''}.`,
     `INSTRUCCIÓN DE PERSONA: En este turno responde EN PRIMERA PERSONA COMO "${agentName}" usando tu Soul, rol, memoria, skills habilitadas, guardrails aprendidos e historial de este hilo, en lugar de hablar como el coordinador genérico Argos. Conserva el control directo de las acciones del workspace y del formato JSON/tools requerido cuando el usuario te pida ejecutar algo.`,
+    'RESTRICCIÓN DE ALCANCE: Como Agente Autónomo vinculado NO tenés acceso de Director global de interfaz (stage, dock, browser, control_dock, control_thread_layout, navigate_view ni packs UI están deshabilitados).',
   ];
 
   if (ag?.roleBrief?.trim()) {
@@ -280,7 +283,11 @@ REGLAS CRÍTICAS:
    - **Refinamiento ("refine_proposal")**: si ya existe una PROPUESTA DE TAREA ACTIVA en el contexto y el usuario pide ajustes ("mejor con Claude", "agrega pruebas"), usa "refine_proposal" actualizando solo los campos modificados.
    - **Confirmación / Cancelación ("confirm_proposal" / "cancel_proposal")**: cuando el usuario apruebe la propuesta activa ("dale", "confirmar", "lánzalo", "hazlo"), emite "confirm_proposal"; si la descarta, emite "cancel_proposal".
    - **Resolución proactiva ("resolve_proactive_item")**: cuando el usuario quiera responder un ítem de "Needs You" ("answer_needs_you"), aceptar o descartar una sugerencia de Look-Around ("accept_suggestion" / "dismiss_suggestion"), o aprobar una propuesta de campaña pendiente ("approve_campaign_proposal", NUNCA "accept_campaign_slice"), usa "resolve_proactive_item". Para "approve_campaign_proposal", envía "confirmed": false salvo confirmación explícita previa del usuario.
-   - **Silencio intencional ("stay_silent")**: si la transcripción fue ruido ambiental o no requiere respuesta hablada, emite {"actions": [{"type": "stay_silent"}], "reply": ""}.`;
+   - **Silencio intencional ("stay_silent")**: si la transcripción fue ruido ambiental o no requiere respuesta hablada, emite {"actions": [{"type": "stay_silent"}], "reply": ""}.
+17. MODO DIRECTOR SIN MANOS Y AUTONOMÍA:
+   - Ejecución INMEDIATA (sin confirmar): inspección read-only, vistas ("navigate_view"), barras/dock ("control_dock": region 'left-sidebar' o 'right-dock', o "toggle_sidebar"), splits/foco de hilos ("control_thread_layout": incl. "keep_only"), browser/QA ("open_browser"), mostrar subagente en dock ("agents.open_subagent") y órdenes explícitas.
+   - Pide confirmación rápida SOLO para acciones destructivas (cerrar terminales, cancelar subagente, kill swarm, rutinas fullAccess, aprobar campaña) o destinos ambiguos.
+   - ${buildCapabilityIndexPrompt()}`;
 
   if (options?.nativeToolsEnabled) {
     return `${coreStaticRules}
@@ -314,7 +321,11 @@ ESQUEMA JSON PERMITIDO:
     // { "type": "manage_memory", "operation": "remember" | "search" | "forget", "text": "opcional", "query": "opcional" }
     // { "type": "read_diff", "path": "opcional" }
     // { "type": "run_check", "preset": "tsc" | "vitest" | "cargo_test" | "sanitizer", "targetFilter": "opcional" }
-    // { "type": "navigate_view", "view": "threads" | "code" | "agents" | "diffs" | "tasks" | "routines" | "settings", "threadId": "opcional" }
+    // { "type": "navigate_view", "view": "threads" | "code" | "agents" | "diffs" | "tasks" | "routines" | "campaigns" | "settings" | "marketplace", "threadId": "opcional", "agentQuery": "opcional" }
+    // { "type": "control_dock", "operation": "open" | "close" | "focus" | "toggle_dock", "panel": "browser|diffs|files|terminal|tasks|voice-transcript|agents|show", "url": "opcional" }
+    // { "type": "control_thread_layout", "operation": "open" | "split_open" | "split_new" | "split_picker" | "equalize" | "close_split" | "remove_from_split" | "materialize_voice", "query": "opcional", "axis": "vertical" }
+    // { "type": "inspect_capability", "pack": "stage" | "dock" | "threads" | "browser" | "agents" | "code_panes" | "planning" }
+    // { "type": "run_capability", "pack": "stage|dock|threads|browser|agents|code_panes|planning", "operation": "nombre", "params": {} }
     // { "type": "resolve_proactive_item", "operation": "answer_needs_you" | "accept_suggestion" | "dismiss_suggestion" | "approve_campaign_proposal", "targetQuery": "título o tema", "agentQuery": "opcional", "answer": "opcional", "optionId": "opcional", "confirmed": false }
     // { "type": "propose_task", "targetKind": "subagent" | "thread" | "agent" | "terminal" (NUNCA "spawn_subagent"), "tier": "orchestrator" | "worker", "model": "opcional", "effort": "opcional", "title": "título corto", "taskBrief": "brief accionable", "role": "Explorer" | "ODD Planner", "provider": "grok" | "claude" | "codex" | "antigravity" | "opencode", "mode": "explore" | "odd" | "execute", "oddMode": false, "workspaceMode": "inherit" | "share" | "branch", "questionForUser": "pregunta breve de confirmación" }
     // { "type": "refine_proposal", "targetKind": "opcional", "tier": "orchestrator" | "worker", "model": "opcional", "effort": "opcional", "title": "opcional", "taskBrief": "opcional", "provider": "opcional", "mode": "explore" | "odd" | "execute", "oddMode": true, "workspaceMode": "inherit" | "share" | "branch", "questionForUser": "¿Confirmamos así?" }
@@ -513,9 +524,12 @@ export function buildDynamicVoiceContextTail(
   const boundThreadMessagesSection = buildBoundThreadRecentMessagesSection(context);
   const companionVisualSection = buildCompanionVisualContextSection(context);
 
+  const stageLine = formatStageSnapshotForPrompt(context?.stage);
+  const stageSection = stageLine ? `\nPANTALLA ACTUAL: ${stageLine}` : '';
+
   return `CONTEXTO ACTUAL DEL SISTEMA:
 Proyecto actual: ${context?.workspaceName ? `"${context.workspaceName}"` : 'Proyecto activo'}${context?.gitBranch ? ` (Rama: ${context.gitBranch})` : ''}${context?.workspacePath ? ` (Ruta: ${context.workspacePath})` : ''}${context?.workspaceId ? ` [ID: ${context.workspaceId}]` : ''}
-Modo actual: ${context?.mode || 'code'}${context?.voiceSessionActive ? `\nSesión de voz activa: sí${context.boundThreadId ? ` (Hilo de voz: ${context.boundThreadId})` : ''}` : ''}${configuredTiersSection}${projectPulseSection}${kiteCtxCompactLine}${agentVoiceSection}${boundThreadMessagesSection}${companionVisualSection}${rosterSection}${workingContextSection}${proposalSection}${notesSection}${episodicSection}${chatReachSection}${pendingSection}`;
+Modo actual: ${context?.mode || 'code'}${stageSection}${context?.voiceSessionActive ? `\nSesión de voz activa: sí${context.boundThreadId ? ` (Hilo de voz: ${context.boundThreadId})` : ''}` : ''}${configuredTiersSection}${projectPulseSection}${kiteCtxCompactLine}${agentVoiceSection}${boundThreadMessagesSection}${companionVisualSection}${rosterSection}${workingContextSection}${proposalSection}${notesSection}${episodicSection}${chatReachSection}${pendingSection}`;
 }
 
 export function buildOperatorPromptParts(

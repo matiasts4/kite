@@ -2,6 +2,7 @@
 // Unified schema and types for Turn, Plan, Action, ActionResult, Receipt, and TurnContext.
 
 import { z } from 'zod';
+import type { LiveStageSnapshot } from './context/stageSnapshot';
 
 export const EngineSchema = z.enum([
   'grok',
@@ -37,7 +38,9 @@ export const InjectPromptActionSchema = z.object({
 
 export const OpenBrowserActionSchema = z.object({
   type: z.literal('open_browser'),
-  url: z.string().url().or(z.string().min(3)),
+  url: z.string().min(2),
+  external: z.boolean().optional(),
+  qaTask: z.string().optional(),
 });
 
 export const NarrateSummaryActionSchema = z.object({
@@ -416,10 +419,84 @@ export const RunCheckActionSchema = z.object({
 
 export const NavigateViewActionSchema = z.object({
   type: z.literal('navigate_view'),
-  view: z.enum(['threads', 'code', 'agents', 'diffs', 'tasks', 'routines', 'settings']),
+  view: z.enum([
+    'threads',
+    'code',
+    'agents',
+    'diffs',
+    'tasks',
+    'routines',
+    'campaigns',
+    'settings',
+    'marketplace',
+  ]),
   threadId: z.string().optional(),
+  agentId: z.string().optional(),
+  agentQuery: z.string().optional(),
   filePath: z.string().optional(),
   taskId: z.string().optional(),
+});
+
+export const CapabilityPackIdSchema = z.enum([
+  'stage',
+  'dock',
+  'threads',
+  'browser',
+  'agents',
+  'code_panes',
+  'planning',
+]);
+
+export const InspectCapabilityActionSchema = z.object({
+  type: z.literal('inspect_capability'),
+  pack: CapabilityPackIdSchema,
+});
+
+export const RunCapabilityActionSchema = z.object({
+  type: z.literal('run_capability'),
+  pack: CapabilityPackIdSchema,
+  operation: z.string().min(1),
+  params: z.union([z.record(z.string(), z.unknown()), z.string()]).optional(),
+  confirmed: z.boolean().optional(),
+});
+
+export const ControlDockActionSchema = z.object({
+  type: z.literal('control_dock'),
+  operation: z.enum(['open', 'close', 'focus', 'toggle_dock']),
+  panel: z.string().optional(),
+  region: z.enum(['right-dock', 'bottom-drawer', 'left-sidebar']).optional(),
+  visible: z.boolean().optional(),
+  url: z.string().optional(),
+  threadId: z.string().optional(),
+  subagentId: z.string().optional(),
+  childThreadId: z.string().optional(),
+  filePath: z.string().optional(),
+  taskId: z.string().optional(),
+});
+
+export const ControlThreadLayoutActionSchema = z.object({
+  type: z.literal('control_thread_layout'),
+  operation: z.enum([
+    'open',
+    'split_open',
+    'split_new',
+    'split_picker',
+    'equalize',
+    'close_split',
+    'remove_from_split',
+    'remove_thread',
+    'keep_only',
+    'materialize_voice',
+  ]),
+  threadId: z.string().optional(),
+  threadIds: z.array(z.string()).optional(),
+  query: z.string().optional(),
+  queries: z.array(z.string()).optional(),
+  axis: z.enum(['vertical', 'horizontal']).optional(),
+  target: z.enum(['thread', 'split', 'dock']).optional(),
+  title: z.string().optional(),
+  provider: z.string().optional(),
+  body: z.string().optional(),
 });
 
 export const ResolveProactiveItemActionSchema = z.object({
@@ -473,6 +550,10 @@ export const ActionSchema = z.discriminatedUnion('type', [
   ReadDiffActionSchema,
   RunCheckActionSchema,
   NavigateViewActionSchema,
+  InspectCapabilityActionSchema,
+  RunCapabilityActionSchema,
+  ControlDockActionSchema,
+  ControlThreadLayoutActionSchema,
   ResolveProactiveItemActionSchema,
 ]);
 
@@ -510,6 +591,10 @@ export type ManageMemoryAction = z.infer<typeof ManageMemoryActionSchema>;
 export type ReadDiffAction = z.infer<typeof ReadDiffActionSchema>;
 export type RunCheckAction = z.infer<typeof RunCheckActionSchema>;
 export type NavigateViewAction = z.infer<typeof NavigateViewActionSchema>;
+export type InspectCapabilityAction = z.infer<typeof InspectCapabilityActionSchema>;
+export type RunCapabilityAction = z.infer<typeof RunCapabilityActionSchema>;
+export type ControlDockAction = z.infer<typeof ControlDockActionSchema>;
+export type ControlThreadLayoutAction = z.infer<typeof ControlThreadLayoutActionSchema>;
 export type ResolveProactiveItemAction = z.infer<typeof ResolveProactiveItemActionSchema>;
 export type PaneLayoutOperation = ManagePaneLayoutAction['operation'];
 export type WorkspaceViewMode = NonNullable<SwitchWorkspaceAction['viewMode']>;
@@ -633,6 +718,8 @@ export interface TurnContext {
   agentVoiceContext?: TurnContextAgentVoiceSummary | null;
   boundThreadRecentMessages?: Array<{ role: 'user' | 'assistant'; content: string }>;
   voiceSessionActive?: boolean;
+  stage?: LiveStageSnapshot;
+  directorAuthorized?: boolean;
   configuredOrchestrator?: ConfiguredTierModel | null;
   configuredWorker?: ConfiguredTierModel | null;
   projectPulse?: string;
@@ -725,11 +812,14 @@ export const OPERATOR_NATIVE_TOOLS = [
     type: 'function',
     function: {
       name: 'open_browser',
-      description: 'Open a URL in the browser surface.',
+      description:
+        'Open a URL or localhost port in Kite embedded RightDock browser (default), optionally spawning a live browser QA subagent, or open externally when external=true.',
       parameters: {
         type: 'object',
         properties: {
           url: { type: 'string' },
+          external: { type: 'boolean' },
+          qaTask: { type: 'string' },
         },
         required: ['url'],
       },
@@ -1327,16 +1417,125 @@ export const OPERATOR_NATIVE_TOOLS = [
     type: 'function',
     function: {
       name: 'navigate_view',
-      description: 'Navigate the Kite Code UI to threads, code, agents, diffs, tasks, routines, or settings.',
+      description:
+        'Navigate the Kite Code UI to threads, code, agents (optionally focusing an autonomous agent), diffs, tasks, routines, campaigns, settings, or marketplace.',
       parameters: {
         type: 'object',
         properties: {
-          view: { type: 'string', enum: ['threads', 'code', 'agents', 'diffs', 'tasks', 'routines', 'settings'] },
+          view: {
+            type: 'string',
+            enum: ['threads', 'code', 'agents', 'diffs', 'tasks', 'routines', 'campaigns', 'settings', 'marketplace'],
+          },
           threadId: { type: 'string' },
+          agentId: { type: 'string' },
+          agentQuery: { type: 'string' },
           filePath: { type: 'string' },
           taskId: { type: 'string' },
         },
         required: ['view'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'inspect_capability',
+      description:
+        'Load exact operations and parameter hints for an Argos capability pack (stage, dock, threads, browser, agents, code_panes, planning).',
+      parameters: {
+        type: 'object',
+        properties: {
+          pack: {
+            type: 'string',
+            enum: ['stage', 'dock', 'threads', 'browser', 'agents', 'code_panes', 'planning'],
+          },
+        },
+        required: ['pack'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'run_capability',
+      description:
+        'Execute a specific operation from an inspected Argos capability pack with JSON parameters.',
+      parameters: {
+        type: 'object',
+        properties: {
+          pack: {
+            type: 'string',
+            enum: ['stage', 'dock', 'threads', 'browser', 'agents', 'code_panes', 'planning'],
+          },
+          operation: { type: 'string' },
+          params: {
+            type: 'string',
+            description: 'JSON object string of operation parameters matching the inspected pack hint.',
+          },
+          confirmed: { type: 'boolean' },
+        },
+        required: ['pack', 'operation'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'control_dock',
+      description:
+        'Show, hide, focus, or toggle left-sidebar, right-dock, or bottom-drawer panels (browser, diffs, files, terminal, tasks, voice-transcript, agents, show). Use region "left-sidebar" for the left sidebar and operation "toggle_dock" + visible=false + region "right-dock" to minimize the right panel/agents sidebar.',
+      parameters: {
+        type: 'object',
+        properties: {
+          operation: { type: 'string', enum: ['open', 'close', 'focus', 'toggle_dock'] },
+          panel: { type: 'string' },
+          region: { type: 'string', enum: ['right-dock', 'bottom-drawer', 'left-sidebar'] },
+          visible: { type: 'boolean' },
+          url: { type: 'string' },
+          threadId: { type: 'string' },
+          subagentId: { type: 'string' },
+          childThreadId: { type: 'string' },
+          filePath: { type: 'string' },
+          taskId: { type: 'string' },
+        },
+        required: ['operation'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'control_thread_layout',
+      description:
+        'Open, split side-by-side, equalize, remove from split, keep only specific threads open in split, close splits in ThreadGrid, or materialize the current Argos voice conversation into a real Thread.',
+      parameters: {
+        type: 'object',
+        properties: {
+          operation: {
+            type: 'string',
+            enum: [
+              'open',
+              'split_open',
+              'split_new',
+              'split_picker',
+              'equalize',
+              'close_split',
+              'remove_from_split',
+              'keep_only',
+              'materialize_voice',
+            ],
+          },
+          threadId: { type: 'string' },
+          threadIds: { type: 'array', items: { type: 'string' } },
+          query: { type: 'string' },
+          queries: { type: 'array', items: { type: 'string' } },
+          axis: { type: 'string', enum: ['vertical', 'horizontal'] },
+          target: { type: 'string', enum: ['thread', 'split', 'dock'] },
+          title: { type: 'string' },
+          provider: { type: 'string' },
+          body: { type: 'string' },
+        },
+        required: ['operation'],
       },
     },
   },

@@ -1,6 +1,15 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, act } from '@testing-library/react';
 import { ArgosOrb } from './ArgosOrb';
+import { ArgosEmblemOrb } from './ArgosEmblemOrb';
+import {
+  PIXELFX_BUDGET_STORAGE_KEY,
+  writeStoredPixelFxBudget,
+} from '../lib/pixelfx/pixelFxPrefs';
+import {
+  PACK_PIXEL_PRESET_STORAGE_KEY,
+  writeStoredPackPixelPreset,
+} from '../lib/pack/packPixelPack';
 
 const mockRender = vi.fn();
 const mockDispose = vi.fn();
@@ -70,6 +79,8 @@ describe('ArgosOrb — rAF Pause/Resume & Compositor Invariants', () => {
     document.documentElement.removeAttribute('data-motion');
     document.documentElement.removeAttribute('data-window-state');
     Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+    window.localStorage.removeItem(PIXELFX_BUDGET_STORAGE_KEY);
+    window.localStorage.removeItem(PACK_PIXEL_PRESET_STORAGE_KEY);
     vi.restoreAllMocks();
   });
 
@@ -132,8 +143,43 @@ describe('ArgosOrb — rAF Pause/Resume & Compositor Invariants', () => {
     document.documentElement.setAttribute('data-motion', 'reduce');
     const { container } = render(<ArgosOrb state="listening" size={72} level={0.3} />);
     expect(container.querySelector('canvas')).toBeNull();
-    expect(container.querySelector('.argos-emblem')).not.toBeNull();
+    const emblem = container.querySelector('.argos-emblem');
+    expect(emblem).not.toBeNull();
+    expect(emblem).toHaveAttribute('data-pack-engine', 'v2-sculpted');
+    expect(container.querySelector('[data-testid="pixelfx-char-v2-coordinator"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="pixelfx-argos-listening-back"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="pixelfx-argos-listening-front"]')).not.toBeNull();
     expect(mockRender).not.toHaveBeenCalled();
     expect(rafCallbacks.size).toBe(0);
+  });
+
+  it('honors PixelFX budget off, thumbnail static mode, and alternate presets in ArgosEmblemOrb', () => {
+    const { container, rerender } = render(<ArgosEmblemOrb state="speaking" size={72} />);
+    expect(container.querySelector('[data-testid="pixelfx-argos-speaking-front"]')).not.toBeNull();
+    expect(container.querySelector('.kite-pxchar-v2.kite-pxfx--playing')).not.toBeNull();
+
+    // Thumbnail freezes both character and FX
+    rerender(<ArgosEmblemOrb state="listening" size={52} thumbnail />);
+    expect(container.querySelector('.kite-pxchar-v2.kite-pxfx--static')).not.toBeNull();
+    expect(container.querySelector('.kite-pxfx.kite-pxfx--static')).not.toBeNull();
+
+    // Budget = off removes PixelFX sprites cleanly
+    rerender(<ArgosEmblemOrb state="speaking" size={72} />);
+    act(() => {
+      writeStoredPixelFxBudget('off');
+    });
+    expect(container.querySelector('[data-testid="pixelfx-argos-speaking-front"]')).toBeNull();
+    expect(container.querySelector('.kite-pxchar-v2.kite-pxfx--static')).not.toBeNull();
+
+    // Alternate preset switches actor cleanly while keeping PixelFX working when re-enabled
+    act(() => {
+      writeStoredPixelFxBudget('balanced');
+      writeStoredPackPixelPreset('kittens');
+    });
+    const emblem = container.querySelector('.argos-emblem');
+    expect(emblem).toHaveAttribute('data-pack-preset', 'kittens');
+    expect(emblem).toHaveAttribute('data-pack-engine', 'preset-svg');
+    expect(container.querySelector('img.argos-emblem__img--pixel')).not.toBeNull();
+    expect(container.querySelector('[data-testid="pixelfx-argos-speaking-front"]')).not.toBeNull();
   });
 });

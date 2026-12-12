@@ -75,6 +75,19 @@ export function getAllThreadLeaves(root: ThreadSplitNode | null | undefined): Th
   return root.children.flatMap(getAllThreadLeaves);
 }
 
+/**
+ * Finds the leaf located at the top-right corner of the split tree so global
+ * dock controls render once rather than duplicating across every split header.
+ */
+export function getRightmostTopLeafId(root: ThreadSplitNode | null | undefined): string | null {
+  if (!root) return null;
+  if (root.type === 'leaf') return root.id;
+  if (root.children.length === 0) return null;
+  const targetChild =
+    root.axis === 'vertical' ? root.children[root.children.length - 1] : root.children[0];
+  return getRightmostTopLeafId(targetChild);
+}
+
 export function getThreadIdsInTree(root: ThreadSplitNode | null | undefined): string[] {
   const seen = new Set<string>();
   const ids: string[] = [];

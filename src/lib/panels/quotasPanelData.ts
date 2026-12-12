@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getSubscriptionQuotas } from '../ipc';
+import { hasUsableQuotaData } from '../quota/providerState';
 import {
   QUOTA_PREFS_CHANGED_EVENT,
   readQuotaCache,
   readQuotaPreferences,
-  saveQuotaCache,
+  subscriptionQuotaManager,
 } from '../quota/quotaManager';
 import {
   PROVIDER_LABELS,
@@ -185,8 +185,7 @@ function buildTelemetrySnapshot(
   loading: boolean,
   error: string | null
 ): QuotasTelemetrySnapshot {
-  const filterList = enabledProviders.length > 0 ? enabledProviders : undefined;
-  const providers = normalizeQuotaSnapshot(rawQuotas, filterList);
+  const providers = normalizeQuotaSnapshot(rawQuotas, enabledProviders);
 
   const connectedWithWindows = providers.filter(
     (p) => p.connected && p.windows.length > 0
@@ -226,11 +225,67 @@ function buildTelemetrySnapshot(
   };
 }
 
+const QUOTA_PANEL_FRESH_TTL_MS = 30_000;
+
+function readInitialQuotas(): Record<string, ProviderQuotaStatus> {
+  return {
+    ...readQuotaCache(),
+    ...subscriptionQuotaManager.getAllQuotas(),
+  };
+}
+
+function needsBackgroundRefresh(
+  quotas: Record<string, ProviderQuotaStatus>,
+  targets: string[]
+): boolean {
+  if (targets.length === 0) return false;
+  const now = Date.now();
+  return targets.some((id) => {
+    const entry = quotas[id];
+    if (!entry || !hasUsableQuotaData(entry)) return true;
+    if (!Number.isFinite(entry.lastUpdatedMs) || entry.lastUpdatedMs <= 0) return true;
+    return now - entry.lastUpdatedMs >= QUOTA_PANEL_FRESH_TTL_MS;
+  });
+}
+
+function extractAllFailedRefreshError(
+  before: Record<string, ProviderQuotaStatus>,
+  after: Record<string, ProviderQuotaStatus>,
+  targets: string[],
+  fetchStartedAt: number
+): string | null {
+  let latestError: string | null = null;
+  let latestErrorAt = 0;
+  for (const id of targets) {
+    const nextEntry = after[id];
+    if (!nextEntry) continue;
+    const err =
+      typeof nextEntry.metadata?.lastRefreshError === 'string' &&
+      nextEntry.metadata.lastRefreshError.trim().length > 0
+        ? nextEntry.metadata.lastRefreshError.trim()
+        : null;
+    const errAt = Number(nextEntry.metadata?.lastRefreshErrorAtMs ?? 0);
+    if (err && errAt >= fetchStartedAt) {
+      if (errAt >= latestErrorAt) {
+        latestError = err;
+        latestErrorAt = errAt;
+      }
+      continue;
+    }
+    const prevEntry = before[id];
+    if (!prevEntry || JSON.stringify(prevEntry) !== JSON.stringify(nextEntry)) {
+      // At least one target succeeded during this fetch.
+      return null;
+    }
+  }
+  return latestError;
+}
+
 export function useQuotasPanelData(): QuotasTelemetrySnapshot & {
   refresh: () => Promise<void>;
 } {
   const [rawQuotas, setRawQuotas] = useState<Record<string, ProviderQuotaStatus>>(
-    () => readQuotaCache()
+    () => readInitialQuotas()
   );
   const [enabledProviders, setEnabledProviders] = useState<string[]>(() =>
     resolveEnabledProviderIds(readQuotaPreferences())
@@ -248,30 +303,59 @@ export function useQuotasPanelData(): QuotasTelemetrySnapshot & {
     };
   }, []);
 
+  // Subscribe to shared SWR manager updates so background polls and Tauri push events
+  // update RightDock telemetry immediately without redundant IPC calls.
+  useEffect(() => {
+    return subscriptionQuotaManager.subscribe((managerQuotas) => {
+      if (!mountedRef.current) return;
+      setRawQuotas((prev) => ({
+        ...readQuotaCache(),
+        ...prev,
+        ...managerQuotas,
+      }));
+    });
+  }, []);
+
   const runFetch = useCallback(async (force: boolean) => {
+    const targets = enabledRef.current;
+    if (targets.length === 0) {
+      if (mountedRef.current) {
+        setLoading(false);
+        setError(null);
+      }
+      return;
+    }
+
+    const beforeSnapshot = subscriptionQuotaManager.getAllQuotas();
+    if (!force && !needsBackgroundRefresh(beforeSnapshot, targets)) {
+      if (mountedRef.current) {
+        setLoading(false);
+        setError(null);
+      }
+      return;
+    }
+
+    const fetchStartedAt = Date.now();
     if (mountedRef.current) {
       setLoading(true);
       setError(null);
     }
     try {
-      const targetProviders =
-        enabledRef.current.length > 0 ? enabledRef.current : undefined;
-      const incoming = await getSubscriptionQuotas(force, targetProviders);
+      const updated = await subscriptionQuotaManager.fetchAll(force, targets);
       if (!mountedRef.current) return;
 
-      if (incoming && typeof incoming === 'object') {
-        const incomingEntries = Object.entries(incoming).filter(
-          ([, val]) => Boolean(val && typeof val === 'object')
-        ) as [string, ProviderQuotaStatus][];
-
-        if (incomingEntries.length > 0) {
-          setRawQuotas((prev) => {
-            const merged = { ...prev, ...Object.fromEntries(incomingEntries) };
-            saveQuotaCache(merged);
-            return merged;
-          });
-        }
-      }
+      setRawQuotas((prev) => ({
+        ...readQuotaCache(),
+        ...prev,
+        ...updated,
+      }));
+      const refreshError = extractAllFailedRefreshError(
+        beforeSnapshot,
+        updated,
+        targets,
+        fetchStartedAt
+      );
+      setError(refreshError);
     } catch (err) {
       const message =
         err instanceof Error && err.message.trim().length > 0

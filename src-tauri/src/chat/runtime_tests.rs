@@ -1318,7 +1318,8 @@
             "items": items
         });
         let assembled_3 = assemble_thread_context(&thread_turn3, "Follow up 3");
-        assert!(!assembled_3.contains("User turn 0 prompt"));
+        assert!(!assembled_3.contains("\n[User]:\nUser turn 0 prompt\n"));
+        assert!(assembled_3.contains("## Rolling Thread Summary (Compacted Earlier Turns)"));
         assert!(assembled_3.contains("User turn 3 prompt"));
     }
 

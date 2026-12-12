@@ -1,9 +1,22 @@
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, renderHook, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import { UpdateCircularButton, UpdateDetailCard, UpdatePill } from './UpdatePill';
 import * as updaterHook from '../../hooks/useAppUpdater';
+
+const { mockInvoke, mockListen } = vi.hoisted(() => ({
+  mockInvoke: vi.fn(),
+  mockListen: vi.fn(),
+}));
+
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: mockInvoke,
+}));
+
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: mockListen,
+}));
 
 vi.mock('../../hooks/useAppUpdater', () => ({
   useAppUpdater: vi.fn(),
@@ -282,5 +295,300 @@ describe('Update Components - Desktop Update Experience', () => {
     });
 
     expect(screen.getByText('New version')).toBeInTheDocument();
+  });
+
+  it('renders renewed 3-stage Fetch -> Verify -> Stage pipeline, version progression, and parsed highlights', async () => {
+    const user = userEvent.setup();
+    vi.mocked(updaterHook.useAppUpdater).mockReturnValue({
+      state: {
+        status: 'available',
+        version: '0.2.0',
+        notes: [
+          '- feat: Renewed desktop update pipeline',
+          '- perf: Differential bundle signature verification',
+          '- fix: Preserve version metadata across download',
+          '- fix: Eliminate duplicate focus check timers',
+        ].join('\n'),
+      },
+      currentVersion: '0.1.9',
+      isAvailable: true,
+      isDownloading: false,
+      isReady: false,
+      check: vi.fn(),
+      install: vi.fn(),
+      restart: mockRestart,
+      updateAndRestart: mockUpdateAndRestart,
+      clearError: vi.fn(),
+    });
+
+    const { container, rerender } = render(<UpdateDetailCard isOpen={true} onClose={vi.fn()} />);
+
+    const card = screen.getByTestId('update-detail-card');
+    expect(card).toHaveAttribute('data-edition', 'renewed');
+    expect(card).toHaveAttribute('data-runtime', 'desktop');
+    expect(container.querySelector('[data-slot="update-channel-pill"]')).toHaveTextContent('Stable');
+    expect(container.querySelector('[data-slot="update-version-progression"]')).toHaveTextContent(
+      /v0\.1\.9.*v0\.2\.0/
+    );
+    expect(container.querySelectorAll('.canto-update-card__highlight-row')).toHaveLength(3);
+    await user.click(container.querySelector('[data-slot="update-highlights-toggle"]')!);
+    expect(container.querySelectorAll('.canto-update-card__highlight-row')).toHaveLength(4);
+
+    // Stage 1: Fetch active (< 70%)
+    vi.mocked(updaterHook.useAppUpdater).mockReturnValue({
+      state: { status: 'downloading', percent: 45, version: '0.2.0', notes: 'feat: Test' },
+      currentVersion: '0.1.9',
+      isAvailable: false,
+      isDownloading: true,
+      isReady: false,
+      check: vi.fn(),
+      install: vi.fn(),
+      restart: mockRestart,
+      updateAndRestart: mockUpdateAndRestart,
+      clearError: vi.fn(),
+    });
+    rerender(<UpdateDetailCard isOpen={true} onClose={vi.fn()} />);
+    expect(container.querySelector('[data-step="fetch"]')).toHaveAttribute('data-state', 'active');
+    expect(container.querySelector('[data-step="verify"]')).toHaveAttribute('data-state', 'pending');
+    expect(container.querySelector('[data-step="stage"]')).toHaveAttribute('data-state', 'pending');
+    expect(screen.getByRole('progressbar', { name: 'Update download progress' })).toHaveAttribute(
+      'aria-valuenow',
+      '45'
+    );
+
+    // Stage 2: Verify active (>= 70%)
+    vi.mocked(updaterHook.useAppUpdater).mockReturnValue({
+      state: { status: 'downloading', percent: 82, version: '0.2.0' },
+      currentVersion: '0.1.9',
+      isAvailable: false,
+      isDownloading: true,
+      isReady: false,
+      check: vi.fn(),
+      install: vi.fn(),
+      restart: mockRestart,
+      updateAndRestart: mockUpdateAndRestart,
+      clearError: vi.fn(),
+    });
+    rerender(<UpdateDetailCard isOpen={true} onClose={vi.fn()} />);
+    expect(container.querySelector('[data-step="fetch"]')).toHaveAttribute('data-state', 'done');
+    expect(container.querySelector('[data-step="verify"]')).toHaveAttribute('data-state', 'active');
+    expect(container.querySelector('[data-step="stage"]')).toHaveAttribute('data-state', 'pending');
+
+    // Stage 3: Stage active (>= 95%)
+    vi.mocked(updaterHook.useAppUpdater).mockReturnValue({
+      state: { status: 'downloading', percent: 97, version: '0.2.0' },
+      currentVersion: '0.1.9',
+      isAvailable: false,
+      isDownloading: true,
+      isReady: false,
+      check: vi.fn(),
+      install: vi.fn(),
+      restart: mockRestart,
+      updateAndRestart: mockUpdateAndRestart,
+      clearError: vi.fn(),
+    });
+    rerender(<UpdateDetailCard isOpen={true} onClose={vi.fn()} />);
+    expect(container.querySelector('[data-step="fetch"]')).toHaveAttribute('data-state', 'done');
+    expect(container.querySelector('[data-step="verify"]')).toHaveAttribute('data-state', 'done');
+    expect(container.querySelector('[data-step="stage"]')).toHaveAttribute('data-state', 'active');
+
+    // Ready verified strip
+    vi.mocked(updaterHook.useAppUpdater).mockReturnValue({
+      state: { status: 'ready', version: '0.2.0' },
+      currentVersion: '0.1.9',
+      isAvailable: false,
+      isDownloading: false,
+      isReady: true,
+      check: vi.fn(),
+      install: vi.fn(),
+      restart: mockRestart,
+      updateAndRestart: mockUpdateAndRestart,
+      clearError: vi.fn(),
+    });
+    rerender(<UpdateDetailCard isOpen={true} onClose={vi.fn()} />);
+    expect(container.querySelector('[data-slot="update-verified-strip"]')).toBeInTheDocument();
+  });
+});
+
+describe('useAppUpdater lifecycle & state transitions', () => {
+  type EventCb = (e: { payload: unknown }) => void;
+  let realUpdater: typeof updaterHook;
+  let eventHandlers: Map<string, EventCb>;
+  let unlistenSpies: Map<string, ReturnType<typeof vi.fn>>;
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
+    vi.clearAllMocks();
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    eventHandlers = new Map();
+    unlistenSpies = new Map();
+
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_app_version') return '0.1.10';
+      if (cmd === 'updater_check') return { available: false, current_version: '0.1.10' };
+      return undefined;
+    });
+
+    mockListen.mockImplementation(async (eventName: string, cb: EventCb) => {
+      eventHandlers.set(eventName, cb);
+      const unlisten = vi.fn();
+      unlistenSpies.set(eventName, unlisten);
+      return unlisten;
+    });
+
+    realUpdater = await vi.importActual<typeof updaterHook>('../../hooks/useAppUpdater');
+    realUpdater.resetAppUpdaterForTests();
+  });
+
+  afterEach(() => {
+    realUpdater.resetAppUpdaterForTests();
+    delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('attaches visibilitychange to document (not window) and cleans up all listeners and unlisten callbacks on unmount', async () => {
+    const winAddSpy = vi.spyOn(window, 'addEventListener');
+    const winRemoveSpy = vi.spyOn(window, 'removeEventListener');
+    const docAddSpy = vi.spyOn(document, 'addEventListener');
+    const docRemoveSpy = vi.spyOn(document, 'removeEventListener');
+
+    const { unmount } = renderHook(() => realUpdater.useAppUpdater());
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(docAddSpy).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
+    expect(winAddSpy).not.toHaveBeenCalledWith('visibilitychange', expect.any(Function));
+    expect(winAddSpy).toHaveBeenCalledWith('focus', expect.any(Function));
+    expect(mockListen).toHaveBeenCalledTimes(4);
+
+    // Visibility becoming visible triggers deferred checkSilently
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'visible',
+    });
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(2600);
+      await Promise.resolve();
+    });
+    expect(mockInvoke).toHaveBeenCalledWith('updater_check');
+
+    unmount();
+
+    expect(docRemoveSpy).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
+    expect(winRemoveSpy).toHaveBeenCalledWith('focus', expect.any(Function));
+    expect(unlistenSpies.get('updater://available')).toHaveBeenCalledTimes(1);
+    expect(unlistenSpies.get('updater://uptodate')).toHaveBeenCalledTimes(1);
+    expect(unlistenSpies.get('updater://progress')).toHaveBeenCalledTimes(1);
+    expect(unlistenSpies.get('updater://ready')).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves version and notes across available -> downloading -> ready and blocks background polls during download', async () => {
+    let resolveInstall: () => void = () => {};
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'get_app_version') return Promise.resolve('0.1.10');
+      if (cmd === 'updater_install') {
+        return new Promise<void>((resolve) => {
+          resolveInstall = resolve;
+        });
+      }
+      return Promise.resolve({ available: false, current_version: '0.1.10' });
+    });
+
+    const { result, unmount } = renderHook(() => realUpdater.useAppUpdater());
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // 1. Update available arrives with version + notes
+    act(() => {
+      eventHandlers.get('updater://available')?.({
+        payload: {
+          available: true,
+          current_version: '0.1.10',
+          version: '0.2.0',
+          notes: 'feat: Smooth updater lifecycle',
+        },
+      });
+    });
+
+    expect(result.current.state).toEqual({
+      status: 'available',
+      version: '0.2.0',
+      notes: 'feat: Smooth updater lifecycle',
+    });
+
+    // 2. Download starts -> downloading preserves version & notes
+    let installPromise!: Promise<void>;
+    act(() => {
+      installPromise = result.current.install();
+    });
+
+    expect(result.current.state).toEqual({
+      status: 'downloading',
+      percent: null,
+      version: '0.2.0',
+      notes: 'feat: Smooth updater lifecycle',
+    });
+
+    // Progress updates keep version & notes
+    act(() => {
+      eventHandlers.get('updater://progress')?.({
+        payload: { downloaded: 50, total: 100 },
+      });
+    });
+    expect(result.current.state).toEqual({
+      status: 'downloading',
+      percent: 50,
+      version: '0.2.0',
+      notes: 'feat: Smooth updater lifecycle',
+    });
+
+    // 3. Background 2-minute poll emits updater://available or updater://uptodate during download -> MUST NOT overwrite!
+    act(() => {
+      eventHandlers.get('updater://available')?.({
+        payload: {
+          available: true,
+          current_version: '0.1.10',
+          version: '0.2.0',
+          notes: 'stale poll',
+        },
+      });
+      eventHandlers.get('updater://uptodate')?.({
+        payload: { available: false, current_version: '0.1.10' },
+      });
+    });
+
+    expect(result.current.state).toEqual({
+      status: 'downloading',
+      percent: 50,
+      version: '0.2.0',
+      notes: 'feat: Smooth updater lifecycle',
+    });
+
+    // 4. Download finishes -> updater://ready preserves version & notes!
+    act(() => {
+      eventHandlers.get('updater://ready')?.({ payload: undefined });
+    });
+    await act(async () => {
+      resolveInstall();
+      await installPromise;
+    });
+
+    expect(result.current.state).toEqual({
+      status: 'ready',
+      version: '0.2.0',
+      notes: 'feat: Smooth updater lifecycle',
+    });
+
+    unmount();
   });
 });

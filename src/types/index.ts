@@ -31,8 +31,12 @@ export interface AgentProfile {
   reflectionMode?: string | null;
   allowAgentScheduling?: boolean | null;
   allowAgentMessaging?: boolean | null;
+  continuousEvolutionEnabled?: boolean | null;
   disabledPluginIds?: string[];
   proactivePosture?: ProactivePosture | null;
+  templateId?: string;
+  templateVersion?: number;
+  reconciledContractVersion?: number;
 }
 
 export interface BootstrapResponse {

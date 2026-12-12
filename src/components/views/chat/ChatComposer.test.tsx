@@ -1834,4 +1834,88 @@ describe('ChatComposer - Behavioral Tests', () => {
       resetAppLocaleForTests();
     }
   });
+
+  it('collapses attached browser context into selectable/expandable pills without dumping HTML into textarea', async () => {
+    const user = userEvent.setup();
+    const onQueue = vi.fn();
+    let latestPrompt = '';
+
+    function BrowserContextHarness() {
+      const [prompt, setPrompt] = useState('');
+      latestPrompt = prompt;
+      return (
+        <ChatComposer
+          {...defaultProps}
+          running={true}
+          prompt={prompt}
+          onChangePrompt={setPrompt}
+          onQueue={onQueue}
+        />
+      );
+    }
+
+    render(<BrowserContextHarness />);
+    const textbox = screen.getByRole('textbox') as HTMLTextAreaElement;
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('kite:attach-browser-context', {
+          detail: {
+            kind: 'element',
+            url: 'http://127.0.0.1:4173/',
+            selector: 'button#inc-btn',
+            tag: 'button',
+            text: 'Increment Counter',
+            outerHtml: '<button id="inc-btn">Increment Counter</button>',
+            rect: { x: 10, y: 20, width: 120, height: 36 },
+          },
+        }),
+      );
+    });
+
+    // Textarea remains clean (no raw HTML dump) while collapsed pill renders above it.
+    expect(textbox.value).toBe('');
+    const pillToggle = screen.getByTestId('browser-context-pill-toggle');
+    expect(pillToggle).toHaveTextContent('Browser');
+    expect(pillToggle).toHaveTextContent('button#inc-btn');
+    expect(pillToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('browser-context-pill-detail')).toBeNull();
+
+    // Clicking the pill expands full details inline.
+    fireEvent.click(pillToggle);
+    expect(pillToggle).toHaveAttribute('aria-expanded', 'true');
+    const detailCard = screen.getByTestId('browser-context-pill-detail');
+    expect(detailCard).toHaveTextContent('http://127.0.0.1:4173/');
+    expect(detailCard).toHaveTextContent('120×36');
+    expect(detailCard).toHaveTextContent('<button id="inc-btn">Increment Counter</button>');
+
+    // Typing user prose preserves the attached pill and expands clean Markdown on submit.
+    await user.type(textbox, 'Change this button color');
+    expect(textbox.value).toBe('Change this button color');
+    expect(screen.getByTestId('browser-context-pill-toggle')).toBeInTheDocument();
+
+    fireEvent.keyDown(textbox, { key: 'Enter' });
+    expect(onQueue).toHaveBeenCalledTimes(1);
+    const sentText = onQueue.mock.calls[0][0] as string;
+    expect(sentText).toContain('[Browser Element: `button#inc-btn` on `http://127.0.0.1:4173/`]');
+    expect(sentText).toContain('<button id="inc-btn">Increment Counter</button>');
+    expect(sentText).toContain('Change this button color');
+    expect(latestPrompt).toBe('');
+
+    // Re-attach and verify removal via × button.
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('kite:attach-browser-context', {
+          detail: {
+            kind: 'quote',
+            url: 'https://example.com',
+            text: 'Quoted line',
+          },
+        }),
+      );
+    });
+    expect(screen.getByTestId('browser-context-pill-toggle')).toHaveTextContent('Quote');
+    fireEvent.click(screen.getByTestId('browser-context-pill-remove'));
+    expect(screen.queryByTestId('browser-context-pill')).toBeNull();
+  });
 });

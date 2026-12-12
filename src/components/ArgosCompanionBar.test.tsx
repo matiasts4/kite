@@ -376,4 +376,92 @@ describe('ArgosCompanionBar — Component Unit Tests', () => {
       runSpy.mockRestore();
     }
   });
+
+  it('S8/T9: ships semantic fixed-position CSS above StageBackdrop and applies dialog radius token', async () => {
+    const fsSpecifier = ['node', 'fs'].join(':');
+    const pathSpecifier = ['node', 'path'].join(':');
+    const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
+      readFileSync: (filePath: string, encoding: 'utf8') => string;
+    };
+    const path = (await import(/* @vite-ignore */ pathSpecifier)) as {
+      resolve: (...segments: string[]) => string;
+    };
+    const cwd = (globalThis as unknown as { process: { cwd: () => string } }).process.cwd();
+
+    const css = fs.readFileSync(path.resolve(cwd, 'src/components/argosCompanionBar.css'), 'utf8');
+    expect(css).toMatch(/\.argos-companion-bar\s*\{[\s\S]*?position:\s*fixed;/);
+    const zMatch = css.match(/\.argos-companion-bar\s*\{[\s\S]*?z-index:\s*(\d+);/);
+    expect(zMatch).not.toBeNull();
+    expect(Number(zMatch?.[1])).toBeGreaterThanOrEqual(9000);
+    expect(css).toMatch(/\.argos-companion-bar\s*\{[\s\S]*?var\(--dialog-radius/);
+  });
+
+  it('S8/T9: closes on Escape (ignoring IME composition), closes non-destructively via Close button, focuses input, and renders initialSnapshot', () => {
+    voiceSessionStore.startSession('thread-bar-close', 'orb');
+    acquireVoiceHostClaim('win-companion-close', 'thread-bar-close', { surface: 'companion' });
+    const onOpenChange = vi.fn();
+
+    const { rerender } = render(
+      <ArgosCompanionBar
+        defaultOpen={true}
+        enableGlobalHotkey={false}
+        onOpenChange={onOpenChange}
+        threadId="thread-bar-close"
+        windowId="win-companion-close"
+        initialSnapshot={{
+          activeTitle: 'Code · ArgosCompanionBar.tsx',
+          activeSurface: 'companion',
+          activeView: 'code',
+          activeFilePath: 'src/components/ArgosCompanionBar.tsx',
+          selectedDiffPath: null,
+          activeAgentId: null,
+          selectedText: '',
+          focusedElementLabel: 'editor',
+          boundThreadId: 'thread-bar-close',
+          timestamp: Date.now(),
+          estimatedTokens: 20,
+          summaryText: 'Vista: Code · ArgosCompanionBar.tsx | Superficie: companion | Modo: code',
+        }}
+      />
+    );
+
+    expect(screen.getByTestId('argos-companion-input')).toHaveFocus();
+    expect(screen.getByTestId('argos-companion-context-badge')).toHaveTextContent(
+      'Code · ArgosCompanionBar.tsx'
+    );
+
+    // Clicking non-destructive Close button hides the bar WITHOUT stopping the live voice session
+    fireEvent.click(screen.getByTestId('argos-companion-close-btn'));
+    expect(screen.queryByTestId('argos-companion-bar')).not.toBeInTheDocument();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(voiceSessionStore.getSnapshot().phase).not.toBe('inactive');
+    expect(getActiveVoiceHostClaim()?.windowId).toBe('win-companion-close');
+    expect(ttsNarrator.stop).not.toHaveBeenCalled();
+
+    // Controlled mode Escape test: ignores IME composition, closes on real Escape
+    const controlledOnOpenChange = vi.fn();
+    rerender(
+      <ArgosCompanionBar
+        open={true}
+        enableGlobalHotkey={false}
+        onOpenChange={controlledOnOpenChange}
+        threadId="thread-bar-close"
+        windowId="win-companion-close"
+      />
+    );
+    fireEvent.keyDown(window, {
+      key: 'Escape',
+      code: 'Escape',
+      isComposing: true,
+      keyCode: 229,
+    });
+    expect(controlledOnOpenChange).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, {
+      key: 'Escape',
+      code: 'Escape',
+    });
+    expect(controlledOnOpenChange).toHaveBeenCalledWith(false);
+    expect(voiceSessionStore.getSnapshot().phase).not.toBe('inactive');
+  });
 });

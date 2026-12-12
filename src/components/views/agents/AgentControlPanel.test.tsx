@@ -253,7 +253,7 @@ describe('AgentControlPanel (S1)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Agent Bundle' }));
     expect(onOpenBundleModal).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Close agent inspector' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close agent inbox' }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
@@ -987,7 +987,7 @@ describe('AgentControlPanel (S1)', () => {
       />,
     );
 
-    expect(screen.getByRole('heading', { name: 'Control Panel' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Inbox' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /Items/i })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /Suggestions/i })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /Overview/i })).toBeInTheDocument();
@@ -1003,7 +1003,7 @@ describe('AgentControlPanel (S1)', () => {
       setAppLocale('es');
     });
 
-    expect(screen.getByRole('heading', { name: 'Panel de control' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Bandeja' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /Elementos/i })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /Sugerencias/i })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /Resumen/i })).toBeInTheDocument();
@@ -1019,7 +1019,127 @@ describe('AgentControlPanel (S1)', () => {
       setAppLocale('en');
     });
 
-    expect(screen.getByRole('heading', { name: 'Control Panel' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Inbox' })).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: 'On Demand' })).toBeInTheDocument();
+  });
+
+  it('strips inline markdown in SOUL.md and Identity brief previews and updates posture detail bar attributes (S8)', async () => {
+    mockInvokeCommand.mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd === 'load_agent_soul') {
+        return {
+          schemaVersion: 1,
+          agentId: 'agent-1',
+          soul: '# Soul\nYou are **Ship Guard**. You operate with a **proactive** posture running `verify:gate` before [release notes](https://example.com).',
+          revision: 'soul-md-1',
+          updatedAtUnixMs: 1000,
+        };
+      }
+      if (cmd === 'list_agent_knowledge_packs') {
+        return { agentId: 'agent-1', packs: [], entries: [], totalChunks: 0, manifestPreview: '' };
+      }
+      if (cmd === 'update_agent_profile') {
+        return { ...baseAgent, proactivePosture: args?.proactivePosture ?? 'on_demand' };
+      }
+      return null;
+    });
+
+    render(
+      <AgentControlPanel
+        agent={baseAgent}
+        profile={{
+          ...fullProfile,
+          proactivePosture: 'on_demand',
+          brief: '## Role & Charter\n- Guard **release slices** and `verify:gate` before [tags](https://example.com).',
+        }}
+        mind={mockMind}
+        workspaces={workspaces}
+        activeTab="overview"
+        onTabChange={vi.fn()}
+        onClose={vi.fn()}
+        onOpenModule={vi.fn()}
+        onOpenDryRunEval={vi.fn()}
+        onOpenBundleModal={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByText('Guard release slices and verify:gate before tags.'),
+    ).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          'You are Ship Guard. You operate with a proactive posture running verify:gate before release notes.',
+        ),
+      ).toBeInTheDocument();
+    });
+
+    const onDemandRadio = screen.getByRole('radio', { name: 'On Demand' });
+    const proactiveRadio = screen.getByRole('radio', { name: 'Proactive' });
+    const autonomousRadio = screen.getByRole('radio', { name: 'Autonomous' });
+    expect(onDemandRadio).toHaveAttribute('data-posture', 'on_demand');
+    expect(proactiveRadio).toHaveAttribute('data-posture', 'proactive');
+    expect(autonomousRadio).toHaveAttribute('data-posture', 'autonomous');
+
+    const detail = screen.getByTestId('agent-posture-detail');
+    expect(detail).toHaveAttribute('data-posture', 'on_demand');
+
+    fireEvent.click(autonomousRadio);
+    await waitFor(() => {
+      expect(detail).toHaveAttribute('data-posture', 'autonomous');
+      expect(detail).toHaveTextContent(
+        'Runs safe routines and guarded work within sandbox & approval-dot rules.',
+      );
+    });
+  });
+
+  it('shows quick-enable Continuous Evolution card in Overview and reveals Evolution tab on enable', async () => {
+    const onTabChange = vi.fn();
+    const onAgentUpdated = vi.fn();
+    mockInvokeCommand.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'list_agent_campaigns') {
+        return { campaigns: [] };
+      }
+      if (cmd === 'update_agent_profile') {
+        return {
+          ...baseAgent,
+          continuousEvolutionEnabled: Boolean(args?.continuousEvolutionEnabled),
+        };
+      }
+      return null;
+    });
+
+    render(
+      <AgentControlPanel
+        agent={baseAgent}
+        profile={fullProfile}
+        mind={mockMind}
+        workspaces={workspaces}
+        activeTab="overview"
+        onTabChange={onTabChange}
+        onAgentUpdated={onAgentUpdated}
+        onClose={vi.fn()}
+        onOpenModule={vi.fn()}
+        onOpenDryRunEval={vi.fn()}
+        onOpenBundleModal={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId('control-panel-tab-evolution')).not.toBeInTheDocument();
+    const enableBtn = screen.getByTestId('control-panel-enable-evolution');
+    fireEvent.click(enableBtn);
+
+    await waitFor(() => {
+      expect(mockInvokeCommand).toHaveBeenCalledWith(
+        'update_agent_profile',
+        expect.objectContaining({
+          agentId: 'agent-1',
+          continuousEvolutionEnabled: true,
+        }),
+      );
+      expect(onAgentUpdated).toHaveBeenCalled();
+      expect(onTabChange).toHaveBeenCalledWith('evolution');
+    });
+    expect(screen.getByTestId('control-panel-tab-evolution')).toBeInTheDocument();
   });
 });

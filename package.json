@@ -1,6 +1,6 @@
 {
   "name": "kite-code",
-  "version": "0.1.118",
+  "version": "0.1.124",
   "description": "Kite Code — Autonomous agentic development environment and native multi-model terminal desktop application",
   "main": "server/server.mjs",
   "type": "module",
@@ -31,6 +31,7 @@
     "verify:desktop:e2e": "node scripts/e2e/run.mjs",
     "verify:ipc": "node scripts/quality/verify-ipc.mjs",
     "verify:design": "node scripts/quality/verify-design.mjs",
+    "verify:agent-contracts": "node scripts/quality/verify-agent-contracts.mjs",
     "verify:templates": "node scripts/quality/verify-template-bundle.mjs",
     "templates:build-catalog": "node scripts/templates/build-template-catalog.mjs",
     "templates:export-cdn": "node scripts/templates/export-cdn-bundle.mjs",
@@ -42,6 +43,12 @@
     "clean:artifacts:dry": "node scripts/clean-artifacts.mjs --dry-run"
   },
   "dependencies": {
+    "@canto-ui/icons": "file:../canto-ui/packages/icons",
+    "@canto-ui/motion": "file:../canto-ui/packages/motion",
+    "@canto-ui/primitives": "file:../canto-ui/packages/primitives",
+    "@canto-ui/shapes": "file:../canto-ui/packages/shapes",
+    "@canto-ui/tokens": "file:../canto-ui/packages/tokens",
+    "@canto-ui/ui": "file:../canto-ui/packages/ui",
     "@fontsource-variable/geist": "^5.3.0",
     "@pierre/diffs": "1.6.4",
     "@pierre/highlights": "0.4.0",
@@ -64,7 +71,6 @@
     "react-dom": "^18.3.1",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
-    "sileo": "^0.1.6",
     "tailwind-merge": "^3.7.0",
     "thinking-orbs": "^0.3.2",
     "voice-glow": "^0.3.0"

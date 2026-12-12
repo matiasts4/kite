@@ -458,6 +458,53 @@ describe('parseContextMonitorEnvelope', () => {
     expect(combined.recentRuns.map((r) => r.sessionId)).toEqual(['android-1', 'browser-1']);
   });
 
+  it('parses cross-session economy summary and effective/overhead totals with safe defaults', () => {
+    const withEconomy = {
+      ...fixture,
+      lifetime: {
+        ...fixture.lifetime,
+        effective_tokens: 18500,
+        mechanism_overhead_tokens: 1200,
+        mechanism_overhead_frac: 0.06,
+        fallback_priced_sessions: 2,
+        overhead_by_kind: { proposer: 800, loop_judge: 400 },
+      },
+      session: {
+        ...fixture.session,
+        effective_tokens: 4200,
+        mechanism_overhead_tokens: 300,
+        mechanism_overhead_frac: 0.07,
+        overhead_by_kind: { loop_judge: 300 },
+      },
+      economy: {
+        activeEnvFacts: 3,
+        candidateEnvFacts: 1,
+        prunedToolsCount: 4,
+        pendingPruneCount: 2,
+        loopNudges: 1,
+        loopAborts: 0,
+        fallbackPricedSessions: 2,
+      },
+    };
+    const state = parseContextMonitorEnvelope(withEconomy);
+    expect(state.status).toBe('online');
+    if (state.status !== 'online') return;
+    expect(state.view.lifetime.effectiveTokens).toBe(18500);
+    expect(state.view.lifetime.mechanismOverheadTokens).toBe(1200);
+    expect(state.view.lifetime.mechanismOverheadFrac).toBeCloseTo(0.06);
+    expect(state.view.lifetime.fallbackPricedSessions).toBe(2);
+    expect(state.view.lifetime.overheadByKind).toEqual({ proposer: 800, loop_judge: 400 });
+    expect(state.view.economy).toEqual({
+      activeEnvFacts: 3,
+      candidateEnvFacts: 1,
+      prunedToolsCount: 4,
+      pendingPruneCount: 2,
+      loopNudges: 1,
+      loopAborts: 0,
+      fallbackPricedSessions: 2,
+    });
+  });
+
   it('returns offline state when payload is missing or unsuccessful', () => {
     expect(parseContextMonitorEnvelope(null).status).toBe('offline');
     expect(parseContextMonitorEnvelope({ ok: false, error: 'db' }).status).toBe('offline');

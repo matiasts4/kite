@@ -2201,7 +2201,7 @@ describe('ThreadRoster triage-inbox mode (S3)', () => {
     expect(screen.getByText('Failed')).toBeInTheDocument();
     expect(screen.getByText('Settled')).toBeInTheDocument();
     expect(screen.getByText('Routines')).toBeInTheDocument();
-    expect(screen.getByText('Campaigns (2)')).toBeInTheDocument();
+    expect(screen.queryByText(/Campaigns/i)).toBeNull();
     expect(screen.getByText('Archived threads')).toBeInTheDocument();
 
     act(() => {
@@ -2213,7 +2213,7 @@ describe('ThreadRoster triage-inbox mode (S3)', () => {
     expect(screen.getByText('Error')).toBeInTheDocument();
     expect(screen.getByText('Resueltos')).toBeInTheDocument();
     expect(screen.getByText('Rutinas')).toBeInTheDocument();
-    expect(screen.getByText('Campañas (2)')).toBeInTheDocument();
+    expect(screen.queryByText(/Campañas/i)).toBeNull();
     expect(screen.getByText('Hilos archivados')).toBeInTheDocument();
 
     view.rerender(

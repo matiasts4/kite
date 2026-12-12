@@ -1,169 +1,213 @@
 /* ============================================================================
-   Kite Sileo Toast System Styles
-   Seamlessly integrates Sileo physics-based toasts with Kite's visual language
+   Kite Toast System Styles (Canto UI IslandToaster — Desktop Runtime)
    ============================================================================ */
 
-@import 'sileo/styles.css';
-
-:root {
-  --sileo-width: 350px;
-  --sileo-height: 40px;
-  --sileo-duration: 520ms;
-
-  /* State colors aligned with active Kite theme tokens */
-  --sileo-state-success: var(--status-running, #10b981);
-  --sileo-state-loading: var(--text-faint, #94a3b8);
-  --sileo-state-error: var(--status-failed, #f43f5e);
-  --sileo-state-warning: var(--warning, #f59e0b);
-  --sileo-state-info: var(--accent, #38bdf8);
-  --sileo-state-action: var(--accent, #818cf8);
-}
-
-/* Ensure viewport sits above all modals, terminal drawers and titlebars */
-[data-sileo-viewport] {
-  z-index: 10000 !important;
+/* Ensure viewport sits above modals, terminal drawers and titlebars with zero frame box */
+[data-slot='island-toaster'] {
+  position: fixed;
+  z-index: 10000;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  pointer-events: none;
+  max-width: min(94vw, 392px);
+  width: auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  border-radius: 0;
   font-family: inherit;
 }
 
-/* Frosted capsule translucency when active theme enables surface glass */
-html[data-surface-glass='true'] [data-sileo-canvas] {
-  opacity: clamp(74%, calc(var(--theme-surface-opacity, 56%) + 26%), 94%);
+[data-slot='island-toaster'][data-position='top-left'] {
+  top: var(--canto-toast-offset-top, 1rem);
+  left: var(--canto-toast-offset-left, 1rem);
+  align-items: flex-start;
 }
 
-/* Toast crisp edge ring + drop-shadow for native desktop depth */
-[data-sileo-toast] {
-  filter: drop-shadow(0 0 0.75px var(--vl-stroke-emphasis, rgba(255, 255, 255, 0.16)))
-    drop-shadow(0 10px 26px rgba(0, 0, 0, 0.38))
-    drop-shadow(0 2px 8px rgba(0, 0, 0, 0.22));
+[data-slot='island-toaster'][data-position='top-center'] {
+  top: var(--canto-toast-offset-top, 1rem);
+  left: 50%;
+  transform: translateX(-50%);
+  align-items: center;
+}
+
+[data-slot='island-toaster'][data-position='top-right'] {
+  top: var(--canto-toast-offset-top, 1rem);
+  right: var(--canto-toast-offset-right, 1rem);
+  align-items: flex-end;
+}
+
+[data-slot='island-toaster'][data-position='bottom-left'] {
+  bottom: var(--canto-toast-offset-bottom, 1rem);
+  left: var(--canto-toast-offset-left, 1rem);
+  align-items: flex-start;
+  flex-direction: column-reverse;
+}
+
+[data-slot='island-toaster'][data-position='bottom-center'] {
+  bottom: var(--canto-toast-offset-bottom, 1rem);
+  left: 50%;
+  transform: translateX(-50%);
+  align-items: center;
+  flex-direction: column-reverse;
+}
+
+[data-slot='island-toaster'][data-position='bottom-right'] {
+  bottom: var(--canto-toast-offset-bottom, 1rem);
+  right: var(--canto-toast-offset-right, 1rem);
+  align-items: flex-end;
+  flex-direction: column-reverse;
+}
+
+/* Strip any outer container background/border so only rounded foreground renders */
+[data-slot='island-toast'] {
+  position: relative;
+  isolation: isolate;
+  pointer-events: auto;
+  overflow: visible;
+  min-width: 224px;
+  max-width: min(92vw, 376px);
+  border: none;
+  background: transparent;
+  box-shadow: none;
   user-select: none;
+  --canto-radius: var(--card-radius, 12px);
+  --p-surface: var(--menu-plate, var(--pane, rgb(22, 25, 34)));
+  --p-border: var(--block-stroke, var(--shell-seam, rgba(255, 255, 255, 0.12)));
+  --p-ink: var(--text-primary, rgba(255, 255, 255, 0.95));
+  --p-ink-muted: var(--text-secondary, rgba(255, 255, 255, 0.74));
+  --p-surface-hover: var(--hover-fill, rgba(255, 255, 255, 0.08));
+  --p-rim: var(--vl-inset, rgba(255, 255, 255, 0.08));
+  --p-shadow-color: rgba(0, 0, 0, 0.44);
 }
 
-/* Hard-contain header inside Sileo's fixed 350px SVG canvas without clipping initial measurement */
-[data-sileo-header] {
-  max-width: min(var(--_pw, var(--sileo-width)), var(--sileo-width)) !important;
-  box-sizing: border-box;
+[data-slot='island-toast']:not([data-palette]) {
+  --p-accent: var(--accent, var(--accent-fill, rgb(56, 189, 248)));
+  --p-accent-hover: color-mix(in srgb, var(--p-accent) 86%, var(--p-ink));
+  --p-accent-soft: color-mix(in srgb, var(--p-accent) 16%, transparent);
+  --p-accent-fg: var(--accent-ink, rgb(255, 255, 255));
 }
 
-[data-sileo-header-stack] {
-  width: max-content;
+/* Light theme token alignment */
+html[data-theme='light'] [data-slot='island-toast'],
+[data-slot='island-toaster'][data-mode='light'] [data-slot='island-toast'] {
+  --p-surface: var(--menu-plate, var(--pane, rgb(255, 255, 255)));
+  --p-border: var(--block-stroke, var(--shell-seam, rgba(15, 23, 42, 0.12)));
+  --p-ink: var(--text-primary, rgba(15, 23, 42, 0.94));
+  --p-ink-muted: var(--text-secondary, rgba(15, 23, 42, 0.68));
+  --p-surface-hover: var(--hover-fill, rgba(15, 23, 42, 0.06));
+  --p-rim: rgba(255, 255, 255, 0.85);
+  --p-shadow-color: rgba(15, 23, 42, 0.14);
 }
 
-[data-sileo-header-inner] {
-  max-width: calc(var(--sileo-width) - 26px);
+/* Crisp desktop card / collapsed pill geometry (AGENTS.md §1) */
+[data-slot='island-toast'][data-gooey='false'] .canto-island-toast__foreground {
+  border-radius: var(--card-radius, 12px);
+  overflow: hidden;
+  background-color: var(--p-surface);
+  border: 1px solid color-mix(in srgb, var(--p-border) 90%, transparent);
+  box-shadow:
+    inset 0 1px 0 0 var(--p-rim),
+    0 12px 30px -10px var(--p-shadow-color),
+    0 2px 8px -2px var(--p-shadow-color);
 }
 
-/* Typography refinement (override Sileo's text-transform: capitalize) */
-[data-sileo-title] {
+[data-slot='island-toast'][data-expanded='false'] .canto-island-toast__foreground {
+  border-radius: var(--pill-radius, 9999px);
+}
+
+/* Frosted surface glass support when active theme enables glass */
+html[data-surface-glass='true']
+  [data-slot='island-toast'][data-gooey='false']
+  .canto-island-toast__foreground {
+  background-color: var(
+    --glass-overlay-bg,
+    color-mix(
+      in srgb,
+      var(--menu-plate, var(--pane, rgb(22, 25, 34)))
+        clamp(74%, calc(var(--theme-surface-opacity, 56%) + 26%), 94%),
+      transparent
+    )
+  );
+  border-color: var(--glass-border, var(--p-border));
+  box-shadow:
+    var(--glass-highlight, inset 0 1px 0 0 var(--p-rim)),
+    var(--glass-shadow, 0 14px 32px -10px var(--p-shadow-color));
+  backdrop-filter: var(--glass-overlay-blur, blur(16px) saturate(135%));
+  -webkit-backdrop-filter: var(--glass-overlay-blur, blur(16px) saturate(135%));
+}
+
+/* Typography refinement */
+[data-slot='island-toast-title'] {
   font-size: 0.8125rem;
   letter-spacing: -0.01em;
   font-weight: 600;
-  text-transform: none !important;
-  white-space: nowrap;
-  flex-shrink: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: calc(var(--sileo-width) - 64px);
-  color: var(--text-primary, rgba(255, 255, 255, 0.95));
+  text-transform: none;
+  color: var(--p-ink);
 }
 
-[data-sileo-description] {
-  box-sizing: border-box;
+[data-slot='island-toast-description'] {
   font-size: 0.8125rem;
-  line-height: 1.4;
+  line-height: 1.42;
   letter-spacing: -0.005em;
-  padding: 0.75rem 0.9375rem 0.875rem 0.9375rem;
   overflow-wrap: anywhere;
   word-break: break-word;
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  max-height: 5.5rem;
-  color: var(--text-secondary, rgba(255, 255, 255, 0.78)) !important;
+  color: var(--p-ink-muted);
 }
 
-/* Approval toast amber attention styling aligned with ChatApprovalCard */
-.kite-toast-approval__badge,
-.kite-toast-approval__title,
-.kite-toast-approval__button {
-  --_c: var(--sileo-state-warning);
+/* Standard compact control sizing (AGENTS.md §2) */
+[data-slot='island-toast-dismiss'] {
+  width: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm, 26px);
+  border-radius: var(--pill-radius, 9999px);
 }
 
-.kite-toast-approval__badge {
-  color: var(--sileo-state-warning) !important;
-  background-color: color-mix(in srgb, var(--sileo-state-warning) 18%, transparent) !important;
-}
-
-.kite-toast-approval__title {
-  color: var(--text-primary, rgba(255, 255, 255, 0.96)) !important;
-}
-
-.kite-toast-approval__button {
-  color: var(--sileo-state-warning) !important;
-  background-color: color-mix(in srgb, var(--sileo-state-warning) 16%, transparent) !important;
-  border: 1px solid color-mix(in srgb, var(--sileo-state-warning) 28%, transparent) !important;
-}
-
-.kite-toast-approval__button:hover {
-  background-color: color-mix(in srgb, var(--sileo-state-warning) 24%, transparent) !important;
-}
-
-/* Kite Button sizing and radius standards (AGENTS.md) */
-a[data-sileo-button],
-[data-sileo-button] {
-  border-radius: var(--control-radius, 8px) !important;
-  height: var(--control-row, 28px) !important;
-  width: fit-content !important;
+[data-slot='island-toast-action'] {
+  height: var(--control-row, 28px);
   min-width: 72px;
-  padding: 0 14px !important;
-  margin-top: 10px !important;
-  font-size: 0.75rem !important;
-  font-weight: 600 !important;
-  letter-spacing: -0.01em !important;
-  text-decoration: none !important;
-  text-decoration-line: none !important;
-  display: flex !important;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15);
-  transition: transform 120ms ease, background-color 150ms ease, opacity 120ms ease;
+  padding-inline: 14px;
+  border-radius: var(--control-radius, 8px);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
-[data-sileo-button]:hover {
-  transform: translateY(-0.5px);
-  filter: brightness(1.08);
+/* Amber approval / warning treatment aligned with ChatApprovalCard */
+[data-slot='island-toast'][data-palette='ochre'][data-gooey='false']
+  .canto-island-toast__foreground {
+  border-color: color-mix(in srgb, var(--warning, rgb(245, 158, 11)) 38%, var(--p-border));
 }
 
-[data-sileo-button]:active {
-  transform: translateY(0.5px);
-  filter: brightness(0.96);
+[data-slot='island-toast'][data-palette='ochre'] [data-slot='island-toast-icon'] {
+  color: var(--warning-text, var(--warning, rgb(245, 158, 11)));
+  background-color: color-mix(in srgb, var(--warning, rgb(245, 158, 11)) 18%, transparent);
 }
 
-/* Dark and light capsule typography bound to active theme text tokens */
-[data-sileo-viewport][data-theme="dark"] [data-sileo-description] {
-  color: var(--text-secondary, rgba(255, 255, 255, 0.72)) !important;
+[data-slot='island-toast'][data-palette='ochre'] [data-slot='island-toast-action'] {
+  color: var(--warning-text, var(--warning, rgb(245, 158, 11)));
+  background-color: color-mix(in srgb, var(--warning, rgb(245, 158, 11)) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warning, rgb(245, 158, 11)) 30%, transparent);
 }
 
-[data-sileo-viewport][data-theme="dark"] [data-sileo-title] {
-  color: var(--text-primary, rgba(255, 255, 255, 0.95));
+[data-slot='island-toast'][data-palette='ochre'] [data-slot='island-toast-action']:hover {
+  background-color: color-mix(in srgb, var(--warning, rgb(245, 158, 11)) 24%, transparent);
 }
 
-[data-sileo-viewport][data-theme="light"] [data-sileo-title] {
-  color: var(--text-primary, rgba(15, 23, 42, 0.94));
-}
-
-[data-sileo-viewport][data-theme="light"] [data-sileo-description] {
-  color: var(--text-secondary, rgba(15, 23, 42, 0.68)) !important;
-}
-
-/* Reduced motion accessibility (both OS media query and in-app setting) */
-html[data-motion='reduce'] [data-sileo-toast] {
+/* Reduced motion accessibility */
+html[data-motion='reduce'] [data-slot='island-toast'],
+html[data-motion='reduce'] [data-slot='island-toast'] * {
   transition: opacity 150ms ease !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-sileo-toast] {
+  [data-slot='island-toast'],
+  [data-slot='island-toast'] * {
     transition: opacity 150ms ease !important;
   }
 }

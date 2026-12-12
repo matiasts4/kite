@@ -185,7 +185,13 @@ export async function loadThreadGrid(): Promise<{ schemaVersion: number; threadI
 
 export async function respondChatApproval(
   threadId: string,
-  decision: 'allowOnce' | 'allowForSession' | 'deny' | 'denyAndStop',
+  decision:
+    | 'allowOnce'
+    | 'allowForSession'
+    | 'allowRiskyCommandsForSession'
+    | 'alwaysAllow'
+    | 'deny'
+    | 'denyAndStop',
   requestId: string
 ): Promise<ExtendedChatThread> {
   return invokeCommand<ExtendedChatThread>('respond_chat_approval', { threadId, decision, requestId });

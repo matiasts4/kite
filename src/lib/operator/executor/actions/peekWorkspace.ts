@@ -78,6 +78,7 @@ export const PEEK_ACTION_TYPES = new Set([
   'peek_search',
   'read_finding',
   'recall_conversations',
+  'inspect_capability',
 ]);
 
 export function isPeekActionType(type: string): boolean {

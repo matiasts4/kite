@@ -36,6 +36,7 @@ import { voiceSessionStore } from '../voice/voiceSessionStore';
 import { ctxClient } from './ctxClient';
 import { getCachedWorkspaceEpisodicMemory } from './episodicMemory';
 import { getSessionWorkingContext } from './workingContext';
+import { getLiveStageSnapshot } from './stageSnapshot';
 
 export interface WorkspaceSnapshot {
   workspaceId?: string;
@@ -652,6 +653,8 @@ export async function buildEnrichedTurnContext(
     ...(agentVoiceContext ? { agentVoiceContext } : {}),
     ...(boundThreadRecentMessages.length > 0 ? { boundThreadRecentMessages } : {}),
     voiceSessionActive: isVoiceSessionActive,
+    stage: getLiveStageSnapshot(),
+    directorAuthorized: !boundAgentId && !agentVoiceContext,
     activeTerminals: snapshot.activeTerminals,
     activeThreads: snapshot.activeThreads,
     activeSubagents: snapshot.activeSubagents,

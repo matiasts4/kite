@@ -1119,6 +1119,8 @@ fn get_agent_voice_context_at_builds_bounded_agent_summary() {
             uses: 0,
             last_used: None,
             last_outcome: None,
+            always_inline: false,
+            ..Default::default()
         },
     );
     crate::agent_mind::skills::write_skills_meta(&root, &agent_id, &skills_meta)
@@ -1366,4 +1368,105 @@ fn sync_voice_turn_to_thread_and_context_hydrate_dehydrated_stub_threads() {
     // Clean up test fixtures.
     crate::persist::agents().lock().unwrap().retain(|a| a.id != agent_id);
     threads().lock().unwrap().retain(|t| t["id"] != tid);
+}
+
+#[test]
+fn create_agent_chat_inherits_primary_place_workspace_when_omitted_and_respects_override() {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let ws_primary_id = format!("ws-chat-pri-{suffix}");
+    let ws_override_id = format!("ws-chat-ovr-{suffix}");
+    let ws_primary_dir = std::env::temp_dir().join(format!("kite-chat-pri-{suffix}"));
+    let ws_override_dir = std::env::temp_dir().join(format!("kite-chat-ovr-{suffix}"));
+    std::fs::create_dir_all(&ws_primary_dir).unwrap();
+    std::fs::create_dir_all(&ws_override_dir).unwrap();
+
+    {
+        let mut wss = crate::persist::workspaces().lock().unwrap();
+        wss.push(crate::persist::Workspace {
+            id: ws_primary_id.clone(),
+            display_name: format!("Chat Primary {suffix}"),
+            created_at_unix_ms: 1,
+            last_opened_at_unix_ms: 1,
+            pinned: false,
+            available: true,
+        });
+        wss.push(crate::persist::Workspace {
+            id: ws_override_id.clone(),
+            display_name: format!("Chat Override {suffix}"),
+            created_at_unix_ms: 2,
+            last_opened_at_unix_ms: 2,
+            pinned: false,
+            available: true,
+        });
+        let mut ps = crate::persist::paths().lock().unwrap();
+        ps.insert(
+            ws_primary_id.clone(),
+            ws_primary_dir.to_string_lossy().to_string(),
+        );
+        ps.insert(
+            ws_override_id.clone(),
+            ws_override_dir.to_string_lossy().to_string(),
+        );
+    }
+
+    let agent_id = format!("agent-chat-ws-{suffix}");
+    crate::persist::agents()
+        .lock()
+        .unwrap()
+        .push(crate::persist::AgentProfile {
+            id: agent_id.clone(),
+            name: "Chat Default Workspace Agent".to_string(),
+            engine: "antigravity".to_string(),
+            purpose: "Test".to_string(),
+            brief: "Inherits primary Place".to_string(),
+            avatar: None,
+            created_at_unix_ms: 1,
+            pinned: false,
+            order: 1,
+            memory_budget: None,
+            reflection_mode: None,
+            allow_agent_scheduling: None,
+            allow_agent_messaging: None,
+            default_mode: Some("supervised".to_string()),
+            default_plan: None,
+            default_model: None,
+            default_provider_options: Vec::new(),
+            place_display_names: vec![ws_primary_dir.to_string_lossy().to_string()],
+            disabled_plugin_ids: Vec::new(),
+            proactive_posture: None,
+        });
+
+    let inherited = threads_cmd::create_agent_chat(Some(json!({
+        "request": {
+            "agentId": agent_id
+        }
+    })));
+    let inherited_tid = inherited["id"].as_str().unwrap().to_string();
+    let _cleanup1 = RemoveThread(inherited_tid);
+    assert_eq!(inherited["workspaceId"], json!(ws_primary_id));
+
+    let overridden = threads_cmd::create_agent_chat(Some(json!({
+        "request": {
+            "agentId": agent_id,
+            "workspaceId": ws_override_id
+        }
+    })));
+    let overridden_tid = overridden["id"].as_str().unwrap().to_string();
+    let _cleanup2 = RemoveThread(overridden_tid);
+    assert_eq!(overridden["workspaceId"], json!(ws_override_id));
+
+    crate::persist::agents()
+        .lock()
+        .unwrap()
+        .retain(|a| a.id != agent_id);
+    crate::persist::workspaces()
+        .lock()
+        .unwrap()
+        .retain(|w| w.id != ws_primary_id && w.id != ws_override_id);
+    let mut ps = crate::persist::paths().lock().unwrap();
+    ps.remove(&ws_primary_id);
+    ps.remove(&ws_override_id);
+    drop(ps);
+    let _ = std::fs::remove_dir_all(&ws_primary_dir);
+    let _ = std::fs::remove_dir_all(&ws_override_dir);
 }

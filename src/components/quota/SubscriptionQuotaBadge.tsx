@@ -64,18 +64,6 @@ export const SubscriptionQuotaBadge: React.FC<SubscriptionQuotaBadgeProps> = ({
     return () => window.removeEventListener(QUOTA_PREFS_CHANGED_EVENT, handler);
   }, []);
 
-  // Handle outside click to close popover
-  useEffect(() => {
-    if (!isOpen) return;
-    const handlePointerDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        // Popover click outside is handled inside SubscriptionQuotaPopover
-      }
-    };
-    window.addEventListener('pointerdown', handlePointerDown);
-    return () => window.removeEventListener('pointerdown', handlePointerDown);
-  }, [isOpen]);
-
   if (!prefs.enabled) {
     return null;
   }

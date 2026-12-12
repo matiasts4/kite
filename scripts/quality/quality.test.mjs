@@ -28,6 +28,14 @@ import {
   extractE2eArtifactDirs,
 } from './verify-gate.mjs';
 import { verifyTemplateBundle } from './verify-template-bundle.mjs';
+import {
+  parseRustBundledSkills,
+  parseRustTemplates,
+  parseRustStarters,
+  parseTsCatalog,
+  auditAgentContracts,
+  checkContractDiff,
+} from './verify-agent-contracts.mjs';
 
 const CONFIG_PATH = path.resolve(import.meta.dirname, 'gate.config.json');
 const GATE_CONFIG = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
@@ -944,7 +952,7 @@ test('verify-gate batches monolith --bin kite-code filters and -p workspace crat
   assert.equal(agentsStages[0].id, 'cargo:kite-code');
   assert.equal(
     agentsStages[0].command,
-    'cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code -- agents agent_mind agent_playbooks routines local_autopilot',
+    'cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code -- --test-threads=1 agents agent_mind agent_playbooks routines local_autopilot',
   );
 
   const mixedPlan = planGateExecution(
@@ -966,7 +974,7 @@ test('verify-gate batches monolith --bin kite-code filters and -p workspace crat
       },
       {
         id: 'cargo:kite-code',
-        command: 'cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code -- chat::',
+        command: 'cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code -- --test-threads=1 chat::',
       },
     ],
   );
@@ -1253,4 +1261,459 @@ test('export-cdn-bundle emits verified CDN catalog, SHA-256 manifest.json, and C
   } finally {
     fs.rmSync(tmpOut, { recursive: true, force: true });
   }
+});
+
+function buildAlignedContractFixtures(overrides = {}) {
+  const skillDesc = overrides.rustSkillDesc ?? 'Enforce clean-room hygiene and safe commit practices.';
+  const fmDesc = overrides.frontmatterDesc ?? skillDesc;
+  const skillBody = overrides.skillBody ?? '1. Run git diff --stat.\n2. Verify zero leaks.';
+  const starterDesc = overrides.starterDesc ?? 'Save a durable preference or project fact across sessions.';
+  const rustBrief = overrides.rustBrief ?? '## Job\nMonitor workspace health safely.\n\n## Deliverable\nConcise pulse report.';
+  const rustPolicies =
+    overrides.rustPolicies ??
+    `("ctx", "allow"), ("memory", "allow"), ("routine", "allow"), ("shell", "deny")`;
+  const rustPosture = overrides.rustPosture ?? 'proactive';
+  const rustDefaultModel = overrides.rustDefaultModel ?? 'None';
+  const rustMemoryBudget = overrides.rustMemoryBudget ?? 2800;
+  const rustReflection = overrides.rustReflection ?? 'auto';
+  const rustMemoryWriteApproval = overrides.rustMemoryWriteApproval ?? false;
+  const rustGlobs = overrides.rustGlobs ?? '"README.md", "AGENTS.md"';
+  const rustCronExpr = overrides.rustCronExpr ?? 'Some("0 9 * * 1-5")';
+  const rustPermissionMode = overrides.rustPermissionMode ?? 'fullAccess';
+  const rustRoutineMode = overrides.rustRoutineMode ?? 'look_around';
+  const rustMissedRunPolicy = overrides.rustMissedRunPolicy ?? 'catch_up_once';
+
+  const rustTemplatesRs = `
+    pub const BUNDLED_SKILLS: &[BundledSkillSpec] = &[
+      BundledSkillSpec {
+        id: "clean-check",
+        name: "Clean Check",
+        description: "${skillDesc}",
+        context_mode: "inline",
+        version: 2,
+        markdown: r#"---
+name: Clean Check
+description: ${fmDesc}
+context_mode: inline
+---
+
+# Clean Check
+
+${skillBody}
+"#,
+      },
+    ];
+
+    pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
+      AgentTemplateSpec {
+        id: "pulse-scout",
+        name: "Pulse Scout",
+        engine: "antigravity",
+        role_badge: "Pulse Lead",
+        category: "proactive",
+        proactive_posture: "${rustPosture}",
+        summary: "Monitors workspace pulse.",
+        watches: "Branches and routines.",
+        does: "Summarizes priorities.",
+        reports: "Priority digest.",
+        brief: "${rustBrief.replace(/\n/g, '\\n')}",
+        soul_template: "## Identity\\nHelpful scout.",
+        bundled_skill_ids: &["clean-check"],
+        suggested_routines: &[
+          SuggestedRoutineSpec {
+            id: "pulse-morning",
+            name: "Morning Pulse",
+            prompt: "Prepare morning pulse.",
+            trigger_type: "cron",
+            interval_seconds: None,
+            cron_expr: ${rustCronExpr},
+            event_kind: None,
+            permission_mode: "${rustPermissionMode}",
+            default_enabled: true,
+            routine_mode: "${rustRoutineMode}",
+            missed_run_policy: "${rustMissedRunPolicy}",
+            background_preset: None,
+            precheck_command: None,
+            precheck_expect: "zero",
+            isolation_mode: None,
+            commit_policy: None,
+            output_actions: &["notify_desktop"],
+          },
+        ],
+        suggested_events: &["on_git_commit"],
+        example_prompts: ["Check workspace pulse.", "List blockers."],
+        needs_setup: None,
+        default_mode: "fullAccess",
+        default_model: ${rustDefaultModel},
+        memory_budget: ${rustMemoryBudget},
+        reflection_mode: "${rustReflection}",
+        memory_write_approval: ${rustMemoryWriteApproval},
+        max_turns_per_run: 12,
+        max_duration_secs: 600,
+        linked_skill_refs: &["workspace:odd-workflow"],
+        tool_policies: &[${rustPolicies}],
+        knowledge_pack_globs: &[${rustGlobs}],
+      },
+    ];
+  `;
+
+  const rustTypesRs = `
+    pub(crate) const STARTERS: &[Starter] = &[
+      Starter {
+        id: "keep-a-memory",
+        title: "Keep a memory",
+        summary: "Save a durable fact.",
+        name: "Keep a memory",
+        description: "${starterDesc}",
+        body: "Write one concise line into agent memory.",
+      },
+    ];
+  `;
+
+  const tsSkillDesc = overrides.tsSkillDesc ?? skillDesc;
+  const tsPosture = overrides.tsPosture ?? rustPosture;
+  const tsDefaultModelProp =
+    overrides.tsDefaultModelProp !== undefined ? overrides.tsDefaultModelProp : '';
+  const tsMemoryBudget = overrides.tsMemoryBudget ?? rustMemoryBudget;
+  const tsReflection = overrides.tsReflection ?? rustReflection;
+  const tsMemoryWriteApprovalProp =
+    overrides.tsMemoryWriteApprovalProp !== undefined ? overrides.tsMemoryWriteApprovalProp : '';
+  const tsPolicies =
+    overrides.tsPolicies ??
+    `ctx: 'allow', memory: 'allow', routine: 'allow', shell: 'deny'`;
+  const tsGlobs = overrides.tsGlobs ?? `'README.md', 'AGENTS.md'`;
+  const tsCronExpr = overrides.tsCronExpr ?? '0 9 * * 1-5';
+  const tsPermissionMode = overrides.tsPermissionMode ?? rustPermissionMode;
+  const tsRoutineMode = overrides.tsRoutineMode ?? rustRoutineMode;
+  const tsMissedRunPolicy = overrides.tsMissedRunPolicy ?? rustMissedRunPolicy;
+
+  const tsCatalogTs = `
+    const SKILL_MAP = {
+      'clean-check': {
+        id: 'clean-check',
+        name: 'Clean Check',
+        description: '${tsSkillDesc}',
+        contextMode: 'inline',
+        defaultEnabled: true,
+      },
+    };
+    function skills(...ids: string[]) {
+      return ids.map((id) => SKILL_MAP[id]).filter(Boolean);
+    }
+    function routine(id: string, name: string, triggerType: string, prompt: string, defaultEnabled = true, overrides: any = {}) {
+      return {
+        id,
+        name,
+        prompt,
+        triggerType,
+        cadence: overrides.cadence ?? { kind: 'cron', expr: '0 9 * * 1-5' },
+        permissionMode: overrides.permissionMode ?? 'readOnly',
+        defaultEnabled,
+        ...(overrides.routineMode !== undefined ? { routineMode: overrides.routineMode } : {}),
+        ...(overrides.missedRunPolicy !== undefined ? { missedRunPolicy: overrides.missedRunPolicy } : {}),
+      };
+    }
+    export const FALLBACK_AGENT_TEMPLATES = [
+      {
+        id: 'pulse-scout',
+        name: 'Pulse Scout',
+        engine: 'antigravity',
+        roleBadge: 'Pulse Lead',
+        category: 'proactive',
+        proactivePosture: '${tsPosture}',
+        summary: 'Monitors workspace pulse.',
+        watches: 'Branches and routines.',
+        does: 'Summarizes priorities.',
+        reports: 'Priority digest.',
+        brief: '## Job\\nMonitor workspace health safely.\\n\\n## Deliverable\\nConcise pulse report.',
+        soulTemplate: '## Identity\\nHelpful scout.',
+        bundledSkills: skills('clean-check'),
+        suggestedRoutines: [
+          routine('pulse-morning', 'Morning Pulse', 'cron', 'Prepare morning pulse.', true, {
+            permissionMode: '${tsPermissionMode}',
+            routineMode: '${tsRoutineMode}',
+            missedRunPolicy: '${tsMissedRunPolicy}',
+            cadence: { kind: 'cron', expr: '${tsCronExpr}' },
+          }),
+        ],
+        suggestedEvents: ['on_git_commit'],
+        examplePrompts: ['Check workspace pulse.', 'List blockers.'],
+        needsSetup: null,
+        defaultMode: 'fullAccess',
+        ${tsDefaultModelProp}
+        memoryBudget: ${tsMemoryBudget},
+        reflectionMode: '${tsReflection}',
+        ${tsMemoryWriteApprovalProp}
+        maxTurnsPerRun: 12,
+        maxDurationSecs: 600,
+        linkedSkillRefs: ['workspace:odd-workflow'],
+        toolPolicies: { ${tsPolicies} },
+        knowledgePackGlobs: [${tsGlobs}],
+      },
+    ];
+  `;
+
+  const tsPresetsTs =
+    overrides.tsPresetsTs ??
+    `
+    import { FALLBACK_AGENT_TEMPLATES } from './agentTemplatesCatalog';
+    export const SPECIALIST_AGENT_PRESETS = [
+      {
+        id: 'backend',
+        name: 'Atlas',
+        roleBadge: 'Backend & Systems',
+        engine: 'codex',
+        summary: 'Rust backend, API/IPC services, state persistence, and concurrency.',
+        brief: 'Own backend modules and API/IPC services cleanly.',
+      },
+    ];
+    export const RECOMMENDED_SPECIALIST_TEMPLATES = FALLBACK_AGENT_TEMPLATES
+      .filter((tpl) => tpl.id === 'pulse-scout')
+      .map((tpl) => ({
+        id: tpl.id,
+        name: tpl.name,
+        roleBadge: tpl.roleBadge,
+        engine: tpl.engine,
+        summary: tpl.summary,
+        brief: tpl.brief,
+      }));
+  `;
+
+  return { rustTemplatesRs, rustTypesRs, tsCatalogTs, tsPresetsTs };
+}
+
+function runSyntheticAudit(overrides = {}) {
+  const fx = buildAlignedContractFixtures(overrides);
+  const rustSkills = parseRustBundledSkills(fx.rustTemplatesRs);
+  const rustTemplates = parseRustTemplates(fx.rustTemplatesRs);
+  const rustStarters = parseRustStarters(fx.rustTypesRs);
+  const tsCatalog = parseTsCatalog(fx.tsCatalogTs);
+  return auditAgentContracts({
+    rustSkills,
+    rustStarters,
+    rustTemplates,
+    tsSkills: tsCatalog.skills,
+    tsTemplates: tsCatalog.templates,
+    agentPresetsSource: fx.tsPresetsTs,
+  });
+}
+
+test('verify-agent-contracts passes on aligned synthetic Rust and TS catalog fixtures', () => {
+  const res = runSyntheticAudit();
+  assert.equal(res.ok, true, `unexpected errors: ${JSON.stringify(res.errors)}`);
+  assert.equal(res.errors.length, 0);
+  assert.equal(res.stats.rustSkills, 1);
+  assert.equal(res.stats.rustStarters, 1);
+  assert.equal(res.stats.rustTemplates, 1);
+  assert.equal(res.stats.tsSkills, 1);
+  assert.equal(res.stats.tsTemplates, 1);
+
+  // Also check explicit null vs omitted undefined defaultModel & false memoryWriteApproval normalize cleanly
+  const explicitNullRes = runSyntheticAudit({
+    tsDefaultModelProp: 'defaultModel: null,',
+    tsMemoryWriteApprovalProp: 'memoryWriteApproval: false,',
+  });
+  assert.equal(explicitNullRes.ok, true);
+});
+
+test('verify-agent-contracts rejects >80-char descriptions, frontmatter mismatch, and password=/secret= redaction hazards', () => {
+  const longSkill = runSyntheticAudit({
+    rustSkillDesc: 'X'.repeat(81),
+    tsSkillDesc: 'X'.repeat(81),
+  });
+  assert.equal(longSkill.ok, false);
+  assert.ok(longSkill.errors.some((e) => e.code === 'skill-description-too-long'));
+
+  const longStarter = runSyntheticAudit({
+    starterDesc: 'Y'.repeat(81),
+  });
+  assert.equal(longStarter.ok, false);
+  assert.ok(longStarter.errors.some((e) => e.code === 'starter-description-too-long'));
+
+  const fmMismatch = runSyntheticAudit({
+    frontmatterDesc: 'Different frontmatter description.',
+  });
+  assert.equal(fmMismatch.ok, false);
+  assert.ok(fmMismatch.errors.some((e) => e.code === 'skill-frontmatter-description-mismatch'));
+
+  for (const literal of ['password=demo123', 'api_key=abc123', 'secret: "xyz"', 'token=tok_val']) {
+    const hazardRes = runSyntheticAudit({
+      skillBody: `1. Scan diffs for ${literal} leaks.`,
+    });
+    assert.equal(hazardRes.ok, false, `expected '${literal}' to trigger redaction error`);
+    assert.ok(
+      hazardRes.errors.some((e) => e.code === 'skill-secret-redaction-hazard'),
+      `missing skill-secret-redaction-hazard for '${literal}'`,
+    );
+  }
+});
+
+test('verify-agent-contracts rejects hardcoded ## Autonomy in brief, missing memory/routine policies, and agentPresets leaks', () => {
+  const autonomyRes = runSyntheticAudit({
+    rustBrief: '## Job\nDo work.\n\n## Autonomy\nmaxTurnsPerRun: 12 | shell: deny',
+  });
+  assert.equal(autonomyRes.ok, false);
+  assert.ok(autonomyRes.errors.some((e) => e.code === 'template-hardcoded-autonomy-in-brief'));
+
+  const missingPolicies = runSyntheticAudit({
+    rustPolicies: `("ctx", "allow"), ("shell", "deny")`,
+    tsPolicies: `ctx: 'allow', shell: 'deny'`,
+  });
+  assert.equal(missingPolicies.ok, false);
+  assert.equal(
+    missingPolicies.errors.filter((e) => e.code === 'template-missing-tool-policy').length,
+    2,
+  );
+
+  const badPresets = runSyntheticAudit({
+    tsPresetsTs: `
+      export const SPECIALIST_AGENT_PRESETS = [
+        { id: 'backend', name: 'Atlas', roleBadge: 'Backend', engine: 'codex', summary: 'Rust and Tauri IPC commands.', brief: 'Own Tauri IPC commands.' }
+      ];
+      export const RECOMMENDED_SPECIALIST_TEMPLATES = [
+        { id: 'ship-guard', name: 'Ship Guard', roleBadge: 'Release', engine: 'antigravity', summary: 'Gate', brief: 'Stale hardcoded brief.' }
+      ];
+    `,
+  });
+  assert.equal(badPresets.ok, false);
+  assert.ok(badPresets.errors.some((e) => e.code === 'preset-kite-coupled-copy'));
+  assert.ok(badPresets.errors.some((e) => e.code === 'preset-hardcoded-brief'));
+  assert.ok(badPresets.errors.some((e) => e.code === 'preset-not-derived-from-catalog'));
+});
+
+test('verify-agent-contracts detects Rust vs TS routine cadence, posture, model, approval, and skill-description mismatches', () => {
+  const cadenceMismatch = runSyntheticAudit({ tsCronExpr: '0 18 * * 1-5' });
+  assert.equal(cadenceMismatch.ok, false);
+  assert.ok(cadenceMismatch.errors.some((e) => e.code === 'routine-cadence-mismatch'));
+
+  const routinePolicyMismatch = runSyntheticAudit({
+    tsPermissionMode: 'readOnly',
+    tsRoutineMode: 'standard',
+    tsMissedRunPolicy: 'skip',
+  });
+  assert.equal(routinePolicyMismatch.ok, false);
+  assert.equal(
+    routinePolicyMismatch.errors.filter((e) => e.code === 'routine-field-mismatch').length,
+    3,
+  );
+
+  const templateFieldMismatch = runSyntheticAudit({
+    tsPosture: 'on_demand',
+    tsDefaultModelProp: "defaultModel: 'gemini-4-neon',",
+    tsMemoryBudget: 3200,
+    tsReflection: 'ask',
+    tsMemoryWriteApprovalProp: 'memoryWriteApproval: true,',
+    tsGlobs: "'AGENTS.md'",
+    tsSkillDesc: 'Different TS skill description.',
+  });
+  assert.equal(templateFieldMismatch.ok, false);
+  assert.ok(templateFieldMismatch.errors.some((e) => e.code === 'skill-description-mismatch'));
+  assert.ok(
+    templateFieldMismatch.errors.some(
+      (e) => e.code === 'template-field-mismatch' && e.message.includes('proactivePosture'),
+    ),
+  );
+  assert.ok(
+    templateFieldMismatch.errors.some(
+      (e) => e.code === 'template-field-mismatch' && e.message.includes('defaultModel'),
+    ),
+  );
+  assert.ok(
+    templateFieldMismatch.errors.some(
+      (e) => e.code === 'template-field-mismatch' && e.message.includes('memoryBudget'),
+    ),
+  );
+  assert.ok(
+    templateFieldMismatch.errors.some(
+      (e) => e.code === 'template-field-mismatch' && e.message.includes('reflectionMode'),
+    ),
+  );
+  assert.ok(
+    templateFieldMismatch.errors.some(
+      (e) => e.code === 'template-field-mismatch' && e.message.includes('memoryWriteApproval'),
+    ),
+  );
+  assert.ok(
+    templateFieldMismatch.errors.some((e) => e.code === 'template-knowledge-packs-mismatch'),
+  );
+});
+
+test('verify-agent-contracts checkContractDiff warns or fails unless templates/reconcile, ODD Agent Impact, or kite-contract-ok is present', () => {
+  assert.equal(checkContractDiff(['src/components/views/chat/Chat.tsx']).triggered, false);
+
+  const unackWarn = checkContractDiff(['src-tauri/src/routines.rs'], {
+    fileContents: { 'src-tauri/src/routines.rs': 'pub fn run() {}' },
+  });
+  assert.equal(unackWarn.triggered, true);
+  assert.equal(unackWarn.acknowledged, false);
+  assert.equal(unackWarn.warnings.length, 1);
+  assert.equal(unackWarn.errors.length, 0);
+
+  const unackStrict = checkContractDiff(['src-tauri/src/dispatch/mcp.rs'], {
+    fileContents: { 'src-tauri/src/dispatch/mcp.rs': 'pub fn call() {}' },
+    strict: true,
+  });
+  assert.equal(unackStrict.acknowledged, false);
+  assert.equal(unackStrict.warnings.length, 0);
+  assert.equal(unackStrict.errors.length, 1);
+
+  const ackByTemplates = checkContractDiff([
+    'src-tauri/src/agent_mind/memory.rs',
+    'src-tauri/src/agent_templates.rs',
+  ]);
+  assert.equal(ackByTemplates.acknowledged, true);
+  assert.equal(ackByTemplates.warnings.length, 0);
+
+  const ackByReconcile = checkContractDiff([
+    'src-tauri/src/estop.rs',
+    'src-tauri/src/agent_reconcile.rs',
+  ]);
+  assert.equal(ackByReconcile.acknowledged, true);
+
+  const ackByOdd = checkContractDiff(
+    ['src-tauri/src/routines.rs', 'odd/tasks/routine-patch.md'],
+    {
+      fileContents: {
+        'odd/tasks/routine-patch.md': '# Routine Patch\nAgent Impact: none — internal timer jitter tweak only.\n',
+      },
+      strict: true,
+    },
+  );
+  assert.equal(ackByOdd.acknowledged, true);
+  assert.equal(ackByOdd.errors.length, 0);
+
+  const ackByEscape = checkContractDiff(['src-tauri/src/estop.rs'], {
+    fileContents: {
+      'src-tauri/src/estop.rs': '// kite-contract-ok: internal mutex cleanup\npub fn check() {}\n',
+    },
+    strict: true,
+  });
+  assert.equal(ackByEscape.acknowledged, true);
+  assert.equal(ackByEscape.errors.length, 0);
+});
+
+test('verify-gate schedules agent-contracts stage for agent/routine/dispatch changes and full profile only', () => {
+  const unrelatedPlan = planGateExecution(
+    GATE_CONFIG,
+    ['src/components/views/chat/ChatComposer.tsx'],
+    { tier: 'micro' },
+  );
+  assert.ok(unrelatedPlan.stages.includes('agent-contracts'));
+  assert.equal(unrelatedPlan.hasAgentContractChanges, false);
+  assert.equal(unrelatedPlan.shouldRunAgentContracts, false);
+
+  const routinePlan = planGateExecution(
+    GATE_CONFIG,
+    ['src-tauri/src/routines.rs'],
+    { tier: 'micro' },
+  );
+  assert.equal(routinePlan.hasAgentContractChanges, true);
+  assert.equal(routinePlan.shouldRunAgentContracts, true);
+
+  const fullPlan = planGateExecution(
+    GATE_CONFIG,
+    ['src/components/views/chat/ChatComposer.tsx'],
+    { profile: 'full' },
+  );
+  assert.equal(fullPlan.shouldRunAgentContracts, true);
 });

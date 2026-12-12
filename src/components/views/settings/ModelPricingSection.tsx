@@ -16,15 +16,22 @@ const DEFAULT_MODEL_PRESETS = [
   'default',
 ] as const;
 
+export type ModelPricingRowWithCache = ModelPricingRowView & {
+  cacheWrite5mUsdPer1m?: number;
+  cacheWrite1hUsdPer1m?: number;
+};
+
 export interface ModelPricingSectionProps {
-  initialPricing?: ModelPricingRowView[];
-  loadPricing?: () => Promise<{ pricing?: ModelPricingRowView[] }>;
+  initialPricing?: ModelPricingRowWithCache[];
+  loadPricing?: () => Promise<{ pricing?: ModelPricingRowWithCache[] }>;
   onSaveModelPricing?: (input: {
     modelPattern: string;
     inputUsdPer1m: number;
     cachedInputUsdPer1m: number;
     outputUsdPer1m: number;
     imageTokensPerShot: number;
+    cacheWrite5mUsdPer1m?: number;
+    cacheWrite1hUsdPer1m?: number;
   }) => Promise<{ ok: boolean; error?: string }>;
 }
 
@@ -40,7 +47,7 @@ export const ModelPricingSection: React.FC<ModelPricingSectionProps> = ({
   onSaveModelPricing = saveModelPricing,
 }) => {
   const { t } = useMessages(settingsRuntimeMessages);
-  const [pricingRows, setPricingRows] = useState<ModelPricingRowView[]>(
+  const [pricingRows, setPricingRows] = useState<ModelPricingRowWithCache[]>(
     () => initialPricing ?? []
   );
 
@@ -70,10 +77,20 @@ export const ModelPricingSection: React.FC<ModelPricingSectionProps> = ({
   const [imageTokens, setImageTokens] = useState<string>(() =>
     initialPricing?.[0] ? String(initialPricing[0].imageTokensPerShot) : '800'
   );
+  const [cacheWrite5mUsd, setCacheWrite5mUsd] = useState<string>(() =>
+    initialPricing?.[0]?.cacheWrite5mUsdPer1m !== undefined
+      ? String(initialPricing[0].cacheWrite5mUsdPer1m)
+      : '0'
+  );
+  const [cacheWrite1hUsd, setCacheWrite1hUsd] = useState<string>(() =>
+    initialPricing?.[0]?.cacheWrite1hUsdPer1m !== undefined
+      ? String(initialPricing[0].cacheWrite1hUsdPer1m)
+      : '0'
+  );
   const [saving, setSaving] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<PricingStatusState>(null);
 
-  const loadPatternIntoForm = (pattern: string, rows: ModelPricingRowView[]) => {
+  const loadPatternIntoForm = (pattern: string, rows: ModelPricingRowWithCache[]) => {
     const lower = pattern.trim().toLowerCase();
     const matched =
       rows.find((r) => r.modelPattern.toLowerCase() === lower) ??
@@ -86,6 +103,8 @@ export const ModelPricingSection: React.FC<ModelPricingSectionProps> = ({
       setCachedUsd(String(matched.cachedInputUsdPer1m));
       setOutputUsd(String(matched.outputUsdPer1m));
       setImageTokens(String(matched.imageTokensPerShot));
+      setCacheWrite5mUsd(String(matched.cacheWrite5mUsdPer1m ?? 0));
+      setCacheWrite1hUsd(String(matched.cacheWrite1hUsdPer1m ?? 0));
     }
   };
 
@@ -117,6 +136,8 @@ export const ModelPricingSection: React.FC<ModelPricingSectionProps> = ({
     const parsedCached = Number(cachedUsd);
     const parsedOutput = Number(outputUsd);
     const parsedImage = Math.round(Number(imageTokens));
+    const parsedCacheWrite5m = Number(cacheWrite5mUsd === '' ? '0' : cacheWrite5mUsd);
+    const parsedCacheWrite1h = Number(cacheWrite1hUsd === '' ? '0' : cacheWrite1hUsd);
 
     if (
       !cleanPattern ||
@@ -127,7 +148,11 @@ export const ModelPricingSection: React.FC<ModelPricingSectionProps> = ({
       !Number.isFinite(parsedOutput) ||
       parsedOutput < 0 ||
       !Number.isFinite(parsedImage) ||
-      parsedImage < 0
+      parsedImage < 0 ||
+      !Number.isFinite(parsedCacheWrite5m) ||
+      parsedCacheWrite5m < 0 ||
+      !Number.isFinite(parsedCacheWrite1h) ||
+      parsedCacheWrite1h < 0
     ) {
       setStatusMessage({ kind: 'validation' });
       return;
@@ -142,18 +167,22 @@ export const ModelPricingSection: React.FC<ModelPricingSectionProps> = ({
         cachedInputUsdPer1m: parsedCached,
         outputUsdPer1m: parsedOutput,
         imageTokensPerShot: parsedImage,
+        cacheWrite5mUsdPer1m: parsedCacheWrite5m,
+        cacheWrite1hUsdPer1m: parsedCacheWrite1h,
       });
       if (!res?.ok) {
         setStatusMessage({ kind: 'saveError', custom: res?.error });
         return;
       }
       setPricingRows((prev) => {
-        const nextRow: ModelPricingRowView = {
+        const nextRow: ModelPricingRowWithCache = {
           modelPattern: cleanPattern,
           inputUsdPer1m: parsedInput,
           cachedInputUsdPer1m: parsedCached,
           outputUsdPer1m: parsedOutput,
           imageTokensPerShot: parsedImage,
+          cacheWrite5mUsdPer1m: parsedCacheWrite5m,
+          cacheWrite1hUsdPer1m: parsedCacheWrite1h,
           updatedAt: Date.now(),
         };
         const idx = prev.findIndex(
@@ -276,6 +305,30 @@ export const ModelPricingSection: React.FC<ModelPricingSectionProps> = ({
                 data-testid="settings-pricing-output-usd"
                 value={outputUsd}
                 onChange={(e) => setOutputUsd(e.target.value)}
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs text-[var(--text-secondary)]">
+              <span>{t('modelPricingCacheWrite5mLabel')}</span>
+              <input
+                type="number"
+                min={0}
+                step={0.01}
+                className="ui-field"
+                data-testid="settings-pricing-cache-write-5m"
+                value={cacheWrite5mUsd}
+                onChange={(e) => setCacheWrite5mUsd(e.target.value)}
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs text-[var(--text-secondary)]">
+              <span>{t('modelPricingCacheWrite1hLabel')}</span>
+              <input
+                type="number"
+                min={0}
+                step={0.01}
+                className="ui-field"
+                data-testid="settings-pricing-cache-write-1h"
+                value={cacheWrite1hUsd}
+                onChange={(e) => setCacheWrite1hUsd(e.target.value)}
               />
             </label>
           </div>

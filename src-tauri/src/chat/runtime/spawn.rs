@@ -863,6 +863,56 @@ pub fn watch_agent_turn_lifecycle(
     }
 }
 
+pub(crate) fn is_autonomous_or_background_spawn(
+    thread: &Value,
+    run_routine_id: Option<&str>,
+) -> bool {
+    if run_routine_id.map(str::trim).is_some_and(|s| !s.is_empty()) {
+        return true;
+    }
+    if thread.get("startedByAgent").and_then(Value::as_bool) == Some(true)
+        || thread.get("sideChat").and_then(Value::as_bool) == Some(true)
+        || thread.get("ephemeral").and_then(Value::as_bool) == Some(true)
+        || thread.get("titleOrigin").and_then(Value::as_str) == Some("routine")
+    {
+        return true;
+    }
+    [
+        "routineId",
+        "campaignId",
+        "parentThreadId",
+        "swarmParentThreadId",
+        "subagentRole",
+        "swarmMemberName",
+        "swarmId",
+    ]
+    .iter()
+    .any(|field| {
+        thread
+            .get(*field)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+    })
+}
+
+pub fn check_autonomous_spawn_estop_guard(
+    thread: &Value,
+    run_routine_id: Option<&str>,
+) -> Result<(), String> {
+    if crate::estop::is_estop_active() && is_autonomous_or_background_spawn(thread, run_routine_id)
+    {
+        let reason = crate::estop::get_estop_status_snapshot()
+            .reason
+            .map(|r| format!(" ({r})"))
+            .unwrap_or_default();
+        return Err(format!(
+            "Global E-STOP is active{reason}; autonomous spawn declined."
+        ));
+    }
+    Ok(())
+}
+
 pub fn launch_provider(
     thread_id: String,
     run_id: String,
@@ -870,6 +920,15 @@ pub fn launch_provider(
     prompt: &str,
     binding: Option<&SendBinding>,
 ) {
+    let run_routine_id = live_turns()
+        .lock()
+        .ok()
+        .and_then(|live| live.runs.get(&run_id).and_then(|r| r.routine_id.clone()));
+    if let Err(err) = check_autonomous_spawn_estop_guard(thread, run_routine_id.as_deref()) {
+        emit_notice_item(&thread_id, &run_id, &err);
+        finish_run(&run_id, false, false, &err);
+        return;
+    }
     if cfg!(test) {
         let _ = (thread_id, run_id, thread, prompt, binding);
         return;
@@ -947,6 +1006,13 @@ pub fn launch_provider(
         live.runs.get(&run_id).map(|run| run.assistant_id.clone()).unwrap_or_else(|| "aassistant".into())
     };
     std::thread::spawn(move || {
+        if let Err(err) =
+            check_autonomous_spawn_estop_guard(&thread_clone, run_routine_id.as_deref())
+        {
+            emit_notice_item(&thread_id, &run_id, &err);
+            finish_run(&run_id, false, false, &err);
+            return;
+        }
         let verified_endpoints = match verified_endpoints_for(
             binding.as_ref().and_then(|value| value.connection_id.as_deref()),
         ) {
@@ -1005,14 +1071,18 @@ pub fn launch_provider(
             };
             fingerprint_for_agent_in_workspace(aid, agent_profile.as_ref(), attached_cwd)
         });
-        let base_instructions = recipe
-            .as_ref()
-            .map(|r| r.compile_instructions())
-            .or_else(|| {
-                profile_id
-                    .as_deref()
-                    .map(crate::agent_mind::memory::compile_agent_instructions)
-            });
+        let (base_instructions, envelope_volatile) = if let Some(ref r) = recipe {
+            let env = r.compile_envelope();
+            let vol = (!env.volatile_suffix.trim().is_empty()).then_some(env.volatile_suffix);
+            (Some(env.stable_prefix), vol)
+        } else if let Some(aid) = profile_id.as_deref() {
+            let root = crate::agent_mind::agents_root();
+            let env = crate::agent_mind::memory::compile_agent_envelope(&root, aid);
+            let vol = (!env.volatile_suffix.trim().is_empty()).then_some(env.volatile_suffix);
+            (Some(env.stable_prefix), vol)
+        } else {
+            (None, None)
+        };
         let plugin_ctx = if should_use_slim_plugin_context(&thread_clone, &provider) {
             crate::plugin_runtime::context::build_slim_worker_plugin_context_for_workspace(
                 Some(&cwd),
@@ -1029,18 +1099,21 @@ pub fn launch_provider(
             is_attached_workspace,
             &disabled_plugin_ids,
         );
-        let shared_project_memory =
-            if should_inject_shared_project_memory(is_attached_workspace, &disabled_plugin_ids) {
-                crate::chat::recipe::render_shared_project_memory_block(&cwd, 1000)
-            } else {
-                None
-            };
+        // Agent threads already include pull-first Shared Project Memory inside `stable_prefix`.
+        let shared_project_memory = if profile_id.is_none()
+            && should_inject_shared_project_memory(is_attached_workspace, &disabled_plugin_ids)
+        {
+            crate::chat::recipe::render_shared_project_memory_block(&cwd, 800)
+        } else {
+            None
+        };
         let compiled_instructions = merge_instructions_with_plugin_context(
-            merge_instructions_with_plugin_context(
-                merge_instructions_with_plugin_context(base_instructions, plugin_ctx),
-                turn0_snapshot,
-            ),
+            merge_instructions_with_plugin_context(base_instructions, plugin_ctx),
             shared_project_memory,
+        );
+        let turn_volatile_prefix = merge_instructions_with_plugin_context(
+            envelope_volatile,
+            turn0_snapshot,
         );
 
         let autonomy_cfg = profile_id
@@ -1090,13 +1163,19 @@ pub fn launch_provider(
                 .map(|r| r.is_warm() || r.resume_handle.is_some())
                 .unwrap_or(false)
         };
+        let attach_volatile_context = |body: String| -> String {
+            match turn_volatile_prefix.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(vol) => format!("{vol}\n\n{body}"),
+                None => body,
+            }
+        };
         let effective_prompt = if follow_up_uses_delta_only(
             provider_session_id.as_deref(),
             is_session_warm_or_has_handle,
         ) {
             prompt.clone()
         } else {
-            assemble_thread_context(&thread_clone, &prompt)
+            attach_volatile_context(assemble_thread_context(&thread_clone, &prompt))
         };
 
         let build_for_candidate = |cand_provider: &str, is_primary: bool| -> Result<SpawnPlan, String> {
@@ -1277,15 +1356,17 @@ pub fn launch_provider(
                             &prompt,
                         );
                         let resumed_prompt = if first_session {
+                            let with_vol = attach_volatile_context(prompt.clone());
                             if let Some(ref inst) = compiled_instructions {
-                                format_instruction_envelope(inst, &prompt)
+                                format_instruction_envelope(inst, &with_vol)
                             } else {
-                                prompt.clone()
+                                with_vol
                             }
                         } else {
                             prompt.clone()
                         };
-                        let cold_base_prompt = assemble_thread_context(&thread_clone, &prompt);
+                        let cold_base_prompt =
+                            attach_volatile_context(assemble_thread_context(&thread_clone, &prompt));
                         let cold_prompt = if let Some(ref inst) = compiled_instructions {
                             format_instruction_envelope(inst, &cold_base_prompt)
                         } else {
@@ -3246,5 +3327,55 @@ mod tests {
         } else {
             std::env::remove_var("KITE_CTX_DISABLED");
         }
+    }
+
+    #[test]
+    fn estop_blocks_autonomous_routine_subagent_and_campaign_spawns_only() {
+        let _estop_guard = crate::estop::EstopTestGuard::acquire();
+        let _ = crate::estop::resume_estop_inner();
+
+        let interactive_thread = serde_json::json!({
+            "id": "th-interactive-1",
+            "startedByAgent": false,
+            "sideChat": false,
+            "ephemeral": false,
+        });
+        let subagent_thread = serde_json::json!({
+            "id": "th-subagent-1",
+            "startedByAgent": true,
+            "subagentRole": "tracker",
+            "parentThreadId": "th-parent-1",
+        });
+        let routine_thread = serde_json::json!({
+            "id": "th-routine-1",
+            "routineId": "routine-42",
+        });
+        let campaign_thread = serde_json::json!({
+            "id": "th-campaign-1",
+        });
+
+        assert!(check_autonomous_spawn_estop_guard(&subagent_thread, None).is_ok());
+        assert!(check_autonomous_spawn_estop_guard(&routine_thread, Some("routine-42")).is_ok());
+
+        let _ = crate::estop::activate_estop_inner(
+            Some("Operator halt".to_string()),
+            Some("test".to_string()),
+        );
+
+        assert!(check_autonomous_spawn_estop_guard(&interactive_thread, None).is_ok());
+        let sub_err = check_autonomous_spawn_estop_guard(&subagent_thread, None)
+            .expect_err("subagent spawn must be blocked by E-STOP");
+        assert!(sub_err.contains("Global E-STOP is active"));
+
+        let routine_err = check_autonomous_spawn_estop_guard(&routine_thread, Some("routine-42"))
+            .expect_err("routine spawn must be blocked by E-STOP");
+        assert!(routine_err.contains("Global E-STOP is active"));
+
+        let campaign_err = check_autonomous_spawn_estop_guard(&campaign_thread, Some("camp-99"))
+            .expect_err("campaign spawn must be blocked by E-STOP");
+        assert!(campaign_err.contains("Global E-STOP is active"));
+
+        let _ = crate::estop::resume_estop_inner();
+        assert!(check_autonomous_spawn_estop_guard(&subagent_thread, None).is_ok());
     }
 }

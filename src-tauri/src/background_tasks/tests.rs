@@ -289,7 +289,7 @@ fn on_all_batch_barrier_holds_until_all_settle_and_wakes_immediately_on_waiting_
 }
 
 #[test]
-fn list_tasks_merges_and_dedups_subagents_plus_unwatch_and_clear_completed() {
+fn list_tasks_excludes_subagents_and_supports_unwatch_and_clear_completed() {
     let temp = TempDbGuard::new("list-unwatch-clear");
     let owner = format!("owner-{}", uuid::Uuid::new_v4().simple());
     let _guard = TestWakeupGuard::for_owner(&owner);
@@ -319,17 +319,34 @@ fn list_tasks_merges_and_dedups_subagents_plus_unwatch_and_clear_completed() {
     .unwrap();
     on_terminal_exited_at(&temp.db_path, "term-done", 0);
 
+    // Direct subagent watch registration must be rejected: subagents are not background tasks.
+    let sub_watch_err = register_watch_at(
+        &temp.db_path,
+        &owner,
+        "subagent",
+        "sub_rejected",
+        "Subagent",
+        false,
+        Some("on_each"),
+        None,
+    )
+    .expect_err("subagent watch must be rejected");
+    assert!(sub_watch_err.contains("not background tasks"));
+
+    // Legacy persisted subagent row in SQLite must never leak into owner or global listings.
+    {
+        let conn = open_db_at(&temp.db_path).expect("open db");
+        conn.execute(
+            "INSERT INTO background_tasks (
+                id, owner_thread_id, target_kind, target_id, title, status, outlive,
+                wake_policy, started_at_unix_ms, updated_at_unix_ms
+            ) VALUES ('legacy-sub', ?1, 'subagent', 'sub-legacy-1', 'Legacy Subagent', 'running', 0, 'on_each', ?2, ?2)",
+            params![owner, now],
+        )
+        .unwrap();
+    }
+
     let subagent_runs = vec![
-        // Already represented in background_tasks by childThreadId -> must NOT duplicate.
-        json!({
-            "subagentId": "sub_dup",
-            "childThreadId": "child-represented",
-            "role": "Duplicate",
-            "status": "running",
-            "startedAtUnixMs": now,
-            "updatedAtUnixMs": now
-        }),
-        // Active unrepresented subagent -> must appear with target_kind="subagent", outlive=false.
         json!({
             "subagentId": "sub_live",
             "childThreadId": "child-sub-2",
@@ -339,30 +356,40 @@ fn list_tasks_merges_and_dedups_subagents_plus_unwatch_and_clear_completed() {
             "startedAtUnixMs": now,
             "updatedAtUnixMs": now
         }),
-        // Finished subagent older than 30 minutes -> must be filtered out.
         json!({
-            "subagentId": "sub_stale",
-            "childThreadId": "child-stale",
-            "role": "Stale",
+            "subagentId": "sub_done",
+            "childThreadId": "child-done",
+            "role": "Finished Subagent",
             "status": "completed",
-            "startedAtUnixMs": now - 3_600_000,
-            "updatedAtUnixMs": now - 3_600_000,
-            "completedAtUnixMs": now - 3_600_000
+            "startedAtUnixMs": now - 5_000,
+            "updatedAtUnixMs": now - 1_000,
+            "completedAtUnixMs": now - 1_000
         }),
     ];
 
     let listed = list_tasks_for_owner_with_runs_at(&temp.db_path, &owner, Some(&subagent_runs));
-    assert_eq!(listed["activeCount"], 2);
+    assert_eq!(listed["activeCount"], 1);
     assert_eq!(listed["waitingCount"], 0);
     let tasks = listed["tasks"].as_array().unwrap();
-    assert_eq!(tasks.len(), 3);
-    let sub_entry = tasks
-        .iter()
-        .find(|t| t["subagentId"] == "sub_live")
-        .expect("synthesized subagent entry");
-    assert_eq!(sub_entry["targetKind"], "subagent");
-    assert_eq!(sub_entry["status"], "running");
-    assert_eq!(sub_entry["outlive"], false);
+    assert_eq!(tasks.len(), 2);
+    assert!(
+        tasks.iter().all(|t| t["targetKind"] != "subagent"),
+        "subagents must never appear in background task listings: {tasks:?}"
+    );
+    assert!(
+        read_task_detail_at(&temp.db_path, "legacy-sub", Some(&owner), 1000).is_err(),
+        "legacy subagent row must not be readable as a background task"
+    );
+
+    let global = list_all_tasks_at(&temp.db_path, 50);
+    assert!(
+        global["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["targetKind"] != "subagent"),
+        "list_all_tasks must exclude legacy subagent rows"
+    );
 
     // Unwatch removes watched_child without stopping it.
     assert!(unwatch_task_at(&temp.db_path, &watched_child.id, Some(&owner)).unwrap());
@@ -372,7 +399,7 @@ fn list_tasks_merges_and_dedups_subagents_plus_unwatch_and_clear_completed() {
     let cleared = clear_completed_tasks_at(&temp.db_path, &owner).unwrap();
     assert_eq!(cleared, 1);
 
-    let after = list_tasks_for_owner_at(&temp.db_path, &owner, false);
+    let after = list_tasks_for_owner_at(&temp.db_path, &owner, true);
     assert_eq!(after["tasks"].as_array().unwrap().len(), 0);
     assert!(read_task_detail_at(&temp.db_path, &watched_done.id, Some(&owner), 1000).is_err());
 }
@@ -524,13 +551,26 @@ fn reconcile_on_startup_and_terminal_exit_hook() {
                 wake_policy, started_at_unix_ms, updated_at_unix_ms
             ) VALUES
                 ('orphan-proc', ?1, 'process', 'orphan-proc', 'Orphan Proc', 'running', 1, 'on_each', ?2, ?2),
-                ('orphan-term', ?1, 'terminal', 'term-1', 'Orphan Term', 'waiting', 1, 'on_each', ?2, ?2)",
+                ('orphan-term', ?1, 'terminal', 'term-1', 'Orphan Term', 'waiting', 1, 'on_each', ?2, ?2),
+                ('orphan-sub', ?1, 'subagent', 'sub-1', 'Orphan Subagent', 'running', 0, 'on_each', ?2, ?2)",
             params![owner, now],
         )
         .unwrap();
     }
 
     reconcile_on_startup_at(&temp.db_path);
+
+    {
+        let conn = open_db_at(&temp.db_path).expect("open db");
+        let sub_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM background_tasks WHERE target_kind = 'subagent'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(sub_rows, 0, "startup reconcile must purge legacy subagent rows");
+    }
 
     let proc_detail = read_task_detail_at(&temp.db_path, "orphan-proc", Some(&owner), 1000).unwrap();
     assert_eq!(proc_detail["task"]["status"], "stopped");
@@ -568,4 +608,229 @@ fn reconcile_on_startup_and_terminal_exit_hook() {
     assert_eq!(wakeups.len(), 1);
     assert_eq!(wakeups[0].from_addr, "session:live-term-42");
     assert!(wakeups[0].body.contains("Exit code: 2"));
+}
+
+#[test]
+fn on_all_barrier_holds_while_sibling_is_waiting_and_fires_once_unblocked_and_done() {
+    let temp = TempDbGuard::new("on-all-waiting-barrier");
+    let owner = format!("owner-{}", uuid::Uuid::new_v4().simple());
+    let guard = TestWakeupGuard::for_owner(&owner);
+
+    let t_wait = register_watch_at(
+        &temp.db_path,
+        &owner,
+        "thread",
+        "wait-sib-1",
+        "Blocked Worker",
+        true,
+        Some("on_all"),
+        Some("wave-wait"),
+    )
+    .unwrap();
+    let t_done = register_watch_at(
+        &temp.db_path,
+        &owner,
+        "thread",
+        "wait-sib-2",
+        "Fast Worker",
+        true,
+        Some("on_all"),
+        Some("wave-wait"),
+    )
+    .unwrap();
+
+    // Sibling 1 enters waiting (Blocked on approval) -> immediate single waiting notice.
+    on_thread_presence_changed_at(
+        &temp.db_path,
+        "wait-sib-1",
+        PresenceState::Blocked,
+        Some("Needs tool approval"),
+    );
+    let waiting_notices = guard.take();
+    assert_eq!(waiting_notices.len(), 1);
+    assert_eq!(waiting_notices[0].task_ids, vec![t_wait.id.clone()]);
+
+    // Sibling 2 completes while sibling 1 is still `waiting` -> on_all batch barrier MUST hold!
+    on_thread_presence_changed_at(
+        &temp.db_path,
+        "wait-sib-2",
+        PresenceState::Done,
+        Some("Fast worker done"),
+    );
+    assert!(
+        guard.take().is_empty(),
+        "on_all barrier must hold while sibling is waiting"
+    );
+
+    let done_mid = read_task_detail_at(&temp.db_path, &t_done.id, Some(&owner), 1000).unwrap();
+    assert_eq!(done_mid["task"]["status"], "done");
+    assert!(
+        done_mid["task"]["lastNotifiedStatus"].is_null(),
+        "waiting sibling must prevent batch marking done sibling as notified"
+    );
+
+    // Sibling 1 is approved -> Working -> Done -> consolidated batch digest fires once.
+    on_thread_presence_changed_at(&temp.db_path, "wait-sib-1", PresenceState::Working, None);
+    assert!(guard.take().is_empty());
+
+    on_thread_presence_changed_at(
+        &temp.db_path,
+        "wait-sib-1",
+        PresenceState::Done,
+        Some("Blocked worker done"),
+    );
+    let batch = guard.take();
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0].from_addr, "batch:wave-wait");
+    assert_eq!(batch[0].task_ids, vec![t_wait.id, t_done.id]);
+    assert!(batch[0].body.contains("Blocked worker done"));
+    assert!(batch[0].body.contains("Fast worker done"));
+}
+
+#[test]
+fn register_watch_on_already_settled_or_waiting_target_wakes_owner_without_duplicates() {
+    let temp = TempDbGuard::new("fast-settle-watch");
+    let owner = format!("owner-{}", uuid::Uuid::new_v4().simple());
+    let guard = TestWakeupGuard::for_owner(&owner);
+
+    // Target already settled before register_watch commits.
+    let settled = register_watch_with_presence_at(
+        &temp.db_path,
+        &owner,
+        "thread",
+        "fast-done-thread",
+        "Fast Worker",
+        true,
+        Some("on_each"),
+        None,
+        Some(PresenceState::Done),
+    )
+    .expect("register watch on settled thread");
+    assert_eq!(settled.status, "done");
+
+    let first_wakeups = guard.take();
+    assert_eq!(first_wakeups.len(), 1);
+    assert_eq!(first_wakeups[0].from_addr, "thread:fast-done-thread");
+    assert_eq!(first_wakeups[0].task_ids, vec![settled.id.clone()]);
+
+    // Re-registering watch on the same already-notified settled thread must not duplicate wakeup.
+    let _again = register_watch_with_presence_at(
+        &temp.db_path,
+        &owner,
+        "thread",
+        "fast-done-thread",
+        "Fast Worker",
+        true,
+        Some("on_each"),
+        None,
+        Some(PresenceState::Done),
+    )
+    .unwrap();
+    assert!(guard.take().is_empty());
+
+    // Target already blocked waiting on approval at watch registration also wakes owner.
+    let blocked = register_watch_with_presence_at(
+        &temp.db_path,
+        &owner,
+        "teammate",
+        "fast-waiting-thread",
+        "Waiting Teammate",
+        true,
+        Some("on_each"),
+        None,
+        Some(PresenceState::Blocked),
+    )
+    .expect("register watch on waiting thread");
+    assert_eq!(blocked.status, "waiting");
+
+    let wait_wakeups = guard.take();
+    assert_eq!(wait_wakeups.len(), 1);
+    assert_eq!(wait_wakeups[0].from_addr, "thread:fast-waiting-thread");
+    assert_eq!(wait_wakeups[0].task_ids, vec![blocked.id]);
+}
+
+#[test]
+fn revert_notified_status_and_flush_pending_owner_wakeups_on_unblock() {
+    use crate::dispatch::policy::types::rejected;
+    use crate::dispatch::types::{DispatchError, Receipt, ReceiptStatus};
+
+    // Receipt helper correctly flags DestinationBlocked / Failed / Stalled vs Queued / Submitted.
+    let blocked_receipt = rejected(
+        "msg-1",
+        "send",
+        "thread:owner",
+        DispatchError::DestinationBlocked,
+    );
+    assert!(receipt_delivery_failed(&blocked_receipt));
+    let queued_receipt = Receipt::new(
+        "msg-2",
+        "send",
+        ReceiptStatus::Queued,
+        "thread:owner",
+        false,
+        Some("working".to_string()),
+        None,
+    );
+    assert!(!receipt_delivery_failed(&queued_receipt));
+
+    let temp = TempDbGuard::new("revert-flush-owner");
+    let owner = format!("owner-{}", uuid::Uuid::new_v4().simple());
+    let guard = TestWakeupGuard::for_owner(&owner);
+
+    let t1 = register_watch_at(
+        &temp.db_path,
+        &owner,
+        "thread",
+        "child-flush-1",
+        "Child 1",
+        true,
+        Some("on_each"),
+        None,
+    )
+    .unwrap();
+    let t2 = register_watch_at(
+        &temp.db_path,
+        &owner,
+        "thread",
+        "child-flush-2",
+        "Child 2 (Muted)",
+        true,
+        Some("none"),
+        None,
+    )
+    .unwrap();
+
+    on_thread_presence_changed_at(
+        &temp.db_path,
+        "child-flush-1",
+        PresenceState::Done,
+        Some("Child 1 result"),
+    );
+    on_thread_presence_changed_at(
+        &temp.db_path,
+        "child-flush-2",
+        PresenceState::Done,
+        Some("Child 2 muted"),
+    );
+    assert_eq!(guard.take().len(), 1);
+
+    // Simulate failed wakeup delivery (e.g. DestinationBlocked while owner was waiting):
+    // revert last_notified_status back to NULL.
+    revert_notified_status_at(&temp.db_path, std::slice::from_ref(&t1.id));
+    let after_revert = read_task_detail_at(&temp.db_path, &t1.id, Some(&owner), 1000).unwrap();
+    assert!(after_revert["task"]["lastNotifiedStatus"].is_null());
+
+    // Owner thread state change (no target watches on owner itself!) flushes pending owner wakeups.
+    on_thread_state_changed_at(&temp.db_path, &owner);
+    let flushed = guard.take();
+    assert_eq!(flushed.len(), 1);
+    assert_eq!(flushed[0].from_addr, "thread:child-flush-1");
+    assert_eq!(flushed[0].task_ids, vec![t1.id.clone()]);
+    assert!(flushed[0].body.contains("Child 1 result"));
+
+    // Subsequent flush_pending_owner_wakeups_at does not double-deliver or wake muted tasks.
+    flush_pending_owner_wakeups_at(&temp.db_path, &owner);
+    assert!(guard.take().is_empty());
+    let muted_detail = read_task_detail_at(&temp.db_path, &t2.id, Some(&owner), 1000).unwrap();
+    assert!(muted_detail["task"]["lastNotifiedStatus"].is_null());
 }

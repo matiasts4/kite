@@ -1,56 +1,71 @@
-import type { PackArchetypeId, PackPixelState } from '../packCharacters';
+import {
+  ARCADE_PIXEL_GRID_SIZE,
+  KITTENS_PIXEL_GRID_SIZE,
+  PACK_PIXEL_GRID_SIZE,
+  PACK_PIXEL_PRESETS,
+  PROWL_PIXEL_GRID_HEIGHT,
+  PROWL_PIXEL_GRID_WIDTH,
+  clearPixelPackCaches,
+  compileSpansToPathGroups,
+  ensureAllPixelPacksLoaded,
+  getPackPixelSprite,
+  getPackPixelStateLayer,
+  getPixelPackVersion,
+  getPixelSpriteCacheSize,
+  getPixelStateCacheSize,
+  isPixelPackLoaded,
+  loadPixelPack,
+  normalizePackPixelPreset,
+  registerPixelPack,
+  subscribePixelPackLoad,
+  type PackArchetypeId,
+  type PackMemberState,
+  type PackPixelPreset,
+  type PackPixelPresetInput,
+  type PackPixelSprite,
+  type PackPixelStateLayer,
+  type PackPixelTone,
+  type PixelPathGroup,
+  type PixelSpan,
+} from '@canto-ui/ui/pixel-packs/core';
+import type {
+  PackArchetypeId as KitePackArchetypeId,
+  PackPixelState,
+} from '../packCharacters';
 
-export type PackPixelArchetype =
-  | 'coordinator'
-  | 'alpha'
-  | 'tracker'
-  | 'hunter'
-  | 'sentinel'
-  | 'arctic'
-  | 'watcher';
+export {
+  ARCADE_PIXEL_GRID_SIZE,
+  KITTENS_PIXEL_GRID_SIZE,
+  PACK_PIXEL_GRID_SIZE,
+  PACK_PIXEL_PRESETS,
+  PROWL_PIXEL_GRID_HEIGHT,
+  PROWL_PIXEL_GRID_WIDTH,
+  clearPixelPackCaches,
+  compileSpansToPathGroups,
+  ensureAllPixelPacksLoaded,
+  getPackPixelSprite,
+  getPackPixelStateLayer,
+  getPixelPackVersion,
+  getPixelSpriteCacheSize,
+  getPixelStateCacheSize,
+  isPixelPackLoaded,
+  loadPixelPack,
+  normalizePackPixelPreset,
+  registerPixelPack,
+  subscribePixelPackLoad,
+  type PackArchetypeId,
+  type PackMemberState,
+  type PackPixelPreset,
+  type PackPixelPresetInput,
+  type PackPixelSprite,
+  type PackPixelStateLayer,
+  type PackPixelTone,
+  type PixelPathGroup,
+  type PixelSpan,
+};
 
-export type PackPixelPreset = 'pack' | 'arcade';
-
-export type PixelTone =
-  | 'O'
-  | 'B'
-  | 'H'
-  | 'S'
-  | 'W'
-  | 'A'
-  | 'G'
-  | 'C'
-  | 'R'
-  | 'K'
-  | 'D'
-  | 'M'
-  | 'L'
-  | 'T'
-  | 'F'
-  | 'I'
-  | 'P'
-  | 'E'
-  | 'V';
-
-export interface PixelSpan {
-  readonly x: number;
-  readonly y: number;
-  readonly w: number;
-  readonly h?: number;
-  readonly c: PixelTone;
-}
-
-export interface PackPixelSprite {
-  readonly width: number;
-  readonly height: number;
-  readonly body: readonly PixelSpan[];
-  readonly accessory: readonly PixelSpan[];
-}
-
-export interface PackPixelStateLayer {
-  readonly eyes: readonly PixelSpan[];
-  readonly badge: readonly PixelSpan[];
-}
+export type PackPixelArchetype = PackArchetypeId;
+export type PixelTone = PackPixelTone;
 
 export interface PackPedestalPalette {
   readonly accent: string;
@@ -64,11 +79,69 @@ export interface PackPedestalPalette {
   readonly shadow: string;
 }
 
-export const PACK_PIXEL_GRID_SIZE = 24;
-export const ARCADE_PIXEL_GRID_SIZE = 18;
 export const DEFAULT_PACK_PIXEL_PRESET: PackPixelPreset = 'pack';
+export const PACK_PIXEL_PRESET_STORAGE_KEY = 'kite:pack-pixel-preset';
+export const PACK_PIXEL_PRESET_CHANGE_EVENT = 'kite:pack-pixel-preset-changed';
 
-const TONES = 'OBHSWAGCRKDMLTFIPEV';
+export function readStoredPackPixelPreset(): PackPixelPreset {
+  if (typeof window === 'undefined') return DEFAULT_PACK_PIXEL_PRESET;
+  try {
+    const normalized = normalizePackPixelPreset(
+      window.localStorage.getItem(PACK_PIXEL_PRESET_STORAGE_KEY) ?? undefined,
+    );
+    if (normalized !== 'pack' && !isPixelPackLoaded(normalized)) {
+      void loadPixelPack(normalized);
+    }
+    return normalized;
+  } catch {
+    return DEFAULT_PACK_PIXEL_PRESET;
+  }
+}
+
+export function writeStoredPackPixelPreset(preset: PackPixelPresetInput): void {
+  if (typeof window === 'undefined') return;
+  const normalized = normalizePackPixelPreset(preset);
+  if (normalized !== 'pack' && !isPixelPackLoaded(normalized)) {
+    void loadPixelPack(normalized);
+  }
+  try {
+    window.localStorage.setItem(PACK_PIXEL_PRESET_STORAGE_KEY, normalized);
+    window.dispatchEvent(
+      new CustomEvent<PackPixelPreset>(PACK_PIXEL_PRESET_CHANGE_EVENT, { detail: normalized }),
+    );
+  } catch {
+    // Ignore storage quota or sandbox errors in restricted runtimes.
+  }
+}
+
+const PIXEL_TONE_CLASSES: Record<PixelTone, string> = {
+  O: 'pack-px--o',
+  B: 'pack-px--b',
+  H: 'pack-px--h',
+  S: 'pack-px--s',
+  W: 'pack-px--w',
+  A: 'pack-px--a',
+  G: 'pack-px--g',
+  C: 'pack-px--c',
+  R: 'pack-px--r',
+  K: 'pack-px--k',
+  D: 'pack-px--d',
+  M: 'pack-px--m',
+  L: 'pack-px--l',
+  T: 'pack-px--t',
+  F: 'pack-px--f',
+  I: 'pack-px--i',
+  P: 'pack-px--p',
+  E: 'pack-px--e',
+  N: 'pack-px--n',
+  U: 'pack-px--u',
+  V: 'pack-px--v',
+  Y: 'pack-px--y',
+};
+
+export function getPixelToneClass(tone: PixelTone): string {
+  return PIXEL_TONE_CLASSES[tone];
+}
 
 const SHARED_TONE_HEX: Record<Exclude<PixelTone, 'E' | 'A' | 'B' | 'H' | 'S'>, string> = {
   O: '#0a0c12',
@@ -84,7 +157,10 @@ const SHARED_TONE_HEX: Record<Exclude<PixelTone, 'E' | 'A' | 'B' | 'H' | 'S'>, s
   G: '#fbbf24',
   C: '#67e8f9',
   R: '#fb7185',
-  V: '#34f5a8',
+  N: '#e07b39',
+  U: '#6366f1',
+  V: '#0c1424',
+  Y: '#f59e0b',
 };
 
 interface BreedColorProfile {
@@ -148,7 +224,7 @@ const BREED_COLORS: Record<PackPixelArchetype, BreedColorProfile> = {
 };
 
 export function mapKiteArchetypeToPixel(
-  archetype: PackArchetypeId,
+  archetype: KitePackArchetypeId,
   isCoordinator = false,
 ): PackPixelArchetype {
   if (isCoordinator) return 'coordinator';
@@ -187,305 +263,40 @@ export function getPackPedestalPalette(
 
   return {
     accent: stateAccent,
-    rimStart: '#1e2438',
+    rimStart: 'var(--pack-ped-rim-0, #1e2438)',
     rimMid: stateAccent,
-    rimHighlight: state === 'issue' ? '#fda4af' : state === 'needs_you' ? '#fde68a' : '#67e8f9',
-    topCenter: '#1b2136',
-    topMid: '#0d101c',
-    topOuter: '#06080f',
-    rimBase: '#070910',
-    shadow: '#03040a',
+    rimHighlight:
+      state === 'issue'
+        ? '#fda4af'
+        : state === 'needs_you'
+          ? '#fde68a'
+          : 'var(--pack-ped-rim-hi, #67e8f9)',
+    topCenter: 'var(--pack-ped-top-0, #1b2136)',
+    topMid: 'var(--pack-ped-top-1, #0d101c)',
+    topOuter: 'var(--pack-ped-top-2, #06080f)',
+    rimBase: 'var(--pack-ped-rim-base, #070910)',
+    shadow: 'var(--pack-ped-shadow, #03040a)',
   };
 }
 
-function parseSpans(grid: string, yOff = 0, xOff = 0): PixelSpan[] {
-  if (!grid) return [];
-  const spans: PixelSpan[] = [];
-  const rows = grid.split('|');
-  for (let r = 0; r < rows.length; r += 1) {
-    const row = rows[r] ?? '';
-    let x = 0;
-    while (x < row.length) {
-      const ch = row[x] ?? '.';
-      if (!TONES.includes(ch)) {
-        x += 1;
-        continue;
-      }
-      let end = x + 1;
-      while (end < row.length && row[end] === ch) {
-        end += 1;
-      }
-      spans.push({ x: x + xOff, y: r + yOff, w: end - x, c: ch as PixelTone });
-      x = end;
-    }
-  }
-  return spans;
-}
-
-function sym(leftHalf: string, noseRow = -1): string {
-  const halfW = 12;
-  const rows = leftHalf.split('|');
-  return rows
-    .map((row, idx) => {
-      const left = row.padEnd(halfW, '.');
-      let right = '';
-      for (let i = halfW - 1; i >= 0; i -= 1) {
-        right += left[i];
-      }
-      if (idx === noseRow) {
-        return `${left.slice(0, halfW - 1)}F${right}`;
-      }
-      return left + right;
-    })
-    .join('|');
-}
-
-// "arcade" preset — 18x18 classic retro critter sprites
-const H = '..OHHBBBBBBBBBSO';
-const F = '.AOHBBBBBBBBBBSOA';
-const LF = '..OHBBBBBBBBBBSO|..OHBBBWWWWBBBSO|...OHBBBBBBBBSO';
-const PW = '...OHBBBBBBBBSO|....OBBOOOOBBO|.....OO....OO';
-
-const ARCADE_RAW: Record<PackPixelArchetype, readonly [string, string]> = {
-  coordinator: [
-    '.....G..GG..G|.....GWGGGGWG|......OGGGGO',
-    `...OO........OO|..OHBO......OBSO|..OHSBOOOOOOBSSO|${H}|${H}|${F}|${F}|${LF}|...OOBBGGGGBBOO|...OHBBBGWGBBSO|${PW}`,
-  ],
-  alpha: [
-    '.......C..C|......CW..WC|........CC',
-    `..OO..........OO|.OHBO...OO...OBSO|..OHBOOHBBHOOBSO|${H}|..OOCWCCCCCCWCOO|${F}|${F}|${LF}|...OOBCCCCCCBOO|...OHBBBCWCBBSO|${PW}`,
-  ],
-  tracker: [
-    '.......ACWA|.......WCAW|........AA',
-    `...O..........O|..OHO........OSO|..OHBO......OBSO|..OHSBOOOOOOBSSO|${H}|.COHBBBBBBBBBBSOC|${F}|${LF}|...OOWWCCCCWWOO|...OHBBBAWABBSO|${PW}`,
-  ],
-  hunter: [
-    '........GG|.......GWWG|........WG',
-    `..OO..........OO|.OHBO........OBSO|..OHBOOOOOOOOBSO|..OOGGGOOOOGGGOO|..OOGWCOOOOCWGOO|.GOHBBBBBBBBBBSOG|.GOHBBBBBBBBBBSOG|${LF}|...OOOOOGGOOOOO|...OHBBBGWGBBSO|${PW}`,
-  ],
-  sentinel: [
-    '......OGGGGO|......OGWWGO|.......OGGO',
-    `..OOO........OOO|.OHHBO......OBSSO|.OHSBOOOOOOOOBSSO|${H}|..OHHBBGWWGBBBSO|.GOHBBBBBBBBBBSOG|${F}|${LF}|..OOSOOOOOOOOSOO|..OOSBBGWWGBBSOO|${PW}`,
-  ],
-  arctic: [
-    '........CC|.......CWWC|........CC',
-    `...OO........OO|..OWWO......OWWO|..OHCBOOOOOOBCSO|${H}|${H}|.COHBBBBBBBBBBSOC|.COHBBBBBBBBBBSOC|${LF}|..OOCWCCCCCCWCOO|...OHBBCCWWBBSO|...OHBBBCWBBBSO|....OBBOOOOBBO|.....OO....OO`,
-  ],
-  watcher: [
-    '.......GWW|......GW...R|.......GWW',
-    `..OO..........OO|..OHBO......OBSO|..OHRBOOOOOOBRSO|${H}|${H}|.ROHBBBBBBBBBBSOR|.COHBBBBBBBBBBSOC|${LF}|...OOBBRRRRBBOO|...OHBBBRWRBBSO|${PW}`,
-  ],
-};
-
-const ARCADE_STATES: Record<
-  PackPixelState,
-  readonly [string, number, number, string, number, number]
-> = {
-  working: ['WO....WO|OO....OO', 5, 9, '', 0, 0],
-  waiting: ['OO....OO', 5, 10, 'CCC|.W|CCC', 14, 1],
-  needs_you: ['WO....WO|OW....OW', 5, 9, 'GO|WO|GO||GO', 15, 0],
-  done: ['.O......O|O.O....O.O', 4, 9, '.V|VWV|.V', 14, 0],
-  issue: ['O.O....O.O|.O......O|O.O....O.O', 4, 9, '.R|RWR|.R', 14, 0],
-  retired: ['SS....SS', 5, 10, '', 0, 0],
-};
-
-// "pack" preset — 24x24 symmetrical front-facing Pack Wolves & Hounds
-// [acc, accY, body, bodyY, leftEyeX, rightEyeX, eyeY, badgeX, badgeY]
-type SymSpriteRow = readonly [
-  string,
-  number,
-  string,
-  number,
-  number,
-  number,
-  number,
-  number,
-  number,
-];
-
-const PACK_RAW: Record<PackPixelArchetype, SymSpriteRow> = {
-  coordinator: [
-    sym('........G..G|........GFGG|.........OGG'),
-    0,
-    sym(
-      '....OO|...OKKO|...OKPKO|...ODKPKO.OO|...ODKPPKOKK|....ODKKDDDK|...OKDDDDDDK|...OKDDMMMKK|..OKDDMLLLKK|.OKDDMLLLLLK|.OODDMLLLLLM|..OKDMLLLLFF|...OOMLLFFFF|....OOMLLLOO|.....OLLLLLO|.....OKLLOOO|....OKKDOOLL|...OKKDDDMLL|...OKKDDMMLL|....OKKDDMLL|.....OOOOOOO',
-      13,
-    ),
-    2,
-    7,
-    14,
-    10,
-    21,
-    0,
-  ],
-  alpha: [
-    '',
-    0,
-    sym(
-      '....OO|...OKKO....O|...OKPKO..OK|..ODKPKO.OKD|..ODKPPKODDK|...OKKDDCKDK|..OKKDDDCFKD|..OKDDDDDCCF|.OKDDMMLLLDK|.OKDMFFLLLDK|.OODMMFLLLLM|.OKDDMFFLLFF|..OOKMLLFFFF|...OOMMLLLOO|....OOMLLLLO|....OKMLLOOO|...OKKDDDOLL|..OKKKDDMLLF|..OKKKDDMLLF|...OKKDDMLLF|....OOOOOOOO',
-      13,
-    ),
-    2,
-    7,
-    14,
-    10,
-    21,
-    0,
-  ],
-  tracker: [
-    '',
-    0,
-    sym(
-      '.......OOOOO|...OOOODMMMM|..ODDMOMMMFF|.ODKPOODMMMM|.OKPO.OMMDDD|..OO..OMMMMD|......OMLLMD|.....OMMLLLD|.....ODMLLLL|......OMLLFF|......OOMLFF|.......OMLOO|.......OLLLO|........OLOO|........OMLL|.......ODMLF|......ODDMLL|.....ODDDMLL|......OOOOOO',
-      11,
-    ),
-    4,
-    7,
-    14,
-    10,
-    21,
-    0,
-  ],
-  hunter: [
-    '',
-    0,
-    sym(
-      '.....O|.....OO|....OKO|....OKPO|....OKPO|....OKPKO|....OKKKOOOO|.....OKKKKKK|....OKKDDKKK|....OKKTTKKK|....OKKKKKKK|....OKKKKKKK|....OKTTKKKK|.....OKKTTTT|.....OKTTTTT|......OKTTOO|......OKTTTO|.......OTOOO|.......OKKTT|......OKKKKT|.....OKKKTTK|.....OKKKKTT|......OOOOOO',
-      15,
-    ),
-    0,
-    7,
-    14,
-    10,
-    21,
-    0,
-  ],
-  sentinel: [
-    '',
-    0,
-    sym(
-      '....OO|...OKKO|...OKPKO|...OKPPKO|..OKKPPKOOOO|..ODKKKDDDDK|...OKKKDDDDK|..OKKKDTTDDK|..OKKKDKKKKK|.OKKDDKKKKKK|.OKKDDKTTTKK|..OOKDDTTTTK|.OKKDDTTTTDD|..OOKKDTDDDD|...OOKDTTTOO|....OKDTTTTO|....OKKDTOOO|..OOKKKKDDTT|.OKKKKDDDTTT|.OOKKKDDDTTT|..OKKKDDDDTT|....OOOOOOOO',
-      14,
-    ),
-    1,
-    7,
-    14,
-    10,
-    21,
-    0,
-  ],
-  arctic: [
-    sym('...........C|..........CF|...........C'),
-    0,
-    sym(
-      '....OO|...OFFO|...OFFIO|...OFIIFO.OO|...OFIFFOFFF|...OIIFFFFFF|..OIIFFFFFII|..OIFIIIIFFI|.OIFFFFFFFFI|.OIIFFFFFFFF|.OIMFFFFFFFF|.OOIIFFFFFFF|..OOIIFFFFFF|...OIIFFFFOO|....OIMFFFFO|....OIIFFOOO|...OMIIFFFFF|..OMMIIFFFFF|..OOMIIFFFFF|...OMIIFFFFF|.....OOOOOOO',
-      13,
-    ),
-    2,
-    7,
-    14,
-    10,
-    21,
-    0,
-  ],
-  watcher: [
-    sym('.........G..|.........GF.|..........GG'),
-    0,
-    sym(
-      '.OO|.OKOO|..OKPKO.OOOO|..ODKPPKDDKK|...OKKKDDDDK|...OKKDDDDKK|..OKKDDMMKKK|.OKKDMLLMMKK|.OOKDMLLLLMM|..OKDMLLLLFF|...OOMLLFFFF|....OOLLLLOO|....OKLLLLLO|....OKLLLOFO|....OKKKDOOO|...OKKDDDMML|...OKKDDDMML|....OKKDDMML|.....OOOOOOO',
-      11,
-    ),
-    4,
-    7,
-    14,
-    10,
-    18,
-    0,
-  ],
-};
-
-// [leftEyes, rightEyes, dx, dy, badge, bdx, bdy]
-type SymStateRow = readonly [string, string, number, number, string, number, number];
-
-const PACK_STATES: Record<PackPixelState, SymStateRow> = {
-  working: ['OFE|.EE', 'EFO|EE.', 0, 0, '', 0, 0],
-  waiting: ['OOO', 'OOO', 0, 1, 'CCC|.F|CCC', 0, 0],
-  needs_you: ['OFF|OEE', 'FFO|EEO', 0, 0, 'GO|FO|GO||GO', 1, 0],
-  done: ['.O|O.O', '.O|O.O', 0, 0, '.V|VFV|.V', 0, 0],
-  issue: ['O.O|.O|O.O', 'O.O|.O|O.O', 0, -1, '.R|RFR|.R', 0, 0],
-  retired: ['DSD|.D', 'DSD|.D', 0, 0, '', 0, 0],
-};
-
-const SPRITE_CACHE = new Map<string, PackPixelSprite>();
-const STATE_CACHE = new Map<string, PackPixelStateLayer>();
+const MAX_DATA_URI_CACHE = 96;
 const DATA_URI_CACHE = new Map<string, string>();
 
-export function getPackPixelSprite(
-  archetype: PackPixelArchetype,
-  preset: PackPixelPreset = DEFAULT_PACK_PIXEL_PRESET,
-): PackPixelSprite {
-  const key = `${preset}:${archetype}`;
-  const cached = SPRITE_CACHE.get(key);
-  if (cached) return cached;
-
-  let parsed: PackPixelSprite;
-  if (preset === 'arcade') {
-    const [acc, body] = ARCADE_RAW[archetype];
-    parsed = {
-      width: ARCADE_PIXEL_GRID_SIZE,
-      height: ARCADE_PIXEL_GRID_SIZE,
-      accessory: parseSpans(acc, 0),
-      body: parseSpans(body, 3),
-    };
-  } else {
-    const [acc, accY, body, bodyY] = PACK_RAW[archetype];
-    parsed = {
-      width: PACK_PIXEL_GRID_SIZE,
-      height: PACK_PIXEL_GRID_SIZE,
-      accessory: parseSpans(acc, accY),
-      body: parseSpans(body, bodyY),
-    };
-  }
-
-  SPRITE_CACHE.set(key, parsed);
-  return parsed;
+export function getPackPixelDataUriCacheSize(): number {
+  return DATA_URI_CACHE.size;
 }
 
-export function getPackPixelStateLayer(
-  state: PackPixelState,
-  preset: PackPixelPreset = DEFAULT_PACK_PIXEL_PRESET,
-  archetype: PackPixelArchetype = 'coordinator',
-): PackPixelStateLayer {
-  const key = preset === 'arcade' ? `arcade:${state}` : `pack:${archetype}:${state}`;
-  const cached = STATE_CACHE.get(key);
-  if (cached) return cached;
-
-  let built: PackPixelStateLayer;
-  if (preset === 'arcade') {
-    const [eyes, ex, ey, badge, bx, by] = ARCADE_STATES[state];
-    built = { eyes: parseSpans(eyes, ey, ex), badge: parseSpans(badge, by, bx) };
-  } else {
-    const [, , , , lx, rx, ey, bx, by] = PACK_RAW[archetype];
-    const [leftEyes, rightEyes, dx, dy, badge, bdx, bdy] = PACK_STATES[state];
-    built = {
-      eyes: [
-        ...parseSpans(leftEyes, ey + dy, lx + dx),
-        ...parseSpans(rightEyes, ey + dy, rx + dx),
-      ],
-      badge: parseSpans(badge, by + bdy, bx + bdx),
-    };
-  }
-
-  STATE_CACHE.set(key, built);
-  return built;
+export function clearPackPixelDataUriCache(): void {
+  DATA_URI_CACHE.clear();
 }
 
-function spansToSvgRects(spans: readonly PixelSpan[], archetype: PackPixelArchetype): string {
+function spansToSvgPaths(spans: readonly PixelSpan[], archetype: PackPixelArchetype): string {
+  const groups = compileSpansToPathGroups(spans);
   let out = '';
-  for (let i = 0; i < spans.length; i += 1) {
-    const s = spans[i];
-    const fill = resolvePixelToneFill(s.c, archetype);
-    out += `<rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h ?? 1}" fill="${fill}"/>`;
+  for (let i = 0; i < groups.length; i += 1) {
+    const group = groups[i];
+    const fill = resolvePixelToneFill(group.tone, archetype);
+    out += `<path d="${group.d}" fill="${fill}"/>`;
   }
   return out;
 }
@@ -496,34 +307,54 @@ function spansToSvgRects(spans: readonly PixelSpan[], archetype: PackPixelArchet
 export function buildPackPixelSpriteSvg(
   archetype: PackPixelArchetype,
   state: PackPixelState = 'waiting',
-  preset: PackPixelPreset = DEFAULT_PACK_PIXEL_PRESET,
+  preset: PackPixelPresetInput = DEFAULT_PACK_PIXEL_PRESET,
 ): string {
-  const sprite = getPackPixelSprite(archetype, preset);
-  const layer = getPackPixelStateLayer(state, preset, archetype);
-  const accRects = spansToSvgRects(sprite.accessory, archetype);
-  const bodyRects = spansToSvgRects(sprite.body, archetype);
-  const eyeRects = spansToSvgRects(layer.eyes, archetype);
-  const badgeRects = spansToSvgRects(layer.badge, archetype);
+  const normalized = normalizePackPixelPreset(preset);
+  const sprite = getPackPixelSprite(archetype, normalized);
+  const layer = getPackPixelStateLayer(state, normalized, archetype);
+  const bodySpans =
+    state === 'working'
+      ? sprite.body
+      : (sprite.stateFrames?.[state]?.[0] ?? sprite.body);
+  const accPaths = spansToSvgPaths(sprite.accessory, archetype);
+  const bodyPaths = spansToSvgPaths(bodySpans, archetype);
+  const eyePaths = spansToSvgPaths(layer.eyes, archetype);
+  const badgePaths = spansToSvgPaths(layer.badge, archetype);
   const pad = 1;
   const vb = `${-pad} ${-pad} ${sprite.width + pad * 2} ${sprite.height + pad * 2}`;
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vb}" shape-rendering="crispEdges">${accRects}${bodyRects}${eyeRects}${badgeRects}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vb}" preserveAspectRatio="xMidYMid meet" shape-rendering="crispEdges">${accPaths}${bodyPaths}${eyePaths}${badgePaths}</svg>`;
 }
 
 /**
- * Lazily caches self-contained `data:image/svg+xml` sprite URIs so long feeds
- * and SVG constellation graphs render crisp pixel wolves in O(1) DOM nodes with zero PNG fetches.
+ * Lazily caches self-contained `data:image/svg+xml` sprite URIs in a bounded LRU
+ * so long feeds and SVG constellation graphs render crisp pixel characters in O(1) DOM nodes.
  */
 export function getPackPixelSpriteDataUri(
   archetype: PackPixelArchetype,
   state: PackPixelState = 'waiting',
-  preset: PackPixelPreset = DEFAULT_PACK_PIXEL_PRESET,
+  preset: PackPixelPresetInput = DEFAULT_PACK_PIXEL_PRESET,
 ): string {
-  const key = `${preset}:${archetype}:${state}`;
+  const normalized = normalizePackPixelPreset(preset);
+  if (!isPixelPackLoaded(normalized)) {
+    void loadPixelPack(normalized);
+    return getPackPixelSpriteDataUri(archetype, state, 'pack');
+  }
+  const key = `${normalized}:${archetype}:${state}`;
   const cached = DATA_URI_CACHE.get(key);
-  if (cached) return cached;
+  if (cached) {
+    DATA_URI_CACHE.delete(key);
+    DATA_URI_CACHE.set(key, cached);
+    return cached;
+  }
 
-  const svg = buildPackPixelSpriteSvg(archetype, state, preset);
+  const svg = buildPackPixelSpriteSvg(archetype, state, normalized);
   const uri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  if (DATA_URI_CACHE.size >= MAX_DATA_URI_CACHE) {
+    const oldestKey = DATA_URI_CACHE.keys().next().value;
+    if (oldestKey !== undefined) {
+      DATA_URI_CACHE.delete(oldestKey);
+    }
+  }
   DATA_URI_CACHE.set(key, uri);
   return uri;
 }

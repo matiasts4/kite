@@ -7,6 +7,7 @@ import {
   waitForBootCoverCleared,
 } from '../assertions.mjs';
 import { prepareFakeDriverSandbox } from '../fake-driver/setup.mjs';
+import { enterActiveThreadComposer } from '../helpers/thread-helpers.mjs';
 
 export const meta = {
   id: 'BROWSER-AGENT-01',
@@ -139,6 +140,58 @@ async function invokeBrowserAgent(page, payload) {
   }, payload);
 }
 
+async function readNativeGeometry(page, surfaceId) {
+  return page.evaluate(async (sid) => {
+    const res = await window.__TAURI_INTERNALS__.invoke('get_browser_diagnostics', {
+      request: { supportedSchemaVersion: 1, surfaceId: sid },
+    });
+    return res?.nativeGeometry || null;
+  }, surfaceId);
+}
+
+async function assertNativeHwndMatchesAnchor(page, surfaceId, label) {
+  const deadline = Date.now() + 8_000;
+  let lastSnapshot = null;
+  while (Date.now() < deadline) {
+    const [anchor, geom] = await Promise.all([
+      page.locator('.browser-runtime__anchor').boundingBox(),
+      readNativeGeometry(page, surfaceId),
+    ]);
+    lastSnapshot = { anchor, geom };
+    if (!geom) return; // Non-Windows environments do not expose Win32 child HWND metrics.
+    if (
+      anchor &&
+      geom.hasParent === true &&
+      geom.hwndEnabled === true &&
+      geom.hwndVisible === true &&
+      geom.controllerVisible === true &&
+      geom.controllerLeft === 0 &&
+      geom.controllerTop === 0 &&
+      geom.controllerWidth > 50 &&
+      geom.controllerHeight > 50 &&
+      Math.abs(geom.hwndX - anchor.x) <= 4 &&
+      Math.abs(geom.hwndY - anchor.y) <= 4 &&
+      Math.abs(geom.hwndWidth - anchor.width) <= 4 &&
+      Math.abs(geom.hwndHeight - anchor.height) <= 4
+    ) {
+      return;
+    }
+    await page.waitForTimeout(120);
+  }
+  throw new Error(
+    `Expected Win32 child HWND to match browser anchor onscreen (${label}), got: ${JSON.stringify(lastSnapshot)}`,
+  );
+}
+
+async function assertOpaqueComputedBg(page, selector, label) {
+  const bg = await page.locator(selector).first().evaluate((el) => getComputedStyle(el).backgroundColor);
+  const match = bg.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+  const alpha = match ? (match[4] !== undefined ? Number(match[4]) : 1) : 1;
+  if (!Number.isFinite(alpha) || alpha < 0.95) {
+    throw new Error(`Expected opaque background on ${label} (${selector}), got ${bg} (alpha=${alpha})`);
+  }
+}
+
 /**
  * @param {{
  *   page: import('playwright-core').Page,
@@ -257,6 +310,26 @@ export async function run(ctx) {
     const agentTabBtn = page.locator(`[data-testid="browser-tab-${openedSurfaceId}"]`);
     await assertVisibleAndClickableRect(agentTabBtn, 'Multi-tab bar agent tab');
     await agentTabBtn.click();
+
+    // Critical usability regression guard (S5/S5.6): native child WebView2 MUST be visible=true
+    // AND its actual Win32 child HWND must sit onscreen aligned to .browser-runtime__anchor
+    // (never stranded offscreen at -10000 behind a static freeze-frame JPEG).
+    await page.waitForFunction(
+      async (sid) => {
+        const res = await window.__TAURI_INTERNALS__.invoke('list_browser_surfaces', {
+          request: { supportedSchemaVersion: 1 },
+        });
+        const match = Array.isArray(res?.surfaces)
+          ? res.surfaces.find((s) => s.surfaceId === sid)
+          : null;
+        return Boolean(match && match.visible === true);
+      },
+      openedSurfaceId,
+      { timeout: 8_000, polling: 150 },
+    );
+    await assertNativeHwndMatchesAnchor(page, openedSurfaceId, 'initial animated open + attach');
+    await assertOpaqueComputedBg(page, '[data-testid="app-browser-pane"]', 'Browser pane host');
+    await assertOpaqueComputedBg(page, '.app-browser-toolbar', 'Browser toolbar');
 
     const costStrip = page.locator('[data-testid="browser-cost-strip"]');
     if (await costStrip.isVisible().catch(() => false)) {
@@ -449,7 +522,7 @@ export async function run(ctx) {
       await costRefreshBtn.click();
     }
 
-    // 5e. Verify global TitleBar popover occlusion + freeze-frame backdrop over embedded WebView2.
+    // 5e. Verify global TitleBar popover uses live Win32 SetWindowRgn cutout (no full-pane freeze).
     await page.waitForFunction(
       () => Boolean(document.querySelector('[data-testid="system-resource-ram-value"]')?.textContent?.trim()),
       null,
@@ -464,19 +537,46 @@ export async function run(ctx) {
     await resourceDialog.waitFor({ state: 'visible', timeout: 8_000 });
     await assertVisibleAndClickableRect(
       page.getByRole('tab', { name: 'RAM' }),
-      'Resource Monitor RAM tab on top of occluded browser'
+      'Resource Monitor RAM tab on top of live browser cutout'
     );
-    const freezeBackdrop = page.locator('[data-testid="browser-freeze-backdrop"] img');
-    await freezeBackdrop.waitFor({ state: 'visible', timeout: 8_000 });
-    const freezeFit = await freezeBackdrop.evaluate((el) => getComputedStyle(el).objectFit);
-    if (freezeFit === 'cover') {
-      throw new Error(`Expected freeze backdrop img to avoid zoom/crop object-fit: cover, got: ${freezeFit}`);
+    const freezeCountDuringPopover = await page.locator('[data-testid="browser-freeze-backdrop"]').count();
+    if (freezeCountDuringPopover > 0) {
+      throw new Error('Expected Resource Monitor popover to keep browser live via Win32 cutout without mounting browser-freeze-backdrop');
+    }
+    await assertNativeHwndMatchesAnchor(page, openedSurfaceId, 'live onscreen during Resource Monitor cutout');
+    {
+      const deadline = Date.now() + 5_000;
+      let cutoutGeom = null;
+      while (Date.now() < deadline) {
+        cutoutGeom = await readNativeGeometry(page, openedSurfaceId);
+        if (!cutoutGeom || (cutoutGeom.cutoutCount >= 1 && cutoutGeom.regionType === 'complex')) break;
+        await page.waitForTimeout(100);
+      }
+      if (cutoutGeom && (cutoutGeom.cutoutCount < 1 || cutoutGeom.regionType !== 'complex')) {
+        throw new Error(
+          `Expected Win32 SetWindowRgn complex cutout while Resource Monitor overlaps browser, got: ${JSON.stringify(cutoutGeom)}`,
+        );
+      }
     }
     await captureArtifactScreenshot(page, artifactsDir, '04b-browser-resource-popover-1366x840');
 
     await resourceBadge.click();
     await resourceDialog.waitFor({ state: 'hidden', timeout: 5_000 });
-    await page.locator('[data-testid="browser-freeze-backdrop"]').waitFor({ state: 'detached', timeout: 5_000 });
+    {
+      const deadline = Date.now() + 5_000;
+      let restoredGeom = null;
+      while (Date.now() < deadline) {
+        restoredGeom = await readNativeGeometry(page, openedSurfaceId);
+        if (!restoredGeom || (restoredGeom.cutoutCount === 0 && restoredGeom.regionType === 'none')) break;
+        await page.waitForTimeout(100);
+      }
+      if (restoredGeom && (restoredGeom.cutoutCount !== 0 || restoredGeom.regionType !== 'none')) {
+        throw new Error(
+          `Expected Win32 SetWindowRgn cutout cleared after Resource Monitor close, got: ${JSON.stringify(restoredGeom)}`,
+        );
+      }
+    }
+    await assertNativeHwndMatchesAnchor(page, openedSurfaceId, 'restored after Resource Monitor close');
 
     // 6. Test clicking the in-page bottom-center floating Stop pill (#kite-stop-btn via CDP Runtime.bindingCalled -> takeover),
     //    verify page unlock, test toolbar Resume re-locks, then test toolbar fallback Stop.
@@ -536,6 +636,96 @@ export async function run(ctx) {
       throw new Error(`Expected takeover to clear live cursor overlay, got: ${JSON.stringify(afterTakeoverOverlay)}`);
     }
     await captureArtifactScreenshot(page, artifactsDir, '05-browser-takeover-1366x840');
+
+    // 6b. Verify Pro usability controls on live manual surface:
+    //     - Omnibox focus + blur releases occlusion cleanly
+    //     - Splitter drag resizes smoothly without stranding passthrough or hiding surface
+    //     - Find-in-Page finds "Increment Counter" and clears cleanly
+    //     - Inspector Drawer opens via Overflow menu and switches tabs without overflow
+    const omniboxInput = page.locator('#browser-toolbar-address-app-browser');
+    await omniboxInput.focus();
+    await page.waitForTimeout(120);
+    await omniboxInput.blur();
+    await page.locator('[data-testid="browser-freeze-backdrop"]').waitFor({ state: 'detached', timeout: 5_000 });
+
+    const anchorBeforeResize = await page.locator('.browser-runtime__anchor').boundingBox();
+    const grip = page.locator('.app-browser-sidebar__grip');
+    const gripBox = await grip.boundingBox();
+    if (gripBox) {
+      await page.mouse.move(gripBox.x + gripBox.width / 2, gripBox.y + 120);
+      await page.mouse.down();
+      await page.mouse.move(gripBox.x - 60, gripBox.y + 120, { steps: 6 });
+      await page.mouse.up();
+      await page.waitForTimeout(160);
+    }
+    const anchorAfterResize = await page.locator('.browser-runtime__anchor').boundingBox();
+    if (anchorBeforeResize && anchorAfterResize && anchorAfterResize.width <= anchorBeforeResize.width + 20) {
+      throw new Error(
+        `Expected splitter drag to widen browser anchor (>20px), before=${JSON.stringify(anchorBeforeResize)} after=${JSON.stringify(anchorAfterResize)}`,
+      );
+    }
+    const postResizeVisible = await page.evaluate(async (sid) => {
+      const res = await window.__TAURI_INTERNALS__.invoke('list_browser_surfaces', {
+        request: { supportedSchemaVersion: 1 },
+      });
+      const match = Array.isArray(res?.surfaces)
+        ? res.surfaces.find((s) => s.surfaceId === sid)
+        : null;
+      return Boolean(match && match.visible === true);
+    }, openedSurfaceId);
+    if (!postResizeVisible) {
+      throw new Error('Expected native browser surface to remain visible=true after splitter resize drag');
+    }
+    await assertNativeHwndMatchesAnchor(page, openedSurfaceId, 'after splitter drag resize + passthrough release');
+
+    const overflowBtn = page.locator('[data-testid="browser-overflow-btn"]');
+    await assertVisibleAndClickableRect(overflowBtn, 'Browser overflow menu button');
+    await overflowBtn.click();
+    const overflowPopover = page.locator('[data-testid="browser-overflow-popover"]');
+    await overflowPopover.waitFor({ state: 'visible', timeout: 5_000 });
+    await assertOpaqueComputedBg(page, '[data-testid="browser-overflow-popover"]', 'Browser overflow popover menu');
+    if ((await page.locator('[data-testid="browser-freeze-backdrop"]').count()) > 0) {
+      throw new Error('Expected Browser overflow popover to use live Win32 cutout without freeze backdrop');
+    }
+    await assertNativeHwndMatchesAnchor(page, openedSurfaceId, 'live onscreen during Browser overflow popover');
+    {
+      const deadline = Date.now() + 5_000;
+      let overflowGeom = null;
+      while (Date.now() < deadline) {
+        overflowGeom = await readNativeGeometry(page, openedSurfaceId);
+        if (!overflowGeom || (overflowGeom.cutoutCount >= 1 && overflowGeom.regionType === 'complex')) break;
+        await page.waitForTimeout(100);
+      }
+      if (overflowGeom && (overflowGeom.cutoutCount < 1 || overflowGeom.regionType !== 'complex')) {
+        throw new Error(
+          `Expected Win32 SetWindowRgn complex cutout while Browser overflow menu overlaps browser, got: ${JSON.stringify(overflowGeom)}`,
+        );
+      }
+    }
+    await captureArtifactScreenshot(page, artifactsDir, '05b-browser-overflow-menu-1366x840');
+    await overflowPopover.locator('button[role="menuitem"]').nth(0).click();
+    const findInput = page.locator('[data-testid="browser-find-input"]');
+    await findInput.waitFor({ state: 'visible', timeout: 5_000 });
+    await findInput.fill('Increment Counter');
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('[data-testid="browser-find-count"]');
+        return Boolean(el && el.textContent && el.textContent.includes('1 /'));
+      },
+      null,
+      { timeout: 6_000, polling: 150 },
+    );
+    await page.locator('[data-testid="browser-find-close-btn"]').click();
+    await page.locator('[data-testid="browser-find-bar"]').waitFor({ state: 'hidden', timeout: 5_000 });
+
+    await overflowBtn.click();
+    await overflowPopover.waitFor({ state: 'visible', timeout: 5_000 });
+    await overflowPopover.locator('button[role="menuitem"]').nth(1).click();
+    const inspectorDrawer = page.locator('[data-testid="browser-inspector-drawer"]');
+    await inspectorDrawer.waitFor({ state: 'visible', timeout: 5_000 });
+    await assertNoHorizontalOverflow(page, 'BrowserView inspector drawer 1366x840');
+    await page.locator('[data-testid="browser-inspector-close-btn"]').click();
+    await inspectorDrawer.waitFor({ state: 'hidden', timeout: 5_000 });
 
     // 7. Capture screenshot via toolbar button (invokes native capture_browser_surface_screenshot).
     const captureBtn = page.locator('[data-testid="browser-capture-screenshot-btn"]');
@@ -644,6 +834,20 @@ export async function run(ctx) {
     await settingsBtn.click();
     const settingsDialog = page.locator('div[role="dialog"][aria-labelledby="settings-heading"]');
     await settingsDialog.waitFor({ state: 'visible', timeout: 8_000 });
+    {
+      const deadline = Date.now() + 5_000;
+      let modalGeom = null;
+      while (Date.now() < deadline) {
+        modalGeom = await readNativeGeometry(page, openedSurfaceId);
+        if (!modalGeom || modalGeom.hwndX <= -5000) break;
+        await page.waitForTimeout(100);
+      }
+      if (modalGeom && modalGeom.hwndX > -5000) {
+        throw new Error(
+          `Expected Win32 child HWND parked offscreen during full-screen Settings modal, got: ${JSON.stringify(modalGeom)}`,
+        );
+      }
+    }
     const browserSettingsNav = settingsDialog.locator('button[data-settings-nav="browser"]');
     await assertVisibleAndClickableRect(browserSettingsNav, 'Settings Navegador nav button');
     await browserSettingsNav.click();
@@ -670,12 +874,59 @@ export async function run(ctx) {
     await assertVisibleAndClickableRect(closeSettingsBtn, 'Close Settings button');
     await closeSettingsBtn.click();
     await settingsDialog.waitFor({ state: 'hidden', timeout: 5_000 });
+    await assertNativeHwndMatchesAnchor(page, openedSurfaceId, 'restored after Settings modal close');
 
     // 8. Verify compact 960x680 geometry with zero overflow or clipped controls.
     await page.setViewportSize({ width: 960, height: 680 });
     await page.waitForTimeout(250);
     await assertNoHorizontalOverflow(page, 'BrowserView compact 960x680');
     await captureArtifactScreenshot(page, artifactsDir, '07-browser-compact-960x680');
+
+    // 9. Switch to Thread mode and verify attached browser context collapses into a selectable/expandable pill
+    //    inside ChatComposer without dumping raw HTML into the textarea.
+    await page.setViewportSize({ width: 1366, height: 840 });
+    const composerTextarea = await enterActiveThreadComposer(page);
+    await page.evaluate((url) => {
+      window.dispatchEvent(
+        new CustomEvent('kite:attach-browser-context', {
+          detail: {
+            kind: 'element',
+            url,
+            selector: 'button#inc-btn',
+            tag: 'button',
+            text: 'Increment Counter',
+            outerHtml: '<button id="inc-btn" type="button">Increment Counter</button>',
+            rect: { x: 24, y: 120, width: 148, height: 36 },
+          },
+        }),
+      );
+    }, target.url);
+
+    const pillToggle = page.locator('[data-testid="browser-context-pill-toggle"]').first();
+    await pillToggle.waitFor({ state: 'visible', timeout: 8_000 });
+    await assertVisibleAndClickableRect(pillToggle, 'Collapsed browser context pill in ChatComposer');
+    const pillLabel = (await pillToggle.textContent()) || '';
+    if (!pillLabel.includes('Browser') || !pillLabel.includes('button#inc-btn')) {
+      throw new Error(`Expected collapsed browser context pill label, got: ${pillLabel}`);
+    }
+    const textareaVal = await composerTextarea.inputValue();
+    if (textareaVal.includes('<button') || textareaVal.includes('[Browser Element:')) {
+      throw new Error(`Expected ChatComposer textarea to stay free of raw browser HTML dump, got: ${textareaVal}`);
+    }
+    await pillToggle.click();
+    const pillDetail = page.locator('[data-testid="browser-context-pill-detail"]').first();
+    await pillDetail.waitFor({ state: 'visible', timeout: 5_000 });
+    const detailText = (await pillDetail.textContent()) || '';
+    if (!detailText.includes('148×36') || !detailText.includes('<button id="inc-btn"')) {
+      throw new Error(`Expected expanded browser context detail card to show box and HTML, got: ${detailText}`);
+    }
+    await assertNoHorizontalOverflow(page, 'Browser context pill expanded in ChatComposer 1366x840');
+    await captureArtifactScreenshot(page, artifactsDir, '10-browser-context-pill-1366x840');
+
+    const pillRemove = page.locator('[data-testid="browser-context-pill-remove"]').first();
+    await assertVisibleAndClickableRect(pillRemove, 'Remove browser context pill button');
+    await pillRemove.click();
+    await page.locator('[data-testid="browser-context-pill"]').waitFor({ state: 'detached', timeout: 5_000 });
 
     if (pageErrors.length > 0) {
       throw new Error(`Uncaught page errors during browser-agent E2E:\n${pageErrors.join('\n')}`);

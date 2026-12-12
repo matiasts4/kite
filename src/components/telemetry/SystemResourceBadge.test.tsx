@@ -538,4 +538,382 @@ describe('SystemResourceBadge & SystemResourcePopover', () => {
       resetAppLocaleForTests();
     }
   });
+
+  it('renders Canto CpuChipIcon static fast-path and normalizes both legacy Spanish and English telemetry labels', async () => {
+    render(<SystemResourceBadge />);
+    await waitFor(() => {
+      expect(screen.getByTestId('system-resource-ram-value')).toHaveTextContent('480 MB');
+    });
+
+    const badge = screen.getByTestId('system-resource-badge');
+    const cantoCpuSvg = badge.querySelector('svg[data-canto-icon="cpu-chip"]');
+    expect(cantoCpuSvg).not.toBeNull();
+    expect(cantoCpuSvg).toHaveAttribute('data-animated', 'false');
+
+    const { normalizeTelemetryLabel, fetchSystemMetricsSnapshot } = await import('../../lib/systemMetrics');
+    expect(normalizeTelemetryLabel('Motor UI (WebView2 / GPU)')).toBe('UI Engine (WebView2 / GPU)');
+    expect(normalizeTelemetryLabel('Motor UI (WebView / GPU)')).toBe('UI Engine (WebView / GPU)');
+    expect(normalizeTelemetryLabel('Motor Persistente (kite-core --daemon)')).toBe(
+      'Persistent Core (kite-core --daemon)'
+    );
+    expect(normalizeTelemetryLabel('Servidor MCP (engram)')).toBe('MCP Server (engram)');
+    expect(normalizeTelemetryLabel('Rust Core (Tauri Host)')).toBe('Rust Core (Tauri Host)');
+    expect(normalizeTelemetryLabel('MCP Servers & Tools')).toBe('MCP Servers & Tools');
+
+    const { getSystemMetrics } = await import('../../lib/ipc');
+    (getSystemMetrics as any).mockResolvedValueOnce({
+      timestampMs: Date.now(),
+      pid: 5120,
+      uptimeSeconds: 120,
+      memory: {
+        appTotalBytes: 400 * 1024 * 1024,
+        appPrivateBytes: 380 * 1024 * 1024,
+        appWorkingSetBytes: 640 * 1024 * 1024,
+        appCoreBytes: 250 * 1024 * 1024,
+        appTerminalsBytes: 100 * 1024 * 1024,
+        appMcpsBytes: 50 * 1024 * 1024,
+        systemTotalBytes: 32 * 1024 * 1024 * 1024,
+        systemUsedBytes: 12 * 1024 * 1024 * 1024,
+        systemAvailableBytes: 20 * 1024 * 1024 * 1024,
+        systemUsagePercent: 37.5,
+      },
+      runtime: {
+        activeTerminals: 1,
+        processCount: 4,
+        breakdown: [
+          { id: 'core', label: 'Rust Core (Tauri Host)', memoryBytes: 100 * 1024 * 1024, processCount: 1 },
+          { id: 'webview', label: 'UI Engine (WebView2 / GPU)', memoryBytes: 150 * 1024 * 1024, processCount: 1 },
+          { id: 'terminals', label: 'PTY Terminals & Agents', memoryBytes: 100 * 1024 * 1024, processCount: 1 },
+          { id: 'mcps', label: 'MCP Servers & Tools', memoryBytes: 50 * 1024 * 1024, processCount: 1 },
+        ],
+        processes: [
+          {
+            pid: 5120,
+            name: 'kite-code.exe',
+            label: 'Kite Code Core (Tauri Host)',
+            category: 'core',
+            memoryBytes: 100 * 1024 * 1024,
+            privateBytes: 95 * 1024 * 1024,
+            workingSetBytes: 180 * 1024 * 1024,
+          },
+        ],
+      },
+    });
+
+    const snap = await fetchSystemMetricsSnapshot();
+    expect(snap.memory.appWorkingSetBytes).toBe(640 * 1024 * 1024);
+    expect(snap.runtime.processes?.[0].workingSetBytes).toBe(180 * 1024 * 1024);
+    expect(snap.runtime.processes?.[0].privateBytes).toBe(95 * 1024 * 1024);
+    const totalBreakdown = snap.runtime.breakdown.reduce((sum, g) => sum + g.memoryBytes, 0);
+    expect(totalBreakdown).toBe(snap.memory.appTotalBytes);
+  });
+
+  it('guards overlapping pollMetrics calls with inFlightRef, uses >=10s idle polling when closed, and clears visibility timer on unmount', async () => {
+    const { getSystemMetrics } = await import('../../lib/ipc');
+    vi.useFakeTimers();
+    const originalVisibilityDesc = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+
+    try {
+      let resolveFirst!: (val: any) => void;
+      const pendingFirst = new Promise((resolve) => {
+        resolveFirst = resolve;
+      });
+      (getSystemMetrics as any).mockReturnValueOnce(pendingFirst);
+
+      const { unmount } = render(<SystemResourceBadge />);
+
+      // Initial poll starts at 0ms in tests; second trigger via visibilitychange while in-flight must NOT stack
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(getSystemMetrics).toHaveBeenCalledTimes(1);
+
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'visible',
+      });
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(getSystemMetrics).toHaveBeenCalledTimes(1);
+
+      // Settle first call
+      await act(async () => {
+        resolveFirst({
+          timestampMs: Date.now(),
+          pid: 5120,
+          uptimeSeconds: 10,
+          memory: {
+            appTotalBytes: 480 * 1024 * 1024,
+            appCoreBytes: 360 * 1024 * 1024,
+            appTerminalsBytes: 120 * 1024 * 1024,
+            systemTotalBytes: 32 * 1024 * 1024 * 1024,
+            systemUsedBytes: 14 * 1024 * 1024 * 1024,
+            systemAvailableBytes: 18 * 1024 * 1024 * 1024,
+            systemUsagePercent: 43.8,
+          },
+          cpu: { appUsagePercent: 2.0, systemUsagePercent: 10.0, logicalCores: 8, model: 'CPU' },
+          disk: { mountPoint: 'C:\\', totalBytes: 100, usedBytes: 40, availableBytes: 60, usagePercent: 40, appCacheBytes: 0 },
+          runtime: { activeTerminals: 0, processCount: 1, breakdown: [] },
+        });
+        await Promise.resolve();
+      });
+
+      const callsAfterFirst = (getSystemMetrics as any).mock.calls.length;
+
+      // With popover closed and default 3s pref, idle background polling backs off to >= 10s
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(7500);
+      });
+      expect((getSystemMetrics as any).mock.calls.length).toBe(callsAfterFirst);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect((getSystemMetrics as any).mock.calls.length).toBeGreaterThan(callsAfterFirst);
+
+      // Schedule a visibility timer and immediately unmount before 2s -> must be cancelled cleanly
+      const callsBeforeUnmount = (getSystemMetrics as any).mock.calls.length;
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      unmount();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect((getSystemMetrics as any).mock.calls.length).toBe(callsBeforeUnmount);
+    } finally {
+      if (originalVisibilityDesc) {
+        Object.defineProperty(document, 'visibilityState', originalVisibilityDesc);
+      } else {
+        delete (document as any).visibilityState;
+      }
+      vi.useRealTimers();
+    }
+  });
+
+  it('pauses FPS rAF loop when hidden, refreshes transportMetrics on manual refresh, and memoizes MemoryProcessTab workspace JSON parse', async () => {
+    localStorage.setItem(
+      'kite.cached_workspaces',
+      JSON.stringify([
+        { id: 'ws-a', displayName: 'Alpha Workspace' },
+        { id: 'ws-b', displayName: 'Beta Workspace' },
+      ])
+    );
+
+    const { getSystemMetrics } = await import('../../lib/ipc');
+    const previousMockImpl = (getSystemMetrics as any).getMockImplementation();
+    (getSystemMetrics as any).mockResolvedValue({
+      timestampMs: Date.now(),
+      pid: 5120,
+      uptimeSeconds: 340,
+      memory: {
+        appTotalBytes: 800 * 1024 * 1024,
+        appCoreBytes: 300 * 1024 * 1024,
+        appTerminalsBytes: 500 * 1024 * 1024,
+        systemTotalBytes: 32 * 1024 * 1024 * 1024,
+        systemUsedBytes: 14 * 1024 * 1024 * 1024,
+        systemAvailableBytes: 18 * 1024 * 1024 * 1024,
+        systemUsagePercent: 43.8,
+        appShareOfSystemPercent: 2.5,
+        pressure: 'normal',
+      },
+      cpu: { appUsagePercent: 3.4, systemUsagePercent: 12.8, logicalCores: 16, model: 'CPU' },
+      disk: { mountPoint: 'E:\\', totalBytes: 1000, usedBytes: 400, availableBytes: 600, usagePercent: 40, appCacheBytes: 10 },
+      runtime: {
+        activeTerminals: 2,
+        processCount: 4,
+        breakdown: [
+          { id: 'core', label: 'Rust Core (Tauri Host)', memoryBytes: 300 * 1024 * 1024, processCount: 1 },
+          { id: 'terminals', label: 'PTY Terminals & Agents', memoryBytes: 500 * 1024 * 1024, processCount: 3 },
+        ],
+        workspaces: [
+          { workspaceId: 'ws-a', displayName: 'ws-a', memoryBytes: 250 * 1024 * 1024, processCount: 2, terminalCount: 1 },
+          { workspaceId: 'ws-b', displayName: 'ws-b', memoryBytes: 250 * 1024 * 1024, processCount: 1, terminalCount: 1 },
+        ],
+        terminals: [
+          { sessionId: 't1', title: 'Agent One', engine: 'antigravity', workspaceId: 'ws-a', isAgent: true, rootPid: 6200, memoryBytes: 250 * 1024 * 1024, processCount: 2 },
+          { sessionId: 't2', title: 'Shell Two', engine: 'pwsh', workspaceId: 'ws-b', isAgent: false, rootPid: 6300, memoryBytes: 250 * 1024 * 1024, processCount: 1 },
+        ],
+        processes: [
+          { pid: 6200, name: 'agy.exe', label: 'Antigravity CLI Agent', category: 'terminals', role: 'agent', sessionId: 't1', workspaceId: 'ws-a', memoryBytes: 150 * 1024 * 1024 },
+          { pid: 6201, name: 'node.exe', label: 'MCP Server (engram)', category: 'terminals', role: 'mcp', sessionId: 't1', workspaceId: 'ws-a', memoryBytes: 100 * 1024 * 1024 },
+          { pid: 6300, name: 'pwsh.exe', label: 'PowerShell Shell', category: 'terminals', role: 'terminal', sessionId: 't2', workspaceId: 'ws-b', memoryBytes: 250 * 1024 * 1024 },
+        ],
+      },
+    });
+
+    const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame');
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame');
+    const originalVisibilityDesc = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+
+    try {
+      const user = userEvent.setup();
+      render(<SystemResourceBadge />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('system-resource-ram-value')).toHaveTextContent('800 MB');
+      });
+
+      await user.click(screen.getByTestId('system-resource-badge'));
+      await screen.findByRole('dialog', { name: /system and application resource monitor/i });
+
+      await waitFor(() => {
+        expect(mockCoreInvoke).toHaveBeenCalledWith('get_runtime_transport_metrics');
+      });
+      const initialTransportCalls = mockCoreInvoke.mock.calls.filter(
+        ([cmd]) => cmd === 'get_runtime_transport_metrics'
+      ).length;
+
+      // Manual refresh must trigger an updated transportMetrics fetch on Overview
+      await user.click(screen.getByRole('button', { name: /Refresh metrics now/i }));
+      await waitFor(() => {
+        const nextTransportCalls = mockCoreInvoke.mock.calls.filter(
+          ([cmd]) => cmd === 'get_runtime_transport_metrics'
+        ).length;
+        expect(nextTransportCalls).toBeGreaterThan(initialTransportCalls);
+      });
+
+      // Hidden document state must pause the FPS rAF loop cleanly and resume when visible
+      const cancelCountBeforeHide = cancelRafSpy.mock.calls.length;
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'hidden',
+      });
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(cancelRafSpy.mock.calls.length).toBeGreaterThan(cancelCountBeforeHide);
+
+      const rafCountBeforeVisible = rafSpy.mock.calls.length;
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'visible',
+      });
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(rafSpy.mock.calls.length).toBeGreaterThan(rafCountBeforeVisible);
+
+      // Spy on window.localStorage.getItem & JSON.parse before opening RAM tab -> must parse kite.cached_workspaces once, not per row
+      const getItemSpy = vi.spyOn(window.localStorage, 'getItem');
+      const jsonParseSpy = vi.spyOn(JSON, 'parse');
+      await user.click(screen.getByRole('tab', { name: 'RAM' }));
+      expect(screen.getByText('Alpha Workspace')).toBeInTheDocument();
+      expect(screen.getByText('Beta Workspace')).toBeInTheDocument();
+
+      const wsReadsOnOpen = getItemSpy.mock.calls.filter(([k]) => k === 'kite.cached_workspaces').length;
+      expect(wsReadsOnOpen).toBe(1);
+      expect(jsonParseSpy).toHaveBeenCalledTimes(1);
+
+      // Switching between By Terminal & Full List with same snapshot must NOT re-parse localStorage
+      await user.click(screen.getByRole('button', { name: /By Terminal/i }));
+      await user.click(screen.getByRole('button', { name: /Full List/i }));
+      const wsReadsAfterTabs = getItemSpy.mock.calls.filter(([k]) => k === 'kite.cached_workspaces').length;
+      expect(wsReadsAfterTabs).toBe(1);
+      expect(jsonParseSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      if (previousMockImpl) {
+        (getSystemMetrics as any).mockImplementation(previousMockImpl);
+      }
+      vi.restoreAllMocks();
+      if (originalVisibilityDesc) {
+        Object.defineProperty(document, 'visibilityState', originalVisibilityDesc);
+      } else {
+        delete (document as any).visibilityState;
+      }
+    }
+  });
+
+  it('renders renewed multi-gauge Overview layout with Now/Peak stats and interactive memory breakdown chips', async () => {
+    const { getSystemMetrics } = await import('../../lib/ipc');
+    const previousMockImpl = (getSystemMetrics as any).getMockImplementation();
+    (getSystemMetrics as any).mockResolvedValue({
+      timestampMs: Date.now(),
+      pid: 5120,
+      uptimeSeconds: 340,
+      memory: {
+        appTotalBytes: 480 * 1024 * 1024,
+        appCoreBytes: 360 * 1024 * 1024,
+        appTerminalsBytes: 120 * 1024 * 1024,
+        systemTotalBytes: 32 * 1024 * 1024 * 1024,
+        systemUsedBytes: 14 * 1024 * 1024 * 1024,
+        systemAvailableBytes: 18 * 1024 * 1024 * 1024,
+        systemUsagePercent: 43.8,
+        appShareOfSystemPercent: 1.5,
+        pressure: 'normal',
+      },
+      cpu: {
+        appUsagePercent: 3.4,
+        systemUsagePercent: 12.8,
+        logicalCores: 16,
+        model: 'AMD Ryzen 9 16-Core Processor',
+      },
+      disk: {
+        mountPoint: 'E:\\',
+        totalBytes: 1024 * 1024 * 1024 * 1024,
+        usedBytes: 412 * 1024 * 1024 * 1024,
+        availableBytes: 612 * 1024 * 1024 * 1024,
+        usagePercent: 40.2,
+        appCacheBytes: 18 * 1024 * 1024,
+      },
+      runtime: {
+        activeTerminals: 3,
+        processCount: 5,
+        breakdown: [
+          { id: 'core', label: 'Rust Core (Tauri Host)', memoryBytes: 85 * 1024 * 1024, processCount: 1 },
+          { id: 'webview', label: 'UI Engine (WebView2 / GPU)', memoryBytes: 275 * 1024 * 1024, processCount: 1 },
+          { id: 'terminals', label: 'PTY Terminals & Agents', memoryBytes: 120 * 1024 * 1024, processCount: 3 },
+        ],
+        processes: [],
+      },
+    });
+
+    try {
+      const user = userEvent.setup();
+      render(<SystemResourceBadge />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('system-resource-ram-value')).toHaveTextContent('480 MB');
+      });
+
+      await user.click(screen.getByTestId('system-resource-badge'));
+      const dialog = await screen.findByRole('dialog', {
+        name: /system and application resource monitor/i,
+      });
+
+      const gauges = dialog.querySelectorAll('[data-slot="circular-gauge"]');
+      expect(gauges.length).toBeGreaterThanOrEqual(3);
+
+      const trendStats = dialog.querySelectorAll('[data-slot="resource-trend-stats"]');
+      expect(trendStats).toHaveLength(2);
+      expect(trendStats[0]).toHaveTextContent(/Now 44%/);
+      expect(trendStats[0]).toHaveTextContent(/Peak 44%/);
+      expect(trendStats[1]).toHaveTextContent(/Now 13%/);
+      expect(trendStats[1]).toHaveTextContent(/Peak 13%/);
+
+      const kpiTiles = dialog.querySelector('[data-slot="resource-kpi-tiles"]');
+      expect(kpiTiles).not.toBeNull();
+
+      const chips = dialog.querySelectorAll('[data-slot="resource-segment-chip"]');
+      expect(chips.length).toBeGreaterThanOrEqual(3);
+
+      await user.click(chips[0]);
+      expect(chips[0]).toHaveAttribute('aria-pressed', 'true');
+      expect(chips[0]).toHaveAttribute('data-active', 'true');
+      expect(dialog.querySelector('.tm-alloc-seg[data-highlighted="true"]')).not.toBeNull();
+      expect(dialog.querySelector('.tm-alloc-seg[data-dimmed="true"]')).not.toBeNull();
+
+      await user.click(chips[0]);
+      expect(chips[0]).toHaveAttribute('aria-pressed', 'false');
+      expect(dialog.querySelector('.tm-alloc-seg[data-highlighted="true"]')).toBeNull();
+    } finally {
+      if (previousMockImpl) {
+        (getSystemMetrics as any).mockImplementation(previousMockImpl);
+      }
+    }
+  });
 });

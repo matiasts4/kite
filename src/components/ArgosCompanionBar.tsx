@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { translate, useMessages } from '../lib/i18n';
 import { modsSecondaryAndArgosUiMessages } from '../lib/i18n/messages/modsSecondaryAndArgosUi';
 import { runOperatorTurn } from '../lib/operator';
@@ -19,6 +19,7 @@ import {
   useVoiceSession,
   voiceSessionStore,
 } from '../lib/operator/voice/voiceSessionStore';
+import './argosCompanionBar.css';
 
 export interface ArgosCompanionBarProps {
   open?: boolean;
@@ -26,6 +27,7 @@ export interface ArgosCompanionBarProps {
   onOpenChange?: (open: boolean) => void;
   enableGlobalHotkey?: boolean;
   hotkey?: CompanionHotkeyConfig | string;
+  initialSnapshot?: VisualContextSnapshot | null;
   threadId?: string | null;
   workspaceId?: string | null;
   windowId?: string;
@@ -43,6 +45,7 @@ export const ArgosCompanionBar: React.FC<ArgosCompanionBarProps> = ({
   onOpenChange,
   enableGlobalHotkey = true,
   hotkey,
+  initialSnapshot = null,
   threadId,
   workspaceId,
   windowId,
@@ -55,19 +58,49 @@ export const ArgosCompanionBar: React.FC<ArgosCompanionBarProps> = ({
   const voice = useVoiceSession();
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
   const [inputText, setInputText] = useState('');
-  const [attachedSnapshot, setAttachedSnapshot] = useState<VisualContextSnapshot | null>(null);
+  const [attachedSnapshot, setAttachedSnapshot] = useState<VisualContextSnapshot | null>(
+    () => initialSnapshot ?? null
+  );
   const [submitting, setSubmitting] = useState(false);
   const [submitFeedback, setSubmitFeedback] = useState<{ text: string; isError: boolean } | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
   const isControlled = open !== undefined;
   const isOpen = isControlled ? open : uncontrolledOpen;
 
-  const setOpenState = (next: boolean) => {
-    if (!isControlled) {
-      setUncontrolledOpen(next);
+  const setOpenState = useCallback(
+    (next: boolean) => {
+      if (!isControlled) {
+        setUncontrolledOpen(next);
+      }
+      onOpenChange?.(next);
+    },
+    [isControlled, onOpenChange]
+  );
+
+  useEffect(() => {
+    if (isOpen && initialSnapshot) {
+      setAttachedSnapshot(initialSnapshot);
     }
-    onOpenChange?.(next);
-  };
+  }, [isOpen, initialSnapshot]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    inputRef.current?.focus();
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpenState(false);
+    };
+    window.addEventListener('keydown', handleEscape, true);
+    return () => window.removeEventListener('keydown', handleEscape, true);
+  }, [isOpen, setOpenState]);
 
   useEffect(() => {
     if (!enableGlobalHotkey) return;
@@ -96,7 +129,7 @@ export const ArgosCompanionBar: React.FC<ArgosCompanionBarProps> = ({
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener(COMPANION_GLOBAL_HOTKEY_EVENT, handleGlobalSummon);
     };
-  }, [enableGlobalHotkey, hotkey, isOpen, isControlled, onOpenChange, threadId]);
+  }, [enableGlobalHotkey, hotkey, isOpen, setOpenState, threadId]);
 
   if (!isOpen) return null;
 
@@ -265,20 +298,20 @@ export const ArgosCompanionBar: React.FC<ArgosCompanionBarProps> = ({
       data-testid="argos-companion-bar"
       role="dialog"
       aria-label={t('argosBarDialogAria')}
-      className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-50 w-full max-w-2xl rounded-dialog border border-border bg-surface/95 backdrop-blur-xl shadow-2xl p-3 flex flex-col gap-2.5 text-neutral-100 ${className}`.trim()}
+      className={`argos-companion-bar rounded-dialog ${className}`.trim()}
     >
-      {/* Top row: Status + Live Waveform Pill & Visual Context Attachment Chip */}
-      <div className="flex items-center justify-between gap-2 flex-wrap">
+      {/* Top row: Status + Live Waveform Pill, Visual Context Attachment Chip, and Close */}
+      <div className="argos-companion-bar__header">
         <div
           data-testid="argos-companion-status-pill"
           role="status"
           aria-live="polite"
-          className="h-7 rounded-pill px-3 inline-flex items-center gap-2 bg-white/5 border border-white/10 text-xs font-medium text-neutral-100"
+          className="argos-companion-bar__status-pill"
         >
           <span
             data-testid="argos-companion-waveform"
             aria-hidden="true"
-            className="inline-flex items-center gap-0.5 h-3"
+            className="argos-companion-bar__waveform"
           >
             {WAVE_BAR_FACTORS.map((factor, idx) => {
               const barPct = voice.micMuted
@@ -287,8 +320,8 @@ export const ArgosCompanionBar: React.FC<ArgosCompanionBarProps> = ({
               return (
                 <span
                   key={idx}
-                  className={`w-0.5 rounded-pill transition-all ${
-                    voice.micMuted ? 'bg-neutral-500' : 'bg-primary'
+                  className={`argos-companion-bar__wave-bar${
+                    voice.micMuted ? ' argos-companion-bar__wave-bar--muted' : ''
                   }`}
                   style={{ height: `${barPct}%` }}
                 />
@@ -298,12 +331,12 @@ export const ArgosCompanionBar: React.FC<ArgosCompanionBarProps> = ({
           <span data-testid="argos-companion-status">{statusText}</span>
         </div>
 
-        <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="argos-companion-bar__header-actions">
           <button
             type="button"
             data-testid="argos-companion-attach-context-btn"
             onClick={() => void handleAttachContext()}
-            className="h-7 rounded-control px-2.5 text-xs font-medium inline-flex items-center gap-1.5 bg-white/5 hover:bg-white/10 border border-white/10 text-neutral-200 transition-colors cursor-pointer"
+            className="argos-companion-bar__chip-btn h-7 rounded-control"
           >
             <span>{t('argosBarAttachViewBtn')}</span>
           </button>
@@ -311,46 +344,61 @@ export const ArgosCompanionBar: React.FC<ArgosCompanionBarProps> = ({
           {attachedSnapshot ? (
             <span
               data-testid="argos-companion-context-badge"
-              className="h-7 rounded-control px-2.5 text-xs font-medium inline-flex items-center gap-1.5 bg-primary/15 border border-primary/30 text-primary max-w-60"
+              className="argos-companion-bar__context-badge h-7 rounded-control"
               title={attachedSnapshot.summaryText}
             >
-              <span className="truncate">{attachedSnapshot.activeTitle}</span>
+              <span className="argos-companion-bar__context-title">{attachedSnapshot.activeTitle}</span>
               <button
                 type="button"
                 onClick={handleClearContext}
                 aria-label={t('argosBarRemoveViewAria')}
-                className="rounded-xs hover:text-white cursor-pointer"
+                className="argos-companion-bar__context-clear"
               >
                 ×
               </button>
             </span>
           ) : null}
+
+          <button
+            type="button"
+            data-testid="argos-companion-close-btn"
+            onClick={() => setOpenState(false)}
+            aria-label={t('argosBarCloseAria')}
+            title={t('argosBarCloseTitle')}
+            className="argos-companion-bar__close-btn"
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
         </div>
       </div>
 
       {/* Bottom row: Quick Hybrid Text/Voice Input + Call Controls */}
-      <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
-        <form onSubmit={(e) => void handleSubmit(e)} className="flex-1 flex items-center gap-1.5 min-w-0">
+      <div className="argos-companion-bar__body">
+        <form onSubmit={(e) => void handleSubmit(e)} className="argos-companion-bar__form">
           <input
+            ref={inputRef}
             type="text"
             data-testid="argos-companion-input"
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
             placeholder={t('argosBarInputPlaceholder')}
             aria-label={t('argosBarInputAria')}
-            className="h-8 flex-1 min-w-0 rounded-control px-3 text-xs bg-background/80 border border-border text-neutral-100 placeholder:text-neutral-500 focus:outline-none focus:border-primary"
+            className="argos-companion-bar__input h-8 rounded-control"
           />
           <button
             type="submit"
             data-testid="argos-companion-send-btn"
             disabled={!inputText.trim() || submitting}
-            className="h-8 rounded-control px-3 text-xs font-medium bg-primary text-neutral-950 hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer shrink-0"
+            className="argos-companion-bar__send-btn h-8 rounded-control"
           >
             {submitting ? t('sending') : t('send')}
           </button>
         </form>
 
-        <div className="flex items-center gap-1.5 shrink-0" data-testid="argos-companion-controls">
+        <div className="argos-companion-bar__controls" data-testid="argos-companion-controls">
           <button
             type="button"
             data-testid="argos-companion-mic-btn"
@@ -358,10 +406,8 @@ export const ArgosCompanionBar: React.FC<ArgosCompanionBarProps> = ({
             aria-pressed={voice.micMuted}
             aria-label={voice.micMuted ? t('argosBarUnmuteMic') : t('argosBarMuteMic')}
             title={voice.micMuted ? t('argosBarUnmuteMic') : t('argosBarMuteMic')}
-            className={`h-8 w-8 rounded-control inline-flex items-center justify-center border transition-colors cursor-pointer ${
-              voice.micMuted
-                ? 'bg-red-500/15 border-red-500/40 text-red-300'
-                : 'bg-white/5 border-white/10 text-neutral-200 hover:bg-white/10'
+            className={`argos-companion-bar__icon-btn${
+              voice.micMuted ? ' argos-companion-bar__icon-btn--mic-muted' : ''
             }`}
           >
             {voice.micMuted ? (
@@ -391,10 +437,8 @@ export const ArgosCompanionBar: React.FC<ArgosCompanionBarProps> = ({
               voice.speakerMuted ? t('argosBarUnmuteSpeaker') : t('argosBarMuteSpeaker')
             }
             title={voice.speakerMuted ? t('argosBarUnmuteSpeaker') : t('argosBarMuteSpeaker')}
-            className={`h-8 w-8 rounded-control inline-flex items-center justify-center border transition-colors cursor-pointer ${
-              voice.speakerMuted
-                ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
-                : 'bg-white/5 border-white/10 text-neutral-200 hover:bg-white/10'
+            className={`argos-companion-bar__icon-btn${
+              voice.speakerMuted ? ' argos-companion-bar__icon-btn--speaker-muted' : ''
             }`}
           >
             {voice.speakerMuted ? (
@@ -416,7 +460,7 @@ export const ArgosCompanionBar: React.FC<ArgosCompanionBarProps> = ({
             type="button"
             data-testid="argos-companion-transfer-btn"
             onClick={handleTransferToThread}
-            className="h-8 rounded-control px-2.5 text-xs font-medium bg-white/5 hover:bg-white/10 border border-white/10 text-neutral-100 transition-colors cursor-pointer whitespace-nowrap"
+            className="argos-companion-bar__transfer-btn"
           >
             {t('argosBarTransferBtn')}
           </button>
@@ -426,7 +470,7 @@ export const ArgosCompanionBar: React.FC<ArgosCompanionBarProps> = ({
             data-testid="argos-companion-end-btn"
             onClick={handleEndSession}
             aria-label={t('argosBarEndAria')}
-            className="h-8 rounded-pill px-3 text-xs font-medium bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-200 transition-colors cursor-pointer whitespace-nowrap"
+            className="argos-companion-bar__end-btn h-8 rounded-pill"
           >
             {t('argosBarEndBtn')}
           </button>
@@ -437,18 +481,16 @@ export const ArgosCompanionBar: React.FC<ArgosCompanionBarProps> = ({
         <div
           data-testid="argos-companion-feedback"
           role="status"
-          className={`rounded-control px-2.5 py-1.5 text-xs border flex items-center justify-between gap-2 ${
-            submitFeedback.isError
-              ? 'bg-red-500/10 border-red-500/30 text-red-200'
-              : 'bg-white/5 border-white/10 text-neutral-200'
+          className={`argos-companion-bar__feedback${
+            submitFeedback.isError ? ' argos-companion-bar__feedback--error' : ''
           }`}
         >
-          <span className="truncate">{submitFeedback.text}</span>
+          <span className="argos-companion-bar__feedback-text">{submitFeedback.text}</span>
           <button
             type="button"
             onClick={() => setSubmitFeedback(null)}
             aria-label={t('argosBarCloseFeedbackAria')}
-            className="rounded-xs hover:text-white cursor-pointer shrink-0"
+            className="argos-companion-bar__feedback-close"
           >
             ×
           </button>

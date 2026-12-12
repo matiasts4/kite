@@ -1,10 +1,10 @@
-import React, { Suspense, lazy, useState, useEffect, useCallback, useRef } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   BookOpen,
   Brain,
-  ListChecks,
+  Clock,
+  Inbox,
   MessagesSquare,
-  PanelRight,
   Plus,
   Settings,
   ShieldCheck,
@@ -32,6 +32,7 @@ import type { AgentProfile, ProactivePosture, Workspace } from '../../types';
 import { AgentAvatar } from '../AgentAvatar';
 import { ThemeHeroFigure } from '../theme/ThemeHeroFigure';
 import { ChatView } from './ChatView';
+import type { AgentUnifiedHeaderConfig } from './agents/AgentChatShell';
 import {
   AgentControlPanel,
   type AgentControlPanelTab,
@@ -78,12 +79,6 @@ const AgentTerminalPane = lazy(() =>
 const AgentCreatePane = lazy(() =>
   import('./agents/AgentCreatePane').then((m) => ({ default: m.AgentCreatePane })),
 );
-const AgentItemsPanel = lazy(() =>
-  import('./agents/AgentItemsPanel').then((m) => ({ default: m.AgentItemsPanel })),
-);
-const AgentSuggestionsPanel = lazy(() =>
-  import('./agents/AgentSuggestionsPanel').then((m) => ({ default: m.AgentSuggestionsPanel })),
-);
 const AgentGroupChatView = lazy(() =>
   import('./agents/AgentGroupChatView').then((m) => ({ default: m.AgentGroupChatView })),
 );
@@ -99,6 +94,40 @@ import {
   getEngineDisplayName as getCanonicalEngineDisplayName,
   supportsAgentChat,
 } from './agents/engineMetadata';
+import { GlobalEstopControl } from './agents/sections/GlobalEstopControl';
+import { resolveAgentDefaultWorkspaceId } from './agents/agentWorkspace';
+
+class EstopErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: unknown): { hasError: boolean; message: string } {
+    return {
+      hasError: true,
+      message: error instanceof Error ? error.message : 'E-STOP control unavailable.',
+    };
+  }
+
+  componentDidCatch(error: unknown) {
+    console.warn('[AgentsView] GlobalEstopControl boundary caught error:', error);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="gov-alert gov-alert--error" role="alert">
+          <span className="gov-alert__msg">{this.state.message}</span>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const AgentPaneLoadingFallback: React.FC = () => (
   <div className="agent-pane__loading-fallback" role="status" aria-live="polite">
@@ -119,18 +148,16 @@ import { BotIcon } from './agents/agentIcons';
 
 const INSPECTOR_STORAGE_KEY = 'kite:agent-inspector-open';
 const INSPECTOR_DESKTOP_MIN_WIDTH = 1120;
-const INSPECTOR_DEFAULT_MIN_WIDTH = 1180;
 
 function readInitialInspectorOpen(): boolean {
-  if (typeof window === 'undefined') return true;
+  if (typeof window === 'undefined') return false;
   try {
     const saved = window.localStorage.getItem(INSPECTOR_STORAGE_KEY);
     if (saved === 'true') return true;
-    if (saved === 'false') return false;
   } catch (err) {
     console.warn('[AgentsView] Failed to read inspector preference from localStorage:', err);
   }
-  return window.innerWidth >= INSPECTOR_DEFAULT_MIN_WIDTH;
+  return false;
 }
 
 export function getEngineDisplayName(engine?: string | null): string {
@@ -160,6 +187,8 @@ export interface AgentChatSurfaceProps {
   workspaceId?: string | null;
   workspaces?: Workspace[];
   threadId?: string | null;
+  onSelectThread?: (threadId: string | null) => void;
+  unifiedHeader?: AgentUnifiedHeaderConfig;
 }
 
 export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
@@ -168,6 +197,8 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
   workspaceId,
   workspaces,
   threadId,
+  onSelectThread,
+  unifiedHeader,
 }) => {
   return (
     <ChatView
@@ -180,6 +211,8 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
       agentEngine={agent.engine}
       engineLabel={getEngineDisplayName(agent.engine)}
       agents={agents}
+      unifiedHeader={unifiedHeader}
+      onActiveAgentThreadChange={onSelectThread}
     />
   );
 };
@@ -226,6 +259,7 @@ export interface AgentsViewProps {
   selectedAgentId: string | null;
   selectedThreadId?: string | null;
   onSelectAgent: (id: string) => void;
+  onSelectAgentThread?: (threadId: string | null) => void;
   agentEditorOpen?: boolean;
   onCloseAgentEditor?: () => void;
   onAgentCreated?: (agent: AgentProfile) => void;
@@ -249,6 +283,7 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
   selectedAgentId,
   selectedThreadId,
   onSelectAgent,
+  onSelectAgentThread,
   agentEditorOpen,
   onCloseAgentEditor,
   onAgentCreated,
@@ -267,6 +302,15 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
   const { t } = useMessages(agentShellHubMessages);
   const [internalAgents, setInternalAgents] = useState<AgentProfile[]>([]);
   const agents = agentsProp ?? internalAgents;
+
+  const activeAgentForWorkspace = useMemo(
+    () => agents.find((a) => a.id === selectedAgentId) || agents[0] || null,
+    [agents, selectedAgentId]
+  );
+  const effectiveAgentWorkspaceId = useMemo(
+    () => resolveAgentDefaultWorkspaceId(activeAgentForWorkspace, workspaces ?? [], workspaceId ?? null),
+    [activeAgentForWorkspace, workspaces, workspaceId]
+  );
 
   const [internalViewMode, setInternalViewMode] = useState<AgentViewMode>(controlledViewMode ?? initialMode);
   const [internalHubTab, setInternalHubTab] = useState<AgentsHubTab>(hubTab ?? 'agents');
@@ -304,8 +348,9 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
   );
 
   const [lastSettingsTab, setLastSettingsTab] = useState<
-    'settings' | 'memory' | 'skills' | 'playbooks' | 'audit' | 'items' | 'suggestions' | 'groups'
+    'settings' | 'memory' | 'skills' | 'playbooks' | 'audit'
   >('settings');
+  const [lastAutomationSubTab, setLastAutomationSubTab] = useState<'playbooks' | 'audit'>('playbooks');
   const [groupRooms, setGroupRooms] = useState<AgentGroupRoom[]>([]);
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
   const [isGroupModalOpen, setIsGroupModalOpen] = useState(false);
@@ -383,12 +428,13 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
   const [settingsDirty, setSettingsDirty] = useState<boolean>(false);
   const [internalCreatingAgent, setInternalCreatingAgent] = useState(false);
   const [createRequest, setCreateRequest] = useState<{
-    mode: 'gallery' | 'custom';
+    mode: 'gallery' | 'ai' | 'custom';
     draft: CustomizeTemplatePayload | null;
   } | null>(null);
   const isCreating = Boolean(agentEditorOpen) || internalCreatingAgent;
 
   const [inspectorOpen, setInspectorOpenState] = useState<boolean>(readInitialInspectorOpen);
+  const [narrowInspectorOpen, setNarrowInspectorOpen] = useState<boolean>(false);
   const [inspectorTab, setInspectorTab] = useState<AgentControlPanelTab>('items');
   const [inspectedEntry, setInspectedEntry] = useState<InspectedAgentEntry | null>(null);
   const [itemsFilterRequest, setItemsFilterRequest] = useState<{
@@ -416,6 +462,18 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
       );
     }
   }, []);
+
+  useEffect(() => {
+    if (viewMode === 'items' || viewMode === 'suggestions') {
+      setInspectorTab(viewMode);
+      setViewMode('chats');
+      if (typeof window !== 'undefined' && window.innerWidth < INSPECTOR_DESKTOP_MIN_WIDTH) {
+        setNarrowInspectorOpen(true);
+      } else {
+        setInspectorOpen(true);
+      }
+    }
+  }, [setInspectorOpen, setViewMode, viewMode]);
 
   const showNotification = useCallback((message: string) => {
     setSuccessNotice(message);
@@ -547,7 +605,11 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
 
   useEffect(() => {
     const handleResize = () => {
-      setViewportWidth(window.innerWidth);
+      const nextWidth = window.innerWidth;
+      setViewportWidth(nextWidth);
+      if (nextWidth >= INSPECTOR_DESKTOP_MIN_WIDTH) {
+        setNarrowInspectorOpen(false);
+      }
     };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
@@ -567,7 +629,10 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
         ? 'suggestions'
         : detail?.item
           ? 'items'
-          : detail?.tab === 'suggestions' || detail?.tab === 'overview' || detail?.tab === 'items'
+          : detail?.tab === 'suggestions' ||
+              detail?.tab === 'evolution' ||
+              detail?.tab === 'overview' ||
+              detail?.tab === 'items'
             ? detail.tab
             : 'items';
       setInspectorTab(nextTab);
@@ -581,13 +646,11 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
       } else {
         setInspectedEntry(null);
       }
+      setViewMode('chats');
       if (typeof window !== 'undefined' && window.innerWidth < INSPECTOR_DESKTOP_MIN_WIDTH) {
-        setViewMode(
-          nextTab === 'suggestions' ? 'suggestions' : nextTab === 'overview' ? 'settings' : 'items'
-        );
+        setNarrowInspectorOpen(true);
         return;
       }
-      setViewMode('chats');
       setInspectorOpen(true);
     };
     window.addEventListener('kite:open-agent-inspector', handleOpenInspector);
@@ -795,7 +858,20 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
         event as CustomEvent<{ viewMode?: AgentViewMode; createGroup?: boolean; groupId?: string }>
       ).detail;
       if (detail?.viewMode) {
-        setViewMode(detail.viewMode);
+        if (detail.viewMode === 'items' || detail.viewMode === 'suggestions') {
+          setInspectorTab(detail.viewMode);
+          setViewMode('chats');
+          if (typeof window !== 'undefined' && window.innerWidth < INSPECTOR_DESKTOP_MIN_WIDTH) {
+            setNarrowInspectorOpen(true);
+          } else {
+            setInspectorOpen(true);
+          }
+        } else {
+          setViewMode(detail.viewMode);
+          if (detail.viewMode === 'playbooks' || detail.viewMode === 'audit') {
+            setLastAutomationSubTab(detail.viewMode);
+          }
+        }
       }
       if (detail?.groupId) {
         setSelectedGroupId(detail.groupId);
@@ -807,7 +883,7 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
     };
     window.addEventListener('studio-open-agent-mode', openMode);
     return () => window.removeEventListener('studio-open-agent-mode', openMode);
-  }, [setViewMode]);
+  }, [setInspectorOpen, setViewMode]);
 
   useEffect(() => {
     if (viewMode !== 'groups') return;
@@ -834,9 +910,15 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
       setViewMode('chats');
       if (!targetAgentId || !promptText) return;
       try {
+        const suggestionAgent = agents.find((a) => a.id === targetAgentId) ?? null;
+        const resolvedSuggestionWs = resolveAgentDefaultWorkspaceId(
+          suggestionAgent,
+          workspaces ?? [],
+          workspaceId ?? null
+        );
         const created = await invokeCommand<{ id?: string; thread?: { id?: string } }>('create_agent_chat', {
           agentId: targetAgentId,
-          workspaceId: suggestion.workspaceId ?? workspaceId ?? null,
+          workspaceId: suggestion.workspaceId ?? resolvedSuggestionWs ?? null,
           title: suggestion.title.slice(0, 72),
         });
         const nextThreadId = created?.thread?.id || created?.id;
@@ -857,7 +939,7 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
         console.warn('[AgentsView] Could not launch suggestion in agent chat:', err);
       }
     },
-    [selectedAgentId, setViewMode, workspaceId]
+    [agents, selectedAgentId, setViewMode, workspaceId, workspaces]
   );
 
   // Poll live running tasks for active agent
@@ -1178,6 +1260,8 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
         setInternalAgents(updatedRoster);
       }
       setSettingsDirty(false);
+      void loadAgentData(profile.id);
+      window.dispatchEvent(new CustomEvent('kite:routines-changed'));
       showNotification(translate(agentShellHubMessages, 'settingsSaved'));
     } catch (err: unknown) {
       console.error('[AgentsView] Failed to save settings:', err);
@@ -1217,8 +1301,28 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
 
   const handleSelectTab = (tab: AgentViewMode) => {
     setMemoryInitialView(undefined);
+    if (tab === 'items' || tab === 'suggestions') {
+      setInspectorTab(tab);
+      setViewMode('chats');
+      if (typeof window !== 'undefined' && window.innerWidth < INSPECTOR_DESKTOP_MIN_WIDTH) {
+        setNarrowInspectorOpen(true);
+      } else {
+        setInspectorOpen(true);
+      }
+      return;
+    }
+    setNarrowInspectorOpen(false);
     setViewMode(tab);
-    if (tab !== 'chats' && tab !== 'starters' && tab !== 'hub') {
+    if (tab === 'playbooks' || tab === 'audit') {
+      setLastAutomationSubTab(tab);
+    }
+    if (
+      tab === 'settings' ||
+      tab === 'memory' ||
+      tab === 'skills' ||
+      tab === 'playbooks' ||
+      tab === 'audit'
+    ) {
       setLastSettingsTab(tab);
     }
   };
@@ -1230,6 +1334,7 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
   }, [setViewMode]);
 
   const handleToggleSettings = () => {
+    setNarrowInspectorOpen(false);
     if (viewMode === 'chats') {
       setViewMode(lastSettingsTab);
     } else {
@@ -1242,6 +1347,8 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
       <Suspense fallback={<AgentPaneLoadingFallback />}>
         <AgentCreatePane
           agents={agents}
+          workspaces={workspaces}
+          workspaceId={workspaceId}
           initialMode={createRequest?.mode ?? 'gallery'}
           initialTemplateDraft={createRequest?.draft ?? null}
           onCancel={() => {
@@ -1278,6 +1385,8 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
       <Suspense fallback={<AgentPaneLoadingFallback />}>
         <AgentsEnvironmentHub
           agents={agents}
+          workspaces={workspaces}
+          workspaceId={workspaceId}
           tab={activeHubTab}
           onTabChange={handleHubTabChange}
           onOpenAgentChat={(id) => {
@@ -1352,8 +1461,8 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
             type="button"
             className="secondary-button"
             onClick={() => {
-              handleHubTabChange('templates');
-              setViewMode('hub');
+              setCreateRequest({ mode: 'gallery', draft: null });
+              setInternalCreatingAgent(true);
             }}
           >
             <Sparkles size={14} aria-hidden="true" />
@@ -1362,7 +1471,10 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
           <button
             type="button"
             className="primary-button"
-            onClick={() => setInternalCreatingAgent(true)}
+            onClick={() => {
+              setCreateRequest({ mode: 'ai', draft: null });
+              setInternalCreatingAgent(true);
+            }}
           >
             <Plus size={14} aria-hidden="true" />
             <span>{t('newAgent')}</span>
@@ -1376,14 +1488,18 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
   const skillsCount = mind ? mind.skills.length : 0;
   const currentRunningCount = runningCountProp ?? liveRunningCount;
   const isLlm = isLlmEngine(selectedAgent.engine);
+  const isDesktopViewport = viewportWidth >= INSPECTOR_DESKTOP_MIN_WIDTH;
   const inspectorVisible =
-    viewMode === 'chats' && inspectorOpen && viewportWidth >= INSPECTOR_DESKTOP_MIN_WIDTH;
+    viewMode === 'chats' && (isDesktopViewport ? inspectorOpen : narrowInspectorOpen);
 
   const handleToggleInspector = () => {
-    if (viewportWidth < INSPECTOR_DESKTOP_MIN_WIDTH) {
-      setViewMode(
-        inspectorTab === 'suggestions' ? 'suggestions' : inspectorTab === 'overview' ? 'settings' : 'items'
-      );
+    if (!isDesktopViewport) {
+      const nextDrawer = !narrowInspectorOpen;
+      if (nextDrawer && (needsYouCount > 0 || sensitiveApprovalCount > 0)) {
+        setInspectorTab('items');
+        setItemsFilterRequest({ filter: 'needs_you', seq: Date.now() });
+      }
+      setNarrowInspectorOpen(nextDrawer);
       return;
     }
     const nextOpen = !inspectorOpen;
@@ -1396,133 +1512,181 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
 
   return (
     <section className="pane agent-pane">
-      {/* Pane TitleBar Header */}
-      <header className="agent-pane__header">
-        <AgentAvatar
-          id={selectedAgent.id}
-          choice={selectedAgent.avatar}
-          size={28}
-          state={currentRunningCount > 0 ? 'running' : 'idle'}
-        />
+      {/* Dedicated Rooms Header (standalone full-view header) */}
+      {viewMode === 'groups' ? (
+        <>
+          <header className="agent-pane__header agent-pane__header--rooms">
+            <span className="agent-rooms-header__icon" aria-hidden="true">
+              <MessagesSquare size={16} />
+            </span>
 
-        <span className="agent-pane__identity">
-          <h1>{profile?.id === selectedAgent.id && profile.name ? profile.name : selectedAgent.name}</h1>
-          <small>
-            {t('poweredByEngine', { engine: getEngineDisplayName(selectedAgent.engine) })}
-          </small>
-        </span>
+            <span className="agent-pane__identity">
+              <h1>{t('rooms')}</h1>
+            </span>
 
-        <div className="agent-pane__header-actions">
-          {viewMode === 'chats' && (
-            <>
-              <span className={`running-pill${currentRunningCount > 0 ? ' running-pill--live' : ''}`}>
-                <i />
-                {t('workingCount', { count: currentRunningCount })}
-              </span>
-
+            <div className="agent-pane__header-actions">
               <button
                 type="button"
-                className="agent-header-btn"
-                aria-label={t('openAgentRoomsAria')}
-                title={t('openAgentRoomsTitle')}
-                onClick={() => handleSelectTab('groups')}
+                className="agent-edit-toggle agent-edit-toggle--active"
+                onClick={() => setViewMode('chats')}
+                aria-label={t('backToChatAria')}
+                aria-pressed={true}
+                title={t('backToChatTitle')}
               >
-                <MessagesSquare size={13} aria-hidden="true" />
-                <span>{t('rooms')}</span>
-              </button>
-
-              <button
-                type="button"
-                className={`agent-header-btn${inspectorVisible ? ' agent-header-btn--active' : ''}`}
-                aria-label={t('toggleInspectorAria')}
-                aria-pressed={inspectorVisible}
-                title={inspectorVisible ? t('hideControlPanelTitle') : t('showControlPanelTitle')}
-                onClick={handleToggleInspector}
-              >
-                <PanelRight size={13} aria-hidden="true" />
-                <span>{t('inspectorLabel')}</span>
-                {(needsYouCount > 0 || sensitiveApprovalCount > 0) ? (
-                  <span
-                    className={`agent-header-btn__count${sensitiveApprovalCount > 0 ? ' agent-header-btn__count--sensitive' : ''}`}
-                    data-testid="agent-inspector-approval-count"
-                    aria-label={
-                      sensitiveApprovalCount > 0
-                        ? sensitiveModules.length > 0
-                          ? t(
-                              sensitiveApprovalCount === 1
-                                ? 'sensitiveApprovalOneWithModules'
-                                : 'sensitiveApprovalManyWithModules',
-                              { count: sensitiveApprovalCount, modules: sensitiveModules.join(', ') }
-                            )
-                          : t(
-                              sensitiveApprovalCount === 1
-                                ? 'sensitiveApprovalOne'
-                                : 'sensitiveApprovalMany',
-                              { count: sensitiveApprovalCount }
-                            )
-                        : t(needsYouCount === 1 ? 'itemsNeedYouOne' : 'itemsNeedYouMany', {
-                            count: needsYouCount,
-                          })
-                    }
-                  >
-                    <span
-                      className={`agent-header-btn__dot${sensitiveApprovalCount > 0 ? ' agent-header-btn__dot--sensitive' : ''}`}
-                      aria-hidden="true"
-                    />
-                    <span>{sensitiveApprovalCount > 0 ? sensitiveApprovalCount : needsYouCount}</span>
-                  </span>
-                ) : pendingSuggestionsCount > 0 ? (
-                  <span
-                    className="agent-header-btn__dot"
-                    aria-label={t(
-                      pendingSuggestionsCount === 1 ? 'pendingProposalOne' : 'pendingProposalMany',
-                      { count: pendingSuggestionsCount }
-                    )}
-                  />
-                ) : null}
-              </button>
-            </>
-          )}
-
-          <button
-            type="button"
-            className={`agent-edit-toggle${viewMode !== 'chats' ? ' agent-edit-toggle--active' : ''}`}
-            onClick={handleToggleSettings}
-            aria-label={viewMode === 'chats' ? t('editAgentAria') : t('backToChatAria')}
-            aria-pressed={viewMode !== 'chats'}
-            title={viewMode === 'chats' ? t('editAgentTitle') : t('backToChatTitle')}
-          >
-            {viewMode === 'chats' ? (
-              <>
-                <Settings size={13} aria-hidden="true" />
-                <span>{t('edit')}</span>
-              </>
-            ) : (
-              <>
                 <X size={13} aria-hidden="true" />
                 <span>{t('backToChatAria')}</span>
-              </>
-            )}
-          </button>
-        </div>
-      </header>
+              </button>
+            </div>
+          </header>
+          <div className="agent-pane__rule" />
+        </>
+      ) : viewMode === 'chats' && isLlm ? null : (
+        <>
+          {/* Pane TitleBar Header for Edit modes and Terminal agents */}
+          <header className="agent-pane__header">
+            <AgentAvatar
+              id={selectedAgent.id}
+              choice={selectedAgent.avatar}
+              size={28}
+              state={currentRunningCount > 0 ? 'running' : 'idle'}
+            />
 
-      <div className="agent-pane__rule" />
+            <span className="agent-pane__identity">
+              <h1>{profile?.id === selectedAgent.id && profile.name ? profile.name : selectedAgent.name}</h1>
+            </span>
 
-      {/* Configuration Modules (visible only while editing the agent) */}
-      {viewMode !== 'chats' && (
+            <div className="agent-pane__header-actions">
+              {viewMode === 'chats' && (
+                <>
+                  {currentRunningCount > 0 ? (
+                    <span className="running-pill running-pill--live">
+                      <i />
+                      {t('workingCount', { count: currentRunningCount })}
+                    </span>
+                  ) : null}
+
+                  <button
+                    type="button"
+                    className="agent-header-btn"
+                    aria-label={t('openAgentRoomsAria')}
+                    title={t('openAgentRoomsTitle')}
+                    onClick={() => handleSelectTab('groups')}
+                  >
+                    <MessagesSquare size={13} aria-hidden="true" />
+                    <span>{t('rooms')}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`agent-header-btn${inspectorVisible ? ' agent-header-btn--active' : ''} agent-pane__inspector-toggle`}
+                    aria-label={t('toggleInspectorAria')}
+                    aria-pressed={inspectorVisible}
+                    title={inspectorVisible ? t('hideControlPanelTitle') : t('showControlPanelTitle')}
+                    onClick={handleToggleInspector}
+                  >
+                    <Inbox size={13} aria-hidden="true" />
+                    <span>{t('inspectorLabel')}</span>
+                    {(needsYouCount > 0 || sensitiveApprovalCount > 0) ? (
+                      <span
+                        className={`agent-header-btn__count${sensitiveApprovalCount > 0 ? ' agent-header-btn__count--sensitive' : ''}`}
+                        data-testid="agent-inspector-approval-count"
+                        aria-label={
+                          sensitiveApprovalCount > 0
+                            ? sensitiveModules.length > 0
+                              ? t(
+                                  sensitiveApprovalCount === 1
+                                    ? 'sensitiveApprovalOneWithModules'
+                                    : 'sensitiveApprovalManyWithModules',
+                                  { count: sensitiveApprovalCount, modules: sensitiveModules.join(', ') }
+                                )
+                              : t(
+                                  sensitiveApprovalCount === 1
+                                    ? 'sensitiveApprovalOne'
+                                    : 'sensitiveApprovalMany',
+                                  { count: sensitiveApprovalCount }
+                                )
+                            : t(needsYouCount === 1 ? 'itemsNeedYouOne' : 'itemsNeedYouMany', {
+                                count: needsYouCount,
+                              })
+                        }
+                      >
+                        <span
+                          className={`agent-header-btn__dot${sensitiveApprovalCount > 0 ? ' agent-header-btn__dot--sensitive' : ''}`}
+                          aria-hidden="true"
+                        />
+                        <span>{sensitiveApprovalCount > 0 ? sensitiveApprovalCount : needsYouCount}</span>
+                      </span>
+                    ) : pendingSuggestionsCount > 0 ? (
+                      <span
+                        className="agent-header-btn__dot"
+                        aria-label={t(
+                          pendingSuggestionsCount === 1 ? 'pendingProposalOne' : 'pendingProposalMany',
+                          { count: pendingSuggestionsCount }
+                        )}
+                      />
+                    ) : null}
+                  </button>
+                </>
+              )}
+
+              <button
+                type="button"
+                className={`agent-edit-toggle${viewMode !== 'chats' ? ' agent-edit-toggle--active' : ''}`}
+                onClick={handleToggleSettings}
+                aria-label={viewMode === 'chats' ? t('editAgentAria') : t('backToChatAria')}
+                aria-pressed={viewMode !== 'chats'}
+                title={viewMode === 'chats' ? t('editAgentTitle') : t('backToChatTitle')}
+              >
+                {viewMode === 'chats' ? (
+                  <>
+                    <Settings size={13} aria-hidden="true" />
+                    <span>{t('configureLabel')}</span>
+                  </>
+                ) : (
+                  <>
+                    <X size={13} aria-hidden="true" />
+                    <span>{t('backToChatAria')}</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </header>
+
+          <div className="agent-pane__rule" />
+        </>
+      )}
+
+      {/* Configuration Modules (4 calm tabs while configuring an agent; hidden in chat & rooms) */}
+      {viewMode !== 'chats' && viewMode !== 'groups' && (
         <nav aria-label={t('agentSectionsAria', { name: selectedAgent.name })} className="agent-face-tabs ui-tabs">
           <div className="ui-tabs__list">
             <button
               type="button"
-              aria-label={t('agentSettingsAria')}
+              aria-label={t('agentGeneralAria')}
               className={viewMode === 'settings' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
               onClick={() => handleSelectTab('settings')}
               aria-current={viewMode === 'settings' ? 'page' : undefined}
-              title={t('agentSettingsTitle')}
+              title={t('agentGeneralTitle')}
             >
               <SlidersHorizontal size={13} aria-hidden="true" />
-              <span className="ui-tab__label" data-label={t('settings')}>{t('settings')}</span>
+              <span className="ui-tab__label" data-label={t('general')}>{t('general')}</span>
+            </button>
+
+            <button
+              type="button"
+              aria-label={memoryNoteCount > 0 ? t('agentMemoryAriaCount', { count: memoryNoteCount }) : t('agentMemoryAria')}
+              className={viewMode === 'memory' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
+              onClick={() => handleSelectTab('memory')}
+              aria-current={viewMode === 'memory' ? 'page' : undefined}
+              title={
+                memoryNoteCount > 0
+                  ? t('agentMemoryTitleCount', { count: memoryNoteCount })
+                  : t('agentMemoryTitle')
+              }
+            >
+              <Brain size={13} aria-hidden="true" />
+              <span className="ui-tab__label" data-label={t('memory')}>{t('memory')}</span>
+              {memoryNoteCount > 0 && <span className="ui-tab__count" data-count="">{memoryNoteCount}</span>}
             </button>
 
             <button
@@ -1547,82 +1711,24 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
 
             <button
               type="button"
-              aria-label={memoryNoteCount > 0 ? t('agentMemoryAriaCount', { count: memoryNoteCount }) : t('agentMemoryAria')}
-              className={viewMode === 'memory' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
-              onClick={() => handleSelectTab('memory')}
-              aria-current={viewMode === 'memory' ? 'page' : undefined}
-              title={
-                memoryNoteCount > 0
-                  ? t('agentMemoryTitleCount', { count: memoryNoteCount })
-                  : t('agentMemoryTitle')
-              }
-            >
-              <Brain size={13} aria-hidden="true" />
-              <span className="ui-tab__label" data-label={t('memory')}>{t('memory')}</span>
-              {memoryNoteCount > 0 && <span className="ui-tab__count" data-count="">{memoryNoteCount}</span>}
-            </button>
-
-            <button
-              type="button"
-              aria-label={t('agentPlaybooksAria')}
-              className={viewMode === 'playbooks' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
-              onClick={() => handleSelectTab('playbooks')}
-              aria-current={viewMode === 'playbooks' ? 'page' : undefined}
-              title={t('agentPlaybooksTitle')}
-            >
-              <BookOpen size={13} aria-hidden="true" />
-              <span className="ui-tab__label" data-label={t('playbooks')}>{t('playbooks')}</span>
-            </button>
-
-            <button
-              type="button"
-              aria-label={t('agentAuditAria')}
-              className={viewMode === 'audit' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
-              onClick={() => handleSelectTab('audit')}
-              aria-current={viewMode === 'audit' ? 'page' : undefined}
-              title={t('agentAuditTitle')}
+              aria-label={t('agentAutomationAria')}
+              className={viewMode === 'playbooks' || viewMode === 'audit' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
+              onClick={() => handleSelectTab(lastAutomationSubTab)}
+              aria-current={viewMode === 'playbooks' || viewMode === 'audit' ? 'page' : undefined}
+              title={t('agentAutomationTitle')}
             >
               <ShieldCheck size={13} aria-hidden="true" />
-              <span className="ui-tab__label" data-label={t('audit')}>{t('audit')}</span>
-            </button>
-
-            <button
-              type="button"
-              aria-label={t('agentItemsAria')}
-              className={viewMode === 'items' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
-              onClick={() => handleSelectTab('items')}
-              aria-current={viewMode === 'items' ? 'page' : undefined}
-              title={t('agentItemsTitle')}
-            >
-              <ListChecks size={13} aria-hidden="true" />
-              <span className="ui-tab__label" data-label={t('items')}>{t('items')}</span>
-            </button>
-
-            <button
-              type="button"
-              aria-label={t('agentSuggestionsAria')}
-              className={viewMode === 'suggestions' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
-              onClick={() => handleSelectTab('suggestions')}
-              aria-current={viewMode === 'suggestions' ? 'page' : undefined}
-              title={t('agentSuggestionsTitle')}
-            >
-              <Sparkles size={13} aria-hidden="true" />
-              <span className="ui-tab__label" data-label={t('suggestions')}>{t('suggestions')}</span>
-            </button>
-
-            <button
-              type="button"
-              aria-label={t('agentRoomsAria')}
-              className={viewMode === 'groups' ? 'ui-tab ui-tab--selected' : 'ui-tab'}
-              onClick={() => handleSelectTab('groups')}
-              aria-current={viewMode === 'groups' ? 'page' : undefined}
-              title={t('agentRoomsTitle')}
-            >
-              <MessagesSquare size={13} aria-hidden="true" />
-              <span className="ui-tab__label" data-label={t('rooms')}>{t('rooms')}</span>
+              <span className="ui-tab__label" data-label={t('automation')}>{t('automation')}</span>
             </button>
           </div>
         </nav>
+      )}
+
+      {/* Show active Global Emergency Stop banner only when triggered */}
+      {viewMode !== 'playbooks' && viewMode !== 'audit' && (
+        <EstopErrorBoundary>
+          <GlobalEstopControl bannerOnly />
+        </EstopErrorBoundary>
       )}
 
       {/* Content Surfaces */}
@@ -1633,9 +1739,21 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
               <AgentChatSurface
                 agent={selectedAgent}
                 agents={agents}
-                workspaceId={workspaceId}
+                workspaceId={effectiveAgentWorkspaceId}
                 workspaces={workspaces}
                 threadId={selectedThreadId}
+                onSelectThread={onSelectAgentThread}
+                unifiedHeader={{
+                  inspectorVisible,
+                  needsYouCount,
+                  sensitiveApprovalCount,
+                  sensitiveModules,
+                  pendingSuggestionsCount,
+                  currentRunningCount,
+                  onToggleInspector: handleToggleInspector,
+                  onToggleEdit: handleToggleSettings,
+                  onOpenRooms: () => handleSelectTab('groups'),
+                }}
               />
             ) : (
               <Suspense fallback={null}>
@@ -1643,7 +1761,7 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
                   agentId={selectedAgent.id}
                   agentName={selectedAgent.name}
                   engine={selectedAgent.engine}
-                  workspaceId={workspaceId}
+                  workspaceId={effectiveAgentWorkspaceId}
                 />
               </Suspense>
             )}
@@ -1662,7 +1780,13 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
               sensitiveModules={sensitiveModules}
               pendingSuggestionsCount={pendingSuggestionsCount}
               itemsFilterRequest={itemsFilterRequest}
-              onClose={() => setInspectorOpen(false)}
+              isDrawer={!isDesktopViewport}
+              onClose={() => {
+                setNarrowInspectorOpen(false);
+                if (isDesktopViewport) {
+                  setInspectorOpen(false);
+                }
+              }}
               onOpenThread={(tid) =>
                 window.dispatchEvent(
                   new CustomEvent('kite:select-thread', { detail: { threadId: tid, mode: 'chat' } })
@@ -1712,7 +1836,7 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
           <AgentMemoryTab
             agentId={selectedAgent.id}
             agentName={selectedAgent.name}
-            workspaceId={workspaceId}
+            workspaceId={effectiveAgentWorkspaceId}
             workspaces={workspaces}
             placeDisplayNames={settingsDraft?.placeDisplayNames ?? selectedAgent.placeDisplayNames ?? []}
             mind={mind}
@@ -1743,7 +1867,7 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
           <AgentSkillsTab
             agentId={selectedAgent.id}
             agentName={selectedAgent.name}
-            workspaceId={workspaceId}
+            workspaceId={effectiveAgentWorkspaceId}
             workspaces={workspaces}
             mind={mind}
             selectedSkillId={selectedSkillId}
@@ -1777,12 +1901,69 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
         </Suspense>
       )}
 
+      {(viewMode === 'playbooks' || viewMode === 'audit') && (
+        <div className="agent-mind-bar agent-automation-bar">
+          <div
+            className="agent-automation-bar__segmented"
+            role="tablist"
+            aria-label={t('automationSectionsAria')}
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'playbooks'}
+              aria-label={t('agentPlaybooksAria')}
+              title={t('agentPlaybooksTitle')}
+              className={`agent-automation-bar__seg-btn${
+                viewMode === 'playbooks' ? ' agent-automation-bar__seg-btn--active' : ''
+              }`}
+              onClick={() => handleSelectTab('playbooks')}
+            >
+              <BookOpen size={13} aria-hidden="true" />
+              <span>{t('playbooks')}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'audit'}
+              aria-label={t('agentAuditAria')}
+              title={t('agentAuditTitle')}
+              className={`agent-automation-bar__seg-btn${
+                viewMode === 'audit' ? ' agent-automation-bar__seg-btn--active' : ''
+              }`}
+              onClick={() => handleSelectTab('audit')}
+            >
+              <ShieldCheck size={13} aria-hidden="true" />
+              <span>{t('audit')}</span>
+            </button>
+          </div>
+          {onOpenRoutines ? (
+            <button
+              type="button"
+              className="chrome-button agent-automation-bar__routines-btn"
+              onClick={onOpenRoutines}
+            >
+              <Clock size={13} aria-hidden="true" />
+              <span>{t('routines')}</span>
+            </button>
+          ) : null}
+        </div>
+      )}
+
+      {(viewMode === 'playbooks' || viewMode === 'audit') && (
+        <div className="gov-estop-automation-strip">
+          <EstopErrorBoundary>
+            <GlobalEstopControl compact confirmBeforeActivate />
+          </EstopErrorBoundary>
+        </div>
+      )}
+
       {viewMode === 'playbooks' && (
         <Suspense fallback={null}>
           <AgentPlaybooksTab
             agentId={selectedAgent.id}
             agents={agents}
-            workspaceId={workspaceId}
+            workspaceId={effectiveAgentWorkspaceId}
             onOpenThread={(tid) =>
               window.dispatchEvent(
                 new CustomEvent('kite:select-thread', { detail: { threadId: tid, mode: 'chat' } })
@@ -1801,30 +1982,6 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
                 new CustomEvent('kite:select-thread', { detail: { threadId: tid, mode: 'chat' } })
               )
             }
-          />
-        </Suspense>
-      )}
-
-      {viewMode === 'items' && (
-        <Suspense fallback={null}>
-          <AgentItemsPanel
-            agentId={selectedAgent.id}
-            onOpenThread={(tid) =>
-              window.dispatchEvent(
-                new CustomEvent('kite:select-thread', { detail: { threadId: tid, mode: 'chat' } })
-              )
-            }
-            onSummaryChange={handleItemsSummaryChange}
-          />
-        </Suspense>
-      )}
-
-      {viewMode === 'suggestions' && (
-        <Suspense fallback={null}>
-          <AgentSuggestionsPanel
-            agentId={selectedAgent.id}
-            onStartInChat={handleStartSuggestionInChat}
-            onOpenRoutines={onOpenRoutines}
           />
         </Suspense>
       )}
@@ -1914,7 +2071,7 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
           <AgentGroupCreateModal
             isOpen={isGroupModalOpen}
             agents={agents}
-            workspaceId={workspaceId}
+            workspaceId={effectiveAgentWorkspaceId}
             initialRoom={editingGroupRoom}
             onClose={() => {
               setIsGroupModalOpen(false);

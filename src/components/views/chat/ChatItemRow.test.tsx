@@ -1670,4 +1670,57 @@ describe('ChatItemRow smooth streaming reveal', () => {
     expect(screen.queryByText(/\[Work Item Answered\]/)).not.toBeInTheDocument();
     expect(screen.queryByTitle('Edit from here')).not.toBeInTheDocument();
   });
+
+  it('collapses browser context blocks inside sent user bubbles into expandable pills while keeping full Copy and pill-preserving Edit', () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    const onEdit = vi.fn();
+    const expandedMessage = [
+      '[Browser Element: `button#inc-btn` on `http://127.0.0.1:4173/`]',
+      '- Text: "Increment Counter"',
+      '- Box: 120x36px',
+      '```html',
+      '<button id="inc-btn">Increment Counter</button>',
+      '```',
+      '',
+      'Make this button accent colored',
+    ].join('\n');
+
+    render(
+      <ChatItemRow
+        item={mockItem({ id: 'u-browser-ctx', kind: 'user', text: expandedMessage })}
+        onEditUserMessage={onEdit}
+      />,
+    );
+
+    // Clean prose renders without raw Markdown wall; collapsed pill shows element selector.
+    expect(screen.getByText('Make this button accent colored')).toBeInTheDocument();
+    expect(screen.queryByText(/\[Browser Element:/)).toBeNull();
+    const pillToggle = screen.getByTestId('browser-context-pill-toggle');
+    expect(pillToggle).toHaveTextContent('Browser');
+    expect(pillToggle).toHaveTextContent('button#inc-btn');
+    expect(pillToggle).toHaveAttribute('aria-expanded', 'false');
+
+    // Expanding the pill reveals HTML, URL, and box dimensions.
+    fireEvent.click(pillToggle);
+    const detail = screen.getByTestId('browser-context-pill-detail');
+    expect(detail).toHaveTextContent('http://127.0.0.1:4173/');
+    expect(detail).toHaveTextContent('120×36');
+    expect(detail).toHaveTextContent('<button id="inc-btn">Increment Counter</button>');
+
+    // Copy copies full expanded Markdown for external pasting.
+    fireEvent.click(screen.getByTitle('Copy message'));
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expandedMessage);
+
+    // Edit from here restores PUA token + clean prose so composer renders pill again.
+    fireEvent.click(screen.getByTitle('Edit from here'));
+    fireEvent.click(screen.getByRole('button', { name: 'Rewind and keep file changes' }));
+    expect(onEdit).toHaveBeenCalledTimes(1);
+    const restoredDraft = onEdit.mock.calls[0][0] as string;
+    expect(restoredDraft.startsWith('\u{E004}')).toBe(true);
+    expect(restoredDraft.endsWith('Make this button accent colored')).toBe(true);
+  });
 });

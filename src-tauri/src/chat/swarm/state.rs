@@ -880,7 +880,47 @@ pub(super) fn format_posts(posts: &[&SwarmBoardPost]) -> String {
     format_posts_with_engine(posts, kite_ctx::DEFAULT_INLINE_MAX_BYTES, engine.as_deref())
 }
 
+pub(super) fn format_loop_alert_badge(
+    store: Option<&kite_ctx::store::ContextStore>,
+    member_session_id: Option<&str>,
+) -> &'static str {
+    let Some(st) = store else {
+        return "";
+    };
+    let Some(sid) = member_session_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "";
+    };
+    let lg = kite_ctx::loop_guard::LoopGuardStore::new(st.clone());
+    if lg.load_turn(sid).ok().flatten().is_some_and(|g| g.aborted) {
+        return " [loop-alert]";
+    }
+    let has_abort_event = st
+        .with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT 1 FROM loop_guard_events
+                 WHERE session_id = ?1 AND kind = 'abort' AND shadow = 0
+                 LIMIT 1",
+            )?;
+            let mut rows = stmt.query(rusqlite::params![sid])?;
+            Ok(rows.next()?.is_some())
+        })
+        .unwrap_or(false);
+    if has_abort_event {
+        " [loop-alert]"
+    } else {
+        ""
+    }
+}
+
 pub(super) fn format_status(state: &SwarmState) -> String {
+    let engine = crate::context_monitor::shared_context_engine().ok();
+    format_status_with_store(state, engine.as_ref().map(|e| e.store()))
+}
+
+pub(super) fn format_status_with_store(
+    state: &SwarmState,
+    store: Option<&kite_ctx::store::ContextStore>,
+) -> String {
     let head = state.posts.iter().map(|p| p.seq).max().unwrap_or(0);
     let mut lines = vec![format!(
         "Swarm \"{}\" ({}) | head: #{} | members: {}",
@@ -896,8 +936,9 @@ pub(super) fn format_status(state: &SwarmState) -> String {
             .filter(|sr| *sr != "worker")
             .map(|sr| format!(" role={sr}"))
             .unwrap_or_default();
+        let loop_alert = format_loop_alert_badge(store, m.child_thread_id.as_deref());
         lines.push(format!(
-            "  @{:<16} state={:<8}{} provider={} model={} workspace={} channels=[{}] lastReadSeq={}",
+            "  @{:<16} state={:<8}{} provider={} model={} workspace={} channels=[{}] lastReadSeq={}{}",
             m.name,
             m.state,
             sys_tag,
@@ -906,6 +947,7 @@ pub(super) fn format_status(state: &SwarmState) -> String {
             m.workspace_mode.as_deref().unwrap_or("inherit"),
             m.channels.join(","),
             m.last_read_seq,
+            loop_alert,
         ));
     }
     if !state.system_attention.is_empty() {

@@ -1,8 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AgentTemplatesGallery } from './AgentTemplatesGallery';
-import { FALLBACK_AGENT_TEMPLATES } from './agentTemplatesCatalog';
+import { FALLBACK_AGENT_TEMPLATES, mergeTemplateCatalog } from './agentTemplatesCatalog';
+import {
+  RECOMMENDED_SPECIALIST_TEMPLATES,
+  SPECIALIST_AGENT_PRESETS,
+  getLocalizedPresetRoleBadge,
+} from './agentPresets';
 import { AgentOfferCard, parseAgentOfferBlocks } from './AgentOfferCard';
 import { AgentCreatePane } from './AgentCreatePane';
 import * as rootIpc from '../../../lib/ipc';
@@ -95,7 +100,9 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
     );
 
     await user.click(screen.getByRole('option', { name: /Ship Guard/i }));
-    expect(screen.getByText(/Starter routines are created disabled \(Off\) by default/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Selected starter routines will be activated immediately on install/i)
+    ).toBeInTheDocument();
 
     // Uncheck one bundled skill and keep starter routine checked
     const sanitizerBox = screen.getByRole('checkbox', {
@@ -111,6 +118,7 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
         template: expect.objectContaining({ id: 'ship-guard' }),
         enabledSkillIds: ['conventional-slice-commit', 'release-notes-synthesis'],
         enabledRoutineIds: ['ship-guard-prepush-check'],
+        activateRoutinesOnInstall: true,
       })
     );
   });
@@ -194,9 +202,12 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
     expect(screen.getByText('worktree')).toBeInTheDocument();
     expect(screen.getByRole('checkbox', { name: /Activate selected routines on install/i })).toBeChecked();
 
-    // Switching to a standard template resets Activate selected routines on install to false
+    // Switching to an on-demand template resets Activate selected routines on install to false
     await user.click(screen.getByRole('button', { name: 'All' }));
-    await user.click(screen.getByRole('option', { name: /Ship Guard/i }));
+    await user.click(screen.getByRole('option', { name: /ODD Architect/i }));
+    expect(
+      screen.getByText(/Starter routines are created disabled \(Off\) by default/i)
+    ).toBeInTheDocument();
     const standardActivate = screen.getByRole('checkbox', {
       name: /Activate selected routines on install/i,
     });
@@ -204,7 +215,7 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
     await user.click(screen.getByRole('button', { name: /Create from Template/i }));
     expect(onInstall).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        template: expect.objectContaining({ id: 'ship-guard' }),
+        template: expect.objectContaining({ id: 'odd-architect' }),
         activateRoutinesOnInstall: false,
       }),
     );
@@ -496,8 +507,9 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
       <AgentCreatePane agents={[]} onCreated={vi.fn()} onCancel={vi.fn()} />
     );
 
-    expect(screen.getByRole('tab', { name: 'Templates Gallery' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Custom / AI Draft' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Templates' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Create with AI' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Custom' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Create from Template' })).toBeInTheDocument();
     expect(screen.getByText('Watches')).toBeInTheDocument();
 
@@ -505,8 +517,9 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
       setAppLocale('es');
     });
 
-    expect(screen.getByRole('tab', { name: 'Galería de plantillas' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Personalizado / Borrador IA' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Plantillas' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Crear con IA' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Personalizado' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Crear desde plantilla' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Agente en blanco' })).toBeInTheDocument();
     expect(screen.getByText('Supervisa')).toBeInTheDocument();
@@ -518,5 +531,210 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
     });
 
     expect(screen.getByRole('button', { name: 'Create from Template' })).toBeInTheDocument();
+  });
+
+  it('enforces S3 template parity, skill <=80 char limits, missedRunPolicy, and preset single source of truth', () => {
+    expect(FALLBACK_AGENT_TEMPLATES).toHaveLength(25);
+
+    const uniqueSkills = new Map(
+      FALLBACK_AGENT_TEMPLATES.flatMap((tpl) => tpl.bundledSkills).map((skill) => [skill.id, skill])
+    );
+    expect(uniqueSkills.size).toBe(17);
+    for (const skill of uniqueSkills.values()) {
+      expect(skill.version).toBe(2);
+      expect(skill.defaultEnabled).toBe(true);
+      expect(skill.description.length).toBeLessThanOrEqual(80);
+    }
+
+    const catchUpRoutineIds = new Set([
+      'chief-of-staff-morning-brief',
+      'delivery-safe-cleanup',
+      'nightly-regression-sweep',
+      'ci-daily-health',
+      'weekly-dep-audit',
+      'morning-kickoff-brief',
+      'handoff-rollup',
+      'weekly-craft-retro',
+    ]);
+    const approvalIds = new Set([
+      'autonomous-delivery-watchdog',
+      'security-policy-auditor',
+      'evolution-architect',
+    ]);
+    const neonModelIds = new Set(['evolution-architect']);
+
+    const v5TemplateIds = new Set(['workspace-chief-of-staff', 'product-owner', 'evolution-architect']);
+    const v3TemplateIds = new Set(['odd-architect', 'ship-guard', 'discovery-architect']);
+
+    for (const tpl of FALLBACK_AGENT_TEMPLATES) {
+      const expectedVersion = v5TemplateIds.has(tpl.id)
+        ? 5
+        : v3TemplateIds.has(tpl.id)
+          ? 3
+          : 2;
+      expect(tpl.version).toBe(expectedVersion);
+      expect(['on_demand', 'proactive', 'autonomous']).toContain(tpl.proactivePosture);
+      expect(tpl.brief).not.toContain('## Autonomy');
+      expect(tpl.brief).not.toContain('SharedContext');
+      expect(tpl.brief).not.toContain('kite_thread launch');
+      expect(tpl.summary).not.toContain('SharedContext');
+      expect(tpl.does).not.toContain('SharedContext');
+      expect(tpl.soulTemplate).toContain('## Identity & Demeanor');
+      expect(tpl.soulTemplate).toContain('## Core Principles');
+      expect(tpl.soulTemplate).toContain('## Boundaries & Safety');
+      expect(tpl.soulTemplate).toContain('## Reporting Style');
+      expect(tpl.toolPolicies?.memory).toBeDefined();
+      expect(tpl.toolPolicies?.routine).toBeDefined();
+      expect(tpl.defaultModel).toBe(neonModelIds.has(tpl.id) ? 'gemini-4-neon' : null);
+      expect(tpl.memoryWriteApproval).toBe(approvalIds.has(tpl.id));
+      for (const glob of tpl.knowledgePackGlobs ?? []) {
+        expect(glob).not.toBe('odd/ROADMAP.md');
+      }
+      for (const routine of tpl.suggestedRoutines) {
+        expect(routine.permissionMode).toBe('fullAccess');
+        expect(routine.missedRunPolicy).toBe(
+          catchUpRoutineIds.has(routine.id) ? 'catch_up_once' : 'skip'
+        );
+      }
+    }
+
+    const byId = new Map(FALLBACK_AGENT_TEMPLATES.map((tpl) => [tpl.id, tpl]));
+    expect(byId.get('odd-product-scout')?.knowledgePackGlobs).toEqual(
+      expect.arrayContaining(['SPEC*.md', 'TODO*'])
+    );
+    expect(byId.get('product-owner')?.knowledgePackGlobs).toEqual(
+      expect.arrayContaining(['ROADMAP.md'])
+    );
+    expect(byId.get('ship-guard')?.suggestedRoutines[0]?.cadence).toEqual({
+      kind: 'event',
+      eventKind: 'on_branch_change',
+      debounceSecs: 30,
+    });
+    expect(byId.get('root-cause-debugger')?.suggestedRoutines[0]?.cadence).toEqual({
+      kind: 'event',
+      eventKind: 'on_routine_complete',
+      debounceSecs: 30,
+    });
+    expect(byId.get('issue-repro-triager')?.suggestedRoutines[0]?.cadence).toEqual({
+      kind: 'event',
+      eventKind: 'on_task_state_change',
+      debounceSecs: 30,
+    });
+    expect(byId.get('docs-onboarding-guide')?.suggestedRoutines[0]?.cadence).toEqual({
+      kind: 'interval',
+      seconds: 604800,
+    });
+    expect(byId.get('test-regression-runner')?.suggestedRoutines[0]?.cadence).toEqual({
+      kind: 'cron',
+      expr: '0 8 * * 1-5',
+    });
+    expect(byId.get('dependency-patch-steward')?.suggestedRoutines[0]?.cadence).toEqual({
+      kind: 'cron',
+      expr: '0 10 * * 1',
+    });
+    expect(byId.get('inbox-handoff-curator')?.suggestedRoutines[0]?.cadence).toEqual({
+      kind: 'cron',
+      expr: '0 18 * * 1-5',
+    });
+    expect(byId.get('learning-retro-coach')?.suggestedRoutines[0]?.cadence).toEqual({
+      kind: 'cron',
+      expr: '0 16 * * 5',
+    });
+
+    // mergeTemplateCatalog preserves newer backend fields and falls back when omitted
+    const shipBase = byId.get('ship-guard')!;
+    const merged = mergeTemplateCatalog(undefined, [
+      {
+        ...shipBase,
+        version: 3,
+        memoryWriteApproval: true,
+        defaultModel: 'gemini-4-neon',
+        suggestedRoutines: [
+          {
+            ...shipBase.suggestedRoutines[0]!,
+            missedRunPolicy: 'catch_up_once',
+          },
+        ],
+      },
+    ]);
+    const mergedShip = merged.find((tpl) => tpl.id === 'ship-guard');
+    expect(mergedShip?.version).toBe(3);
+    expect(mergedShip?.memoryWriteApproval).toBe(true);
+    expect(mergedShip?.defaultModel).toBe('gemini-4-neon');
+    expect(mergedShip?.suggestedRoutines[0]?.missedRunPolicy).toBe('catch_up_once');
+
+    // Preset wording & single-source derivation
+    const backendPreset = SPECIALIST_AGENT_PRESETS.find((p) => p.id === 'backend');
+    expect(backendPreset?.summary).not.toContain('Tauri IPC commands');
+    expect(backendPreset?.brief).not.toContain('Tauri IPC commands');
+    expect(RECOMMENDED_SPECIALIST_TEMPLATES.map((t) => t.id)).toEqual([
+      'ship-guard',
+      'discovery-architect',
+      'product-owner',
+      'evolution-architect',
+    ]);
+    for (const preset of RECOMMENDED_SPECIALIST_TEMPLATES) {
+      const tpl = byId.get(preset.id)!;
+      expect(preset.name).toBe(tpl.name);
+      expect(preset.summary).toBe(tpl.summary);
+      expect(preset.brief).toBe(tpl.brief);
+      expect(getLocalizedPresetRoleBadge(preset, 'en')).toBeTruthy();
+    }
+  });
+
+  it('lets user choose target project or Home only and forwards workspacePath on install and customize', async () => {
+    const user = userEvent.setup();
+    const onInstall = vi.fn();
+    const onCustomize = vi.fn();
+
+    render(
+      <AgentTemplatesGallery
+        templates={FALLBACK_AGENT_TEMPLATES}
+        workspaces={[
+          {
+            id: 'ws-crm',
+            displayName: 'crm-conecta',
+            path: 'C:\\Repos\\crm-conecta',
+            createdAtUnixMs: 1,
+            lastOpenedAtUnixMs: 2,
+            pinned: false,
+            available: true,
+          } as any,
+          {
+            id: 'ws-kite',
+            displayName: 'kite',
+            path: 'C:\\Repos\\kite',
+            createdAtUnixMs: 2,
+            lastOpenedAtUnixMs: 1,
+            pinned: false,
+            available: true,
+          } as any,
+        ]}
+        workspaceId="ws-crm"
+        onInstallTemplate={onInstall}
+        onCustomizeInEditor={onCustomize}
+        onSelectBlankAgent={vi.fn()}
+      />
+    );
+
+    const projectSelect = screen.getByRole('combobox', { name: 'Project' });
+    await user.click(projectSelect);
+    const projectLists = screen.getAllByRole('listbox');
+    const projectList = projectLists[projectLists.length - 1]!;
+    await user.click(within(projectList).getByRole('option', { name: /kite/i }));
+
+    await user.click(screen.getByRole('button', { name: 'Customize in Editor' }));
+    expect(onCustomize).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspacePath: 'C:\\Repos\\kite',
+      })
+    );
+
+    await user.click(screen.getByRole('button', { name: /Create from Template/i }));
+    expect(onInstall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspacePath: 'C:\\Repos\\kite',
+      })
+    );
   });
 });

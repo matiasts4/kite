@@ -1279,8 +1279,25 @@ const LIVE_AGENT_ENSURE_OVERLAY_PRELUDE_JS: &str = r#"const ensureKiteOverlay = 
       e.preventDefault();
       e.stopPropagation();
       if (typeof window.__kiteAgentControl === 'function') {
-        window.__kiteAgentControl('stop:' + stopNonce);
+        try { window.__kiteAgentControl('stop:' + stopNonce); } catch {}
       }
+      // Immediately unlock the page locally in 0ms without waiting for a CDP round-trip.
+      window.__kiteAgentActive = false;
+      window.__kiteAgentLocked = false;
+      window.__kiteAgentPassthrough = false;
+      if (window.__kiteAgentHighlightTimer) { clearTimeout(window.__kiteAgentHighlightTimer); window.__kiteAgentHighlightTimer = null; }
+      if (window.__kiteAgentHighlightHideTimer) { clearTimeout(window.__kiteAgentHighlightHideTimer); window.__kiteAgentHighlightHideTimer = null; }
+      if (window.__kiteAgentCursorIdleTimer) { clearTimeout(window.__kiteAgentCursorIdleTimer); window.__kiteAgentCursorIdleTimer = null; }
+      if (window.__kiteAgentStatusTimer) { clearTimeout(window.__kiteAgentStatusTimer); window.__kiteAgentStatusTimer = null; }
+      if (window.__kiteAgentHintTimer) { clearTimeout(window.__kiteAgentHintTimer); window.__kiteAgentHintTimer = null; }
+      if (window.__kiteAgentKeyGuard) {
+        for (const evt of ['keydown', 'keypress', 'keyup', 'wheel']) {
+          try { window.removeEventListener(evt, window.__kiteAgentKeyGuard, { capture: true }); } catch {}
+        }
+        try { delete window.__kiteAgentKeyGuard; } catch {}
+      }
+      const curOverlay = document.getElementById('kite-agent-activity-overlay');
+      if (curOverlay) curOverlay.remove();
     };
   }
 
@@ -2217,5 +2234,14 @@ mod tests {
         let clear_js = build_find_in_page_script("", true, true);
         assert!(clear_js.contains("const clearOnly = true"));
         assert!(clear_js.contains("cleanup()"));
+    }
+
+    #[test]
+    fn floating_stop_button_unlocks_page_and_removes_overlay_immediately_on_click() {
+        let lock_js = build_live_agent_lock_script(Some("Clicking"), "nonce-fast-stop");
+        assert!(lock_js.contains("window.__kiteAgentControl('stop:' + stopNonce)"));
+        assert!(lock_js.contains("window.__kiteAgentLocked = false"));
+        assert!(lock_js.contains("curOverlay.remove()"));
+        assert!(lock_js.contains("removeEventListener(evt, window.__kiteAgentKeyGuard"));
     }
 }

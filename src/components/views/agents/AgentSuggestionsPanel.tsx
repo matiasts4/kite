@@ -1,12 +1,16 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
-  ExternalLink,
-  FileCode2,
+  Check,
   RefreshCw,
   RotateCcw,
   Sparkles,
 } from 'lucide-react';
+import {
+  listAgentCampaigns,
+  saveAgentCampaign,
+  upsertCampaignFocus,
+} from '../../../lib/ipc/agentCampaigns';
 import {
   acceptAgentSuggestion,
   clearDismissedSuggestions,
@@ -27,6 +31,19 @@ export interface AgentSuggestionsPanelProps {
   onStartInChat?: (suggestion: AgentSuggestion) => void | Promise<void>;
   onOpenRoutines?: () => void;
   onSelectSuggestion?: (suggestion: AgentSuggestion) => void;
+}
+
+export function resolveSuggestionCardSummary(item: AgentSuggestion): string {
+  const explicitSummary = item.summary?.trim();
+  if (explicitSummary) return explicitSummary;
+  const fallback = item.why?.trim() ?? '';
+  if (!fallback) return '';
+  return fallback
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/[`*_]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function formatSuggestionError(err: unknown, t: TranslateFn): string {
@@ -75,8 +92,17 @@ export const AgentSuggestionsPanel: React.FC<AgentSuggestionsPanelProps> = ({
   const [dismissedTitles, setDismissedTitles] = useState<string[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [queuedCampaignId, setQueuedCampaignId] = useState<string | null>(null);
+  const queuedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [clearingMemory, setClearingMemory] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(
+    () => () => {
+      if (queuedTimerRef.current !== null) clearTimeout(queuedTimerRef.current);
+    },
+    [],
+  );
 
   const loadSuggestions = useCallback(async (silent = false) => {
     if (!agentId) return;
@@ -146,6 +172,58 @@ export const AgentSuggestionsPanel: React.FC<AgentSuggestionsPanelProps> = ({
     } catch (err: unknown) {
       console.warn('[AgentSuggestionsPanel] Failed to accept suggestion:', err);
       setError(t('suggestionsStartError', { error: formatSuggestionError(err, t) }));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSendToCampaign = async (suggestion: AgentSuggestion) => {
+    if (busyId || clearingMemory) return;
+    setBusyId(suggestion.id);
+    setError(null);
+    try {
+      const listRes = await listAgentCampaigns(agentId);
+      const campaigns = Array.isArray(listRes?.campaigns) ? listRes.campaigns : [];
+      const target = campaigns.find((c) => c.status !== 'completed');
+      const goal =
+        suggestion.technicalDetails ||
+        suggestion.why ||
+        suggestion.ask ||
+        suggestion.summary ||
+        suggestion.title;
+      if (target) {
+        await upsertCampaignFocus(target.id, {
+          title: suggestion.title,
+          goal,
+          oddFilters: [],
+          scopePaths: [],
+        });
+      } else {
+        await saveAgentCampaign({
+          name: suggestion.title,
+          goal,
+          agentId,
+          workspaceId: suggestion.workspaceId ?? null,
+          executionMode: 'autonomous',
+          debateMode: 'adaptive',
+        });
+      }
+      setQueuedCampaignId(suggestion.id);
+      if (queuedTimerRef.current !== null) clearTimeout(queuedTimerRef.current);
+      queuedTimerRef.current = setTimeout(() => {
+        setQueuedCampaignId((curr) => (curr === suggestion.id ? null : curr));
+        queuedTimerRef.current = null;
+      }, 2200);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('kite:agent-campaigns-changed', { detail: { agentId } }),
+        );
+      }
+    } catch (err: unknown) {
+      console.warn('[AgentSuggestionsPanel] Failed to queue suggestion to campaign:', err);
+      setError(
+        t('suggestionsSendToCampaignError', { error: formatSuggestionError(err, t) }),
+      );
     } finally {
       setBusyId(null);
     }
@@ -316,9 +394,8 @@ export const AgentSuggestionsPanel: React.FC<AgentSuggestionsPanelProps> = ({
         <ul className="agent-suggestions__list">
           {pendingSuggestions.map((item) => {
             const itemBusy = busyId === item.id;
-            const isExternalLink = Boolean(
-              item.link && (item.link.startsWith('http://') || item.link.startsWith('https://')),
-            );
+            const cardSummary = resolveSuggestionCardSummary(item);
+            const isHighImpact = item.impact === 'high';
             return (
               <li
                 key={item.id}
@@ -332,6 +409,14 @@ export const AgentSuggestionsPanel: React.FC<AgentSuggestionsPanelProps> = ({
                         <Sparkles size={11} />
                       </span>
                       <span>{t('suggestionsProposalBadge')}</span>
+                      {isHighImpact && (
+                        <span
+                          className="agent-suggestions__impact-pill"
+                          data-testid="suggestion-impact-high"
+                        >
+                          {t('suggestionsImpactHigh')}
+                        </span>
+                      )}
                     </span>
                     {item.updatedAtUnixMs && item.updatedAtUnixMs > item.createdAtUnixMs ? (
                       <span
@@ -349,28 +434,13 @@ export const AgentSuggestionsPanel: React.FC<AgentSuggestionsPanelProps> = ({
 
                   <h3 className="agent-suggestions__card-title">{item.title}</h3>
 
-                  {item.why && <p className="agent-suggestions__why">{item.why}</p>}
-
-                  {item.link && (
-                    <div className="agent-suggestions__meta">
-                      {isExternalLink ? (
-                        <a
-                          className="agent-suggestions__link"
-                          href={item.link}
-                          target="_blank"
-                          rel="noreferrer"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <ExternalLink size={11} aria-hidden="true" />
-                          <span>{item.link}</span>
-                        </a>
-                      ) : (
-                        <span className="agent-suggestions__link">
-                          <FileCode2 size={11} aria-hidden="true" />
-                          <span>{item.link}</span>
-                        </span>
-                      )}
-                    </div>
+                  {cardSummary && (
+                    <p
+                      className="agent-suggestions__why"
+                      data-testid={`suggestion-summary-${item.id}`}
+                    >
+                      {cardSummary}
+                    </p>
                   )}
                 </div>
 
@@ -388,6 +458,25 @@ export const AgentSuggestionsPanel: React.FC<AgentSuggestionsPanelProps> = ({
                     <span>{t('suggestionsStartInChat')}</span>
                   </button>
                   <div className="agent-suggestions__card-secondary">
+                    <button
+                      type="button"
+                      className="agent-suggestions__btn agent-suggestions__btn--ghost"
+                      data-testid={`suggestion-to-campaign-${item.id}`}
+                      disabled={itemBusy || clearingMemory}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleSendToCampaign(item);
+                      }}
+                    >
+                      {queuedCampaignId === item.id ? (
+                        <>
+                          <Check size={11} aria-hidden="true" />
+                          <span>{t('suggestionsQueuedToCampaign')}</span>
+                        </>
+                      ) : (
+                        <span>{t('suggestionsSendToCampaign')}</span>
+                      )}
+                    </button>
                     {onSelectSuggestion ? (
                       <button
                         type="button"

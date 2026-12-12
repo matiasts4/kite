@@ -9,6 +9,8 @@ const ipcMocks = vi.hoisted(() => ({
   updateBrowserPolicy: vi.fn(),
   clearBrowserSessionData: vi.fn(),
   getBrowserCostMetrics: vi.fn(),
+  getCtxEconomyConfig: vi.fn(),
+  setCtxEconomyConfig: vi.fn(),
 }));
 
 vi.mock('../../../lib/ipc/browser', async () => {
@@ -16,6 +18,8 @@ vi.mock('../../../lib/ipc/browser', async () => {
   return {
     ...actual,
     getBrowserCostMetrics: ipcMocks.getBrowserCostMetrics,
+    getCtxEconomyConfig: ipcMocks.getCtxEconomyConfig,
+    setCtxEconomyConfig: ipcMocks.setCtxEconomyConfig,
   };
 });
 
@@ -73,6 +77,30 @@ describe('Settings BrowserTab', () => {
       pricing: [],
       recentRuns: [],
     });
+    ipcMocks.getCtxEconomyConfig.mockResolvedValue({
+      ok: true,
+      config: {
+        enabled: true,
+        shadow: false,
+        loop_guard: 'on',
+        loop_guard_level: 'default',
+        loop_guard_nudges: 1,
+        env_facts: 'envfacts',
+        env_facts_propose_every: 3,
+        env_facts_max_facts: 4,
+        env_facts_max_tokens: 150,
+        tool_prune: 'auto',
+        tool_prune_evidence: 10,
+        tool_prune_min_sessions: 2,
+        tool_prune_sessions: 5,
+        tool_prune_quiet_minutes: 60,
+        history_import: false,
+      },
+      facts: [],
+      toolPrune: { summary: { applied_count: 0 } },
+      loopGuard: { nudges: 0 },
+    });
+    ipcMocks.setCtxEconomyConfig.mockResolvedValue({ ok: true });
   });
 
   it('loads policy, updates JS eval and domain/download rules, toggles built-in links, and clears session data', async () => {

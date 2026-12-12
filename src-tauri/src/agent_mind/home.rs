@@ -9,7 +9,14 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static MIND_HASHES_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn mind_hashes_lock() -> &'static Mutex<()> {
+    MIND_HASHES_LOCK.get_or_init(|| Mutex::new(()))
+}
 
 pub const MAX_MEMORY_TOPICS: usize = 100;
 pub const MAX_TOPIC_BYTES: usize = 20_480;
@@ -85,6 +92,8 @@ pub struct MindHashesState {
     pub schema_version: u32,
     #[serde(default)]
     pub files: BTreeMap<String, MindFileSnapshot>,
+    #[serde(default)]
+    pub baseline_hashes: BTreeMap<String, String>,
     #[serde(default)]
     pub last_synced_at_unix_ms: i64,
 }
@@ -208,6 +217,55 @@ fn save_mind_hashes_at(
     fs::write(&path, body).map_err(|_| {
         AgentMindError::new("agent_data_failed", "Could not store mind hash state.")
     })
+}
+
+pub fn set_mind_baseline_hash_at(
+    root: &Path,
+    agent_id: &str,
+    key: &str,
+    sha256: &str,
+) -> Result<(), AgentMindError> {
+    ensure_agent_id(agent_id)?;
+    let clean_key = key.trim();
+    if clean_key.is_empty() {
+        return Err(AgentMindError::new(
+            "agent_data_failed",
+            "Baseline hash key cannot be empty.",
+        ));
+    }
+    let clean_sha = sha256.trim();
+    if clean_sha.is_empty() {
+        return Err(AgentMindError::new(
+            "agent_data_failed",
+            "Baseline hash value cannot be empty.",
+        ));
+    }
+    let _guard = mind_hashes_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = load_mind_hashes_at(root, agent_id).unwrap_or_else(|| MindHashesState {
+        schema_version: 1,
+        files: BTreeMap::new(),
+        baseline_hashes: BTreeMap::new(),
+        last_synced_at_unix_ms: 0,
+    });
+    state
+        .baseline_hashes
+        .insert(clean_key.to_string(), clean_sha.to_string());
+    save_mind_hashes_at(root, agent_id, &state)
+}
+
+pub fn get_mind_baseline_hash_at(
+    root: &Path,
+    agent_id: &str,
+    key: &str,
+) -> Result<Option<String>, AgentMindError> {
+    ensure_agent_id(agent_id)?;
+    let clean_key = key.trim();
+    if clean_key.is_empty() {
+        return Ok(None);
+    }
+    let _guard = mind_hashes_lock().lock().unwrap_or_else(|e| e.into_inner());
+    Ok(load_mind_hashes_at(root, agent_id)
+        .and_then(|state| state.baseline_hashes.get(clean_key).cloned()))
 }
 
 fn merge_unique_memory_lines(primary: &str, secondary: &str) -> String {
@@ -510,6 +568,14 @@ pub fn write_agent_memory_topic_at(
             "Memory topic exceeds the 20 KB limit.",
         ));
     }
+    let scan = kite_ctx::scan_and_sanitize_memory_text(content);
+    if scan.blocked {
+        return Err(AgentMindError::new(
+            "agent_data_unsafe",
+            "Memory topic blocked by security scan (prompt injection or exfiltration pattern).",
+        ));
+    }
+    let safe_content = scan.sanitized_text;
     prepare_file(root, &path)?;
     if !path.exists() {
         let existing_topics = list_agent_memory_topics_at(root, agent_id)?;
@@ -523,12 +589,61 @@ pub fn write_agent_memory_topic_at(
     if expected_revision.is_some() {
         revision_matches(&path, expected_revision)?;
     }
-    fs::write(&path, content).map_err(|_| {
+    fs::write(&path, safe_content.as_bytes()).map_err(|_| {
         AgentMindError::new("agent_data_failed", "Could not write memory topic.")
     })?;
     let _ = sync_agent_home_metadata_at(root, agent_id);
     let _ = sync_agent_instructions(root, agent_id);
     read_agent_memory_topic_at(root, agent_id, &clean_slug)
+}
+
+pub enum AgentTopicWriteOutcome {
+    Committed(MemoryTopicDocument),
+    Staged(crate::agent_mind::pending_writes::PendingMindWrite),
+}
+
+pub fn write_agent_memory_topic_from_agent_at(
+    root: &Path,
+    agent_id: &str,
+    slug: &str,
+    content: &str,
+) -> Result<AgentTopicWriteOutcome, AgentMindError> {
+    let clean_slug = validate_topic_slug(slug)?;
+    if content.len() > MAX_TOPIC_BYTES {
+        return Err(AgentMindError::new(
+            "agent_data_too_large",
+            "Memory topic exceeds the 20 KB limit.",
+        ));
+    }
+    let scan = kite_ctx::scan_and_sanitize_memory_text(content);
+    if scan.blocked {
+        return Err(AgentMindError::new(
+            "agent_data_unsafe",
+            "Memory topic blocked by security scan (prompt injection or exfiltration pattern).",
+        ));
+    }
+    let requires_approval = crate::persist::stores_initialized()
+        && crate::agents::load_agent_autonomy_config(agent_id).memory_write_approval == Some(true);
+    if requires_approval {
+        let preview: String = scan.sanitized_text.chars().take(400).collect();
+        let staged = crate::agent_mind::pending_writes::stage_pending_write_at(
+            root,
+            agent_id,
+            crate::agent_mind::pending_writes::NewPendingMindWrite {
+                target_kind: "topic".to_string(),
+                target_id: clean_slug.clone(),
+                action: "write".to_string(),
+                summary: format!("Write memory topic memory/{clean_slug}.md"),
+                diff_preview: preview,
+                proposed_content: scan.sanitized_text,
+                origin: "agent".to_string(),
+                reason: Some("memoryWriteApproval is enabled for this agent".to_string()),
+            },
+        )?;
+        return Ok(AgentTopicWriteOutcome::Staged(staged));
+    }
+    let doc = write_agent_memory_topic_at(root, agent_id, &clean_slug, &scan.sanitized_text, None)?;
+    Ok(AgentTopicWriteOutcome::Committed(doc))
 }
 
 pub fn delete_agent_memory_topic_at(
@@ -577,6 +692,7 @@ pub fn sync_agent_home_metadata_at(root: &Path, agent_id: &str) -> Result<(), Ag
     let has_memory =
         memory_markdown_path(root, agent_id).is_file() || root.join(agent_id).join("memory.txt").is_file();
 
+    let provenance = crate::persist::get_agent_provenance(agent_id);
     let payload = json!({
         "schemaVersion": 1,
         "agentId": agent_id,
@@ -588,6 +704,9 @@ pub fn sync_agent_home_metadata_at(root: &Path, agent_id: &str) -> Result<(), Ag
         "reflectionMode": agent_opt.as_ref().and_then(|a| a.reflection_mode.as_deref()),
         "proactivePosture": agent_opt.as_ref().map(|a| a.effective_proactive_posture()),
         "placeDisplayNames": agent_opt.as_ref().map(|a| &a.place_display_names),
+        "templateId": provenance.template_id,
+        "templateVersion": provenance.template_version,
+        "reconciledContractVersion": provenance.reconciled_contract_version,
         "hasSoul": has_soul,
         "hasMemory": has_memory,
         "topicSlugs": topic_slugs,
@@ -694,6 +813,7 @@ pub fn compute_agent_mind_turn_delta_at(
 ) -> Result<AgentMindDelta, AgentMindError> {
     ensure_agent_id(agent_id)?;
     let current = collect_home_file_snapshots(root, agent_id)?;
+    let _guard = mind_hashes_lock().lock().unwrap_or_else(|e| e.into_inner());
     let prev_opt = load_mind_hashes_at(root, agent_id);
 
     let Some(prev_state) = prev_opt else {
@@ -704,6 +824,7 @@ pub fn compute_agent_mind_turn_delta_at(
                 &MindHashesState {
                     schema_version: 1,
                     files: current,
+                    baseline_hashes: BTreeMap::new(),
                     last_synced_at_unix_ms: now_unix_ms(),
                 },
             )?;
@@ -795,6 +916,7 @@ pub fn compute_agent_mind_turn_delta_at(
             &MindHashesState {
                 schema_version: 1,
                 files: current,
+                baseline_hashes: prev_state.baseline_hashes,
                 last_synced_at_unix_ms: now_unix_ms(),
             },
         )?;
@@ -988,4 +1110,56 @@ pub fn count_completed_turns_for_agent(agent_id: &str) -> usize {
         }
     }
     turns
+}
+
+#[cfg(test)]
+mod baseline_tests {
+    use super::*;
+    use crate::persist::{set_agent_provenance, AgentProvenance};
+    use uuid::Uuid;
+
+    #[test]
+    fn baseline_hashes_persist_across_turn_deltas_and_agent_json_mirrors_provenance() {
+        let root = std::env::temp_dir().join(format!("kite-home-baseline-{}", Uuid::new_v4()));
+        let aid = Uuid::new_v4().to_string();
+        fs::create_dir_all(root.join(&aid)).unwrap();
+
+        assert_eq!(get_mind_baseline_hash_at(&root, &aid, "SOUL.md").unwrap(), None);
+        set_mind_baseline_hash_at(&root, &aid, "SOUL.md", "abc123").unwrap();
+        set_mind_baseline_hash_at(&root, &aid, "brief", "def456").unwrap();
+        assert_eq!(
+            get_mind_baseline_hash_at(&root, &aid, "SOUL.md").unwrap().as_deref(),
+            Some("abc123")
+        );
+
+        write_agent_soul_at(&root, &aid, "# Soul\nStay focused.\n", None).unwrap();
+        let _ = compute_agent_mind_turn_delta_at(&root, &aid, true).unwrap();
+        assert_eq!(
+            get_mind_baseline_hash_at(&root, &aid, "SOUL.md").unwrap().as_deref(),
+            Some("abc123")
+        );
+        assert_eq!(
+            get_mind_baseline_hash_at(&root, &aid, "brief").unwrap().as_deref(),
+            Some("def456")
+        );
+
+        set_agent_provenance(
+            &aid,
+            &AgentProvenance {
+                template_id: Some("ship-guard".to_string()),
+                template_version: Some(2),
+                reconciled_contract_version: Some(2),
+            },
+        )
+        .unwrap();
+        sync_agent_home_metadata_at(&root, &aid).unwrap();
+        let raw = fs::read_to_string(agent_metadata_path(&root, &aid)).unwrap();
+        let meta: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(meta["templateId"], json!("ship-guard"));
+        assert_eq!(meta["templateVersion"], json!(2));
+        assert_eq!(meta["reconciledContractVersion"], json!(2));
+
+        let _ = set_agent_provenance(&aid, &AgentProvenance::default());
+        let _ = fs::remove_dir_all(&root);
+    }
 }

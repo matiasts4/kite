@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { motion } from 'motion/react';
+import { ZapIcon } from '@canto-ui/icons';
 import type { QuotaHandoffOffer, ContinuationSuggestion } from '../../types';
 import { continueTurnWithHandoff } from '../../lib/ipc';
 import { springs } from '../../motion/standard/tokens';
@@ -11,6 +12,26 @@ export interface QuotaHandoffBannerProps {
   threadId: string;
   onContinueSuccess?: () => void;
 }
+
+const BANNER_TOKEN_VARS = {
+  '--qh-bg':
+    'color-mix(in srgb, var(--warning-text) 10%, var(--glass-elevated-bg, var(--pane)))',
+  '--qh-border':
+    'color-mix(in srgb, var(--warning-text) 36%, var(--glass-border, var(--vl-stroke)))',
+  '--qh-icon-bg': 'color-mix(in srgb, var(--warning-text) 15%, transparent)',
+  '--qh-icon-border': 'color-mix(in srgb, var(--warning-text) 32%, transparent)',
+  '--qh-badge-bg': 'color-mix(in srgb, var(--status-failed) 16%, transparent)',
+  '--qh-badge-border': 'color-mix(in srgb, var(--status-failed) 32%, transparent)',
+  '--qh-sel-border': 'color-mix(in srgb, var(--status-running) 68%, transparent)',
+  '--qh-sel-bg': 'color-mix(in srgb, var(--status-running) 12%, transparent)',
+  '--qh-row-bg': 'var(--glass-elevated-bg, var(--vl-surface-raised))',
+  '--qh-row-border': 'var(--glass-border, var(--vl-stroke))',
+  '--qh-rec-bg': 'color-mix(in srgb, var(--status-running) 20%, transparent)',
+  '--qh-tool-bg': 'color-mix(in srgb, var(--accent) 18%, transparent)',
+  '--qh-track-bg': 'color-mix(in srgb, var(--text-primary) 10%, transparent)',
+  '--qh-cta-shadow':
+    '0 4px 14px color-mix(in srgb, var(--status-running) 30%, transparent)',
+} as React.CSSProperties;
 
 export const QuotaHandoffBanner: React.FC<QuotaHandoffBannerProps> = ({
   offer,
@@ -49,81 +70,93 @@ export const QuotaHandoffBanner: React.FC<QuotaHandoffBannerProps> = ({
   };
 
   const getPercentageColor = (pct: number) => {
-    if (pct >= 50) return '#10b981'; // Green
-    if (pct >= 20) return '#f59e0b'; // Amber
-    return '#ef4444'; // Red
+    if (pct >= 50) return 'var(--status-running)';
+    if (pct >= 20) return 'var(--warning-text)';
+    return 'var(--status-failed)';
   };
 
   return (
     <motion.div
-      className="quota-handoff-banner"
+      className="quota-handoff-banner my-3 p-4 rounded-card text-[13px]"
       initial={{ opacity: 0, y: -6, scale: 0.99 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       transition={springs.toast}
       style={{
-        margin: '12px 0',
-        padding: '16px',
-        borderRadius: 'var(--card-radius, 12px)',
-        background: 'color-mix(in srgb, var(--warning, #f59e0b) 10%, var(--glass-elevated-bg, var(--composer, rgba(28, 20, 14, 0.75))))',
-        border: '1px solid color-mix(in srgb, var(--warning, #f59e0b) 38%, var(--glass-border, rgba(245, 158, 11, 0.4)))',
-        boxShadow: 'var(--glass-highlight, 0 8px 30px rgba(0, 0, 0, 0.4))',
-        color: 'var(--text-primary, #f4f4f5)',
-        fontSize: '13px',
+        ...BANNER_TOKEN_VARS,
+        borderRadius: 'var(--card-radius)',
+        background: 'var(--qh-bg)',
+        borderColor: 'var(--qh-border)',
+        borderWidth: '1px',
+        borderStyle: 'solid',
+        boxShadow: 'var(--glass-highlight, var(--vl-shadow-card))',
+        color: 'var(--text-primary)',
       }}
     >
       {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', marginBottom: '12px' }}>
+      <div className="flex items-start gap-2.5 mb-3">
         <div
+          className="w-7 h-7 rounded-control flex items-center justify-center shrink-0 border"
           style={{
-            width: '28px',
-            height: '28px',
-            borderRadius: '8px',
-            backgroundColor: 'rgba(245, 158, 11, 0.15)',
-            border: '1px solid rgba(245, 158, 11, 0.3)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: '#fbbf24',
-            flexShrink: 0,
-            fontSize: '14px',
+            borderRadius: 'var(--control-radius)',
+            backgroundColor: 'var(--qh-icon-bg)',
+            borderColor: 'var(--qh-icon-border)',
+            color: 'var(--warning-text)',
           }}
         >
-          ⚡
+          <ZapIcon size={15} />
         </div>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <span style={{ fontWeight: 600, color: '#fbbf24', fontSize: '14px' }}>
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span
+              className="font-semibold text-sm"
+              style={{ color: 'var(--warning-text)' }}
+            >
               {t('quotaExhaustedOn', { provider: offer.failedProvider })}
             </span>
             <span
+              className="text-[11px] px-1.5 py-0.5 rounded-xs border"
               style={{
-                fontSize: '11px',
-                padding: '2px 6px',
-                borderRadius: '4px',
-                backgroundColor: 'rgba(239, 68, 68, 0.2)',
-                color: '#fca5a5',
-                border: '1px solid rgba(239, 68, 68, 0.3)',
+                borderRadius: 'var(--vl-radius-xs)',
+                backgroundColor: 'var(--qh-badge-bg)',
+                color: 'var(--danger-ink, var(--status-failed))',
+                borderColor: 'var(--qh-badge-border)',
               }}
             >
               {t('quotaInterruptionBadge')}
             </span>
           </div>
-          <p style={{ margin: '4px 0 0', color: 'var(--text-secondary, #d4d4d8)', fontSize: '12px', lineHeight: '1.4' }}>
+          <p
+            className="mt-1 mb-0 text-xs leading-snug"
+            style={{ color: 'var(--text-secondary)' }}
+          >
             {offer.reason}
           </p>
-          <p style={{ margin: '4px 0 0', color: 'var(--text-secondary, #a1a1aa)', fontSize: '12px' }}>
+          <p
+            className="mt-1 mb-0 text-xs"
+            style={{ color: 'var(--text-secondary)' }}
+          >
             {t('handoffTransferPrompt')}
           </p>
         </div>
       </div>
 
       {/* Suggestions List */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '14px' }}>
-        <div style={{ fontSize: '11px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-secondary, #a1a1aa)' }}>
+      <div className="flex flex-col gap-2 mb-3.5">
+        <div
+          className="text-[11px] font-semibold uppercase tracking-wider"
+          style={{ color: 'var(--text-secondary)' }}
+        >
           {t('handoffSuggestedOptions')}
         </div>
         {offer.suggestions.length === 0 ? (
-          <div style={{ padding: '10px', borderRadius: 'var(--control-radius, 8px)', backgroundColor: 'var(--glass-nested-bg, rgba(0,0,0,0.2))', color: 'var(--text-secondary, #a1a1aa)', fontSize: '12px' }}>
+          <div
+            className="p-2.5 rounded-control text-xs"
+            style={{
+              borderRadius: 'var(--control-radius)',
+              backgroundColor: 'var(--glass-nested-bg)',
+              color: 'var(--text-secondary)',
+            }}
+          >
             {t('handoffNoOtherAccounts')}
           </div>
         ) : (
@@ -135,36 +168,28 @@ export const QuotaHandoffBanner: React.FC<QuotaHandoffBannerProps> = ({
               <div
                 key={`${sug.kind}-${sug.id}`}
                 onClick={() => setSelectedSuggestion(sug)}
+                className="flex items-center justify-between px-3.5 py-2.5 rounded-control cursor-pointer transition-all duration-150 border"
                 style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '10px 14px',
-                  borderRadius: 'var(--control-radius, 8px)',
-                  border: isSelected
-                    ? '1px solid rgba(52, 211, 153, 0.7)'
-                    : '1px solid var(--glass-border, rgba(255, 255, 255, 0.08))',
-                  backgroundColor: isSelected
-                    ? 'rgba(16, 185, 129, 0.12)'
-                    : 'var(--glass-elevated-bg, rgba(255, 255, 255, 0.03))',
-                  cursor: 'pointer',
-                  transition: 'all 120ms ease',
+                  borderRadius: 'var(--control-radius)',
+                  borderColor: isSelected ? 'var(--qh-sel-border)' : 'var(--qh-row-border)',
+                  backgroundColor: isSelected ? 'var(--qh-sel-bg)' : 'var(--qh-row-bg)',
                 }}
               >
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0, flex: 1 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span style={{ fontWeight: isSelected ? 600 : 500, color: isSelected ? '#34d399' : 'var(--text-primary, #f4f4f5)' }}>
+                <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={isSelected ? 'font-semibold' : 'font-medium'}
+                      style={{ color: isSelected ? 'var(--status-running)' : 'var(--text-primary)' }}
+                    >
                       {sug.title}
                     </span>
                     {sug.isRecommended && (
                       <span
+                        className="text-[10px] font-semibold px-1.5 py-px rounded-xs"
                         style={{
-                          fontSize: '10px',
-                          fontWeight: 600,
-                          padding: '1px 5px',
-                          borderRadius: '4px',
-                          backgroundColor: 'rgba(52, 211, 153, 0.25)',
-                          color: '#6ee7b7',
+                          borderRadius: 'var(--vl-radius-xs)',
+                          backgroundColor: 'var(--qh-rec-bg)',
+                          color: 'var(--status-running)',
                         }}
                       >
                         {t('handoffRecommendedBadge')}
@@ -172,43 +197,46 @@ export const QuotaHandoffBanner: React.FC<QuotaHandoffBannerProps> = ({
                     )}
                     {sug.kind === 'account' && (
                       <span
+                        className="text-[10px] px-1.5 py-px rounded-xs"
                         style={{
-                          fontSize: '10px',
-                          padding: '1px 5px',
-                          borderRadius: '4px',
-                          backgroundColor: 'rgba(96, 165, 250, 0.2)',
-                          color: '#93c5fd',
+                          borderRadius: 'var(--vl-radius-xs)',
+                          backgroundColor: 'var(--qh-tool-bg)',
+                          color: 'var(--accent)',
                         }}
                       >
                         {t('handoffSameToolBadge')}
                       </span>
                     )}
                   </div>
-                  <span style={{ fontSize: '11px', color: '#a1a1aa' }}>
+                  <span
+                    className="text-[11px]"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
                     {sug.subtitle}
                   </span>
                 </div>
 
                 {/* Quota Indicator */}
-                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px', marginLeft: '12px', flexShrink: 0 }}>
-                  <span style={{ fontSize: '12px', fontWeight: 600, color: barColor }}>
+                <div className="flex flex-col items-end gap-1 ml-3 shrink-0">
+                  <span
+                    className="text-xs font-semibold tabular-nums"
+                    style={{ color: barColor }}
+                  >
                     {Math.round(sug.remainingPercent)}%
                   </span>
                   <div
+                    className="w-[60px] h-1 overflow-hidden"
                     style={{
-                      width: '60px',
-                      height: '4px',
-                      borderRadius: '2px',
-                      backgroundColor: 'rgba(255, 255, 255, 0.1)',
-                      overflow: 'hidden',
+                      borderRadius: 'var(--vl-radius-xs)',
+                      backgroundColor: 'var(--qh-track-bg)',
                     }}
                   >
                     <div
+                      className="h-full"
                       style={{
                         width: `${Math.min(100, Math.max(0, sug.remainingPercent))}%`,
-                        height: '100%',
                         backgroundColor: barColor,
-                        borderRadius: '2px',
+                        borderRadius: 'var(--vl-radius-xs)',
                       }}
                     />
                   </div>
@@ -220,46 +248,34 @@ export const QuotaHandoffBanner: React.FC<QuotaHandoffBannerProps> = ({
       </div>
 
       {/* Accordion: Context Handoff Preview */}
-      <div style={{ marginBottom: '14px' }}>
+      <div className="mb-3.5">
         <button
           type="button"
           onClick={() => setIsCustomizing((v) => !v)}
-          style={{
-            background: 'none',
-            border: 'none',
-            padding: '4px 0',
-            color: '#93c5fd',
-            fontSize: '12px',
-            cursor: 'pointer',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '4px',
-          }}
+          className="bg-transparent border-0 py-1 px-0 text-xs cursor-pointer inline-flex items-center gap-1"
+          style={{ color: 'var(--accent)' }}
         >
           <span>{isCustomizing ? t('handoffHideContext') : t('handoffViewEditContext')}</span>
         </button>
 
         {isCustomizing && (
-          <div style={{ marginTop: '8px' }}>
-            <p style={{ margin: '0 0 6px', fontSize: '11px', color: 'var(--text-secondary, #a1a1aa)' }}>
+          <div className="mt-2">
+            <p
+              className="mt-0 mb-1.5 text-[11px]"
+              style={{ color: 'var(--text-secondary)' }}
+            >
               {t('handoffContextHint')}
             </p>
             <textarea
               value={customPrompt}
               onChange={(e) => setCustomPrompt(e.target.value)}
               rows={9}
+              className="w-full p-2.5 rounded-control text-[11px] font-mono resize-y outline-none box-border border"
               style={{
-                width: '100%',
-                padding: '10px',
-                borderRadius: 'var(--control-radius, 8px)',
-                backgroundColor: 'var(--glass-code-bg, var(--composer, rgba(0, 0, 0, 0.45)))',
-                border: '1px solid var(--glass-border, rgba(255, 255, 255, 0.12))',
-                color: 'var(--text-primary, #e4e4e7)',
-                fontSize: '11px',
-                fontFamily: 'monospace',
-                resize: 'vertical',
-                outline: 'none',
-                boxSizing: 'border-box',
+                borderRadius: 'var(--control-radius)',
+                backgroundColor: 'var(--glass-code-bg)',
+                borderColor: 'var(--glass-border)',
+                color: 'var(--text-primary)',
               }}
             />
           </div>
@@ -267,32 +283,28 @@ export const QuotaHandoffBanner: React.FC<QuotaHandoffBannerProps> = ({
       </div>
 
       {errorMsg && (
-        <div style={{ color: '#f87171', fontSize: '12px', marginBottom: '10px' }}>
+        <div
+          className="text-xs mb-2.5"
+          style={{ color: 'var(--danger-ink, var(--status-failed))' }}
+        >
           {errorMsg}
         </div>
       )}
 
       {/* Actions */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '10px' }}>
+      <div className="flex items-center justify-end gap-2.5">
         <button
           type="button"
           disabled={!selectedSuggestion || isSubmitting}
           onClick={handleContinue}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-control font-semibold text-[13px] border-0 transition-all duration-150"
           style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '8px 18px',
-            borderRadius: '8px',
-            backgroundColor: '#10b981',
-            color: '#09090b',
-            fontWeight: 600,
-            fontSize: '13px',
-            border: 'none',
+            borderRadius: 'var(--control-radius)',
+            backgroundColor: 'var(--status-running)',
+            color: 'var(--accent-ink, var(--background))',
             cursor: !selectedSuggestion || isSubmitting ? 'not-allowed' : 'pointer',
             opacity: !selectedSuggestion || isSubmitting ? 0.6 : 1,
-            transition: 'all 120ms ease',
-            boxShadow: '0 4px 14px rgba(16, 185, 129, 0.35)',
+            boxShadow: 'var(--qh-cta-shadow)',
           }}
         >
           {isSubmitting ? (

@@ -60,6 +60,7 @@ function dispatchAttachBrowserContext(snippet: string, source: 'console' | 'netw
   window.dispatchEvent(
     new CustomEvent('kite:attach-browser-context', {
       detail: {
+        kind: 'diagnostic',
         source,
         text: snippet,
       },

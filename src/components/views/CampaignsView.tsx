@@ -7,15 +7,18 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import type { AgentProfile, Workspace } from '../../types';
 import { getAppLocale, translate, useMessages, type AppLocale } from '../../lib/i18n';
 import { subagentsCampaignsMessages } from '../../lib/i18n/messages/subagentsCampaigns';
 import {
+  acceptAllReadyCampaignSlices,
   acceptCampaignSlice,
   approveCampaignProposal,
   deleteAgentCampaign,
+  draftCampaignFromRoadmap,
   listAgentCampaigns,
   listCampaignSlices,
   pauseAgentCampaign,
@@ -37,6 +40,7 @@ export interface CampaignsViewProps {
   agents: AgentProfile[];
   workspaces: Workspace[];
   workspaceId?: string | null;
+  initialCampaignId?: string | null;
   onBack?: () => void;
   onDigestCountChange?: (readyCount: number) => void;
   onOpenThread?: (threadId: string) => void;
@@ -52,6 +56,17 @@ function localizedExecutionModeLabel(mode: string | null | undefined, locale: Ap
   return mode === 'propose_first'
     ? translate(subagentsCampaignsMessages, 'execModeProposeFirst', undefined, locale)
     : translate(subagentsCampaignsMessages, 'execModeAutonomous', undefined, locale);
+}
+
+function localizedDebateModeLabel(mode: string | null | undefined, locale: AppLocale): string {
+  switch (mode) {
+    case 'always':
+      return translate(subagentsCampaignsMessages, 'debateModeAlways', undefined, locale);
+    case 'skip':
+      return translate(subagentsCampaignsMessages, 'debateModeSkip', undefined, locale);
+    default:
+      return translate(subagentsCampaignsMessages, 'debateModeAdaptive', undefined, locale);
+  }
 }
 
 function localizedCampaignStatusLabel(status: string, locale: AppLocale): string {
@@ -90,18 +105,20 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
   agents,
   workspaces,
   workspaceId,
+  initialCampaignId,
   onBack,
   onDigestCountChange,
   onOpenThread,
 }) => {
   const { locale, t } = useMessages(subagentsCampaignsMessages);
   const [campaigns, setCampaigns] = useState<EvolutionCampaign[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialCampaignId ?? null);
   const [slices, setSlices] = useState<CampaignSlice[]>([]);
   const [digestFilter, setDigestFilter] = useState<DigestFilter>('ready_for_review');
   const [activeTab, setActiveTab] = useState<'digest' | 'focuses'>('digest');
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [draftingRoadmap, setDraftingRoadmap] = useState(false);
   const [busySliceId, setBusySliceId] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [editorError, setEditorError] = useState<string | null>(null);
@@ -136,6 +153,12 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
   }, [onDigestCountChange]);
 
   useEffect(() => {
+    if (initialCampaignId) {
+      setSelectedId(initialCampaignId);
+    }
+  }, [initialCampaignId]);
+
+  useEffect(() => {
     void loadData();
   }, [loadData]);
 
@@ -143,8 +166,19 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
     const onChanged = () => {
       void loadData();
     };
+    const onOpenCampaigns = (e: Event) => {
+      const detail = (e as CustomEvent<{ campaignId?: string }>).detail;
+      if (detail?.campaignId) {
+        setSelectedId(detail.campaignId);
+      }
+      void loadData();
+    };
     window.addEventListener('kite:agent-campaigns-changed', onChanged);
-    return () => window.removeEventListener('kite:agent-campaigns-changed', onChanged);
+    window.addEventListener('kite:open-campaigns', onOpenCampaigns);
+    return () => {
+      window.removeEventListener('kite:agent-campaigns-changed', onChanged);
+      window.removeEventListener('kite:open-campaigns', onOpenCampaigns);
+    };
   }, [loadData]);
 
   useEffect(() => {
@@ -271,27 +305,59 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
     await handleSave({
       id: selectedCampaign.id,
       name: selectedCampaign.name,
+      goal: selectedCampaign.goal ?? null,
       agentId: selectedCampaign.agentId,
       workspaceId: selectedCampaign.workspaceId ?? null,
       executionMode: nextMode,
+      debateMode: selectedCampaign.debateMode ?? 'adaptive',
+      requireVisualPair: Boolean(selectedCampaign.requireVisualPair),
       dryRun: Boolean(selectedCampaign.dryRun),
       quotaPolicy: selectedCampaign.quotaPolicy,
       focuses: selectedCampaign.focuses,
     });
   };
 
-  const handleToggleDryRun = async () => {
+  const handleDraftFromRoadmap = async () => {
+    setDraftingRoadmap(true);
+    setBusy(true);
+    try {
+      const targetWorkspaceId = workspaceId ?? workspaces[0]?.id ?? null;
+      const res = await draftCampaignFromRoadmap({
+        workspaceId: targetWorkspaceId,
+        requestApproval: false,
+      });
+      if (res?.campaign?.id) {
+        setSelectedId(res.campaign.id);
+      }
+      await loadData();
+    } catch (err) {
+      setErrorBanner(localizeCampaignError(err, locale));
+    } finally {
+      setDraftingRoadmap(false);
+      setBusy(false);
+    }
+  };
+
+  const handleAcceptAllReady = async () => {
     if (!selectedCampaign) return;
-    await handleSave({
-      id: selectedCampaign.id,
-      name: selectedCampaign.name,
-      agentId: selectedCampaign.agentId,
-      workspaceId: selectedCampaign.workspaceId ?? null,
-      executionMode: selectedCampaign.executionMode ?? 'autonomous',
-      dryRun: !selectedCampaign.dryRun,
-      quotaPolicy: selectedCampaign.quotaPolicy,
-      focuses: selectedCampaign.focuses,
-    });
+    setBusy(true);
+    try {
+      const res = await acceptAllReadyCampaignSlices(selectedCampaign.id);
+      await loadData();
+      if (res.failedCount > 0) {
+        setErrorBanner(
+          t('acceptAllPartialError', {
+            accepted: res.acceptedCount,
+            failed: res.failedCount,
+            error: res.failed[0]?.error ?? '',
+          }),
+        );
+      }
+    } catch (err) {
+      setErrorBanner(localizeCampaignError(err, locale));
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -328,6 +394,16 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
           >
             <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
             <span>{t('refreshLabel')}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="campaigns-draft-roadmap-btn"
+            className="secondary-button campaigns-toolbar__refresh"
+            onClick={() => void handleDraftFromRoadmap()}
+            disabled={busy || draftingRoadmap}
+          >
+            <Sparkles size={12} />
+            <span>{draftingRoadmap ? t('draftingFromRoadmapBtn') : t('draftFromRoadmapBtn')}</span>
           </button>
           <button
             type="button"
@@ -415,18 +491,30 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
             <div className="campaigns-empty">
               <strong>{t('emptyCampaignMainTitle')}</strong>
               <span>{t('emptyCampaignMainBody')}</span>
-              <button
-                type="button"
-                className="primary-button campaigns-toolbar__create"
-                onClick={() => {
-                  setEditingCampaign(null);
-                  setEditorError(null);
-                  setIsEditorOpen(true);
-                }}
-              >
-                <Plus size={13} />
-                <span>{t('createCampaignBtn')}</span>
-              </button>
+              <div className="campaigns-hero-card__actions">
+                <button
+                  type="button"
+                  data-testid="campaigns-empty-draft-roadmap-btn"
+                  className="secondary-button campaigns-toolbar__refresh"
+                  onClick={() => void handleDraftFromRoadmap()}
+                  disabled={busy || draftingRoadmap}
+                >
+                  <Sparkles size={13} />
+                  <span>{draftingRoadmap ? t('draftingFromRoadmapBtn') : t('draftFromRoadmapBtn')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="primary-button campaigns-toolbar__create"
+                  onClick={() => {
+                    setEditingCampaign(null);
+                    setEditorError(null);
+                    setIsEditorOpen(true);
+                  }}
+                >
+                  <Plus size={13} />
+                  <span>{t('createCampaignBtn')}</span>
+                </button>
+              </div>
             </div>
           ) : (
             <>
@@ -434,12 +522,16 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                 <div className="campaigns-hero-card__top">
                   <div className="campaigns-hero-card__title-group">
                     <h2 className="campaigns-hero-card__title">{selectedCampaign.name}</h2>
+                    {selectedCampaign.goal && (
+                      <p className="campaigns-hero-card__goal">{selectedCampaign.goal}</p>
+                    )}
                     <span className="campaigns-hero-card__sub">
                       {t('campaignMetaLine', {
                         owner:
                           agents.find((a) => a.id === selectedCampaign.agentId)?.name ??
                           selectedCampaign.agentId,
                         mode: localizedExecutionModeLabel(selectedCampaign.executionMode, locale),
+                        debate: localizedDebateModeLabel(selectedCampaign.debateMode, locale),
                         status: localizedCampaignStatusLabel(selectedCampaign.status, locale),
                       })}
                       {selectedCampaign.dryRun && (
@@ -466,16 +558,6 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                           : t('switchToProposeFirst')}
                       </span>
                     </button>
-                    <button
-                      type="button"
-                      className="secondary-button campaigns-action-btn"
-                      disabled={busy}
-                      onClick={() => void handleToggleDryRun()}
-                    >
-                      <span>
-                        {selectedCampaign.dryRun ? t('disableDryRun') : t('enableDryRun')}
-                      </span>
-                    </button>
                     {selectedCampaign.status === 'running' ? (
                       <button
                         type="button"
@@ -497,15 +579,20 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                           <Play size={13} />
                           <span>{t('resumeBtn')}</span>
                         </button>
-                        <button
-                          type="button"
-                          className="secondary-button campaigns-action-btn"
-                          disabled={busy}
-                          onClick={() => void handleControl('resume_plus10')}
-                        >
-                          <Play size={13} />
-                          <span>{t('resumePlus10Btn')}</span>
-                        </button>
+                        {(Boolean(selectedCampaign.quotaSnapshot?.warned) ||
+                          /quota|limit|cuota|límite/i.test(
+                            selectedCampaign.pauseReason ?? '',
+                          )) && (
+                          <button
+                            type="button"
+                            className="secondary-button campaigns-action-btn"
+                            disabled={busy}
+                            onClick={() => void handleControl('resume_plus10')}
+                          >
+                            <Play size={13} />
+                            <span>{t('resumePlus10Btn')}</span>
+                          </button>
+                        )}
                       </>
                     ) : (
                       <button
@@ -610,9 +697,11 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                   focuses={selectedCampaign.focuses}
                   filter={digestFilter}
                   busySliceId={busySliceId}
+                  busyAll={busy}
                   onFilterChange={setDigestFilter}
                   onApproveProposal={handleApproveProposal}
                   onAcceptSlice={handleAcceptSlice}
+                  onAcceptAllReady={handleAcceptAllReady}
                   onRejectSlice={handleRejectSlice}
                   onOpenThread={onOpenThread}
                 />

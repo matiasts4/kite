@@ -132,7 +132,7 @@ async function openRightDock(page) {
     await waitForDockSettled(page);
     return dock;
   }
-  const toggleBtn = page.locator('[data-testid="side-panel-toggle"]');
+  const toggleBtn = page.locator('[data-testid="side-panel-toggle"]:visible');
   await assertVisibleAndClickableRect(toggleBtn, 'TitleBar side panel toggle');
   await toggleBtn.click();
   await dock.waitFor({ state: 'visible', timeout: 10_000 });
@@ -249,6 +249,17 @@ export async function run(ctx) {
     '.titlebar',
     '[data-testid="app-browser-sidebar"]',
   ]);
+  await page
+    .locator('[data-testid="right-dock-panel-loading"]')
+    .waitFor({ state: 'hidden', timeout: 10_000 })
+    .catch(() => {});
+  await page.locator('[data-testid="side-files"]').waitFor({ state: 'visible', timeout: 10_000 });
+  await page
+    .locator('[data-testid="side-files"] .files-tree-row[data-relative-path="alpha.txt"]')
+    .waitFor({ state: 'visible', timeout: 10_000 });
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
   await captureArtifactScreenshot(page, artifactsDir, '01-thread-alpha-wide-1366x840');
 
   // 2. Switch to Thread Beta -> RightDock must be CLOSED (isolated from Alpha!)
@@ -278,6 +289,36 @@ export async function run(ctx) {
     '.titlebar',
     '[data-testid="app-browser-sidebar"]',
   ]);
+  await page
+    .locator('[data-testid="right-dock-panel-loading"]')
+    .waitFor({ state: 'hidden', timeout: 10_000 })
+    .catch(() => {});
+  await page.locator('.diffs-container').waitFor({ state: 'visible', timeout: 10_000 });
+  // DiffsView mounts with gitChanges=null & gitLoading=false before its passive useEffect
+  // sets gitLoading=true; wait for the async status transition before requiring settled UI.
+  await page
+    .waitForFunction(
+      () => Boolean(document.querySelector('.diffs-container .diffs-empty-state')),
+      null,
+      { timeout: 2_000 },
+    )
+    .catch(() => {});
+  await page
+    .waitForFunction(
+      () => {
+        const container = document.querySelector('.diffs-container');
+        if (!container) return false;
+        const emptyState = container.querySelector('.diffs-empty-state');
+        if (!emptyState) return Boolean(container.querySelector('.diffs-toolbar'));
+        return Boolean(emptyState.querySelector('.diffs-empty-title'));
+      },
+      null,
+      { timeout: 10_000 },
+    )
+    .catch(() => {});
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
   await captureArtifactScreenshot(page, artifactsDir, '02-thread-beta-narrow-1366x840');
 
   // 3. Switch back to Thread Alpha -> restores open state, Browser + Files (no Diffs), and wide aspect ratio!

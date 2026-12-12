@@ -1049,6 +1049,60 @@ fn resolve_teammate_profile(raw_target: &str) -> Option<crate::persist::AgentPro
         .find(|a| a.id == stripped || a.name.eq_ignore_ascii_case(stripped))
 }
 
+fn is_self_teammate_target(caller_agent_id: Option<&str>, target_agent_id: &str) -> bool {
+    let target_clean = target_agent_id.trim();
+    if target_clean.is_empty() {
+        return false;
+    }
+    caller_agent_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|caller| caller.eq_ignore_ascii_case(target_clean))
+}
+
+fn is_nested_teammate_delegation_with<F>(caller_thread_id: Option<&str>, mut lookup: F) -> bool
+where
+    F: FnMut(&str) -> Option<Value>,
+{
+    let Some(raw_tid) = caller_thread_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let tid = raw_tid.strip_prefix("thread:").unwrap_or(raw_tid).trim();
+    if tid.is_empty() {
+        return false;
+    }
+    let Some(thread) = lookup(tid) else {
+        return false;
+    };
+    let has_parent = ["parentThreadId", "parent_thread_id"].iter().any(|k| {
+        thread
+            .get(*k)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+    });
+    let depth = thread
+        .get("subagentDepth")
+        .or_else(|| thread.get("subagent_depth"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let is_delegated_teammate_child = (thread.get("startedByAgent").and_then(Value::as_bool)
+        == Some(true)
+        || thread.get("sideChat").and_then(Value::as_bool) == Some(true))
+        && (has_parent
+            || thread
+                .get("subagentRole")
+                .or_else(|| thread.get("subagent_role"))
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty()));
+    has_parent || depth >= 1 || is_delegated_teammate_child
+}
+
+fn is_nested_teammate_delegation(caller_thread_id: Option<&str>) -> bool {
+    is_nested_teammate_delegation_with(caller_thread_id, |tid| {
+        read_thread_with(tid, |t| Some(t.clone()))
+    })
+}
+
 fn request_thread_id(request: &Value) -> Option<&str> {
     request
         .get("from")
@@ -2027,38 +2081,36 @@ fn execute_agent_command_inner(
                 Ok(m) => m,
                 Err(e) => return agent_error_envelope(id, e.message),
             };
-            let (current, current_rev) = if mapped == "user" {
-                (
-                    mind.get("user").and_then(Value::as_str).unwrap_or(""),
-                    mind.get("userRevision").and_then(Value::as_str).map(str::to_string),
-                )
+            let current_rev = if mapped == "user" {
+                mind.get("userRevision").and_then(Value::as_str).map(str::to_string)
             } else {
-                (
-                    mind.get("memory").and_then(Value::as_str).unwrap_or(""),
-                    mind.get("memoryRevision").and_then(Value::as_str).map(str::to_string),
-                )
+                mind.get("memoryRevision").and_then(Value::as_str).map(str::to_string)
             };
-            let updated = if current.trim().is_empty() {
-                text.clone()
-            } else {
-                format!("{}\n{}", current.trim_end(), text)
-            };
-            match crate::agent_mind::memory::write_agent_memory_at_with_budget(
+            match crate::agent_mind::write_agent_memory_from_agent_at(
                 &root,
                 aid,
                 mapped,
-                &updated,
-                "structured",
+                text,
                 current_rev.as_deref(),
-                None,
             ) {
-                Ok(saved_mind) => {
+                Ok(crate::agent_mind::memory::AgentMemoryWriteOutcome::Committed(saved_mind)) => {
                     let rev_key = if mapped == "user" { "userRevision" } else { "memoryRevision" };
                     agent_ok_envelope(json!({
                         "agentId": aid,
                         "target": target,
                         "saved": true,
+                        "staged": false,
                         "revision": saved_mind.get(rev_key).cloned().unwrap_or(Value::Null),
+                    }))
+                }
+                Ok(crate::agent_mind::memory::AgentMemoryWriteOutcome::Staged(pending)) => {
+                    agent_ok_envelope(json!({
+                        "agentId": aid,
+                        "target": target,
+                        "saved": false,
+                        "staged": true,
+                        "pendingWriteId": pending.id,
+                        "summary": pending.summary,
                     }))
                 }
                 Err(e) => agent_error_envelope(id, format!("{}: {}", e.code, e.message)),
@@ -2252,6 +2304,12 @@ fn execute_agent_command_inner(
             } else {
                 return agent_error_envelope(id, format!("Unknown teammate '{target}'."));
             };
+            if is_self_teammate_target(perms.agent_id.as_deref(), &recipient_id) {
+                return agent_error_envelope(
+                    id,
+                    "Cannot send a teammate message to yourself. Handle the step directly or use `kite_swarm` / `kite_subagent_run`.",
+                );
+            }
             let sender = request
                 .get("from")
                 .and_then(Value::as_str)
@@ -2317,6 +2375,18 @@ fn execute_agent_command_inner(
             let Some(profile) = resolve_teammate_profile(target) else {
                 return agent_error_envelope(id, format!("Unknown teammate '{target}'."));
             };
+            if is_self_teammate_target(perms.agent_id.as_deref(), &profile.id) {
+                return agent_error_envelope(
+                    id,
+                    "Cannot delegate to yourself via `kite_teammate`. Execute directly or use `kite_swarm` / `kite_subagent_run`.",
+                );
+            }
+            if is_nested_teammate_delegation(request_thread_id(request)) {
+                return agent_error_envelope(
+                    id,
+                    "Nested teammate delegation is blocked (1-hop consultation limit). Finish your bounded consultation and return directly to your caller, or use `kite_swarm` / `kite_subagent_run` for execution.",
+                );
+            }
             let command = cli::Command::Run {
                 via: Family::Thread,
                 explicit_via: true,
@@ -2408,7 +2478,7 @@ fn execute_agent_command_inner(
             if scope_all {
                 agent_ok_envelope(crate::background_tasks::list_all_tasks(50))
             } else if let Some(owner_tid) = request_thread_id(request) {
-                agent_ok_envelope(crate::background_tasks::list_tasks_for_owner(owner_tid, true))
+                agent_ok_envelope(crate::background_tasks::list_tasks_for_owner(owner_tid, false))
             } else {
                 agent_ok_envelope(crate::background_tasks::list_all_tasks(50))
             }
@@ -2445,9 +2515,11 @@ fn execute_agent_command_inner(
             let (kind, target_id, default_title) = if let Some(sid) = trimmed.strip_prefix("session:") {
                 let clean = sid.trim();
                 ("terminal", clean.to_string(), format!("Terminal {clean}"))
-            } else if let Some(sub_id) = trimmed.strip_prefix("subagent:") {
-                let clean = sub_id.trim();
-                ("subagent", clean.to_string(), format!("Subagent {clean}"))
+            } else if trimmed.starts_with("subagent:") {
+                return agent_error_envelope(
+                    id,
+                    "Subagents are tracked natively via kite_subagent_wait / kite_subagent_read and are not background tasks.",
+                );
             } else if let Some(agent_ref) = trimmed.strip_prefix("agent:") {
                 let clean = agent_ref.trim();
                 let Some(profile) = resolve_teammate_profile(clean) else {
@@ -3631,5 +3703,56 @@ mod tests {
             }
             other => panic!("unexpected override command: {other:?}"),
         }
+    }
+
+    #[test]
+    fn teammate_anti_loop_guard_blocks_self_target_case_insensitive() {
+        assert!(is_self_teammate_target(
+            Some("agent-Product-Owner"),
+            "  AGENT-product-owner "
+        ));
+        assert!(!is_self_teammate_target(
+            Some("agent-product-owner"),
+            "agent-evolution-architect"
+        ));
+        assert!(!is_self_teammate_target(None, "agent-product-owner"));
+    }
+
+    #[test]
+    fn teammate_anti_loop_guard_blocks_nested_2nd_hop_delegation_and_allows_root() {
+        let root_thread = json!({
+            "id": "th-root",
+            "startedByAgent": false,
+            "sideChat": false,
+        });
+        let delegated_child = json!({
+            "id": "th-child-1",
+            "parentThreadId": "th-root",
+            "startedByAgent": true,
+            "sideChat": true,
+            "subagentRole": "Product Owner",
+        });
+        let depth_child = json!({
+            "id": "th-child-depth",
+            "subagentDepth": 1,
+        });
+
+        let lookup = |tid: &str| match tid {
+            "th-root" => Some(root_thread.clone()),
+            "th-child-1" => Some(delegated_child.clone()),
+            "th-child-depth" => Some(depth_child.clone()),
+            _ => None,
+        };
+
+        assert!(!is_nested_teammate_delegation_with(None, lookup));
+        assert!(!is_nested_teammate_delegation_with(Some("th-root"), lookup));
+        assert!(is_nested_teammate_delegation_with(
+            Some("thread:th-child-1"),
+            lookup
+        ));
+        assert!(is_nested_teammate_delegation_with(
+            Some("th-child-depth"),
+            lookup
+        ));
     }
 }

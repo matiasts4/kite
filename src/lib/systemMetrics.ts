@@ -10,6 +10,7 @@ export interface ProcessGroupBreakdown {
   label: string;
   memoryBytes: number;
   privateBytes?: number;
+  workingSetBytes?: number;
   processCount: number;
 }
 
@@ -22,6 +23,7 @@ export interface DetailedProcessMetric {
   role?: 'core' | 'webview' | 'agent' | 'mcp' | 'terminal' | 'build';
   memoryBytes: number;
   privateBytes?: number;
+  workingSetBytes?: number;
   sessionId?: string;
   workspaceId?: string;
   engine?: string;
@@ -34,6 +36,7 @@ export interface WorkspaceMetricsGroup {
   displayName: string;
   memoryBytes: number;
   privateBytes?: number;
+  workingSetBytes?: number;
   processCount: number;
   terminalCount: number;
 }
@@ -47,6 +50,7 @@ export interface TerminalMetricsGroup {
   rootPid: number;
   memoryBytes: number;
   privateBytes?: number;
+  workingSetBytes?: number;
   agentBytes?: number;
   mcpBytes?: number;
   shellBytes?: number;
@@ -62,6 +66,7 @@ export interface SystemMetricsSnapshot {
   memory: {
     appTotalBytes: number;
     appPrivateBytes?: number;
+    appWorkingSetBytes?: number;
     appCoreBytes: number;
     appTerminalsBytes: number;
     appAgentsBytes?: number;
@@ -441,6 +446,7 @@ const LEGACY_TELEMETRY_LABELS: Record<string, string> = {
   'Núcleo Rust (Tauri Host)': 'Rust Core (Tauri Host)',
   'Motor UI (WebView2 / GPU)': 'UI Engine (WebView2 / GPU)',
   'Motor UI (WebView / GPU)': 'UI Engine (WebView / GPU)',
+  'Motor Persistente (kite-core --daemon)': 'Persistent Core (kite-core --daemon)',
   'Terminales PTY & Agentes': 'PTY Terminals & Agents',
   'Servidores MCP & Herramientas': 'MCP Servers & Tools',
   'Núcleo Kite Code (Tauri Host)': 'Kite Code Core (Tauri Host)',
@@ -456,12 +462,17 @@ const LEGACY_TELEMETRY_LABELS: Record<string, string> = {
   'Node.js Runtime / Herramienta MCP': 'Node.js Runtime / MCP Tool',
   'Control de versiones Git': 'Git Version Control',
   'Subproceso PTY / Agente': 'PTY / Agent Subprocess',
+  'Servidor MCP (engram)': 'MCP Server (engram)',
+  'Servidor MCP (codegraph)': 'MCP Server (codegraph)',
+  'Servidor MCP (headroom)': 'MCP Server (headroom)',
   'Servidor MCP (symdex)': 'MCP Server (symdex)',
+  'Servidor MCP (kite-tasks)': 'MCP Server (kite-tasks)',
   Proceso: 'Process',
 };
 
 export function normalizeTelemetryLabel(rawLabel: string): string {
-  return LEGACY_TELEMETRY_LABELS[rawLabel] ?? rawLabel;
+  const trimmed = rawLabel.trim();
+  return LEGACY_TELEMETRY_LABELS[trimmed] ?? trimmed;
 }
 
 export async function fetchSystemMetricsSnapshot(): Promise<SystemMetricsSnapshot> {
@@ -500,6 +511,7 @@ export async function fetchSystemMetricsSnapshot(): Promise<SystemMetricsSnapsho
         label: normalizeTelemetryLabel(String(item.label || 'Process')),
         memoryBytes: Number(item.memoryBytes || 0),
         privateBytes: item.privateBytes != null ? Number(item.privateBytes) : undefined,
+        workingSetBytes: item.workingSetBytes != null ? Number(item.workingSetBytes) : undefined,
         processCount: Number(item.processCount || 0),
       }))
     : [];
@@ -510,6 +522,7 @@ export async function fetchSystemMetricsSnapshot(): Promise<SystemMetricsSnapsho
         displayName: String(w.displayName || w.workspaceId || 'Workspace'),
         memoryBytes: Number(w.memoryBytes || 0),
         privateBytes: w.privateBytes != null ? Number(w.privateBytes) : undefined,
+        workingSetBytes: w.workingSetBytes != null ? Number(w.workingSetBytes) : undefined,
         processCount: Number(w.processCount || 0),
         terminalCount: Number(w.terminalCount || 0),
       }))
@@ -525,6 +538,7 @@ export async function fetchSystemMetricsSnapshot(): Promise<SystemMetricsSnapsho
         rootPid: Number(t.rootPid || 0),
         memoryBytes: Number(t.memoryBytes || 0),
         privateBytes: t.privateBytes != null ? Number(t.privateBytes) : undefined,
+        workingSetBytes: t.workingSetBytes != null ? Number(t.workingSetBytes) : undefined,
         agentBytes: t.agentBytes != null ? Number(t.agentBytes) : undefined,
         mcpBytes: t.mcpBytes != null ? Number(t.mcpBytes) : undefined,
         shellBytes: t.shellBytes != null ? Number(t.shellBytes) : undefined,
@@ -545,6 +559,7 @@ export async function fetchSystemMetricsSnapshot(): Promise<SystemMetricsSnapsho
         role: item.role ? (String(item.role) as any) : undefined,
         memoryBytes: Number(item.memoryBytes || 0),
         privateBytes: item.privateBytes != null ? Number(item.privateBytes) : undefined,
+        workingSetBytes: item.workingSetBytes != null ? Number(item.workingSetBytes) : undefined,
         sessionId: item.sessionId ? String(item.sessionId) : undefined,
         workspaceId: item.workspaceId ? String(item.workspaceId) : undefined,
         engine: item.engine ? String(item.engine) : undefined,
@@ -561,6 +576,7 @@ export async function fetchSystemMetricsSnapshot(): Promise<SystemMetricsSnapsho
     memory: {
       appTotalBytes,
       appPrivateBytes: mem.appPrivateBytes != null ? Number(mem.appPrivateBytes) : undefined,
+      appWorkingSetBytes: mem.appWorkingSetBytes != null ? Number(mem.appWorkingSetBytes) : undefined,
       appCoreBytes: Number(mem.appCoreBytes || appTotalBytes),
       appTerminalsBytes: Number(mem.appTerminalsBytes || 0),
       appAgentsBytes: mem.appAgentsBytes != null ? Number(mem.appAgentsBytes) : undefined,

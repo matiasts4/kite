@@ -243,13 +243,132 @@ function mergeDuplicateRunPair(existing: SubagentRun, candidate: SubagentRun): S
   };
 }
 
+const TWIN_PAIR_WINDOW_MS = 30_000;
+
+export function isProviderCallTwinPair(a?: string | null, b?: string | null): boolean {
+  const left = (a ?? '').trim();
+  const right = (b ?? '').trim();
+  return (
+    (left.startsWith('call_') && right.startsWith('t_')) ||
+    (left.startsWith('t_') && right.startsWith('call_'))
+  );
+}
+
 function isSubagentItemBacked(item: ChatItem): boolean {
   const meta = item.subagentMeta;
   return Boolean(
     meta?.childThreadId ||
       meta?.transcriptUri ||
+      extractStartedChildThreadId(item.text) ||
       item.id.startsWith('dispatch-subagent-'),
   );
+}
+
+function subagentItemPriority(item: ChatItem): number {
+  const backed = isSubagentItemBacked(item) ? 100_000 : 0;
+  const idTier = item.id.startsWith('call_')
+    ? 20_000
+    : !item.id.startsWith('t_') && !item.id.startsWith('dispatch-subagent-')
+      ? 10_000
+      : item.id.startsWith('t_')
+        ? 5_000
+        : 0;
+  const settled = isRunTerminalStatus(item.subagentMeta?.status ?? item.status) ? 1_000 : 0;
+  const steps = Math.min(item.subagentMeta?.stepCount ?? 0, 999);
+  return backed + idTier + settled + steps;
+}
+
+export function mergeDuplicateSubagentItems(existing: ChatItem, candidate: ChatItem): ChatItem {
+  const exScore = subagentItemPriority(existing);
+  const candScore = subagentItemPriority(candidate);
+  const candidateWins =
+    candScore > exScore ||
+    (candScore === exScore &&
+      Boolean(candidate.subagentMeta?.latestActivity || candidate.subagentMeta?.prompt) &&
+      !existing.subagentMeta?.latestActivity &&
+      !existing.subagentMeta?.prompt);
+  const winner = candidateWins ? candidate : existing;
+  const loser = candidateWins ? existing : candidate;
+
+  const wMeta = winner.subagentMeta;
+  const lMeta = loser.subagentMeta;
+  const childThreadId =
+    wMeta?.childThreadId?.trim() ||
+    lMeta?.childThreadId?.trim() ||
+    extractStartedChildThreadId(winner.text) ||
+    extractStartedChildThreadId(loser.text) ||
+    undefined;
+
+  const isGenericRole = (role?: string | null) => {
+    const t = (role ?? '').trim().toLowerCase();
+    return !t || t === 'subagent';
+  };
+  const role = !isGenericRole(wMeta?.role)
+    ? wMeta?.role
+    : !isGenericRole(lMeta?.role)
+      ? lMeta?.role
+      : (wMeta?.role || lMeta?.role || 'Subagent');
+
+  const wMetaStatus = wMeta?.status;
+  const lMetaStatus = lMeta?.status;
+  const mergedMetaStatus = isRunTerminalStatus(wMetaStatus)
+    ? wMetaStatus!
+    : isRunTerminalStatus(lMetaStatus)
+      ? lMetaStatus!
+      : (wMetaStatus || lMetaStatus || 'running');
+
+  const wStatus = winner.status;
+  const lStatus = loser.status;
+  const mergedItemStatus = isRunTerminalStatus(wStatus)
+    ? wStatus
+    : isRunTerminalStatus(lStatus)
+      ? lStatus
+      : wStatus;
+
+  const wTs = typeof winner.createdAtUnixMs === 'number' && winner.createdAtUnixMs > 0 ? winner.createdAtUnixMs : 0;
+  const lTs = typeof loser.createdAtUnixMs === 'number' && loser.createdAtUnixMs > 0 ? loser.createdAtUnixMs : 0;
+  const earliestTs = wTs > 0 && lTs > 0 ? Math.min(wTs, lTs) : wTs || lTs || winner.createdAtUnixMs;
+
+  const mergedMeta =
+    wMeta || lMeta
+      ? {
+          ...(lMeta ?? {}),
+          ...(wMeta ?? {}),
+          subagentId:
+            childThreadId ||
+            (wMeta?.subagentId && wMeta.subagentId !== winner.id ? wMeta.subagentId : undefined) ||
+            (lMeta?.subagentId && lMeta.subagentId !== loser.id ? lMeta.subagentId : undefined) ||
+            wMeta?.subagentId ||
+            lMeta?.subagentId ||
+            winner.id,
+          action: wMeta?.action ?? lMeta?.action ?? 'spawn',
+          role: role ?? 'Subagent',
+          status: mergedMetaStatus,
+          stepCount: Math.max(wMeta?.stepCount ?? 0, lMeta?.stepCount ?? 0),
+          childThreadId,
+          typeName: wMeta?.typeName ?? lMeta?.typeName,
+          provider: wMeta?.provider ?? lMeta?.provider,
+          model: wMeta?.model ?? lMeta?.model,
+          workspaceMode: wMeta?.workspaceMode ?? lMeta?.workspaceMode,
+          prompt: (wMeta?.prompt ?? '').trim() ? wMeta?.prompt : lMeta?.prompt,
+          transcriptUri: wMeta?.transcriptUri ?? lMeta?.transcriptUri,
+          latestActivity: (wMeta?.latestActivity ?? '').trim()
+            ? wMeta?.latestActivity
+            : lMeta?.latestActivity,
+        }
+      : undefined;
+
+  return {
+    ...loser,
+    ...winner,
+    createdAtUnixMs: earliestTs,
+    durationSeconds: winner.durationSeconds ?? loser.durationSeconds,
+    detail: (winner.detail ?? '').trim() ? winner.detail : loser.detail,
+    text: (winner.text ?? '').trim() ? winner.text : loser.text,
+    status: mergedItemStatus,
+    streaming: isRunTerminalStatus(mergedItemStatus) ? false : Boolean(winner.streaming),
+    subagentMeta: mergedMeta,
+  };
 }
 
 /** Merge/deduplicate subagent runs so placeholder and backed records collapse cleanly. */
@@ -260,6 +379,7 @@ export function dedupeSubagentRuns(runs?: SubagentRun[] | null): SubagentRun[] {
     const candBacked = isRunBacked(candidate);
     const candRole = (candidate.role || '').trim().toLowerCase();
     const candPrompt = (candidate.prompt || '').trim();
+    const candCallId = (candidate.parentToolCallId || candidate.subagentId || '').trim();
     const existingIdx = result.findIndex((r) => {
       if (r.subagentId === candidate.subagentId) return true;
       if (r.childThreadId && candidate.childThreadId && r.childThreadId === candidate.childThreadId) {
@@ -276,7 +396,14 @@ export function dedupeSubagentRuns(runs?: SubagentRun[] | null): SubagentRun[] {
         return true;
       }
       const rBacked = isRunBacked(r);
-      if (rBacked !== candBacked) {
+      const rCallId = (r.parentToolCallId || r.subagentId || '').trim();
+      const unbackedCallTwin =
+        !rBacked &&
+        !candBacked &&
+        isProviderCallTwinPair(rCallId, candCallId) &&
+        (!(r.startedAtUnixMs && candidate.startedAtUnixMs) ||
+          Math.abs(r.startedAtUnixMs - candidate.startedAtUnixMs) <= TWIN_PAIR_WINDOW_MS);
+      if (rBacked !== candBacked || unbackedCallTwin) {
         const rRole = (r.role || '').trim().toLowerCase();
         const rPrompt = (r.prompt || '').trim();
         const roleMatch =
@@ -309,6 +436,7 @@ export function dedupeSubagentItems(items: ChatItem[]): ChatItem[] {
   for (const candidate of items) {
     const candBacked = isSubagentItemBacked(candidate);
     const candMeta = candidate.subagentMeta;
+    const candChildId = (candMeta?.childThreadId || extractStartedChildThreadId(candidate.text) || '').trim();
     const candRole = (candMeta?.role || candidate.title || '').trim().toLowerCase();
     const candPrompt = (candMeta?.prompt || '').trim();
 
@@ -318,15 +446,18 @@ export function dedupeSubagentItems(items: ChatItem[]): ChatItem[] {
       if (exMeta?.subagentId && candMeta?.subagentId && exMeta.subagentId === candMeta.subagentId) {
         return true;
       }
-      if (
-        exMeta?.childThreadId &&
-        candMeta?.childThreadId &&
-        exMeta.childThreadId === candMeta.childThreadId
-      ) {
+      const exChildId = (exMeta?.childThreadId || extractStartedChildThreadId(existing.text) || '').trim();
+      if (exChildId && candChildId && exChildId === candChildId) {
         return true;
       }
       const exBacked = isSubagentItemBacked(existing);
-      if (exBacked !== candBacked) {
+      const unbackedCallTwin =
+        !exBacked &&
+        !candBacked &&
+        isProviderCallTwinPair(existing.id, candidate.id) &&
+        (!(existing.createdAtUnixMs && candidate.createdAtUnixMs) ||
+          Math.abs(existing.createdAtUnixMs - candidate.createdAtUnixMs) <= TWIN_PAIR_WINDOW_MS);
+      if (exBacked !== candBacked || unbackedCallTwin) {
         const exRole = (exMeta?.role || existing.title || '').trim().toLowerCase();
         const exPrompt = (exMeta?.prompt || '').trim();
         const roleMatch =
@@ -345,20 +476,8 @@ export function dedupeSubagentItems(items: ChatItem[]): ChatItem[] {
 
     if (existingIdx === -1) {
       result.push(candidate);
-    } else if (candBacked && !isSubagentItemBacked(result[existingIdx])) {
-      const prev = result[existingIdx];
-      result[existingIdx] = {
-        ...candidate,
-        durationSeconds: candidate.durationSeconds ?? prev.durationSeconds,
-      };
-    } else if (!candBacked && isSubagentItemBacked(result[existingIdx])) {
-      const prev = result[existingIdx];
-      if (!prev.durationSeconds && candidate.durationSeconds) {
-        result[existingIdx] = {
-          ...prev,
-          durationSeconds: candidate.durationSeconds,
-        };
-      }
+    } else {
+      result[existingIdx] = mergeDuplicateSubagentItems(result[existingIdx], candidate);
     }
   }
   return result;

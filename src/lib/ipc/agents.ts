@@ -29,11 +29,16 @@ export interface UpdateAgentInput {
   engine?: string;
   proactivePosture?: ProactivePosture;
   syncStarterRoutines?: boolean;
+  continuousEvolutionEnabled?: boolean;
   [key: string]: unknown;
 }
 
 export async function listAgents(): Promise<AgentProfile[]> {
   return invokeCommand<AgentProfile[]>('list_agent_profiles');
+}
+
+export async function pickAgentPlaceFolder(): Promise<string | null> {
+  return invokeCommand<string | null>('pick_agent_place_folder');
 }
 
 export async function setAgentPinned(agentId: string, pinned: boolean): Promise<AgentProfile[]> {

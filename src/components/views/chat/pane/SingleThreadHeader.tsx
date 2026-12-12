@@ -56,6 +56,7 @@ export interface SingleThreadHeaderProps {
   rightDockVisible?: boolean;
   dockPosition?: 'right' | 'bottom';
   onToggleRightDock?: () => void;
+  showRightDockToggle?: boolean;
   isMulti: boolean;
   canSplit?: boolean;
   isMaximized?: boolean;
@@ -90,6 +91,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
   rightDockVisible,
   dockPosition,
   onToggleRightDock,
+  showRightDockToggle = true,
   isMulti,
   canSplit = true,
   isMaximized = false,
@@ -648,28 +650,30 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
           </div>
         )}
 
-        {/* RightDock / Side Panel Toggle */}
-        <button
-          type="button"
-          className={`chrome-button${resolvedDockVisible ? ' chrome-button--selected' : ''}`}
-          data-testid="side-panel-toggle"
-          data-dock-position={resolvedDockPosition}
-          aria-label={resolvedDockPosition === 'bottom' ? t('bottomPanel') : t('sidePanel')}
-          aria-pressed={resolvedDockVisible}
-          aria-keyshortcuts={platform === 'macos' ? 'Meta+Shift+B' : 'Control+Shift+B'}
-          title={`${resolvedDockPosition === 'bottom' ? t('bottomPanel') : t('sidePanel')} (${platform === 'macos' ? 'Cmd+Shift+B' : 'Ctrl+Shift+B'})`}
-          onClick={() => {
-            if (onToggleRightDock) {
-              onToggleRightDock();
-            } else {
-              window.dispatchEvent(
-                new CustomEvent('kite:toggle-right-dock', { detail: { threadId: thread.id } })
-              );
-            }
-          }}
-        >
-          <DockToggleIcon size={14} strokeWidth={1.75} />
-        </button>
+        {/* RightDock / Side Panel Toggle (only on rightmost top split pane) */}
+        {showRightDockToggle && (
+          <button
+            type="button"
+            className={`chrome-button${resolvedDockVisible ? ' chrome-button--selected' : ''}`}
+            data-testid="side-panel-toggle"
+            data-dock-position={resolvedDockPosition}
+            aria-label={resolvedDockPosition === 'bottom' ? t('bottomPanel') : t('sidePanel')}
+            aria-pressed={resolvedDockVisible}
+            aria-keyshortcuts={platform === 'macos' ? 'Meta+Shift+B' : 'Control+Shift+B'}
+            title={`${resolvedDockPosition === 'bottom' ? t('bottomPanel') : t('sidePanel')} (${platform === 'macos' ? 'Cmd+Shift+B' : 'Ctrl+Shift+B'})`}
+            onClick={() => {
+              if (onToggleRightDock) {
+                onToggleRightDock();
+              } else {
+                window.dispatchEvent(
+                  new CustomEvent('kite:toggle-right-dock', { detail: { threadId: thread.id } })
+                );
+              }
+            }}
+          >
+            <DockToggleIcon size={14} strokeWidth={1.75} />
+          </button>
+        )}
 
         {/* Maximize / Restore pane in multi-pane view */}
         {isMulti && onToggleMaximize && (

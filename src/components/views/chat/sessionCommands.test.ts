@@ -56,4 +56,20 @@ describe('session commands', () => {
     expect(consumeFreshContext(consumed.armed)).toEqual({ freshContext: false, armed: false });
     expect(consumeFreshContext(false)).toEqual({ freshContext: false, armed: false });
   });
+
+  it('resolves /learn with optional focus into a skill authoring prompt', () => {
+    const bare = resolveSessionCommand('/learn', 'claude');
+    expect(bare.kind).toBe('learn');
+    if (bare.kind === 'learn') {
+      expect(bare.focus).toBe('');
+      expect(bare.prompt).toContain('kite_skill');
+    }
+
+    const focused = resolveSessionCommand('  /learn release checklist  ', 'antigravity');
+    expect(focused.kind).toBe('learn');
+    if (focused.kind === 'learn') {
+      expect(focused.focus).toBe('release checklist');
+      expect(focused.prompt).toContain('Focus specifically on: release checklist.');
+    }
+  });
 });

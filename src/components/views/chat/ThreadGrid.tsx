@@ -17,6 +17,7 @@ import {
   findLeafById,
   findLeafByThreadId,
   getAllThreadLeaves,
+  getRightmostTopLeafId,
   getThreadIdsInTree,
   resolveDropZone,
   type ThreadSplitAxis,
@@ -438,6 +439,7 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
       : null;
 
   const isMulti = leaves.length > 1;
+  const rightDockToggleLeafId = activeMaximizedLeafId ?? getRightmostTopLeafId(effectiveTree);
   const canSplit = !embedded && leaves.length < MAX_THREAD_SPLIT_PANES;
   const contextReduceMotion = useReduceMotion();
   const reducedMotion = contextReduceMotion || prefersReducedMotion();
@@ -757,6 +759,7 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
         engineLabel={engineLabel}
         isFocused={isFocused}
         isMulti={isMulti}
+        showRightDockToggle={!isMulti || leaf.id === rightDockToggleLeafId}
         canSplit={canSplit}
         isMaximized={isLeafMaximized}
         embedded={embedded}

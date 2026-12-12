@@ -39,7 +39,7 @@
 
 .app-browser-sidebar__page {
   border-radius: 0 0 var(--radius-panel, 14px) var(--radius-panel, 14px);
-  background: var(--glass-nested-bg, var(--pane, #141414));
+  background: var(--pane);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   flex: auto;
@@ -57,14 +57,14 @@
 .app-browser-toolbar {
   height: 38px;
   min-height: 38px;
-  border-bottom: 1px solid var(--separator, rgba(255, 255, 255, 0.08));
+  border-bottom: 1px solid var(--separator);
   flex: none;
   align-items: center;
   gap: 6px;
   min-width: 0;
   padding: 0 8px;
   display: flex;
-  background: var(--glass-nested-bg, var(--pane, var(--sidebar-fill, #1e1e1f)));
+  background: var(--browser-chrome-bg, var(--pane));
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
@@ -115,10 +115,10 @@
   width: 26px;
   height: 26px;
   border-radius: var(--control-radius, 8px);
-  color: var(--text-faint, #6e6e6e);
+  color: var(--text-secondary);
   transition: background-color var(--duration-ink, 0.12s) var(--ease-out, ease-out), color var(--duration-ink, 0.12s) var(--ease-out, ease-out);
-  background: 0 0;
-  border: 0;
+  background: var(--browser-control-bg, var(--pane));
+  border: 1px solid transparent;
   justify-content: center;
   align-items: center;
   padding: 0;
@@ -127,13 +127,14 @@
 }
 
 .browser-pane-nav button:hover:not(:disabled) {
-  background: var(--hover-fill, rgba(255, 255, 255, 0.05));
-  color: var(--text-primary, #fafafa);
+  background: var(--browser-control-hover-bg, var(--hover-fill));
+  border-color: var(--browser-border, var(--panel-stroke));
+  color: var(--text-primary);
 }
 
 .browser-pane-nav button:disabled {
-  color: var(--text-faint, #6e6e6e);
-  opacity: .55;
+  color: var(--text-faint);
+  opacity: 0.45;
   cursor: default;
 }
 
@@ -241,11 +242,11 @@
   border-radius: var(--control-radius, 8px);
   min-width: 26px;
   height: 26px;
-  color: var(--text-secondary, #a1a1a1);
+  color: var(--text-secondary);
   cursor: pointer;
   transition: background-color var(--duration-ink, 0.12s) var(--ease-ink, ease), color var(--duration-ink, 0.12s) var(--ease-ink, ease);
-  background: 0 0;
-  border: 0;
+  background: var(--browser-control-bg, var(--pane));
+  border: 1px solid transparent;
   flex: none;
   justify-content: center;
   align-items: center;
@@ -257,20 +258,22 @@
 .browser-external-open[data-variant="pane"] {
   min-width: var(--control-pane-header, 22px);
   height: var(--control-pane-header, 22px);
-  color: var(--text-faint, #6e6e6e);
+  color: var(--text-faint);
   padding: 0;
 }
 
 .browser-design-mode:hover:not(:disabled),
 .browser-external-open:hover:not(:disabled) {
-  background: var(--hover-fill, rgba(255, 255, 255, 0.05));
-  color: var(--text-primary, #fafafa);
+  background: var(--browser-control-hover-bg, var(--hover-fill));
+  border-color: var(--browser-border, var(--panel-stroke));
+  color: var(--text-primary);
 }
 
 .browser-design-mode[aria-pressed="true"],
 .browser-design-mode[aria-pressed="true"]:hover:not(:disabled) {
-  background: var(--accent-tint, rgba(92, 143, 255, 0.16));
-  color: var(--accent, #5c8fff);
+  background: color-mix(in srgb, var(--accent) 18%, var(--pane));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--pane));
+  color: var(--accent);
 }
 
 .browser-design-mode:focus-visible,
@@ -289,10 +292,10 @@
 /* Device preview toolbar */
 .browser-device-toolbar {
   border: 0;
-  border-bottom: 1px solid var(--panel-stroke, rgba(255, 255, 255, 0.1));
+  border-bottom: 1px solid var(--panel-stroke);
   min-width: 0;
-  color: var(--text-secondary, #a1a1a1);
-  background: var(--glass-nested-bg, var(--pane, #141414));
+  color: var(--text-secondary);
+  background: var(--browser-chrome-bg, var(--pane));
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   flex-shrink: 0;
@@ -438,9 +441,9 @@
 }
 
 .browser-start__form {
-  border: 1px solid var(--glass-border, var(--block-stroke, rgba(255, 255, 255, 0.08)));
+  border: 1px solid var(--browser-border, var(--panel-stroke));
   border-radius: var(--control-radius, 8px);
-  background: var(--glass-elevated-bg, var(--composer, #1c1c1c));
+  background: var(--browser-surface-bg, var(--menu-plate, var(--pane)));
   width: min(460px, 100%);
   height: 34px;
   display: flex;
@@ -468,11 +471,12 @@
 }
 
 .browser-start__form button {
-  background: var(--chip-fill, rgba(255, 255, 255, 0.06));
+  background: var(--browser-control-bg, var(--pane));
   width: 34px;
-  color: var(--text-secondary, #a1a1a1);
+  color: var(--text-secondary);
   cursor: pointer;
   border: 0;
+  border-left: 1px solid var(--browser-border, var(--panel-stroke));
   justify-content: center;
   align-items: center;
   padding: 0;
@@ -480,8 +484,8 @@
 }
 
 .browser-start__form button:hover:not(:disabled) {
-  background: var(--hover-fill, rgba(255, 255, 255, 0.08));
-  color: var(--text-primary, #fafafa);
+  background: var(--browser-control-hover-bg, var(--hover-fill));
+  color: var(--text-primary);
 }
 
 .browser-start__form button:disabled {
@@ -501,21 +505,21 @@
 
 .browser-start__quick button {
   border-radius: var(--radius-pill, 999px);
-  background: var(--chip-fill, rgba(255, 255, 255, 0.06));
+  background: var(--browser-control-bg, var(--pane));
   min-height: 25px;
-  color: var(--text-secondary, #a1a1a1);
+  color: var(--text-secondary);
   cursor: pointer;
   font-family: var(--font-mono, monospace);
   font-size: var(--text-caption, 11px);
   font-weight: var(--weight-medium, 500);
   transition: background-color var(--duration-ink, 0.12s) var(--ease-out, ease-out), color var(--duration-ink, 0.12s) var(--ease-out, ease-out);
-  border: 0;
+  border: 1px solid var(--browser-border, var(--panel-stroke));
   padding: 0 9px;
 }
 
 .browser-start__quick button:hover:not(:disabled) {
-  background: var(--hover-fill, rgba(255, 255, 255, 0.08));
-  color: var(--text-primary, #fafafa);
+  background: var(--browser-control-hover-bg, var(--hover-fill));
+  color: var(--text-primary);
 }
 
 .browser-start__quick button:disabled {
@@ -556,15 +560,15 @@
   position: absolute;
   bottom: 8px;
   left: 8px;
-  background: var(--glass-overlay-bg, rgba(20, 20, 20, 0.85));
+  background: var(--browser-surface-bg, var(--menu-plate, var(--pane)));
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
-  border: 1px solid var(--glass-border, var(--panel-stroke, rgba(255, 255, 255, 0.1)));
+  border: 1px solid var(--browser-border, var(--panel-stroke));
   border-radius: var(--radius-chip, 6px);
   padding: 2px 8px;
   font-family: var(--font-mono, monospace);
   font-size: 11px;
-  color: var(--text-secondary, #a1a1a1);
+  color: var(--text-secondary);
   pointer-events: none;
   z-index: 10;
 }
@@ -580,7 +584,7 @@
   flex: 1;
   position: relative;
   overflow: hidden;
-  background: var(--glass-nested-bg, var(--pane, #141414));
+  background: var(--browser-chrome-bg, var(--pane));
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
@@ -633,7 +637,7 @@
   min-height: 32px;
   padding: 3px 6px;
   border-bottom: 1px solid var(--separator);
-  background: var(--glass-nested-bg, var(--pane));
+  background: var(--browser-chrome-bg, var(--pane));
   flex: none;
   min-width: 0;
 }
@@ -659,18 +663,18 @@
   max-width: 210px;
   height: var(--vl-control-sm, 26px);
   border-radius: var(--control-radius, 8px);
-  background: transparent;
+  background: var(--browser-control-bg, var(--pane));
   border: 1px solid transparent;
   transition: background-color var(--duration-ink, 0.12s) var(--ease-out, ease-out);
 }
 
 .browser-tabbar__item:hover {
-  background: var(--hover-fill);
+  background: var(--browser-control-hover-bg, var(--hover-fill));
 }
 
 .browser-tabbar__item--active {
-  background: var(--chip-fill);
-  border-color: var(--panel-stroke);
+  background: var(--browser-surface-bg, var(--menu-plate, var(--pane)));
+  border-color: var(--browser-border, var(--panel-stroke));
 }
 
 .browser-tabbar__item--agent {
@@ -748,17 +752,23 @@
   flex: none;
   width: var(--vl-control-sm, 26px);
   height: var(--vl-control-sm, 26px);
-  border: 0;
+  border: 1px solid transparent;
   border-radius: var(--control-radius, 8px);
-  background: transparent;
+  background: var(--browser-control-bg, var(--pane));
   color: var(--text-secondary);
   cursor: pointer;
   padding: 0;
 }
 
+.browser-tabbar__close {
+  background: transparent;
+  border-color: transparent;
+}
+
 .browser-tabbar__close:hover,
 .browser-tabbar__new:hover {
-  background: var(--hover-fill);
+  background: var(--browser-control-hover-bg, var(--hover-fill));
+  border-color: var(--browser-border, var(--panel-stroke));
   color: var(--text-primary);
 }
 
@@ -770,8 +780,8 @@
   color: var(--text-secondary);
   cursor: pointer;
   transition: background-color var(--duration-ink, 0.12s) var(--ease-out, ease-out), color var(--duration-ink, 0.12s) var(--ease-out, ease-out);
-  background: transparent;
-  border: 0;
+  background: var(--browser-control-bg, var(--pane));
+  border: 1px solid transparent;
   flex: none;
   justify-content: center;
   align-items: center;
@@ -781,13 +791,14 @@
 
 .browser-toolbar-action:hover:not(:disabled),
 .browser-toolbar-action[aria-expanded="true"] {
-  background: var(--hover-fill);
+  background: var(--browser-control-hover-bg, var(--hover-fill));
+  border-color: var(--browser-border, var(--panel-stroke));
   color: var(--text-primary);
 }
 
 .browser-toolbar-action:disabled {
   color: var(--text-faint);
-  opacity: 0.55;
+  opacity: 0.45;
   cursor: default;
 }
 
@@ -795,7 +806,7 @@
 .browser-capture-feedback {
   padding: 4px 10px;
   border-bottom: 1px solid var(--separator);
-  background: var(--chip-fill);
+  background: var(--browser-control-bg, var(--pane));
   color: var(--text-secondary);
   font-size: var(--text-caption, 11px);
   flex: none;
@@ -804,7 +815,7 @@
 /* Local Dev Servers Popover */
 .browser-servers-popover {
   border-bottom: 1px solid var(--separator);
-  background: var(--glass-nested-bg, var(--pane));
+  background: var(--browser-surface-bg, var(--menu-plate, var(--pane)));
   padding: 8px 10px;
   display: flex;
   flex-direction: column;
@@ -825,15 +836,15 @@
   height: var(--vl-control-sm, 26px);
   padding: 0 8px;
   border-radius: var(--control-radius, 8px);
-  border: 1px solid var(--panel-stroke);
-  background: var(--chip-fill);
+  border: 1px solid var(--browser-border, var(--panel-stroke));
+  background: var(--browser-control-bg, var(--pane));
   color: var(--text-secondary);
   font-size: var(--text-caption, 11px);
   cursor: pointer;
 }
 
 .browser-servers-popover__refresh:hover:not(:disabled) {
-  background: var(--hover-fill);
+  background: var(--browser-control-hover-bg, var(--hover-fill));
   color: var(--text-primary);
 }
 
@@ -857,8 +868,8 @@
   min-height: var(--control-row, 28px);
   padding: 4px 8px;
   border-radius: var(--control-radius, 8px);
-  border: 1px solid var(--panel-stroke);
-  background: var(--chip-fill);
+  border: 1px solid var(--browser-border, var(--panel-stroke));
+  background: var(--browser-control-bg, var(--pane));
   color: var(--text-primary);
   display: flex;
   align-items: center;
@@ -869,7 +880,7 @@
 }
 
 .browser-servers-popover__item:hover {
-  background: var(--hover-fill);
+  background: var(--browser-control-hover-bg, var(--hover-fill));
 }
 
 .browser-servers-popover__url {

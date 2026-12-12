@@ -198,7 +198,7 @@ pub(crate) fn render_shared_project_memory_block_with_engine(
     let project_key = kite_ctx::derive_project_key(cwd);
     let digest = engine
         .project_memory()
-        .get_project_context(&project_key, max_chars)
+        .get_pull_first_project_digest(&project_key, max_chars)
         .ok()?;
     let trimmed = digest.markdown.trim();
     if digest.entry_count == 0 || trimmed.is_empty() {
@@ -635,6 +635,9 @@ mod tests {
             description: "",
             body: None,
             context_mode: None,
+            always_inline: false,
+            locked: false,
+            uses: 0,
         }];
         let expected = crate::agent_mind::memory::instruction_document(
             &crate::agent_mind::memory::InstructionSource {
@@ -656,9 +659,10 @@ mod tests {
             "## Proposal & Builder Language",
             "## Autonomy & Macro-Approval Policy",
             "- **Proactive Posture**:",
-            "## Long-Term Memory (memory.txt)",
-            "## Builder Context & Preferences (user.txt)",
-            "## Learned Skills",
+            "<memory-context>",
+            "MEMORY (Agent Notes)",
+            "USER (Builder Profile)",
+            "## Available Skills (Progressive Disclosure)",
         ] {
             assert!(
                 agents.contains(required_section),
@@ -747,7 +751,7 @@ mod tests {
         assert!(compiled.contains("old user"));
         assert!(!compiled.contains("new disk memory"));
         assert!(!compiled.contains("new disk user"));
-        assert!(compiled.contains("### root-cause (`root-cause`)"));
+        assert!(compiled.contains("- **root-cause** (`root-cause`)") || compiled.contains("- `root-cause`"));
     }
 
     #[test]

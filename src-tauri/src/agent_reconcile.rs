@@ -1,0 +1,3397 @@
+use crate::agent_mind::home::{
+    get_mind_baseline_hash_at, set_mind_baseline_hash_at, soul_path, write_agent_soul_at,
+};
+use crate::agent_mind::knowledge::{
+    load_knowledge_index_at, reindex_knowledge_packs_at, save_knowledge_index_at,
+};
+use crate::agent_mind::learning::{purge_legacy_odd_learnings_at, WORKSPACE_LEARNING_DIR};
+use crate::agent_mind::memory::sync_agent_instructions;
+use crate::agent_mind::pending_writes::{
+    list_pending_writes_at, stage_pending_write_at, NewPendingMindWrite, PendingMindWrite,
+};
+use crate::agent_mind::skills::{
+    install_managed_skill_at, read_skill_source, read_skills, read_skills_meta,
+    resolve_skill_file, skills_meta_path,
+};
+use crate::agent_mind::utils::{is_uuid, sha256_hex};
+use crate::agent_templates::{
+    find_agent_template, find_bundled_skill, AgentTemplateSpec, SuggestedRoutineSpec,
+    AGENT_TEMPLATES,
+};
+use crate::agents::{
+    find_matching_workspace_id_for_place, load_agent_autonomy_config, normalize_comparable_path,
+    path_within_or_equal, plain_display_path, resolve_agent_authorized_roots,
+    resolve_agent_default_workspace_id, save_agent_autonomy_config,
+    sync_autonomy_knowledge_packs_to_mind, AgentAutonomyConfig, KnowledgePackConfig,
+};
+use crate::persist::{
+    app_state_get, app_state_set, get_agent_provenance, set_agent_provenance, AgentProfile,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const AGENT_CONTRACT_VERSION: u32 = 5;
+pub const APP_STATE_RECONCILED_CONTRACT_KEY: &str = "last_reconciled_contract_version";
+pub const APP_STATE_RECONCILED_APP_VERSION_KEY: &str = "last_reconciled_app_version";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReconcileOptions {
+    #[serde(default = "default_true")]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub cleanup_orphans: bool,
+    #[serde(default = "default_true")]
+    pub fix_doctor_issues: bool,
+    #[serde(default = "default_true")]
+    pub create_backup: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for ReconcileOptions {
+    fn default() -> Self {
+        Self {
+            dry_run: true,
+            agent_id: None,
+            cleanup_orphans: false,
+            fix_doctor_issues: true,
+            create_backup: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DoctorFinding {
+    pub severity: String,
+    pub code: String,
+    pub agent_id: Option<String>,
+    pub agent_name: Option<String>,
+    pub message: String,
+    pub auto_fixable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReconcileActionItem {
+    pub agent_id: String,
+    pub agent_name: String,
+    pub lane: String,
+    pub target_kind: String,
+    pub target_id: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReconcileReport {
+    pub contract_version: u32,
+    pub app_version: String,
+    pub dry_run: bool,
+    pub backup_path: Option<String>,
+    pub agents_checked: usize,
+    pub auto_applied_count: usize,
+    pub staged_count: usize,
+    pub odd_entries_purged: usize,
+    pub orphans_found: usize,
+    pub orphans_cleaned: usize,
+    pub actions: Vec<ReconcileActionItem>,
+    pub doctor_findings: Vec<DoctorFinding>,
+}
+
+/// Converts days since 1970-01-01 to `(year, month 1..=12, day 1..=31)`.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    let year = y + if m <= 2 { 1 } else { 0 };
+    (year, m, d)
+}
+
+fn current_utc_date_ymd() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let days = secs.div_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
+    let meta = match fs::symlink_metadata(src) {
+        Ok(m) => m,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let src_path = entry.path();
+        let Ok(entry_meta) = fs::symlink_metadata(&src_path) else {
+            continue;
+        };
+        if entry_meta.file_type().is_symlink() {
+            continue;
+        }
+        let Some(name) = src_path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.ends_with(".tmp") || name.contains(".tmp.") {
+            continue;
+        }
+        let dst_path = dst.join(name);
+        if entry_meta.is_dir() {
+            copy_dir_recursive(&src_path, &dst_path)?;
+        } else if entry_meta.is_file() {
+            let _ = fs::copy(&src_path, &dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+fn ensure_pre_reconcile_backup(
+    app_data_dir: &Path,
+    mind_root: &Path,
+    opts: &ReconcileOptions,
+    backup_path_slot: &mut Option<String>,
+) -> Result<(), String> {
+    if opts.dry_run || !opts.create_backup {
+        return Ok(());
+    }
+    if backup_path_slot.is_some() {
+        return Ok(());
+    }
+    let date = current_utc_date_ymd();
+    let backup_dir = app_data_dir
+        .join("backups")
+        .join(format!("pre-reconcile-c{AGENT_CONTRACT_VERSION}-{date}"));
+    if !backup_dir.exists() {
+        fs::create_dir_all(&backup_dir)
+            .map_err(|e| format!("Failed to create pre-reconcile backup directory: {e}"))?;
+
+        let sqlite_src = app_data_dir.join("kite.sqlite");
+        if sqlite_src.is_file() {
+            fs::copy(&sqlite_src, backup_dir.join("kite.sqlite"))
+                .map_err(|e| format!("Failed to copy kite.sqlite into backup: {e}"))?;
+        }
+        for sidecar in ["kite.sqlite-wal", "kite.sqlite-shm"] {
+            let src = app_data_dir.join(sidecar);
+            if src.is_file() {
+                let _ = fs::copy(&src, backup_dir.join(sidecar));
+            }
+        }
+        if mind_root.is_dir() {
+            copy_dir_recursive(mind_root, &backup_dir.join("agents"))
+                .map_err(|e| format!("Failed to backup agent mind directories: {e}"))?;
+        }
+    }
+    *backup_path_slot = Some(plain_display_path(&backup_dir));
+    Ok(())
+}
+
+fn infer_template_for_agent(agent: &AgentProfile) -> Option<&'static AgentTemplateSpec> {
+    AGENT_TEMPLATES
+        .iter()
+        .find(|tpl| tpl.id == agent.id || tpl.name.eq_ignore_ascii_case(agent.name.trim()))
+}
+
+fn strip_trailing_autonomy_section(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(pos) = trimmed.find("\n## Autonomy") {
+        trimmed[..pos].trim()
+    } else if trimmed.starts_with("## Autonomy") {
+        ""
+    } else {
+        trimmed
+    }
+}
+
+fn routine_spec_to_cadence(r: &SuggestedRoutineSpec) -> Value {
+    match r.trigger_type {
+        "event" => json!({
+            "kind": "event",
+            "eventKind": r.event_kind.unwrap_or("on_git_commit"),
+            "debounceSecs": 30
+        }),
+        "cron" => json!({
+            "kind": "cron",
+            "expr": r.cron_expr.unwrap_or("0 9 * * 1-5")
+        }),
+        "on_session_open" => json!({
+            "kind": "on_session_open"
+        }),
+        _ => json!({
+            "kind": "interval",
+            "seconds": r.interval_seconds.unwrap_or(3600).max(900)
+        }),
+    }
+}
+
+fn cadence_matches_spec(existing: &Value, spec: &SuggestedRoutineSpec) -> bool {
+    let expected = routine_spec_to_cadence(spec);
+    let existing_kind = existing
+        .get("kind")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let expected_kind = expected
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if existing_kind != expected_kind {
+        return false;
+    }
+    match expected_kind {
+        "interval" => {
+            let ex_secs = existing
+                .get("seconds")
+                .and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f.round() as u64)));
+            let exp_secs = expected.get("seconds").and_then(Value::as_u64);
+            ex_secs == exp_secs
+        }
+        "cron" => {
+            existing.get("expr").and_then(Value::as_str).map(str::trim)
+                == expected.get("expr").and_then(Value::as_str)
+        }
+        "event" => {
+            existing
+                .get("eventKind")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                == expected.get("eventKind").and_then(Value::as_str)
+        }
+        "on_session_open" => true,
+        _ => true,
+    }
+}
+
+fn read_raw_skills_meta_json(agent_dir: &Path) -> Value {
+    let path = skills_meta_path(agent_dir);
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .unwrap_or(Value::Null)
+}
+
+fn is_skill_archived_on_disk(agent_dir: &Path, skill_id: &str, archived_meta: bool) -> bool {
+    if archived_meta {
+        return true;
+    }
+    agent_dir
+        .join("skills")
+        .join(".archive")
+        .join(format!("{skill_id}.md"))
+        .is_file()
+}
+
+fn has_identical_pending_write(
+    existing_pending: &[PendingMindWrite],
+    candidate: &NewPendingMindWrite,
+) -> bool {
+    existing_pending.iter().any(|item| {
+        item.status == "pending"
+            && item.target_kind == candidate.target_kind
+            && item.target_id == candidate.target_id
+            && item.proposed_content == candidate.proposed_content
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_or_stage_pending_write(
+    app_data_dir: &Path,
+    mind_root: &Path,
+    opts: &ReconcileOptions,
+    agent: &AgentProfile,
+    existing_pending: &mut Vec<PendingMindWrite>,
+    input: NewPendingMindWrite,
+    action_summary: String,
+    report: &mut ReconcileReport,
+) -> Result<(), String> {
+    report.actions.push(ReconcileActionItem {
+        agent_id: agent.id.clone(),
+        agent_name: agent.name.clone(),
+        lane: "staged".to_string(),
+        target_kind: input.target_kind.clone(),
+        target_id: input.target_id.clone(),
+        summary: action_summary,
+    });
+    report.staged_count += 1;
+
+    if opts.dry_run || !is_uuid(&agent.id) {
+        return Ok(());
+    }
+
+    if has_identical_pending_write(existing_pending, &input) {
+        return Ok(());
+    }
+
+    ensure_pre_reconcile_backup(app_data_dir, mind_root, opts, &mut report.backup_path)?;
+    let staged = stage_pending_write_at(mind_root, &agent.id, input)
+        .map_err(|e| format!("Failed to stage pending write for '{}': {}", agent.id, e.message))?;
+    if !existing_pending.iter().any(|p| p.id == staged.id) {
+        existing_pending.insert(0, staged);
+    }
+    Ok(())
+}
+
+fn resolve_agent_workspace_roots_excluding_home(
+    agent_id: &str,
+    mind_root: &Path,
+) -> Vec<(PathBuf, String)> {
+    let mut excluded = HashSet::new();
+    excluded.insert(normalize_comparable_path(
+        &mind_root.join(agent_id).to_string_lossy(),
+    ));
+    excluded.insert(normalize_comparable_path(
+        &crate::agent_mind::get_agent_home_dir(agent_id).to_string_lossy(),
+    ));
+
+    let raw_roots = resolve_agent_authorized_roots(Some(agent_id), None);
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for root in raw_roots {
+        let norm = normalize_comparable_path(&root.to_string_lossy());
+        if norm.is_empty() || excluded.contains(&norm) {
+            continue;
+        }
+        if seen.insert(norm.clone()) {
+            out.push((root, norm));
+        }
+    }
+    out
+}
+
+fn check_brief_policy_contradictions(
+    brief: &str,
+    tool_policies: &BTreeMap<String, String>,
+    tpl_opt: Option<&AgentTemplateSpec>,
+) -> Option<(Vec<&'static str>, BTreeMap<String, String>)> {
+    let brief_lower = brief.to_ascii_lowercase();
+    let forbids_shell =
+        brief_lower.contains("shell: deny") || brief_lower.contains("never execute shell");
+    let restricts_fs_write = brief_lower.contains("filesystem_write: ask")
+        || brief_lower.contains("filesystem_write: deny")
+        || brief_lower.contains("mutate repository files");
+
+    let mut contradicted = Vec::new();
+    let mut proposed = tool_policies.clone();
+
+    if forbids_shell && tool_policies.get("shell").map(String::as_str) == Some("allow") {
+        contradicted.push("shell");
+        proposed.insert("shell".to_string(), "deny".to_string());
+    }
+
+    if restricts_fs_write
+        && tool_policies.get("filesystem_write").map(String::as_str) == Some("allow")
+    {
+        contradicted.push("filesystem_write");
+        let target_policy = if brief_lower.contains("filesystem_write: deny")
+            || tpl_opt.is_some_and(|tpl| {
+                tpl.tool_policies
+                    .iter()
+                    .any(|(fam, val)| *fam == "filesystem_write" && *val == "deny")
+            }) {
+            "deny"
+        } else {
+            "ask"
+        };
+        proposed.insert("filesystem_write".to_string(), target_policy.to_string());
+    }
+
+    if contradicted.is_empty() {
+        None
+    } else {
+        Some((contradicted, proposed))
+    }
+}
+
+pub fn reconcile_agents_at(
+    app_data_dir: &Path,
+    mind_root: &Path,
+    opts: ReconcileOptions,
+) -> Result<ReconcileReport, String> {
+    let target_agent_id = opts
+        .agent_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let agents_snapshot: Vec<AgentProfile> = {
+        let guard = crate::persist::agents()
+            .lock()
+            .map_err(|e| format!("Failed to lock agents store: {e}"))?;
+        guard.clone()
+    };
+
+    let active_agent_ids: HashSet<String> =
+        agents_snapshot.iter().map(|a| a.id.clone()).collect();
+
+    let mut report = ReconcileReport {
+        contract_version: AGENT_CONTRACT_VERSION,
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        dry_run: opts.dry_run,
+        backup_path: None,
+        agents_checked: 0,
+        auto_applied_count: 0,
+        staged_count: 0,
+        odd_entries_purged: 0,
+        orphans_found: 0,
+        orphans_cleaned: 0,
+        actions: Vec::new(),
+        doctor_findings: Vec::new(),
+    };
+
+    for mut agent in agents_snapshot {
+        if let Some(ref filter_id) = target_agent_id {
+            if &agent.id != filter_id {
+                continue;
+            }
+        }
+        report.agents_checked += 1;
+
+        let agent_is_uuid = is_uuid(&agent.id);
+        let agent_dir = mind_root.join(&agent.id);
+        let mut agent_mutated_on_disk = false;
+        let mut existing_pending = if !opts.dry_run && agent_is_uuid {
+            list_pending_writes_at(mind_root, &agent.id, Some("pending")).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        // a. Template Provenance Inference
+        let mut prov = get_agent_provenance(&agent.id);
+        let prior_contract_version = prov.reconciled_contract_version.unwrap_or(0);
+        let prior_template_version = prov.template_version.unwrap_or(0);
+        let mut provenance_changed = false;
+
+        if prov.template_id.is_none() {
+            if let Some(inferred_tpl) = infer_template_for_agent(&agent) {
+                prov.template_id = Some(inferred_tpl.id.to_string());
+                provenance_changed = true;
+                report.actions.push(ReconcileActionItem {
+                    agent_id: agent.id.clone(),
+                    agent_name: agent.name.clone(),
+                    lane: "auto_applied".to_string(),
+                    target_kind: "config".to_string(),
+                    target_id: "provenance".to_string(),
+                    summary: format!("Inferred template provenance `{}`", inferred_tpl.id),
+                });
+                report.auto_applied_count += 1;
+            }
+        }
+
+        let resolved_tpl = prov
+            .template_id
+            .as_deref()
+            .and_then(find_agent_template);
+
+        if let Some(tpl) = resolved_tpl {
+            if prov.template_version != Some(tpl.version) {
+                prov.template_version = Some(tpl.version);
+                provenance_changed = true;
+            }
+        }
+
+        if provenance_changed && !opts.dry_run {
+            ensure_pre_reconcile_backup(app_data_dir, mind_root, &opts, &mut report.backup_path)?;
+            agent_mutated_on_disk = true;
+        }
+
+        // b. Legacy ODD Learning Purge
+        if agent_is_uuid {
+            let odd_count = purge_legacy_odd_learnings_at(mind_root, &agent.id, true)
+                .map_err(|e| format!("Failed inspecting ODD learnings for '{}': {}", agent.id, e.message))?;
+            if odd_count > 0 {
+                report.odd_entries_purged += odd_count;
+                if opts.dry_run {
+                    report.doctor_findings.push(DoctorFinding {
+                        severity: "warning".to_string(),
+                        code: "legacy_odd_learning_bloat".to_string(),
+                        agent_id: Some(agent.id.clone()),
+                        agent_name: Some(agent.name.clone()),
+                        message: format!(
+                            "{odd_count} legacy ODD learning entries in learned.json (replaced by pull-only Project Memory)."
+                        ),
+                        auto_fixable: true,
+                    });
+                } else {
+                    ensure_pre_reconcile_backup(
+                        app_data_dir,
+                        mind_root,
+                        &opts,
+                        &mut report.backup_path,
+                    )?;
+                    let _ = purge_legacy_odd_learnings_at(mind_root, &agent.id, false).map_err(
+                        |e| format!("Failed purging ODD learnings for '{}': {}", agent.id, e.message),
+                    )?;
+                    agent_mutated_on_disk = true;
+                }
+                report.actions.push(ReconcileActionItem {
+                    agent_id: agent.id.clone(),
+                    agent_name: agent.name.clone(),
+                    lane: "auto_applied".to_string(),
+                    target_kind: "learning".to_string(),
+                    target_id: "learned.json".to_string(),
+                    summary: format!("Purged {odd_count} legacy ODD learning entries"),
+                });
+                report.auto_applied_count += 1;
+            }
+        }
+
+        let mut cfg: AgentAutonomyConfig = load_agent_autonomy_config(&agent.id);
+
+        // c. Template-Bound 3-Way Asset Reconciliation
+        if let Some(tpl) = resolved_tpl {
+            // 1) Bundled Skills
+            if agent_is_uuid {
+                let skills_meta = read_skills_meta(&agent_dir);
+                let raw_skills_meta = read_raw_skills_meta_json(&agent_dir);
+                for sid in tpl.bundled_skill_ids {
+                    let Some(spec) = find_bundled_skill(sid) else {
+                        continue;
+                    };
+                    let meta_entry = skills_meta.get(*sid).cloned().unwrap_or_default();
+                    let archived_meta = skills_meta
+                        .get(*sid)
+                        .is_some_and(|m| m.state == "archived");
+                    if is_skill_archived_on_disk(&agent_dir, sid, archived_meta) {
+                        continue;
+                    }
+
+                    if let Some(existing_path) = resolve_skill_file(mind_root, &agent.id, sid) {
+                        let Ok(Some(current_src)) = read_skill_source(&existing_path) else {
+                            continue;
+                        };
+                        let is_flat_legacy = existing_path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            != Some("SKILL.md");
+                        let current_sha = sha256_hex(current_src.as_bytes());
+                        let expected_sha = sha256_hex(spec.markdown.as_bytes());
+
+                        let raw_origin = raw_skills_meta
+                            .get(*sid)
+                            .and_then(|entry| entry.get("origin"))
+                            .and_then(Value::as_str);
+                        let raw_origin_is_explicit_user = raw_origin == Some("user");
+                        let meta_needs_stamp = raw_origin.is_none()
+                            || meta_entry.baseline_sha256.is_none()
+                            || meta_entry
+                                .template_version
+                                .is_none_or(|v| v < spec.version);
+
+                        let content_differs = current_sha != expected_sha;
+                        if !content_differs && !is_flat_legacy && (!meta_needs_stamp || raw_origin_is_explicit_user) {
+                            continue;
+                        }
+
+                        let safe_auto_apply = if meta_entry.locked
+                            || meta_entry.patches > 0
+                            || raw_origin_is_explicit_user
+                        {
+                            false
+                        } else if let Some(ref base) = meta_entry.baseline_sha256 {
+                            base == &current_sha
+                        } else {
+                            true
+                        };
+
+                        if safe_auto_apply {
+                            let summary = if is_flat_legacy && !content_differs {
+                                format!("Migrated flat skill `{sid}` to `{sid}/SKILL.md`")
+                            } else {
+                                format!("Upgraded bundled skill `{sid}` to v{}", spec.version)
+                            };
+                            report.actions.push(ReconcileActionItem {
+                                agent_id: agent.id.clone(),
+                                agent_name: agent.name.clone(),
+                                lane: "auto_applied".to_string(),
+                                target_kind: "skill".to_string(),
+                                target_id: (*sid).to_string(),
+                                summary,
+                            });
+                            report.auto_applied_count += 1;
+
+                            if !opts.dry_run {
+                                ensure_pre_reconcile_backup(
+                                    app_data_dir,
+                                    mind_root,
+                                    &opts,
+                                    &mut report.backup_path,
+                                )?;
+                                install_managed_skill_at(
+                                    mind_root,
+                                    &agent.id,
+                                    sid,
+                                    spec.markdown,
+                                    "template",
+                                    Some(spec.version),
+                                    "reconciler",
+                                )
+                                .map_err(|e| {
+                                    format!(
+                                        "Failed upgrading bundled skill '{sid}' for '{}': {}",
+                                        agent.id, e.message
+                                    )
+                                })?;
+                                agent_mutated_on_disk = true;
+                            }
+                        } else if content_differs {
+                            let (diff_summary, unified) =
+                                kite_ctx::compute_compact_diff(&current_src, spec.markdown);
+                            record_or_stage_pending_write(
+                                app_data_dir,
+                                mind_root,
+                                &opts,
+                                &agent,
+                                &mut existing_pending,
+                                NewPendingMindWrite {
+                                    target_kind: "skill".to_string(),
+                                    target_id: (*sid).to_string(),
+                                    action: "patch".to_string(),
+                                    summary: format!(
+                                        "Upgrade customized/locked skill `{sid}` to v{} ({diff_summary})",
+                                        spec.version
+                                    ),
+                                    diff_preview: unified,
+                                    proposed_content: spec.markdown.to_string(),
+                                    origin: "template_upgrade".to_string(),
+                                    reason: Some(format!(
+                                        "Template `{}` v{} updated bundled skill `{sid}`",
+                                        tpl.id, tpl.version
+                                    )),
+                                },
+                                format!(
+                                    "Staged skill upgrade `{sid}` -> v{} for review",
+                                    spec.version
+                                ),
+                                &mut report,
+                            )?;
+                        }
+                    } else if prior_template_version < tpl.version {
+                        report.actions.push(ReconcileActionItem {
+                            agent_id: agent.id.clone(),
+                            agent_name: agent.name.clone(),
+                            lane: "auto_applied".to_string(),
+                            target_kind: "skill".to_string(),
+                            target_id: (*sid).to_string(),
+                            summary: format!(
+                                "Installed newly added bundled skill `{sid}` v{}",
+                                spec.version
+                            ),
+                        });
+                        report.auto_applied_count += 1;
+                        if !opts.dry_run {
+                            ensure_pre_reconcile_backup(
+                                app_data_dir,
+                                mind_root,
+                                &opts,
+                                &mut report.backup_path,
+                            )?;
+                            install_managed_skill_at(
+                                mind_root,
+                                &agent.id,
+                                sid,
+                                spec.markdown,
+                                "template",
+                                Some(spec.version),
+                                "reconciler",
+                            )
+                            .map_err(|e| {
+                                format!(
+                                    "Failed installing bundled skill '{sid}' for '{}': {}",
+                                    agent.id, e.message
+                                )
+                            })?;
+                            agent_mutated_on_disk = true;
+                        }
+                    }
+                }
+            }
+
+            // 2) SOUL.md 3-way check
+            let trimmed_soul_tpl = tpl.soul_template.trim();
+            if agent_is_uuid && !trimmed_soul_tpl.is_empty() {
+                let expected_soul = format!("# Soul & Operating Posture\n\n{trimmed_soul_tpl}\n");
+                let expected_soul_sha = sha256_hex(expected_soul.as_bytes());
+                let soul_file = soul_path(mind_root, &agent.id);
+                let current_soul_opt = fs::read_to_string(&soul_file).ok();
+
+                match current_soul_opt {
+                    None => {
+                        report.actions.push(ReconcileActionItem {
+                            agent_id: agent.id.clone(),
+                            agent_name: agent.name.clone(),
+                            lane: "auto_applied".to_string(),
+                            target_kind: "soul".to_string(),
+                            target_id: "SOUL.md".to_string(),
+                            summary: format!("Initialized SOUL.md from template `{}` v{}", tpl.id, tpl.version),
+                        });
+                        report.auto_applied_count += 1;
+                        if !opts.dry_run {
+                            ensure_pre_reconcile_backup(
+                                app_data_dir,
+                                mind_root,
+                                &opts,
+                                &mut report.backup_path,
+                            )?;
+                            write_agent_soul_at(mind_root, &agent.id, &expected_soul, None)
+                                .map_err(|e| format!("Failed writing SOUL.md: {}", e.message))?;
+                            set_mind_baseline_hash_at(
+                                mind_root,
+                                &agent.id,
+                                "SOUL.md",
+                                &expected_soul_sha,
+                            )
+                            .map_err(|e| format!("Failed recording SOUL.md baseline: {}", e.message))?;
+                            agent_mutated_on_disk = true;
+                        }
+                    }
+                    Some(current_soul) => {
+                        let normalized_current = current_soul.replace("\r\n", "\n");
+                        if normalized_current.trim().is_empty() {
+                            report.actions.push(ReconcileActionItem {
+                                agent_id: agent.id.clone(),
+                                agent_name: agent.name.clone(),
+                                lane: "auto_applied".to_string(),
+                                target_kind: "soul".to_string(),
+                                target_id: "SOUL.md".to_string(),
+                                summary: format!("Populated empty SOUL.md from `{}` v{}", tpl.id, tpl.version),
+                            });
+                            report.auto_applied_count += 1;
+                            if !opts.dry_run {
+                                ensure_pre_reconcile_backup(
+                                    app_data_dir,
+                                    mind_root,
+                                    &opts,
+                                    &mut report.backup_path,
+                                )?;
+                                write_agent_soul_at(mind_root, &agent.id, &expected_soul, None)
+                                    .map_err(|e| format!("Failed writing SOUL.md: {}", e.message))?;
+                                set_mind_baseline_hash_at(
+                                    mind_root,
+                                    &agent.id,
+                                    "SOUL.md",
+                                    &expected_soul_sha,
+                                )
+                                .map_err(|e| {
+                                    format!("Failed recording SOUL.md baseline: {}", e.message)
+                                })?;
+                                agent_mutated_on_disk = true;
+                            }
+                        } else if normalized_current != expected_soul {
+                            let current_sha = sha256_hex(current_soul.as_bytes());
+                            let normalized_sha = sha256_hex(normalized_current.as_bytes());
+                            let baseline = get_mind_baseline_hash_at(mind_root, &agent.id, "SOUL.md")
+                                .ok()
+                                .flatten();
+                            let matches_baseline = baseline.as_deref() == Some(current_sha.as_str())
+                                || baseline.as_deref() == Some(normalized_sha.as_str());
+                            if matches_baseline {
+                                report.actions.push(ReconcileActionItem {
+                                    agent_id: agent.id.clone(),
+                                    agent_name: agent.name.clone(),
+                                    lane: "auto_applied".to_string(),
+                                    target_kind: "soul".to_string(),
+                                    target_id: "SOUL.md".to_string(),
+                                    summary: format!(
+                                        "Auto-upgraded unmodified SOUL.md to `{}` v{}",
+                                        tpl.id, tpl.version
+                                    ),
+                                });
+                                report.auto_applied_count += 1;
+                                if !opts.dry_run {
+                                    ensure_pre_reconcile_backup(
+                                        app_data_dir,
+                                        mind_root,
+                                        &opts,
+                                        &mut report.backup_path,
+                                    )?;
+                                    write_agent_soul_at(mind_root, &agent.id, &expected_soul, None)
+                                        .map_err(|e| {
+                                            format!("Failed writing SOUL.md: {}", e.message)
+                                        })?;
+                                    set_mind_baseline_hash_at(
+                                        mind_root,
+                                        &agent.id,
+                                        "SOUL.md",
+                                        &expected_soul_sha,
+                                    )
+                                    .map_err(|e| {
+                                        format!("Failed recording SOUL.md baseline: {}", e.message)
+                                    })?;
+                                    agent_mutated_on_disk = true;
+                                }
+                            } else {
+                                let (diff_summary, unified) = kite_ctx::compute_compact_diff(
+                                    &normalized_current,
+                                    &expected_soul,
+                                );
+                                record_or_stage_pending_write(
+                                    app_data_dir,
+                                    mind_root,
+                                    &opts,
+                                    &agent,
+                                    &mut existing_pending,
+                                    NewPendingMindWrite {
+                                        target_kind: "soul".to_string(),
+                                        target_id: "SOUL.md".to_string(),
+                                        action: "replace".to_string(),
+                                        summary: format!(
+                                            "Upgrade customized SOUL.md from `{}` v{} ({diff_summary})",
+                                            tpl.id, tpl.version
+                                        ),
+                                        diff_preview: unified,
+                                        proposed_content: expected_soul,
+                                        origin: "template_upgrade".to_string(),
+                                        reason: Some(format!(
+                                            "Preserved customized SOUL.md; template `{}` v{} has updates",
+                                            tpl.id, tpl.version
+                                        )),
+                                    },
+                                    format!(
+                                        "Staged SOUL.md upgrade from `{}` v{} for review",
+                                        tpl.id, tpl.version
+                                    ),
+                                    &mut report,
+                                )?;
+                            }
+                        } else if !opts.dry_run {
+                            let existing_base =
+                                get_mind_baseline_hash_at(mind_root, &agent.id, "SOUL.md")
+                                    .ok()
+                                    .flatten();
+                            if existing_base.as_deref() != Some(expected_soul_sha.as_str()) {
+                                ensure_pre_reconcile_backup(
+                                    app_data_dir,
+                                    mind_root,
+                                    &opts,
+                                    &mut report.backup_path,
+                                )?;
+                                set_mind_baseline_hash_at(
+                                    mind_root,
+                                    &agent.id,
+                                    "SOUL.md",
+                                    &expected_soul_sha,
+                                )
+                                .map_err(|e| {
+                                    format!("Failed recording SOUL.md baseline: {}", e.message)
+                                })?;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3) Agent brief 3-way check
+            let expected_brief = tpl.brief.trim();
+            let expected_brief_sha = sha256_hex(tpl.brief.as_bytes());
+            let current_brief_trimmed = agent.brief.trim().to_string();
+            if current_brief_trimmed != expected_brief {
+                let current_brief_sha = sha256_hex(agent.brief.as_bytes());
+                let baseline = if agent_is_uuid {
+                    get_mind_baseline_hash_at(mind_root, &agent.id, "brief")
+                        .ok()
+                        .flatten()
+                } else {
+                    None
+                };
+                let stripped_autonomy = strip_trailing_autonomy_section(&current_brief_trimmed);
+                let safe_auto_brief = current_brief_trimmed.is_empty()
+                    || baseline.as_deref() == Some(current_brief_sha.as_str())
+                    || stripped_autonomy == expected_brief;
+
+                if safe_auto_brief {
+                    report.actions.push(ReconcileActionItem {
+                        agent_id: agent.id.clone(),
+                        agent_name: agent.name.clone(),
+                        lane: "auto_applied".to_string(),
+                        target_kind: "brief".to_string(),
+                        target_id: "brief".to_string(),
+                        summary: format!(
+                            "Auto-upgraded brief to `{}` v{}",
+                            tpl.id, tpl.version
+                        ),
+                    });
+                    report.auto_applied_count += 1;
+                    if !opts.dry_run {
+                        ensure_pre_reconcile_backup(
+                            app_data_dir,
+                            mind_root,
+                            &opts,
+                            &mut report.backup_path,
+                        )?;
+                        {
+                            let mut list = crate::persist::agents()
+                                .lock()
+                                .map_err(|e| format!("Failed to lock agents store: {e}"))?;
+                            if let Some(rec) = list.iter_mut().find(|a| a.id == agent.id) {
+                                rec.brief = tpl.brief.to_string();
+                                rec.purpose = tpl.brief.to_string();
+                            }
+                        }
+                        crate::persist::persist();
+                        agent.brief = tpl.brief.to_string();
+                        agent.purpose = tpl.brief.to_string();
+                        if agent_is_uuid {
+                            set_mind_baseline_hash_at(
+                                mind_root,
+                                &agent.id,
+                                "brief",
+                                &expected_brief_sha,
+                            )
+                            .map_err(|e| {
+                                format!("Failed recording brief baseline: {}", e.message)
+                            })?;
+                        }
+                        agent_mutated_on_disk = true;
+                    }
+                } else {
+                    let (diff_summary, unified) =
+                        kite_ctx::compute_compact_diff(&agent.brief, tpl.brief);
+                    record_or_stage_pending_write(
+                        app_data_dir,
+                        mind_root,
+                        &opts,
+                        &agent,
+                        &mut existing_pending,
+                        NewPendingMindWrite {
+                            target_kind: "brief".to_string(),
+                            target_id: "brief".to_string(),
+                            action: "replace".to_string(),
+                            summary: format!(
+                                "Upgrade customized brief from `{}` v{} ({diff_summary})",
+                                tpl.id, tpl.version
+                            ),
+                            diff_preview: unified,
+                            proposed_content: tpl.brief.to_string(),
+                            origin: "template_upgrade".to_string(),
+                            reason: Some(format!(
+                                "Preserved customized brief; template `{}` v{} has updates",
+                                tpl.id, tpl.version
+                            )),
+                        },
+                        format!(
+                            "Staged brief upgrade from `{}` v{} for review",
+                            tpl.id, tpl.version
+                        ),
+                        &mut report,
+                    )?;
+                }
+            } else if !opts.dry_run && agent_is_uuid {
+                let existing_base = get_mind_baseline_hash_at(mind_root, &agent.id, "brief")
+                    .ok()
+                    .flatten();
+                if existing_base.as_deref() != Some(expected_brief_sha.as_str()) {
+                    ensure_pre_reconcile_backup(
+                        app_data_dir,
+                        mind_root,
+                        &opts,
+                        &mut report.backup_path,
+                    )?;
+                    set_mind_baseline_hash_at(mind_root, &agent.id, "brief", &expected_brief_sha)
+                        .map_err(|e| format!("Failed recording brief baseline: {}", e.message))?;
+                }
+            }
+
+            // 4) Template Routines check
+            let agent_routines: Vec<Value> = {
+                let guard = crate::persist::routines()
+                    .lock()
+                    .map_err(|e| format!("Failed to lock routines store: {e}"))?;
+                guard
+                    .iter()
+                    .filter(|r| r.get("agentId").and_then(Value::as_str) == Some(agent.id.as_str()))
+                    .cloned()
+                    .collect()
+            };
+
+            let mut routine_policy_backfills: Vec<(String, &'static str, Option<&'static str>)> =
+                Vec::new();
+            for r in &agent_routines {
+                let is_template_author = r.get("author").and_then(Value::as_str) == Some("template")
+                    || r.get("templateRoutineId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty());
+                if !is_template_author {
+                    continue;
+                }
+                let rid = r
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if rid.is_empty() {
+                    continue;
+                }
+                let tpl_rid = r
+                    .get("templateRoutineId")
+                    .and_then(Value::as_str)
+                    .map(str::trim);
+                let r_name = r.get("name").and_then(Value::as_str).map(str::trim);
+
+                let spec_opt = tpl.suggested_routines.iter().find(|spec| {
+                    tpl_rid.is_some_and(|id| id.eq_ignore_ascii_case(spec.id))
+                        || r_name.is_some_and(|n| n.eq_ignore_ascii_case(spec.name))
+                });
+                let Some(spec) = spec_opt else {
+                    continue;
+                };
+
+                let missing_missed_policy = r
+                    .get("missedRunPolicy")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .is_none();
+                if missing_missed_policy {
+                    let missing_tpl_rid = tpl_rid.is_none_or(str::is_empty);
+                    routine_policy_backfills.push((
+                        rid.clone(),
+                        spec.missed_run_policy,
+                        missing_tpl_rid.then_some(spec.id),
+                    ));
+                    report.actions.push(ReconcileActionItem {
+                        agent_id: agent.id.clone(),
+                        agent_name: agent.name.clone(),
+                        lane: "auto_applied".to_string(),
+                        target_kind: "routine".to_string(),
+                        target_id: rid.clone(),
+                        summary: format!(
+                            "Backfilled missedRunPolicy='{}' on routine `{}`",
+                            spec.missed_run_policy, spec.name
+                        ),
+                    });
+                    report.auto_applied_count += 1;
+                }
+
+                let existing_prompt = r
+                    .get("prompt")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let existing_mode = r
+                    .get("routineMode")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("standard");
+                let existing_cadence = r.get("cadence").unwrap_or(&Value::Null);
+
+                let prompt_differs = existing_prompt != spec.prompt.trim();
+                let mode_differs = existing_mode != spec.routine_mode;
+                let cadence_differs = !cadence_matches_spec(existing_cadence, spec);
+
+                if prompt_differs || mode_differs || cadence_differs {
+                    let expected_cadence = routine_spec_to_cadence(spec);
+                    let mut patch_map = serde_json::Map::new();
+                    patch_map.insert("prompt".to_string(), json!(spec.prompt));
+                    patch_map.insert("cadence".to_string(), expected_cadence.clone());
+                    patch_map.insert("triggerType".to_string(), json!(spec.trigger_type));
+                    patch_map.insert("routineMode".to_string(), json!(spec.routine_mode));
+                    patch_map.insert("missedRunPolicy".to_string(), json!(spec.missed_run_policy));
+                    patch_map.insert("templateRoutineId".to_string(), json!(spec.id));
+                    patch_map.insert("templateRoutineVersion".to_string(), json!(tpl.version));
+                    if let Some(cmd) = spec.script_command {
+                        patch_map.insert("scriptCommand".to_string(), json!(cmd));
+                        patch_map.insert(
+                            "scriptEscalateOnNonzero".to_string(),
+                            json!(spec.script_escalate_on_nonzero),
+                        );
+                        patch_map.insert(
+                            "scriptEscalateOnPattern".to_string(),
+                            json!(spec.script_escalate_on_pattern),
+                        );
+                    }
+                    let current_view = json!({
+                        "prompt": existing_prompt,
+                        "routineMode": existing_mode,
+                        "cadence": existing_cadence,
+                    });
+                    let proposed_view = json!({
+                        "prompt": spec.prompt,
+                        "routineMode": spec.routine_mode,
+                        "cadence": expected_cadence,
+                    });
+                    let before_str = serde_json::to_string_pretty(&current_view)
+                        .unwrap_or_else(|_| existing_prompt.to_string());
+                    let after_str = serde_json::to_string_pretty(&proposed_view)
+                        .unwrap_or_else(|_| spec.prompt.to_string());
+                    let (diff_summary, unified) =
+                        kite_ctx::compute_compact_diff(&before_str, &after_str);
+                    let proposed_json = serde_json::to_string_pretty(&Value::Object(patch_map))
+                        .unwrap_or_else(|_| "{}".to_string());
+
+                    record_or_stage_pending_write(
+                        app_data_dir,
+                        mind_root,
+                        &opts,
+                        &agent,
+                        &mut existing_pending,
+                        NewPendingMindWrite {
+                            target_kind: "routine".to_string(),
+                            target_id: rid.clone(),
+                            action: "patch".to_string(),
+                            summary: format!(
+                                "Upgrade routine `{}` from `{}` v{} ({diff_summary})",
+                                spec.name, tpl.id, tpl.version
+                            ),
+                            diff_preview: unified,
+                            proposed_content: proposed_json,
+                            origin: "template_upgrade".to_string(),
+                            reason: Some(format!(
+                                "Template `{}` v{} updated routine `{}`",
+                                tpl.id, tpl.version, spec.id
+                            )),
+                        },
+                        format!("Staged routine upgrade `{}` for review", spec.name),
+                        &mut report,
+                    )?;
+                }
+            }
+
+            if !routine_policy_backfills.is_empty() && !opts.dry_run {
+                ensure_pre_reconcile_backup(
+                    app_data_dir,
+                    mind_root,
+                    &opts,
+                    &mut report.backup_path,
+                )?;
+                {
+                    let mut guard = crate::persist::routines()
+                        .lock()
+                        .map_err(|e| format!("Failed to lock routines store: {e}"))?;
+                    for (rid, policy, backfill_tpl_rid) in routine_policy_backfills {
+                        if let Some(rec) = guard.iter_mut().find(|item| {
+                            item.get("id").and_then(Value::as_str) == Some(rid.as_str())
+                        }) {
+                            if let Some(obj) = rec.as_object_mut() {
+                                obj.insert("missedRunPolicy".to_string(), json!(policy));
+                                if let Some(trid) = backfill_tpl_rid {
+                                    obj.insert("templateRoutineId".to_string(), json!(trid));
+                                }
+                            }
+                        }
+                    }
+                }
+                crate::persist::persist();
+                agent_mutated_on_disk = true;
+            }
+
+            // 5) Safe Additive Tool Policies (never weaken deny/ask)
+            let mut added_policies = Vec::new();
+            for fam in ["memory", "routine"] {
+                if !cfg.tool_policies.contains_key(fam) {
+                    let tpl_val = tpl
+                        .tool_policies
+                        .iter()
+                        .find(|(f, _)| *f == fam)
+                        .map(|(_, v)| *v)
+                        .unwrap_or("allow");
+                    cfg.tool_policies
+                        .insert(fam.to_string(), tpl_val.to_string());
+                    added_policies.push(format!("{fam}={tpl_val}"));
+                }
+            }
+            if !added_policies.is_empty() {
+                report.actions.push(ReconcileActionItem {
+                    agent_id: agent.id.clone(),
+                    agent_name: agent.name.clone(),
+                    lane: "auto_applied".to_string(),
+                    target_kind: "config".to_string(),
+                    target_id: "toolPolicies".to_string(),
+                    summary: format!(
+                        "Added missing tool policies: {}",
+                        added_policies.join(", ")
+                    ),
+                });
+                report.auto_applied_count += 1;
+                if !opts.dry_run {
+                    ensure_pre_reconcile_backup(
+                        app_data_dir,
+                        mind_root,
+                        &opts,
+                        &mut report.backup_path,
+                    )?;
+                    save_agent_autonomy_config(&agent.id, &cfg)?;
+                    agent_mutated_on_disk = true;
+                }
+            }
+        }
+
+        // d. Instruction Recompilation & Provenance Persistence
+        let has_mind_dir = agent_is_uuid && agent_dir.is_dir();
+        let needs_contract_recompile =
+            agent_is_uuid && (agent_mutated_on_disk || (has_mind_dir && prior_contract_version < AGENT_CONTRACT_VERSION));
+        if needs_contract_recompile {
+            if !opts.dry_run {
+                ensure_pre_reconcile_backup(
+                    app_data_dir,
+                    mind_root,
+                    &opts,
+                    &mut report.backup_path,
+                )?;
+                let _ = sync_agent_instructions(mind_root, &agent.id);
+            }
+        } else if opts.dry_run && has_mind_dir && prior_contract_version < AGENT_CONTRACT_VERSION {
+            // Recompilation will happen on apply
+        }
+
+        if !opts.dry_run
+            && (provenance_changed || prior_contract_version < AGENT_CONTRACT_VERSION)
+        {
+            ensure_pre_reconcile_backup(app_data_dir, mind_root, &opts, &mut report.backup_path)?;
+            prov.reconciled_contract_version = Some(AGENT_CONTRACT_VERSION);
+            set_agent_provenance(&agent.id, &prov)?;
+            if has_mind_dir && !agent_mutated_on_disk {
+                let _ = sync_agent_instructions(mind_root, &agent.id);
+            }
+        }
+
+        // e. Agent Doctor Checks (on current/post-auto-apply state)
+        // 1) knowledge_pack_root_mismatch
+        let authorized_ws_roots = resolve_agent_workspace_roots_excluding_home(&agent.id, mind_root);
+        let primary_place_ws_id = resolve_agent_default_workspace_id(None, &agent);
+        let primary_root: Option<PathBuf> = primary_place_ws_id
+            .as_deref()
+            .and_then(crate::persist::workspace_path)
+            .map(PathBuf::from)
+            .or_else(|| authorized_ws_roots.first().map(|(pb, _)| pb.clone()));
+        let effective_packs: Vec<KnowledgePackConfig> = if !cfg.knowledge_packs.is_empty() {
+            cfg.knowledge_packs.clone()
+        } else if agent_is_uuid {
+            load_knowledge_index_at(mind_root, &agent.id)
+                .packs
+                .into_iter()
+                .map(|p| KnowledgePackConfig {
+                    id: p.id,
+                    name: p.name,
+                    root_path: p.root,
+                    globs: p.globs,
+                    enabled: p.enabled,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let mut mismatched_pack_names = Vec::new();
+        let mut template_pack_ids = Vec::new();
+        let mut custom_pack_ids = Vec::new();
+        let mut updated_packs = effective_packs.clone();
+        let primary_ws = primary_root.as_ref().map(|pb| plain_display_path(pb));
+        for (idx, pack) in effective_packs.iter().enumerate() {
+            if !pack.enabled {
+                continue;
+            }
+            let is_template_pack = resolved_tpl
+                .is_some_and(|tpl| pack.id == format!("kp-{}-workspace", tpl.id))
+                || (pack.id.starts_with("kp-") && pack.id.ends_with("-workspace"));
+            let norm_pack = normalize_comparable_path(&pack.root_path);
+            let matches_target = if is_template_pack {
+                primary_ws.as_deref().is_some_and(|primary| {
+                    !norm_pack.is_empty() && norm_pack == normalize_comparable_path(primary)
+                })
+            } else {
+                !norm_pack.is_empty()
+                    && authorized_ws_roots
+                        .iter()
+                        .any(|(_, norm_ws)| path_within_or_equal(&norm_pack, norm_ws))
+            };
+            if !matches_target {
+                mismatched_pack_names.push(format!("{} ({})", pack.name, pack.root_path));
+                if let Some(ref primary) = primary_ws {
+                    updated_packs[idx].root_path = primary.clone();
+                    if is_template_pack {
+                        template_pack_ids.push(pack.id.clone());
+                    } else {
+                        custom_pack_ids.push(pack.id.clone());
+                    }
+                }
+            }
+        }
+        if !mismatched_pack_names.is_empty() {
+            let can_auto_fix = primary_ws.is_some();
+            report.doctor_findings.push(DoctorFinding {
+                severity: "warning".to_string(),
+                code: "knowledge_pack_root_mismatch".to_string(),
+                agent_id: Some(agent.id.clone()),
+                agent_name: Some(agent.name.clone()),
+                message: format!(
+                    "Enabled knowledge pack root(s) outside authorized Places: {}",
+                    mismatched_pack_names.join("; ")
+                ),
+                auto_fixable: can_auto_fix,
+            });
+            if opts.fix_doctor_issues && !opts.dry_run && can_auto_fix {
+                let primary = primary_ws.clone().unwrap_or_default();
+                if !template_pack_ids.is_empty() {
+                    ensure_pre_reconcile_backup(
+                        app_data_dir,
+                        mind_root,
+                        &opts,
+                        &mut report.backup_path,
+                    )?;
+                    let mut next_cfg = cfg.clone();
+                    for p in &mut next_cfg.knowledge_packs {
+                        if template_pack_ids.contains(&p.id) {
+                            p.root_path = primary.clone();
+                        }
+                    }
+                    save_agent_autonomy_config(&agent.id, &next_cfg)?;
+                    cfg = next_cfg;
+
+                    if agent_is_uuid {
+                        let mut k_idx = load_knowledge_index_at(mind_root, &agent.id);
+                        let mut idx_changed = false;
+                        for p in &mut k_idx.packs {
+                            if template_pack_ids.contains(&p.id) {
+                                p.root = primary.clone();
+                                idx_changed = true;
+                            }
+                        }
+                        if idx_changed {
+                            k_idx
+                                .entries
+                                .retain(|e| !template_pack_ids.contains(&e.pack_id));
+                            k_idx
+                                .chunks
+                                .retain(|c| !template_pack_ids.contains(&c.pack_id));
+                            save_knowledge_index_at(mind_root, &agent.id, &k_idx)
+                                .map_err(|e| format!("Failed saving knowledge index: {}", e.message))?;
+                        }
+                        sync_autonomy_knowledge_packs_to_mind(
+                            mind_root,
+                            &agent.id,
+                            &cfg,
+                            primary_root.as_deref(),
+                        );
+                        let allowed_roots = resolve_agent_authorized_roots(
+                            Some(&agent.id),
+                            primary_root.as_deref(),
+                        );
+                        let _ = reindex_knowledge_packs_at(mind_root, &agent.id, &allowed_roots);
+                        if has_mind_dir {
+                            let _ = sync_agent_instructions(mind_root, &agent.id);
+                        }
+                    }
+
+                    report.auto_applied_count += 1;
+                    report.actions.push(ReconcileActionItem {
+                        agent_id: agent.id.clone(),
+                        agent_name: agent.name.clone(),
+                        lane: "auto_apply".to_string(),
+                        target_kind: "config".to_string(),
+                        target_id: "knowledgePacks".to_string(),
+                        summary: format!(
+                            "Auto-aligned {} template knowledge pack(s) to primary workspace `{primary}`",
+                            template_pack_ids.len()
+                        ),
+                    });
+                }
+
+                if !custom_pack_ids.is_empty() {
+                    let custom_before: Vec<KnowledgePackConfig> = effective_packs
+                        .iter()
+                        .filter(|p| !template_pack_ids.contains(&p.id))
+                        .cloned()
+                        .collect();
+                    let mut custom_after = if !cfg.knowledge_packs.is_empty() {
+                        cfg.knowledge_packs.clone()
+                    } else {
+                        updated_packs.clone()
+                    };
+                    for p in &mut custom_after {
+                        if custom_pack_ids.contains(&p.id) {
+                            p.root_path = primary.clone();
+                        }
+                    }
+                    let before_json =
+                        serde_json::to_string_pretty(&json!({ "knowledgePacks": custom_before }))
+                            .unwrap_or_default();
+                    let after_json =
+                        serde_json::to_string_pretty(&json!({ "knowledgePacks": custom_after }))
+                            .unwrap_or_default();
+                    let (diff_summary, unified) =
+                        kite_ctx::compute_compact_diff(&before_json, &after_json);
+                    record_or_stage_pending_write(
+                        app_data_dir,
+                        mind_root,
+                        &opts,
+                        &agent,
+                        &mut existing_pending,
+                        NewPendingMindWrite {
+                            target_kind: "config".to_string(),
+                            target_id: "knowledgePacks".to_string(),
+                            action: "patch".to_string(),
+                            summary: format!(
+                                "Re-point {} knowledge pack(s) to authorized workspace ({diff_summary})",
+                                custom_pack_ids.len()
+                            ),
+                            diff_preview: unified,
+                            proposed_content: after_json,
+                            origin: "agent_doctor".to_string(),
+                            reason: Some(
+                                "Knowledge pack root_path did not match agent's authorized workspace roots"
+                                    .to_string(),
+                            ),
+                        },
+                        format!(
+                            "Staged knowledgePacks root alignment for `{}`",
+                            agent.name
+                        ),
+                        &mut report,
+                    )?;
+                }
+            }
+        }
+
+        // 2) brief_policy_contradiction
+        if let Some((contradicted_families, proposed_policies)) =
+            check_brief_policy_contradictions(&agent.brief, &cfg.tool_policies, resolved_tpl)
+        {
+            report.doctor_findings.push(DoctorFinding {
+                severity: "error".to_string(),
+                code: "brief_policy_contradiction".to_string(),
+                agent_id: Some(agent.id.clone()),
+                agent_name: Some(agent.name.clone()),
+                message: format!(
+                    "Agent brief restricts {} while toolPolicies allows them.",
+                    contradicted_families.join(", ")
+                ),
+                auto_fixable: true,
+            });
+            if opts.fix_doctor_issues && !opts.dry_run {
+                let before_json =
+                    serde_json::to_string_pretty(&json!({ "toolPolicies": cfg.tool_policies }))
+                        .unwrap_or_default();
+                let after_json =
+                    serde_json::to_string_pretty(&json!({ "toolPolicies": proposed_policies }))
+                        .unwrap_or_default();
+                let (diff_summary, unified) =
+                    kite_ctx::compute_compact_diff(&before_json, &after_json);
+                record_or_stage_pending_write(
+                    app_data_dir,
+                    mind_root,
+                    &opts,
+                    &agent,
+                    &mut existing_pending,
+                    NewPendingMindWrite {
+                        target_kind: "config".to_string(),
+                        target_id: "toolPolicies".to_string(),
+                        action: "patch".to_string(),
+                        summary: format!(
+                            "Align {} tool policies with brief restrictions ({diff_summary})",
+                            contradicted_families.join(", ")
+                        ),
+                        diff_preview: unified,
+                        proposed_content: after_json,
+                        origin: "agent_doctor".to_string(),
+                        reason: Some(
+                            "Agent brief forbids or gates tools currently set to 'allow'"
+                                .to_string(),
+                        ),
+                    },
+                    format!("Staged toolPolicies Doctor alignment for `{}`", agent.name),
+                    &mut report,
+                )?;
+            }
+        }
+
+        // 3) stale_skill_description (active skills)
+        if agent_is_uuid && agent_dir.join("skills").is_dir() {
+            let (skills, _) = read_skills(&agent_dir.join("skills"));
+            for skill in skills {
+                if skill.get("state").and_then(Value::as_str) == Some("archived") {
+                    continue;
+                }
+                let Some(sid) = skill.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let desc = skill
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let desc_over_80 = desc.chars().count() > 80;
+                let source_opt = resolve_skill_file(mind_root, &agent.id, sid)
+                    .and_then(|p| read_skill_source(&p).ok().flatten());
+                let guard_flagged = source_opt.as_deref().is_some_and(|src| {
+                    let rep = kite_ctx::scan_skill_source(sid, src);
+                    rep.blocked || rep.redacted || !rep.warnings.is_empty()
+                });
+                if desc_over_80 || guard_flagged {
+                    report.doctor_findings.push(DoctorFinding {
+                        severity: "warning".to_string(),
+                        code: "stale_skill_description".to_string(),
+                        agent_id: Some(agent.id.clone()),
+                        agent_name: Some(agent.name.clone()),
+                        message: format!(
+                            "Skill `{sid}` exceeds 80-char progressive index limit or triggered skill_guard warnings/redaction."
+                        ),
+                        auto_fixable: false,
+                    });
+                }
+            }
+        }
+
+        // 4) stale_routine_contract
+        let post_routines: Vec<Value> = {
+            let guard = crate::persist::routines()
+                .lock()
+                .map_err(|e| format!("Failed to lock routines store: {e}"))?;
+            guard
+                .iter()
+                .filter(|r| r.get("agentId").and_then(Value::as_str) == Some(agent.id.as_str()))
+                .cloned()
+                .collect()
+        };
+        for r in &post_routines {
+            let r_name = r
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("Unnamed routine");
+            let missing_policy = r
+                .get("missedRunPolicy")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none();
+            let has_legacy_suggestion = r
+                .get("prompt")
+                .and_then(Value::as_str)
+                .is_some_and(|p| p.contains(":::suggestion"));
+            if missing_policy || has_legacy_suggestion {
+                let mut details = Vec::new();
+                if missing_policy {
+                    details.push("missing missedRunPolicy");
+                }
+                if has_legacy_suggestion {
+                    details.push("contains legacy :::suggestion syntax");
+                }
+                report.doctor_findings.push(DoctorFinding {
+                    severity: "info".to_string(),
+                    code: "stale_routine_contract".to_string(),
+                    agent_id: Some(agent.id.clone()),
+                    agent_name: Some(agent.name.clone()),
+                    message: format!("Routine `{r_name}` ({}).", details.join(", ")),
+                    auto_fixable: false,
+                });
+            }
+        }
+
+        // 5) routine_workspace_mismatch
+        let authorized_ws_ids: Vec<String> = agent
+            .place_display_names
+            .iter()
+            .filter_map(|p| find_matching_workspace_id_for_place(p))
+            .collect();
+        if let Some(ref target_ws_id) = primary_place_ws_id {
+            for r in &post_routines {
+                let r_id = r.get("id").and_then(Value::as_str).unwrap_or("").trim();
+                if r_id.is_empty() {
+                    continue;
+                }
+                let r_name = r
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Unnamed routine");
+                let current_ws = r
+                    .get("workspaceId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let is_template_or_starter = r
+                    .get("author")
+                    .and_then(Value::as_str)
+                    .is_some_and(|a| a == "template")
+                    || r.get("starterPosture").and_then(Value::as_bool) == Some(true)
+                    || r.get("templateRoutineId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty());
+                let mismatched = if is_template_or_starter {
+                    current_ws != target_ws_id.as_str()
+                } else {
+                    !current_ws.is_empty()
+                        && !authorized_ws_ids.iter().any(|id| id == current_ws)
+                };
+                if !mismatched {
+                    continue;
+                }
+                report.doctor_findings.push(DoctorFinding {
+                    severity: "warning".to_string(),
+                    code: "routine_workspace_mismatch".to_string(),
+                    agent_id: Some(agent.id.clone()),
+                    agent_name: Some(agent.name.clone()),
+                    message: format!(
+                        "Routine `{r_name}` targets workspace `{}` instead of authorized Place `{target_ws_id}`.",
+                        if current_ws.is_empty() { "(unset)" } else { current_ws }
+                    ),
+                    auto_fixable: true,
+                });
+                if opts.fix_doctor_issues && !opts.dry_run {
+                    if is_template_or_starter {
+                        ensure_pre_reconcile_backup(
+                            app_data_dir,
+                            mind_root,
+                            &opts,
+                            &mut report.backup_path,
+                        )?;
+                        let now_ms = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map(|d| d.as_millis() as i64)
+                            .unwrap_or(0);
+                        {
+                            let mut guard = crate::persist::routines()
+                                .lock()
+                                .map_err(|e| format!("Failed to lock routines store: {e}"))?;
+                            if let Some(obj) = guard
+                                .iter_mut()
+                                .find(|item| item.get("id").and_then(Value::as_str) == Some(r_id))
+                                .and_then(Value::as_object_mut)
+                            {
+                                obj.insert("workspaceId".to_string(), json!(target_ws_id));
+                                obj.insert("updatedAtUnixMs".to_string(), json!(now_ms));
+                            }
+                        }
+                        crate::persist::persist();
+                        report.auto_applied_count += 1;
+                        report.actions.push(ReconcileActionItem {
+                            agent_id: agent.id.clone(),
+                            agent_name: agent.name.clone(),
+                            lane: "auto_apply".to_string(),
+                            target_kind: "routine".to_string(),
+                            target_id: r_id.to_string(),
+                            summary: format!(
+                                "Auto-aligned routine `{r_name}` workspace to `{target_ws_id}`"
+                            ),
+                        });
+                    } else {
+                        let before_json = serde_json::to_string_pretty(&json!({
+                            "workspaceId": if current_ws.is_empty() { Value::Null } else { json!(current_ws) }
+                        }))
+                        .unwrap_or_default();
+                        let after_json = serde_json::to_string_pretty(&json!({
+                            "workspaceId": target_ws_id
+                        }))
+                        .unwrap_or_default();
+                        let (diff_summary, unified) =
+                            kite_ctx::compute_compact_diff(&before_json, &after_json);
+                        record_or_stage_pending_write(
+                            app_data_dir,
+                            mind_root,
+                            &opts,
+                            &agent,
+                            &mut existing_pending,
+                            NewPendingMindWrite {
+                                target_kind: "routine".to_string(),
+                                target_id: r_id.to_string(),
+                                action: "patch".to_string(),
+                                summary: format!(
+                                    "Re-point custom routine `{r_name}` to authorized workspace ({diff_summary})"
+                                ),
+                                diff_preview: unified,
+                                proposed_content: after_json,
+                                origin: "agent_doctor".to_string(),
+                                reason: Some(
+                                    "Custom routine workspaceId did not match agent's authorized Places"
+                                        .to_string(),
+                                ),
+                            },
+                            format!(
+                                "Staged workspaceId alignment for custom routine `{r_name}`"
+                            ),
+                            &mut report,
+                        )?;
+                    }
+                }
+            }
+        }
+    }
+
+    // Global Orphan & Stale Cache Checks (only during full/global reconcile)
+    if target_agent_id.is_none() {
+        if mind_root.is_dir() {
+            let entries = fs::read_dir(mind_root)
+                .map_err(|e| format!("Failed reading agent mind directory: {e}"))?;
+            let mut dirs_to_check: Vec<(String, PathBuf)> = Vec::new();
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(meta) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    continue;
+                }
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                dirs_to_check.push((name.to_string(), path));
+            }
+            dirs_to_check.sort_by(|a, b| a.0.cmp(&b.0));
+
+            for (name, path) in dirs_to_check {
+                if name == WORKSPACE_LEARNING_DIR {
+                    report.orphans_found += 1;
+                    report.doctor_findings.push(DoctorFinding {
+                        severity: "info".to_string(),
+                        code: "stale_workspace_learning_cache".to_string(),
+                        agent_id: None,
+                        agent_name: None,
+                        message: format!(
+                            "Stale legacy workspace learning cache directory '{}' present on disk.",
+                            WORKSPACE_LEARNING_DIR
+                        ),
+                        auto_fixable: true,
+                    });
+                    if opts.cleanup_orphans && !opts.dry_run {
+                        ensure_pre_reconcile_backup(
+                            app_data_dir,
+                            mind_root,
+                            &opts,
+                            &mut report.backup_path,
+                        )?;
+                        fs::remove_dir_all(&path).map_err(|e| {
+                            format!("Failed removing stale {WORKSPACE_LEARNING_DIR} dir: {e}")
+                        })?;
+                        report.orphans_cleaned += 1;
+                        report.actions.push(ReconcileActionItem {
+                            agent_id: WORKSPACE_LEARNING_DIR.to_string(),
+                            agent_name: "Workspace Learning Cache".to_string(),
+                            lane: "auto_applied".to_string(),
+                            target_kind: "orphan".to_string(),
+                            target_id: WORKSPACE_LEARNING_DIR.to_string(),
+                            summary: format!("Removed stale `{WORKSPACE_LEARNING_DIR}` cache directory"),
+                        });
+                        report.auto_applied_count += 1;
+                    }
+                } else if !name.starts_with('_')
+                    && !name.starts_with('.')
+                    && !active_agent_ids.contains(&name)
+                {
+                    report.orphans_found += 1;
+                    report.doctor_findings.push(DoctorFinding {
+                        severity: "warning".to_string(),
+                        code: "orphaned_agent_dir".to_string(),
+                        agent_id: Some(name.clone()),
+                        agent_name: None,
+                        message: format!(
+                            "Orphaned agent directory '{name}' does not match any active agent."
+                        ),
+                        auto_fixable: true,
+                    });
+                    if opts.cleanup_orphans && !opts.dry_run {
+                        ensure_pre_reconcile_backup(
+                            app_data_dir,
+                            mind_root,
+                            &opts,
+                            &mut report.backup_path,
+                        )?;
+                        fs::remove_dir_all(&path)
+                            .map_err(|e| format!("Failed removing orphaned agent dir '{name}': {e}"))?;
+                        report.orphans_cleaned += 1;
+                        report.actions.push(ReconcileActionItem {
+                            agent_id: name.clone(),
+                            agent_name: "Orphaned Agent".to_string(),
+                            lane: "auto_applied".to_string(),
+                            target_kind: "orphan".to_string(),
+                            target_id: name.clone(),
+                            summary: format!("Removed orphaned agent directory `{name}`"),
+                        });
+                        report.auto_applied_count += 1;
+                    }
+                }
+            }
+        }
+
+        // Check orphaned routines
+        let orphaned_routines: Vec<(String, String, String)> = {
+            let guard = crate::persist::routines()
+                .lock()
+                .map_err(|e| format!("Failed to lock routines store: {e}"))?;
+            guard
+                .iter()
+                .filter_map(|r| {
+                    let aid = r
+                        .get("agentId")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if active_agent_ids.contains(aid) {
+                        return None;
+                    }
+                    let rid = r
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let rname = r
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Unnamed routine")
+                        .to_string();
+                    Some((rid, rname, aid.to_string()))
+                })
+                .collect()
+        };
+
+        if !orphaned_routines.is_empty() {
+            for (rid, rname, aid) in &orphaned_routines {
+                report.orphans_found += 1;
+                report.doctor_findings.push(DoctorFinding {
+                    severity: "warning".to_string(),
+                    code: "orphaned_routine".to_string(),
+                    agent_id: (!aid.is_empty()).then(|| aid.clone()),
+                    agent_name: None,
+                    message: format!(
+                        "Orphaned routine `{rname}` ({rid}) references missing agent `{aid}`."
+                    ),
+                    auto_fixable: true,
+                });
+            }
+            if opts.cleanup_orphans && !opts.dry_run {
+                ensure_pre_reconcile_backup(
+                    app_data_dir,
+                    mind_root,
+                    &opts,
+                    &mut report.backup_path,
+                )?;
+                let removed = {
+                    let mut guard = crate::persist::routines()
+                        .lock()
+                        .map_err(|e| format!("Failed to lock routines store: {e}"))?;
+                    let before = guard.len();
+                    guard.retain(|r| {
+                        let aid = r
+                            .get("agentId")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .unwrap_or("");
+                        active_agent_ids.contains(aid)
+                    });
+                    before.saturating_sub(guard.len())
+                };
+                if removed > 0 {
+                    crate::persist::persist();
+                    report.orphans_cleaned += removed;
+                    for (rid, rname, aid) in orphaned_routines {
+                        report.actions.push(ReconcileActionItem {
+                            agent_id: if aid.is_empty() {
+                                "orphaned".to_string()
+                            } else {
+                                aid
+                            },
+                            agent_name: "Orphaned Routine".to_string(),
+                            lane: "auto_applied".to_string(),
+                            target_kind: "orphan".to_string(),
+                            target_id: rid,
+                            summary: format!("Removed orphaned routine `{rname}`"),
+                        });
+                        report.auto_applied_count += 1;
+                    }
+                }
+            }
+        }
+
+        if !opts.dry_run {
+            app_state_set(
+                APP_STATE_RECONCILED_CONTRACT_KEY,
+                &AGENT_CONTRACT_VERSION.to_string(),
+            );
+            app_state_set(
+                APP_STATE_RECONCILED_APP_VERSION_KEY,
+                env!("CARGO_PKG_VERSION"),
+            );
+        }
+    }
+
+    // Tool-Prune Doctor Rules (S9)
+    let mut doctor_ws_roots: Vec<PathBuf> = Vec::new();
+    let mut seen_ws_roots: HashSet<String> = HashSet::new();
+    if target_agent_id.is_none() {
+        if let Ok(paths_guard) = crate::persist::paths().lock() {
+            for raw_path in paths_guard.values() {
+                let candidate = PathBuf::from(raw_path);
+                if candidate.is_dir() {
+                    let key = normalize_comparable_path(raw_path);
+                    if seen_ws_roots.insert(key) {
+                        doctor_ws_roots.push(candidate);
+                    }
+                }
+            }
+        }
+    }
+    if !doctor_ws_roots.is_empty() {
+        if let Ok(ctx_store) = kite_ctx::ContextStore::open_default() {
+            reconcile_tool_prune_doctor(&doctor_ws_roots, &ctx_store, &opts, &mut report)?;
+        }
+    }
+
+    Ok(report)
+}
+
+fn host_prune_target_for_path(target_path: &str) -> Option<kite_ctx::tool_prune::HostPruneTarget> {
+    use kite_ctx::tool_prune::HostPruneTarget;
+    let normalized = target_path.trim().replace('\\', "/");
+    if normalized == HostPruneTarget::Claude.relative_config_path() {
+        Some(HostPruneTarget::Claude)
+    } else if normalized == HostPruneTarget::Codex.relative_config_path() {
+        Some(HostPruneTarget::Codex)
+    } else if normalized == HostPruneTarget::Copilot.relative_config_path() {
+        Some(HostPruneTarget::Copilot)
+    } else {
+        None
+    }
+}
+
+fn host_config_contains_pruned_entry(
+    ws_root: &Path,
+    target: kite_ctx::tool_prune::HostPruneTarget,
+    item_name: &str,
+) -> bool {
+    use kite_ctx::tool_prune::HostPruneTarget;
+    let path = ws_root.join(target.relative_config_path());
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return false;
+    };
+    match target {
+        HostPruneTarget::Claude => serde_json::from_str::<Value>(&raw)
+            .ok()
+            .and_then(|v| {
+                v.get("permissions")
+                    .and_then(|p| p.get("deny"))
+                    .and_then(Value::as_array)
+                    .map(|arr| arr.iter().any(|x| x.as_str() == Some(item_name)))
+            })
+            .unwrap_or(false),
+        HostPruneTarget::Copilot => serde_json::from_str::<Value>(&raw)
+            .ok()
+            .and_then(|v| {
+                v.get("disabledMcpServers")
+                    .and_then(Value::as_array)
+                    .map(|arr| arr.iter().any(|x| x.as_str() == Some(item_name)))
+            })
+            .unwrap_or(false),
+        HostPruneTarget::Codex => raw.contains(&format!("# kite-tool-prune:{item_name}")),
+    }
+}
+
+/// Runs Agent Doctor diagnostics and optional auto-fixes for `kite-ctx` tool pruning.
+pub fn reconcile_tool_prune_doctor(
+    ws_roots: &[PathBuf],
+    store: &kite_ctx::ContextStore,
+    opts: &ReconcileOptions,
+    report: &mut ReconcileReport,
+) -> Result<(), String> {
+    let prune_store = kite_ctx::tool_prune::ToolPruneStore::new(store.clone());
+    let now_secs = kite_ctx::now_unix_secs();
+
+    for ws_root in ws_roots {
+        if !ws_root.is_dir() {
+            continue;
+        }
+
+        // 1. tool_prune_tracked_codex_config
+        let codex_cfg = ws_root.join(".codex").join("config.toml");
+        if codex_cfg.is_file()
+            && kite_ctx::tool_prune::is_file_git_tracked(ws_root, ".codex/config.toml")
+                .unwrap_or(false)
+        {
+            if let Ok(content) = fs::read_to_string(&codex_cfg) {
+                if content.contains("# kite-tool-prune:") {
+                    report.doctor_findings.push(DoctorFinding {
+                        severity: "warning".to_string(),
+                        code: "tool_prune_tracked_codex_config".to_string(),
+                        agent_id: None,
+                        agent_name: None,
+                        message: format!(
+                            "Git-tracked `.codex/config.toml` in '{}' contains `# kite-tool-prune:` tags; remove them manually or run `kite ctx toolprune restore`.",
+                            plain_display_path(ws_root)
+                        ),
+                        auto_fixable: false,
+                    });
+                }
+            }
+        }
+
+        let repo_key = kite_ctx::economy_config::derive_canonical_repo_key(ws_root);
+        let applied_rows: Vec<kite_ctx::tool_prune::AppliedPruneRow> = store
+            .with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT repo_key, scope_target, role, target_path, item_name, status, updated_at
+                     FROM tool_prune_applied
+                     WHERE repo_key = ?1 AND status = 'applied'
+                     ORDER BY target_path ASC, item_name ASC, scope_target ASC, role ASC",
+                )?;
+                let mut rows = stmt.query([repo_key.as_str()])?;
+                let mut out = Vec::new();
+                while let Some(r) = rows.next()? {
+                    out.push(kite_ctx::tool_prune::AppliedPruneRow {
+                        repo_key: r.get(0)?,
+                        scope_target: r.get(1)?,
+                        role: r.get(2)?,
+                        target_path: r.get(3)?,
+                        item_name: r.get(4)?,
+                        status: r.get(5)?,
+                        updated_at: r.get(6)?,
+                    });
+                }
+                Ok(out)
+            })
+            .map_err(|e| format!("Failed querying tool_prune_applied: {e}"))?;
+
+        for row in applied_rows {
+            // 2. tool_prune_protected_override
+            if kite_ctx::tool_prune::is_protected_tool(&row.item_name) {
+                report.doctor_findings.push(DoctorFinding {
+                    severity: "warning".to_string(),
+                    code: "tool_prune_protected_override".to_string(),
+                    agent_id: None,
+                    agent_name: None,
+                    message: format!(
+                        "Protected tool `{}` was marked pruned in `{}` (scope `{}`, role `{}`).",
+                        row.item_name, row.target_path, row.scope_target, row.role
+                    ),
+                    auto_fixable: true,
+                });
+                if !opts.dry_run && opts.fix_doctor_issues {
+                    let restored = match host_prune_target_for_path(&row.target_path) {
+                        Some(target) => kite_ctx::tool_prune::restore_host_prune(
+                            &prune_store,
+                            &row.repo_key,
+                            &row.scope_target,
+                            &row.role,
+                            ws_root,
+                            target,
+                            Some(std::slice::from_ref(&row.item_name)),
+                            now_secs,
+                        )
+                        .is_ok(),
+                        None => false,
+                    };
+                    if !restored {
+                        prune_store
+                            .mark_kept(
+                                &row.repo_key,
+                                &row.scope_target,
+                                &row.role,
+                                &row.target_path,
+                                &row.item_name,
+                                now_secs,
+                            )
+                            .map_err(|e| format!("Failed restoring protected tool: {e}"))?;
+                    }
+                    report.actions.push(ReconcileActionItem {
+                        agent_id: "tool_prune".to_string(),
+                        agent_name: "Tool Prune Doctor".to_string(),
+                        lane: "auto_applied".to_string(),
+                        target_kind: "tool_prune".to_string(),
+                        target_id: row.item_name.clone(),
+                        summary: format!(
+                            "Auto-restored protected tool `{}` from `{}`",
+                            row.item_name, row.target_path
+                        ),
+                    });
+                    report.auto_applied_count += 1;
+                }
+                continue;
+            }
+
+            // 3. tool_prune_orphaned_host_entry
+            if let Some(host_target) = host_prune_target_for_path(&row.target_path) {
+                if !host_config_contains_pruned_entry(ws_root, host_target, &row.item_name) {
+                    report.doctor_findings.push(DoctorFinding {
+                        severity: "warning".to_string(),
+                        code: "tool_prune_orphaned_host_entry".to_string(),
+                        agent_id: None,
+                        agent_name: None,
+                        message: format!(
+                            "Orphaned tool-prune record `{}` in `{}` is missing from on-disk host config.",
+                            row.item_name, row.target_path
+                        ),
+                        auto_fixable: true,
+                    });
+                    if !opts.dry_run && opts.fix_doctor_issues {
+                        prune_store
+                            .mark_kept(
+                                &row.repo_key,
+                                &row.scope_target,
+                                &row.role,
+                                &row.target_path,
+                                &row.item_name,
+                                now_secs,
+                            )
+                            .map_err(|e| format!("Failed reconciling orphaned tool-prune row: {e}"))?;
+                        report.actions.push(ReconcileActionItem {
+                            agent_id: "tool_prune".to_string(),
+                            agent_name: "Tool Prune Doctor".to_string(),
+                            lane: "auto_applied".to_string(),
+                            target_kind: "tool_prune".to_string(),
+                            target_id: row.item_name.clone(),
+                            summary: format!(
+                                "Reconciled orphaned tool-prune record `{}` for `{}`",
+                                row.item_name, row.target_path
+                            ),
+                        });
+                        report.auto_applied_count += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+pub fn reconcile_on_startup_if_needed() {
+    let last_contract = app_state_get(APP_STATE_RECONCILED_CONTRACT_KEY)
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(0);
+    let last_app_ver = app_state_get(APP_STATE_RECONCILED_APP_VERSION_KEY);
+    let current_app_ver = env!("CARGO_PKG_VERSION");
+
+    if last_contract >= AGENT_CONTRACT_VERSION
+        && last_app_ver.as_deref() == Some(current_app_ver)
+    {
+        return;
+    }
+
+    let app_data_dir = crate::persist::roaming_app_dir();
+    let mind_root = crate::agent_mind::agents_root();
+    let opts = ReconcileOptions {
+        dry_run: false,
+        agent_id: None,
+        cleanup_orphans: false,
+        fix_doctor_issues: true,
+        create_backup: true,
+    };
+
+    match reconcile_agents_at(&app_data_dir, &mind_root, opts) {
+        Ok(report) => {
+            crate::logger::log_trace(&format!(
+                "[agent_reconcile] Startup reconciliation complete (contract v{}, app v{}, checked={}, auto_applied={}, staged={}, odd_purged={}, doctor_findings={}, backup={:?})",
+                report.contract_version,
+                report.app_version,
+                report.agents_checked,
+                report.auto_applied_count,
+                report.staged_count,
+                report.odd_entries_purged,
+                report.doctor_findings.len(),
+                report.backup_path
+            ));
+        }
+        Err(err) => {
+            crate::logger::log_trace(&format!(
+                "[agent_reconcile] Startup reconciliation failed: {err}"
+            ));
+        }
+    }
+}
+
+fn parse_bool_opt(req: &Value, keys: &[&str]) -> Option<bool> {
+    keys.iter()
+        .find_map(|k| req.get(*k).and_then(Value::as_bool))
+}
+
+fn parse_string_opt(req: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|k| {
+        req.get(*k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    })
+}
+
+#[tauri::command]
+pub fn inspect_agent_reconciliation(request: Option<Value>) -> Result<Value, String> {
+    let req = crate::persist::body(&request);
+    let opts = match req {
+        Some(val) => ReconcileOptions {
+            dry_run: true,
+            agent_id: parse_string_opt(val, &["agentId", "agent_id"]),
+            cleanup_orphans: parse_bool_opt(val, &["cleanupOrphans", "cleanup_orphans"])
+                .unwrap_or(false),
+            fix_doctor_issues: parse_bool_opt(val, &["fixDoctorIssues", "fix_doctor_issues"])
+                .unwrap_or(true),
+            create_backup: false,
+        },
+        None => ReconcileOptions {
+            dry_run: true,
+            create_backup: false,
+            ..ReconcileOptions::default()
+        },
+    };
+    let report = reconcile_agents_at(
+        &crate::persist::roaming_app_dir(),
+        &crate::agent_mind::agents_root(),
+        opts,
+    )?;
+    serde_json::to_value(report).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn run_agent_reconciliation(request: Option<Value>) -> Result<Value, String> {
+    let req = crate::persist::body(&request);
+    let opts = match req {
+        Some(val) => ReconcileOptions {
+            dry_run: parse_bool_opt(val, &["dryRun", "dry_run"]).unwrap_or(false),
+            agent_id: parse_string_opt(val, &["agentId", "agent_id"]),
+            cleanup_orphans: parse_bool_opt(val, &["cleanupOrphans", "cleanup_orphans"])
+                .unwrap_or(false),
+            fix_doctor_issues: parse_bool_opt(val, &["fixDoctorIssues", "fix_doctor_issues"])
+                .unwrap_or(true),
+            create_backup: parse_bool_opt(val, &["createBackup", "create_backup"]).unwrap_or(true),
+        },
+        None => ReconcileOptions {
+            dry_run: false,
+            agent_id: None,
+            cleanup_orphans: false,
+            fix_doctor_issues: true,
+            create_backup: true,
+        },
+    };
+    let report = reconcile_agents_at(
+        &crate::persist::roaming_app_dir(),
+        &crate::agent_mind::agents_root(),
+        opts,
+    )?;
+    serde_json::to_value(report).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_mind::learning::{AgentLearningRecord, LearnedStoreFile};
+    use crate::agent_mind::pending_writes::approve_pending_write_at;
+    use crate::agent_mind::skills::agent_skills_dir;
+    use crate::persist::{agents, paths, routines, workspaces, AgentProvenance, Workspace};
+    use std::sync::{Mutex, OnceLock};
+    use uuid::Uuid;
+
+    fn test_lock() -> &'static Mutex<()> {
+        static CELL: OnceLock<Mutex<()>> = OnceLock::new();
+        CELL.get_or_init(|| Mutex::new(()))
+    }
+
+    fn cleanup_test_state(
+        agent_ids: &[String],
+        routine_ids: &[String],
+        ws_id: Option<&str>,
+        dirs: &[&Path],
+    ) {
+        {
+            let mut rlist = routines().lock().unwrap();
+            rlist.retain(|r| {
+                let rid = r.get("id").and_then(Value::as_str);
+                let aid = r.get("agentId").and_then(Value::as_str);
+                !rid.is_some_and(|id| routine_ids.iter().any(|x| x == id))
+                    && !aid.is_some_and(|id| agent_ids.iter().any(|x| x == id))
+            });
+        }
+        {
+            let mut alist = agents().lock().unwrap();
+            alist.retain(|a| !agent_ids.iter().any(|id| id == &a.id));
+        }
+        if let Some(wid) = ws_id {
+            workspaces().lock().unwrap().retain(|w| w.id != wid);
+            paths().lock().unwrap().remove(wid);
+        }
+        for aid in agent_ids {
+            let _ = set_agent_provenance(aid, &AgentProvenance::default());
+        }
+        for d in dirs {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn reconcile_dry_run_apply_backup_and_idempotency_for_legacy_product_owner() {
+        let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        crate::persist::initial_state();
+
+        let base = std::env::temp_dir().join(format!("kite-reconcile-e2e-{}", Uuid::new_v4()));
+        let app_data_dir = base.join("appdata");
+        let mind_root = app_data_dir.join("agents");
+        let ws_right = base.join("ws-right");
+        let ws_wrong = base.join("ws-wrong");
+        fs::create_dir_all(&app_data_dir).unwrap();
+        fs::create_dir_all(&mind_root).unwrap();
+        fs::create_dir_all(&ws_right).unwrap();
+        fs::create_dir_all(&ws_wrong).unwrap();
+        fs::write(app_data_dir.join("kite.sqlite"), b"sqlite-snapshot-fixture").unwrap();
+
+        let ws_id = Uuid::new_v4().to_string();
+        let ws_name = format!("RightWorkspace-{}", &ws_id[..8]);
+        workspaces().lock().unwrap().push(Workspace {
+            id: ws_id.clone(),
+            display_name: ws_name.clone(),
+            created_at_unix_ms: 1_700_000_000_000,
+            last_opened_at_unix_ms: 1_700_000_000_000,
+            pinned: false,
+            available: true,
+        });
+        paths()
+            .lock()
+            .unwrap()
+            .insert(ws_id.clone(), ws_right.to_string_lossy().to_string());
+
+        let po_id = Uuid::new_v4().to_string();
+        let po_tpl = find_agent_template("product-owner").unwrap();
+        let legacy_brief = format!(
+            "{}\n\n## Autonomy\n- Legacy duplicated autonomy block\n",
+            po_tpl.brief
+        );
+
+        {
+            let mut alist = agents().lock().unwrap();
+            alist.push(AgentProfile {
+                id: po_id.clone(),
+                name: "Product Owner".to_string(),
+                engine: "antigravity".to_string(),
+                purpose: legacy_brief.clone(),
+                brief: legacy_brief.clone(),
+                avatar: None,
+                created_at_unix_ms: 1_700_000_000_000,
+                pinned: true,
+                order: 10,
+                memory_budget: Some(3200),
+                reflection_mode: Some("auto".to_string()),
+                allow_agent_scheduling: Some(true),
+                allow_agent_messaging: Some(true),
+                default_mode: Some("fullAccess".to_string()),
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec![ws_name.clone()],
+                disabled_plugin_ids: vec![],
+                proactive_posture: Some("proactive".to_string()),
+            });
+        }
+        // Clear provenance to simulate pre-v2 legacy install
+        set_agent_provenance(&po_id, &AgentProvenance::default()).unwrap();
+
+        // Autonomy config with wrong knowledgePack root + shell=allow contradicting brief ("Never execute shell")
+        let mut init_policies = BTreeMap::new();
+        init_policies.insert("shell".to_string(), "allow".to_string());
+        init_policies.insert("filesystem_write".to_string(), "allow".to_string());
+        init_policies.insert("ctx".to_string(), "allow".to_string());
+        let init_cfg = AgentAutonomyConfig {
+            tool_policies: init_policies,
+            max_turns_per_run: Some(16),
+            max_duration_secs: Some(600),
+            failover_engines: vec![],
+            knowledge_packs: vec![KnowledgePackConfig {
+                id: "kp-po".to_string(),
+                name: "PO Context".to_string(),
+                root_path: ws_wrong.to_string_lossy().to_string(),
+                globs: vec!["README.md".to_string()],
+                enabled: true,
+            }],
+            sensitive_path_rules: vec![],
+            memory_write_approval: Some(false),
+            ..AgentAutonomyConfig::default()
+        };
+        save_agent_autonomy_config(&po_id, &init_cfg).unwrap();
+
+        // Populate agent mind dir:
+        let agent_dir = mind_root.join(&po_id);
+        let skills_dir = agent_skills_dir(&mind_root, &po_id);
+        fs::create_dir_all(&skills_dir).unwrap();
+
+        // 1) 200 ODD entries + 1 prompt entry + 1 dismissed key in learned.json
+        let mut entries: Vec<AgentLearningRecord> = (0..200)
+            .map(|i| AgentLearningRecord {
+                id: format!("odd-{i}"),
+                agent_id: po_id.clone(),
+                text: format!("Legacy ODD entry #{i}"),
+                summary: format!("Legacy ODD entry #{i}"),
+                category: "decision".to_string(),
+                source_kind: "odd".to_string(),
+                source_ref: format!("odd/tasks/spec-{i}.md"),
+                workspace_id: Some(ws_id.clone()),
+                linked_thread_id: None,
+                status: "active".to_string(),
+                confidence: "explicit".to_string(),
+                learned_at_unix_ms: 1000 + i as i64,
+                last_seen_at_unix_ms: 1000 + i as i64,
+                seen_count: 1,
+                pinned: false,
+            })
+            .collect();
+        entries.push(AgentLearningRecord {
+            id: "prompt-keep-1".to_string(),
+            agent_id: po_id.clone(),
+            text: "Always prefer concise summaries.".to_string(),
+            summary: "Always prefer concise summaries.".to_string(),
+            category: "preference".to_string(),
+            source_kind: "prompt".to_string(),
+            source_ref: "thread:123".to_string(),
+            workspace_id: Some(ws_id.clone()),
+            linked_thread_id: None,
+            status: "active".to_string(),
+            confidence: "explicit".to_string(),
+            learned_at_unix_ms: 5000,
+            last_seen_at_unix_ms: 5000,
+            seen_count: 1,
+            pinned: true,
+        });
+        let learned_store = LearnedStoreFile {
+            schema_version: 1,
+            entries,
+            dismissed_keys: vec!["keep-dismissed".to_string()],
+            last_odd_sync_unix_ms: Some(9999),
+        };
+        fs::write(
+            agent_dir.join("learned.json"),
+            serde_json::to_vec_pretty(&learned_store).unwrap(),
+        )
+        .unwrap();
+
+        // 2) Legacy untagged flat bundled skill (`product-roadmap-steward.md`) with long >80 char description
+        let long_desc = "This legacy bundled skill description intentionally exceeds eighty characters to trigger stale_skill_description before upgrade.";
+        let legacy_flat_skill = format!(
+            "---\nname: Product Roadmap Steward\ndescription: {long_desc}\n---\n# Old Steps\nLegacy content.\n"
+        );
+        fs::write(skills_dir.join("product-roadmap-steward.md"), &legacy_flat_skill).unwrap();
+
+        // Also seed `odd-spec-writer` as an explicitly user-edited/locked skill so it must stage instead of auto-overwrite
+        fs::create_dir_all(skills_dir.join("odd-spec-writer")).unwrap();
+        fs::write(
+            skills_dir.join("odd-spec-writer").join("SKILL.md"),
+            "---\nname: Custom Spec Writer\ndescription: User customized spec rules.\n---\n# Custom Body\nKeep my rules.\n",
+        )
+        .unwrap();
+        // Legacy skills-meta.json: product-roadmap-steward has NO "origin" key (legacy), odd-spec-writer has locked=true
+        fs::write(
+            agent_dir.join("skills-meta.json"),
+            serde_json::to_string_pretty(&json!({
+                "product-roadmap-steward": {
+                    "enabled": true,
+                    "uses": 3,
+                    "patches": 0,
+                    "locked": false
+                },
+                "odd-spec-writer": {
+                    "enabled": true,
+                    "uses": 1,
+                    "patches": 1,
+                    "locked": true,
+                    "origin": "user"
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // 3) Customized SOUL.md
+        let custom_soul = "# Soul & Operating Posture\n\nMy custom Product Owner persona.\n";
+        fs::write(agent_dir.join("SOUL.md"), custom_soul).unwrap();
+
+        // 4) Legacy template routine missing missedRunPolicy and with legacy :::suggestion prompt
+        let po_routine_id = Uuid::new_v4().to_string();
+        let orphan_routine_id = Uuid::new_v4().to_string();
+        let missing_agent_id = Uuid::new_v4().to_string();
+        {
+            let mut rlist = routines().lock().unwrap();
+            rlist.push(json!({
+                "id": po_routine_id,
+                "agentId": po_id,
+                "templateRoutineId": "product-owner-session-pulse",
+                "name": "Session Open Roadmap & Focus Pulse",
+                "prompt": "Old prompt with :::suggestion legacy syntax",
+                "cadence": { "kind": "on_session_open" },
+                "triggerType": "on_session_open",
+                "routineMode": "look_around",
+                "author": "template",
+                "enabled": true
+            }));
+            rlist.push(json!({
+                "id": orphan_routine_id,
+                "agentId": missing_agent_id,
+                "name": "Ghost Routine",
+                "prompt": "Do nothing",
+                "cadence": { "kind": "interval", "seconds": 3600 },
+                "enabled": false
+            }));
+        }
+
+        // 5) Orphaned agent directory & _workspace_learning cache dir
+        let orphan_dir_id = Uuid::new_v4().to_string();
+        fs::create_dir_all(mind_root.join(&orphan_dir_id)).unwrap();
+        fs::write(mind_root.join(&orphan_dir_id).join("SOUL.md"), "ghost").unwrap();
+        fs::create_dir_all(mind_root.join(WORKSPACE_LEARNING_DIR)).unwrap();
+        fs::write(
+            mind_root.join(WORKSPACE_LEARNING_DIR).join("learned.json"),
+            "{}",
+        )
+        .unwrap();
+
+        // === Phase 1: Dry-Run Inspect ===
+        let dry_report = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: true,
+                agent_id: None,
+                cleanup_orphans: true,
+                fix_doctor_issues: true,
+                create_backup: true,
+            },
+        )
+        .expect("dry_run succeeds");
+
+        assert!(dry_report.dry_run);
+        assert!(dry_report.backup_path.is_none());
+        assert_eq!(dry_report.odd_entries_purged, 200);
+        assert!(dry_report.orphans_found >= 3);
+        assert_eq!(dry_report.orphans_cleaned, 0);
+        assert!(dry_report
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "knowledge_pack_root_mismatch" && f.agent_id.as_deref() == Some(&po_id)));
+        assert!(dry_report
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "brief_policy_contradiction" && f.agent_id.as_deref() == Some(&po_id)));
+        assert!(dry_report
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "legacy_odd_learning_bloat" && f.agent_id.as_deref() == Some(&po_id)));
+        assert!(dry_report
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "stale_skill_description" && f.agent_id.as_deref() == Some(&po_id)));
+        assert!(dry_report
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "stale_routine_contract" && f.agent_id.as_deref() == Some(&po_id)));
+        assert!(dry_report
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "orphaned_agent_dir" && f.agent_id.as_deref() == Some(&orphan_dir_id)));
+        assert!(dry_report
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "stale_workspace_learning_cache"));
+        assert!(dry_report
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "orphaned_routine"));
+
+        // Verify zero mutations occurred during dry_run
+        assert!(!app_data_dir.join("backups").exists());
+        assert!(!agent_dir.join("pending-writes.json").exists());
+        assert!(skills_dir.join("product-roadmap-steward.md").is_file());
+        assert!(mind_root.join(&orphan_dir_id).is_dir());
+        assert!(mind_root.join(WORKSPACE_LEARNING_DIR).is_dir());
+        let after_dry_learned: LearnedStoreFile =
+            serde_json::from_str(&fs::read_to_string(agent_dir.join("learned.json")).unwrap())
+                .unwrap();
+        assert_eq!(after_dry_learned.entries.len(), 201);
+
+        // === Phase 2: Non-Dry-Run Reconcile + Orphan Cleanup ===
+        let apply_report = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: None,
+                cleanup_orphans: true,
+                fix_doctor_issues: true,
+                create_backup: true,
+            },
+        )
+        .expect("non-dry-run reconcile succeeds");
+
+        assert!(!apply_report.dry_run);
+        let backup_str = apply_report
+            .backup_path
+            .as_deref()
+            .expect("pre-reconcile backup created");
+        let backup_dir = PathBuf::from(backup_str);
+        assert!(backup_dir.is_dir());
+        assert!(backup_dir.join("kite.sqlite").is_file());
+        assert!(backup_dir.join("agents").join(&po_id).join("learned.json").is_file());
+
+        // 1) All 200 ODD entries purged, prompt entry & dismissed keys preserved
+        assert_eq!(apply_report.odd_entries_purged, 200);
+        let after_purge_learned: LearnedStoreFile =
+            serde_json::from_str(&fs::read_to_string(agent_dir.join("learned.json")).unwrap())
+                .unwrap();
+        assert_eq!(after_purge_learned.entries.len(), 1);
+        assert_eq!(after_purge_learned.entries[0].id, "prompt-keep-1");
+        assert_eq!(
+            after_purge_learned.dismissed_keys,
+            vec!["keep-dismissed".to_string()]
+        );
+
+        // 2) Untouched legacy bundled skill upgraded + flat removed + origin="template" + skill_ledger entry
+        assert!(!skills_dir.join("product-roadmap-steward.md").exists());
+        assert!(skills_dir.join("product-roadmap-steward").join("SKILL.md").is_file());
+        assert!(skills_dir.join("proactive-workspace-pulse").join("SKILL.md").is_file());
+        let upgraded_meta = read_skills_meta(&agent_dir);
+        let steward_meta = upgraded_meta.get("product-roadmap-steward").unwrap();
+        assert_eq!(steward_meta.origin, "template");
+        assert_eq!(steward_meta.template_version, Some(2));
+        assert!(steward_meta.baseline_sha256.is_some());
+        let ledger =
+            kite_ctx::list_skill_ledger(&skills_dir, Some("product-roadmap-steward"), 5).unwrap();
+        assert!(!ledger.is_empty());
+        assert_eq!(ledger[0].op, "upgrade");
+
+        // 3) Locked/customized skill was NOT overwritten on disk
+        let custom_spec_writer =
+            fs::read_to_string(skills_dir.join("odd-spec-writer").join("SKILL.md")).unwrap();
+        assert!(custom_spec_writer.contains("Keep my rules."));
+
+        // 4) Brief had only trailing ## Autonomy -> auto-cleaned to tpl.brief
+        {
+            let alist = agents().lock().unwrap();
+            let po = alist.iter().find(|a| a.id == po_id).unwrap();
+            assert_eq!(po.brief, po_tpl.brief);
+        }
+
+        // 5) Safe additive policies ("memory", "routine") added without weakening existing policies
+        let post_cfg = load_agent_autonomy_config(&po_id);
+        assert_eq!(post_cfg.tool_policies.get("memory").map(String::as_str), Some("allow"));
+        assert_eq!(post_cfg.tool_policies.get("routine").map(String::as_str), Some("allow"));
+        assert_eq!(post_cfg.tool_policies.get("ctx").map(String::as_str), Some("allow"));
+
+        // 6) Customized SOUL.md, locked skill, routine prompt diff, and Doctor config fixes staged
+        let pending = list_pending_writes_at(&mind_root, &po_id, Some("pending")).unwrap();
+        assert!(pending.iter().any(|p| p.target_kind == "soul" && p.origin == "template_upgrade"));
+        assert!(pending.iter().any(|p| p.target_kind == "skill" && p.target_id == "odd-spec-writer" && p.origin == "template_upgrade"));
+        assert!(pending.iter().any(|p| p.target_kind == "routine" && p.target_id == po_routine_id && p.origin == "template_upgrade"));
+        assert!(pending.iter().any(|p| p.target_kind == "config" && p.target_id == "knowledgePacks" && p.origin == "agent_doctor"));
+        assert!(pending.iter().any(|p| p.target_kind == "config" && p.target_id == "toolPolicies" && p.origin == "agent_doctor"));
+        // SOUL.md preserved untouched on disk while staged
+        assert_eq!(fs::read_to_string(agent_dir.join("SOUL.md")).unwrap(), custom_soul);
+
+        // 7) AGENTS.md recompiled to progressive skill disclosure & provenance updated
+        let compiled_agents = fs::read_to_string(agent_dir.join("AGENTS.md")).unwrap();
+        assert!(compiled_agents.contains("## Available Skills (Progressive Disclosure)"));
+        assert!(compiled_agents.contains("kite_skill"));
+        let updated_prov = get_agent_provenance(&po_id);
+        assert_eq!(updated_prov.template_id.as_deref(), Some("product-owner"));
+        assert_eq!(updated_prov.template_version, Some(5));
+        assert_eq!(updated_prov.reconciled_contract_version, Some(AGENT_CONTRACT_VERSION));
+
+        // 8) Routine missedRunPolicy backfilled
+        {
+            let rlist = routines().lock().unwrap();
+            let po_r = rlist.iter().find(|r| r["id"] == po_routine_id).unwrap();
+            assert_eq!(po_r["missedRunPolicy"], json!("skip"));
+            assert!(!rlist.iter().any(|r| r["id"] == orphan_routine_id));
+        }
+
+        // 9) Orphans cleaned & app_state updated
+        assert!(apply_report.orphans_cleaned >= 3);
+        assert!(!mind_root.join(&orphan_dir_id).exists());
+        assert!(!mind_root.join(WORKSPACE_LEARNING_DIR).exists());
+        assert_eq!(
+            app_state_get(APP_STATE_RECONCILED_CONTRACT_KEY).as_deref(),
+            Some(AGENT_CONTRACT_VERSION.to_string().as_str())
+        );
+        assert_eq!(
+            app_state_get(APP_STATE_RECONCILED_APP_VERSION_KEY).as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+
+        // === Phase 3: Idempotent Immediate Re-Run ===
+        let pending_count_before_rerun = pending.len();
+        let rerun_report = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: None,
+                cleanup_orphans: true,
+                fix_doctor_issues: true,
+                create_backup: true,
+            },
+        )
+        .expect("idempotent rerun succeeds");
+
+        assert_eq!(rerun_report.odd_entries_purged, 0);
+        assert_eq!(rerun_report.auto_applied_count, 0);
+        assert_eq!(rerun_report.orphans_found, 0);
+        assert_eq!(rerun_report.orphans_cleaned, 0);
+        assert!(rerun_report.backup_path.is_none());
+        let pending_after_rerun =
+            list_pending_writes_at(&mind_root, &po_id, Some("pending")).unwrap();
+        assert_eq!(pending_after_rerun.len(), pending_count_before_rerun);
+
+        // === Phase 4: Approving Doctor Config Fixes Clears Doctor Findings ===
+        for item in &pending_after_rerun {
+            if item.target_kind == "config" {
+                approve_pending_write_at(&mind_root, &po_id, &item.id).unwrap();
+            }
+        }
+        let post_approve = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: true,
+                agent_id: Some(po_id.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .unwrap();
+        assert!(!post_approve
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "knowledge_pack_root_mismatch" || f.code == "brief_policy_contradiction"));
+        let final_cfg = load_agent_autonomy_config(&po_id);
+        assert_eq!(final_cfg.tool_policies.get("shell").map(String::as_str), Some("deny"));
+        assert_eq!(
+            final_cfg.tool_policies.get("filesystem_write").map(String::as_str),
+            Some("ask")
+        );
+        assert_eq!(
+            normalize_comparable_path(&final_cfg.knowledge_packs[0].root_path),
+            normalize_comparable_path(&ws_right.to_string_lossy())
+        );
+
+        cleanup_test_state(
+            &[po_id],
+            &[po_routine_id, orphan_routine_id],
+            Some(&ws_id),
+            &[&base],
+        );
+    }
+
+    #[test]
+    fn reconcile_auto_upgrades_unmodified_soul_and_stages_customized_brief() {
+        let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        crate::persist::initial_state();
+
+        let base = std::env::temp_dir().join(format!("kite-reconcile-3way-{}", Uuid::new_v4()));
+        let app_data_dir = base.join("appdata");
+        let mind_root = app_data_dir.join("agents");
+        fs::create_dir_all(&mind_root).unwrap();
+
+        let aid = Uuid::new_v4().to_string();
+        let ship_tpl = find_agent_template("ship-guard").unwrap();
+        let custom_brief = "## Custom Ship Brief\nKeep my custom verification checklist.\n";
+        let old_soul = "# Soul & Operating Posture\n\nOld ship guard v1 soul.\n";
+        let old_soul_sha = sha256_hex(old_soul.as_bytes());
+
+        agents().lock().unwrap().push(AgentProfile {
+            id: aid.clone(),
+            name: "Custom Ship Guard".to_string(),
+            engine: "antigravity".to_string(),
+            purpose: custom_brief.to_string(),
+            brief: custom_brief.to_string(),
+            avatar: None,
+            created_at_unix_ms: 1_700_000_000_000,
+            pinned: false,
+            order: 11,
+            memory_budget: Some(2800),
+            reflection_mode: Some("auto".to_string()),
+            allow_agent_scheduling: Some(true),
+            allow_agent_messaging: Some(true),
+            default_mode: Some("fullAccess".to_string()),
+            default_plan: None,
+            default_model: None,
+            default_provider_options: vec![],
+            place_display_names: vec![],
+            disabled_plugin_ids: vec![],
+            proactive_posture: Some("proactive".to_string()),
+        });
+        set_agent_provenance(
+            &aid,
+            &AgentProvenance {
+                template_id: Some("ship-guard".to_string()),
+                template_version: Some(1),
+                reconciled_contract_version: Some(1),
+            },
+        )
+        .unwrap();
+
+        fs::create_dir_all(mind_root.join(&aid)).unwrap();
+        fs::write(soul_path(&mind_root, &aid), old_soul).unwrap();
+        set_mind_baseline_hash_at(&mind_root, &aid, "SOUL.md", &old_soul_sha).unwrap();
+
+        let report = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: Some(aid.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: true,
+            },
+        )
+        .unwrap();
+
+        assert!(report
+            .actions
+            .iter()
+            .any(|a| a.lane == "auto_applied" && a.target_kind == "soul"));
+        assert!(report
+            .actions
+            .iter()
+            .any(|a| a.lane == "staged" && a.target_kind == "brief"));
+
+        let upgraded_soul = fs::read_to_string(soul_path(&mind_root, &aid)).unwrap();
+        assert_eq!(
+            upgraded_soul,
+            format!("# Soul & Operating Posture\n\n{}\n", ship_tpl.soul_template.trim())
+        );
+
+        {
+            let alist = agents().lock().unwrap();
+            let ag = alist.iter().find(|a| a.id == aid).unwrap();
+            assert_eq!(ag.brief, custom_brief);
+        }
+
+        let pending = list_pending_writes_at(&mind_root, &aid, Some("pending")).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].target_kind, "brief");
+        assert_eq!(pending[0].origin, "template_upgrade");
+
+        cleanup_test_state(&[aid], &[], None, &[&base]);
+    }
+
+    #[test]
+    fn ipc_commands_parse_optional_wrapped_and_flat_requests_and_startup_hook_is_idempotent() {
+        let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        crate::persist::initial_state();
+
+        let dry_none = inspect_agent_reconciliation(None).expect("inspect None works");
+        assert_eq!(dry_none["dryRun"], json!(true));
+        assert_eq!(dry_none["contractVersion"], json!(AGENT_CONTRACT_VERSION));
+        assert!(dry_none["backupPath"].is_null());
+
+        let dry_wrapped = inspect_agent_reconciliation(Some(json!({
+            "request": {
+                "agentId": "c3333333-3333-4333-8333-333333333333",
+                "cleanupOrphans": false
+            }
+        })))
+        .expect("inspect wrapped works");
+        assert_eq!(dry_wrapped["dryRun"], json!(true));
+        assert_eq!(dry_wrapped["agentsChecked"], json!(1));
+
+        let run_dry = run_agent_reconciliation(Some(json!({
+            "dryRun": true,
+            "agentId": "c3333333-3333-4333-8333-333333333333"
+        })))
+        .expect("run with dryRun=true works");
+        assert_eq!(run_dry["dryRun"], json!(true));
+        assert_eq!(run_dry["agentsChecked"], json!(1));
+
+        reconcile_on_startup_if_needed();
+        assert_eq!(
+            app_state_get(APP_STATE_RECONCILED_CONTRACT_KEY).as_deref(),
+            Some(AGENT_CONTRACT_VERSION.to_string().as_str())
+        );
+        assert_eq!(
+            app_state_get(APP_STATE_RECONCILED_APP_VERSION_KEY).as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        // Second call hits fast-path and stays clean
+        reconcile_on_startup_if_needed();
+    }
+
+    #[test]
+    #[ignore = "Opt-in simulation against an isolated temporary snapshot copy of AppData"]
+    fn simulate_reconcile_on_isolated_snapshot_dir() {
+        let Some(sim_env) = std::env::var_os("KITE_SIM_SNAPSHOT_APPDATA") else {
+            return;
+        };
+        let appdata_env = std::env::var_os("APPDATA")
+            .expect("APPDATA must point to an isolated temp directory");
+        let appdata_path = PathBuf::from(&appdata_env);
+        assert_eq!(appdata_path, PathBuf::from(&sim_env));
+
+        let app_data_dir = crate::persist::roaming_app_dir();
+        let temp_root = std::env::temp_dir();
+        let norm_dir = normalize_comparable_path(&app_data_dir.to_string_lossy());
+        let norm_temp = normalize_comparable_path(&temp_root.to_string_lossy());
+        assert!(
+            norm_dir.starts_with(&norm_temp),
+            "Refusing simulation outside temp dir: {norm_dir}"
+        );
+
+        let mind_root = crate::agent_mind::agents_root();
+        crate::persist::initial_state();
+
+        let agents_before: Vec<(String, String, u64)> = {
+            let list = agents().lock().unwrap();
+            list.iter()
+                .map(|a| {
+                    let sz = fs::metadata(mind_root.join(&a.id).join("AGENTS.md"))
+                        .map(|m| m.len())
+                        .unwrap_or(0);
+                    (a.id.clone(), a.name.clone(), sz)
+                })
+                .collect()
+        };
+
+        let dry = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: true,
+                agent_id: None,
+                cleanup_orphans: true,
+                fix_doctor_issues: true,
+                create_backup: true,
+            },
+        )
+        .expect("dry-run reconciliation succeeds on isolated snapshot");
+        assert_eq!(dry.agents_checked, agents_before.len());
+        assert!(dry.backup_path.is_none());
+
+        let applied = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: None,
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: true,
+            },
+        )
+        .expect("apply reconciliation succeeds on isolated snapshot");
+        assert!(applied.backup_path.is_some());
+
+        let agents_after: Vec<(String, String, u64)> = agents_before
+            .iter()
+            .map(|(id, name, before_sz)| {
+                let after_sz = fs::metadata(mind_root.join(id).join("AGENTS.md"))
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                (name.clone(), format!("{before_sz}B"), after_sz)
+            })
+            .collect();
+
+        let second = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: None,
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: true,
+            },
+        )
+        .expect("second apply is idempotent");
+        assert_eq!(second.odd_entries_purged, 0);
+
+        println!(
+            "SIM_DRY_REPORT={}",
+            serde_json::to_string(&dry).unwrap_or_default()
+        );
+        println!(
+            "SIM_APPLIED_REPORT={}",
+            serde_json::to_string(&applied).unwrap_or_default()
+        );
+        println!("SIM_AGENTS_MD_SIZES={agents_after:?}");
+    }
+
+    #[test]
+    fn reconcile_auto_heals_template_packs_and_routines_while_staging_custom() {
+        let suffix = Uuid::new_v4().simple().to_string();
+        let temp_root = std::env::temp_dir().join(format!("kite-reconcile-ws-{suffix}"));
+        let app_data_dir = temp_root.join("appdata");
+        let mind_root = app_data_dir.join("agents");
+        let ws_old_dir = temp_root.join("old-repo");
+        let ws_new_dir = temp_root.join("new-repo");
+        fs::create_dir_all(&mind_root).unwrap();
+        fs::create_dir_all(&ws_old_dir).unwrap();
+        fs::create_dir_all(&ws_new_dir).unwrap();
+        fs::write(ws_old_dir.join("README.md"), "# Old").unwrap();
+        fs::write(ws_new_dir.join("README.md"), "# New").unwrap();
+
+        let ws_old_id = format!("ws-rec-old-{suffix}");
+        let ws_new_id = format!("ws-rec-new-{suffix}");
+        {
+            let mut wss = workspaces().lock().unwrap();
+            wss.push(Workspace {
+                id: ws_old_id.clone(),
+                display_name: format!("Rec Old {suffix}"),
+                created_at_unix_ms: 1,
+                last_opened_at_unix_ms: 1,
+                pinned: false,
+                available: true,
+            });
+            wss.push(Workspace {
+                id: ws_new_id.clone(),
+                display_name: format!("Rec New {suffix}"),
+                created_at_unix_ms: 2,
+                last_opened_at_unix_ms: 2,
+                pinned: false,
+                available: true,
+            });
+            let mut ps = paths().lock().unwrap();
+            ps.insert(ws_old_id.clone(), plain_display_path(&ws_old_dir));
+            ps.insert(ws_new_id.clone(), plain_display_path(&ws_new_dir));
+        }
+
+        let aid = Uuid::new_v4().to_string();
+        let tpl = find_agent_template("evolution-architect").unwrap();
+        let new_ws_display = plain_display_path(&ws_new_dir);
+        let old_ws_display = plain_display_path(&ws_old_dir);
+        agents().lock().unwrap().push(AgentProfile {
+            id: aid.clone(),
+            name: tpl.name.to_string(),
+            engine: "claude-code".to_string(),
+            purpose: tpl.summary.to_string(),
+            brief: tpl.brief.to_string(),
+            avatar: None,
+            created_at_unix_ms: 1,
+            pinned: false,
+            order: 1,
+            memory_budget: None,
+            reflection_mode: None,
+            allow_agent_scheduling: Some(true),
+            allow_agent_messaging: None,
+            default_mode: Some("supervised".to_string()),
+            default_plan: None,
+            default_model: None,
+            default_provider_options: Vec::new(),
+            place_display_names: vec![new_ws_display.clone()],
+            disabled_plugin_ids: Vec::new(),
+            proactive_posture: Some("proactive".to_string()),
+        });
+        set_agent_provenance(
+            &aid,
+            &AgentProvenance {
+                template_id: Some(tpl.id.to_string()),
+                template_version: Some(tpl.version),
+                reconciled_contract_version: Some(2),
+            },
+        )
+        .unwrap();
+
+        let cfg = AgentAutonomyConfig {
+            knowledge_packs: vec![
+                KnowledgePackConfig {
+                    id: "kp-evolution-architect-workspace".to_string(),
+                    name: "Workspace Overview".to_string(),
+                    root_path: old_ws_display.clone(),
+                    globs: vec!["*.md".to_string()],
+                    enabled: true,
+                },
+                KnowledgePackConfig {
+                    id: "kp-custom-notes".to_string(),
+                    name: "Custom Notes".to_string(),
+                    root_path: old_ws_display.clone(),
+                    globs: vec!["*.md".to_string()],
+                    enabled: true,
+                },
+            ],
+            ..AgentAutonomyConfig::default()
+        };
+        save_agent_autonomy_config(&aid, &cfg).unwrap();
+
+        let tpl_routine_id = format!("rt-tpl-{suffix}");
+        let custom_routine_id = format!("rt-cust-{suffix}");
+        {
+            let mut rlist = routines().lock().unwrap();
+            rlist.push(json!({
+                "id": tpl_routine_id,
+                "agentId": aid,
+                "workspaceId": ws_old_id,
+                "name": "Template Routine",
+                "prompt": "Scout workspace",
+                "cadence": { "kind": "interval", "seconds": 900 },
+                "missedRunPolicy": "skip",
+                "author": "template",
+                "templateRoutineId": "evolution-architect-charter-scout",
+                "enabled": true
+            }));
+            rlist.push(json!({
+                "id": custom_routine_id,
+                "agentId": aid,
+                "workspaceId": ws_old_id,
+                "name": "Custom Routine",
+                "prompt": "Check custom",
+                "cadence": { "kind": "interval", "seconds": 900 },
+                "missedRunPolicy": "skip",
+                "author": "user",
+                "enabled": true
+            }));
+        }
+
+        let report = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: Some(aid.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: true,
+            },
+        )
+        .expect("targeted v3 reconcile succeeds");
+        assert!(report.auto_applied_count >= 2);
+        assert!(report
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "knowledge_pack_root_mismatch"));
+        assert!(report
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "routine_workspace_mismatch"));
+
+        let post_cfg = load_agent_autonomy_config(&aid);
+        assert_eq!(
+            normalize_comparable_path(&post_cfg.knowledge_packs[0].root_path),
+            normalize_comparable_path(&new_ws_display)
+        );
+        assert_eq!(
+            normalize_comparable_path(&post_cfg.knowledge_packs[1].root_path),
+            normalize_comparable_path(&old_ws_display)
+        );
+
+        let tpl_ws = routines()
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == tpl_routine_id)
+            .and_then(|r| r["workspaceId"].as_str().map(ToString::to_string));
+        assert_eq!(tpl_ws, Some(ws_new_id.clone()));
+
+        let custom_ws_before = routines()
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == custom_routine_id)
+            .and_then(|r| r["workspaceId"].as_str().map(ToString::to_string));
+        assert_eq!(custom_ws_before, Some(ws_old_id.clone()));
+
+        let pending = list_pending_writes_at(&mind_root, &aid, Some("pending")).unwrap();
+        let custom_rt_pw = pending
+            .iter()
+            .find(|p| {
+                p.target_kind == "routine"
+                    && p.target_id == custom_routine_id
+                    && p.origin == "agent_doctor"
+            })
+            .expect("custom routine mismatch should stage pending write");
+        assert!(pending.iter().any(|p| {
+            p.target_kind == "config"
+                && p.target_id == "knowledgePacks"
+                && p.origin == "agent_doctor"
+        }));
+
+        crate::agent_mind::pending_writes::approve_pending_write_at(
+            &mind_root,
+            &aid,
+            &custom_rt_pw.id,
+        )
+        .unwrap();
+        let custom_ws_after = routines()
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == custom_routine_id)
+            .and_then(|r| r["workspaceId"].as_str().map(ToString::to_string));
+        assert_eq!(custom_ws_after, Some(ws_new_id.clone()));
+
+        // Second run is idempotent for already auto-healed template pack and routine.
+        let rerun = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: Some(aid.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(rerun.auto_applied_count, 0);
+
+        routines()
+            .lock()
+            .unwrap()
+            .retain(|r| r["id"] != tpl_routine_id && r["id"] != custom_routine_id);
+        agents().lock().unwrap().retain(|a| a.id != aid);
+        workspaces()
+            .lock()
+            .unwrap()
+            .retain(|w| w.id != ws_old_id && w.id != ws_new_id);
+        let mut ps = paths().lock().unwrap();
+        ps.remove(&ws_old_id);
+        ps.remove(&ws_new_id);
+        drop(ps);
+        let _ = fs::remove_dir_all(&temp_root);
+        let _ = fs::remove_dir_all(crate::agent_mind::agents_root().join(&aid));
+    }
+
+    #[test]
+    fn agent_contract_v5_and_tool_prune_doctor_rules_dry_run_and_apply() {
+        assert_eq!(AGENT_CONTRACT_VERSION, 5);
+
+        let temp_root = std::env::temp_dir().join(format!("kite-doctor-s9-{}", Uuid::new_v4()));
+        let ws_root = temp_root.join("repo");
+        fs::create_dir_all(ws_root.join(".codex")).unwrap();
+        fs::create_dir_all(ws_root.join(".claude")).unwrap();
+
+        // Initialize git repo and track `.codex/config.toml` with a `# kite-tool-prune:` tag.
+        let init = crate::hidden_exec::hidden_command("git")
+            .args(["init"])
+            .current_dir(&ws_root)
+            .output()
+            .expect("git init");
+        assert!(init.status.success());
+        let codex_cfg = ws_root.join(".codex").join("config.toml");
+        fs::write(
+            &codex_cfg,
+            "[features] # kite-tool-prune:section\ncollaboration = false # kite-tool-prune:collaboration\n",
+        )
+        .unwrap();
+        let add = crate::hidden_exec::hidden_command("git")
+            .args(["add", ".codex/config.toml"])
+            .current_dir(&ws_root)
+            .output()
+            .expect("git add");
+        assert!(add.status.success());
+
+        // Write `.claude/settings.local.json` with protected `read_file` present, but `orphaned_mcp_tool` absent.
+        let claude_cfg = ws_root.join(".claude").join("settings.local.json");
+        fs::write(
+            &claude_cfg,
+            r#"{"permissions":{"deny":["read_file","UserCustomRule"]}}"#,
+        )
+        .unwrap();
+
+        let store = kite_ctx::ContextStore::open(temp_root.join("ctx.db")).unwrap();
+        let prune_store = kite_ctx::tool_prune::ToolPruneStore::new(store.clone());
+        let repo_key = kite_ctx::economy_config::derive_canonical_repo_key(&ws_root);
+        let now_secs = kite_ctx::now_unix_secs();
+
+        prune_store
+            .mark_applied(
+                &repo_key,
+                "claude",
+                "default",
+                ".claude/settings.local.json",
+                "read_file",
+                now_secs,
+            )
+            .unwrap();
+        prune_store
+            .mark_applied(
+                &repo_key,
+                "claude",
+                "default",
+                ".claude/settings.local.json",
+                "orphaned_mcp_tool",
+                now_secs,
+            )
+            .unwrap();
+
+        let make_report = |dry_run: bool| ReconcileReport {
+            contract_version: AGENT_CONTRACT_VERSION,
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            dry_run,
+            backup_path: None,
+            agents_checked: 0,
+            auto_applied_count: 0,
+            staged_count: 0,
+            odd_entries_purged: 0,
+            orphans_found: 0,
+            orphans_cleaned: 0,
+            actions: Vec::new(),
+            doctor_findings: Vec::new(),
+        };
+
+        // 1. Dry-run detects all 3 findings without mutating SQLite or disk.
+        let mut dry_report = make_report(true);
+        let dry_opts = ReconcileOptions {
+            dry_run: true,
+            fix_doctor_issues: true,
+            ..ReconcileOptions::default()
+        };
+        reconcile_tool_prune_doctor(
+            std::slice::from_ref(&ws_root),
+            &store,
+            &dry_opts,
+            &mut dry_report,
+        )
+        .unwrap();
+        assert!(dry_report
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "tool_prune_tracked_codex_config" && !f.auto_fixable));
+        assert!(dry_report
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "tool_prune_protected_override" && f.auto_fixable));
+        assert!(dry_report
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "tool_prune_orphaned_host_entry" && f.auto_fixable));
+        assert_eq!(dry_report.auto_applied_count, 0);
+        assert_eq!(
+            prune_store
+                .list_applied(&repo_key, "claude", "default")
+                .unwrap()
+                .len(),
+            2
+        );
+
+        // 2. Apply mode restores protected `read_file` from host config + SQLite, and marks orphan `kept`.
+        let mut apply_report = make_report(false);
+        let apply_opts = ReconcileOptions {
+            dry_run: false,
+            fix_doctor_issues: true,
+            ..ReconcileOptions::default()
+        };
+        reconcile_tool_prune_doctor(
+            std::slice::from_ref(&ws_root),
+            &store,
+            &apply_opts,
+            &mut apply_report,
+        )
+        .unwrap();
+        assert_eq!(apply_report.auto_applied_count, 2);
+        assert!(prune_store
+            .list_applied(&repo_key, "claude", "default")
+            .unwrap()
+            .is_empty());
+        let kept = prune_store
+            .list_kept(&repo_key, "claude", "default")
+            .unwrap();
+        assert!(kept.iter().any(|r| r.item_name == "read_file"));
+        assert!(kept.iter().any(|r| r.item_name == "orphaned_mcp_tool"));
+
+        let claude_after = fs::read_to_string(&claude_cfg).unwrap();
+        assert!(!claude_after.contains("read_file"));
+        assert!(claude_after.contains("UserCustomRule"));
+
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+}

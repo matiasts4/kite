@@ -1,8 +1,29 @@
+use std::collections::BTreeMap;
+
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
 use crate::store::{now_unix_secs, ContextStore};
+
+/// Mechanism overhead category for internal `kite-ctx` LLM/control invocations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MechanismOverheadKind {
+    Proposer,
+    LoopJudge,
+    NudgeWriter,
+}
+
+impl MechanismOverheadKind {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Proposer => "proposer",
+            Self::LoopJudge => "loop_judge",
+            Self::NudgeWriter => "nudge_writer",
+        }
+    }
+}
 
 /// Input record captured whenever `kite-ctx` compresses, deduplicates, or reuses context.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,6 +58,16 @@ pub struct TotalsSummary {
     pub ccr_retrieved_tokens: usize,
     #[serde(default)]
     pub ccr_retrieve_calls: usize,
+    #[serde(default)]
+    pub effective_tokens: f64,
+    #[serde(default)]
+    pub mechanism_overhead_tokens: usize,
+    #[serde(default)]
+    pub mechanism_overhead_frac: f64,
+    #[serde(default)]
+    pub fallback_priced_sessions: usize,
+    #[serde(default)]
+    pub overhead_by_kind: BTreeMap<String, usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -168,6 +199,54 @@ impl SavingsLedger {
         Ok(())
     }
 
+    /// Record mechanism overhead (e.g. proposer, loop judge, nudge writer) so net savings stay honest.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_mechanism_overhead(
+        &self,
+        session_id: &str,
+        agent: &str,
+        provider: &str,
+        model: &str,
+        kind: MechanismOverheadKind,
+        effective_tokens: f64,
+        raw_tokens: usize,
+        overhead_ms: u64,
+    ) -> Result<()> {
+        let now = now_unix_secs();
+        let kind_str = kind.as_str();
+        let command_or_tool = format!("overhead:{kind_str}");
+        let safe_effective = if effective_tokens.is_finite() && effective_tokens >= 0.0 {
+            effective_tokens
+        } else {
+            0.0
+        };
+        self.store.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO ledger_events (
+                    session_id, agent, provider, model, category, command_or_tool,
+                    raw_tokens, compressed_tokens, tokens_saved, cache_hit, overhead_ms,
+                    effective_tokens, overhead_kind, created_at
+                ) VALUES (?1, ?2, ?3, ?4, 'overhead', ?5, ?6, ?7, 0, 0, ?8, ?9, ?10, ?11)",
+                params![
+                    session_id,
+                    agent,
+                    provider,
+                    model,
+                    command_or_tool,
+                    raw_tokens as i64,
+                    raw_tokens as i64,
+                    overhead_ms as i64,
+                    safe_effective,
+                    kind_str,
+                    now
+                ],
+            )?;
+            Ok(())
+        })?;
+        self.store.notify_savings_recorded();
+        Ok(())
+    }
+
     pub fn reset(&self) -> Result<()> {
         self.store.with_conn(|conn| {
             conn.execute("DELETE FROM ledger_events", [])?;
@@ -205,7 +284,7 @@ impl SavingsLedger {
             let features = query_features(conn)?;
 
             let mut spark_stmt = conn.prepare(
-                "SELECT CASE WHEN category = 'ccr' THEN 0 ELSE tokens_saved END
+                "SELECT CASE WHEN category IN ('ccr', 'overhead') THEN 0 ELSE tokens_saved END
                  FROM ledger_events ORDER BY id DESC LIMIT 24",
             )?;
             let mut spark_rows = spark_stmt.query([])?;
@@ -264,7 +343,7 @@ impl SavingsLedger {
             let window_start = now - (30 * 86_400);
             let gross_30d: usize = conn
                 .query_row(
-                    "SELECT COALESCE(SUM(CASE WHEN category != 'ccr' THEN tokens_saved ELSE 0 END), 0)
+                    "SELECT COALESCE(SUM(CASE WHEN category NOT IN ('ccr', 'overhead') THEN tokens_saved ELSE 0 END), 0)
                      FROM ledger_events WHERE created_at >= ?1",
                     params![window_start],
                     |r| r.get::<_, i64>(0),
@@ -280,7 +359,16 @@ impl SavingsLedger {
                 )
                 .unwrap_or(0)
                 .max(0) as usize;
-            let saved_tokens_30d = gross_30d.saturating_sub(ccr_cost_30d);
+            let overhead_cost_30d: usize = conn
+                .query_row(
+                    "SELECT COALESCE(SUM(CASE WHEN category = 'overhead' THEN CAST(ROUND(COALESCE(effective_tokens, CAST(raw_tokens AS REAL))) AS INTEGER) ELSE 0 END), 0)
+                     FROM ledger_events WHERE created_at >= ?1",
+                    params![window_start],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                .max(0) as usize;
+            let saved_tokens_30d = gross_30d.saturating_sub(ccr_cost_30d + overhead_cost_30d);
 
             // Approximate monthly token quota capacity benchmarks per tier (in tokens).
             let quota_preservation = QuotaPreservation {
@@ -341,6 +429,11 @@ fn empty_totals() -> TotalsSummary {
         gross_tokens_saved: 0,
         ccr_retrieved_tokens: 0,
         ccr_retrieve_calls: 0,
+        effective_tokens: 0.0,
+        mechanism_overhead_tokens: 0,
+        mechanism_overhead_frac: 0.0,
+        fallback_priced_sessions: 0,
+        overhead_by_kind: BTreeMap::new(),
     }
 }
 
@@ -353,26 +446,30 @@ fn query_totals(conn: &rusqlite::Connection, session_id: Option<&str>) -> Result
         Some(sid) => (
             "SELECT
                 COUNT(*),
-                COALESCE(SUM(CASE WHEN category != 'ccr' THEN 1 ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN category != 'ccr' THEN raw_tokens ELSE 0 END), 0),
-                COALESCE(SUM(compressed_tokens), 0),
-                COALESCE(SUM(CASE WHEN category != 'ccr' THEN tokens_saved ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN category != 'ccr' AND cache_hit != 0 THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN category NOT IN ('ccr', 'overhead') THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN category NOT IN ('ccr', 'overhead') THEN raw_tokens ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN category != 'overhead' THEN compressed_tokens ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN category NOT IN ('ccr', 'overhead') THEN tokens_saved ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN category NOT IN ('ccr', 'overhead') AND cache_hit != 0 THEN 1 ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN category = 'ccr' THEN 1 ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN category = 'ccr' THEN compressed_tokens ELSE 0 END), 0)
+                COALESCE(SUM(CASE WHEN category = 'ccr' THEN compressed_tokens ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN category = 'overhead' THEN COALESCE(effective_tokens, CAST(raw_tokens AS REAL)) ELSE 0.0 END), 0.0),
+                COALESCE(SUM(COALESCE(effective_tokens, 0.0)), 0.0)
              FROM ledger_events WHERE session_id = ?1",
             Some(sid),
         ),
         None => (
             "SELECT
                 COUNT(*),
-                COALESCE(SUM(CASE WHEN category != 'ccr' THEN 1 ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN category != 'ccr' THEN raw_tokens ELSE 0 END), 0),
-                COALESCE(SUM(compressed_tokens), 0),
-                COALESCE(SUM(CASE WHEN category != 'ccr' THEN tokens_saved ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN category != 'ccr' AND cache_hit != 0 THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN category NOT IN ('ccr', 'overhead') THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN category NOT IN ('ccr', 'overhead') THEN raw_tokens ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN category != 'overhead' THEN compressed_tokens ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN category NOT IN ('ccr', 'overhead') THEN tokens_saved ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN category NOT IN ('ccr', 'overhead') AND cache_hit != 0 THEN 1 ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN category = 'ccr' THEN 1 ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN category = 'ccr' THEN compressed_tokens ELSE 0 END), 0)
+                COALESCE(SUM(CASE WHEN category = 'ccr' THEN compressed_tokens ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN category = 'overhead' THEN COALESCE(effective_tokens, CAST(raw_tokens AS REAL)) ELSE 0.0 END), 0.0),
+                COALESCE(SUM(COALESCE(effective_tokens, 0.0)), 0.0)
              FROM ledger_events",
             None,
         ),
@@ -388,6 +485,8 @@ fn query_totals(conn: &rusqlite::Connection, session_id: Option<&str>) -> Result
             r.get::<_, i64>(5)?.max(0) as usize,
             r.get::<_, i64>(6)?.max(0) as usize,
             r.get::<_, i64>(7)?.max(0) as usize,
+            r.get::<_, f64>(8)?.max(0.0).round() as usize,
+            r.get::<_, f64>(9)?.max(0.0),
         ))
     };
 
@@ -400,23 +499,87 @@ fn query_totals(conn: &rusqlite::Connection, session_id: Option<&str>) -> Result
         cache_hits,
         ccr_retrieve_calls,
         ccr_retrieved_tokens,
+        mechanism_overhead_tokens,
+        ledger_effective_tokens,
     ) = match param_val {
         Some(sid) => conn.query_row(sql, params![sid], row_mapper)?,
         None => conn.query_row(sql, [], row_mapper)?,
     };
 
-    let tokens_saved = gross_tokens_saved.saturating_sub(ccr_retrieved_tokens);
+    let (folded_effective_tokens, fallback_priced_sessions): (f64, usize) = match param_val {
+        Some(sid) => conn
+            .query_row(
+                "SELECT
+                    COALESCE(SUM(COALESCE(effective_tokens, 0.0)), 0.0),
+                    COALESCE(SUM(CASE WHEN priced_by = 'fallback' THEN 1 ELSE 0 END), 0)
+                 FROM folded_sessions WHERE session_id = ?1",
+                params![sid],
+                |r| Ok((r.get::<_, f64>(0)?.max(0.0), r.get::<_, i64>(1)?.max(0) as usize)),
+            )
+            .unwrap_or((0.0, 0)),
+        None => conn
+            .query_row(
+                "SELECT
+                    COALESCE(SUM(COALESCE(effective_tokens, 0.0)), 0.0),
+                    COALESCE(SUM(CASE WHEN priced_by = 'fallback' THEN 1 ELSE 0 END), 0)
+                 FROM folded_sessions",
+                [],
+                |r| Ok((r.get::<_, f64>(0)?.max(0.0), r.get::<_, i64>(1)?.max(0) as usize)),
+            )
+            .unwrap_or((0.0, 0)),
+    };
 
-    // Estimate net USD per model cleanly (gross savings minus CCR retrieval cost).
+    let mut overhead_by_kind: BTreeMap<String, usize> = BTreeMap::new();
+    let kind_sql = if session_id.is_some() {
+        "SELECT COALESCE(overhead_kind, 'unknown'),
+                COALESCE(SUM(COALESCE(effective_tokens, CAST(raw_tokens AS REAL))), 0.0)
+         FROM ledger_events
+         WHERE category = 'overhead' AND session_id = ?1
+         GROUP BY COALESCE(overhead_kind, 'unknown')"
+    } else {
+        "SELECT COALESCE(overhead_kind, 'unknown'),
+                COALESCE(SUM(COALESCE(effective_tokens, CAST(raw_tokens AS REAL))), 0.0)
+         FROM ledger_events
+         WHERE category = 'overhead'
+         GROUP BY COALESCE(overhead_kind, 'unknown')"
+    };
+    if let Ok(mut kind_stmt) = conn.prepare(kind_sql) {
+        let mut kind_rows = match param_val {
+            Some(sid) => kind_stmt.query(params![sid])?,
+            None => kind_stmt.query([])?,
+        };
+        while let Some(r) = kind_rows.next()? {
+            let kind: String = r.get(0)?;
+            let toks = r.get::<_, f64>(1)?.max(0.0).round() as usize;
+            if toks > 0 {
+                overhead_by_kind.insert(kind, toks);
+            }
+        }
+    }
+
+    let tokens_saved =
+        gross_tokens_saved.saturating_sub(ccr_retrieved_tokens + mechanism_overhead_tokens);
+    let effective_tokens = ledger_effective_tokens + folded_effective_tokens;
+    let mechanism_overhead_frac = if gross_tokens_saved > 0 {
+        mechanism_overhead_tokens as f64 / gross_tokens_saved as f64
+    } else if mechanism_overhead_tokens > 0 {
+        1.0
+    } else {
+        0.0
+    };
+
+    // Estimate net USD per model cleanly (gross savings minus CCR retrieval & mechanism overhead cost).
     let model_sql = if session_id.is_some() {
         "SELECT model,
-                COALESCE(SUM(CASE WHEN category != 'ccr' THEN tokens_saved ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN category = 'ccr' THEN compressed_tokens ELSE 0 END), 0)
+                COALESCE(SUM(CASE WHEN category NOT IN ('ccr', 'overhead') THEN tokens_saved ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN category = 'ccr' THEN compressed_tokens ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN category = 'overhead' THEN CAST(ROUND(COALESCE(effective_tokens, CAST(raw_tokens AS REAL))) AS INTEGER) ELSE 0 END), 0)
          FROM ledger_events WHERE session_id = ?1 GROUP BY model"
     } else {
         "SELECT model,
-                COALESCE(SUM(CASE WHEN category != 'ccr' THEN tokens_saved ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN category = 'ccr' THEN compressed_tokens ELSE 0 END), 0)
+                COALESCE(SUM(CASE WHEN category NOT IN ('ccr', 'overhead') THEN tokens_saved ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN category = 'ccr' THEN compressed_tokens ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN category = 'overhead' THEN CAST(ROUND(COALESCE(effective_tokens, CAST(raw_tokens AS REAL))) AS INTEGER) ELSE 0 END), 0)
          FROM ledger_events GROUP BY model"
     };
     let mut stmt = conn.prepare(model_sql)?;
@@ -430,7 +593,8 @@ fn query_totals(conn: &rusqlite::Connection, session_id: Option<&str>) -> Result
         let model: String = r.get(0)?;
         let gross: i64 = r.get(1)?;
         let ccr_cost: i64 = r.get(2)?;
-        let net = (gross - ccr_cost).max(0) as f64;
+        let overhead_cost: i64 = r.get(3)?;
+        let net = (gross - ccr_cost - overhead_cost).max(0) as f64;
         let (uncached_rate, weighted_rate) =
             crate::pricing::resolve_input_usd_rates_with_conn(conn, &model);
         usd += net * uncached_rate;
@@ -461,6 +625,11 @@ fn query_totals(conn: &rusqlite::Connection, session_id: Option<&str>) -> Result
         gross_tokens_saved,
         ccr_retrieved_tokens,
         ccr_retrieve_calls,
+        effective_tokens,
+        mechanism_overhead_tokens,
+        mechanism_overhead_frac,
+        fallback_priced_sessions,
+        overhead_by_kind,
     })
 }
 
@@ -692,10 +861,10 @@ fn query_features(conn: &rusqlite::Connection) -> Result<Vec<FeatureBreakdown>> 
         let cache_hit = r.get::<_, i64>(5)? > 0;
         let overhead_ms = r.get::<_, i64>(6)?.max(0) as u64;
 
-        let is_ccr = category == "ccr";
-        let effective_raw = if is_ccr { compressed } else { raw };
-        let effective_saved = if is_ccr { 0 } else { saved };
-        let effective_hit = !is_ccr && cache_hit;
+        let is_cost_only = category == "ccr" || category == "overhead";
+        let effective_raw = if is_cost_only { compressed } else { raw };
+        let effective_saved = if is_cost_only { 0 } else { saved };
+        let effective_hit = !is_cost_only && cache_hit;
 
         let feature = normalize_feature_name(&category, &command_or_tool);
         let entry = grouped.entry(feature).or_default();
@@ -948,5 +1117,103 @@ mod tests {
 
         engine.ledger().reset().unwrap();
         assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn records_mechanism_overhead_and_subtracts_from_net_savings() {
+        let store = ContextStore::open_in_memory().unwrap();
+        let ledger = SavingsLedger::new(store.clone());
+
+        ledger
+            .record(&LedgerEventInput {
+                session_id: "s-oh".to_string(),
+                agent: "Orion".to_string(),
+                provider: "anthropic".to_string(),
+                model: "claude-sonnet-5-5".to_string(),
+                category: "exec".to_string(),
+                command_or_tool: "cargo test".to_string(),
+                raw_tokens: 10_000,
+                compressed_tokens: 1_000,
+                cache_hit: false,
+                overhead_ms: 2,
+            })
+            .unwrap();
+
+        ledger
+            .record(&LedgerEventInput {
+                session_id: "s-oh".to_string(),
+                agent: "Orion".to_string(),
+                provider: "anthropic".to_string(),
+                model: "claude-sonnet-5-5".to_string(),
+                category: "ccr".to_string(),
+                command_or_tool: "ccr:retrieve".to_string(),
+                raw_tokens: 10_000,
+                compressed_tokens: 500,
+                cache_hit: false,
+                overhead_ms: 1,
+            })
+            .unwrap();
+
+        ledger
+            .record_mechanism_overhead(
+                "s-oh",
+                "Orion",
+                "anthropic",
+                "claude-haiku-4.5",
+                MechanismOverheadKind::Proposer,
+                1_200.0,
+                2_000,
+                15,
+            )
+            .unwrap();
+        ledger
+            .record_mechanism_overhead(
+                "s-oh",
+                "Orion",
+                "anthropic",
+                "claude-haiku-4.5",
+                MechanismOverheadKind::LoopJudge,
+                300.0,
+                500,
+                8,
+            )
+            .unwrap();
+        ledger
+            .record_mechanism_overhead(
+                "s-oh",
+                "Orion",
+                "anthropic",
+                "claude-haiku-4.5",
+                MechanismOverheadKind::NudgeWriter,
+                150.0,
+                200,
+                5,
+            )
+            .unwrap();
+
+        store
+            .with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO folded_sessions (
+                        session_id, host, repo_key, status, effective_tokens, priced_by, folded_at
+                    ) VALUES ('s-oh', 'claude', 'repo-1', 'folded', 5000.0, 'fallback', 100)",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let snap = ledger.snapshot(Some("s-oh")).unwrap();
+        assert_eq!(snap.session.gross_tokens_saved, 9_000);
+        assert_eq!(snap.session.ccr_retrieved_tokens, 500);
+        assert_eq!(snap.session.mechanism_overhead_tokens, 1_650);
+        assert_eq!(snap.session.tokens_saved, 6_850);
+        assert_eq!(snap.session.fallback_priced_sessions, 1);
+        assert!((snap.session.effective_tokens - 6_650.0).abs() < 1e-6);
+        assert!((snap.session.mechanism_overhead_frac - (1_650.0 / 9_000.0)).abs() < 1e-6);
+        assert_eq!(snap.session.overhead_by_kind.get("proposer"), Some(&1_200));
+        assert_eq!(snap.session.overhead_by_kind.get("loop_judge"), Some(&300));
+        assert_eq!(snap.session.overhead_by_kind.get("nudge_writer"), Some(&150));
+        assert_eq!(snap.quota_preservation.saved_tokens_30d, 6_850);
     }
 }

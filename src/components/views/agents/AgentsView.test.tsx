@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach, beforeAll } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AgentsView } from '../AgentsView';
 import { FALLBACK_AGENT_TEMPLATES } from './agentTemplatesCatalog';
@@ -989,5 +989,82 @@ describe('AgentsView (S4 workspace & places wiring)', () => {
     } finally {
       window.removeEventListener('kite:routines-changed', routinesChangedSpy);
     }
+  });
+
+  it('pins primary Argos at the top of the Agents roster with Primary badge and protects against unpin/delete (S1)', async () => {
+    const { AgentsEnvironmentHub } = await import('./AgentsEnvironmentHub');
+    const { AgentSettingsTab } = await import('./AgentSettingsTab');
+    const onTogglePinAgent = vi.fn();
+    const onDeleteAgent = vi.fn();
+
+    const argosAgent = {
+      ...mockAgent,
+      id: 'a1111111-1111-4111-8111-111111111111',
+      name: 'Argos',
+      engine: 'antigravity',
+      pinned: false, // Even if a stale snapshot passes false, primary Argos stays pinned first
+      order: 5,
+      isPrimary: true,
+      nonDeletable: true,
+    };
+    const otherAgent = {
+      ...mockAgent,
+      id: 'c3333333-3333-4333-8333-333333333333',
+      name: 'Orion',
+      engine: 'antigravity',
+      pinned: true,
+      order: 0,
+    };
+
+    const { rerender } = render(
+      <AgentsEnvironmentHub
+        agents={[otherAgent, argosAgent]}
+        tab="agents"
+        onOpenAgentChat={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+        onTogglePinAgent={onTogglePinAgent}
+        onDeleteAgent={onDeleteAgent}
+        onCreateCustomAgent={vi.fn()}
+      />
+    );
+
+    const cards = await screen.findAllByTestId(/^hub-agent-card-/);
+    expect(cards[0]).toHaveAttribute('data-testid', `hub-agent-card-${argosAgent.id}`);
+    expect(within(cards[0]!).getByText(/^Primary$/i)).toBeInTheDocument();
+
+    const argosPinBtn = within(cards[0]!).getByRole('button', { name: /Argos/i, pressed: true });
+    expect(argosPinBtn).toBeDisabled();
+    expect(within(cards[0]!).queryByRole('button', { name: /Delete Argos/i })).not.toBeInTheDocument();
+
+    // Non-primary agent keeps delete & unpin controls active
+    const orionDeleteBtn = within(cards[1]!).getByRole('button', { name: /Delete Orion/i });
+    expect(orionDeleteBtn).toBeEnabled();
+
+    // AgentSettingsTab hides/disables delete for primary Argos
+    rerender(
+      <AgentSettingsTab
+        agentId={argosAgent.id}
+        settingsDraft={{
+          name: 'Argos',
+          purpose: 'Primary system coordinator',
+          engine: 'antigravity',
+          memoryBudget: 2800,
+          reflectionMode: 'auto',
+          allowAgentScheduling: true,
+          allowAgentMessaging: true,
+          isPrimary: true,
+          nonDeletable: true,
+        }}
+        setSettingsDraft={vi.fn()}
+        settingsDirty={false}
+        setSettingsDirty={vi.fn()}
+        onSaveSettings={vi.fn()}
+        onRevertSettings={vi.fn()}
+        onDeleteAgent={onDeleteAgent}
+      />
+    );
+
+    expect(screen.getByText(/Primary system agent/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Delete Argos/i })).not.toBeInTheDocument();
   });
 });

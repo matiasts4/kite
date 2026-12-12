@@ -7,9 +7,23 @@ import { getActiveAgentTerminals } from '../terminalRegistry';
 import { dispatchOperatorWithProvider } from './operatorProviders';
 import { loadOperatorConfig, type OperatorProviderId } from './operatorConfig';
 import { recordOperatorAudit, type OperatorActionAuditResult } from './operatorLog';
+import {
+  ARGOS_PRIMARY_AGENT_ID,
+  getArgosPrimaryIdentity,
+  resolveArgosVoiceRouteAgentId,
+} from './argosIdentity';
+import {
+  detectVoiceBriefOrReminderIntent,
+  detectVoiceMandateIntent,
+} from './executor/actions/oddBrief';
 import { planTurnHeuristic, parseOperatorIntent } from './planner/heuristic';
 
 export * from './index';
+export {
+  ARGOS_PRIMARY_AGENT_ID,
+  getArgosPrimaryIdentity,
+  resolveArgosVoiceRouteAgentId,
+};
 export { parseOperatorIntent };
 export type { LegacyOperatorIntent as ParsedOperatorIntent } from './planner/heuristic';
 export type OperatorIntentKind = ReturnType<typeof parseOperatorIntent>['kind'];
@@ -31,6 +45,7 @@ export interface OperatorAction {
 export interface OperatorBrainResponse {
   reply: string;
   actions: OperatorAction[];
+  agentId?: string;
   provider?: OperatorProviderId;
   model?: string;
   latencyMs?: number;
@@ -69,6 +84,13 @@ export async function executeOperatorCommand(
   userInput: string,
   workspaceId?: string
 ): Promise<OperatorExecutionResult> {
+  if (
+    detectVoiceMandateIntent(userInput) !== null ||
+    detectVoiceBriefOrReminderIntent(userInput) !== null
+  ) {
+    return await appOperatorController.executeDeterministic(userInput, { workspaceId });
+  }
+
   const intent = parseOperatorIntent(userInput);
 
   switch (intent.kind) {
@@ -162,6 +184,7 @@ export async function dispatchOperatorCommand(
     return {
       reply: 'Lectura en voz alta detenida.',
       actions: [{ type: 'stop_speaking' }],
+      agentId: ARGOS_PRIMARY_AGENT_ID,
       provider: 'local',
       model: 'local-immediate-v1',
       latencyMs,
@@ -171,7 +194,74 @@ export async function dispatchOperatorCommand(
     };
   }
 
-  // Fast path 2: User explicitly selected local heuristic mode
+  // Hydrate Argos backend mind context (SOUL.md + MEMORY.md + USER.md) before deterministic/provider turns
+  try {
+    await appOperatorController.loadArgosVoiceMindContext();
+  } catch (err) {
+    console.warn('[operatorBrain] Failed hydrating Argos mind context:', err);
+  }
+
+  // Fast path 2: Argos deterministic brief, reminder, or mandate voice commands
+  const mandateIntent = detectVoiceMandateIntent(userInput);
+  const briefOrReminder = detectVoiceBriefOrReminderIntent(userInput);
+  if (mandateIntent !== null || briefOrReminder !== null) {
+    const execRes = await appOperatorController.executeDeterministic(userInput, { workspaceId });
+    const latencyMs = Date.now() - startTime;
+    const actionType =
+      mandateIntent !== null
+        ? mandateIntent.kind === 'approve'
+          ? 'approve_mandate'
+          : mandateIntent.kind === 'reject'
+            ? 'reject_mandate'
+            : 'list_mandates'
+        : briefOrReminder === 'brief'
+          ? 'argos_brief'
+          : 'argos_reminder';
+    const actions: OperatorAction[] = [
+      {
+        type: actionType,
+        ...(mandateIntent?.targetQuery ? { target: mandateIntent.targetQuery } : {}),
+      },
+    ];
+    const actionResults: OperatorActionAuditResult[] = [
+      {
+        actionType,
+        description: `Argos voice action: ${actionType}`,
+        status: execRes.success ? 'success' : 'failed',
+        error: execRes.success ? undefined : execRes.message,
+        data: execRes.data,
+      },
+    ];
+
+    recordOperatorAudit({
+      input: userInput,
+      reply: execRes.message,
+      provider: 'local',
+      model: 'argos-voice-v1',
+      latencyMs,
+      usedFallbackLocal: true,
+      actionsPlanned: actions,
+      executionResults: actionResults,
+      overallSuccess: execRes.success,
+      rawResponse: JSON.stringify({ reply: execRes.message, actions }),
+      error: execRes.success ? undefined : execRes.message,
+    });
+
+    return {
+      reply: execRes.message,
+      actions,
+      agentId: ARGOS_PRIMARY_AGENT_ID,
+      provider: 'local',
+      model: 'argos-voice-v1',
+      latencyMs,
+      usedFallbackLocal: true,
+      executionResults: actionResults,
+      rawContent: JSON.stringify({ reply: execRes.message, actions }),
+      error: execRes.success ? undefined : execRes.message,
+    };
+  }
+
+  // Fast path 3: User explicitly selected local heuristic mode
   if (config.activeProvider === 'local') {
     const localPreview = parseOperatorCommandLocal(userInput);
     const execRes = await executeOperatorCommand(userInput, workspaceId);
@@ -202,6 +292,7 @@ export async function dispatchOperatorCommand(
     return {
       reply: execRes.message || localPreview.reply,
       actions: localPreview.actions,
+      agentId: ARGOS_PRIMARY_AGENT_ID,
       provider: 'local',
       model: 'local-heuristic-v1',
       latencyMs,
@@ -265,6 +356,7 @@ export async function dispatchOperatorCommand(
   return {
     reply: providerRes.reply,
     actions: providerRes.actions,
+    agentId: ARGOS_PRIMARY_AGENT_ID,
     provider: providerRes.provider,
     model: providerRes.model,
     latencyMs: providerRes.latencyMs,

@@ -50,6 +50,28 @@ CREATE INDEX IF NOT EXISTS idx_bg_tasks_owner_status
     ON background_tasks (owner_thread_id, status, updated_at_unix_ms DESC);
 CREATE INDEX IF NOT EXISTS idx_bg_tasks_target
     ON background_tasks (target_kind, target_id);
+CREATE TABLE IF NOT EXISTS reactive_reminders (
+    id TEXT PRIMARY KEY,
+    owner_thread_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    tier TEXT NOT NULL DEFAULT 'now',
+    due_at_unix_ms INTEGER,
+    target_thread_id TEXT,
+    condition_label TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    linked_watch_id TEXT,
+    triggered_at_unix_ms INTEGER,
+    delivered_tier TEXT,
+    created_at_unix_ms INTEGER NOT NULL,
+    updated_at_unix_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_reactive_reminders_status_due
+    ON reactive_reminders (status, kind, due_at_unix_ms);
+CREATE INDEX IF NOT EXISTS idx_reactive_reminders_target
+    ON reactive_reminders (target_thread_id, status);
 ";
 
 const SELECT_COLUMNS: &str = "
@@ -1536,7 +1558,7 @@ pub fn on_thread_state_changed_at(db_path: &Path, target_thread_id: &str) {
         return;
     }
 
-    let (has_target_watches, has_pending_owner_wakeups) = open_db_at(db_path)
+    let (has_target_watches, has_pending_owner_wakeups, has_condition_reminders) = open_db_at(db_path)
         .and_then(|conn| {
             let target_watch = conn
                 .query_row(
@@ -1564,11 +1586,24 @@ pub fn on_thread_state_changed_at(db_path: &Path, target_thread_id: &str) {
                 )
                 .map(|v| v != 0)
                 .map_err(|e| e.to_string())?;
-            Ok((target_watch, pending_owner))
+            let cond_reminders = conn
+                .query_row(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM reactive_reminders
+                        WHERE kind = 'condition'
+                          AND status = 'pending'
+                          AND target_thread_id = ?1
+                    )",
+                    params![clean_tid],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map(|v| v != 0)
+                .map_err(|e| e.to_string())?;
+            Ok((target_watch, pending_owner, cond_reminders))
         })
-        .unwrap_or((false, false));
+        .unwrap_or((false, false, false));
 
-    if !has_target_watches && !has_pending_owner_wakeups {
+    if !has_target_watches && !has_pending_owner_wakeups && !has_condition_reminders {
         return;
     }
 
@@ -1578,7 +1613,7 @@ pub fn on_thread_state_changed_at(db_path: &Path, target_thread_id: &str) {
         (PresenceState::Done, None)
     };
 
-    if has_target_watches {
+    if has_target_watches || has_condition_reminders {
         let summary_snippet = if can_inspect_live_threads() {
             extract_thread_summary_snippet(&clean_tid, presence)
         } else {
@@ -1686,19 +1721,19 @@ pub(crate) fn on_thread_presence_changed_at(
     })();
 
     let Ok(rows) = updated_rows else {
+        evaluate_condition_reminders_for_thread_at(db_path, &clean_tid, presence, summary_snippet);
         return;
     };
-    if rows.is_empty() {
-        return;
-    }
-
-    let mut emitted_owners = HashSet::new();
-    for row in &rows {
-        if emitted_owners.insert(row.owner_thread_id.clone()) {
-            emit_background_tasks_updated(&row.owner_thread_id);
+    if !rows.is_empty() {
+        let mut emitted_owners = HashSet::new();
+        for row in &rows {
+            if emitted_owners.insert(row.owner_thread_id.clone()) {
+                emit_background_tasks_updated(&row.owner_thread_id);
+            }
+            evaluate_wakeups_for_row(db_path, row);
         }
-        evaluate_wakeups_for_row(db_path, row);
     }
+    evaluate_condition_reminders_for_thread_at(db_path, &clean_tid, presence, summary_snippet);
 }
 
 pub fn on_terminal_exited(session_id: &str, exit_code: i64) {
@@ -2204,5 +2239,871 @@ pub fn reconcile_on_startup_at(db_path: &Path) {
 
     for tid in active_thread_targets {
         on_thread_state_changed_at(db_path, &tid);
+    }
+    let _ = evaluate_due_reminders_at(db_path, now);
+}
+
+// ============================================================================
+// S3: Reactive Time-Based & Condition-Based Reminders
+// ============================================================================
+
+const REMINDER_SELECT_COLUMNS: &str = "
+    id,
+    owner_thread_id,
+    agent_id,
+    kind,
+    title,
+    message,
+    tier,
+    due_at_unix_ms,
+    target_thread_id,
+    condition_label,
+    status,
+    linked_watch_id,
+    triggered_at_unix_ms,
+    delivered_tier,
+    created_at_unix_ms,
+    updated_at_unix_ms
+";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactiveReminderRecord {
+    pub id: String,
+    pub owner_thread_id: String,
+    pub agent_id: String,
+    pub kind: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    pub tier: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_at_unix_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition_label: Option<String>,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_watch_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triggered_at_unix_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_tier: Option<String>,
+    pub created_at_unix_ms: i64,
+    pub updated_at_unix_ms: i64,
+}
+
+fn map_reminder_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReactiveReminderRecord> {
+    Ok(ReactiveReminderRecord {
+        id: row.get(0)?,
+        owner_thread_id: row.get(1)?,
+        agent_id: row.get(2)?,
+        kind: row.get(3)?,
+        title: row.get(4)?,
+        message: row.get(5)?,
+        tier: row.get(6)?,
+        due_at_unix_ms: row.get(7)?,
+        target_thread_id: row.get(8)?,
+        condition_label: row.get(9)?,
+        status: row.get(10)?,
+        linked_watch_id: row.get(11)?,
+        triggered_at_unix_ms: row.get(12)?,
+        delivered_tier: row.get(13)?,
+        created_at_unix_ms: row.get(14)?,
+        updated_at_unix_ms: row.get(15)?,
+    })
+}
+
+fn normalize_reminder_tier(raw: Option<&str>) -> crate::notifications::NotificationTier {
+    match raw {
+        Some(val) if !val.trim().is_empty() => {
+            crate::notifications::NotificationTier::from_str_lossy(val)
+        }
+        _ => crate::notifications::NotificationTier::Now,
+    }
+}
+
+fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    (year, m as u32, d as u32)
+}
+
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = month as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + (day as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + (doe as i64) - 719_468
+}
+
+fn parse_clock_time_parts(text: &str) -> Option<(u32, u32)> {
+    let lower = text.trim().to_ascii_lowercase();
+    let tokens: Vec<&str> = lower.split_whitespace().collect();
+    for (idx, tok) in tokens.iter().enumerate() {
+        let clean = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != ':');
+        if clean.is_empty() {
+            continue;
+        }
+        let next_ampm = tokens
+            .get(idx + 1)
+            .map(|s| s.trim_matches(|c: char| !c.is_ascii_alphabetic()))
+            .filter(|s| matches!(*s, "am" | "pm"));
+        let (core, ampm) = if let Some(stripped) = clean.strip_suffix("am") {
+            (stripped, Some("am"))
+        } else if let Some(stripped) = clean.strip_suffix("pm") {
+            (stripped, Some("pm"))
+        } else {
+            (clean, next_ampm)
+        };
+        if let Some((h_str, m_str)) = core.split_once(':') {
+            if let (Ok(mut h), Ok(m)) = (h_str.parse::<u32>(), m_str.parse::<u32>()) {
+                if m < 60 && h <= 23 {
+                    if ampm == Some("pm") && h < 12 {
+                        h += 12;
+                    } else if ampm == Some("am") && h == 12 {
+                        h = 0;
+                    }
+                    return Some((h, m));
+                }
+            }
+        } else if core.chars().all(|c| c.is_ascii_digit()) {
+            let prev = idx.checked_sub(1).and_then(|i| tokens.get(i).copied());
+            let prev2 = idx.checked_sub(2).and_then(|i| tokens.get(i).copied());
+            let preceded_by_time_cue =
+                matches!(prev, Some("las" | "la" | "at"))
+                    || (matches!(prev, Some("a")) && matches!(prev2, Some("mañana" | "manana" | "hoy")))
+                    || ampm.is_some();
+            if preceded_by_time_cue {
+                if let Ok(mut h) = core.parse::<u32>() {
+                    if h <= 23 {
+                        if ampm == Some("pm") && h < 12 {
+                            h += 12;
+                        } else if ampm == Some("am") && h == 12 {
+                            h = 0;
+                        }
+                        return Some((h, 0));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_iso_date_time(raw: &str, default_offset_minutes: i32) -> Option<i64> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 10 {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
+        return None;
+    }
+    let year: i64 = trimmed[0..4].parse().ok()?;
+    let month: u32 = trimmed[5..7].parse().ok()?;
+    let day: u32 = trimmed[8..10].parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let rest = trimmed[10..].trim();
+    let rest = rest
+        .strip_prefix('T')
+        .or_else(|| rest.strip_prefix('t'))
+        .unwrap_or(rest)
+        .trim();
+    let (hour, min, sec, offset_mins) = if rest.is_empty() {
+        (9u32, 0u32, 0u32, default_offset_minutes)
+    } else {
+        let (time_part, offset_mins) = if let Some(base) = rest.strip_suffix('Z').or_else(|| rest.strip_suffix('z')) {
+            (base, 0)
+        } else if let Some(pos) = rest.rfind(['+', '-']) {
+            if pos >= 5 {
+                let sign = if &rest[pos..=pos] == "-" { -1 } else { 1 };
+                let off_str = &rest[pos + 1..];
+                let parsed_off = if let Some((oh, om)) = off_str.split_once(':') {
+                    oh.parse::<i32>().ok().zip(om.parse::<i32>().ok()).map(|(h, m)| sign * (h * 60 + m))
+                } else if off_str.len() == 4 {
+                    off_str[0..2].parse::<i32>().ok().zip(off_str[2..4].parse::<i32>().ok()).map(|(h, m)| sign * (h * 60 + m))
+                } else {
+                    None
+                };
+                if let Some(off) = parsed_off {
+                    (&rest[..pos], off)
+                } else {
+                    (rest, default_offset_minutes)
+                }
+            } else {
+                (rest, default_offset_minutes)
+            }
+        } else {
+            (rest, default_offset_minutes)
+        };
+        let parts: Vec<&str> = time_part.split(':').collect();
+        if parts.len() < 2 {
+            return None;
+        }
+        let h: u32 = parts[0].parse().ok()?;
+        let m: u32 = parts[1].parse().ok()?;
+        let s: u32 = parts
+            .get(2)
+            .and_then(|p| p.split('.').next())
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(0);
+        if h > 23 || m > 59 || s > 59 {
+            return None;
+        }
+        (h, m, s, offset_mins)
+    };
+    let days = days_from_civil(year, month, day);
+    let local_secs = days * 86_400 + (hour as i64) * 3_600 + (min as i64) * 60 + (sec as i64);
+    let utc_secs = local_secs - (offset_mins as i64) * 60;
+    Some(utc_secs * 1000)
+}
+
+/// Parses natural-language Spanish/English time phrases (e.g. `"mañana a las 10"`,
+/// `"en 30 minutos"`, `"tomorrow at 9:30am"`, `"in 2 hours"`, ISO-8601, or unix ms)
+/// into a UTC unix timestamp in milliseconds.
+pub fn parse_reminder_due_at_ms_with_offset(
+    raw: &str,
+    now_unix_ms: i64,
+    tz_offset_minutes: i32,
+) -> Option<i64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(num) = trimmed.parse::<i64>() {
+        if num >= 1_000_000_000_000 {
+            return Some(num);
+        }
+        if num >= 1_000_000_000 {
+            return Some(num * 1000);
+        }
+    }
+    if let Some(iso) = parse_iso_date_time(trimmed, tz_offset_minutes) {
+        return Some(iso);
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    let tokens: Vec<&str> = lower.split_whitespace().collect();
+
+    // Relative offset: "en 15 minutos", "in 2 hours", etc.
+    for (idx, tok) in tokens.iter().enumerate() {
+        if matches!(*tok, "en" | "in") {
+            if let Some(qty) = tokens.get(idx + 1).and_then(|s| s.parse::<i64>().ok()) {
+                if let Some(unit) = tokens.get(idx + 2).map(|u| u.trim_matches(|c: char| !c.is_ascii_alphabetic())) {
+                    let mult_ms = match unit {
+                        "s" | "sec" | "secs" | "second" | "seconds" | "seg" | "segundo" | "segundos" => Some(1_000i64),
+                        "m" | "min" | "mins" | "minute" | "minutes" | "minuto" | "minutos" => Some(60_000i64),
+                        "h" | "hr" | "hrs" | "hour" | "hours" | "hora" | "horas" => Some(3_600_000i64),
+                        "d" | "day" | "days" | "dia" | "dias" | "día" | "días" => Some(86_400_000i64),
+                        _ => None,
+                    };
+                    if let Some(m) = mult_ms {
+                        return Some(now_unix_ms.saturating_add(qty.saturating_mul(m)));
+                    }
+                }
+            }
+        }
+    }
+
+    let local_now_ms = now_unix_ms + (tz_offset_minutes as i64) * 60_000;
+    let local_days = local_now_ms.div_euclid(86_400_000);
+    let (year, month, day) = civil_from_days(local_days);
+
+    let mentions_tomorrow = lower.contains("mañana") || lower.contains("manana") || lower.contains("tomorrow");
+    let mentions_today = lower.contains("hoy") || lower.contains("today");
+    let clock = parse_clock_time_parts(&lower);
+
+    if mentions_tomorrow {
+        let (h, m) = clock.unwrap_or((9, 0));
+        let target_days = days_from_civil(year, month, day) + 1;
+        let local_secs = target_days * 86_400 + (h as i64) * 3_600 + (m as i64) * 60;
+        return Some((local_secs - (tz_offset_minutes as i64) * 60) * 1000);
+    }
+
+    if let Some((h, m)) = clock {
+        let base_days = days_from_civil(year, month, day);
+        let mut local_secs = base_days * 86_400 + (h as i64) * 3_600 + (m as i64) * 60;
+        let mut utc_ms = (local_secs - (tz_offset_minutes as i64) * 60) * 1000;
+        if !mentions_today && utc_ms <= now_unix_ms {
+            local_secs += 86_400;
+            utc_ms = (local_secs - (tz_offset_minutes as i64) * 60) * 1000;
+        }
+        return Some(utc_ms);
+    }
+
+    None
+}
+
+pub fn parse_reminder_due_at_ms(raw: &str, now_unix_ms: i64) -> Option<i64> {
+    parse_reminder_due_at_ms_with_offset(raw, now_unix_ms, 0)
+}
+
+pub fn create_time_reminder(
+    owner_thread_id: &str,
+    agent_id: Option<&str>,
+    title: &str,
+    message: Option<&str>,
+    due_at_unix_ms: i64,
+    tier: Option<&str>,
+) -> Result<ReactiveReminderRecord, String> {
+    create_time_reminder_at(
+        &crate::persist::db_path(),
+        owner_thread_id,
+        agent_id,
+        title,
+        message,
+        due_at_unix_ms,
+        tier,
+    )
+}
+
+pub fn create_time_reminder_at(
+    db_path: &Path,
+    owner_thread_id: &str,
+    agent_id: Option<&str>,
+    title: &str,
+    message: Option<&str>,
+    due_at_unix_ms: i64,
+    tier: Option<&str>,
+) -> Result<ReactiveReminderRecord, String> {
+    let clean_owner = normalize_thread_id(owner_thread_id);
+    if clean_owner.is_empty() {
+        return Err("ownerThreadId is required.".to_string());
+    }
+    let clean_title = title.trim();
+    if clean_title.is_empty() {
+        return Err("title is required.".to_string());
+    }
+    if due_at_unix_ms <= 0 {
+        return Err("dueAtUnixMs must be positive.".to_string());
+    }
+    let resolved_agent = agent_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(crate::persist::ARGOS_PRIMARY_AGENT_ID)
+        .to_string();
+    let clean_message = message
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| Some(clean_title.to_string()));
+    let resolved_tier = normalize_reminder_tier(tier).as_str().to_string();
+    let now = now_unix_ms();
+    let id = format!("rem_{}", uuid::Uuid::new_v4().simple());
+
+    let conn = open_db_at(db_path)?;
+    conn.execute(
+        "INSERT INTO reactive_reminders (
+            id, owner_thread_id, agent_id, kind, title, message, tier,
+            due_at_unix_ms, target_thread_id, condition_label, status,
+            linked_watch_id, triggered_at_unix_ms, delivered_tier,
+            created_at_unix_ms, updated_at_unix_ms
+        ) VALUES (?1, ?2, ?3, 'time', ?4, ?5, ?6, ?7, NULL, NULL, 'pending', NULL, NULL, NULL, ?8, ?8)",
+        params![
+            id,
+            clean_owner,
+            resolved_agent,
+            clean_title,
+            clean_message,
+            resolved_tier,
+            due_at_unix_ms,
+            now
+        ],
+    )
+    .map_err(|e| format!("Failed to persist time reminder: {e}"))?;
+    drop(conn);
+
+    emit_background_tasks_updated(&clean_owner);
+
+    Ok(ReactiveReminderRecord {
+        id,
+        owner_thread_id: clean_owner,
+        agent_id: resolved_agent,
+        kind: "time".to_string(),
+        title: clean_title.to_string(),
+        message: clean_message,
+        tier: resolved_tier,
+        due_at_unix_ms: Some(due_at_unix_ms),
+        target_thread_id: None,
+        condition_label: None,
+        status: "pending".to_string(),
+        linked_watch_id: None,
+        triggered_at_unix_ms: None,
+        delivered_tier: None,
+        created_at_unix_ms: now,
+        updated_at_unix_ms: now,
+    })
+}
+
+pub fn create_condition_reminder(
+    owner_thread_id: &str,
+    agent_id: Option<&str>,
+    title: &str,
+    message: Option<&str>,
+    target_thread_id: Option<&str>,
+    condition_label: Option<&str>,
+    tier: Option<&str>,
+) -> Result<ReactiveReminderRecord, String> {
+    create_condition_reminder_at(
+        &crate::persist::db_path(),
+        owner_thread_id,
+        agent_id,
+        title,
+        message,
+        target_thread_id,
+        condition_label,
+        tier,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn create_condition_reminder_at(
+    db_path: &Path,
+    owner_thread_id: &str,
+    agent_id: Option<&str>,
+    title: &str,
+    message: Option<&str>,
+    target_thread_id: Option<&str>,
+    condition_label: Option<&str>,
+    tier: Option<&str>,
+) -> Result<ReactiveReminderRecord, String> {
+    let clean_owner = normalize_thread_id(owner_thread_id);
+    if clean_owner.is_empty() {
+        return Err("ownerThreadId is required.".to_string());
+    }
+    let clean_title = title.trim();
+    if clean_title.is_empty() {
+        return Err("title is required.".to_string());
+    }
+    let clean_target = target_thread_id
+        .map(normalize_thread_id)
+        .filter(|s| !s.is_empty());
+    let clean_condition = condition_label
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            clean_target
+                .as_ref()
+                .map(|tid| format!("When thread {tid} finishes"))
+        });
+    if clean_target.is_none() && clean_condition.is_none() {
+        return Err("targetThreadId or conditionLabel is required for condition reminders.".to_string());
+    }
+
+    let linked_watch_id = if let Some(ref tid) = clean_target {
+        let watch = register_watch_with_presence_at(
+            db_path,
+            &clean_owner,
+            "thread",
+            tid,
+            clean_title,
+            true,
+            Some("none"),
+            None,
+            Some(PresenceState::Working),
+        )?;
+        Some(watch.id)
+    } else {
+        None
+    };
+
+    let resolved_agent = agent_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(crate::persist::ARGOS_PRIMARY_AGENT_ID)
+        .to_string();
+    let clean_message = message
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| Some(clean_title.to_string()));
+    let resolved_tier = normalize_reminder_tier(tier).as_str().to_string();
+    let now = now_unix_ms();
+    let id = format!("rem_{}", uuid::Uuid::new_v4().simple());
+
+    let conn = open_db_at(db_path)?;
+    conn.execute(
+        "INSERT INTO reactive_reminders (
+            id, owner_thread_id, agent_id, kind, title, message, tier,
+            due_at_unix_ms, target_thread_id, condition_label, status,
+            linked_watch_id, triggered_at_unix_ms, delivered_tier,
+            created_at_unix_ms, updated_at_unix_ms
+        ) VALUES (?1, ?2, ?3, 'condition', ?4, ?5, ?6, NULL, ?7, ?8, 'pending', ?9, NULL, NULL, ?10, ?10)",
+        params![
+            id,
+            clean_owner,
+            resolved_agent,
+            clean_title,
+            clean_message,
+            resolved_tier,
+            clean_target,
+            clean_condition,
+            linked_watch_id,
+            now
+        ],
+    )
+    .map_err(|e| format!("Failed to persist condition reminder: {e}"))?;
+    drop(conn);
+
+    emit_background_tasks_updated(&clean_owner);
+
+    Ok(ReactiveReminderRecord {
+        id,
+        owner_thread_id: clean_owner,
+        agent_id: resolved_agent,
+        kind: "condition".to_string(),
+        title: clean_title.to_string(),
+        message: clean_message,
+        tier: resolved_tier,
+        due_at_unix_ms: None,
+        target_thread_id: clean_target,
+        condition_label: clean_condition,
+        status: "pending".to_string(),
+        linked_watch_id,
+        triggered_at_unix_ms: None,
+        delivered_tier: None,
+        created_at_unix_ms: now,
+        updated_at_unix_ms: now,
+    })
+}
+
+pub fn list_reminders(
+    owner_thread_id: Option<&str>,
+    status: Option<&str>,
+) -> Result<Vec<ReactiveReminderRecord>, String> {
+    list_reminders_at(&crate::persist::db_path(), owner_thread_id, status)
+}
+
+pub fn list_reminders_at(
+    db_path: &Path,
+    owner_thread_id: Option<&str>,
+    status: Option<&str>,
+) -> Result<Vec<ReactiveReminderRecord>, String> {
+    let conn = open_db_at(db_path)?;
+    let clean_owner = owner_thread_id
+        .map(normalize_thread_id)
+        .filter(|s| !s.is_empty());
+    let clean_status = status
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+        .map(|s| s.to_ascii_lowercase());
+
+    let sql = match (clean_owner.is_some(), clean_status.is_some()) {
+        (true, true) => format!(
+            "SELECT {REMINDER_SELECT_COLUMNS} FROM reactive_reminders
+             WHERE owner_thread_id = ?1 AND status = ?2
+             ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END ASC,
+                      COALESCE(due_at_unix_ms, created_at_unix_ms) ASC"
+        ),
+        (true, false) => format!(
+            "SELECT {REMINDER_SELECT_COLUMNS} FROM reactive_reminders
+             WHERE owner_thread_id = ?1
+             ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END ASC,
+                      COALESCE(due_at_unix_ms, created_at_unix_ms) ASC"
+        ),
+        (false, true) => format!(
+            "SELECT {REMINDER_SELECT_COLUMNS} FROM reactive_reminders
+             WHERE status = ?1
+             ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END ASC,
+                      COALESCE(due_at_unix_ms, created_at_unix_ms) ASC"
+        ),
+        (false, false) => format!(
+            "SELECT {REMINDER_SELECT_COLUMNS} FROM reactive_reminders
+             ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END ASC,
+                      COALESCE(due_at_unix_ms, created_at_unix_ms) ASC"
+        ),
+    };
+
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| format!("Failed to prepare reminders query: {e}"))?;
+    let rows: Vec<ReactiveReminderRecord> = match (clean_owner, clean_status) {
+        (Some(o), Some(s)) => stmt
+            .query_map(params![o, s], map_reminder_row)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .collect(),
+        (Some(o), None) => stmt
+            .query_map(params![o], map_reminder_row)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .collect(),
+        (None, Some(s)) => stmt
+            .query_map(params![s], map_reminder_row)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .collect(),
+        (None, None) => stmt
+            .query_map([], map_reminder_row)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .collect(),
+    };
+    Ok(rows)
+}
+
+pub fn cancel_reminder(reminder_id: &str) -> Result<ReactiveReminderRecord, String> {
+    cancel_reminder_at(&crate::persist::db_path(), reminder_id)
+}
+
+pub fn cancel_reminder_at(
+    db_path: &Path,
+    reminder_id: &str,
+) -> Result<ReactiveReminderRecord, String> {
+    let clean_id = reminder_id.trim();
+    if clean_id.is_empty() {
+        return Err("reminderId is required.".to_string());
+    }
+    let now = now_unix_ms();
+    let mut conn = open_db_at(db_path)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| format!("Failed to start cancel reminder tx: {e}"))?;
+    let sql = format!("SELECT {REMINDER_SELECT_COLUMNS} FROM reactive_reminders WHERE id = ?1 LIMIT 1");
+    let mut rec = tx
+        .query_row(&sql, params![clean_id], map_reminder_row)
+        .map_err(|_| format!("Reminder '{clean_id}' not found."))?;
+    tx.execute(
+        "UPDATE reactive_reminders SET status = 'canceled', updated_at_unix_ms = ?2 WHERE id = ?1",
+        params![clean_id, now],
+    )
+    .map_err(|e| format!("Failed to cancel reminder: {e}"))?;
+    tx.commit()
+        .map_err(|e| format!("Failed to commit cancel reminder tx: {e}"))?;
+    drop(conn);
+
+    rec.status = "canceled".to_string();
+    rec.updated_at_unix_ms = now;
+    emit_background_tasks_updated(&rec.owner_thread_id);
+    Ok(rec)
+}
+
+fn deliver_triggered_reminder_at(
+    db_path: &Path,
+    reminder: &ReactiveReminderRecord,
+    extra_summary: Option<&str>,
+) -> String {
+    let requested_tier = normalize_reminder_tier(Some(&reminder.tier));
+    let outcome = crate::notifications::resolve_notification_tier_with_cap(
+        crate::persist::ARGOS_PRIMARY_AGENT_ID,
+        requested_tier,
+        reminder.triggered_at_unix_ms.unwrap_or_else(now_unix_ms),
+        crate::notifications::DEFAULT_NOW_PUSH_DAILY_CAP_PER_SOURCE,
+    );
+    let effective_tier = outcome.effective_tier;
+    let base_msg = reminder
+        .message
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&reminder.title);
+    let body_text = match extra_summary.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(extra) => format!("{base_msg}\n{extra}"),
+        None => base_msg.to_string(),
+    };
+
+    if can_inspect_live_threads() {
+        let _ = crate::notifications::upsert_agent_proactive_notification_with_resolved_tier(
+            &reminder.id,
+            crate::persist::ARGOS_PRIMARY_AGENT_ID,
+            "Argos",
+            "argosReminder",
+            &reminder.title,
+            &body_text,
+            false,
+            outcome.clone(),
+            false,
+        );
+    }
+
+    if effective_tier == crate::notifications::NotificationTier::Now {
+        let notice = WakeupNotice {
+            task_ids: vec![reminder.id.clone()],
+            owner_thread_id: reminder.owner_thread_id.clone(),
+            from_addr: reminder
+                .target_thread_id
+                .as_ref()
+                .map(|tid| format!("thread:{tid}"))
+                .unwrap_or_else(|| format!("reminder:{}", reminder.id)),
+            body: format!("Argos reminder: {} — {}", reminder.title, body_text),
+        };
+        deliver_reactive_wakeup_at(db_path, &notice);
+    }
+
+    effective_tier.as_str().to_string()
+}
+
+pub fn evaluate_due_reminders(now_unix_ms_opt: Option<i64>) -> Result<Vec<ReactiveReminderRecord>, String> {
+    evaluate_due_reminders_at(
+        &crate::persist::db_path(),
+        now_unix_ms_opt.unwrap_or_else(now_unix_ms),
+    )
+}
+
+pub fn evaluate_due_reminders_at(
+    db_path: &Path,
+    now_ms_val: i64,
+) -> Result<Vec<ReactiveReminderRecord>, String> {
+    let mut conn = open_db_at(db_path)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| format!("Failed to start due reminders tx: {e}"))?;
+
+    let sql = format!(
+        "SELECT {REMINDER_SELECT_COLUMNS}
+         FROM reactive_reminders
+         WHERE kind = 'time'
+           AND status = 'pending'
+           AND due_at_unix_ms IS NOT NULL
+           AND due_at_unix_ms <= ?1
+         ORDER BY due_at_unix_ms ASC"
+    );
+    let due: Vec<ReactiveReminderRecord> = {
+        let mut stmt = tx.prepare(&sql).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![now_ms_val], map_reminder_row)
+            .map_err(|e| e.to_string())?;
+        rows.flatten().collect()
+    };
+
+    let mut triggered = Vec::new();
+    for mut rem in due {
+        let changed = tx
+            .execute(
+                "UPDATE reactive_reminders
+                 SET status = 'triggered',
+                     triggered_at_unix_ms = ?2,
+                     updated_at_unix_ms = ?2
+                 WHERE id = ?1 AND status = 'pending'",
+                params![rem.id, now_ms_val],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed > 0 {
+            rem.status = "triggered".to_string();
+            rem.triggered_at_unix_ms = Some(now_ms_val);
+            rem.updated_at_unix_ms = now_ms_val;
+            triggered.push(rem);
+        }
+    }
+    tx.commit()
+        .map_err(|e| format!("Failed to commit due reminders tx: {e}"))?;
+    drop(conn);
+
+    if triggered.is_empty() {
+        return Ok(triggered);
+    }
+
+    let mut emitted_owners = HashSet::new();
+    for rem in &mut triggered {
+        let delivered = deliver_triggered_reminder_at(db_path, rem, None);
+        rem.delivered_tier = Some(delivered.clone());
+        if let Ok(conn) = open_db_at(db_path) {
+            let _ = conn.execute(
+                "UPDATE reactive_reminders SET delivered_tier = ?2 WHERE id = ?1",
+                params![rem.id, delivered],
+            );
+        }
+        if emitted_owners.insert(rem.owner_thread_id.clone()) {
+            emit_background_tasks_updated(&rem.owner_thread_id);
+        }
+    }
+    Ok(triggered)
+}
+
+pub(crate) fn evaluate_condition_reminders_for_thread_at(
+    db_path: &Path,
+    target_thread_id: &str,
+    presence: PresenceState,
+    summary_snippet: Option<&str>,
+) {
+    if !matches!(
+        presence,
+        PresenceState::Done | PresenceState::Error | PresenceState::Gone | PresenceState::Idle
+    ) {
+        return;
+    }
+    let clean_tid = normalize_thread_id(target_thread_id);
+    if clean_tid.is_empty() {
+        return;
+    }
+    let now = now_unix_ms();
+
+    let triggered = (|| -> Result<Vec<ReactiveReminderRecord>, String> {
+        let mut conn = open_db_at(db_path)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let sql = format!(
+            "SELECT {REMINDER_SELECT_COLUMNS}
+             FROM reactive_reminders
+             WHERE kind = 'condition'
+               AND status = 'pending'
+               AND target_thread_id = ?1
+             ORDER BY created_at_unix_ms ASC"
+        );
+        let matching: Vec<ReactiveReminderRecord> = {
+            let mut stmt = tx.prepare(&sql).map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![clean_tid], map_reminder_row)
+                .map_err(|e| e.to_string())?;
+            rows.flatten().collect()
+        };
+        let mut out = Vec::new();
+        for mut rem in matching {
+            let changed = tx
+                .execute(
+                    "UPDATE reactive_reminders
+                     SET status = 'triggered',
+                         triggered_at_unix_ms = ?2,
+                         updated_at_unix_ms = ?2
+                     WHERE id = ?1 AND status = 'pending'",
+                    params![rem.id, now],
+                )
+                .map_err(|e| e.to_string())?;
+            if changed > 0 {
+                rem.status = "triggered".to_string();
+                rem.triggered_at_unix_ms = Some(now);
+                rem.updated_at_unix_ms = now;
+                out.push(rem);
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(out)
+    })();
+
+    let Ok(mut reminders) = triggered else {
+        return;
+    };
+    if reminders.is_empty() {
+        return;
+    }
+    let mut emitted_owners = HashSet::new();
+    for rem in &mut reminders {
+        let delivered = deliver_triggered_reminder_at(db_path, rem, summary_snippet);
+        rem.delivered_tier = Some(delivered.clone());
+        if let Ok(conn) = open_db_at(db_path) {
+            let _ = conn.execute(
+                "UPDATE reactive_reminders SET delivered_tier = ?2 WHERE id = ?1",
+                params![rem.id, delivered],
+            );
+        }
+        if emitted_owners.insert(rem.owner_thread_id.clone()) {
+            emit_background_tasks_updated(&rem.owner_thread_id);
+        }
     }
 }

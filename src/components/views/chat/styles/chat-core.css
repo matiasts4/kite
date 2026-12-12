@@ -1107,3 +1107,126 @@ html[data-motion='reduce'] .chat-voice-prompt-chip__arrow {
 .chat-thread-layout__composer {
   transition: none;
 }
+
+/* Autonomous Action Ledger & One-Click Undo (S9) */
+.chat-autonomous-ledger {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  margin-block: var(--space-2, 8px);
+}
+
+.chat-autonomous-ledger__item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--vl-stroke, var(--block-stroke));
+  background: var(
+    --glass-elevated-bg,
+    var(--vl-surface-raised, color-mix(in srgb, var(--composer) 88%, transparent))
+  );
+  color: var(--text-primary);
+  font-size: var(--text-caption, 12px);
+  line-height: var(--leading-caption, 1.35);
+  box-sizing: border-box;
+}
+
+.chat-autonomous-ledger__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.chat-autonomous-ledger__main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.chat-autonomous-ledger__summary {
+  font-weight: var(--weight-medium, 500);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.chat-autonomous-ledger__why {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: var(--weight-semibold, 600);
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.chat-autonomous-ledger__reason {
+  color: var(--text-secondary);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.chat-autonomous-ledger__undo-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 10px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--vl-stroke, var(--block-stroke));
+  background: var(--chip-fill);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: var(--weight-medium, 500);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.chat-autonomous-ledger__undo-btn:hover:not(:disabled) {
+  background: var(--hover-fill);
+  border-color: var(--vl-stroke-strong, var(--accent));
+}
+
+.chat-autonomous-ledger__undo-btn:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--accent));
+  outline-offset: 1px;
+}
+
+.chat-autonomous-ledger__undo-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.chat-autonomous-ledger__undone {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: color-mix(in srgb, var(--status-done) 14%, transparent);
+  color: var(--status-done);
+  font-size: 11px;
+  font-weight: var(--weight-medium, 500);
+  flex-shrink: 0;
+}
+
+.chat-autonomous-ledger__error {
+  margin: 0;
+  color: var(--status-failed);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}

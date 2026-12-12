@@ -68,7 +68,15 @@ pub const BUILT_IN_SENSITIVE_MODULES: &[SensitiveModuleSpec] = &[
     },
     SensitiveModuleSpec {
         module_name: "Sensitive Paths",
-        patterns: &[".env*", ".kite/**"],
+        patterns: &[
+            ".env*",
+            ".kite/vps/**",
+            ".kite/sanitizer/**",
+            "*id_ed25519*",
+            "*id_rsa*",
+            "*.pem",
+            "*.key",
+        ],
     },
 ];
 
@@ -268,6 +276,7 @@ fn path_candidates_for_matching(canonical: &str) -> Vec<String> {
         let tail = trimmed.trim_start_matches("../");
         if !tail.is_empty() {
             out.push(tail.to_string());
+            out.push(format!(".kite/{tail}"));
             out.push(format!("src-tauri/src/{tail}"));
             out.push(format!("src/{tail}"));
             out.push(format!("src/components/{tail}"));
@@ -367,8 +376,16 @@ fn classify_single_path(
     }
 
     for spec in BUILT_IN_SENSITIVE_MODULES {
+        let is_sensitive_paths = spec.module_name == "Sensitive Paths";
         for pat in spec.patterns {
-            if candidates.iter().any(|cand| glob_match(pat, cand)) {
+            let matched = if is_sensitive_paths {
+                candidates
+                    .iter()
+                    .any(|cand| glob_match(pat, &cand.to_ascii_lowercase()))
+            } else {
+                candidates.iter().any(|cand| glob_match(pat, cand))
+            };
+            if matched {
                 push_match(
                     matches,
                     spec.module_name,
@@ -1236,7 +1253,47 @@ fn detect_dangerous_in_segment_tree(segment: &str, depth: u8) -> Option<(&'stati
     None
 }
 
-fn references_env_secret(segment: &str, tokens: &[String]) -> bool {
+fn is_always_sensitive_secret_part(part: &str) -> bool {
+    if part.is_empty() || part.starts_with('$') {
+        return false;
+    }
+    let norm = lexical_normalize_slash_path(part)
+        .trim_start_matches("./")
+        .to_ascii_lowercase();
+    if norm.is_empty() {
+        return false;
+    }
+    if norm == ".kite/vps"
+        || norm.starts_with(".kite/vps/")
+        || norm.ends_with("/.kite/vps")
+        || norm.contains("/.kite/vps/")
+    {
+        return true;
+    }
+    let base = norm.rsplit('/').next().unwrap_or(&norm);
+    base == ".env"
+        || base.starts_with(".env.")
+        || base.contains("id_ed25519")
+        || base.contains("id_rsa")
+        || (base.len() > 4 && (base.ends_with(".pem") || base.ends_with(".key")))
+}
+
+fn check_secret_part(part: &str, cwd: Option<&str>) -> bool {
+    let part = part.trim_matches(|c| matches!(c, '"' | '\'' | '(' | ')' | '{' | '}' | ';' | '<'));
+    if part.is_empty() || part.starts_with('$') {
+        return false;
+    }
+    if is_always_sensitive_secret_part(part) {
+        return true;
+    }
+    if part.starts_with('-') {
+        return false;
+    }
+    let canon = canonicalize_guard_path(part, cwd);
+    !canon.is_empty() && is_always_sensitive_secret_part(&canon)
+}
+
+fn references_env_secret(segment: &str, tokens: &[String], cwd: Option<&str>) -> bool {
     let check_raw = |raw: &str| -> bool {
         let cleaned = raw
             .trim_matches(|c| matches!(c, '"' | '\'' | '(' | ')' | '{' | '}' | ';' | '<'))
@@ -1245,11 +1302,19 @@ fn references_env_secret(segment: &str, tokens: &[String]) -> bool {
             return false;
         }
         cleaned
-            .split(|c| matches!(c, ',' | ';' | ' ' | '=' | ':' | '<'))
-            .any(|part| {
-                let norm = part.trim_start_matches("./");
-                let base = norm.rsplit('/').next().unwrap_or(norm).to_ascii_lowercase();
-                base == ".env" || base.starts_with(".env.")
+            .split(|c| matches!(c, ',' | ';' | ' ' | '=' | '<'))
+            .any(|sub| {
+                if check_secret_part(sub, cwd) {
+                    return true;
+                }
+                if let Some((prefix, rest)) = sub.split_once(':') {
+                    let is_win_drive =
+                        prefix.len() == 1 && prefix.as_bytes()[0].is_ascii_alphabetic();
+                    if !is_win_drive && check_secret_part(rest, cwd) {
+                        return true;
+                    }
+                }
+                false
             })
     };
     tokens.iter().any(|t| check_raw(t))
@@ -1291,7 +1356,7 @@ fn is_readonly_node_audit_check(tokens: &[String]) -> bool {
     has_check
 }
 
-fn is_safe_powershell_script_block(block: &str, depth: u8) -> bool {
+fn is_safe_powershell_script_block(block: &str, cwd: Option<&str>, depth: u8) -> bool {
     if depth > 4 || has_shell_write_operator(block) {
         return false;
     }
@@ -1309,13 +1374,13 @@ fn is_safe_powershell_script_block(block: &str, depth: u8) -> bool {
             continue;
         }
         let tokens = tokenize_shell_segment(trimmed);
-        if references_env_secret(trimmed, &tokens) || contains_mutating_shell_cmdlet(trimmed) {
+        if references_env_secret(trimmed, &tokens, cwd) || contains_mutating_shell_cmdlet(trimmed) {
             return false;
         }
         for dq_sub in extract_double_quoted_subexpressions(trimmed) {
             let dq_tokens = tokenize_shell_segment(&dq_sub);
             if !(is_pure_powershell_var_expr(&dq_sub)
-                || is_read_only_shell_segment_inner(&dq_sub, &dq_tokens, depth + 1))
+                || is_read_only_shell_segment_inner(&dq_sub, &dq_tokens, cwd, depth + 1))
             {
                 return false;
             }
@@ -1323,7 +1388,7 @@ fn is_safe_powershell_script_block(block: &str, depth: u8) -> bool {
         for paren_sub in extract_balanced_groups(trimmed, '(', ')') {
             let paren_tokens = tokenize_shell_segment(&paren_sub);
             if !(is_pure_powershell_var_expr(&paren_sub)
-                || is_read_only_shell_segment_inner(&paren_sub, &paren_tokens, depth + 1))
+                || is_read_only_shell_segment_inner(&paren_sub, &paren_tokens, cwd, depth + 1))
             {
                 return false;
             }
@@ -1342,19 +1407,19 @@ fn is_safe_powershell_script_block(block: &str, depth: u8) -> bool {
             // Double-quoted interpolation was already verified via `extract_double_quoted_subexpressions`.
             continue;
         }
-        if !is_read_only_shell_segment_inner(trimmed, &tokens, depth + 1) {
+        if !is_read_only_shell_segment_inner(trimmed, &tokens, cwd, depth + 1) {
             return false;
         }
     }
     true
 }
 
-fn is_single_read_only_stage(stage: &str, depth: u8) -> bool {
+fn is_single_read_only_stage(stage: &str, cwd: Option<&str>, depth: u8) -> bool {
     if depth > 4 || has_shell_write_operator(stage) {
         return false;
     }
     let tokens = tokenize_shell_segment(stage);
-    if tokens.is_empty() || references_env_secret(stage, &tokens) {
+    if tokens.is_empty() || references_env_secret(stage, &tokens, cwd) {
         return false;
     }
     if tokens.iter().any(|t| t == "&") {
@@ -1367,7 +1432,7 @@ fn is_single_read_only_stage(stage: &str, depth: u8) -> bool {
     for sub in extract_balanced_groups(stage, '(', ')') {
         let sub_tokens = tokenize_shell_segment(&sub);
         if !(is_pure_powershell_var_expr(&sub)
-            || is_read_only_shell_segment_inner(&sub, &sub_tokens, depth + 1))
+            || is_read_only_shell_segment_inner(&sub, &sub_tokens, cwd, depth + 1))
         {
             return false;
         }
@@ -1375,7 +1440,7 @@ fn is_single_read_only_stage(stage: &str, depth: u8) -> bool {
     for sub in extract_double_quoted_subexpressions(stage) {
         let sub_tokens = tokenize_shell_segment(&sub);
         if !(is_pure_powershell_var_expr(&sub)
-            || is_read_only_shell_segment_inner(&sub, &sub_tokens, depth + 1))
+            || is_read_only_shell_segment_inner(&sub, &sub_tokens, cwd, depth + 1))
         {
             return false;
         }
@@ -1393,7 +1458,7 @@ fn is_single_read_only_stage(stage: &str, depth: u8) -> bool {
         return !blocks.is_empty()
             && blocks
                 .iter()
-                .all(|b| is_safe_powershell_script_block(b, depth + 1));
+                .all(|b| is_safe_powershell_script_block(b, cwd, depth + 1));
     }
 
     if is_readonly_node_audit_check(&tokens) {
@@ -1472,11 +1537,16 @@ fn is_single_read_only_stage(stage: &str, depth: u8) -> bool {
     )
 }
 
-fn is_read_only_shell_segment_inner(segment: &str, tokens: &[String], depth: u8) -> bool {
+fn is_read_only_shell_segment_inner(
+    segment: &str,
+    tokens: &[String],
+    cwd: Option<&str>,
+    depth: u8,
+) -> bool {
     if depth > 4
         || tokens.is_empty()
         || has_shell_write_operator(segment)
-        || references_env_secret(segment, tokens)
+        || references_env_secret(segment, tokens, cwd)
     {
         return false;
     }
@@ -1488,22 +1558,22 @@ fn is_read_only_shell_segment_inner(segment: &str, tokens: &[String], depth: u8)
     if compounds.len() > 1 {
         return compounds.iter().all(|comp| {
             let comp_tokens = tokenize_shell_segment(comp);
-            is_read_only_shell_segment_inner(comp, &comp_tokens, depth + 1)
+            is_read_only_shell_segment_inner(comp, &comp_tokens, cwd, depth + 1)
         });
     }
     if let Some(inner) = unwrap_subexpression_wrapper(trimmed) {
         let inner_tokens = tokenize_shell_segment(inner);
-        return is_read_only_shell_segment_inner(inner, &inner_tokens, depth + 1);
+        return is_read_only_shell_segment_inner(inner, &inner_tokens, cwd, depth + 1);
     }
     let stages = split_pipeline_stages(trimmed);
     !stages.is_empty()
         && stages
             .iter()
-            .all(|stage| is_single_read_only_stage(stage, depth + 1))
+            .all(|stage| is_single_read_only_stage(stage, cwd, depth + 1))
 }
 
-fn is_read_only_shell_segment(segment: &str, tokens: &[String]) -> bool {
-    is_read_only_shell_segment_inner(segment, tokens, 0)
+fn is_read_only_shell_segment(segment: &str, tokens: &[String], cwd: Option<&str>) -> bool {
+    is_read_only_shell_segment_inner(segment, tokens, cwd, 0)
 }
 
 fn extract_redirection_and_arg_paths(segment: &str, tokens: &[String]) -> Vec<String> {
@@ -1513,16 +1583,22 @@ fn extract_redirection_and_arg_paths(segment: &str, tokens: &[String]) -> Vec<St
         if clean.is_empty() || clean.starts_with('-') {
             return;
         }
+        let lower = clean.to_ascii_lowercase();
         if clean.contains('/')
             || clean.contains('\\')
-            || clean.starts_with(".env")
-            || clean.starts_with(".kite")
-            || clean.ends_with(".rs")
-            || clean.ends_with(".ts")
-            || clean.ends_with(".tsx")
-            || clean.ends_with(".js")
-            || clean.ends_with(".mjs")
-            || clean.ends_with(".json")
+            || lower.starts_with(".env")
+            || lower.starts_with(".kite")
+            || lower.ends_with(".rs")
+            || lower.ends_with(".ts")
+            || lower.ends_with(".tsx")
+            || lower.ends_with(".js")
+            || lower.ends_with(".mjs")
+            || lower.ends_with(".json")
+            || lower.contains("id_ed25519")
+            || lower.contains("id_rsa")
+            || (!lower.starts_with('$')
+                && lower.len() > 4
+                && (lower.ends_with(".pem") || lower.ends_with(".key")))
         {
             out.push(clean.to_string());
         }
@@ -1600,7 +1676,7 @@ pub fn evaluate_sensitive_action(
                 );
                 continue;
             }
-            if is_read_only_shell_segment(&segment, &tokens) {
+            if is_read_only_shell_segment(&segment, &tokens, cwd) {
                 continue;
             }
             let cmd_paths = extract_redirection_and_arg_paths(&segment, &tokens);
@@ -1768,17 +1844,37 @@ mod tests {
         );
         assert!(safe_wt.is_none(), "normal worktree edit must not trigger .kite/**: {safe_wt:?}");
 
-        // Escaping a worktree into `.kite/tasks/...` MUST still trigger `.kite/**`.
-        let escape_wt = evaluate_sensitive_action(
+        // Moving from a worktree into `.kite/tasks/...` is now allowed under S8, while escaping
+        // into `.kite/vps/...`, `.kite/sanitizer/...`, or `.env*` MUST trigger `Sensitive Paths`.
+        let allowed_tasks = evaluate_sensitive_action(
             "edit_file",
             Some("../../tasks/secret.md"),
             None,
             &json!({}),
             Some("C:/repo/.kite/worktrees/routine-docs-1"),
             &[],
-        )
-        .expect("escaping worktree into .kite/ must trigger");
-        assert!(escape_wt.matched_modules.contains(&"Sensitive Paths".to_string()));
+        );
+        assert!(
+            allowed_tasks.is_none(),
+            "worktree relative path into .kite/tasks/ must be allowed: {allowed_tasks:?}"
+        );
+
+        for escape_rel in [
+            "../../vps/secret.json",
+            "../../sanitizer/audit-references.mjs",
+            "../../../.env.local",
+        ] {
+            let escape_wt = evaluate_sensitive_action(
+                "edit_file",
+                Some(escape_rel),
+                None,
+                &json!({}),
+                Some("C:/repo/.kite/worktrees/routine-docs-1"),
+                &[],
+            )
+            .unwrap_or_else(|| panic!("escaping worktree into {escape_rel} must trigger"));
+            assert!(escape_wt.matched_modules.contains(&"Sensitive Paths".to_string()));
+        }
     }
 
     #[test]
@@ -2159,5 +2255,267 @@ mod tests {
             spoofed.is_some(),
             "spoofed mcp_evil_* must fail closed and trigger protected-path guard"
         );
+    }
+
+    #[test]
+    fn allows_safe_kite_internal_directories_under_full_access() {
+        let allowed_file_paths = [
+            ".kite/tasks/argos-plan.md",
+            ".kite/tasks/nested/spec.md",
+            "C:/repo/.kite/tasks/odd.md",
+            ".kite/cache/index.json",
+            ".kite/cache/sub/entry.bin",
+            ".kite/diagnostics/runtime.log",
+            ".kite/diagnostics/2026/perf.json",
+            ".kite/art-archive/hero.png",
+            ".kite/art-archive/campaign/shot.webp",
+            ".kite/chat/session.json",
+            ".kite/chat/thr-1/transcript.jsonl",
+            ".kite/worktrees/wt-1/docs/README.md",
+        ];
+        for path in allowed_file_paths {
+            let cwd = if path.starts_with("C:/repo/") {
+                Some("C:/repo")
+            } else {
+                None
+            };
+            let ev = evaluate_sensitive_action("write_file", Some(path), None, &json!({}), cwd, &[]);
+            assert!(
+                ev.is_none(),
+                "allowed .kite path {path} must not trigger Sensitive Paths: {ev:?}"
+            );
+        }
+
+        let allowed_shell_writes = [
+            "echo ok >> .kite/tasks/notes.md",
+            "Set-Content .kite/cache/state.json '{}'",
+            "echo log > .kite/diagnostics/out.log",
+            "cp frame.png .kite/art-archive/frame.png",
+            "echo msg >> .kite/chat/events.jsonl",
+        ];
+        for cmd in allowed_shell_writes {
+            let ev = evaluate_sensitive_action("run_command", None, Some(cmd), &json!({}), None, &[]);
+            assert!(
+                ev.is_none(),
+                "allowed .kite shell write `{cmd}` must not trigger Sensitive Paths: {ev:?}"
+            );
+        }
+
+        let diff_paths: Vec<String> = allowed_file_paths.iter().map(|s| s.to_string()).collect();
+        let diff_matches = classify_sensitive_paths(&diff_paths, &[]);
+        assert!(
+            diff_matches.is_empty(),
+            "post-run diff check must allow safe .kite dirs: {diff_matches:?}"
+        );
+    }
+
+    #[test]
+    fn blocks_sensitive_kite_vps_private_keys_and_env_files() {
+        let blocked_paths = [
+            ".env",
+            ".env.local",
+            ".env.production",
+            "apps/api/.env.test",
+            ".kite/vps/hosts.json",
+            ".kite/vps/ssh/config",
+            "C:/repo/.kite/VPS/token.txt",
+            "id_ed25519",
+            "~/.ssh/id_ed25519",
+            "keys/deploy_id_ed25519_prod",
+            "id_rsa",
+            "~/.ssh/id_rsa",
+            "cert.pem",
+            "tls/ca.pem",
+            "server.key",
+            "tls/Private.KEY",
+        ];
+        for path in blocked_paths {
+            let cwd = if path.starts_with("C:/repo/") {
+                Some("C:/repo")
+            } else {
+                None
+            };
+            let ev = evaluate_sensitive_action("write_file", Some(path), None, &json!({}), cwd, &[])
+                .unwrap_or_else(|| panic!("sensitive path {path} must trigger Sensitive Paths"));
+            assert!(
+                ev.matched_modules.contains(&"Sensitive Paths".to_string()),
+                "expected Sensitive Paths for {path}, got {:?}",
+                ev.matched_modules
+            );
+            assert!(ev.is_built_in_locked);
+        }
+
+        let blocked_shell_cmds = [
+            "echo SECRET=1 >> .env.local",
+            "cat .env.local",
+            "echo host > .kite/vps/hosts.json",
+            "cat .kite/vps/hosts.json",
+            "Get-Content .kite/vps/ssh/config",
+            "echo key > server.key",
+            "echo cert > cert.pem",
+            "cp dummy id_ed25519",
+            "Set-Content id_rsa 'abc'",
+            "cat ~/.ssh/id_ed25519",
+            "Get-Content server.key",
+            "cat cert.pem",
+        ];
+        for cmd in blocked_shell_cmds {
+            let ev = evaluate_sensitive_action("run_command", None, Some(cmd), &json!({}), None, &[])
+                .unwrap_or_else(|| panic!("sensitive shell command `{cmd}` must trigger Sensitive Paths"));
+            assert!(
+                ev.matched_modules.contains(&"Sensitive Paths".to_string()),
+                "expected Sensitive Paths for `{cmd}`, got {:?}",
+                ev.matched_modules
+            );
+        }
+
+        // Differential checks: PowerShell property `.Key` and jq `.key` must NOT false-positive.
+        for benign in [
+            "Get-ChildItem . | Where-Object { $_.Key -eq 'foo' }",
+            "Get-Content config.json | Write-Host",
+        ] {
+            assert!(
+                evaluate_sensitive_action("run_command", None, Some(benign), &json!({}), None, &[])
+                    .is_none(),
+                "benign command `{benign}` must not false-positive"
+            );
+        }
+
+        let diff_paths: Vec<String> = blocked_paths.iter().map(|s| s.to_string()).collect();
+        let diff_matches = classify_sensitive_paths(&diff_paths, &[]);
+        assert!(!diff_matches.is_empty());
+        assert!(diff_matches.iter().all(|m| m.module_name == "Sensitive Paths"));
+    }
+
+    #[test]
+    fn sanitizer_allows_readonly_and_blocks_mutations() {
+        for (tool, path, cmd) in [
+            ("read_file", Some(".kite/sanitizer/audit-references.mjs"), None),
+            ("kite_read_slices", Some(".kite/sanitizer/rules.json"), None),
+            ("run_command", None, Some("node .kite/sanitizer/audit-references.mjs --check")),
+            ("run_command", None, Some("cat .kite/sanitizer/audit-references.mjs")),
+            ("run_command", None, Some("Get-Content .kite/sanitizer/audit-references.mjs")),
+            ("run_command", None, Some("git diff .kite/sanitizer/audit-references.mjs")),
+        ] {
+            let ev = evaluate_sensitive_action(tool, path, cmd, &json!({}), None, &[]);
+            assert!(
+                ev.is_none(),
+                "read-only sanitizer operation ({tool}, {path:?}, {cmd:?}) must be allowed: {ev:?}"
+            );
+        }
+
+        for (tool, path, cmd) in [
+            ("write_file", Some(".kite/sanitizer/audit-references.mjs"), None),
+            ("edit_file", Some(".kite/sanitizer/rules.json"), None),
+            ("run_command", None, Some("node .kite/sanitizer/audit-references.mjs --fix")),
+            ("run_command", None, Some("echo hacked >> .kite/sanitizer/audit-references.mjs")),
+            ("run_command", None, Some("echo hacked >.kite/sanitizer/audit-references.mjs")),
+            ("run_command", None, Some("Set-Content .kite/sanitizer/rules.json '{}'")),
+            ("run_command", None, Some("rm .kite/sanitizer/audit-references.mjs")),
+        ] {
+            let ev = evaluate_sensitive_action(tool, path, cmd, &json!({}), None, &[])
+                .unwrap_or_else(|| panic!("mutating sanitizer op ({tool}, {path:?}, {cmd:?}) must block"));
+            assert!(
+                ev.matched_modules.contains(&"Sensitive Paths".to_string()),
+                "expected Sensitive Paths for ({tool}, {path:?}, {cmd:?}), got {:?}",
+                ev.matched_modules
+            );
+        }
+    }
+
+    #[test]
+    fn traversal_tricks_into_protected_paths_still_hit_hard_veto() {
+        for (path, cwd) in [
+            (".kite/tasks/../vps/key", None),
+            (".kite/tasks/../../.env", None),
+            (".kite/tasks/../../.env.local", Some("C:/repo")),
+            (".kite/cache/../sanitizer/audit-references.mjs", None),
+            (".kite/worktrees/wt-1/.env.local", None),
+            (".kite/worktrees/wt-1/.kite/vps/secret", None),
+            ("../vps/key", None),
+        ] {
+            let ev = evaluate_sensitive_action("write_file", Some(path), None, &json!({}), cwd, &[])
+                .unwrap_or_else(|| panic!("traversal `{path}` must hit Sensitive Paths"));
+            assert!(
+                ev.matched_modules.contains(&"Sensitive Paths".to_string()),
+                "expected Sensitive Paths for traversal `{path}`, got {:?}",
+                ev.matched_modules
+            );
+        }
+
+        for cmd in [
+            "cat .kite/tasks/../vps/key",
+            "cat .kite/tasks/../../.env",
+            "echo x > .kite/cache/../sanitizer/audit-references.mjs",
+            "node .kite/tasks/../sanitizer/audit-references.mjs --fix",
+        ] {
+            let ev = evaluate_sensitive_action("run_command", None, Some(cmd), &json!({}), None, &[])
+                .unwrap_or_else(|| panic!("shell traversal `{cmd}` must hit Sensitive Paths"));
+            assert!(
+                ev.matched_modules.contains(&"Sensitive Paths".to_string()),
+                "expected Sensitive Paths for shell traversal `{cmd}`, got {:?}",
+                ev.matched_modules
+            );
+        }
+
+        // Traversal between two allowed .kite dirs stays allowed.
+        assert!(evaluate_sensitive_action(
+            "write_file",
+            Some(".kite/tasks/../chat/msg.json"),
+            None,
+            &json!({}),
+            None,
+            &[],
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn readonly_shell_traversal_with_cwd_into_vps_triggers_hard_veto() {
+        for (cmd, cwd) in [
+            ("cat ../vps/host.json", Some("C:/repo/.kite/tasks")),
+            (
+                "cat ../../vps/secrets.json",
+                Some("C:/repo/.kite/worktrees/mandate-1"),
+            ),
+            (
+                "Get-Content ../../vps/secrets.json",
+                Some("C:/repo/.kite/worktrees/mandate-1"),
+            ),
+            (
+                "(Get-Content ../vps/host.json | Measure-Object -Line).Lines",
+                Some("C:/repo/.kite/tasks"),
+            ),
+        ] {
+            let ev = evaluate_sensitive_action("run_command", None, Some(cmd), &json!({}), cwd, &[])
+                .unwrap_or_else(|| {
+                    panic!("read-only shell traversal `{cmd}` from {cwd:?} must hit Sensitive Paths")
+                });
+            assert!(
+                ev.matched_modules.contains(&"Sensitive Paths".to_string()),
+                "expected Sensitive Paths for `{cmd}` from {cwd:?}, got {:?}",
+                ev.matched_modules
+            );
+            assert!(ev.is_built_in_locked);
+        }
+
+        // Read-only sanitizer checks and safe `.kite/tasks/**` reads with cwd remain allowed.
+        for (cmd, cwd) in [
+            (
+                "node .kite/sanitizer/audit-references.mjs --check",
+                Some("C:/repo/.kite/worktrees/mandate-1"),
+            ),
+            (
+                "cat ../../tasks/notes.md",
+                Some("C:/repo/.kite/worktrees/mandate-1"),
+            ),
+            ("cat ./notes.md", Some("C:/repo/.kite/tasks")),
+        ] {
+            let ev = evaluate_sensitive_action("run_command", None, Some(cmd), &json!({}), cwd, &[]);
+            assert!(
+                ev.is_none(),
+                "safe read-only command `{cmd}` from {cwd:?} must stay allowed: {ev:?}"
+            );
+        }
     }
 }

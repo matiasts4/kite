@@ -355,6 +355,13 @@ pub async fn restore_thread_checkpoint(request: Option<Value>) -> Value {
 }
 
 #[tauri::command]
+pub async fn undo_autonomous_action(request: Option<Value>) -> Value {
+    tokio::task::spawn_blocking(move || attachments_cmd::undo_autonomous_action(request))
+        .await
+        .unwrap_or_else(|e| serde_json::json!({ "restored": false, "error": e.to_string() }))
+}
+
+#[tauri::command]
 pub async fn release_chat_attachment(request: Option<Value>) -> Value {
     tokio::task::spawn_blocking(move || attachments_cmd::release_chat_attachment(request))
         .await

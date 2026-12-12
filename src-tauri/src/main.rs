@@ -91,6 +91,8 @@ pub mod native_agent;
 pub mod workspace_mods_ipc;
 pub mod host_events;
 pub mod headless_server;
+pub mod mandates;
+pub mod argos_brief;
 
 use logger::{log_fatal, log_trace};
 use tauri::Manager;
@@ -1000,6 +1002,7 @@ fn main() {
             restart_agent_terminal_for_autopilot,
             restore_archived_chat,
             restore_thread_checkpoint,
+            undo_autonomous_action,
             rewind_thread_transcript,
             resume_prompt_get,
             resume_prompt_answer,
@@ -1362,6 +1365,21 @@ fn main() {
             draft_campaign_from_roadmap,
             upsert_campaign_focus,
             request_campaign_launch,
+            mandates::list_mandates,
+            mandates::create_mandate,
+            mandates::approve_mandate,
+            mandates::reject_mandate,
+            mandates::update_mandate_status,
+            mandates::record_mandate_spend,
+            mandates::classify_work_lane_cmd,
+            mandates::get_free_lane_budget,
+            mandates::set_free_lane_budget,
+            argos_brief::get_argos_brief,
+            argos_brief::batch_answer_argos_needs_you,
+            argos_brief::create_argos_reminder,
+            argos_brief::list_argos_reminders,
+            argos_brief::cancel_argos_reminder,
+            argos_brief::evaluate_due_argos_reminders,
         ]);
         let mut context = tauri::generate_context!();
         if cfg!(debug_assertions) {

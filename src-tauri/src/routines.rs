@@ -1657,6 +1657,111 @@ pub(crate) fn run_precheck_command_with_expect(
     }
 }
 
+pub const ARGOS_HEARTBEAT_PRECHECK_CMD: &str = "argos_heartbeat_precheck";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ArgosHeartbeatPrecheckSignals {
+    pub needs_you_items: usize,
+    pub ready_mandates: usize,
+    pub due_reminders: usize,
+    pub unreviewed_completions: usize,
+}
+
+impl ArgosHeartbeatPrecheckSignals {
+    pub fn total_actionable(&self) -> usize {
+        self.needs_you_items
+            + self.ready_mandates
+            + self.due_reminders
+            + self.unreviewed_completions
+    }
+
+    pub fn is_actionable(&self) -> bool {
+        self.total_actionable() > 0
+    }
+}
+
+pub fn evaluate_argos_heartbeat_signals(
+    signals: &ArgosHeartbeatPrecheckSignals,
+) -> Result<Option<String>, (i32, String)> {
+    if !signals.is_actionable() {
+        return Err((
+            0,
+            "Argos heartbeat silent: nothing actionable (0 tokens used)".to_string(),
+        ));
+    }
+    Ok(None)
+}
+
+pub fn collect_argos_heartbeat_signals_at(
+    mind_root: &Path,
+    db_path: &Path,
+    now_unix_ms: i64,
+    last_run_at_unix_ms: i64,
+) -> ArgosHeartbeatPrecheckSignals {
+    let mut signals = ArgosHeartbeatPrecheckSignals::default();
+
+    // 1. Collect agent IDs from mind_root subdirectories and active persist::agents()
+    let mut agent_ids: HashSet<String> = HashSet::new();
+    if let Ok(entries) = std::fs::read_dir(mind_root) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    if !name.starts_with('.') && !name.starts_with('_') {
+                        agent_ids.insert(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    if crate::persist::stores_initialized() {
+        if let Ok(guard) = agents().lock() {
+            for a in guard.iter() {
+                agent_ids.insert(a.id.clone());
+            }
+        }
+    }
+
+    for aid in agent_ids {
+        let store = crate::agent_items::load_items_store_at(mind_root, &aid);
+        for item in store.items {
+            if item.status == "needs_you"
+                && item.snooze_until_unix_ms.is_none_or(|until| until <= now_unix_ms)
+            {
+                signals.needs_you_items += 1;
+            } else if item.status == "done" && item.updated_at_unix_ms > last_run_at_unix_ms {
+                signals.unreviewed_completions += 1;
+            }
+        }
+    }
+
+    // 2. Check mandates & reactive reminders if db_path exists
+    if db_path.is_file() {
+        if let Ok(conn) = rusqlite::Connection::open(db_path) {
+            if crate::mandates::ensure_mandates_schema(&conn).is_ok() {
+                if let Ok(ready) = crate::mandates::list_mandates_with_conn(
+                    &conn,
+                    Some(crate::mandates::MandateStatus::Ready),
+                ) {
+                    signals.ready_mandates = ready.len();
+                }
+            }
+        }
+        if let Ok(reminders) = crate::background_tasks::list_reminders_at(db_path, None, None) {
+            signals.due_reminders = reminders
+                .into_iter()
+                .filter(|r| {
+                    (r.status == "pending"
+                        && r.due_at_unix_ms.is_some_and(|due| due <= now_unix_ms))
+                        || (r.status == "triggered" && r.updated_at_unix_ms > last_run_at_unix_ms)
+                })
+                .count();
+        }
+    }
+
+    signals
+}
+
 fn evaluate_routine_precheck(
     routine: &Value,
     agent_id: &str,
@@ -1666,6 +1771,24 @@ fn evaluate_routine_precheck(
     let preset = effective_background_preset(routine);
     let precheck_cmd = validate_precheck_command(routine.get("precheckCommand"))?;
     let precheck_expect = effective_precheck_expect(routine);
+
+    if precheck_cmd.as_deref() == Some(ARGOS_HEARTBEAT_PRECHECK_CMD)
+        || routine.get("templateRoutineId").and_then(Value::as_str) == Some("argos-heartbeat")
+    {
+        let mind_root = crate::agent_mind::agents_root();
+        let db_path = crate::persist::db_path();
+        let last_run_ms = routine
+            .get("lastRunAtUnixMs")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let signals = collect_argos_heartbeat_signals_at(
+            &mind_root,
+            &db_path,
+            now_ms(),
+            last_run_ms,
+        );
+        return Ok(evaluate_argos_heartbeat_signals(&signals));
+    }
 
     if preset == Some("commit_safety")
         && matches!(precheck_cmd.as_deref(), None | Some("git status --porcelain"))
@@ -5722,7 +5845,9 @@ fn tick_due_routines_at_with_estop(now: i64, estop_active: bool) -> usize {
 }
 
 pub fn tick_due_routines_at(now: i64) -> usize {
-    tick_due_routines_at_with_estop(now, crate::estop::is_estop_active())
+    let triggered = tick_due_routines_at_with_estop(now, crate::estop::is_estop_active());
+    let _ = crate::background_tasks::evaluate_due_reminders(Some(now));
+    triggered
 }
 
 fn read_git_head_and_branch(dir: &Path) -> Option<(String, String)> {
@@ -8855,5 +8980,114 @@ mod tests {
                 .is_some_and(|s| !s.is_empty()),
             "expected automatic local commit SHA when opted in on feature branch under fullAccess"
         );
+    }
+
+    #[test]
+    fn argos_heartbeat_precheck_is_silent_when_nothing_actionable_and_triggers_on_signals() {
+        let temp = std::env::temp_dir().join(format!("kite-hb-precheck-{}", Uuid::new_v4()));
+        let mind_root = temp.join("agents");
+        let db_path = temp.join("kite.sqlite");
+        std::fs::create_dir_all(&mind_root).unwrap();
+
+        let empty_signals = collect_argos_heartbeat_signals_at(&mind_root, &db_path, 2_000_000, 1_000_000);
+        assert_eq!(empty_signals, ArgosHeartbeatPrecheckSignals::default());
+        let skip = evaluate_argos_heartbeat_signals(&empty_signals)
+            .expect_err("empty heartbeat must skip silently at 0 tokens");
+        assert_eq!(skip.0, 0);
+        assert!(skip.1.contains("0 tokens"));
+
+        // 1. Needs You item triggers heartbeat
+        let aid = Uuid::new_v4().to_string();
+        let _ = crate::agent_items::create_agent_work_item_at(
+            &mind_root,
+            &json!({
+                "agentId": aid,
+                "title": "Approve release tag",
+                "status": "needs_you",
+                "question": "Push tag v0.1.128?"
+            }),
+        )
+        .unwrap();
+        let s1 = collect_argos_heartbeat_signals_at(&mind_root, &db_path, i64::MAX / 2, 0);
+        assert_eq!(s1.needs_you_items, 1);
+        assert!(evaluate_argos_heartbeat_signals(&s1).is_ok());
+
+        // 2. Ready mandate triggers heartbeat
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        crate::mandates::ensure_mandates_schema(&conn).unwrap();
+        let m = crate::mandates::create_builder_mandate_with_conn(
+            &conn,
+            crate::mandates::CreateMandateInput {
+                title: "Merge ready slice".to_string(),
+                scope: "S6 integration".to_string(),
+                ..Default::default()
+            },
+            1000,
+        )
+        .unwrap();
+        crate::mandates::mark_mandate_status_with_conn(
+            &conn,
+            &m.id,
+            crate::mandates::MandateStatus::Ready,
+            2000,
+        )
+        .unwrap();
+        drop(conn);
+
+        // 3. Due reminder triggers heartbeat
+        crate::background_tasks::create_time_reminder_at(
+            &db_path,
+            "thread-argos",
+            Some(crate::agents::ARGOS_PRIMARY_AGENT_ID),
+            "Check nightly run",
+            Some("Inspect nightly build"),
+            1500,
+            Some("now"),
+        )
+        .unwrap();
+
+        let s_all = collect_argos_heartbeat_signals_at(&mind_root, &db_path, 5000, 0);
+        assert_eq!(s_all.needs_you_items, 1);
+        assert_eq!(s_all.ready_mandates, 1);
+        assert_eq!(s_all.due_reminders, 1);
+        assert!(evaluate_argos_heartbeat_signals(&s_all).is_ok());
+
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn tick_due_routines_at_fires_due_time_reminders() {
+        let owner = format!("owner-tick-rem-{}", Uuid::new_v4().simple());
+        let due_ms = 1_800_000_000_000_i64;
+        let created = crate::background_tasks::create_time_reminder(
+            &owner,
+            Some(crate::agents::ARGOS_PRIMARY_AGENT_ID),
+            "Scheduler tick reminder",
+            Some("Check build status"),
+            due_ms,
+            Some("digest"),
+        )
+        .expect("create time reminder");
+        assert_eq!(created.status, "pending");
+
+        // Before due time: reminder remains pending.
+        tick_due_routines_at(due_ms - 1_000);
+        let pending = crate::background_tasks::list_reminders(Some(&owner), Some("pending"))
+            .expect("list pending reminders");
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, created.id);
+
+        // At due time: tick_due_routines_at evaluates and triggers the due reminder.
+        tick_due_routines_at(due_ms);
+        let triggered = crate::background_tasks::list_reminders(Some(&owner), Some("triggered"))
+            .expect("list triggered reminders");
+        assert_eq!(
+            triggered.len(),
+            1,
+            "due time reminder must fire automatically during tick_due_routines_at"
+        );
+        assert_eq!(triggered[0].id, created.id);
+        assert_eq!(triggered[0].triggered_at_unix_ms, Some(due_ms));
+        assert_eq!(triggered[0].delivered_tier.as_deref(), Some("digest"));
     }
 }

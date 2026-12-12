@@ -15,8 +15,8 @@ use crate::agent_mind::skills::{
 };
 use crate::agent_mind::utils::{is_uuid, sha256_hex};
 use crate::agent_templates::{
-    find_agent_template, find_bundled_skill, AgentTemplateSpec, SuggestedRoutineSpec,
-    AGENT_TEMPLATES,
+    find_agent_template, find_bundled_skill, find_charter_autonomy_contradictions,
+    rewrite_charter_for_full_access, AgentTemplateSpec, SuggestedRoutineSpec, AGENT_TEMPLATES,
 };
 use crate::agents::{
     find_matching_workspace_id_for_place, load_agent_autonomy_config, normalize_comparable_path,
@@ -35,7 +35,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const AGENT_CONTRACT_VERSION: u32 = 6;
+pub const AGENT_CONTRACT_VERSION: u32 = 7;
 pub const APP_STATE_RECONCILED_CONTRACT_KEY: &str = "last_reconciled_contract_version";
 pub const APP_STATE_RECONCILED_APP_VERSION_KEY: &str = "last_reconciled_app_version";
 
@@ -385,13 +385,39 @@ fn check_brief_policy_contradictions(
     brief: &str,
     tool_policies: &BTreeMap<String, String>,
     tpl_opt: Option<&AgentTemplateSpec>,
+    effective_mode: &str,
 ) -> Option<(Vec<&'static str>, BTreeMap<String, String>)> {
-    let brief_lower = brief.to_ascii_lowercase();
-    let forbids_shell =
-        brief_lower.contains("shell: deny") || brief_lower.contains("never execute shell");
-    let restricts_fs_write = brief_lower.contains("filesystem_write: ask")
-        || brief_lower.contains("filesystem_write: deny")
-        || brief_lower.contains("mutate repository files");
+    let mut forbids_shell = false;
+    let mut restricts_fs_write = false;
+    let mut explicit_fs_deny = false;
+
+    for raw_line in brief.lines() {
+        let lower = raw_line.to_ascii_lowercase();
+        let is_legacy_approval_clause = lower.contains("without explicit builder approval")
+            || lower.contains("without builder approval")
+            || lower.contains("without explicit user approval");
+        if effective_mode == "fullAccess" && is_legacy_approval_clause {
+            continue;
+        }
+        if lower.contains("shell: deny")
+            || (lower.contains("never execute shell") && !is_legacy_approval_clause)
+        {
+            forbids_shell = true;
+        }
+        if lower.contains("filesystem_write: deny") {
+            restricts_fs_write = true;
+            explicit_fs_deny = true;
+        } else if lower.contains("never mutate repository files")
+            || lower.contains("never modify source files")
+        {
+            restricts_fs_write = true;
+        } else if effective_mode != "fullAccess"
+            && (lower.contains("filesystem_write: ask")
+                || lower.contains("mutate repository files"))
+        {
+            restricts_fs_write = true;
+        }
+    }
 
     let mut contradicted = Vec::new();
     let mut proposed = tool_policies.clone();
@@ -405,7 +431,8 @@ fn check_brief_policy_contradictions(
         && tool_policies.get("filesystem_write").map(String::as_str) == Some("allow")
     {
         contradicted.push("filesystem_write");
-        let target_policy = if brief_lower.contains("filesystem_write: deny")
+        let target_policy = if explicit_fs_deny
+            || effective_mode == "fullAccess"
             || tpl_opt.is_some_and(|tpl| {
                 tpl.tool_policies
                     .iter()
@@ -425,6 +452,664 @@ fn check_brief_policy_contradictions(
     }
 }
 
+struct CharterAutonomyInspection {
+    ask_families: Vec<String>,
+    purpose_contradictions: Vec<String>,
+    brief_contradictions: Vec<String>,
+    soul_contradictions: Vec<String>,
+    current_soul: Option<String>,
+}
+
+impl CharterAutonomyInspection {
+    fn has_any(&self) -> bool {
+        !self.ask_families.is_empty()
+            || !self.purpose_contradictions.is_empty()
+            || !self.brief_contradictions.is_empty()
+            || !self.soul_contradictions.is_empty()
+    }
+
+    fn summary_message(&self, agent_name: &str) -> String {
+        let mut parts = Vec::new();
+        if !self.ask_families.is_empty() {
+            parts.push(format!(
+                "toolPolicies keep `ask` on [{}]",
+                self.ask_families.join(", ")
+            ));
+        }
+        let charter_hits = self.purpose_contradictions.len() + self.brief_contradictions.len();
+        if charter_hits > 0 {
+            parts.push(format!(
+                "charter/purpose has {charter_hits} contradictory restriction(s)"
+            ));
+        }
+        if !self.soul_contradictions.is_empty() {
+            parts.push(format!(
+                "SOUL.md has {} contradictory clause(s)",
+                self.soul_contradictions.len()
+            ));
+        }
+        format!(
+            "Agent `{agent_name}` resolves to effective `fullAccess`, but {}.",
+            parts.join(" and ")
+        )
+    }
+}
+
+fn inspect_charter_autonomy_contradictions(
+    agent: &AgentProfile,
+    cfg: &AgentAutonomyConfig,
+    mind_root: &Path,
+    agent_is_uuid: bool,
+) -> CharterAutonomyInspection {
+    let ask_families: Vec<String> = cfg
+        .tool_policies
+        .iter()
+        .filter_map(|(fam, val)| {
+            val.trim()
+                .eq_ignore_ascii_case("ask")
+                .then(|| fam.clone())
+        })
+        .collect();
+    let purpose_contradictions = find_charter_autonomy_contradictions(&agent.purpose);
+    let brief_contradictions = find_charter_autonomy_contradictions(&agent.brief);
+    let current_soul = if agent_is_uuid {
+        fs::read_to_string(soul_path(mind_root, &agent.id)).ok()
+    } else {
+        None
+    };
+    let soul_contradictions = current_soul
+        .as_deref()
+        .map(find_charter_autonomy_contradictions)
+        .unwrap_or_default();
+
+    CharterAutonomyInspection {
+        ask_families,
+        purpose_contradictions,
+        brief_contradictions,
+        soul_contradictions,
+        current_soul,
+    }
+}
+
+fn is_archived_merged_agent_dir(dir: &Path) -> bool {
+    dir.join(".archived.json").is_file()
+}
+
+fn normalize_routine_match_title(raw: &str) -> String {
+    raw.replace(['\u{2014}', '\u{2013}'], "-")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+fn is_overlapping_legacy_routine(r: &Value) -> bool {
+    let tpl_rid = r
+        .get("templateRoutineId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if matches!(
+        tpl_rid.to_ascii_lowercase().as_str(),
+        "product-owner-session-pulse" | "product-owner-roadmap-sync" | "argos-daily-pulse"
+    ) {
+        return true;
+    }
+    let name = r.get("name").and_then(Value::as_str).unwrap_or("");
+    matches!(
+        normalize_routine_match_title(name).as_str(),
+        "discovery spec & gap pulse"
+            | "campaign charter & slice scout"
+            | "session open roadmap & focus pulse"
+            | "roadmap, spec & task concordance sync"
+            | "ship guard - proactive look-around"
+            | "argos coordination pulse"
+    )
+}
+
+fn merge_unique_lines_into_file(
+    dst_path: &Path,
+    src_path: &Path,
+    section_heading: &str,
+) -> Result<bool, String> {
+    let Ok(src_raw) = fs::read_to_string(src_path) else {
+        return Ok(false);
+    };
+    if src_raw.trim().is_empty() {
+        return Ok(false);
+    }
+    let dst_raw = fs::read_to_string(dst_path).unwrap_or_default();
+    if dst_raw.trim().is_empty() {
+        if let Some(parent) = dst_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("Failed creating agent dir: {e}"))?;
+        }
+        fs::write(dst_path, &src_raw)
+            .map_err(|e| format!("Failed writing {}: {e}", dst_path.display()))?;
+        return Ok(true);
+    }
+
+    let mut existing: HashSet<String> = dst_raw
+        .lines()
+        .map(|l| l.trim().to_ascii_lowercase())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let mut additions: Vec<String> = Vec::new();
+    for line in src_raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let key = trimmed.to_ascii_lowercase();
+        if existing.insert(key) {
+            additions.push(trimmed.to_string());
+        }
+    }
+    if additions.is_empty() {
+        return Ok(false);
+    }
+
+    let mut next = dst_raw.trim_end().to_string();
+    next.push_str("\n\n");
+    next.push_str(section_heading);
+    next.push('\n');
+    next.push_str(&additions.join("\n"));
+    next.push('\n');
+    fs::write(dst_path, next)
+        .map_err(|e| format!("Failed updating {}: {e}", dst_path.display()))?;
+    Ok(true)
+}
+
+fn merge_agent_mind_into_primary(
+    mind_root: &Path,
+    primary_id: &str,
+    secondary_id: &str,
+    secondary_name: &str,
+) -> Result<(), String> {
+    let primary_dir = mind_root.join(primary_id);
+    let secondary_dir = mind_root.join(secondary_id);
+    fs::create_dir_all(&primary_dir)
+        .map_err(|e| format!("Failed creating Spec Keeper directory: {e}"))?;
+
+    let mem_heading = format!("## Merged Memory from {secondary_name}");
+    let mem_md_changed = merge_unique_lines_into_file(
+        &primary_dir.join("MEMORY.md"),
+        &secondary_dir.join("MEMORY.md"),
+        &mem_heading,
+    )?;
+    let mem_txt_changed = merge_unique_lines_into_file(
+        &primary_dir.join("memory.txt"),
+        &secondary_dir.join("memory.txt"),
+        &mem_heading,
+    )?;
+    if mem_md_changed || mem_txt_changed {
+        let _ = crate::agent_mind::home::sync_memory_files_at(mind_root, primary_id);
+    }
+
+    let soul_heading = format!("## Merged Notes from {secondary_name}");
+    let _ = merge_unique_lines_into_file(
+        &primary_dir.join("SOUL.md"),
+        &secondary_dir.join("SOUL.md"),
+        &soul_heading,
+    )?;
+
+    if secondary_dir.is_dir() {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let marker = json!({
+            "mergedInto": primary_id,
+            "archivedAtUnixMs": now_ms,
+        });
+        let _ = fs::write(
+            secondary_dir.join(".archived.json"),
+            serde_json::to_string_pretty(&marker).unwrap_or_else(|_| "{}".to_string()),
+        );
+    }
+    Ok(())
+}
+
+fn agent_matches_legacy_role(agent: &AgentProfile, role_id: &str, legacy_names: &[&str]) -> bool {
+    let prov = get_agent_provenance(&agent.id);
+    if prov
+        .template_id
+        .as_deref()
+        .is_some_and(|id| id.eq_ignore_ascii_case(role_id))
+    {
+        return true;
+    }
+    if prov.template_id.is_none() {
+        return legacy_names
+            .iter()
+            .any(|n| agent.name.trim().eq_ignore_ascii_case(n));
+    }
+    false
+}
+
+fn reconcile_s6_team_and_routines_at(
+    app_data_dir: &Path,
+    mind_root: &Path,
+    opts: &ReconcileOptions,
+    target_agent_id: Option<&str>,
+    report: &mut ReconcileReport,
+) -> Result<(), String> {
+    let snapshot: Vec<AgentProfile> = {
+        let guard = crate::persist::agents()
+            .lock()
+            .map_err(|e| format!("Failed to lock agents store: {e}"))?;
+        guard.clone()
+    };
+
+    // 1) Migrate ship-guard -> git-steward (preserving memory, SOUL, and threads)
+    for agent in &snapshot {
+        if target_agent_id.is_some_and(|tid| tid != agent.id) {
+            continue;
+        }
+        if !agent_matches_legacy_role(agent, "ship-guard", &["Ship Guard"]) {
+            continue;
+        }
+        let rename_to_steward = agent.name.trim().eq_ignore_ascii_case("Ship Guard");
+        report.actions.push(ReconcileActionItem {
+            agent_id: agent.id.clone(),
+            agent_name: agent.name.clone(),
+            lane: "auto_applied".to_string(),
+            target_kind: "config".to_string(),
+            target_id: "templateMigration".to_string(),
+            summary: "Migrated Ship Guard -> Git Steward (memory, SOUL, and threads preserved)"
+                .to_string(),
+        });
+        report.auto_applied_count += 1;
+        if !opts.dry_run {
+            ensure_pre_reconcile_backup(app_data_dir, mind_root, opts, &mut report.backup_path)?;
+            let mut prov = get_agent_provenance(&agent.id);
+            prov.template_id = Some("git-steward".to_string());
+            if let Some(tpl) = find_agent_template("git-steward") {
+                prov.template_version = Some(tpl.version);
+            }
+            set_agent_provenance(&agent.id, &prov)?;
+            if rename_to_steward {
+                {
+                    let mut list = crate::persist::agents()
+                        .lock()
+                        .map_err(|e| format!("Failed to lock agents store: {e}"))?;
+                    if let Some(rec) = list.iter_mut().find(|a| a.id == agent.id) {
+                        rec.name = "Git Steward".to_string();
+                    }
+                }
+                crate::persist::persist();
+            }
+        }
+    }
+
+    // 2) Merge odd-architect + discovery-architect -> spec-keeper
+    let spec_candidates: Vec<AgentProfile> = snapshot
+        .iter()
+        .filter(|a| {
+            agent_matches_legacy_role(a, "spec-keeper", &["Spec Keeper"])
+                || agent_matches_legacy_role(a, "discovery-architect", &["Discovery Architect"])
+                || agent_matches_legacy_role(a, "odd-architect", &["ODD Architect"])
+        })
+        .cloned()
+        .collect();
+
+    if spec_candidates.len() == 1 {
+        let single = &spec_candidates[0];
+        if target_agent_id.is_none_or(|tid| tid == single.id) {
+            let prov = get_agent_provenance(&single.id);
+            if prov.template_id.as_deref() != Some("spec-keeper") {
+                let rename_to_keeper = single.name.trim().eq_ignore_ascii_case("Discovery Architect")
+                    || single.name.trim().eq_ignore_ascii_case("ODD Architect");
+                report.actions.push(ReconcileActionItem {
+                    agent_id: single.id.clone(),
+                    agent_name: single.name.clone(),
+                    lane: "auto_applied".to_string(),
+                    target_kind: "config".to_string(),
+                    target_id: "templateMigration".to_string(),
+                    summary: format!(
+                        "Migrated `{}` -> Spec Keeper (memory, SOUL, and threads preserved)",
+                        single.name
+                    ),
+                });
+                report.auto_applied_count += 1;
+                if !opts.dry_run {
+                    ensure_pre_reconcile_backup(
+                        app_data_dir,
+                        mind_root,
+                        opts,
+                        &mut report.backup_path,
+                    )?;
+                    let mut next_prov = prov;
+                    next_prov.template_id = Some("spec-keeper".to_string());
+                    if let Some(tpl) = find_agent_template("spec-keeper") {
+                        next_prov.template_version = Some(tpl.version);
+                    }
+                    set_agent_provenance(&single.id, &next_prov)?;
+                    if rename_to_keeper {
+                        {
+                            let mut list = crate::persist::agents()
+                                .lock()
+                                .map_err(|e| format!("Failed to lock agents store: {e}"))?;
+                            if let Some(rec) = list.iter_mut().find(|a| a.id == single.id) {
+                                rec.name = "Spec Keeper".to_string();
+                            }
+                        }
+                        crate::persist::persist();
+                    }
+                }
+            }
+        }
+    } else if spec_candidates.len() > 1 && target_agent_id.is_none() {
+        let primary = spec_candidates
+            .iter()
+            .find(|a| agent_matches_legacy_role(a, "spec-keeper", &["Spec Keeper"]))
+            .or_else(|| {
+                spec_candidates.iter().find(|a| {
+                    agent_matches_legacy_role(a, "discovery-architect", &["Discovery Architect"])
+                })
+            })
+            .unwrap_or(&spec_candidates[0])
+            .clone();
+
+        let primary_prov = get_agent_provenance(&primary.id);
+        let rename_primary = primary.name.trim().eq_ignore_ascii_case("Discovery Architect")
+            || primary.name.trim().eq_ignore_ascii_case("ODD Architect");
+        if primary_prov.template_id.as_deref() != Some("spec-keeper") || rename_primary {
+            report.actions.push(ReconcileActionItem {
+                agent_id: primary.id.clone(),
+                agent_name: primary.name.clone(),
+                lane: "auto_applied".to_string(),
+                target_kind: "config".to_string(),
+                target_id: "templateMigration".to_string(),
+                summary: "Consolidated primary architect profile -> Spec Keeper".to_string(),
+            });
+            report.auto_applied_count += 1;
+            if !opts.dry_run {
+                ensure_pre_reconcile_backup(
+                    app_data_dir,
+                    mind_root,
+                    opts,
+                    &mut report.backup_path,
+                )?;
+                let mut next_prov = primary_prov;
+                next_prov.template_id = Some("spec-keeper".to_string());
+                if let Some(tpl) = find_agent_template("spec-keeper") {
+                    next_prov.template_version = Some(tpl.version);
+                }
+                set_agent_provenance(&primary.id, &next_prov)?;
+                if rename_primary {
+                    let mut list = crate::persist::agents()
+                        .lock()
+                        .map_err(|e| format!("Failed to lock agents store: {e}"))?;
+                    if let Some(rec) = list.iter_mut().find(|a| a.id == primary.id) {
+                        rec.name = "Spec Keeper".to_string();
+                    }
+                }
+            }
+        }
+
+        for secondary in &spec_candidates {
+            if secondary.id == primary.id {
+                continue;
+            }
+            report.actions.push(ReconcileActionItem {
+                agent_id: secondary.id.clone(),
+                agent_name: secondary.name.clone(),
+                lane: "auto_applied".to_string(),
+                target_kind: "config".to_string(),
+                target_id: "templateMerge".to_string(),
+                summary: format!(
+                    "Merged `{}` into Spec Keeper (memory, SOUL, and threads preserved; duplicate archived)",
+                    secondary.name
+                ),
+            });
+            report.auto_applied_count += 1;
+            if !opts.dry_run {
+                ensure_pre_reconcile_backup(
+                    app_data_dir,
+                    mind_root,
+                    opts,
+                    &mut report.backup_path,
+                )?;
+                merge_agent_mind_into_primary(
+                    mind_root,
+                    &primary.id,
+                    &secondary.id,
+                    &secondary.name,
+                )?;
+                {
+                    let mut tlist = crate::persist::threads()
+                        .lock()
+                        .map_err(|e| format!("Failed to lock threads store: {e}"))?;
+                    for thread in tlist.iter_mut() {
+                        let Some(obj) = thread.as_object_mut() else {
+                            continue;
+                        };
+                        if obj.get("profileId").and_then(Value::as_str) == Some(secondary.id.as_str())
+                        {
+                            obj.insert("profileId".to_string(), json!(primary.id));
+                        }
+                        if obj.get("agentId").and_then(Value::as_str) == Some(secondary.id.as_str())
+                        {
+                            obj.insert("agentId".to_string(), json!(primary.id));
+                        }
+                    }
+                }
+                {
+                    let mut rlist = crate::persist::routines()
+                        .lock()
+                        .map_err(|e| format!("Failed to lock routines store: {e}"))?;
+                    for r in rlist.iter_mut() {
+                        let Some(obj) = r.as_object_mut() else {
+                            continue;
+                        };
+                        if obj.get("agentId").and_then(Value::as_str) == Some(secondary.id.as_str())
+                        {
+                            obj.insert("agentId".to_string(), json!(primary.id));
+                            if is_overlapping_legacy_routine(&Value::Object(obj.clone())) {
+                                obj.insert("enabled".to_string(), json!(false));
+                                obj.insert("nextRunAtUnixMs".to_string(), Value::Null);
+                                obj.insert(
+                                    "disabledReason".to_string(),
+                                    json!("consolidated_into_argos_s6"),
+                                );
+                            }
+                        }
+                    }
+                }
+                {
+                    let mut alist = crate::persist::agents()
+                        .lock()
+                        .map_err(|e| format!("Failed to lock agents store: {e}"))?;
+                    alist.retain(|a| a.id != secondary.id);
+                }
+                crate::persist::persist();
+            }
+        }
+    }
+
+    // 3) Convert Product Owner -> reactive specialist (on_demand)
+    for agent in &snapshot {
+        if target_agent_id.is_some_and(|tid| tid != agent.id) {
+            continue;
+        }
+        if !agent_matches_legacy_role(agent, "product-owner", &["Product Owner"]) {
+            continue;
+        }
+        if agent.effective_proactive_posture() != "on_demand" {
+            report.actions.push(ReconcileActionItem {
+                agent_id: agent.id.clone(),
+                agent_name: agent.name.clone(),
+                lane: "auto_applied".to_string(),
+                target_kind: "config".to_string(),
+                target_id: "proactivePosture".to_string(),
+                summary: "Converted Product Owner to reactive specialist (on_demand)".to_string(),
+            });
+            report.auto_applied_count += 1;
+            if !opts.dry_run {
+                ensure_pre_reconcile_backup(
+                    app_data_dir,
+                    mind_root,
+                    opts,
+                    &mut report.backup_path,
+                )?;
+                {
+                    let mut list = crate::persist::agents()
+                        .lock()
+                        .map_err(|e| format!("Failed to lock agents store: {e}"))?;
+                    if let Some(rec) = list.iter_mut().find(|a| a.id == agent.id) {
+                        rec.proactive_posture = Some("on_demand".to_string());
+                    }
+                }
+                crate::persist::persist();
+            }
+        }
+    }
+
+    // 4) Disable (DO NOT DELETE) overlapping legacy routines
+    let routines_to_disable: Vec<(String, String, String)> = {
+        let guard = crate::persist::routines()
+            .lock()
+            .map_err(|e| format!("Failed to lock routines store: {e}"))?;
+        guard
+            .iter()
+            .filter_map(|r| {
+                let aid = r.get("agentId").and_then(Value::as_str).unwrap_or("");
+                if target_agent_id.is_some_and(|tid| tid != aid) {
+                    return None;
+                }
+                if r.get("enabled").and_then(Value::as_bool) == Some(false) {
+                    return None;
+                }
+                if !is_overlapping_legacy_routine(r) {
+                    return None;
+                }
+                let rid = r.get("id").and_then(Value::as_str)?.to_string();
+                let rname = r
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Legacy Routine")
+                    .to_string();
+                Some((rid, rname, aid.to_string()))
+            })
+            .collect()
+    };
+    if !routines_to_disable.is_empty() {
+        for (rid, rname, aid) in &routines_to_disable {
+            report.actions.push(ReconcileActionItem {
+                agent_id: aid.clone(),
+                agent_name: rname.clone(),
+                lane: "auto_applied".to_string(),
+                target_kind: "routine".to_string(),
+                target_id: rid.clone(),
+                summary: format!(
+                    "Disabled overlapping legacy routine `{rname}` (preserved for manual re-enable)"
+                ),
+            });
+            report.auto_applied_count += 1;
+        }
+        if !opts.dry_run {
+            ensure_pre_reconcile_backup(app_data_dir, mind_root, opts, &mut report.backup_path)?;
+            {
+                let mut guard = crate::persist::routines()
+                    .lock()
+                    .map_err(|e| format!("Failed to lock routines store: {e}"))?;
+                for (rid, _, _) in &routines_to_disable {
+                    if let Some(obj) = guard
+                        .iter_mut()
+                        .find(|r| r.get("id").and_then(Value::as_str) == Some(rid.as_str()))
+                        .and_then(Value::as_object_mut)
+                    {
+                        obj.insert("enabled".to_string(), json!(false));
+                        obj.insert("nextRunAtUnixMs".to_string(), Value::Null);
+                        obj.insert(
+                            "disabledReason".to_string(),
+                            json!("consolidated_into_argos_s6"),
+                        );
+                    }
+                }
+            }
+            crate::persist::persist();
+        }
+    }
+
+    // 5) Seed Argos consolidated routines (heartbeat + morning/evening briefs) if absent
+    if target_agent_id.is_none_or(|tid| tid == crate::agents::ARGOS_PRIMARY_AGENT_ID) {
+        if let Some(argos_tpl) = find_agent_template("argos") {
+            let argos_agent = {
+                let guard = crate::persist::agents()
+                    .lock()
+                    .map_err(|e| format!("Failed to lock agents store: {e}"))?;
+                guard
+                    .iter()
+                    .find(|a| a.id == crate::agents::ARGOS_PRIMARY_AGENT_ID)
+                    .cloned()
+            };
+            if let Some(argos_profile) = argos_agent {
+                let existing_argos_routines: Vec<Value> = {
+                    let guard = crate::persist::routines()
+                        .lock()
+                        .map_err(|e| format!("Failed to lock routines store: {e}"))?;
+                    guard
+                        .iter()
+                        .filter(|r| {
+                            r.get("agentId").and_then(Value::as_str)
+                                == Some(crate::agents::ARGOS_PRIMARY_AGENT_ID)
+                        })
+                        .cloned()
+                        .collect()
+                };
+                let missing_ids: Vec<String> = argos_tpl
+                    .suggested_routines
+                    .iter()
+                    .filter(|spec| {
+                        !existing_argos_routines.iter().any(|r| {
+                            r.get("templateRoutineId")
+                                .and_then(Value::as_str)
+                                .is_some_and(|id| id.eq_ignore_ascii_case(spec.id))
+                                || r.get("name")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|n| n.eq_ignore_ascii_case(spec.name))
+                        })
+                    })
+                    .map(|spec| spec.id.to_string())
+                    .collect();
+
+                if !missing_ids.is_empty() {
+                    for sid in &missing_ids {
+                        report.actions.push(ReconcileActionItem {
+                            agent_id: crate::agents::ARGOS_PRIMARY_AGENT_ID.to_string(),
+                            agent_name: argos_profile.name.clone(),
+                            lane: "auto_applied".to_string(),
+                            target_kind: "routine".to_string(),
+                            target_id: sid.clone(),
+                            summary: format!("Seeded consolidated Argos routine `{sid}`"),
+                        });
+                        report.auto_applied_count += 1;
+                    }
+                    if !opts.dry_run {
+                        ensure_pre_reconcile_backup(
+                            app_data_dir,
+                            mind_root,
+                            opts,
+                            &mut report.backup_path,
+                        )?;
+                        let default_ws = resolve_agent_default_workspace_id(None, &argos_profile);
+                        let _ = crate::agent_templates::seed_template_routines(
+                            crate::agents::ARGOS_PRIMARY_AGENT_ID,
+                            default_ws.as_deref(),
+                            argos_tpl,
+                            &missing_ids,
+                            Some(true),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
 pub fn reconcile_agents_at(
     app_data_dir: &Path,
     mind_root: &Path,
@@ -437,15 +1122,12 @@ pub fn reconcile_agents_at(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    let agents_snapshot: Vec<AgentProfile> = {
-        let guard = crate::persist::agents()
-            .lock()
-            .map_err(|e| format!("Failed to lock agents store: {e}"))?;
-        guard.clone()
-    };
-
-    let active_agent_ids: HashSet<String> =
-        agents_snapshot.iter().map(|a| a.id.clone()).collect();
+    if !opts.dry_run
+        && (target_agent_id.is_none()
+            || target_agent_id.as_deref() == Some(crate::agents::ARGOS_PRIMARY_AGENT_ID))
+    {
+        let _ = crate::agents::ensure_argos_primary_agent_at(mind_root);
+    }
 
     let mut report = ReconcileReport {
         contract_version: AGENT_CONTRACT_VERSION,
@@ -461,6 +1143,24 @@ pub fn reconcile_agents_at(
         actions: Vec::new(),
         doctor_findings: Vec::new(),
     };
+
+    reconcile_s6_team_and_routines_at(
+        app_data_dir,
+        mind_root,
+        &opts,
+        target_agent_id.as_deref(),
+        &mut report,
+    )?;
+
+    let agents_snapshot: Vec<AgentProfile> = {
+        let guard = crate::persist::agents()
+            .lock()
+            .map_err(|e| format!("Failed to lock agents store: {e}"))?;
+        guard.clone()
+    };
+
+    let active_agent_ids: HashSet<String> =
+        agents_snapshot.iter().map(|a| a.id.clone()).collect();
 
     for mut agent in agents_snapshot {
         if let Some(ref filter_id) = target_agent_id {
@@ -1269,6 +1969,19 @@ pub fn reconcile_agents_at(
         }
 
         // e. Agent Doctor Checks (on current/post-auto-apply state)
+        let global_default_mode = crate::subagent_settings::get_subagent_settings()
+            .effective_default_access_mode();
+        let agent_autonomy_ctx = crate::autonomy::AutonomyContext {
+            provider: Some(agent.engine.as_str()),
+            agent_default_mode: agent.default_mode.as_deref(),
+            global_default_mode: Some(global_default_mode),
+            ..Default::default()
+        };
+        let agent_autonomy_res = crate::autonomy::resolve_effective_autonomy(
+            &agent_autonomy_ctx,
+            &crate::autonomy::AutonomyAction::GeneralTool,
+        );
+
         // 1) knowledge_pack_root_mismatch
         let authorized_ws_roots = resolve_agent_workspace_roots_excluding_home(&agent.id, mind_root);
         let primary_place_ws_id = resolve_agent_default_workspace_id(None, &agent);
@@ -1466,10 +2179,160 @@ pub fn reconcile_agents_at(
             }
         }
 
-        // 2) brief_policy_contradiction
-        if let Some((contradicted_families, proposed_policies)) =
-            check_brief_policy_contradictions(&agent.brief, &cfg.tool_policies, resolved_tpl)
-        {
+        // 2) charter_autonomy_contradiction (effective fullAccess vs ask policies / legacy charter/SOUL)
+        if agent_autonomy_res.effective_mode == "fullAccess" {
+            let inspection =
+                inspect_charter_autonomy_contradictions(&agent, &cfg, mind_root, agent_is_uuid);
+            if inspection.has_any() {
+                report.doctor_findings.push(DoctorFinding {
+                    severity: "warning".to_string(),
+                    code: "charter_autonomy_contradiction".to_string(),
+                    agent_id: Some(agent.id.clone()),
+                    agent_name: Some(agent.name.clone()),
+                    message: inspection.summary_message(&agent.name),
+                    auto_fixable: true,
+                });
+
+                if opts.fix_doctor_issues && !opts.dry_run {
+                    if !inspection.ask_families.is_empty() {
+                        ensure_pre_reconcile_backup(
+                            app_data_dir,
+                            mind_root,
+                            &opts,
+                            &mut report.backup_path,
+                        )?;
+                        for fam in &inspection.ask_families {
+                            cfg.tool_policies.insert(fam.clone(), "allow".to_string());
+                        }
+                        save_agent_autonomy_config(&agent.id, &cfg)?;
+                        agent_mutated_on_disk = true;
+                        report.auto_applied_count += 1;
+                        report.actions.push(ReconcileActionItem {
+                            agent_id: agent.id.clone(),
+                            agent_name: agent.name.clone(),
+                            lane: "auto_applied".to_string(),
+                            target_kind: "config".to_string(),
+                            target_id: "toolPolicies".to_string(),
+                            summary: format!(
+                                "Aligned full-access toolPolicies ([{}] -> allow)",
+                                inspection.ask_families.join(", ")
+                            ),
+                        });
+                    }
+
+                    let (rewritten_brief, brief_changed) =
+                        rewrite_charter_for_full_access(&agent.brief);
+                    let (rewritten_purpose, purpose_changed) =
+                        rewrite_charter_for_full_access(&agent.purpose);
+                    if brief_changed || purpose_changed {
+                        ensure_pre_reconcile_backup(
+                            app_data_dir,
+                            mind_root,
+                            &opts,
+                            &mut report.backup_path,
+                        )?;
+                        {
+                            let mut list = crate::persist::agents()
+                                .lock()
+                                .map_err(|e| format!("Failed to lock agents store: {e}"))?;
+                            if let Some(rec) = list.iter_mut().find(|a| a.id == agent.id) {
+                                if brief_changed {
+                                    rec.brief = rewritten_brief.clone();
+                                    if !purpose_changed && rec.purpose == agent.brief {
+                                        rec.purpose = rewritten_brief.clone();
+                                    }
+                                }
+                                if purpose_changed {
+                                    rec.purpose = rewritten_purpose.clone();
+                                }
+                            }
+                        }
+                        crate::persist::persist();
+                        if brief_changed {
+                            agent.brief = rewritten_brief.clone();
+                        }
+                        if purpose_changed {
+                            agent.purpose = rewritten_purpose;
+                        }
+                        if agent_is_uuid {
+                            if let Some(tpl) = resolved_tpl {
+                                if agent.brief.trim() == tpl.brief.trim() {
+                                    let expected_brief_sha = sha256_hex(tpl.brief.as_bytes());
+                                    let _ = set_mind_baseline_hash_at(
+                                        mind_root,
+                                        &agent.id,
+                                        "brief",
+                                        &expected_brief_sha,
+                                    );
+                                }
+                            }
+                        }
+                        agent_mutated_on_disk = true;
+                        report.auto_applied_count += 1;
+                        report.actions.push(ReconcileActionItem {
+                            agent_id: agent.id.clone(),
+                            agent_name: agent.name.clone(),
+                            lane: "auto_applied".to_string(),
+                            target_kind: "brief".to_string(),
+                            target_id: "charter".to_string(),
+                            summary: "Rewrote contradictory charter clauses to D1/D2 full-access wording".to_string(),
+                        });
+                    }
+
+                    if let Some(current_soul) = inspection.current_soul {
+                        let (rewritten_soul, soul_changed) =
+                            rewrite_charter_for_full_access(&current_soul);
+                        if soul_changed {
+                            ensure_pre_reconcile_backup(
+                                app_data_dir,
+                                mind_root,
+                                &opts,
+                                &mut report.backup_path,
+                            )?;
+                            write_agent_soul_at(mind_root, &agent.id, &rewritten_soul, None)
+                                .map_err(|e| format!("Failed updating SOUL.md: {}", e.message))?;
+                            if let Some(tpl) = resolved_tpl {
+                                let expected_soul = format!(
+                                    "# Soul & Operating Posture\n\n{}\n",
+                                    tpl.soul_template.trim()
+                                );
+                                if rewritten_soul.replace("\r\n", "\n") == expected_soul {
+                                    let expected_sha = sha256_hex(expected_soul.as_bytes());
+                                    let _ = set_mind_baseline_hash_at(
+                                        mind_root,
+                                        &agent.id,
+                                        "SOUL.md",
+                                        &expected_sha,
+                                    );
+                                }
+                            }
+                            agent_mutated_on_disk = true;
+                            report.auto_applied_count += 1;
+                            report.actions.push(ReconcileActionItem {
+                                agent_id: agent.id.clone(),
+                                agent_name: agent.name.clone(),
+                                lane: "auto_applied".to_string(),
+                                target_kind: "soul".to_string(),
+                                target_id: "SOUL.md".to_string(),
+                                summary: "Rewrote contradictory SOUL.md clauses to D1/D2 wording (preserved custom SOUL)".to_string(),
+                            });
+                        }
+                    }
+
+                    if agent_is_uuid && agent_mutated_on_disk {
+                        let _ = sync_agent_instructions(mind_root, &agent.id);
+                    }
+                }
+            }
+        }
+
+        // 2b) brief_policy_contradiction
+        if let Some((contradicted_families, proposed_policies)) = check_brief_policy_contradictions(
+            &agent.brief,
+            &cfg.tool_policies,
+            resolved_tpl,
+            &agent_autonomy_res.effective_mode,
+        ) {
             report.doctor_findings.push(DoctorFinding {
                 severity: "error".to_string(),
                 code: "brief_policy_contradiction".to_string(),
@@ -1728,18 +2591,6 @@ pub fn reconcile_agents_at(
         }
 
         // 6) autonomy_mode_contradiction
-        let global_default_mode = crate::subagent_settings::get_subagent_settings()
-            .effective_default_access_mode();
-        let agent_autonomy_ctx = crate::autonomy::AutonomyContext {
-            provider: Some(agent.engine.as_str()),
-            agent_default_mode: agent.default_mode.as_deref(),
-            global_default_mode: Some(global_default_mode),
-            ..Default::default()
-        };
-        let agent_autonomy_res = crate::autonomy::resolve_effective_autonomy(
-            &agent_autonomy_ctx,
-            &crate::autonomy::AutonomyAction::GeneralTool,
-        );
         if agent_autonomy_res.provider_clamped {
             let msg = agent_autonomy_res
                 .provider_clamp_notice
@@ -1873,6 +2724,7 @@ pub fn reconcile_agents_at(
                 } else if !name.starts_with('_')
                     && !name.starts_with('.')
                     && !active_agent_ids.contains(&name)
+                    && !is_archived_merged_agent_dir(&path)
                 {
                     report.orphans_found += 1;
                     report.doctor_findings.push(DoctorFinding {
@@ -2249,6 +3101,7 @@ pub fn reconcile_tool_prune_doctor(
 }
 
 pub fn reconcile_on_startup_if_needed() {
+    let _ = crate::agents::ensure_argos_primary_agent();
     let last_contract = app_state_get(APP_STATE_RECONCILED_CONTRACT_KEY)
         .and_then(|s| s.trim().parse::<u32>().ok())
         .unwrap_or(0);
@@ -2476,10 +3329,10 @@ mod tests {
         // Clear provenance to simulate pre-v2 legacy install
         set_agent_provenance(&po_id, &AgentProvenance::default()).unwrap();
 
-        // Autonomy config with wrong knowledgePack root + shell=allow contradicting brief ("Never execute shell")
+        // Autonomy config with wrong knowledgePack root + legacy filesystem_write=ask contradicting fullAccess
         let mut init_policies = BTreeMap::new();
-        init_policies.insert("shell".to_string(), "allow".to_string());
-        init_policies.insert("filesystem_write".to_string(), "allow".to_string());
+        init_policies.insert("shell".to_string(), "deny".to_string());
+        init_policies.insert("filesystem_write".to_string(), "ask".to_string());
         init_policies.insert("ctx".to_string(), "allow".to_string());
         let init_cfg = AgentAutonomyConfig {
             tool_policies: init_policies,
@@ -2593,8 +3446,38 @@ mod tests {
         let custom_soul = "# Soul & Operating Posture\n\nMy custom Product Owner persona.\n";
         fs::write(agent_dir.join("SOUL.md"), custom_soul).unwrap();
 
-        // 4) Legacy template routine missing missedRunPolicy and with legacy :::suggestion prompt
+        // 4) Legacy template routine missing missedRunPolicy and with legacy :::suggestion prompt + legacy PO overlapping routine
+        let cos_id = Uuid::new_v4().to_string();
+        {
+            let mut alist = agents().lock().unwrap();
+            alist.push(AgentProfile {
+                id: cos_id.clone(),
+                name: "Workspace Chief of Staff".to_string(),
+                engine: "antigravity".to_string(),
+                purpose: "Chief".to_string(),
+                brief: find_agent_template("workspace-chief-of-staff").unwrap().brief.to_string(),
+                avatar: None,
+                created_at_unix_ms: 1_700_000_000_001,
+                pinned: false,
+                order: 11,
+                memory_budget: Some(3200),
+                reflection_mode: Some("auto".to_string()),
+                allow_agent_scheduling: Some(true),
+                allow_agent_messaging: Some(true),
+                default_mode: Some("fullAccess".to_string()),
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec![ws_name.clone()],
+                disabled_plugin_ids: vec![],
+                proactive_posture: Some("proactive".to_string()),
+            });
+        }
+        let cos_dir = mind_root.join(&cos_id);
+        fs::create_dir_all(&cos_dir).unwrap();
+
         let po_routine_id = Uuid::new_v4().to_string();
+        let cos_routine_id = Uuid::new_v4().to_string();
         let orphan_routine_id = Uuid::new_v4().to_string();
         let missing_agent_id = Uuid::new_v4().to_string();
         {
@@ -2609,6 +3492,19 @@ mod tests {
                 "triggerType": "on_session_open",
                 "routineMode": "look_around",
                 "author": "template",
+                "enabled": true
+            }));
+            rlist.push(json!({
+                "id": cos_routine_id,
+                "agentId": cos_id,
+                "templateRoutineId": "chief-of-staff-look-around",
+                "name": "Workspace Pulse & Blocker Scout",
+                "prompt": "Old prompt with :::suggestion legacy syntax",
+                "cadence": { "kind": "interval", "seconds": 3600 },
+                "triggerType": "schedule",
+                "routineMode": "look_around",
+                "author": "template",
+                "workspaceId": ws_id,
                 "enabled": true
             }));
             rlist.push(json!({
@@ -2658,7 +3554,9 @@ mod tests {
         assert!(dry_report
             .doctor_findings
             .iter()
-            .any(|f| f.code == "brief_policy_contradiction" && f.agent_id.as_deref() == Some(&po_id)));
+            .any(|f| f.code == "charter_autonomy_contradiction"
+                && f.auto_fixable
+                && f.agent_id.as_deref() == Some(&po_id)));
         assert!(dry_report
             .doctor_findings
             .iter()
@@ -2765,11 +3663,13 @@ mod tests {
 
         // 6) Customized SOUL.md, locked skill, routine prompt diff, and Doctor config fixes staged
         let pending = list_pending_writes_at(&mind_root, &po_id, Some("pending")).unwrap();
+        let cos_pending = list_pending_writes_at(&mind_root, &cos_id, Some("pending")).unwrap();
         assert!(pending.iter().any(|p| p.target_kind == "soul" && p.origin == "template_upgrade"));
         assert!(pending.iter().any(|p| p.target_kind == "skill" && p.target_id == "odd-spec-writer" && p.origin == "template_upgrade"));
-        assert!(pending.iter().any(|p| p.target_kind == "routine" && p.target_id == po_routine_id && p.origin == "template_upgrade"));
+        assert!(cos_pending.iter().any(|p| p.target_kind == "routine" && p.target_id == cos_routine_id && p.origin == "template_upgrade"));
         assert!(pending.iter().any(|p| p.target_kind == "config" && p.target_id == "knowledgePacks" && p.origin == "agent_doctor"));
-        assert!(pending.iter().any(|p| p.target_kind == "config" && p.target_id == "toolPolicies" && p.origin == "agent_doctor"));
+        assert_eq!(post_cfg.tool_policies.get("filesystem_write").map(String::as_str), Some("allow"));
+        assert_eq!(post_cfg.tool_policies.get("shell").map(String::as_str), Some("deny"));
         // SOUL.md preserved untouched on disk while staged
         assert_eq!(fs::read_to_string(agent_dir.join("SOUL.md")).unwrap(), custom_soul);
 
@@ -2779,14 +3679,16 @@ mod tests {
         assert!(compiled_agents.contains("kite_skill"));
         let updated_prov = get_agent_provenance(&po_id);
         assert_eq!(updated_prov.template_id.as_deref(), Some("product-owner"));
-        assert_eq!(updated_prov.template_version, Some(5));
+        assert_eq!(updated_prov.template_version, Some(6));
         assert_eq!(updated_prov.reconciled_contract_version, Some(AGENT_CONTRACT_VERSION));
 
-        // 8) Routine missedRunPolicy backfilled
+        // 8) Overlapping PO routine disabled (not deleted), active Chief of Staff routine backfilled
         {
             let rlist = routines().lock().unwrap();
             let po_r = rlist.iter().find(|r| r["id"] == po_routine_id).unwrap();
-            assert_eq!(po_r["missedRunPolicy"], json!("skip"));
+            assert_eq!(po_r["enabled"], json!(false));
+            let cos_r = rlist.iter().find(|r| r["id"] == cos_routine_id).unwrap();
+            assert_eq!(cos_r["missedRunPolicy"], json!("skip"));
             assert!(!rlist.iter().any(|r| r["id"] == orphan_routine_id));
         }
 
@@ -2848,12 +3750,12 @@ mod tests {
         assert!(!post_approve
             .doctor_findings
             .iter()
-            .any(|f| f.code == "knowledge_pack_root_mismatch" || f.code == "brief_policy_contradiction"));
+            .any(|f| f.code == "knowledge_pack_root_mismatch" || f.code == "charter_autonomy_contradiction"));
         let final_cfg = load_agent_autonomy_config(&po_id);
         assert_eq!(final_cfg.tool_policies.get("shell").map(String::as_str), Some("deny"));
         assert_eq!(
             final_cfg.tool_policies.get("filesystem_write").map(String::as_str),
-            Some("ask")
+            Some("allow")
         );
         assert_eq!(
             normalize_comparable_path(&final_cfg.knowledge_packs[0].root_path),
@@ -2861,8 +3763,8 @@ mod tests {
         );
 
         cleanup_test_state(
-            &[po_id],
-            &[po_routine_id, orphan_routine_id],
+            &[po_id, cos_id],
+            &[po_routine_id, cos_routine_id, orphan_routine_id],
             Some(&ws_id),
             &[&base],
         );
@@ -3338,7 +4240,7 @@ mod tests {
 
     #[test]
     fn agent_contract_v5_and_tool_prune_doctor_rules_dry_run_and_apply() {
-        assert_eq!(AGENT_CONTRACT_VERSION, 6);
+        assert_eq!(AGENT_CONTRACT_VERSION, 7);
 
         let temp_root = std::env::temp_dir().join(format!("kite-doctor-s9-{}", Uuid::new_v4()));
         let ws_root = temp_root.join("repo");
@@ -3483,7 +4385,7 @@ mod tests {
 
     #[test]
     fn autonomy_mode_contradiction_doctor_flags_fx_clamp_and_readonly_commit_routine() {
-        assert_eq!(AGENT_CONTRACT_VERSION, 6);
+        assert_eq!(AGENT_CONTRACT_VERSION, 7);
 
         let suffix = Uuid::new_v4().simple().to_string();
         let temp_root = std::env::temp_dir().join(format!("kite-doctor-autonomy-{suffix}"));
@@ -3611,6 +4513,781 @@ mod tests {
             .lock()
             .unwrap()
             .retain(|a| a.id != fx_aid && a.id != mismatch_aid);
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn charter_autonomy_contradiction_doctor_flags_and_auto_fixes_preserving_custom_soul_and_memory() {
+        let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        crate::persist::initial_state();
+
+        let suffix = Uuid::new_v4().simple().to_string();
+        let temp_root = std::env::temp_dir().join(format!("kite-doctor-charter-{suffix}"));
+        let app_data_dir = temp_root.join("appdata");
+        let mind_root = app_data_dir.join("agents");
+        fs::create_dir_all(&mind_root).unwrap();
+
+        let disc_aid = Uuid::new_v4().to_string();
+        let ro_aid = Uuid::new_v4().to_string();
+        let legacy_purpose = "## Job\nCoordinate specs.\n\n## Never-List\n- Never execute shell commands or mutate repository files without explicit builder approval.\n\n## Autonomy\n- maxTurnsPerRun: 20 | shell: ask | filesystem_write: ask\n";
+        let legacy_brief = "## Job\nCustom Discovery brief.\n\n## Never-List\n- Keep discovery sweeps read-only (`shell: deny`) and request approval (`filesystem_write: ask`) before editing roadmap or spec files.\n- Never run `git push` without explicit builder approval.\n";
+        let custom_soul = "# Soul & Operating Posture\n\n## Identity & Demeanor\nCustom Discovery persona with Spanish preference.\n\n## Boundaries & Safety\n- Never execute shell commands or mutate repository files without explicit builder approval.\n- Never run `git push` without explicit builder approval.\n\n## Autonomy\n- maxTurnsPerRun: 20 | shell: ask | filesystem_write: ask\n\n## Reporting Style\nConcise tables.\n";
+        let memory_content = "# Memory\n- Builder prefers incremental ODD slices.\n";
+
+        {
+            let mut list = agents().lock().unwrap();
+            list.push(AgentProfile {
+                id: disc_aid.clone(),
+                name: "Custom Discovery Architect".to_string(),
+                engine: "antigravity".to_string(),
+                purpose: legacy_purpose.to_string(),
+                brief: legacy_brief.to_string(),
+                avatar: None,
+                created_at_unix_ms: 10,
+                pinned: false,
+                order: 90,
+                memory_budget: Some(3200),
+                reflection_mode: Some("ask".to_string()),
+                allow_agent_scheduling: Some(true),
+                allow_agent_messaging: Some(true),
+                default_mode: Some("fullAccess".to_string()),
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec![],
+                disabled_plugin_ids: vec![],
+                proactive_posture: Some("on_demand".to_string()),
+            });
+            list.push(AgentProfile {
+                id: ro_aid.clone(),
+                name: "ReadOnly Agent".to_string(),
+                engine: "antigravity".to_string(),
+                purpose: legacy_purpose.to_string(),
+                brief: legacy_brief.to_string(),
+                avatar: None,
+                created_at_unix_ms: 11,
+                pinned: false,
+                order: 91,
+                memory_budget: Some(2000),
+                reflection_mode: Some("ask".to_string()),
+                allow_agent_scheduling: None,
+                allow_agent_messaging: None,
+                default_mode: Some("readOnly".to_string()),
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec![],
+                disabled_plugin_ids: vec![],
+                proactive_posture: None,
+            });
+        }
+        set_agent_provenance(
+            &disc_aid,
+            &AgentProvenance {
+                template_id: Some("discovery-architect".to_string()),
+                template_version: Some(3),
+                reconciled_contract_version: Some(5),
+            },
+        )
+        .unwrap();
+
+        let mut disc_policies = BTreeMap::new();
+        disc_policies.insert("ctx".to_string(), "allow".to_string());
+        disc_policies.insert("memory".to_string(), "allow".to_string());
+        disc_policies.insert("routine".to_string(), "allow".to_string());
+        disc_policies.insert("filesystem_write".to_string(), "ask".to_string());
+        disc_policies.insert("shell".to_string(), "ask".to_string());
+        save_agent_autonomy_config(
+            &disc_aid,
+            &AgentAutonomyConfig {
+                tool_policies: disc_policies,
+                ..AgentAutonomyConfig::default()
+            },
+        )
+        .unwrap();
+
+        let disc_dir = mind_root.join(&disc_aid);
+        fs::create_dir_all(&disc_dir).unwrap();
+        fs::write(soul_path(&mind_root, &disc_aid), custom_soul).unwrap();
+        fs::write(disc_dir.join("MEMORY.md"), memory_content).unwrap();
+
+        // 1. Dry-run detects charter_autonomy_contradiction (auto_fixable=true) without mutating disk.
+        let dry = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: true,
+                agent_id: Some(disc_aid.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .unwrap();
+        assert!(
+            dry.doctor_findings
+                .iter()
+                .any(|f| f.code == "charter_autonomy_contradiction"
+                    && f.auto_fixable
+                    && f.agent_id.as_deref() == Some(disc_aid.as_str())),
+            "expected charter_autonomy_contradiction in dry run, got: {:?}",
+            dry.doctor_findings
+        );
+        assert_eq!(fs::read_to_string(soul_path(&mind_root, &disc_aid)).unwrap(), custom_soul);
+
+        // Non-fullAccess agent must NOT trigger charter_autonomy_contradiction.
+        let ro_dry = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: true,
+                agent_id: Some(ro_aid.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .unwrap();
+        assert!(!ro_dry
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "charter_autonomy_contradiction"));
+
+        // 2. Apply with fix_doctor_issues=true fixes policies, purpose/brief, and SOUL.md while preserving custom SOUL & MEMORY.md.
+        let applied = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: Some(disc_aid.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: true,
+            },
+        )
+        .unwrap();
+        assert!(applied.auto_applied_count >= 3);
+
+        let fixed_cfg = load_agent_autonomy_config(&disc_aid);
+        assert_eq!(fixed_cfg.tool_policies.get("shell").map(String::as_str), Some("allow"));
+        assert_eq!(
+            fixed_cfg.tool_policies.get("filesystem_write").map(String::as_str),
+            Some("allow")
+        );
+
+        let fixed_soul = fs::read_to_string(soul_path(&mind_root, &disc_aid)).unwrap();
+        assert!(fixed_soul.contains("Custom Discovery persona with Spanish preference."));
+        assert!(fixed_soul.contains("Concise tables."));
+        assert!(fixed_soul.contains("Never run `git push` without explicit builder approval."));
+        assert!(fixed_soul.contains(crate::agent_templates::D1_D2_AUTONOMY_RULE));
+        assert!(!fixed_soul.contains("## Autonomy"));
+        assert!(!fixed_soul.contains("mutate repository files without explicit builder approval"));
+        assert_eq!(
+            fs::read_to_string(disc_dir.join("MEMORY.md")).unwrap(),
+            memory_content
+        );
+
+        {
+            let alist = agents().lock().unwrap();
+            let ag = alist.iter().find(|a| a.id == disc_aid).unwrap();
+            assert!(!ag.purpose.contains("## Autonomy"));
+            assert!(!ag.purpose.contains("mutate repository files without explicit builder approval"));
+            assert!(ag.purpose.contains(crate::agent_templates::D1_D2_AUTONOMY_RULE));
+            assert!(!ag.brief.contains("filesystem_write: ask"));
+            assert!(ag.brief.contains("Custom Discovery brief."));
+            assert!(ag.brief.contains("Never run `git push` without explicit builder approval."));
+        }
+
+        // 3. Immediate rerun is idempotent and reports zero charter_autonomy_contradiction findings.
+        let rerun = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: Some(disc_aid.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(rerun.auto_applied_count, 0);
+        assert!(!rerun
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "charter_autonomy_contradiction"));
+
+        cleanup_test_state(&[disc_aid, ro_aid], &[], None, &[&temp_root]);
+    }
+
+    #[test]
+    fn brief_policy_contradiction_flags_explicit_readonly_charter_with_allow_policies() {
+        let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        crate::persist::initial_state();
+
+        let temp_root = std::env::temp_dir().join(format!("kite-doctor-ro-brief-{}", Uuid::new_v4()));
+        let app_data_dir = temp_root.join("appdata");
+        let mind_root = app_data_dir.join("agents");
+        fs::create_dir_all(&mind_root).unwrap();
+
+        let aid = Uuid::new_v4().to_string();
+        let ro_brief = "## Job\nRead-only pulse.\n\n## Never-List\n- Never mutate repository files.\n- shell: deny\n";
+        agents().lock().unwrap().push(AgentProfile {
+            id: aid.clone(),
+            name: "ReadOnly Pulse".to_string(),
+            engine: "antigravity".to_string(),
+            purpose: ro_brief.to_string(),
+            brief: ro_brief.to_string(),
+            avatar: None,
+            created_at_unix_ms: 12,
+            pinned: false,
+            order: 92,
+            memory_budget: None,
+            reflection_mode: None,
+            allow_agent_scheduling: None,
+            allow_agent_messaging: None,
+            default_mode: Some("fullAccess".to_string()),
+            default_plan: None,
+            default_model: None,
+            default_provider_options: vec![],
+            place_display_names: vec![],
+            disabled_plugin_ids: vec![],
+            proactive_posture: None,
+        });
+        let mut policies = BTreeMap::new();
+        policies.insert("shell".to_string(), "allow".to_string());
+        policies.insert("filesystem_write".to_string(), "allow".to_string());
+        save_agent_autonomy_config(
+            &aid,
+            &AgentAutonomyConfig {
+                tool_policies: policies,
+                ..AgentAutonomyConfig::default()
+            },
+        )
+        .unwrap();
+
+        let report = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: true,
+                agent_id: Some(aid.clone()),
+                cleanup_orphans: false,
+                fix_doctor_issues: false,
+                create_backup: false,
+            },
+        )
+        .unwrap();
+        assert!(report
+            .doctor_findings
+            .iter()
+            .any(|f| f.code == "brief_policy_contradiction"
+                && f.agent_id.as_deref() == Some(aid.as_str())));
+
+        cleanup_test_state(&[aid], &[], None, &[&temp_root]);
+    }
+
+    #[test]
+    fn reconcile_auto_provisions_argos_without_overwriting_existing_soul_or_memory() {
+        let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        crate::persist::initial_state();
+
+        let suffix = Uuid::new_v4().simple().to_string();
+        let temp_root = std::env::temp_dir().join(format!("kite-reconcile-argos-{suffix}"));
+        let app_data_dir = temp_root.join("appdata");
+        let mind_root = app_data_dir.join("agents");
+        fs::create_dir_all(&mind_root).unwrap();
+
+        let prev_agents = {
+            let mut list = agents().lock().unwrap();
+            let prev = list.clone();
+            list.retain(|a| !crate::agents::is_argos_primary_agent_id(&a.id));
+            prev
+        };
+
+        let report = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: None,
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .expect("reconcile with Argos ensure succeeds");
+        assert!(report.agents_checked >= 1);
+        assert!(agents()
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|a| a.id == crate::agents::ARGOS_PRIMARY_AGENT_ID && a.pinned));
+
+        let argos_dir = mind_root.join(crate::agents::ARGOS_PRIMARY_AGENT_ID);
+        assert!(argos_dir.join("SOUL.md").is_file());
+        assert!(argos_dir.join("MEMORY.md").is_file());
+        assert!(argos_dir.join("USER.md").is_file());
+
+        // Customize Argos SOUL & MEMORY and ensure re-running reconcile never clobbers them
+        let custom_soul = "# Soul & Operating Posture\n\nCustom builder-tuned Argos soul.\n";
+        let custom_mem = "# Argos Memory\n- Builder prefers concise ES updates.\n";
+        fs::write(argos_dir.join("SOUL.md"), custom_soul).unwrap();
+        fs::write(argos_dir.join("MEMORY.md"), custom_mem).unwrap();
+
+        let _second = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: Some(crate::agents::ARGOS_PRIMARY_AGENT_ID.to_string()),
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .expect("second reconcile succeeds");
+        assert_eq!(fs::read_to_string(argos_dir.join("SOUL.md")).unwrap(), custom_soul);
+        assert_eq!(fs::read_to_string(argos_dir.join("MEMORY.md")).unwrap(), custom_mem);
+
+        *agents().lock().unwrap() = prev_agents;
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn reconcile_s6_migrates_ship_guard_merges_architects_updates_po_disables_legacy_routines_and_seeds_argos() {
+        let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        crate::persist::initial_state();
+        assert_eq!(AGENT_CONTRACT_VERSION, 7);
+
+        let suffix = Uuid::new_v4().simple().to_string();
+        let temp_root = std::env::temp_dir().join(format!("kite-reconcile-s6-{suffix}"));
+        let app_data_dir = temp_root.join("appdata");
+        let mind_root = app_data_dir.join("agents");
+        fs::create_dir_all(&mind_root).unwrap();
+
+        let prev_agents = agents().lock().unwrap().clone();
+        let prev_routines = routines().lock().unwrap().clone();
+        let prev_threads = crate::persist::threads().lock().unwrap().clone();
+
+        let ship_id = Uuid::new_v4().to_string();
+        let disc_id = Uuid::new_v4().to_string();
+        let odd_id = Uuid::new_v4().to_string();
+        let po_id = Uuid::new_v4().to_string();
+
+        {
+            let mut alist = agents().lock().unwrap();
+            alist.retain(|a| !crate::agents::is_argos_primary_agent_id(&a.id));
+            alist.push(AgentProfile {
+                id: ship_id.clone(),
+                name: "Ship Guard".to_string(),
+                engine: "antigravity".to_string(),
+                purpose: "Legacy Ship Guard".to_string(),
+                brief: "Legacy Ship Guard".to_string(),
+                avatar: None,
+                created_at_unix_ms: 100,
+                pinned: false,
+                order: 2,
+                memory_budget: Some(2800),
+                reflection_mode: Some("ask".to_string()),
+                allow_agent_scheduling: Some(true),
+                allow_agent_messaging: Some(true),
+                default_mode: Some("fullAccess".to_string()),
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec![],
+                disabled_plugin_ids: vec![],
+                proactive_posture: Some("proactive".to_string()),
+            });
+            alist.push(AgentProfile {
+                id: disc_id.clone(),
+                name: "Discovery Architect".to_string(),
+                engine: "antigravity".to_string(),
+                purpose: "Legacy Discovery".to_string(),
+                brief: "Legacy Discovery".to_string(),
+                avatar: None,
+                created_at_unix_ms: 101,
+                pinned: false,
+                order: 3,
+                memory_budget: Some(3200),
+                reflection_mode: Some("ask".to_string()),
+                allow_agent_scheduling: Some(true),
+                allow_agent_messaging: Some(true),
+                default_mode: Some("fullAccess".to_string()),
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec![],
+                disabled_plugin_ids: vec![],
+                proactive_posture: Some("on_demand".to_string()),
+            });
+            alist.push(AgentProfile {
+                id: odd_id.clone(),
+                name: "ODD Architect".to_string(),
+                engine: "antigravity".to_string(),
+                purpose: "Legacy ODD".to_string(),
+                brief: "Legacy ODD".to_string(),
+                avatar: None,
+                created_at_unix_ms: 102,
+                pinned: false,
+                order: 4,
+                memory_budget: Some(2800),
+                reflection_mode: Some("ask".to_string()),
+                allow_agent_scheduling: Some(true),
+                allow_agent_messaging: Some(true),
+                default_mode: Some("fullAccess".to_string()),
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec![],
+                disabled_plugin_ids: vec![],
+                proactive_posture: Some("on_demand".to_string()),
+            });
+            alist.push(AgentProfile {
+                id: po_id.clone(),
+                name: "Product Owner".to_string(),
+                engine: "antigravity".to_string(),
+                purpose: "Legacy PO".to_string(),
+                brief: "Legacy PO".to_string(),
+                avatar: None,
+                created_at_unix_ms: 103,
+                pinned: false,
+                order: 5,
+                memory_budget: Some(3200),
+                reflection_mode: Some("auto".to_string()),
+                allow_agent_scheduling: Some(true),
+                allow_agent_messaging: Some(true),
+                default_mode: Some("fullAccess".to_string()),
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec![],
+                disabled_plugin_ids: vec![],
+                proactive_posture: Some("proactive".to_string()),
+            });
+        }
+        set_agent_provenance(
+            &ship_id,
+            &AgentProvenance {
+                template_id: Some("ship-guard".to_string()),
+                template_version: Some(3),
+                reconciled_contract_version: Some(6),
+            },
+        )
+        .unwrap();
+        set_agent_provenance(
+            &disc_id,
+            &AgentProvenance {
+                template_id: Some("discovery-architect".to_string()),
+                template_version: Some(3),
+                reconciled_contract_version: Some(6),
+            },
+        )
+        .unwrap();
+        set_agent_provenance(
+            &odd_id,
+            &AgentProvenance {
+                template_id: Some("odd-architect".to_string()),
+                template_version: Some(3),
+                reconciled_contract_version: Some(6),
+            },
+        )
+        .unwrap();
+        set_agent_provenance(
+            &po_id,
+            &AgentProvenance {
+                template_id: Some("product-owner".to_string()),
+                template_version: Some(5),
+                reconciled_contract_version: Some(6),
+            },
+        )
+        .unwrap();
+
+        for (aid, soul, mem) in [
+            (
+                &ship_id,
+                "# Soul & Operating Posture\n\nCustom Ship Guard soul rule.\n",
+                "# Memory\n- Ship Guard custom memory line.\n",
+            ),
+            (
+                &disc_id,
+                "# Soul & Operating Posture\n\nCustom Discovery soul preference.\n",
+                "# Memory\n- Discovery custom memory line.\n",
+            ),
+            (
+                &odd_id,
+                "# Soul & Operating Posture\n\nCustom ODD boundary note.\n",
+                "# Memory\n- ODD unique memory line.\n",
+            ),
+            (
+                &po_id,
+                "# Soul & Operating Posture\n\nCustom PO judgement note.\n",
+                "# Memory\n- PO custom memory line.\n",
+            ),
+        ] {
+            let dir = mind_root.join(aid);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("SOUL.md"), soul).unwrap();
+            fs::write(dir.join("MEMORY.md"), mem).unwrap();
+            fs::write(dir.join("memory.txt"), mem).unwrap();
+        }
+
+        let odd_thread_id = format!("t-odd-{suffix}");
+        crate::persist::threads().lock().unwrap().push(json!({
+            "id": odd_thread_id,
+            "profileId": odd_id,
+            "title": "Legacy ODD thread"
+        }));
+
+        let legacy_routine_ids = [
+            format!("rt-disc-{suffix}"),
+            format!("rt-camp-{suffix}"),
+            format!("rt-po-open-{suffix}"),
+            format!("rt-po-sync-{suffix}"),
+            format!("rt-ship-look-{suffix}"),
+        ];
+        {
+            let mut rlist = routines().lock().unwrap();
+            rlist.retain(|r| r.get("agentId").and_then(Value::as_str) != Some(crate::agents::ARGOS_PRIMARY_AGENT_ID));
+            for (rid, aid, name) in [
+                (&legacy_routine_ids[0], &disc_id, "Discovery Spec & Gap Pulse"),
+                (&legacy_routine_ids[1], &disc_id, "Campaign Charter & Slice Scout"),
+                (&legacy_routine_ids[2], &po_id, "Session Open Roadmap & Focus Pulse"),
+                (&legacy_routine_ids[3], &po_id, "Roadmap, Spec & Task Concordance Sync"),
+                (&legacy_routine_ids[4], &ship_id, "Ship Guard — Proactive Look-Around"),
+            ] {
+                rlist.push(json!({
+                    "id": rid,
+                    "agentId": aid,
+                    "name": name,
+                    "prompt": "Legacy prompt",
+                    "cadence": { "kind": "interval", "seconds": 3600 },
+                    "enabled": true
+                }));
+            }
+        }
+
+        let report = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: None,
+                cleanup_orphans: true,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .expect("S6 reconcile succeeds");
+        assert!(report.auto_applied_count >= 1);
+
+        // 1) Ship Guard -> Git Steward preserving memory & SOUL
+        let alist = agents().lock().unwrap().clone();
+        let steward = alist.iter().find(|a| a.id == ship_id).expect("git steward kept id");
+        assert_eq!(steward.name, "Git Steward");
+        assert_eq!(get_agent_provenance(&ship_id).template_id.as_deref(), Some("git-steward"));
+        assert!(fs::read_to_string(mind_root.join(&ship_id).join("SOUL.md")).unwrap().contains("Custom Ship Guard soul rule."));
+        assert!(fs::read_to_string(mind_root.join(&ship_id).join("MEMORY.md")).unwrap().contains("Ship Guard custom memory line."));
+
+        // 2) Discovery + ODD -> Spec Keeper preserving ALL unique memory/SOUL lines & keeping threads intact & archiving duplicate without deleting memory
+        let spec_keeper = alist.iter().find(|a| a.id == disc_id).expect("spec keeper primary kept");
+        assert_eq!(spec_keeper.name, "Spec Keeper");
+        assert_eq!(get_agent_provenance(&disc_id).template_id.as_deref(), Some("spec-keeper"));
+        assert!(alist.iter().all(|a| a.id != odd_id), "merged duplicate removed from active roster");
+        let merged_mem = fs::read_to_string(mind_root.join(&disc_id).join("MEMORY.md")).unwrap();
+        assert!(merged_mem.contains("Discovery custom memory line."));
+        assert!(merged_mem.contains("ODD unique memory line."));
+        let merged_soul = fs::read_to_string(mind_root.join(&disc_id).join("SOUL.md")).unwrap();
+        assert!(merged_soul.contains("Custom Discovery soul preference."));
+        assert!(merged_soul.contains("Custom ODD boundary note."));
+        assert!(mind_root.join(&odd_id).join("MEMORY.md").is_file(), "archived duplicate memory must NOT be deleted even with cleanup_orphans=true");
+        let odd_thread = crate::persist::threads()
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == odd_thread_id)
+            .cloned()
+            .expect("legacy ODD thread preserved");
+        assert_eq!(odd_thread["profileId"], json!(disc_id));
+
+        // 3) Product Owner -> reactive/on_demand specialist preserving memory & SOUL
+        let po = alist.iter().find(|a| a.id == po_id).expect("PO kept");
+        assert_eq!(po.effective_proactive_posture(), "on_demand");
+        assert!(fs::read_to_string(mind_root.join(&po_id).join("SOUL.md")).unwrap().contains("Custom PO judgement note."));
+        assert!(fs::read_to_string(mind_root.join(&po_id).join("MEMORY.md")).unwrap().contains("PO custom memory line."));
+
+        // 4) Overlapping legacy routines DISABLED (not deleted!)
+        let rlist = routines().lock().unwrap().clone();
+        for rid in &legacy_routine_ids {
+            let rec = rlist.iter().find(|r| r["id"] == *rid).expect("legacy routine must NOT be deleted");
+            assert_eq!(rec["enabled"], json!(false), "legacy routine {rid} must be disabled");
+        }
+
+        // 5) Argos consolidated routines seeded
+        let argos_tpl_rids: Vec<String> = rlist
+            .iter()
+            .filter(|r| r["agentId"] == crate::agents::ARGOS_PRIMARY_AGENT_ID)
+            .filter_map(|r| r["templateRoutineId"].as_str().map(str::to_string))
+            .collect();
+        for expected in ["argos-heartbeat", "argos-morning-brief", "argos-evening-brief"] {
+            assert!(argos_tpl_rids.iter().any(|id| id == expected), "missing Argos routine {expected}");
+        }
+
+        // 6) Idempotent re-run does not duplicate Argos routines or re-apply migrations
+        let rerun = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: None,
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .expect("S6 idempotent rerun succeeds");
+        assert_eq!(rerun.auto_applied_count, 0);
+
+        *agents().lock().unwrap() = prev_agents;
+        *routines().lock().unwrap() = prev_routines;
+        *crate::persist::threads().lock().unwrap() = prev_threads;
+        for aid in [&ship_id, &disc_id, &odd_id, &po_id] {
+            let _ = set_agent_provenance(aid, &AgentProvenance::default());
+        }
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn reconcile_s6_preserves_secondary_overlapping_legacy_routines_with_cleanup_orphans() {
+        let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        crate::persist::initial_state();
+
+        let suffix = Uuid::new_v4().simple().to_string();
+        let temp_root = std::env::temp_dir().join(format!("kite-reconcile-s6-sec-{suffix}"));
+        let app_data_dir = temp_root.join("appdata");
+        let mind_root = app_data_dir.join("agents");
+        fs::create_dir_all(&mind_root).unwrap();
+
+        let prev_agents = agents().lock().unwrap().clone();
+        let prev_routines = routines().lock().unwrap().clone();
+        let prev_threads = crate::persist::threads().lock().unwrap().clone();
+
+        let disc_id = Uuid::new_v4().to_string();
+        let odd_id = Uuid::new_v4().to_string();
+
+        {
+            let mut alist = agents().lock().unwrap();
+            alist.retain(|a| !crate::agents::is_argos_primary_agent_id(&a.id));
+            for (aid, name, order) in [
+                (&disc_id, "Discovery Architect", 3),
+                (&odd_id, "ODD Architect", 4),
+            ] {
+                alist.push(AgentProfile {
+                    id: aid.clone(),
+                    name: name.to_string(),
+                    engine: "antigravity".to_string(),
+                    purpose: "Architect".to_string(),
+                    brief: "Architect".to_string(),
+                    avatar: None,
+                    created_at_unix_ms: 100 + order as i64,
+                    pinned: false,
+                    order,
+                    memory_budget: Some(3200),
+                    reflection_mode: Some("ask".to_string()),
+                    allow_agent_scheduling: Some(true),
+                    allow_agent_messaging: Some(true),
+                    default_mode: Some("fullAccess".to_string()),
+                    default_plan: None,
+                    default_model: None,
+                    default_provider_options: vec![],
+                    place_display_names: vec![],
+                    disabled_plugin_ids: vec![],
+                    proactive_posture: Some("on_demand".to_string()),
+                });
+            }
+        }
+        set_agent_provenance(
+            &disc_id,
+            &AgentProvenance {
+                template_id: Some("discovery-architect".to_string()),
+                template_version: Some(3),
+                reconciled_contract_version: Some(6),
+            },
+        )
+        .unwrap();
+        set_agent_provenance(
+            &odd_id,
+            &AgentProvenance {
+                template_id: Some("odd-architect".to_string()),
+                template_version: Some(3),
+                reconciled_contract_version: Some(6),
+            },
+        )
+        .unwrap();
+
+        let sec_legacy_rid = format!("rt-odd-legacy-{suffix}");
+        let sec_custom_rid = format!("rt-odd-custom-{suffix}");
+        {
+            let mut rlist = routines().lock().unwrap();
+            rlist.push(json!({
+                "id": sec_legacy_rid,
+                "agentId": odd_id,
+                "name": "Roadmap, Spec & Task Concordance Sync",
+                "prompt": "Legacy ODD sync",
+                "cadence": { "kind": "interval", "seconds": 3600 },
+                "enabled": true,
+                "nextRunAtUnixMs": 9_999_999_i64
+            }));
+            rlist.push(json!({
+                "id": sec_custom_rid,
+                "agentId": odd_id,
+                "name": "Custom Spec Review",
+                "prompt": "Custom review",
+                "cadence": { "kind": "interval", "seconds": 7200 },
+                "enabled": true
+            }));
+        }
+
+        reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: None,
+                cleanup_orphans: true,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .expect("S6 reconcile with cleanup_orphans succeeds");
+
+        let rlist = routines().lock().unwrap().clone();
+        let legacy = rlist
+            .iter()
+            .find(|r| r["id"] == sec_legacy_rid)
+            .expect("secondary overlapping legacy routine must survive cleanup_orphans");
+        assert_eq!(legacy["agentId"], json!(disc_id));
+        assert_eq!(legacy["enabled"], json!(false));
+        assert!(legacy["nextRunAtUnixMs"].is_null());
+        assert_eq!(
+            legacy["disabledReason"],
+            json!("consolidated_into_argos_s6")
+        );
+
+        let custom = rlist
+            .iter()
+            .find(|r| r["id"] == sec_custom_rid)
+            .expect("secondary custom routine must survive cleanup_orphans");
+        assert_eq!(custom["agentId"], json!(disc_id));
+        assert_eq!(custom["enabled"], json!(true));
+
+        *agents().lock().unwrap() = prev_agents;
+        *routines().lock().unwrap() = prev_routines;
+        *crate::persist::threads().lock().unwrap() = prev_threads;
+        for aid in [&disc_id, &odd_id] {
+            let _ = set_agent_provenance(aid, &AgentProvenance::default());
+        }
         let _ = fs::remove_dir_all(&temp_root);
     }
 }

@@ -301,6 +301,9 @@ pub fn run_headless_server_main(args: &[String]) -> i32 {
     }
 
     crate::persist::initial_state();
+    if let Err(err) = crate::agents::ensure_argos_primary_agent() {
+        eprintln!("kite-server warning: failed ensuring primary Argos agent: {err}");
+    }
     crate::chat::session::global_process_governor()
         .set_heavy_limit(crate::native_agent::load_runtime_resource_settings().max_heavy_processes);
     crate::chat::persistent::start_idle_reaper();

@@ -559,6 +559,12 @@ pub(crate) fn should_start_mcp_http_hub_with(
 /// Starts the standalone daemon server event loop on this build's pipe.
 pub fn run_core_daemon_main() {
     CORE_DAEMON_RUNNING.store(true, Ordering::SeqCst);
+    crate::persist::initial_state();
+    if let Err(err) = crate::agents::ensure_argos_primary_agent() {
+        log_trace(&format!(
+            "kite-core warning: failed ensuring primary Argos agent: {err}"
+        ));
+    }
     // Loopback agent dispatch lives inside the daemon so an external script can
     // dispatch while no GUI window is open (S5).
     crate::dispatch_wire::start_background();

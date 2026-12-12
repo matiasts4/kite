@@ -35,7 +35,10 @@ import {
   parseTsCatalog,
   auditAgentContracts,
   checkContractDiff,
+  verifyAgentContractsWorkspace,
 } from './verify-agent-contracts.mjs';
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
 
 const CONFIG_PATH = path.resolve(import.meta.dirname, 'gate.config.json');
 const GATE_CONFIG = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
@@ -1497,6 +1500,7 @@ function runSyntheticAudit(overrides = {}) {
     tsSkills: tsCatalog.skills,
     tsTemplates: tsCatalog.templates,
     agentPresetsSource: fx.tsPresetsTs,
+    requireConsolidatedTeam: Boolean(overrides.requireConsolidatedTeam),
   });
 }
 
@@ -1581,6 +1585,33 @@ test('verify-agent-contracts rejects hardcoded ## Autonomy in brief, missing mem
   assert.ok(badPresets.errors.some((e) => e.code === 'preset-kite-coupled-copy'));
   assert.ok(badPresets.errors.some((e) => e.code === 'preset-hardcoded-brief'));
   assert.ok(badPresets.errors.some((e) => e.code === 'preset-not-derived-from-catalog'));
+});
+
+test('verify-agent-contracts rejects full-access ask policies and contradictory reversible-approval clauses while allowing D2-only rules', () => {
+  const askPolicyRes = runSyntheticAudit({
+    rustPolicies: `("ctx", "allow"), ("memory", "allow"), ("routine", "allow"), ("shell", "ask"), ("filesystem_write", "ask")`,
+    tsPolicies: `ctx: 'allow', memory: 'allow', routine: 'allow', shell: 'ask', filesystem_write: 'ask'`,
+  });
+  assert.equal(askPolicyRes.ok, false);
+  assert.ok(askPolicyRes.errors.some((e) => e.code === 'template-full-access-ask-policy'));
+  assert.ok(askPolicyRes.errors.some((e) => e.code === 'ts-template-full-access-ask-policy'));
+
+  const charterContradiction = runSyntheticAudit({
+    rustBrief:
+      '## Job\nCoordinate specs.\n\n## Never-List\n- Never execute shell commands or mutate repository files without explicit builder approval.\n',
+  });
+  assert.equal(charterContradiction.ok, false);
+  assert.ok(
+    charterContradiction.errors.some((e) => e.code === 'template-charter-autonomy-contradiction'),
+  );
+
+  const d2Allowed = runSyntheticAudit({
+    rustBrief:
+      '## Job\nCoordinate specs.\n\n## Never-List\n- Never run git push or touch sensitive paths without explicit builder approval.\n',
+    rustPolicies: `("ctx", "allow"), ("memory", "allow"), ("routine", "allow"), ("shell", "allow")`,
+    tsPolicies: `ctx: 'allow', memory: 'allow', routine: 'allow', shell: 'allow'`,
+  });
+  assert.equal(d2Allowed.ok, true, `unexpected errors: ${JSON.stringify(d2Allowed.errors)}`);
 });
 
 test('verify-agent-contracts detects Rust vs TS routine cadence, posture, model, approval, and skill-description mismatches', () => {
@@ -1763,4 +1794,16 @@ test('repo .gitignore keeps .cargo/config.toml trackable and scalar-only so nest
     false,
     '.cargo/config.toml must not define array rustflags (Cargo duplicates array keys across nested .kite/worktrees/*)',
   );
+});
+
+test('verify-agent-contracts validates S6 consolidated team contract (argos, git-steward, spec-keeper, verifier, product-owner, evolution-architect)', () => {
+  const singleRes = runSyntheticAudit({ requireConsolidatedTeam: true });
+  assert.equal(singleRes.ok, false);
+  assert.ok(
+    singleRes.errors.some((e) => e.code === 'consolidated-team-missing-template'),
+    `expected consolidated-team-missing-template, got: ${JSON.stringify(singleRes.errors)}`,
+  );
+
+  const repoResult = verifyAgentContractsWorkspace(REPO_ROOT);
+  assert.equal(repoResult.ok, true, `repo verify-agent-contracts failed: ${JSON.stringify(repoResult.errors)}`);
 });

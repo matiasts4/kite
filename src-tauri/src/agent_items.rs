@@ -1026,7 +1026,7 @@ fn notify_needs_you(item: &AgentWorkItem) {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(&item.title);
-    let _ = crate::notifications::upsert_agent_proactive_notification(
+    let (_, outcome) = crate::notifications::upsert_agent_proactive_notification_with_tier_routing(
         &item.agent_id,
         &item.agent_id,
         &agent_name,
@@ -1034,7 +1034,24 @@ fn notify_needs_you(item: &AgentWorkItem) {
         &notif_title,
         body,
         true,
+        crate::notifications::NotificationTier::Now,
+        false,
     );
+    if !crate::persist::is_argos_primary_agent_id(&item.agent_id) {
+        let _ = crate::argos_brief::route_proactive_item_to_argos(
+            crate::argos_brief::RouteProactiveItemInput {
+                source_agent_id: item.agent_id.clone(),
+                source_agent_name: Some(agent_name.clone()),
+                kind: "needs_you".to_string(),
+                dedup_key: Some(item.id.clone()),
+                title: item.title.clone(),
+                body: body.to_string(),
+                tier: outcome.effective_tier.as_str().to_string(),
+                linked_thread_id: item.linked_thread_id.clone(),
+                linked_item_id: Some(item.id.clone()),
+            },
+        );
+    }
 }
 
 #[tauri::command]
@@ -3125,5 +3142,43 @@ mod tests {
             .contains("fx"));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn notify_needs_you_routes_non_argos_item_to_argos_once() {
+        crate::persist::initial_state();
+        let agents_root = crate::agent_mind::agents_root();
+        let agent_id = format!("agent-needs-you-dedup-{}", Uuid::new_v4().simple());
+        let created = create_agent_work_item_at(
+            &agents_root,
+            &json!({
+                "agentId": agent_id,
+                "title": "Confirm database migration strategy",
+                "status": "needs_you",
+                "question": "Proceed with online backfill?",
+                "linkedThreadId": "thread-worker-99"
+            }),
+        )
+        .expect("create needs_you item");
+        let item: AgentWorkItem =
+            serde_json::from_value(created["item"].clone()).expect("deserialize work item");
+
+        notify_needs_you(&item);
+
+        let routed = crate::argos_brief::list_routed_proactive_items_at(&agents_root);
+        let matching: Vec<_> = routed
+            .iter()
+            .filter(|entry| entry.source_agent_id == agent_id)
+            .collect();
+        assert_eq!(
+            matching.len(),
+            1,
+            "non-Argos needs_you item must produce exactly ONE routed entry in routed_proactive.json, got: {matching:?}"
+        );
+        assert_eq!(matching[0].kind, "needs_you");
+        assert_eq!(matching[0].dedup_key, item.id);
+        assert_eq!(matching[0].linked_item_id.as_deref(), Some(item.id.as_str()));
+
+        let _ = fs::remove_dir_all(agents_root.join(&agent_id));
     }
 }

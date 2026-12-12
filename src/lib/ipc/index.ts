@@ -23,3 +23,5 @@ export * from './voiceContext';
 export * from './backgroundTasks';
 export * from './learningGovernance';
 export * from './usage';
+export * from './mandates';
+export * from './argosBrief';

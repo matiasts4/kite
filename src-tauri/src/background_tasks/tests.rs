@@ -952,3 +952,103 @@ fn condition_based_reminder_triggers_when_target_thread_settles() {
     on_thread_presence_changed_at(&temp.db_path, "worker-x", PresenceState::Done, None);
     assert!(guard.take().is_empty());
 }
+
+#[test]
+fn time_reminders_now_push_cap_consumes_single_slot_per_reminder_across_db_and_notifications() {
+    let temp = TempDbGuard::new("reminder-now-cap");
+    let owner = format!("owner-{}", uuid::Uuid::new_v4().simple());
+    let guard = TestWakeupGuard::for_owner(&owner);
+    // Ensure stores are initialized so live notification upsert runs in test mode.
+    let _ = crate::persist::notifications();
+
+    // Use today's UTC date so deliver_triggered_reminder_at and upsert_agent_proactive_notification
+    // share the same UTC day key, and reset the Argos counter for today around this test.
+    let base_ms = now_unix_ms() - 10_000;
+    crate::notifications::clear_now_push_count_for_test(
+        crate::persist::ARGOS_PRIMARY_AGENT_ID,
+        base_ms,
+    );
+    struct ResetTodayGuard(i64);
+    impl Drop for ResetTodayGuard {
+        fn drop(&mut self) {
+            crate::notifications::clear_now_push_count_for_test(
+                crate::persist::ARGOS_PRIMARY_AGENT_ID,
+                self.0,
+            );
+        }
+    }
+    let _reset_guard = ResetTodayGuard(base_ms);
+
+    let mut ids = Vec::new();
+    for idx in 1..=4 {
+        let rem = create_time_reminder_at(
+            &temp.db_path,
+            &owner,
+            None,
+            &format!("Now reminder {idx}"),
+            Some(&format!("Body {idx}")),
+            base_ms + idx * 1_000,
+            Some("now"),
+        )
+        .expect("create now reminder");
+        ids.push(rem.id);
+    }
+
+    let fired = evaluate_due_reminders_at(&temp.db_path, base_ms + 5_000)
+        .expect("evaluate all 4 reminders");
+    assert_eq!(fired.len(), 4);
+
+    // Exactly 3 Now wakeups emitted (4th downgraded to Digest -> no wakeup).
+    let wakeups = guard.take();
+    assert_eq!(wakeups.len(), 3, "first 3 Now reminders must emit wakeups, 4th must downgrade");
+
+    let stored = list_reminders_at(&temp.db_path, Some(&owner), Some("triggered")).unwrap();
+    let notifs = crate::persist::notifications().lock().unwrap().clone();
+
+    for (idx, rid) in ids.iter().enumerate() {
+        let db_rec = stored
+            .iter()
+            .find(|r| r.id == *rid)
+            .expect("triggered reminder in SQLite");
+        let notif_id = format!("agent_proactive_argosReminder_{rid}");
+        let notif = notifs
+            .iter()
+            .find(|n| n.get("id").and_then(Value::as_str) == Some(notif_id.as_str()))
+            .expect("notification record upserted");
+
+        if idx < 3 {
+            assert_eq!(
+                db_rec.delivered_tier.as_deref(),
+                Some("now"),
+                "reminder #{} should be 'now' in SQLite",
+                idx + 1
+            );
+            assert_eq!(
+                notif.get("tier").and_then(Value::as_str),
+                Some("now"),
+                "reminder #{} should be 'now' in notifications",
+                idx + 1
+            );
+            assert!(
+                notif.get("downgradedReason").is_none_or(Value::is_null),
+                "reminder #{} should not be downgraded",
+                idx + 1
+            );
+        } else {
+            assert_eq!(
+                db_rec.delivered_tier.as_deref(),
+                Some("digest"),
+                "4th reminder should downgrade to 'digest' in SQLite"
+            );
+            assert_eq!(
+                notif.get("tier").and_then(Value::as_str),
+                Some("digest"),
+                "4th reminder should downgrade to 'digest' in notifications"
+            );
+            assert_eq!(
+                notif.get("downgradedReason").and_then(Value::as_str),
+                Some("daily_now_cap_reached")
+            );
+        }
+    }
+}

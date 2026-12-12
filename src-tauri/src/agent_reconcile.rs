@@ -904,11 +904,14 @@ fn reconcile_s6_team_and_routines_at(
                         };
                         if obj.get("agentId").and_then(Value::as_str) == Some(secondary.id.as_str())
                         {
-                            if !is_overlapping_legacy_routine(&Value::Object(obj.clone())) {
-                                obj.insert("agentId".to_string(), json!(primary.id));
-                            } else {
+                            obj.insert("agentId".to_string(), json!(primary.id));
+                            if is_overlapping_legacy_routine(&Value::Object(obj.clone())) {
                                 obj.insert("enabled".to_string(), json!(false));
                                 obj.insert("nextRunAtUnixMs".to_string(), Value::Null);
+                                obj.insert(
+                                    "disabledReason".to_string(),
+                                    json!("consolidated_into_argos_s6"),
+                                );
                             }
                         }
                     }
@@ -5150,6 +5153,139 @@ mod tests {
         *routines().lock().unwrap() = prev_routines;
         *crate::persist::threads().lock().unwrap() = prev_threads;
         for aid in [&ship_id, &disc_id, &odd_id, &po_id] {
+            let _ = set_agent_provenance(aid, &AgentProvenance::default());
+        }
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn reconcile_s6_preserves_secondary_overlapping_legacy_routines_with_cleanup_orphans() {
+        let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        crate::persist::initial_state();
+
+        let suffix = Uuid::new_v4().simple().to_string();
+        let temp_root = std::env::temp_dir().join(format!("kite-reconcile-s6-sec-{suffix}"));
+        let app_data_dir = temp_root.join("appdata");
+        let mind_root = app_data_dir.join("agents");
+        fs::create_dir_all(&mind_root).unwrap();
+
+        let prev_agents = agents().lock().unwrap().clone();
+        let prev_routines = routines().lock().unwrap().clone();
+        let prev_threads = crate::persist::threads().lock().unwrap().clone();
+
+        let disc_id = Uuid::new_v4().to_string();
+        let odd_id = Uuid::new_v4().to_string();
+
+        {
+            let mut alist = agents().lock().unwrap();
+            alist.retain(|a| !crate::agents::is_argos_primary_agent_id(&a.id));
+            for (aid, name, order) in [
+                (&disc_id, "Discovery Architect", 3),
+                (&odd_id, "ODD Architect", 4),
+            ] {
+                alist.push(AgentProfile {
+                    id: aid.clone(),
+                    name: name.to_string(),
+                    engine: "antigravity".to_string(),
+                    purpose: "Architect".to_string(),
+                    brief: "Architect".to_string(),
+                    avatar: None,
+                    created_at_unix_ms: 100 + order as i64,
+                    pinned: false,
+                    order,
+                    memory_budget: Some(3200),
+                    reflection_mode: Some("ask".to_string()),
+                    allow_agent_scheduling: Some(true),
+                    allow_agent_messaging: Some(true),
+                    default_mode: Some("fullAccess".to_string()),
+                    default_plan: None,
+                    default_model: None,
+                    default_provider_options: vec![],
+                    place_display_names: vec![],
+                    disabled_plugin_ids: vec![],
+                    proactive_posture: Some("on_demand".to_string()),
+                });
+            }
+        }
+        set_agent_provenance(
+            &disc_id,
+            &AgentProvenance {
+                template_id: Some("discovery-architect".to_string()),
+                template_version: Some(3),
+                reconciled_contract_version: Some(6),
+            },
+        )
+        .unwrap();
+        set_agent_provenance(
+            &odd_id,
+            &AgentProvenance {
+                template_id: Some("odd-architect".to_string()),
+                template_version: Some(3),
+                reconciled_contract_version: Some(6),
+            },
+        )
+        .unwrap();
+
+        let sec_legacy_rid = format!("rt-odd-legacy-{suffix}");
+        let sec_custom_rid = format!("rt-odd-custom-{suffix}");
+        {
+            let mut rlist = routines().lock().unwrap();
+            rlist.push(json!({
+                "id": sec_legacy_rid,
+                "agentId": odd_id,
+                "name": "Roadmap, Spec & Task Concordance Sync",
+                "prompt": "Legacy ODD sync",
+                "cadence": { "kind": "interval", "seconds": 3600 },
+                "enabled": true,
+                "nextRunAtUnixMs": 9_999_999_i64
+            }));
+            rlist.push(json!({
+                "id": sec_custom_rid,
+                "agentId": odd_id,
+                "name": "Custom Spec Review",
+                "prompt": "Custom review",
+                "cadence": { "kind": "interval", "seconds": 7200 },
+                "enabled": true
+            }));
+        }
+
+        reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: None,
+                cleanup_orphans: true,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .expect("S6 reconcile with cleanup_orphans succeeds");
+
+        let rlist = routines().lock().unwrap().clone();
+        let legacy = rlist
+            .iter()
+            .find(|r| r["id"] == sec_legacy_rid)
+            .expect("secondary overlapping legacy routine must survive cleanup_orphans");
+        assert_eq!(legacy["agentId"], json!(disc_id));
+        assert_eq!(legacy["enabled"], json!(false));
+        assert!(legacy["nextRunAtUnixMs"].is_null());
+        assert_eq!(
+            legacy["disabledReason"],
+            json!("consolidated_into_argos_s6")
+        );
+
+        let custom = rlist
+            .iter()
+            .find(|r| r["id"] == sec_custom_rid)
+            .expect("secondary custom routine must survive cleanup_orphans");
+        assert_eq!(custom["agentId"], json!(disc_id));
+        assert_eq!(custom["enabled"], json!(true));
+
+        *agents().lock().unwrap() = prev_agents;
+        *routines().lock().unwrap() = prev_routines;
+        *crate::persist::threads().lock().unwrap() = prev_threads;
+        for aid in [&disc_id, &odd_id] {
             let _ = set_agent_provenance(aid, &AgentProvenance::default());
         }
         let _ = fs::remove_dir_all(&temp_root);

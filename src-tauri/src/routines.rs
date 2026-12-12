@@ -5845,7 +5845,9 @@ fn tick_due_routines_at_with_estop(now: i64, estop_active: bool) -> usize {
 }
 
 pub fn tick_due_routines_at(now: i64) -> usize {
-    tick_due_routines_at_with_estop(now, crate::estop::is_estop_active())
+    let triggered = tick_due_routines_at_with_estop(now, crate::estop::is_estop_active());
+    let _ = crate::background_tasks::evaluate_due_reminders(Some(now));
+    triggered
 }
 
 fn read_git_head_and_branch(dir: &Path) -> Option<(String, String)> {
@@ -9051,5 +9053,41 @@ mod tests {
         assert!(evaluate_argos_heartbeat_signals(&s_all).is_ok());
 
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn tick_due_routines_at_fires_due_time_reminders() {
+        let owner = format!("owner-tick-rem-{}", Uuid::new_v4().simple());
+        let due_ms = 1_800_000_000_000_i64;
+        let created = crate::background_tasks::create_time_reminder(
+            &owner,
+            Some(crate::agents::ARGOS_PRIMARY_AGENT_ID),
+            "Scheduler tick reminder",
+            Some("Check build status"),
+            due_ms,
+            Some("digest"),
+        )
+        .expect("create time reminder");
+        assert_eq!(created.status, "pending");
+
+        // Before due time: reminder remains pending.
+        tick_due_routines_at(due_ms - 1_000);
+        let pending = crate::background_tasks::list_reminders(Some(&owner), Some("pending"))
+            .expect("list pending reminders");
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, created.id);
+
+        // At due time: tick_due_routines_at evaluates and triggers the due reminder.
+        tick_due_routines_at(due_ms);
+        let triggered = crate::background_tasks::list_reminders(Some(&owner), Some("triggered"))
+            .expect("list triggered reminders");
+        assert_eq!(
+            triggered.len(),
+            1,
+            "due time reminder must fire automatically during tick_due_routines_at"
+        );
+        assert_eq!(triggered[0].id, created.id);
+        assert_eq!(triggered[0].triggered_at_unix_ms, Some(due_ms));
+        assert_eq!(triggered[0].delivered_tier.as_deref(), Some("digest"));
     }
 }

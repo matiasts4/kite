@@ -2919,6 +2919,68 @@ fn is_timeout_output(raw: &str) -> bool {
         .is_some_and(|e| e.trim().eq_ignore_ascii_case("timeout"))
 }
 
+fn detect_worker_stall_signal(excerpt: &str) -> Option<&'static str> {
+    let lower = excerpt.to_ascii_lowercase();
+    if lower.contains("vcvars64") || lower.contains("vcvarsall") {
+        Some("vcvars64 cache thrash")
+    } else if lower.contains("--target-dir") || lower.contains("scratch\\cargo-target") || lower.contains("scratch/cargo-target") {
+        Some("cold CARGO_TARGET_DIR override")
+    } else if lower.contains("os error 5") || lower.contains("acceso denegado") || lower.contains("0xc0000142") || lower.contains("kernel32.lib") {
+        Some("Windows sandbox denial — send BypassSandbox:true tip")
+    } else if lower.contains("enotfound") && lower.contains("registry.npmjs.org") {
+        Some("missing node_modules junction in worktree")
+    } else if lower.contains("blocking waiting for file lock") {
+        Some("Cargo build-directory lock contention")
+    } else if lower.contains("terminated by signal") {
+        Some("repeatedly canceled command")
+    } else {
+        None
+    }
+}
+
+fn format_active_subagent_wait_diagnostics<'a>(
+    targets: &[String],
+    runner: &'a dyn Fn(&[String]) -> (i32, String),
+) -> String {
+    let mut lines = Vec::new();
+    for target in targets.iter().take(6) {
+        let read_argv = vec![
+            "kite".to_string(),
+            "dispatch".to_string(),
+            "read".to_string(),
+            target.clone(),
+            "--last".to_string(),
+        ];
+        let (code, raw_out) = runner(&read_argv);
+        if code != 0 || raw_out.trim().is_empty() {
+            continue;
+        }
+        let extracted = extract_text_from_cli_output(&raw_out);
+        let collapsed: String = extracted
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if collapsed.is_empty() {
+            continue;
+        }
+        let stall = detect_worker_stall_signal(&collapsed);
+        let excerpt: String = collapsed.chars().take(160).collect();
+        let suffix = if collapsed.chars().count() > 160 { "..." } else { "" };
+        if let Some(signal) = stall {
+            lines.push(format!(
+                "- {target} [STALL WARNING: {signal}] — {excerpt}{suffix}"
+            ));
+        } else {
+            lines.push(format!("- {target}: {excerpt}{suffix}"));
+        }
+    }
+    if lines.is_empty() {
+        String::new()
+    } else {
+        format!("\nLive worker snapshot:\n{}", lines.join("\n"))
+    }
+}
+
 fn read_and_format_settled_subagent<'a>(
     target: &str,
     runner: &'a dyn Fn(&[String]) -> (i32, String),
@@ -5167,8 +5229,14 @@ fn call_tool_with_permissions_and_context_impl<'a>(
                 if !still_running.is_empty() {
                     let wait_targets_json = serde_json::to_string(&still_running)
                         .unwrap_or_else(|_| format!("{still_running:?}"));
+                    let diag = format_active_subagent_wait_diagnostics(&still_running, runner);
+                    let stall_hint = if diag.contains("[STALL WARNING:") {
+                        " One or more workers triggered a stall warning above — inspect or redirect them via `kite_subagent_send` instead of waiting blindly."
+                    } else {
+                        ""
+                    };
                     sections.push(format!(
-                        "Subagent(s) still running after {timeout_ms}ms wait slice: {}.\nCall `kite_subagent_wait` again with targets={wait_targets_json} to continue waiting; do NOT poll `kite_subagent_read` while they are active.",
+                        "Subagent(s) still running after {timeout_ms}ms wait slice: {}.{diag}\nCall `kite_subagent_wait` again with targets={wait_targets_json} to continue waiting; do NOT poll `kite_subagent_read` while they are active.{stall_hint}",
                         still_running.join(", ")
                     ));
                 }
@@ -9503,6 +9571,47 @@ mod tests {
             },
         );
         assert_eq!(offline_res["isError"], true);
+
+        // Stall detection surfaces actionable diagnostics inside timeout slices.
+        let stall_runner = |argv: &[String]| -> (i32, String) {
+            match argv.get(2).map(String::as_str) {
+                Some("wait") => (
+                    1,
+                    json!({
+                        "id": "cli",
+                        "op": "wait",
+                        "status": "failed",
+                        "address": "thread:c-stall",
+                        "submitted": false,
+                        "error": "timeout"
+                    })
+                    .to_string(),
+                ),
+                Some("read") => (
+                    0,
+                    json!({
+                        "text": "Status: working. Last error: failed to create directory C:/repo/src-tauri: Acceso denegado (os error 5)"
+                    })
+                    .to_string(),
+                ),
+                _ => (0, String::new()),
+            }
+        };
+        let stall_res = call_tool_with(
+            "kite_subagent_wait",
+            &json!({ "targets": ["c-stall"] }),
+            &stall_runner,
+        );
+        assert_eq!(stall_res["isError"], false);
+        let stall_text = stall_res["content"][0]["text"].as_str().unwrap_or("");
+        assert!(
+            stall_text.contains("[STALL WARNING: Windows sandbox denial"),
+            "expected stall warning in wait output: {stall_text}"
+        );
+        assert!(
+            stall_text.contains("kite_subagent_send"),
+            "expected redirect hint in wait output: {stall_text}"
+        );
     }
 
     #[test]

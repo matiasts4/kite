@@ -403,3 +403,34 @@ test('prunes stale video-rec dirs and underscore runtime/sqlite temp leftovers w
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test('prunes idle leaked src-tauri/target inside .kite/worktrees while warning on active leaks', () => {
+  const root = createTempFixture();
+  try {
+    const now = Date.now();
+    const min = 60 * 1000;
+
+    // Idle leaked worktree target (30 min old > 15 min activeGraceMs) -> pruned whole
+    const idleTarget = path.join(root, '.kite', 'worktrees', 'subagent-idle', 'src-tauri', 'target');
+    touchFile(path.join(idleTarget, 'debug', 'deps', 'kite_code-1111111111111111.rlib'), 5000, now - 30 * min);
+    touchDir(path.join(idleTarget, 'debug', 'deps'), now - 30 * min);
+    touchDir(path.join(idleTarget, 'debug'), now - 30 * min);
+    touchDir(idleTarget, now - 30 * min);
+
+    // Active leaked worktree target (2 min old < 15 min activeGraceMs) -> preserved with warning
+    const activeTarget = path.join(root, '.kite', 'worktrees', 'subagent-busy', 'src-tauri', 'target');
+    touchFile(path.join(activeTarget, 'debug', 'deps', 'kite_code-2222222222222222.rlib'), 3000, now - 2 * min);
+    touchDir(path.join(activeTarget, 'debug', 'deps'), now - 2 * min);
+    touchDir(path.join(activeTarget, 'debug'), now - 2 * min);
+    touchDir(activeTarget, now - 2 * min);
+
+    const res = cleanArtifacts({ repoRoot: root, includeTemp: false, dryRun: false, nowMs: now });
+    assert.equal(fs.existsSync(idleTarget), false);
+    assert.equal(fs.existsSync(activeTarget), true);
+    assert.equal(res.reclaimedBytes, 5000);
+    assert.ok(res.byCategory['worktrees/leaked-target']);
+    assert.ok(res.warnings.some((w) => w.includes('subagent-busy')));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

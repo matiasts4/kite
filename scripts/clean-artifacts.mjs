@@ -666,6 +666,33 @@ function pruneKiteTempDir(tempDir, policy, nowMs, collector) {
   }
 }
 
+function pruneWorktreeLeakedTargets(repoRealRoot, policy, nowMs, collector) {
+  const worktreesDir = resolveSafeSubdir(
+    path.join(repoRealRoot, '.kite', 'worktrees'),
+    repoRealRoot,
+  );
+  if (!worktreesDir) return;
+  const entries = safeReaddir(worktreesDir);
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+    const wtRoot = resolveSafeSubdir(path.join(worktreesDir, entry.name), worktreesDir);
+    if (!wtRoot) continue;
+    const leakedTarget = resolveSafeSubdir(path.join(wtRoot, 'src-tauri', 'target'), wtRoot);
+    if (!leakedTarget) continue;
+
+    const newestMtimeMs = getE2eBuildNewestMtimeMs(leakedTarget);
+    const ageMs = nowMs - newestMtimeMs;
+    if (ageMs >= policy.activeGraceMs) {
+      collector.removeTarget(leakedTarget, wtRoot, 'worktrees/leaked-target');
+    } else {
+      collector.addWarning(
+        `Active leaked Cargo target inside worktree '.kite/worktrees/${entry.name}/src-tauri/target' ` +
+          '(worktrees must reuse the shared CARGO_TARGET_DIR; will be pruned once idle).',
+      );
+    }
+  }
+}
+
 function checkCargoConfigDuplication(repoRealRoot, collector) {
   const rootCfg = path.join(repoRealRoot, '.cargo', 'config.toml');
   const subCfg = path.join(repoRealRoot, 'src-tauri', '.cargo', 'config.toml');
@@ -743,6 +770,8 @@ export function cleanArtifacts(options = {}) {
     collector,
     '.kite/cache/verify-check',
   );
+
+  pruneWorktreeLeakedTargets(repoRealRoot, policy, nowMs, collector);
 
   pruneTestResults(repoRealRoot, policy, nowMs, collector);
 

@@ -536,8 +536,22 @@ fn heavy_check_lock_path(canonical_workspace_root: &str) -> PathBuf {
     std::env::temp_dir().join(format!("kite-ctx-heavy-{short}.lock"))
 }
 
-struct HeavyCheckLockGuard {
+/// RAII guard for the cross-process workspace heavy-check serialization lock.
+pub struct HeavyCheckLockGuard {
     path: Option<PathBuf>,
+    waited_ms: u64,
+}
+
+impl HeavyCheckLockGuard {
+    /// Returns how many milliseconds were spent waiting for another process to release the lock.
+    pub fn waited_ms(&self) -> u64 {
+        self.waited_ms
+    }
+
+    /// Returns the acquired lock file path, if the lock was acquired.
+    pub fn lock_path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
 }
 
 impl Drop for HeavyCheckLockGuard {
@@ -546,6 +560,34 @@ impl Drop for HeavyCheckLockGuard {
             let _ = std::fs::remove_file(path);
         }
     }
+}
+
+/// Acquires the cross-process workspace heavy-check lock when `command` invokes a heavy
+/// build/test/typecheck tool (`cargo`, `vitest`, `tsc`, `verify:gate`, etc.).
+/// Returns `None` for lightweight commands or when the exact same workspace lock is already
+/// held by an ancestor process (`KITE_CTX_HEAVY_LOCK_PATH`), preventing nested self-deadlock.
+pub fn acquire_workspace_heavy_check_lock(
+    cwd: &Path,
+    command: &str,
+    max_wait: Duration,
+) -> Option<HeavyCheckLockGuard> {
+    if !is_heavy_check_command(command) {
+        return None;
+    }
+    let canon_ws = crate::shared_ctx::canonical_git_workspace_root(cwd);
+    let canon_ws_str = crate::shared_ctx::canonical_workspace_root(&canon_ws);
+    let lock_path = heavy_check_lock_path(&canon_ws_str);
+    if std::env::var_os("KITE_CTX_HEAVY_LOCK_PATH")
+        .is_some_and(|held| Path::new(&held) == lock_path.as_path())
+    {
+        return None;
+    }
+    Some(acquire_heavy_check_lock_with_params(
+        &lock_path,
+        max_wait,
+        Duration::from_millis(HEAVY_LOCK_POLL_MS),
+        Duration::from_secs(HEAVY_LOCK_STALE_SEC),
+    ))
 }
 
 fn is_pid_alive(pid: u32) -> bool {
@@ -637,6 +679,7 @@ fn acquire_heavy_check_lock_with_params(
                 let _ = file.flush();
                 return HeavyCheckLockGuard {
                     path: Some(lock_path.to_path_buf()),
+                    waited_ms: start.elapsed().as_millis() as u64,
                 };
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -646,13 +689,19 @@ fn acquire_heavy_check_lock_with_params(
                 }
                 let elapsed = start.elapsed();
                 if elapsed >= max_wait {
-                    return HeavyCheckLockGuard { path: None };
+                    return HeavyCheckLockGuard {
+                        path: None,
+                        waited_ms: elapsed.as_millis() as u64,
+                    };
                 }
                 let remaining = max_wait.saturating_sub(elapsed);
                 std::thread::sleep(poll_interval.min(remaining));
             }
             Err(_) => {
-                return HeavyCheckLockGuard { path: None };
+                return HeavyCheckLockGuard {
+                    path: None,
+                    waited_ms: start.elapsed().as_millis() as u64,
+                };
             }
         }
     }

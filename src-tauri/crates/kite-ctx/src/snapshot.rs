@@ -310,6 +310,11 @@ pub fn build_workspace_snapshot_with_env_facts(
         lines.push(format!("Scripts: {}", scripts.join(" | ")));
     }
 
+    // 3b. Compact BuildEnv summary (worktree/cache/sandbox hygiene on Turn 0)
+    if let Some(build_env) = collect_build_env_summary(workspace_dir) {
+        lines.push(build_env);
+    }
+
     // 4. Active ODD specs progress (if `odd/tasks/*.md` exists)
     let odd_items = collect_active_odd_specs(workspace_dir, scan_deadline);
     if !odd_items.is_empty() {
@@ -532,6 +537,53 @@ fn run_git_fast(workspace_dir: &Path, args: &[&str], timeout_ms: u64) -> Option<
     }
 }
 
+fn collect_build_env_summary(workspace_dir: &Path) -> Option<String> {
+    let has_cargo = workspace_dir.join("src-tauri").join("Cargo.toml").is_file()
+        || workspace_dir.join("Cargo.toml").is_file();
+    let has_node = workspace_dir.join("package.json").is_file();
+    if !has_cargo && !has_node {
+        return None;
+    }
+
+    let is_worktree = workspace_dir
+        .join(".git")
+        .metadata()
+        .is_ok_and(|m| m.is_file());
+    let mut parts: Vec<String> = Vec::new();
+    if is_worktree {
+        parts.push("worktree=yes".to_string());
+    }
+    if has_cargo {
+        let has_shared_target = std::env::var("CARGO_TARGET_DIR")
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty());
+        let cargo_cfg_ok = workspace_dir.join(".cargo").join("config.toml").is_file();
+        parts.push(if has_shared_target {
+            "target=shared-warm(keep CARGO_TARGET_DIR,no vcvars64)".to_string()
+        } else {
+            "target=local".to_string()
+        });
+        parts.push(if cargo_cfg_ok {
+            "cargo-cfg=ok".to_string()
+        } else {
+            "cargo-cfg=MISSING".to_string()
+        });
+    }
+    if has_node {
+        let nm_ok = workspace_dir.join("node_modules").exists();
+        parts.push(if nm_ok {
+            "node_modules=ok".to_string()
+        } else {
+            "node_modules=MISSING".to_string()
+        });
+    }
+    #[cfg(windows)]
+    {
+        parts.push("win-sandbox:cargo/vitest need BypassSandbox:true".to_string());
+    }
+    Some(format!("BuildEnv: {}", parts.join(" | ")))
+}
+
 fn collect_git_snapshot(workspace_dir: &Path, timeout_ms: u64) -> Option<Vec<String>> {
     if !workspace_dir.join(".git").exists() {
         // Also check parent directories quickly only via rev-parse if needed
@@ -540,21 +592,50 @@ fn collect_git_snapshot(workspace_dir: &Path, timeout_ms: u64) -> Option<Vec<Str
             return None;
         }
     }
-    let branch = run_git_fast(workspace_dir, &["rev-parse", "--abbrev-ref", "HEAD"], timeout_ms)
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "detached".to_string());
 
-    let status_raw = run_git_fast(
-        workspace_dir,
-        &["status", "--porcelain=v1", "--untracked-files=normal"],
-        timeout_ms,
-    )
-    .unwrap_or_default();
+    // Run `git status --porcelain=v1 -b` (returns both branch and dirty summary in 1 spawn)
+    // and `git log -n 3` concurrently to halve Windows process-spawn latency.
+    let (status_raw_opt, log_raw_opt) = std::thread::scope(|s| {
+        let status_handle = s.spawn(|| {
+            run_git_fast(
+                workspace_dir,
+                &["status", "--porcelain=v1", "-b", "--untracked-files=normal"],
+                timeout_ms,
+            )
+        });
+        let log_handle = s.spawn(|| {
+            run_git_fast(
+                workspace_dir,
+                &["log", "-n", "3", "--format=%h %s"],
+                timeout_ms,
+            )
+        });
+        (
+            status_handle.join().ok().flatten(),
+            log_handle.join().ok().flatten(),
+        )
+    });
 
+    let status_raw = status_raw_opt.unwrap_or_default();
+    let mut branch = String::new();
     let mut total_dirty = 0usize;
     let mut dirty_dirs: BTreeMap<String, usize> = BTreeMap::new();
     for line in status_raw.lines() {
+        if let Some(rest) = line.strip_prefix("## ") {
+            let trimmed = rest.trim();
+            let head_part = trimmed.split("...").next().unwrap_or(trimmed).trim();
+            let head_clean = head_part
+                .strip_prefix("No commits yet on ")
+                .or_else(|| head_part.strip_prefix("Initial commit on "))
+                .unwrap_or(head_part)
+                .trim();
+            if head_clean.starts_with("HEAD (") || head_clean.is_empty() {
+                branch = "detached".to_string();
+            } else {
+                branch = head_clean.to_string();
+            }
+            continue;
+        }
         if line.len() < 4 {
             continue;
         }
@@ -571,6 +652,9 @@ fn collect_git_snapshot(workspace_dir: &Path, timeout_ms: u64) -> Option<Vec<Str
             .filter(|s| !s.is_empty())
             .unwrap_or(".");
         *dirty_dirs.entry(top.to_string()).or_insert(0) += 1;
+    }
+    if branch.is_empty() {
+        branch = "detached".to_string();
     }
 
     let mut out = Vec::new();
@@ -590,11 +674,7 @@ fn collect_git_snapshot(workspace_dir: &Path, timeout_ms: u64) -> Option<Vec<Str
         ));
     }
 
-    if let Some(log_raw) = run_git_fast(
-        workspace_dir,
-        &["log", "-n", "3", "--format=%h %s"],
-        timeout_ms,
-    ) {
+    if let Some(log_raw) = log_raw_opt {
         let commits: Vec<String> = log_raw
             .lines()
             .map(str::trim)
@@ -1057,5 +1137,29 @@ mod tests {
         assert!(tight_snap.text.len() <= 280);
         assert!(tight_snap.text.contains("Warning: rule file(s) exceed 24,000 B cap"));
         assert!(tight_snap.text.contains("AGENTS.md"));
+    }
+
+    #[test]
+    fn snapshot_includes_build_env_summary_for_worktree_cargo_and_node_repos() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path();
+        std::fs::write(ws.join(".git"), "gitdir: /repo/.git/worktrees/wt-1\n").unwrap();
+        std::fs::write(ws.join("package.json"), r#"{"name":"demo"}"#).unwrap();
+        std::fs::create_dir_all(ws.join("src-tauri")).unwrap();
+        std::fs::write(ws.join("src-tauri").join("Cargo.toml"), "[workspace]\n").unwrap();
+
+        let snap = build_workspace_snapshot(ws, &SnapshotOptions::default());
+        assert!(snap.text.len() <= MAX_SNAPSHOT_BYTES);
+        assert!(snap.text.contains("BuildEnv:"));
+        assert!(snap.text.contains("worktree=yes"));
+        assert!(snap.text.contains("cargo-cfg=MISSING"));
+        assert!(snap.text.contains("node_modules=MISSING"));
+
+        std::fs::create_dir_all(ws.join(".cargo")).unwrap();
+        std::fs::write(ws.join(".cargo").join("config.toml"), "[build]\njobs = 6\n").unwrap();
+        std::fs::create_dir_all(ws.join("node_modules")).unwrap();
+        let healthy = build_workspace_snapshot(ws, &SnapshotOptions::default());
+        assert!(healthy.text.contains("cargo-cfg=ok"));
+        assert!(healthy.text.contains("node_modules=ok"));
     }
 }

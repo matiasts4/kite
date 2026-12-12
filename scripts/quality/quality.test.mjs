@@ -786,7 +786,7 @@ test('verify-design blocks non-compositor infinite CSS animations and background
   );
 });
 
-test('verify-gate uses vitest related for scoped src/ changes and falls back on --spec or --all', () => {
+test('verify-gate uses vitest related for scoped src/ changes (including --spec) and falls back on --all', () => {
   const scoped = planGateExecution(
     GATE_CONFIG,
     ['src/components/code/treeUtils.ts', 'src/visual-language.css'],
@@ -804,7 +804,9 @@ test('verify-gate uses vitest related for scoped src/ changes and falls back on 
     ['src/components/views/chat/ChatComposer.tsx'],
     { tier: 'scoped', specs: ['thread-streaming'] },
   );
-  assert.deepEqual(withSpecOverride.vitestRelatedFiles, []);
+  assert.deepEqual(withSpecOverride.vitestRelatedFiles, [
+    'src/components/views/chat/ChatComposer.tsx',
+  ]);
   assert.ok(withSpecOverride.vitestPaths.includes('src/components/views/chat'));
 
   const withAllFlag = planGateExecution(
@@ -1716,4 +1718,49 @@ test('verify-gate schedules agent-contracts stage for agent/routine/dispatch cha
     { profile: 'full' },
   );
   assert.equal(fullPlan.shouldRunAgentContracts, true);
+});
+
+test('verify-gate preserves vitest related --run under --tier scoped --spec instead of running full directories', () => {
+  const scopedPlan = planGateExecution(
+    GATE_CONFIG,
+    ['src/components/views/chat/ChatItemRow.tsx', 'src/components/views/chat/styles/chat-core.css'],
+    { tier: 'scoped', specs: ['ui-layout'] },
+  );
+  assert.equal(scopedPlan.tier, 'scoped');
+  assert.equal(scopedPlan.visualReviewMode, 'inline');
+  assert.deepEqual(scopedPlan.e2eSpecs, ['ui-layout']);
+  assert.deepEqual(scopedPlan.vitestRelatedFiles, [
+    'src/components/views/chat/ChatItemRow.tsx',
+    'src/components/views/chat/styles/chat-core.css',
+  ]);
+});
+
+test('repo .gitignore keeps .cargo/config.toml trackable and scalar-only so nested worktrees share Cargo hashes', () => {
+  const repoRoot = path.resolve(import.meta.dirname, '..', '..');
+  const gitignore = fs.readFileSync(path.join(repoRoot, '.gitignore'), 'utf8');
+  assert.equal(
+    /^\.cargo\/\s*$/m.test(gitignore),
+    false,
+    '.gitignore must not ignore the whole .cargo/ directory (use .cargo/* + !.cargo/config.toml)',
+  );
+  assert.match(gitignore, /^!\.cargo\/config\.toml\s*$/m);
+  const cargoCfgPath = path.join(repoRoot, '.cargo', 'config.toml');
+  assert.equal(
+    fs.existsSync(cargoCfgPath),
+    true,
+    '.cargo/config.toml must exist so worktrees share identical linker and target hashes',
+  );
+  const cargoCfg = fs.readFileSync(cargoCfgPath, 'utf8');
+  assert.match(cargoCfg, /^\s*linker\s*=\s*"rust-lld"\s*$/m);
+  const hasArrayRustflags = cargoCfg
+    .split(/\r?\n/)
+    .some((line) => {
+      const trimmed = line.trim();
+      return !trimmed.startsWith('#') && /^rustflags\s*=\s*\[/.test(trimmed);
+    });
+  assert.equal(
+    hasArrayRustflags,
+    false,
+    '.cargo/config.toml must not define array rustflags (Cargo duplicates array keys across nested .kite/worktrees/*)',
+  );
 });

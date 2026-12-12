@@ -884,10 +884,12 @@ pub(crate) fn settle_persistent_turn_outcome(thread_id: &str, run_id: &str, ok: 
 
 /// Best-effort hidden ref before the provider starts. A miss does not fail the turn.
 pub fn remember_turn_checkpoint(thread: &mut Value, thread_id: &str, run_id: &str) {
-    let Some(ref_name) = crate::chat::checkpoints::capture_for_thread(thread, thread_id, run_id) else {
+    let Some(ref_name) =
+        crate::chat::checkpoints::ensure_turn_checkpoint_for_run(thread, thread_id, run_id)
+    else {
         return;
     };
-    crate::chat::checkpoints::record_checkpoint_ref(thread, &ref_name);
+    let run_checkpoints_val = thread.get("runCheckpoints").cloned();
     let found = threads()
         .lock()
         .unwrap()
@@ -895,6 +897,9 @@ pub fn remember_turn_checkpoint(thread: &mut Value, thread_id: &str, run_id: &st
         .any(|item| item.get("id").and_then(|v| v.as_str()) == Some(thread_id));
     if found {
         set_thread_field(thread_id, "checkpointRef", json!(ref_name.clone()));
+        if let Some(rc) = run_checkpoints_val {
+            set_thread_field(thread_id, "runCheckpoints", rc);
+        }
         if let Some(stored) = threads()
             .lock()
             .unwrap()

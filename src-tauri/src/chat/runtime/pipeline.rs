@@ -438,6 +438,206 @@ fn tool_family_for_approval(tool_name: &str) -> &'static str {
     crate::dispatch::mcp::ToolPermissions::tool_family_for_name(lower.as_str())
 }
 
+/// Returns true when a tool call can mutate workspace files or run commands.
+pub fn is_mutating_tool_action(
+    tool_name: &str,
+    tool_kind: Option<&str>,
+    command: Option<&str>,
+) -> bool {
+    let kind = tool_kind.map(str::trim).unwrap_or("");
+    if matches!(kind, "fileChange" | "edit" | "delete" | "move") {
+        return true;
+    }
+    let canon = crate::sensitive_guard::canonical_mcp_tool_name(tool_name);
+    if is_read_only_tool_name(tool_name) || is_read_only_tool_name(&canon) {
+        return false;
+    }
+    if matches!(
+        kind,
+        "read" | "search" | "webSearch" | "planUpdate" | "think" | "reasoning" | "subagent" | "swarm"
+    ) {
+        return false;
+    }
+    if kind == "commandExecution" || command.is_some_and(|c| !c.trim().is_empty()) {
+        return true;
+    }
+    let family = tool_family_for_approval(tool_name);
+    if matches!(family, "shell" | "filesystem_write") {
+        return true;
+    }
+    matches!(
+        canon.as_str(),
+        "apply_patch" | "create_file" | "mkdir" | "rm" | "mv" | "cp" | "rename_file" | "move_file"
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_d1_autonomous_action_if_full_access(
+    thread_id: &str,
+    run_id: &str,
+    item_id: Option<&str>,
+    tool_name: &str,
+    title: Option<&str>,
+    target_path: Option<&str>,
+    command: Option<&str>,
+    effective_mode: &str,
+    resolution: &crate::autonomy::AutonomyResolution,
+) -> Option<crate::chat::checkpoints::AutonomousActionLedgerEntry> {
+    if effective_mode != "fullAccess"
+        || resolution.outcome != crate::autonomy::AutonomyOutcome::Allow
+    {
+        return None;
+    }
+    let tid = clean_thread_id(thread_id);
+    if tid.is_empty() {
+        return None;
+    }
+    let effective_run_id = if run_id.trim().is_empty() {
+        "turn"
+    } else {
+        run_id.trim()
+    };
+    let cp_ref = crate::chat::checkpoints::ensure_turn_checkpoint_on_stored_thread(
+        tid,
+        effective_run_id,
+    );
+    crate::chat::checkpoints::record_autonomous_action(
+        crate::chat::checkpoints::AutonomousActionRecordInput {
+            thread_id: tid,
+            run_id: effective_run_id,
+            item_id,
+            tool_name,
+            title,
+            target_path,
+            command,
+            resolution,
+            checkpoint_ref: cp_ref.as_deref(),
+            undo_kind: None,
+            undo_target: None,
+            created_at_unix_ms: now_ms(),
+        },
+    )
+}
+
+/// Captures a turn checkpoint (if not already captured) and attaches D1 autonomous
+/// action ledger metadata onto `item` when the tool executes under effective fullAccess.
+pub(crate) fn maybe_record_autonomous_tool_item(thread_id: &str, run_id: &str, item: &mut Value) {
+    let tid = clean_thread_id(thread_id);
+    if tid.is_empty() {
+        return;
+    }
+    let status = item.get("status").and_then(Value::as_str).unwrap_or("");
+    if matches!(status, "declined" | "denied" | "cancelled") {
+        return;
+    }
+    let tool_name = item
+        .get("toolName")
+        .and_then(Value::as_str)
+        .or_else(|| item.get("title").and_then(Value::as_str))
+        .unwrap_or("");
+    let tool_kind = item.get("toolKind").and_then(Value::as_str);
+    let command = item.get("command").and_then(Value::as_str);
+    let file_path = item.get("filePath").and_then(Value::as_str);
+    let title = item.get("title").and_then(Value::as_str);
+    let item_id = item.get("id").and_then(Value::as_str);
+    if !is_mutating_tool_action(tool_name, tool_kind, command) {
+        return;
+    }
+
+    let snap = load_thread_autonomy_snapshot(tid);
+    let session_auto = is_thread_proposal_approved(thread_id);
+    let (effective_mode, auto_approve, decision_res) = resolve_live_agent_tool_decision(
+        snap.profile_id.as_deref(),
+        &snap.thread_mode,
+        snap.thread_mode_source.as_deref(),
+        snap.parent_thread_mode.as_deref(),
+        &snap.provider,
+        tool_name,
+        session_auto,
+        snap.routine_id.as_deref(),
+        snap.routine_mode.as_deref(),
+    );
+    if effective_mode != "fullAccess"
+        || !auto_approve
+        || decision_res.outcome != crate::autonomy::AutonomyOutcome::Allow
+    {
+        return;
+    }
+
+    let thread_cwd = snap.raw_cwd.or_else(|| {
+        snap.workspace_id
+            .as_deref()
+            .and_then(crate::persist::workspace_path)
+    });
+    let custom_agent_rules = snap
+        .profile_id
+        .as_deref()
+        .map(|pid| crate::agents::load_agent_autonomy_config(pid).sensitive_path_rules)
+        .unwrap_or_default();
+    let sensitive_eval = crate::sensitive_guard::evaluate_sensitive_action(
+        tool_name,
+        file_path,
+        command,
+        &Value::Null,
+        thread_cwd.as_deref(),
+        &custom_agent_rules,
+    );
+    let is_attended_full_or_approved = effective_mode == "fullAccess" || session_auto;
+    let can_bypass_risky_commands = sensitive_eval.as_ref().is_some_and(|ev| {
+        let is_cmd = is_command_approval_action(tool_name, command, None, &Value::Null, ev);
+        can_bypass_risky_command_in_chat(
+            &effective_mode,
+            snap.routine_id.is_some(),
+            is_cmd,
+            ev,
+        )
+    });
+    let risky_commands_bypassed =
+        can_bypass_risky_commands && is_thread_risky_commands_approved(tid);
+    let sensitive_veto = !risky_commands_bypassed
+        && sensitive_eval.as_ref().is_some_and(|ev| {
+            should_veto_sensitive_action_with_worktree(
+                ev,
+                snap.is_autonomous_or_routine,
+                snap.routine_id.is_some(),
+                is_attended_full_or_approved,
+                snap.is_isolated_worktree,
+            )
+        });
+    if sensitive_veto {
+        return;
+    }
+
+    // Skip recording failed calls that never started under autonomous D1.
+    if status == "failed" && item.get("autonomousAction").is_none() {
+        let already_recorded = crate::chat::checkpoints::list_thread_action_ledger_by_id(tid)
+            .iter()
+            .any(|e| {
+                e.run_id == if run_id.trim().is_empty() { "turn" } else { run_id.trim() }
+                    && e.item_id.as_deref() == item_id
+            });
+        if !already_recorded {
+            return;
+        }
+    }
+
+    if let Some(entry) = record_d1_autonomous_action_if_full_access(
+        tid,
+        run_id,
+        item_id,
+        tool_name,
+        title,
+        file_path,
+        command,
+        &effective_mode,
+        &decision_res,
+    ) {
+        if let Ok(val) = serde_json::to_value(&entry) {
+            item["autonomousAction"] = val;
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ThreadAutonomySnapshot {
     pub provider: String,
@@ -2535,6 +2735,7 @@ pub fn upsert_tool_snapshot(thread_id: &str, run_id: &str, snap: &ToolCallSnapsh
         }
     }
     register_or_finish_in_flight_dispatch(thread_id, snap, &item, streaming);
+    maybe_record_autonomous_tool_item(thread_id, run_id, &mut item);
     let mut superseded_fallback_id: Option<String> = None;
     {
         let mut items = threads().lock().unwrap();
@@ -2820,6 +3021,19 @@ pub fn project_approval_with_meta(
     crate::autonomy::record_autonomy_gate_event(&gate_resolution, prov_opt);
 
     if !sensitive_veto && auto_approve {
+        if is_mutating_tool_action(tool_name, None, command) {
+            let _ = record_d1_autonomous_action_if_full_access(
+                tid,
+                run_id,
+                None,
+                tool_name,
+                Some(title),
+                path,
+                command,
+                &effective_mode,
+                &gate_resolution,
+            );
+        }
         let decision = automatic_approval_decision().as_str();
         let _ = session_manager()
             .lock()

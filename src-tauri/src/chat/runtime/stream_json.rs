@@ -1187,6 +1187,9 @@ pub fn record_acp_tool_update(thread_id: &str, run_id: &str, tool: crate::acp::A
 
     let retracted_unspawned_invoke =
         crate::chat::subagents::downgrade_unspawned_failed_native_invoke_in_place(&mut item);
+    if !retracted_unspawned_invoke {
+        super::pipeline::maybe_record_autonomous_tool_item(thread_id, run_id, &mut item);
+    }
 
     {
         let mut live = live_turns().lock().unwrap();

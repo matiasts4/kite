@@ -6,6 +6,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.127] - 2026-12-12
+
+> Unified Autonomy Resolver, Per-Workspace Auto-Commit Opt-In & Git Steward S1
+
+### Added
+- Unified effective-autonomy resolver (autonomy.rs) enforcing strict priority ordering across chat pipeline, agent tool policies, subagent inheritance, agent mind writes, and routine settlement, plus approval gate diagnostics counters.
+- Per-workspace opt-in for automatic routine local commit and merge on non-protected feature branches (default OFF for every repository, configurable per workspace in Settings -> Subagents without hardcoding projects).
+- Hard Git Steward S1 safety guards in code (git.rs) enforcing protected branch blocking (main/master), fail-closed non-human origin/actor checks, pre-staging hygiene and clean-room sanitizer pre-flight, and agent force/destructive push blocking.
+- "Why did it ask?" deciding-layer reason strip and explicit provider clamp notice badge on ChatApprovalCard and approval work items with full EN/ES parity and WCAG AA contrast.
+
+### Fixed
+- Aligned fullAccess prompt compilation with runtime tool policy enforcement, fixed stale inherited thread modes and 3-hop subagent mode inheritance, enforced ESTOP on auto-applied low-risk memory writes with undo audit, and bumped AGENT_CONTRACT_VERSION to 6 with autonomy_mode_contradiction Doctor checks.
+
+---
+
 ## [0.1.126] - 2026-12-12
 
 > Native Semantic Styling for Remote Nodes & VPS Workspace

@@ -29,15 +29,15 @@ export const RemoteApprovalsPane: React.FC<RemoteApprovalsPaneProps> = ({
     return (
       <div
         data-testid="remote-approvals-empty"
-        className="flex-1 min-h-0 flex flex-col items-center justify-center p-6 text-center gap-2"
+        className="remote-ws remote-ws--empty"
       >
-        <div className="w-10 h-10 rounded-card border border-[var(--block-stroke)] bg-[var(--block-fill)] flex items-center justify-center text-emerald-400">
+        <div className="remote-ws__empty-icon remote-ws__empty-icon--success">
           <ShieldCheck size={18} aria-hidden="true" />
         </div>
-        <div className="text-sm font-semibold text-[var(--text-primary)]">
+        <div className="remote-ws__empty-subtitle">
           {t('approvalsEmptyTitle')}
         </div>
-        <div className="text-xs text-[var(--text-secondary)] max-w-sm">
+        <div className="remote-ws__empty-desc">
           {t('approvalsEmptyDesc')}
         </div>
       </div>
@@ -62,7 +62,7 @@ export const RemoteApprovalsPane: React.FC<RemoteApprovalsPaneProps> = ({
   return (
     <div
       data-testid="remote-approvals-pane"
-      className="flex-1 min-h-0 overflow-y-auto scroll-quiet p-4 flex flex-col gap-3"
+      className="remote-ws__approvals-list scroll-quiet"
     >
       {pendingApprovals.map((entry, idx) => {
         const parsed = parseApprovalInfo(entry.approval, t('approvalBannerTitle'));
@@ -73,31 +73,31 @@ export const RemoteApprovalsPane: React.FC<RemoteApprovalsPaneProps> = ({
           <div
             key={itemKey}
             data-testid={`remote-approval-card-${entry.threadId}`}
-            className="rounded-card border border-[var(--block-stroke)] bg-[var(--block-fill)] p-3.5 flex flex-col gap-2.5"
+            className="remote-ws__approval-card"
           >
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div className="flex items-start gap-2 min-w-0">
+            <div className="remote-ws__approval-head">
+              <div className="remote-ws__approval-info">
                 <ShieldAlert
                   size={15}
                   aria-hidden="true"
-                  className="text-amber-400 flex-none mt-0.5"
+                  className="remote-ws__approval-icon"
                 />
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                <div className="remote-ws__approval-copy">
+                  <div className="remote-ws__approval-card-meta">
+                    <span className="remote-ws__approval-card-thread">
                       {entry.title || entry.threadId}
                     </span>
                     {entry.profileId && (
-                      <span className="px-1.5 py-0.5 rounded-xs bg-[var(--chip-fill)] text-[10px] font-medium text-[var(--text-secondary)]">
+                      <span className="remote-ws__meta-pill">
                         {entry.profileId}
                       </span>
                     )}
                   </div>
-                  <div className="mt-1 text-xs font-medium text-amber-300 break-words">
+                  <div className="remote-ws__approval-kicker">
                     {parsed.title}
                   </div>
                   {parsed.detail && (
-                    <div className="mt-1 text-[11px] font-mono text-[var(--text-secondary)] break-all">
+                    <div className="remote-ws__approval-detail">
                       {parsed.detail}
                     </div>
                   )}
@@ -108,14 +108,14 @@ export const RemoteApprovalsPane: React.FC<RemoteApprovalsPaneProps> = ({
                 type="button"
                 onClick={() => onOpenThread(entry.threadId)}
                 data-testid={`approval-open-thread-${entry.threadId}`}
-                className="h-[var(--vl-control-sm)] px-2.5 rounded-control border border-[var(--control-stroke)] bg-[var(--control-fill)] text-[var(--text-primary)] text-xs font-medium inline-flex items-center gap-1 hover:bg-[var(--hover-fill)] cursor-pointer flex-none"
+                className="remote-ws__btn remote-ws__btn--sm"
               >
                 <span>{t('approvalsOpenThread')}</span>
                 <ArrowUpRight size={12} aria-hidden="true" />
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="remote-ws__approval-actions">
               <button
                 type="button"
                 disabled={anyResolving}
@@ -123,7 +123,7 @@ export const RemoteApprovalsPane: React.FC<RemoteApprovalsPaneProps> = ({
                   void handleDecision(entry.threadId, 'allowOnce', parsed.approvalId)
                 }
                 data-testid={`approval-allow-once-${entry.threadId}`}
-                className="h-[var(--vl-control-sm)] px-3 rounded-control bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-500 disabled:opacity-50 cursor-pointer"
+                className="remote-ws__btn remote-ws__btn--sm remote-ws__btn--approve"
               >
                 {t('approvalAllowOnce')}
               </button>
@@ -134,7 +134,7 @@ export const RemoteApprovalsPane: React.FC<RemoteApprovalsPaneProps> = ({
                   void handleDecision(entry.threadId, 'allowForSession', parsed.approvalId)
                 }
                 data-testid={`approval-allow-session-${entry.threadId}`}
-                className="h-[var(--vl-control-sm)] px-3 rounded-control border border-[var(--control-stroke)] bg-[var(--control-fill)] text-[var(--text-primary)] text-xs font-medium hover:bg-[var(--hover-fill)] disabled:opacity-50 cursor-pointer"
+                className="remote-ws__btn remote-ws__btn--sm"
               >
                 {t('approvalAllowSession')}
               </button>
@@ -143,7 +143,7 @@ export const RemoteApprovalsPane: React.FC<RemoteApprovalsPaneProps> = ({
                 disabled={anyResolving}
                 onClick={() => void handleDecision(entry.threadId, 'deny', parsed.approvalId)}
                 data-testid={`approval-deny-${entry.threadId}`}
-                className="h-[var(--vl-control-sm)] px-3 rounded-control border border-rose-500/40 bg-rose-500/15 text-rose-300 text-xs font-medium hover:bg-rose-500/25 disabled:opacity-50 cursor-pointer"
+                className="remote-ws__btn remote-ws__btn--sm remote-ws__btn--danger"
               >
                 {t('approvalDeny')}
               </button>

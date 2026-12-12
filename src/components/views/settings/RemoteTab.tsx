@@ -1351,7 +1351,7 @@ export const RemoteTab: React.FC = () => {
           <h2 id="remote-nodes-heading" className="settings-group__title">
             {t('remoteNodesTitle')}
           </h2>
-          <div className="flex items-center gap-2">
+          <div className="remote-tab__nodes-head-actions">
             <button
               type="button"
               className="secondary-button remote-tab__copy-btn"
@@ -1399,7 +1399,7 @@ export const RemoteTab: React.FC = () => {
               className="remote-tab__tailscale-details"
               onSubmit={(e) => void handleSubmitRemoteNode(e)}
             >
-              <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="remote-tab__nodes-mode-row">
                 <fieldset aria-label={t('remoteNodesModeAria')} className="ui-segmented">
                   <button
                     type="button"
@@ -1428,15 +1428,15 @@ export const RemoteTab: React.FC = () => {
                 </fieldset>
               </div>
 
-              <div className="flex flex-col gap-2">
-                <div className="flex flex-col gap-1">
+              <div className="remote-tab__nodes-form-fields">
+                <div className="remote-tab__nodes-field">
                   <label htmlFor="remote-node-name" className="remote-tab__urls-title">
                     {t('remoteNodesNameLabel')}
                   </label>
                   <input
                     id="remote-node-name"
                     type="text"
-                    className="ui-field h-8 rounded-control w-full px-3 text-xs"
+                    className="ui-field remote-tab__nodes-input"
                     placeholder={t('remoteNodesNamePlaceholder')}
                     value={nodeNameInput}
                     disabled={nodeFormSubmitting}
@@ -1446,57 +1446,57 @@ export const RemoteTab: React.FC = () => {
 
                 {nodeAuthMode === 'pair' ? (
                   <>
-                    <div className="flex flex-col gap-1">
+                    <div className="remote-tab__nodes-field">
                       <label htmlFor="remote-node-pairing-uri" className="remote-tab__urls-title">
                         {t('remoteNodesPairingUriLabel')}
                       </label>
                       <input
                         id="remote-node-pairing-uri"
                         type="text"
-                        className="ui-field h-8 rounded-control w-full px-3 text-xs"
+                        className="ui-field remote-tab__nodes-input"
                         placeholder={t('remoteNodesPairingUriPlaceholder')}
                         value={nodePairingUriInput}
                         disabled={nodeFormSubmitting}
                         onChange={(e) => setNodePairingUriInput(e.target.value)}
                       />
                     </div>
-                    <div className="flex flex-col gap-1">
+                    <div className="remote-tab__nodes-field">
                       <label htmlFor="remote-node-base-url" className="remote-tab__urls-title">
                         {t('remoteNodesBaseUrlLabel')}
                       </label>
                       <input
                         id="remote-node-base-url"
                         type="url"
-                        className="ui-field h-8 rounded-control w-full px-3 text-xs"
+                        className="ui-field remote-tab__nodes-input"
                         placeholder={t('remoteNodesBaseUrlPlaceholder')}
                         value={nodeBaseUrlInput}
                         disabled={nodeFormSubmitting}
                         onChange={(e) => setNodeBaseUrlInput(e.target.value)}
                       />
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <div className="flex flex-col gap-1">
+                    <div className="remote-tab__nodes-field-pair">
+                      <div className="remote-tab__nodes-field">
                         <label htmlFor="remote-node-code" className="remote-tab__urls-title">
                           {t('remoteNodesCodeLabel')}
                         </label>
                         <input
                           id="remote-node-code"
                           type="text"
-                          className="ui-field h-8 rounded-control w-full px-3 text-xs"
+                          className="ui-field remote-tab__nodes-input"
                           placeholder={t('remoteNodesCodePlaceholder')}
                           value={nodeCodeInput}
                           disabled={nodeFormSubmitting}
                           onChange={(e) => setNodeCodeInput(e.target.value)}
                         />
                       </div>
-                      <div className="flex flex-col gap-1">
+                      <div className="remote-tab__nodes-field">
                         <label htmlFor="remote-node-secret" className="remote-tab__urls-title">
                           {t('remoteNodesSecretLabel')}
                         </label>
                         <input
                           id="remote-node-secret"
                           type="password"
-                          className="ui-field h-8 rounded-control w-full px-3 text-xs"
+                          className="ui-field remote-tab__nodes-input"
                           placeholder={t('remoteNodesSecretPlaceholder')}
                           value={nodeSecretInput}
                           disabled={nodeFormSubmitting}
@@ -1507,28 +1507,28 @@ export const RemoteTab: React.FC = () => {
                   </>
                 ) : (
                   <>
-                    <div className="flex flex-col gap-1">
+                    <div className="remote-tab__nodes-field">
                       <label htmlFor="remote-node-base-url" className="remote-tab__urls-title">
                         {t('remoteNodesBaseUrlLabel')}
                       </label>
                       <input
                         id="remote-node-base-url"
                         type="url"
-                        className="ui-field h-8 rounded-control w-full px-3 text-xs"
+                        className="ui-field remote-tab__nodes-input"
                         placeholder={t('remoteNodesBaseUrlPlaceholder')}
                         value={nodeBaseUrlInput}
                         disabled={nodeFormSubmitting}
                         onChange={(e) => setNodeBaseUrlInput(e.target.value)}
                       />
                     </div>
-                    <div className="flex flex-col gap-1">
+                    <div className="remote-tab__nodes-field">
                       <label htmlFor="remote-node-token" className="remote-tab__urls-title">
                         {t('remoteNodesTokenLabel')}
                       </label>
                       <input
                         id="remote-node-token"
                         type="password"
-                        className="ui-field h-8 rounded-control w-full px-3 text-xs"
+                        className="ui-field remote-tab__nodes-input"
                         placeholder={t('remoteNodesTokenPlaceholder')}
                         value={nodeTokenInput}
                         disabled={nodeFormSubmitting}
@@ -1539,7 +1539,7 @@ export const RemoteTab: React.FC = () => {
                 )}
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-1">
+              <div className="remote-tab__nodes-form-actions">
                 <button
                   type="button"
                   className="secondary-button remote-tab__btn"
@@ -1602,7 +1602,7 @@ export const RemoteTab: React.FC = () => {
                   key={node.id}
                   className="ui-card__row settings-row settings-row--stacked"
                 >
-                  <div className="flex items-start justify-between gap-4 w-full flex-wrap">
+                  <div className="remote-tab__nodes-card-top">
                     <div className="settings-row__copy">
                       <h3 className="settings-row__title remote-tab__device-title">
                         <span>{node.name}</span>
@@ -1625,7 +1625,7 @@ export const RemoteTab: React.FC = () => {
                       )}
                       {node.lastError && <p data-tone="failed">{node.lastError}</p>}
                     </div>
-                    <div className="settings-row__control">
+                    <div className="remote-tab__nodes-card-actions">
                       <button
                         type="button"
                         className="secondary-button remote-tab__btn"
@@ -1678,8 +1678,8 @@ export const RemoteTab: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between gap-4 w-full flex-wrap pt-1">
-                    <div className="flex items-center gap-3">
+                  <div className="remote-tab__nodes-card-toolbar">
+                    <div className="remote-tab__nodes-autoconnect">
                       <button
                         type="button"
                         role="switch"
@@ -1693,13 +1693,15 @@ export const RemoteTab: React.FC = () => {
                       >
                         <span aria-hidden="true" className="ui-switch__knob" />
                       </button>
-                      <div className="flex flex-col">
-                        <span className="text-xs font-medium">{t('remoteNodesAutoConnectLabel')}</span>
+                      <div className="remote-tab__nodes-autoconnect-copy">
+                        <span className="remote-tab__nodes-label">
+                          {t('remoteNodesAutoConnectLabel')}
+                        </span>
                         <span className="remote-tab__hint">{t('remoteNodesAutoConnectDesc')}</span>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 flex-wrap">
+                    <div className="remote-tab__nodes-sync-bar">
                       <span className="remote-tab__urls-title">{t('remoteNodesSyncConfigTitle')}</span>
                       <button
                         type="button"
@@ -1739,25 +1741,33 @@ export const RemoteTab: React.FC = () => {
 
                   {hasLiveMetrics && (
                     <div
-                      className="remote-tab__callout rounded-control"
+                      className="remote-tab__callout"
                       data-testid={`remote-node-summary-${node.id}`}
                     >
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                        <div className="flex flex-col">
+                      <div className="remote-tab__nodes-metrics-grid">
+                        <div className="remote-tab__nodes-metric">
                           <span className="remote-tab__hint">{t('remoteNodesSummaryWorkspaces')}</span>
-                          <strong className="text-xs">{workspaceCount ?? 0}</strong>
+                          <strong className="remote-tab__nodes-metric-value">
+                            {workspaceCount ?? 0}
+                          </strong>
                         </div>
-                        <div className="flex flex-col">
+                        <div className="remote-tab__nodes-metric">
                           <span className="remote-tab__hint">{t('remoteNodesSummaryAgents')}</span>
-                          <strong className="text-xs">{agentCount ?? 0}</strong>
+                          <strong className="remote-tab__nodes-metric-value">
+                            {agentCount ?? 0}
+                          </strong>
                         </div>
-                        <div className="flex flex-col">
+                        <div className="remote-tab__nodes-metric">
                           <span className="remote-tab__hint">{t('remoteNodesSummaryLiveRuns')}</span>
-                          <strong className="text-xs">{liveRunCount ?? 0}</strong>
+                          <strong className="remote-tab__nodes-metric-value">
+                            {liveRunCount ?? 0}
+                          </strong>
                         </div>
-                        <div className="flex flex-col">
+                        <div className="remote-tab__nodes-metric">
                           <span className="remote-tab__hint">{t('remoteNodesSummaryApprovals')}</span>
-                          <strong className="text-xs">{pendingApprovalCount ?? 0}</strong>
+                          <strong className="remote-tab__nodes-metric-value">
+                            {pendingApprovalCount ?? 0}
+                          </strong>
                         </div>
                       </div>
                     </div>
@@ -1765,12 +1775,12 @@ export const RemoteTab: React.FC = () => {
 
                   {lastSync && syncSummary && (
                     <div
-                      className="remote-tab__callout rounded-control"
+                      className="remote-tab__callout"
                       role="status"
                       data-testid={`remote-node-sync-feedback-${node.id}`}
                     >
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <span className="text-xs font-medium">
+                      <div className="remote-tab__nodes-sync-head">
+                        <span className="remote-tab__nodes-label">
                           {t('remoteNodesSyncFeedbackTitle', {
                             direction: formatSyncDirectionLabel(lastSync.direction, locale),
                             time: formatLocaleDateTime(lastSync.syncedAtUnixMs, locale),

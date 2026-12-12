@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeftRight,
   Plug,
@@ -19,6 +20,7 @@ import type {
 } from '../../lib/ipc/remote';
 import { useMessages } from '../../lib/i18n/react';
 import { sidebarNavigationMessages } from '../../lib/i18n/messages/sidebarNavigation';
+import './remote-node-pill.css';
 
 export interface RemoteNodePillProps {
   onOpenSettings: () => void;
@@ -31,22 +33,6 @@ type RemoteNodePresenceView = RemoteNodeInfo & {
   liveRunCount?: number | null;
   pendingApprovalCount?: number | null;
   lastSyncedAtUnixMs?: number | null;
-};
-
-const STATUS_DOT_CLASS: Record<string, string> = {
-  connected: 'bg-emerald-500',
-  reconnecting: 'bg-amber-500',
-  connecting: 'bg-amber-500',
-  error: 'bg-rose-500',
-  disconnected: 'bg-[var(--text-faint)]',
-};
-
-const STATUS_BADGE_CLASS: Record<string, string> = {
-  connected: 'bg-emerald-500/15 text-emerald-400',
-  reconnecting: 'bg-amber-500/15 text-amber-400',
-  connecting: 'bg-amber-500/15 text-amber-400',
-  error: 'bg-rose-500/15 text-rose-400',
-  disconnected: 'bg-[var(--chip-fill)] text-[var(--text-secondary)]',
 };
 
 const STATUS_PRIORITY: Record<string, number> = {
@@ -109,12 +95,57 @@ export const RemoteNodePill: React.FC<RemoteNodePillProps> = ({ onOpenSettings }
     syncConfig,
   } = useRemoteNodes();
   const [isOpen, setIsOpen] = useState(false);
+  const [popoverStyle, setPopoverStyle] = useState<React.CSSProperties>({});
   const containerRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
 
   const nodes = useMemo(
     () => (Array.isArray(rawNodes) ? (rawNodes as RemoteNodePresenceView[]) : []),
     [rawNodes]
   );
+
+  const updatePopoverPosition = useCallback(() => {
+    if (typeof window === 'undefined' || !containerRef.current) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    const vw = window.innerWidth || 1024;
+    const vh = window.innerHeight || 768;
+    const width = Math.min(316, Math.max(220, vw - 16));
+
+    if (rect.width === 0 && rect.height === 0) {
+      setPopoverStyle({ left: 8, bottom: 56 });
+      return;
+    }
+
+    const left = Math.max(8, Math.min(rect.left, vw - width - 8));
+    const spaceAbove = rect.top - 16;
+    const spaceBelow = vh - rect.bottom - 16;
+
+    if (spaceAbove >= 220 || spaceAbove >= spaceBelow) {
+      setPopoverStyle({
+        left,
+        bottom: Math.max(8, vh - rect.top + 8),
+        maxHeight: Math.max(180, Math.min(440, spaceAbove)),
+      });
+    } else {
+      setPopoverStyle({
+        left,
+        top: Math.min(vh - 16, rect.bottom + 8),
+        maxHeight: Math.max(180, Math.min(440, spaceBelow)),
+      });
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    updatePopoverPosition();
+    if (typeof window === 'undefined') return;
+    window.addEventListener('resize', updatePopoverPosition);
+    window.addEventListener('scroll', updatePopoverPosition, true);
+    return () => {
+      window.removeEventListener('resize', updatePopoverPosition);
+      window.removeEventListener('scroll', updatePopoverPosition, true);
+    };
+  }, [isOpen, nodes.length, updatePopoverPosition]);
 
   useEffect(() => {
     if (!isOpen || typeof document === 'undefined') return;
@@ -124,7 +155,11 @@ export const RemoteNodePill: React.FC<RemoteNodePillProps> = ({ onOpenSettings }
       }
     };
     const handlePointerDown = (event: MouseEvent) => {
-      if (!containerRef.current?.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (
+        !containerRef.current?.contains(target) &&
+        !popoverRef.current?.contains(target)
+      ) {
         setIsOpen(false);
       }
     };
@@ -157,251 +192,252 @@ export const RemoteNodePill: React.FC<RemoteNodePillProps> = ({ onOpenSettings }
 
   const primaryNode = selectPrimaryNode(nodes);
   const primaryStatus = primaryNode.status;
-  const primaryDotClass = STATUS_DOT_CLASS[primaryStatus] ?? STATUS_DOT_CLASS.disconnected;
   const connectedCount = nodes.filter((n) => n.status === 'connected').length;
   const totalApprovals = nodes.reduce((acc, n) => acc + (n.pendingApprovalCount ?? 0), 0);
   const totalLiveRuns = nodes.reduce((acc, n) => acc + (n.liveRunCount ?? 0), 0);
 
-  return (
-    <div ref={containerRef} className="relative mb-1.5">
-      {isOpen && (
-        <div
-          role="dialog"
-          aria-label={t('remoteNodesTitle')}
-          data-testid="remote-node-popover"
-          className="absolute bottom-full left-0 right-0 mb-1.5 z-40 rounded-card border border-[var(--glass-border,var(--vl-stroke))] bg-[var(--menu-plate,var(--pane))] shadow-[var(--vl-shadow-overlay)] p-2.5 flex flex-col gap-2 text-[var(--text-primary)]"
-        >
-          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[var(--separator)]">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <Server size={13} aria-hidden="true" className="flex-none text-[var(--accent)]" />
-              <span className="text-xs font-semibold truncate">{t('remoteNodesTitle')}</span>
-            </div>
-            <div className="flex items-center gap-1.5 flex-none">
-              <span className="text-[10px] font-medium tabular-nums text-[var(--text-secondary)]">
-                {t('remoteNodesSummaryCount', { connected: connectedCount, total: nodes.length })}
-              </span>
-              <button
-                type="button"
-                aria-label={t('remoteNodesClosePopoverAria')}
-                onClick={() => setIsOpen(false)}
-                className="h-[var(--vl-control-sm)] w-[var(--vl-control-sm)] rounded-control inline-flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--hover-fill)] hover:text-[var(--text-primary)] cursor-pointer"
-              >
-                <X size={12} aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-
-          {error && (
-            <div
-              role="alert"
-              className="rounded-control border border-rose-500/30 bg-rose-500/10 px-2 py-1.5 text-[11px] text-rose-300 break-words"
-            >
-              {error}
-            </div>
-          )}
-
-          <div className="flex flex-col gap-2 max-h-64 overflow-y-auto scroll-quiet">
-            {nodes.map((node) => {
-              const status = node.status;
-              const isConnected = status === 'connected';
-              const canDisconnect =
-                status === 'connected' || status === 'reconnecting' || status === 'connecting';
-              const isBusy = busyNodeId === node.id;
-              const dotClass = STATUS_DOT_CLASS[status] ?? STATUS_DOT_CLASS.disconnected;
-              const badgeClass = STATUS_BADGE_CLASS[status] ?? STATUS_BADGE_CLASS.disconnected;
-              const hasCounters =
-                node.workspaceCount != null ||
-                node.agentCount != null ||
-                node.liveRunCount != null ||
-                node.pendingApprovalCount != null;
-              const syncEntry = lastSyncByNodeId[node.id];
-              const syncSummary = syncEntry ? summarizeSyncResult(syncEntry) : null;
-              const hostDisplay = node.hostName ? `${node.hostName} · ${node.baseUrl}` : node.baseUrl;
-
-              return (
-                <div
-                  key={node.id}
-                  data-testid={`remote-node-card-${node.id}`}
-                  className="rounded-control border border-[var(--block-stroke)] bg-[var(--block-fill)] p-2 flex flex-col gap-1.5"
-                >
-                  <div className="flex items-center justify-between gap-1.5 min-w-0">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span
-                        aria-hidden="true"
-                        className={`w-2 h-2 rounded-full flex-none ${dotClass}`}
-                      />
-                      <span className="text-xs font-medium truncate">{node.name}</span>
-                    </div>
-                    <div className="flex items-center gap-1 flex-none">
-                      <span className={`px-1.5 py-0.5 rounded-xs text-[10px] font-semibold ${badgeClass}`}>
-                        {getStatusLabel(status)}
-                      </span>
-                      {node.latencyMs != null && (
-                        <span className="text-[10px] tabular-nums text-[var(--text-secondary)]">
-                          {t('remoteNodesLatencyMs', { ms: node.latencyMs })}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                    {hostDisplay}
-                  </div>
-
-                  {node.lastError && (
-                    <div className="text-[11px] text-rose-400 break-words">
-                      {node.lastError}
-                    </div>
-                  )}
-
-                  {hasCounters && (
-                    <div className="grid grid-cols-2 gap-1 rounded-sm bg-[var(--chip-fill)] px-2 py-1 text-[10px] tabular-nums">
-                      {node.workspaceCount != null && (
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="text-[var(--text-secondary)]">
-                            {t('remoteNodesWorkspacesLabel')}
-                          </span>
-                          <strong className="font-semibold text-[var(--text-primary)]">
-                            {node.workspaceCount}
-                          </strong>
-                        </div>
-                      )}
-                      {node.agentCount != null && (
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="text-[var(--text-secondary)]">
-                            {t('remoteNodesAgentsLabel')}
-                          </span>
-                          <strong className="font-semibold text-[var(--text-primary)]">
-                            {node.agentCount}
-                          </strong>
-                        </div>
-                      )}
-                      {node.liveRunCount != null && (
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="text-[var(--text-secondary)]">
-                            {t('remoteNodesRunsLabel')}
-                          </span>
-                          <strong className="font-semibold text-[var(--text-primary)]">
-                            {node.liveRunCount}
-                          </strong>
-                        </div>
-                      )}
-                      {node.pendingApprovalCount != null && (
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="text-[var(--text-secondary)]">
-                            {t('remoteNodesApprovalsLabel')}
-                          </span>
-                          <strong className="font-semibold text-[var(--text-primary)]">
-                            {node.pendingApprovalCount}
-                          </strong>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {syncSummary && (
-                    <div
-                      data-testid={`remote-node-sync-summary-${node.id}`}
-                      className="text-[10px] font-medium text-emerald-400"
-                    >
-                      {syncSummary.dryRun
-                        ? t('remoteNodesSyncDryRunSummary', { count: syncSummary.total })
-                        : syncSummary.total === 1
-                          ? t('remoteNodesSyncSummaryOne')
-                          : t('remoteNodesSyncSummary', { count: syncSummary.total })}
-                    </div>
-                  )}
-
-                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                    <button
-                      type="button"
-                      aria-label={t('remoteNodesOpenWorkspaceAria', { name: node.name })}
-                      onClick={() => {
-                        setIsOpen(false);
-                        openRemoteWorkspace({ nodeId: node.id });
-                      }}
-                      className="h-[var(--vl-control-sm)] px-2 rounded-control border border-[var(--accent-tint-strong,var(--control-stroke))] bg-[var(--accent-tint,var(--control-fill))] hover:bg-[var(--control-fill-hover)] text-[11px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Terminal size={11} aria-hidden="true" />
-                      <span>{t('remoteNodesOpenWorkspaceBtn')}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={Boolean(busyNodeId)}
-                      aria-label={
-                        isConnected
-                          ? t('remoteNodesRefreshAria', { name: node.name })
-                          : t('remoteNodesConnectAria', { name: node.name })
-                      }
-                      onClick={() => void connect(node.id)}
-                      className="h-[var(--vl-control-sm)] px-2 rounded-control border border-[var(--control-stroke)] bg-[var(--control-fill)] hover:bg-[var(--control-fill-hover)] text-[11px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1 disabled:opacity-45 cursor-pointer"
-                    >
-                      {isConnected ? (
-                        <RefreshCw size={11} aria-hidden="true" />
-                      ) : (
-                        <Plug size={11} aria-hidden="true" />
-                      )}
-                      <span>
-                        {isBusy && busyAction === 'connect'
-                          ? t('remoteNodesConnectingBtn')
-                          : isConnected
-                            ? t('remoteNodesRefreshBtn')
-                            : t('remoteNodesConnectBtn')}
-                      </span>
-                    </button>
-
-                    {canDisconnect && (
-                      <button
-                        type="button"
-                        disabled={Boolean(busyNodeId)}
-                        aria-label={t('remoteNodesDisconnectAria', { name: node.name })}
-                        onClick={() => void disconnect(node.id)}
-                        className="h-[var(--vl-control-sm)] px-2 rounded-control border border-[var(--control-stroke)] bg-[var(--control-fill)] hover:bg-[var(--control-fill-hover)] text-[11px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1 disabled:opacity-45 cursor-pointer"
-                      >
-                        <Unplug size={11} aria-hidden="true" />
-                        <span>
-                          {isBusy && busyAction === 'disconnect'
-                            ? t('remoteNodesDisconnectingBtn')
-                            : t('remoteNodesDisconnectBtn')}
-                        </span>
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      disabled={Boolean(busyNodeId)}
-                      aria-label={t('remoteNodesSyncAria', { name: node.name })}
-                      onClick={() => void syncConfig(node.id, 'merge')}
-                      className="h-[var(--vl-control-sm)] px-2 rounded-control border border-[var(--control-stroke)] bg-[var(--control-fill)] hover:bg-[var(--control-fill-hover)] text-[11px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1 disabled:opacity-45 cursor-pointer"
-                    >
-                      <ArrowLeftRight size={11} aria-hidden="true" />
-                      <span>
-                        {isBusy && busyAction === 'sync'
-                          ? t('remoteNodesSyncingBtn')
-                          : t('remoteNodesSyncBtn')}
-                      </span>
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
+  const popoverElement = isOpen ? (
+    <div
+      ref={popoverRef}
+      role="dialog"
+      aria-label={t('remoteNodesTitle')}
+      data-testid="remote-node-popover"
+      className="remote-node-pill__popover"
+      style={popoverStyle}
+    >
+      <div className="remote-node-pill__popover-head">
+        <div className="remote-node-pill__popover-title-wrap">
+          <Server size={13} aria-hidden="true" className="remote-node-pill__popover-icon" />
+          <span className="remote-node-pill__popover-title">{t('remoteNodesTitle')}</span>
+        </div>
+        <div className="remote-node-pill__popover-meta">
+          <span className="remote-node-pill__popover-count">
+            {t('remoteNodesSummaryCount', { connected: connectedCount, total: nodes.length })}
+          </span>
           <button
             type="button"
-            onClick={() => {
-              setIsOpen(false);
-              openSettingsTab('remote');
-              onOpenSettings();
-            }}
-            className="w-full h-[var(--vl-control-md)] min-h-[var(--vl-control-md)] px-2.5 rounded-control border border-[var(--control-stroke)] bg-[var(--control-fill)] hover:bg-[var(--control-fill-hover)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            aria-label={t('remoteNodesClosePopoverAria')}
+            onClick={() => setIsOpen(false)}
+            className="remote-node-pill__close-btn"
           >
-            <Settings2 size={12} aria-hidden="true" />
-            <span>{t('remoteNodesManageBtn')}</span>
+            <X size={12} aria-hidden="true" />
           </button>
         </div>
+      </div>
+
+      {error && (
+        <div role="alert" className="remote-node-pill__error">
+          {error}
+        </div>
       )}
+
+      <div className="remote-node-pill__list scroll-quiet">
+        {nodes.map((node) => {
+          const status = node.status;
+          const isConnected = status === 'connected';
+          const canDisconnect =
+            status === 'connected' || status === 'reconnecting' || status === 'connecting';
+          const isBusy = busyNodeId === node.id;
+          const hasCounters =
+            node.workspaceCount != null ||
+            node.agentCount != null ||
+            node.liveRunCount != null ||
+            node.pendingApprovalCount != null;
+          const syncEntry = lastSyncByNodeId[node.id];
+          const syncSummary = syncEntry ? summarizeSyncResult(syncEntry) : null;
+          const hostDisplay = node.hostName ? `${node.hostName} · ${node.baseUrl}` : node.baseUrl;
+
+          return (
+            <div
+              key={node.id}
+              data-testid={`remote-node-card-${node.id}`}
+              className="remote-node-pill__card"
+            >
+              <div className="remote-node-pill__card-head">
+                <div className="remote-node-pill__card-identity">
+                  <span
+                    aria-hidden="true"
+                    data-status={status}
+                    className="remote-node-pill__dot"
+                  />
+                  <span className="remote-node-pill__card-name">{node.name}</span>
+                </div>
+                <div className="remote-node-pill__card-status-wrap">
+                  <span data-status={status} className="remote-node-pill__badge">
+                    {getStatusLabel(status)}
+                  </span>
+                  {node.latencyMs != null && (
+                    <span className="remote-node-pill__latency">
+                      {t('remoteNodesLatencyMs', { ms: node.latencyMs })}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="remote-node-pill__host" title={hostDisplay}>
+                {hostDisplay}
+              </div>
+
+              {node.lastError && (
+                <div className="remote-node-pill__node-error">{node.lastError}</div>
+              )}
+
+              {hasCounters && (
+                <div className="remote-node-pill__metrics">
+                  {node.workspaceCount != null && (
+                    <div className="remote-node-pill__metric">
+                      <span className="remote-node-pill__metric-label">
+                        {t('remoteNodesWorkspacesLabel')}
+                      </span>
+                      <strong className="remote-node-pill__metric-value">
+                        {node.workspaceCount}
+                      </strong>
+                    </div>
+                  )}
+                  {node.agentCount != null && (
+                    <div className="remote-node-pill__metric">
+                      <span className="remote-node-pill__metric-label">
+                        {t('remoteNodesAgentsLabel')}
+                      </span>
+                      <strong className="remote-node-pill__metric-value">
+                        {node.agentCount}
+                      </strong>
+                    </div>
+                  )}
+                  {node.liveRunCount != null && (
+                    <div className="remote-node-pill__metric">
+                      <span className="remote-node-pill__metric-label">
+                        {t('remoteNodesRunsLabel')}
+                      </span>
+                      <strong className="remote-node-pill__metric-value">
+                        {node.liveRunCount}
+                      </strong>
+                    </div>
+                  )}
+                  {node.pendingApprovalCount != null && (
+                    <div className="remote-node-pill__metric">
+                      <span className="remote-node-pill__metric-label">
+                        {t('remoteNodesApprovalsLabel')}
+                      </span>
+                      <strong className="remote-node-pill__metric-value">
+                        {node.pendingApprovalCount}
+                      </strong>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {syncSummary && (
+                <div
+                  data-testid={`remote-node-sync-summary-${node.id}`}
+                  className="remote-node-pill__sync-summary"
+                >
+                  {syncSummary.dryRun
+                    ? t('remoteNodesSyncDryRunSummary', { count: syncSummary.total })
+                    : syncSummary.total === 1
+                      ? t('remoteNodesSyncSummaryOne')
+                      : t('remoteNodesSyncSummary', { count: syncSummary.total })}
+                </div>
+              )}
+
+              <div className="remote-node-pill__actions">
+                <button
+                  type="button"
+                  aria-label={t('remoteNodesOpenWorkspaceAria', { name: node.name })}
+                  onClick={() => {
+                    setIsOpen(false);
+                    openRemoteWorkspace({ nodeId: node.id });
+                  }}
+                  className="remote-node-pill__action-btn remote-node-pill__action-btn--primary"
+                >
+                  <Terminal size={11} aria-hidden="true" />
+                  <span>{t('remoteNodesOpenWorkspaceBtn')}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={Boolean(busyNodeId)}
+                  aria-label={
+                    isConnected
+                      ? t('remoteNodesRefreshAria', { name: node.name })
+                      : t('remoteNodesConnectAria', { name: node.name })
+                  }
+                  onClick={() => void connect(node.id)}
+                  className="remote-node-pill__action-btn"
+                >
+                  {isConnected ? (
+                    <RefreshCw size={11} aria-hidden="true" />
+                  ) : (
+                    <Plug size={11} aria-hidden="true" />
+                  )}
+                  <span>
+                    {isBusy && busyAction === 'connect'
+                      ? t('remoteNodesConnectingBtn')
+                      : isConnected
+                        ? t('remoteNodesRefreshBtn')
+                        : t('remoteNodesConnectBtn')}
+                  </span>
+                </button>
+
+                {canDisconnect && (
+                  <button
+                    type="button"
+                    disabled={Boolean(busyNodeId)}
+                    aria-label={t('remoteNodesDisconnectAria', { name: node.name })}
+                    onClick={() => void disconnect(node.id)}
+                    className="remote-node-pill__action-btn"
+                  >
+                    <Unplug size={11} aria-hidden="true" />
+                    <span>
+                      {isBusy && busyAction === 'disconnect'
+                        ? t('remoteNodesDisconnectingBtn')
+                        : t('remoteNodesDisconnectBtn')}
+                    </span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={Boolean(busyNodeId)}
+                  aria-label={t('remoteNodesSyncAria', { name: node.name })}
+                  onClick={() => void syncConfig(node.id, 'merge')}
+                  className="remote-node-pill__action-btn"
+                >
+                  <ArrowLeftRight size={11} aria-hidden="true" />
+                  <span>
+                    {isBusy && busyAction === 'sync'
+                      ? t('remoteNodesSyncingBtn')
+                      : t('remoteNodesSyncBtn')}
+                  </span>
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <button
+        type="button"
+        onClick={() => {
+          setIsOpen(false);
+          openSettingsTab('remote');
+          onOpenSettings();
+        }}
+        className="remote-node-pill__manage-btn"
+      >
+        <Settings2 size={12} aria-hidden="true" />
+        <span>{t('remoteNodesManageBtn')}</span>
+      </button>
+    </div>
+  ) : null;
+
+  return (
+    <div ref={containerRef} className="remote-node-pill-host">
+      {popoverElement
+        ? typeof document !== 'undefined'
+          ? createPortal(popoverElement, document.body)
+          : popoverElement
+        : null}
 
       <button
         type="button"
@@ -413,40 +449,34 @@ export const RemoteNodePill: React.FC<RemoteNodePillProps> = ({ onOpenSettings }
           status: getStatusLabel(primaryStatus),
         })}
         onClick={() => setIsOpen((prev) => !prev)}
-        className="w-full h-[var(--control-row)] min-h-[var(--control-row)] px-2 rounded-control border border-[var(--shell-seam,var(--block-stroke))] bg-[var(--chip-fill)] hover:bg-[var(--hover-fill)] text-[var(--text-primary)] flex items-center justify-between gap-1.5 cursor-pointer transition-colors"
+        className="remote-node-pill"
       >
-        <span className="flex items-center gap-1.5 min-w-0">
+        <span className="remote-node-pill__lead">
           <span
             aria-hidden="true"
             data-testid="remote-node-pill-dot"
             data-status={primaryStatus}
-            className={`w-2 h-2 rounded-full flex-none ${primaryDotClass}`}
+            className="remote-node-pill__dot"
           />
-          <Server size={13} aria-hidden="true" className="flex-none text-[var(--text-secondary)]" />
-          <span className="text-xs font-medium truncate">{primaryNode.name}</span>
+          <Server size={13} aria-hidden="true" className="remote-node-pill__server-icon" />
+          <span className="remote-node-pill__name">{primaryNode.name}</span>
           {nodes.length > 1 && (
-            <span
-              data-testid="remote-node-pill-extra"
-              className="flex-none px-1 py-0.5 rounded-xs bg-[var(--selected-fill)] text-[var(--text-secondary)] text-[10px] font-semibold tabular-nums leading-none"
-            >
+            <span data-testid="remote-node-pill-extra" className="remote-node-pill__extra">
               {t('remoteNodesExtraCount', { count: nodes.length - 1 })}
             </span>
           )}
         </span>
 
-        <span className="flex items-center gap-1 flex-none">
+        <span className="remote-node-pill__trail">
           {primaryNode.latencyMs != null && (
-            <span
-              data-testid="remote-node-pill-latency"
-              className="text-[10px] tabular-nums text-[var(--text-secondary)]"
-            >
+            <span data-testid="remote-node-pill-latency" className="remote-node-pill__latency">
               {t('remoteNodesLatencyMs', { ms: primaryNode.latencyMs })}
             </span>
           )}
           {totalApprovals > 0 ? (
             <span
               data-testid="remote-node-pill-approvals"
-              className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-400 text-[10px] font-semibold tabular-nums leading-none"
+              className="remote-node-pill__counter remote-node-pill__counter--approvals"
             >
               {totalApprovals === 1
                 ? t('remoteNodesApprovalsShortOne')
@@ -455,7 +485,7 @@ export const RemoteNodePill: React.FC<RemoteNodePillProps> = ({ onOpenSettings }
           ) : totalLiveRuns > 0 ? (
             <span
               data-testid="remote-node-pill-runs"
-              className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 text-[10px] font-semibold tabular-nums leading-none"
+              className="remote-node-pill__counter remote-node-pill__counter--runs"
             >
               {totalLiveRuns === 1
                 ? t('remoteNodesRunsShortOne')

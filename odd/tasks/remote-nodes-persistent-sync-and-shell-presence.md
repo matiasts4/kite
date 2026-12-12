@@ -57,7 +57,7 @@ Does not change protected zones (`src/components/TitleBar.tsx` mode switcher).
     - Create `src/components/sidebar/RemoteNodePill.tsx` mounted cleanly inside `src/components/sidebar/SidebarFooter.tsx` (zero modifications to protected `TitleBar.tsx`):
       - Renders **only when at least 1 Remote Node is configured** (keeps clean zero-clutter sidebar for local-only users).
       - Displays compact status dot (`connected` green / `reconnecting` amber / `error` red / `disconnected` muted), active node name, latency badge (`e.g. 28ms`), and pending approvals / live runs indicator pill.
-      - Clicking toggles a crisp popover card (`rounded-card` 12px, semantic tokens, `AGENTS.md` §1–§2 compliant) listing configured nodes with 1-click **Connect / Disconnect**, **Sync Config (Merge)**, live workspaces/agents/runs summary, and **Manage Nodes** (opens Settings -> Remote).
+      - Clicking toggles a crisp popover card (`--card-radius` 12px, dedicated semantic CSS `src/components/sidebar/remote-node-pill.css` backed by `visual-language.css` tokens — never uncompiled Tailwind utility classes — `AGENTS.md` §1–§2 compliant) listing configured nodes with 1-click **Open Workspace**, **Connect / Disconnect**, **Sync Config (Merge)**, 2x2 live workspaces/agents/runs/approvals metric grid, and **Manage Nodes** (opens Settings -> Remote).
     - Bilingual EN/ES strings in `src/lib/i18n/messages/sidebarNavigation.{en,es}.ts` (or `sidebarNavigation.ts` matching existing structure).
   - Checks: Vitest tests in `src/components/sidebar/RemoteNodePill.test.tsx` and `src/components/sidebar/SidebarFooter.test.tsx`; `verify:design`, `verify:ipc`.
 
@@ -78,6 +78,7 @@ Does not change protected zones (`src/components/TitleBar.tsx` mode switcher).
 - [x] **T5** (`S4`, Risk: `none`): Create `src/components/sidebar/RemoteNodePill.tsx`, mount in `src/components/sidebar/SidebarFooter.tsx` (zero changes to `TitleBar.tsx`), add ES/EN copy, and add Vitest tests.
 - [x] **T6** (`S1-S5`, Risk: `none`): Wire new commands + startup/shutdown hooks in `src-tauri/src/main.rs`, verify on BOTH Windows (`cargo check --bins`, `63/63` `remote::` Rust tests, `46/46` Vitest across 7 files, `verify:ipc`, `verify:design`, `audit-references`) and Ubuntu 24.04 LTS (`63/63` `remote::` Rust tests, `--release` rebuild, `kite-server.service` active ~10.4 MB RAM), and pass independent **Gemini 4 Neon Sentinel** Round 2 audit (`VERDICT: APPROVE`).
 - [ ] **T7** (`S3-S4`, Risk: `none`): Post-merge Tier 3 Windows Desktop CDP visual verification (`npm run verify:gate` inspecting `1366x840` and `960x680` screenshots of `Settings -> Remote` and `SidebarFooter` `RemoteNodePill`) once `feat/linux-port-and-remote-nodes` merges into main after active sibling threads complete.
+- [x] **T8** (`S3-S4`, Risk: `none`): Replace uncompiled Tailwind utility classes in `RemoteNodePill.tsx` and `RemoteTab.tsx` Remote Nodes section with dedicated token-backed semantic CSS (`src/components/sidebar/remote-node-pill.css` and `src/components/views/settings/remote-tab.css`), portal the sidebar popover to `document.body`, fix responsive container-query cascade and light-mode contrast, pass `verify:design` (0/0), `tsc`, `build:vite`, 66/66 Vitest, and independent **Gemini 4 Neon Sentinel** Round 3 audit (`VERDICT: APPROVE`). (Full CDP PNG inspection stays tracked under **T7**.)
 
 ## Log
 
@@ -86,3 +87,5 @@ Does not change protected zones (`src/components/TitleBar.tsx` mode switcher).
 - **L2 (2026-12-11)**:
   > "Perfecto, eh, hice la conexión, tengo, Antigravity autenticado, Tailscale también. Hay algunas cosas así que me gustaría que supieras. ¿Te ayudamos mantener absolutamente toda nuestra configuración persistente? Quiero decir, no tenemos por qué tener cosas duplicadas, sino que todo tiene que ser persistente, entonces. No sé cómo hacer este tema. Eh, ¿cómo podemos hacerlo? Porque bueno, no quiero tener que tener las cosas como versiones distintas. Ni con skills distintas, ni con configuraciones distintas, entonces... debemos llegar a un consenso sobre eso."
   > "Vamos con la opción A. Eh bueno, continuamos con eso."
+- **L3 (2026-12-12)**:
+  > "la parte de vps se ve mal" (screenshot showed unstyled `RemoteNodePill` popover because `src/index.css` does not load `@tailwind utilities`; all Remote Nodes UI migrated to dedicated semantic CSS backed by `visual-language.css` tokens, and VPS workspace registration corrected from `kite.db` to `kite.sqlite`).

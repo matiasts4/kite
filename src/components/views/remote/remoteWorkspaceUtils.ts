@@ -9,21 +9,24 @@ import type { MessageParams } from '../../../lib/i18n';
 
 export type TranslateFn = (key: RemoteWorkspaceMessageKey, params?: MessageParams) => string;
 
-export const STATUS_DOT_CLASS: Record<string, string> = {
-  connected: 'bg-emerald-500',
-  reconnecting: 'bg-amber-500',
-  connecting: 'bg-amber-500',
-  error: 'bg-rose-500',
-  disconnected: 'bg-[var(--text-faint)]',
-};
+export type CanonicalNodeStatus =
+  | 'connected'
+  | 'reconnecting'
+  | 'connecting'
+  | 'error'
+  | 'disconnected';
 
-export const STATUS_BADGE_CLASS: Record<string, string> = {
-  connected: 'bg-emerald-500/15 text-emerald-400',
-  reconnecting: 'bg-amber-500/15 text-amber-400',
-  connecting: 'bg-amber-500/15 text-amber-400',
-  error: 'bg-rose-500/15 text-rose-400',
-  disconnected: 'bg-[var(--chip-fill)] text-[var(--text-secondary)]',
-};
+export function normalizeNodeStatus(status: string | null | undefined): CanonicalNodeStatus {
+  switch (status) {
+    case 'connected':
+    case 'reconnecting':
+    case 'connecting':
+    case 'error':
+      return status;
+    default:
+      return 'disconnected';
+  }
+}
 
 export function getNodeStatusLabel(status: RemoteNodeStatus | string, t: TranslateFn): string {
   switch (status) {

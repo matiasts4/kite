@@ -28,7 +28,7 @@ Does not change protected zones (`src/components/TitleBar.tsx` mode switcher).
 
 - **S3 — Full-Stage Remote Node Workspace View & Entry Points (`RemoteNodeWorkspaceView`, `RemoteNodePill`, `RemoteTab`, `AppMainStage`, `App.tsx`)**:
   - Behavior:
-    - Create `src/components/views/remote/RemoteNodeWorkspaceView.tsx` (with clean subcomponents as needed under `src/components/views/remote/`) adhering strictly to `AGENTS.md` §1–§2 (`rounded-control` 8px, `rounded-card` 12px, `--vl-control-md` 32px / `--vl-control-sm` 26–28px heights, semantic theme tokens, zero arbitrary pixel radii/heights, zero raw `<select>`):
+    - Create `src/components/views/remote/RemoteNodeWorkspaceView.tsx` (with clean subcomponents and dedicated semantic stylesheet `src/components/views/remote/remote-workspace.css` backed by `visual-language.css` tokens — never uncompiled Tailwind utility classes — adhering strictly to `AGENTS.md` §1–§2: `--control-radius` 8px, `--card-radius` 12px, `--vl-control-md` 32px / `--vl-control-sm` 26px / `--control-row` 28px heights, zero arbitrary pixel radii/heights, zero raw `<select>`):
       - **Header Bar**: Generic node switcher across all configured nodes from `useRemoteNodes()`, live status dot + latency badge, remote Git branch chip + 1-click copy `git fetch && git checkout <branch>` helper, **Sync Config (Merge)** button, **Manage Nodes** button (`openSettingsTab('remote')`), and **Back to Local** button.
       - **Left Rail**: Remote workspace filter pills (`All` + remote workspaces from bootstrap), **New Thread** inline creator (workspace + provider/agent pills), and remote thread list showing live run indicator, pending approval dot, and changed files badge.
       - **3 Sub-Tabs**:
@@ -53,9 +53,12 @@ Does not change protected zones (`src/components/TitleBar.tsx` mode switcher).
 - [x] **T4** (`S3`, Risk: `none`): Wire **Open Workspace** entry points in `RemoteNodePill.tsx` and `RemoteTab.tsx`, mount lazy `RemoteNodeWorkspaceView` inside `AppMainStage.tsx` & `App.tsx` (zero changes to `TitleBar.tsx`), and update unit tests.
 - [x] **T5** (`S1-S4`, Risk: `none`): Verify on BOTH Windows (`65/65` `remote::` Rust tests, `65/65` Vitest across 9 files, `tsc --noEmit` 0 errors in changed/new files, `verify:ipc` PASS, `verify:design` 0 blocking errors, `audit-references` CLEAN) and Ubuntu 24.04 VPS (`65/65` `remote::` Rust tests, `--release` rebuild, `kite-server.service` active ~9.9 MB RAM), pass independent **Gemini 4 Neon Sentinel** Round 2 audit (`VERDICT: APPROVE`), and configure local OS runtime AppData pairing via gitignored `.kite/vps/pair-local-desktop.ps1` (zero hardcoded secrets/hosts in git).
 - [ ] **T6** (`S3`, Risk: `none`): Post-merge Tier 3 Windows Desktop CDP visual verification (`npm run verify:gate` inspecting `1366x840` and `960x680` screenshots of `RemoteNodeWorkspaceView` and `RemoteNodePill`) once `feat/linux-port-and-remote-nodes` merges into main after active sibling threads complete.
+- [x] **T7** (`S3`, Risk: `none`): Migrate `src/components/views/remote/*` from uncompiled Tailwind utility classes to dedicated token-backed semantic CSS (`src/components/views/remote/remote-workspace.css`), fix WCAG AA contrast (`--accent-fill`/`--accent-on-fill` + light-mode green badges) and `960x680` responsive header/diff layout, pass `verify:design` (0/0), `tsc`, `build:vite`, 66/66 Vitest, and independent **Gemini 4 Neon Sentinel** Round 3 audit (`VERDICT: APPROVE`). (Full CDP PNG inspection stays tracked under **T6**.)
 
 ## Log
 
 - **L1 (2026-12-11)**:
   > "perfecto, me interesa ahora todo lo que tienen que ver con el como se conectaria en la app o como se veria"
   > "si claro comencemos a definir y a realizar, para nuesto caso tu configurarias con nuestra vps pero no dbee que dar harcodeado,"
+- **L2 (2026-12-12)**:
+  > "la parte de vps se ve mal" (screenshot showed uncompiled Tailwind utility classes rendered unstyled because `src/index.css` loads semantic CSS rather than `@tailwind utilities`; migrated all `src/components/views/remote/*` components to `remote-workspace.css`).

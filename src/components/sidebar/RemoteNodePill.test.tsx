@@ -269,4 +269,29 @@ describe('RemoteNodePill', () => {
     expect(screen.getByRole('button', { name: 'Administrar nodos remotos' })).toBeInTheDocument();
     expect(screen.getByText('Reconectando')).toBeInTheDocument();
   });
+
+  it('portals the popover to document.body, keeps it open on inside mousedown, and closes on outside mousedown', async () => {
+    const user = userEvent.setup();
+    mockUseRemoteNodes.mockReturnValue(
+      makeHookState({
+        nodes: [makeNode({ id: 'node-portal', name: 'Portal VPS', status: 'connected' })],
+      })
+    );
+
+    const { container } = render(<RemoteNodePill onOpenSettings={vi.fn()} />);
+
+    await user.click(screen.getByTestId('remote-node-pill'));
+    const popover = screen.getByTestId('remote-node-popover');
+
+    expect(popover.parentElement).toBe(document.body);
+    expect(container.contains(popover)).toBe(false);
+
+    // Mousedown inside the portaled popover must not dismiss it
+    fireEvent.mouseDown(popover);
+    expect(screen.getByTestId('remote-node-popover')).toBeInTheDocument();
+
+    // Mousedown outside both trigger and popover dismisses it
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByTestId('remote-node-popover')).not.toBeInTheDocument();
+  });
 });

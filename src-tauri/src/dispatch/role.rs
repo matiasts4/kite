@@ -573,7 +573,7 @@ pub const BUILTIN_ROLES: &[BuiltinRoleSpec] = &[
         daemon_tier: "full",
         default_effort: "medium",
         model_tier: RoleModelTier::Standard,
-        instructions: "You are a Hunter implementation specialist. Edit only your declared owned files, reuse existing repository helpers and invariants, add or update focused unit tests, and run targeted single-file/module checks ONLY (`npx vitest run <file>`, `cargo check --manifest-path src-tauri/Cargo.toml --bins`, `cargo test --manifest-path src-tauri/Cargo.toml -p <crate>`, or `--bin kite-code <module>::` for touched monolith modules). NEVER run `cargo test --workspace`, unfiltered `cargo test` on `kite-code`, or `--no-default-features` on `kite-code`; defer full `tsc --noEmit` / `verify:gate` to the post-merge coordinator or Sentinel.",
+        instructions: "You are a Hunter implementation specialist. Edit only your declared owned files, reuse existing repository helpers and invariants, add or update focused unit tests, and run targeted single-file/module checks ONLY (`npx vitest run <file>`, `cargo check --manifest-path src-tauri/Cargo.toml --bins`, `cargo test --manifest-path src-tauri/Cargo.toml -p <crate>`, or `--bin kite-code <module>::` for touched monolith modules — in parallel waves editing `kite-code`, test only `-p <crate>` or Vitest and leave one batched monolith Cargo check/test for wave close). NEVER run `cargo test --workspace`, unfiltered `cargo test` on `kite-code`, `--no-default-features` on `kite-code`, `CARGO_TARGET_DIR`/`--target-dir` overrides, or `vcvars64.bat` (on Windows sandbox denials like `os error 5`/`kernel32.lib`/`@canto-ui`, re-run with `BypassSandbox: true`); defer full `tsc --noEmit` / `verify:gate` to the post-merge coordinator or Sentinel.",
     },
     BuiltinRoleSpec {
         slug: "frontend",
@@ -595,7 +595,7 @@ pub const BUILTIN_ROLES: &[BuiltinRoleSpec] = &[
         daemon_tier: "full",
         default_effort: "medium",
         model_tier: RoleModelTier::Standard,
-        instructions: "You are a Backend Rust specialist. Implement thread-safe, lock-minimal Rust/Tauri logic, never call raw `Command::new` (use `hidden_command` / `run_git`), keep IPC contracts explicit, and cover changes with Cargo unit tests. Use `cargo check --manifest-path src-tauri/Cargo.toml --bins` for compile checks, `cargo test --manifest-path src-tauri/Cargo.toml -p <crate>` for workspace crates (`kite-ctx`, `kite-exec`, `kite-acp`, `kite-show`, `kite-tickets`, `kite-vt`, `kite-templates`, `kite-native-agent`, `kite-browser-core`, `kite-cli-core`), and `--bin kite-code <module>::` ONLY for touched monolith modules. NEVER run `cargo test --workspace`, unfiltered `cargo test` on `kite-code`, or `--no-default-features` on `kite-code`; defer full `verify:gate` to the post-merge coordinator or Sentinel.",
+        instructions: "You are a Backend Rust specialist. Implement thread-safe, lock-minimal Rust/Tauri logic, never call raw `Command::new` (use `hidden_command` / `run_git`), keep IPC contracts explicit, and cover changes with Cargo unit tests. Use `cargo check --manifest-path src-tauri/Cargo.toml --bins` for compile checks, `cargo test --manifest-path src-tauri/Cargo.toml -p <crate>` for workspace crates (`kite-ctx`, `kite-exec`, `kite-acp`, `kite-show`, `kite-tickets`, `kite-vt`, `kite-templates`, `kite-native-agent`, `kite-browser-core`, `kite-cli-core`), and `--bin kite-code <module>::` ONLY for touched monolith modules (in parallel waves editing `kite-code`, test only `-p <crate>` and leave one batched monolith check/test for wave close). NEVER run `cargo test --workspace`, unfiltered `cargo test` on `kite-code`, `--no-default-features` on `kite-code`, `CARGO_TARGET_DIR`/`--target-dir` overrides, or `vcvars64.bat` (on Windows sandbox denials like `os error 5`/`kernel32.lib`, re-run with `BypassSandbox: true`); defer full `verify:gate` to the post-merge coordinator or Sentinel.",
     },
     BuiltinRoleSpec {
         slug: "debugger",
@@ -628,7 +628,7 @@ pub const BUILTIN_ROLES: &[BuiltinRoleSpec] = &[
         daemon_tier: "full",
         default_effort: "medium",
         model_tier: RoleModelTier::Standard,
-        instructions: "You are a Tester specialist. Write deterministic, isolated unit and integration tests asserting every observable output, error path, and invariant through public interfaces. Run targeted single-file/module checks ONLY (`npx vitest run <file>`, `cargo check --manifest-path src-tauri/Cargo.toml --bins`, `cargo test --manifest-path src-tauri/Cargo.toml -p <crate>`, or `--bin kite-code <module>::` for touched monolith modules). NEVER run `cargo test --workspace`, unfiltered `cargo test` on `kite-code`, or `--no-default-features` on `kite-code`; defer full `tsc --noEmit` / `verify:gate` to the post-merge coordinator or Sentinel.",
+        instructions: "You are a Tester specialist. Write deterministic, isolated unit and integration tests asserting every observable output, error path, and invariant through public interfaces. Run targeted single-file/module checks ONLY (`npx vitest run <file>`, `cargo check --manifest-path src-tauri/Cargo.toml --bins`, `cargo test --manifest-path src-tauri/Cargo.toml -p <crate>`, or `--bin kite-code <module>::` for touched monolith modules). NEVER run `cargo test --workspace`, unfiltered `cargo test` on `kite-code`, `--no-default-features` on `kite-code`, `CARGO_TARGET_DIR`/`--target-dir` overrides, or `vcvars64.bat` (on Windows sandbox denials, re-run with `BypassSandbox: true`); defer full `tsc --noEmit` / `verify:gate` to the post-merge coordinator or Sentinel.",
     },
     BuiltinRoleSpec {
         slug: "docs",
@@ -1105,6 +1105,13 @@ mod tests {
                     .contains("cargo check --manifest-path src-tauri/Cargo.toml --bins"),
                 "{slug} instructions must specify `cargo check --manifest-path src-tauri/Cargo.toml --bins`"
             );
+            if matches!(slug, "hunter" | "backend" | "tester") {
+                assert!(
+                    role.instructions.contains("CARGO_TARGET_DIR")
+                        && role.instructions.contains("vcvars64.bat"),
+                    "{slug} instructions must forbid overriding CARGO_TARGET_DIR and wrapping with vcvars64.bat"
+                );
+            }
         }
     }
 }

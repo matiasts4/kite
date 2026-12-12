@@ -123,6 +123,8 @@ pub async fn dispatch_method(ctx: &RpcContext, method: &str, params: Value) -> R
         handle_campaigns(method, params).await
     } else if method.starts_with("mandates.") {
         handle_mandates(method, params).await
+    } else if method.starts_with("argos.") {
+        handle_argos_brief_rpc(method, params).await
     } else if method.starts_with("voice.") {
         handle_voice(ctx, method, params).await
     } else if method.starts_with("context.")
@@ -1785,6 +1787,53 @@ async fn handle_mandates(method: &str, params: Value) -> Result<Value, RpcError>
             blocking(move || {
                 crate::mandates::set_free_lane_budget(Some(params))
                     .map_err(|e| RpcError::new("mandate_error", e))
+            })
+            .await?
+        }
+        _ => Err(RpcError::new(
+            "method_not_found",
+            format!("Unknown method '{method}'."),
+        )),
+    }
+}
+
+async fn handle_argos_brief_rpc(method: &str, params: Value) -> Result<Value, RpcError> {
+    match method {
+        "argos.brief.get" => {
+            blocking(move || crate::argos_brief::get_argos_brief_sync(Some(params))).await
+        }
+        "argos.brief.batch_answer" => {
+            blocking(move || {
+                crate::argos_brief::batch_answer_argos_needs_you_sync(Some(params))
+                    .map_err(|e| RpcError::new("argos_brief_error", e))
+            })
+            .await?
+        }
+        "argos.reminders.list" => {
+            blocking(move || {
+                crate::argos_brief::list_argos_reminders_sync(Some(params))
+                    .map_err(|e| RpcError::new("argos_reminder_error", e))
+            })
+            .await?
+        }
+        "argos.reminders.create" => {
+            blocking(move || {
+                crate::argos_brief::create_argos_reminder_sync(Some(params))
+                    .map_err(|e| RpcError::new("argos_reminder_error", e))
+            })
+            .await?
+        }
+        "argos.reminders.cancel" => {
+            blocking(move || {
+                crate::argos_brief::cancel_argos_reminder_sync(Some(params))
+                    .map_err(|e| RpcError::new("argos_reminder_error", e))
+            })
+            .await?
+        }
+        "argos.reminders.evaluate" => {
+            blocking(move || {
+                crate::argos_brief::evaluate_due_argos_reminders_sync(Some(params))
+                    .map_err(|e| RpcError::new("argos_reminder_error", e))
             })
             .await?
         }

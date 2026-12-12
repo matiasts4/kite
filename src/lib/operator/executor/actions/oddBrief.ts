@@ -2,6 +2,14 @@
 // & Concise Spoken Summary Helpers
 
 import type { SubagentDelegationMode } from '../../contract';
+import {
+  createArgosReminder,
+  getArgosBrief,
+  type ArgosBriefPeriod,
+  type ArgosBriefSnapshot,
+  type NotificationTier,
+  type ReactiveReminderRecord,
+} from '../../../ipc/argosBrief';
 
 const ODD_MENTION_RE = /\bodd\b|odd\/tasks\//i;
 const READ_ONLY_MENTION_RE = /\bsolo\s+lectura\b|\bread[- ]only\b|\bsin\s+editar\s+archivos\b/i;
@@ -93,4 +101,84 @@ export function compactSpokenPreview(text: string, maxChars: number = 80): strin
   const candidate = clean.slice(0, maxChars);
   const lastSpace = candidate.lastIndexOf(' ');
   return lastSpace > maxChars * 0.45 ? `${candidate.slice(0, lastSpace).trim()}…` : `${candidate.trim()}…`;
+}
+
+const VOICE_BRIEF_INTENT_RE =
+  /\b(?:resumen|brief|briefing|qu[eé]\s+hizo\s+cada\s+agente|pendientes|morning\s+brief|evening\s+brief)\b/i;
+const VOICE_REMINDER_INTENT_RE =
+  /\b(?:recu[eé]rdame|recordatorio|av[ií]same\s+cuando|remind\s+me|set\s+(?:a\s+)?reminder)\b/i;
+
+export function detectVoiceBriefOrReminderIntent(text: string): 'brief' | 'reminder' | null {
+  const clean = text.trim();
+  if (!clean) return null;
+  if (VOICE_REMINDER_INTENT_RE.test(clean)) return 'reminder';
+  if (VOICE_BRIEF_INTENT_RE.test(clean)) return 'brief';
+  return null;
+}
+
+export function formatArgosBriefSpokenSummary(brief: ArgosBriefSnapshot): string {
+  const parts: string[] = [];
+  if (brief.donePerAgent.length > 0) {
+    const agentSummaries = brief.donePerAgent
+      .slice(0, 4)
+      .map((g) => `${g.agentName}: ${g.totalDoneCount}`);
+    parts.push(`Completado por agente (${agentSummaries.join(', ')})`);
+  } else {
+    parts.push('Sin acciones completadas recientes');
+  }
+
+  if (brief.readyToReview.length > 0) {
+    parts.push(`${brief.readyToReview.length} listo para revisar`);
+  }
+  if (brief.needsYouBatch.length > 0) {
+    parts.push(`${brief.needsYouBatch.length} decisiones esperando por vos`);
+  }
+  if (brief.pendingItems.totalCount > 0) {
+    parts.push(`${brief.pendingItems.totalCount} pendientes consolidados`);
+  }
+  parts.push(`gasto acumulado $${brief.costSpent.totalUsd.toFixed(2)}`);
+  return compactSpokenPreview(`${parts.join('. ')}.`, 240);
+}
+
+export async function fetchArgosBriefForVoice(
+  period: ArgosBriefPeriod = 'on_demand',
+): Promise<{ brief: ArgosBriefSnapshot | null; spokenSummary: string }> {
+  const brief = await getArgosBrief({ period });
+  if (!brief) {
+    return {
+      brief: null,
+      spokenSummary: 'No hay datos recientes en el resumen de Argos todavía.',
+    };
+  }
+  return {
+    brief,
+    spokenSummary: formatArgosBriefSpokenSummary(brief),
+  };
+}
+
+export async function createArgosReminderFromVoice(params: {
+  title: string;
+  when?: string;
+  targetThreadId?: string;
+  conditionLabel?: string;
+  ownerThreadId?: string;
+  tier?: NotificationTier;
+}): Promise<{ reminder: ReactiveReminderRecord; spokenConfirmation: string }> {
+  const isCondition = Boolean(params.targetThreadId?.trim() || params.conditionLabel?.trim());
+  const { reminder } = await createArgosReminder({
+    ownerThreadId: params.ownerThreadId || 'argos-voice',
+    kind: isCondition ? 'condition' : 'time',
+    title: params.title,
+    message: params.title,
+    when: params.when,
+    targetThreadId: params.targetThreadId,
+    conditionLabel: params.conditionLabel,
+    tier: params.tier ?? 'now',
+    tzOffsetMinutes: -new Date().getTimezoneOffset(),
+  });
+  const spokenConfirmation =
+    reminder.kind === 'condition'
+      ? `Listo, te aviso cuando se cumpla: ${reminder.conditionLabel || reminder.title}.`
+      : `Listo, agendé el recordatorio: ${reminder.title}.`;
+  return { reminder, spokenConfirmation };
 }

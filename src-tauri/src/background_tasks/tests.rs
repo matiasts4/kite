@@ -834,3 +834,121 @@ fn revert_notified_status_and_flush_pending_owner_wakeups_on_unblock() {
     let muted_detail = read_task_detail_at(&temp.db_path, &t2.id, Some(&owner), 1000).unwrap();
     assert!(muted_detail["task"]["lastNotifiedStatus"].is_null());
 }
+
+#[test]
+fn time_based_reminder_natural_language_and_due_evaluation_with_tiers() {
+    let temp = TempDbGuard::new("time-reminders");
+    let owner = format!("owner-{}", uuid::Uuid::new_v4().simple());
+    let guard = TestWakeupGuard::for_owner(&owner);
+
+    // 2026-12-12T15:00:00Z = 1797087600000 ms
+    let base_now = parse_reminder_due_at_ms_with_offset("2026-12-12T15:00:00Z", 0, 0)
+        .expect("parse ISO base time");
+    let tomorrow_10 = parse_reminder_due_at_ms_with_offset("mañana a las 10", base_now, 0)
+        .expect("parse 'mañana a las 10'");
+    let expected_tomorrow_10 = parse_reminder_due_at_ms_with_offset("2026-12-13T10:00:00Z", 0, 0)
+        .expect("parse expected ISO");
+    assert_eq!(tomorrow_10, expected_tomorrow_10);
+
+    let in_15_min = parse_reminder_due_at_ms_with_offset("en 15 minutos", base_now, 0)
+        .expect("parse 'en 15 minutos'");
+    assert_eq!(in_15_min, base_now + 15 * 60_000);
+
+    let now_rem = create_time_reminder_at(
+        &temp.db_path,
+        &owner,
+        None,
+        "Revisar despliegue",
+        Some("Verificar métricas de producción"),
+        in_15_min,
+        Some("now"),
+    )
+    .expect("create now time reminder");
+    assert_eq!(now_rem.status, "pending");
+    assert_eq!(now_rem.kind, "time");
+
+    let digest_rem = create_time_reminder_at(
+        &temp.db_path,
+        &owner,
+        None,
+        "Chequear PRs pendientes",
+        None,
+        in_15_min,
+        Some("digest"),
+    )
+    .expect("create digest time reminder");
+
+    // Before due time: nothing fires.
+    let before = evaluate_due_reminders_at(&temp.db_path, base_now + 60_000).unwrap();
+    assert!(before.is_empty());
+    assert!(guard.take().is_empty());
+
+    // At/after due time: both trigger, but only 'now' emits reactive wakeup; 'digest' stays brief-only.
+    let fired = evaluate_due_reminders_at(&temp.db_path, in_15_min).unwrap();
+    assert_eq!(fired.len(), 2);
+    let wakeups = guard.take();
+    assert_eq!(wakeups.len(), 1);
+    assert_eq!(wakeups[0].task_ids, vec![now_rem.id.clone()]);
+    assert!(wakeups[0].body.contains("Revisar despliegue"));
+
+    let listed = list_reminders_at(&temp.db_path, Some(&owner), Some("triggered")).unwrap();
+    assert_eq!(listed.len(), 2);
+    let digest_stored = listed.iter().find(|r| r.id == digest_rem.id).unwrap();
+    assert_eq!(digest_stored.delivered_tier.as_deref(), Some("digest"));
+
+    // Idempotent re-evaluation does not double-fire.
+    let again = evaluate_due_reminders_at(&temp.db_path, in_15_min + 60_000).unwrap();
+    assert!(again.is_empty());
+    assert!(guard.take().is_empty());
+}
+
+#[test]
+fn condition_based_reminder_triggers_when_target_thread_settles() {
+    let temp = TempDbGuard::new("condition-reminders");
+    let owner = format!("owner-{}", uuid::Uuid::new_v4().simple());
+    let guard = TestWakeupGuard::for_owner(&owner);
+
+    let rem = create_condition_reminder_at(
+        &temp.db_path,
+        &owner,
+        None,
+        "Probar cambios cuando termine X",
+        Some("Avisar para probar el flujo en desktop"),
+        Some("thread:worker-x"),
+        Some("cuando termine X para probarlo"),
+        Some("now"),
+    )
+    .expect("create condition reminder");
+    assert_eq!(rem.kind, "condition");
+    assert_eq!(rem.status, "pending");
+    assert_eq!(rem.target_thread_id.as_deref(), Some("worker-x"));
+    assert!(rem.linked_watch_id.is_some());
+
+    // Target still working -> does not trigger.
+    on_thread_presence_changed_at(&temp.db_path, "worker-x", PresenceState::Working, None);
+    assert!(guard.take().is_empty());
+
+    // Target finishes -> triggers condition reminder once and delivers via S2 tier.
+    on_thread_presence_changed_at(
+        &temp.db_path,
+        "worker-x",
+        PresenceState::Done,
+        Some("Build and tests finished cleanly"),
+    );
+    let wakeups = guard.take();
+    assert_eq!(wakeups.len(), 1);
+    assert_eq!(wakeups[0].from_addr, "thread:worker-x");
+    assert!(wakeups[0].body.contains("Probar cambios cuando termine X"));
+    assert!(wakeups[0].body.contains("Build and tests finished cleanly"));
+
+    let pending = list_reminders_at(&temp.db_path, Some(&owner), Some("pending")).unwrap();
+    assert!(pending.is_empty());
+    let triggered = list_reminders_at(&temp.db_path, Some(&owner), Some("triggered")).unwrap();
+    assert_eq!(triggered.len(), 1);
+    assert_eq!(triggered[0].id, rem.id);
+    assert_eq!(triggered[0].delivered_tier.as_deref(), Some("now"));
+
+    // Subsequent state notifications do not re-trigger.
+    on_thread_presence_changed_at(&temp.db_path, "worker-x", PresenceState::Done, None);
+    assert!(guard.take().is_empty());
+}

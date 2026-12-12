@@ -1026,7 +1026,22 @@ fn notify_needs_you(item: &AgentWorkItem) {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(&item.title);
-    let _ = crate::notifications::upsert_agent_proactive_notification(
+    if !crate::persist::is_argos_primary_agent_id(&item.agent_id) {
+        let _ = crate::argos_brief::route_proactive_item_to_argos(
+            crate::argos_brief::RouteProactiveItemInput {
+                source_agent_id: item.agent_id.clone(),
+                source_agent_name: Some(agent_name.clone()),
+                kind: "needs_you".to_string(),
+                dedup_key: Some(item.id.clone()),
+                title: item.title.clone(),
+                body: body.to_string(),
+                tier: "digest".to_string(),
+                linked_thread_id: item.linked_thread_id.clone(),
+                linked_item_id: Some(item.id.clone()),
+            },
+        );
+    }
+    let _ = crate::notifications::upsert_agent_proactive_notification_with_tier(
         &item.agent_id,
         &item.agent_id,
         &agent_name,
@@ -1034,6 +1049,7 @@ fn notify_needs_you(item: &AgentWorkItem) {
         &notif_title,
         body,
         true,
+        crate::notifications::NotificationTier::Now,
     );
 }
 

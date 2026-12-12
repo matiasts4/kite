@@ -244,10 +244,11 @@ describe('T6 Audit Tab, Dry-Run Eval & Portable Bundles', () => {
     });
   });
 
-  it('surfaces Ship Guard and Discovery Architect in unified AgentCreatePane Templates Gallery without legacy duplicate banner', async () => {
+  it('surfaces consolidated S6 specialist templates in unified AgentCreatePane Templates Gallery without legacy duplicate banner', async () => {
     expect(RECOMMENDED_SPECIALIST_TEMPLATES.map((t) => t.id)).toEqual([
-      'ship-guard',
-      'discovery-architect',
+      'git-steward',
+      'spec-keeper',
+      'verifier',
       'product-owner',
       'evolution-architect',
     ]);
@@ -255,9 +256,9 @@ describe('T6 Audit Tab, Dry-Run Eval & Portable Bundles', () => {
 
     const createdProfile = {
       id: 'ag-guard',
-      name: 'Ship Guard',
+      name: 'Git Steward',
       engine: 'antigravity',
-      purpose: 'Verify releases',
+      purpose: 'Verify releases and keep repository hygiene green',
       avatar: null,
       createdAtUnixMs: 1,
       pinned: false,
@@ -275,7 +276,7 @@ describe('T6 Audit Tab, Dry-Run Eval & Portable Bundles', () => {
         return {
           installed: true,
           created: true,
-          templateId: 'ship-guard',
+          templateId: 'git-steward',
           agentId: 'ag-guard',
           agent: createdProfile,
           installedSkillIds: [],
@@ -291,19 +292,19 @@ describe('T6 Audit Tab, Dry-Run Eval & Portable Bundles', () => {
 
     expect(screen.getByTestId('agent-templates-gallery')).toBeInTheDocument();
     expect(screen.queryByText('Install Recommended Specialist (Antigravity)')).toBeNull();
-    expect(screen.getByRole('option', { name: /Ship Guard/i })).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: /Discovery Architect/i })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Git Steward/i })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Spec Keeper/i })).toBeInTheDocument();
     expect(screen.queryByText(/Blind Judge/i)).toBeNull();
     expect(screen.queryByText(/Bug & QA Hunter/i)).toBeNull();
     expect(screen.queryByText(/Repo Watchdog/i)).toBeNull();
 
-    fireEvent.click(screen.getByRole('option', { name: /Ship Guard/i }));
+    fireEvent.click(screen.getByRole('option', { name: /Git Steward/i }));
     fireEvent.click(screen.getByRole('button', { name: /Create from Template/i }));
     await waitFor(() => {
       expect(mockInvokeCommand).toHaveBeenCalledWith(
         'install_agent_template_with_parts',
         expect.objectContaining({
-          templateId: 'ship-guard',
+          templateId: 'git-steward',
           confirmedByBuilder: true,
         })
       );

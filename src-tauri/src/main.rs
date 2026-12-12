@@ -997,6 +997,7 @@ fn main() {
             restart_agent_terminal_for_autopilot,
             restore_archived_chat,
             restore_thread_checkpoint,
+            undo_autonomous_action,
             rewind_thread_transcript,
             resume_prompt_get,
             resume_prompt_answer,

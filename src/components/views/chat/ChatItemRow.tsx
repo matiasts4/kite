@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { Pin } from 'lucide-react';
+import { Pin, RotateCcw } from 'lucide-react';
 import { useReduceMotion } from '../../../motion/standard/context';
 import { pinThreadItem } from '../../../lib/ipc/learningGovernance';
+import { undoAutonomousAction } from '../../../lib/ipc/chat';
 import { prefersReducedMotion } from '../../../motion/contract';
 import { tweens } from '../../../motion/standard/tokens';
 import {
@@ -28,7 +29,7 @@ import {
 import { SwarmActivityCard } from './SwarmActivityCard';
 import { ActivityGlyph } from './activityGlyph';
 import { AttachmentPreviewThumb } from './attachmentPreview';
-import { formatBytes } from './types';
+import { formatBytes, type AutonomousActionLedgerEntry } from './types';
 import { MarkdownMessage } from './MarkdownMessage';
 import { QuotaHandoffBanner } from '../../chat/QuotaHandoffBanner';
 import {
@@ -93,6 +94,110 @@ export type ChatItemWithMcpApp = ChatItem & {
   _meta?: Record<string, unknown> | null;
   meta?: Record<string, unknown> | null;
   pinned?: boolean;
+  autonomousAction?: AutonomousActionLedgerEntry | null;
+};
+
+export interface AutonomousActionEntryCardProps {
+  entry: AutonomousActionLedgerEntry;
+  threadId?: string;
+  undoneOverride?: boolean;
+  onUndo?: (entryId: string, checkpointRef?: string | null) => void | Promise<void>;
+  onUndone?: (entryId: string, checkpointRef?: string | null) => void;
+}
+
+/** Displays one autonomous D1 action with its autonomy deciding layer ("why") and one-click Undo. */
+export const AutonomousActionEntryCard: React.FC<AutonomousActionEntryCardProps> = ({
+  entry,
+  threadId,
+  undoneOverride = false,
+  onUndo,
+  onUndone,
+}) => {
+  const [busy, setBusy] = useState(false);
+  const [localUndone, setLocalUndone] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setLocalUndone(false);
+    setErrorMsg(null);
+  }, [entry.id, entry.undone]);
+
+  const isUndone = Boolean(entry.undone) || undoneOverride || localUndone;
+
+  const handleUndo = async () => {
+    if (busy || isUndone) return;
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      if (onUndo) {
+        await onUndo(entry.id, entry.checkpointRef);
+      } else if (threadId) {
+        const res = await undoAutonomousAction(threadId, entry.id, entry.checkpointRef);
+        if (!res?.restored || res.error) {
+          throw new Error(res?.error || 'Could not undo autonomous action.');
+        }
+      } else {
+        throw new Error('Thread id is unavailable for undo.');
+      }
+      setLocalUndone(true);
+      onUndone?.(entry.id, entry.checkpointRef);
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : typeof err === 'string' && err.trim()
+            ? err
+            : 'Could not undo autonomous action.';
+      console.warn('[AutonomousActionEntryCard] Undo failed:', err);
+      setErrorMsg(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      className="chat-autonomous-ledger__item"
+      data-testid="autonomous-action-entry"
+      data-entry-id={entry.id}
+    >
+      <div className="chat-autonomous-ledger__row">
+        <div className="chat-autonomous-ledger__main">
+          <span className="chat-autonomous-ledger__summary">{entry.actionSummary}</span>
+          <span
+            className="chat-autonomous-ledger__why"
+            title={entry.why.decidingLayer}
+          >
+            {entry.why.decidingLabel}
+          </span>
+          {entry.why.reason ? (
+            <span className="chat-autonomous-ledger__reason">{entry.why.reason}</span>
+          ) : null}
+        </div>
+        {isUndone ? (
+          <span className="chat-autonomous-ledger__undone">
+            <CheckIcon size={11} />
+            <span>Undone</span>
+          </span>
+        ) : entry.undoable ? (
+          <button
+            type="button"
+            className="chat-autonomous-ledger__undo-btn"
+            disabled={busy}
+            onClick={() => void handleUndo()}
+          >
+            <RotateCcw size={11} aria-hidden="true" />
+            <span>{busy ? 'Undoing…' : 'Undo'}</span>
+          </button>
+        ) : null}
+      </div>
+      {errorMsg ? (
+        <p className="chat-autonomous-ledger__error" role="alert">
+          {errorMsg}
+        </p>
+      ) : null}
+    </div>
+  );
 };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -306,6 +411,7 @@ export interface ChatItemRowProps {
   onEditUserMessage?: (text: string) => void;
   onRewindTranscript?: (messageId: string) => void | Promise<void>;
   onRestoreFiles?: (messageId: string) => void | Promise<void>;
+  onUndoAutonomousAction?: (entryId: string, checkpointRef?: string | null) => void | Promise<void>;
   fileRestoreEnabled?: boolean;
   /** False when the restore command cannot be invoked. Defaults to available. */
   restoreCommandAvailable?: boolean;
@@ -322,6 +428,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
   onEditUserMessage,
   onRewindTranscript,
   onRestoreFiles,
+  onUndoAutonomousAction,
   fileRestoreEnabled = false,
   restoreCommandAvailable = true,
 }) => {
@@ -949,6 +1056,17 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
 
   // Note Row
   if (item.kind === 'note') {
+    if (item.autonomousAction) {
+      return (
+        <div className="chat-turn chat-turn--note" data-message-id={item.id}>
+          <AutonomousActionEntryCard
+            entry={item.autonomousAction}
+            threadId={threadId}
+            onUndo={onUndoAutonomousAction}
+          />
+        </div>
+      );
+    }
     if (isHiddenNoteItem(item)) {
       return null;
     }
@@ -1048,6 +1166,17 @@ function areChatItemsVisuallyEqual(prev: ChatItemWithMcpApp, next: ChatItemWithM
     }
   }
   if (prev._meta !== next._meta || prev.meta !== next.meta) return false;
+  if (prev.autonomousAction !== next.autonomousAction) {
+    if (!prev.autonomousAction || !next.autonomousAction) return false;
+    if (
+      prev.autonomousAction.id !== next.autonomousAction.id ||
+      Boolean(prev.autonomousAction.undone) !== Boolean(next.autonomousAction.undone) ||
+      prev.autonomousAction.actionSummary !== next.autonomousAction.actionSummary ||
+      prev.autonomousAction.checkpointRef !== next.autonomousAction.checkpointRef
+    ) {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -1055,7 +1184,8 @@ function areChatItemRowPropsEqual(prev: ChatItemRowProps, next: ChatItemRowProps
   if (
     prev.threadId !== next.threadId ||
     prev.workspaceId !== next.workspaceId ||
-    prev.enter !== next.enter
+    prev.enter !== next.enter ||
+    prev.onUndoAutonomousAction !== next.onUndoAutonomousAction
   ) {
     return false;
   }

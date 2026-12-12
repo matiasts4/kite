@@ -48,6 +48,7 @@ import {
   ChatMode,
   PROVIDER_CATALOG,
   getActivePlan,
+  type AutonomousActionLedgerEntry,
 } from './types';
 import type { CatalogEmptyKind } from './catalogEmptyState';
 import {
@@ -59,9 +60,17 @@ import {
 import {
   SCROLL_TO_THREAD_ITEM_EVENT,
   consumePendingScrollToThreadItem,
+  undoAutonomousAction,
   type ScrollToThreadItemDetail,
 } from '../../../lib/ipc/chat';
-import { ChatItemRow, ChatWorkGroup, groupTranscriptRows, liveActivityRowIndex } from './ChatItemRow';
+import {
+  AutonomousActionEntryCard,
+  ChatItemRow,
+  ChatWorkGroup,
+  groupTranscriptRows,
+  liveActivityRowIndex,
+  type ChatItemWithMcpApp,
+} from './ChatItemRow';
 import { dedupeSubagentRuns, SubagentGroupRow } from './SubagentActivityCard';
 import { matchSubagentRun } from './subagentRunHelpers';
 import { filterTranscriptForVisibility, readToolVisibility, TOOL_VISIBILITY_EVENT, type ToolVisibilityMode } from './toolVisibility';
@@ -309,6 +318,10 @@ interface SingleThreadTranscriptProps {
   onRestoreFiles: (messageId: string) => Promise<void>;
   onEditUserMessage: (text: string) => void;
   onDismissReflection: (note: string | null) => void;
+  actionLedger?: AutonomousActionLedgerEntry[];
+  undoneEntryIds?: ReadonlySet<string>;
+  undoneCheckpoints?: ReadonlySet<string>;
+  onUndoAutonomousAction?: (entryId: string, checkpointRef?: string | null) => Promise<void>;
   voiceTranscriptCard?: React.ReactNode;
 }
 
@@ -347,6 +360,10 @@ const SingleThreadTranscript = React.memo(function SingleThreadTranscript({
   onRestoreFiles,
   onEditUserMessage,
   onDismissReflection,
+  actionLedger = [],
+  undoneEntryIds,
+  undoneCheckpoints,
+  onUndoAutonomousAction,
   voiceTranscriptCard,
 }: SingleThreadTranscriptProps) {
   const { t } = useMessages(chatComposerToolsMessages);
@@ -354,6 +371,19 @@ const SingleThreadTranscript = React.memo(function SingleThreadTranscript({
     () => dedupeSubagentRuns(subagentRuns),
     [subagentRuns]
   );
+  const mergedLedgerEntries = React.useMemo(() => {
+    const byId = new Map<string, AutonomousActionLedgerEntry>();
+    for (const entry of actionLedger) {
+      if (entry?.id) byId.set(entry.id, entry);
+    }
+    for (const item of timelineItems) {
+      const liveEntry = (item as ChatItemWithMcpApp).autonomousAction;
+      if (liveEntry?.id && !byId.has(liveEntry.id)) {
+        byId.set(liveEntry.id, liveEntry);
+      }
+    }
+    return Array.from(byId.values());
+  }, [actionLedger, timelineItems]);
   return (
     <>
       <ThreadTurnRail
@@ -434,6 +464,7 @@ const SingleThreadTranscript = React.memo(function SingleThreadTranscript({
                     fileRestoreEnabled={isFileRestoreAllowed}
                     onRewindTranscript={onRewindTranscript}
                     onRestoreFiles={onRestoreFiles}
+                    onUndoAutonomousAction={onUndoAutonomousAction}
                     onEditUserMessage={onEditUserMessage}
                   />
                 )}
@@ -442,6 +473,30 @@ const SingleThreadTranscript = React.memo(function SingleThreadTranscript({
           })}
 
           {voiceTranscriptCard}
+
+          {mergedLedgerEntries.length > 0 ? (
+            <div
+              className="chat-autonomous-ledger"
+              data-testid="autonomous-action-ledger"
+              aria-label="Autonomous actions"
+            >
+              {mergedLedgerEntries.map((entry) => {
+                const isUndone =
+                  Boolean(entry.undone) ||
+                  Boolean(undoneEntryIds?.has(entry.id)) ||
+                  Boolean(entry.checkpointRef && undoneCheckpoints?.has(entry.checkpointRef));
+                return (
+                  <AutonomousActionEntryCard
+                    key={entry.id}
+                    entry={entry}
+                    threadId={threadId}
+                    undoneOverride={isUndone}
+                    onUndo={onUndoAutonomousAction}
+                  />
+                );
+              })}
+            </div>
+          ) : null}
 
           <TurnActivityStatus
             running={running}
@@ -614,6 +669,8 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   const [hiddenFromId, setHiddenFromId] = useState<string | null>(null);
   const [visibleLimit, setVisibleLimit] = useState<number>(INITIAL_VISIBLE_TRANSCRIPT_ROWS);
   const [dismissedReflectionNote, setDismissedReflectionNote] = useState<string | null>(null);
+  const [undoneEntryIds, setUndoneEntryIds] = useState<Set<string>>(() => new Set());
+  const [undoneCheckpoints, setUndoneCheckpoints] = useState<Set<string>>(() => new Set());
   const [autoScrollPaused, setAutoScrollPaused] = useState(false);
   const [pendingScrollItem, setPendingScrollItem] = useState<{ itemId: string; nonce: number } | null>(null);
   const scrollNonceRef = useRef(0);
@@ -638,6 +695,8 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   useEffect(() => {
     setHiddenFromId(null);
     setVisibleLimit(INITIAL_VISIBLE_TRANSCRIPT_ROWS);
+    setUndoneEntryIds(new Set());
+    setUndoneCheckpoints(new Set());
     setAutoScrollPaused(false);
     const pending = consumePendingScrollToThreadItem(thread.id);
     setPendingScrollItem(pending ? { itemId: pending.itemId, nonce: ++scrollNonceRef.current } : null);
@@ -680,6 +739,31 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
     }
     await rewindFromMessage(messageId);
   }, [thread.id, rewindFromMessage]);
+  const handleUndoAutonomousAction = useCallback(
+    async (entryId: string, checkpointRef?: string | null) => {
+      const result = await undoAutonomousAction(thread.id, entryId, checkpointRef);
+      if (!result?.restored || result.error) {
+        throw new Error(
+          result?.error || translate(chatComposerToolsMessages, 'fileRestoreDidNotRun'),
+        );
+      }
+      setUndoneEntryIds((prev) => {
+        const next = new Set(prev);
+        next.add(entryId);
+        return next;
+      });
+      const resolvedCp = result.checkpointRef || checkpointRef;
+      if (resolvedCp) {
+        setUndoneCheckpoints((prev) => {
+          const next = new Set(prev);
+          next.add(resolvedCp);
+          return next;
+        });
+      }
+      window.dispatchEvent(new CustomEvent('kite:threads-changed'));
+    },
+    [thread.id]
+  );
   const onChangePromptRef = useRef(onChangePrompt);
   onChangePromptRef.current = onChangePrompt;
 
@@ -1540,6 +1624,10 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                       onRestoreFiles={handleRestoreFiles}
                       onEditUserMessage={handleEditUserMessage}
                       onDismissReflection={handleDismissReflection}
+                      actionLedger={thread.actionLedger}
+                      undoneEntryIds={undoneEntryIds}
+                      undoneCheckpoints={undoneCheckpoints}
+                      onUndoAutonomousAction={handleUndoAutonomousAction}
                       voiceTranscriptCard={
                         !isVoiceActiveHere && latestThreadReceipt ? (
                           <VoiceTranscriptCard receipt={latestThreadReceipt} />

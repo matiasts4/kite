@@ -164,6 +164,25 @@ pub fn restore_thread_checkpoint(request: Option<Value>) -> Value {
     }
 }
 
+/// Restores workspace files or reverts a commit for a D1 autonomous action ledger entry.
+pub fn undo_autonomous_action(request: Option<Value>) -> Value {
+    let req = body(&request);
+    let thread_id = request_thread_id(&request).unwrap_or_default();
+    if thread_id.is_empty() {
+        return json!({ "restored": false, "error": "threadId is required" });
+    }
+    let entry_id = req
+        .and_then(|item| item.get("entryId"))
+        .and_then(Value::as_str);
+    let checkpoint_ref = req
+        .and_then(|item| item.get("checkpointRef"))
+        .and_then(Value::as_str);
+    match crate::chat::checkpoints::undo_autonomous_action(&thread_id, entry_id, checkpoint_ref) {
+        Ok(val) => val,
+        Err(error) => json!({ "restored": false, "error": error }),
+    }
+}
+
 pub fn release_chat_attachment(request: Option<Value>) -> Value {
     let req = body(&request);
     let thread_id = req.and_then(|item| item.get("threadId")).and_then(|value| value.as_str()).unwrap_or("");

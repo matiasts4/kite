@@ -6,7 +6,8 @@
 //! git command unless the provider can rewind and the thread has its own
 //! isolated checkout.
 
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -55,6 +56,608 @@ pub fn record_checkpoint_ref(thread: &mut Value, ref_name: &str) {
             Value::String(ref_name.to_string()),
         );
     }
+}
+
+/// Stores `runCheckpoints[run_id] = ref_name` on the thread value.
+pub fn record_run_checkpoint_ref(thread: &mut Value, run_id: &str, ref_name: &str) {
+    let rid = run_id.trim();
+    if rid.is_empty() || !is_safe_checkpoint_ref(ref_name) {
+        return;
+    }
+    if let Some(object) = thread.as_object_mut() {
+        let entry = object
+            .entry("runCheckpoints".to_string())
+            .or_insert_with(|| json!({}));
+        if !entry.is_object() {
+            *entry = json!({});
+        }
+        if let Some(map) = entry.as_object_mut() {
+            map.insert(rid.to_string(), Value::String(ref_name.to_string()));
+        }
+    }
+}
+
+/// Returns the stored checkpoint ref for `run_id`, when valid.
+pub fn run_checkpoint_ref(thread: &Value, run_id: &str) -> Option<String> {
+    let rid = run_id.trim();
+    if rid.is_empty() {
+        return None;
+    }
+    thread
+        .get("runCheckpoints")
+        .and_then(|v| v.get(rid))
+        .and_then(Value::as_str)
+        .filter(|name| is_safe_checkpoint_ref(name))
+        .map(str::to_string)
+}
+
+/// Captures a checkpoint once per `(thread_id, run_id)` before the first mutating
+/// action of the turn when one has not already been recorded for that run.
+pub fn ensure_turn_checkpoint_for_run(
+    thread: &mut Value,
+    thread_id: &str,
+    run_id: &str,
+) -> Option<String> {
+    if let Some(existing) = run_checkpoint_ref(thread, run_id) {
+        if thread
+            .get("checkpointRef")
+            .and_then(Value::as_str)
+            .is_none_or(|s| !is_safe_checkpoint_ref(s))
+        {
+            record_checkpoint_ref(thread, &existing);
+        }
+        return Some(existing);
+    }
+    let ref_name = capture_for_thread(thread, thread_id, run_id)?;
+    record_checkpoint_ref(thread, &ref_name);
+    record_run_checkpoint_ref(thread, run_id, &ref_name);
+    Some(ref_name)
+}
+
+/// Ensures a checkpoint exists for `(thread_id, run_id)` on the persisted thread in
+/// `persist::threads()` without holding the threads lock across git subprocesses.
+pub fn ensure_turn_checkpoint_on_stored_thread(thread_id: &str, run_id: &str) -> Option<String> {
+    let tid = thread_id.trim();
+    let rid = run_id.trim();
+    if tid.is_empty() {
+        return None;
+    }
+    let effective_run_id = if rid.is_empty() { "turn" } else { rid };
+    let snapshot = {
+        let stored = crate::persist::threads().lock().ok()?;
+        let thread = stored
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(tid))?;
+        if let Some(existing) = run_checkpoint_ref(thread, effective_run_id) {
+            return Some(existing);
+        }
+        thread.clone()
+    };
+
+    let ref_name = capture_for_thread(&snapshot, tid, effective_run_id)?;
+    let mut updated = false;
+    if let Ok(mut stored) = crate::persist::threads().lock() {
+        if let Some(thread) = stored
+            .iter_mut()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(tid))
+        {
+            if let Some(existing) = run_checkpoint_ref(thread, effective_run_id) {
+                return Some(existing);
+            }
+            record_checkpoint_ref(thread, &ref_name);
+            record_run_checkpoint_ref(thread, effective_run_id, &ref_name);
+            crate::chat::threads::touch(thread);
+            updated = true;
+        }
+    }
+    if updated {
+        crate::persist::persist_async();
+    }
+    Some(ref_name)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutonomousActionWhy {
+    pub deciding_layer: String,
+    pub deciding_label: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutonomousActionLedgerEntry {
+    pub id: String,
+    pub thread_id: String,
+    pub run_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+    pub tool_name: String,
+    pub action_summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    pub why: AutonomousActionWhy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_target: Option<String>,
+    pub undoable: bool,
+    #[serde(default)]
+    pub undone: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undone_at_unix_ms: Option<i64>,
+    pub created_at_unix_ms: i64,
+}
+
+pub struct AutonomousActionRecordInput<'a> {
+    pub thread_id: &'a str,
+    pub run_id: &'a str,
+    pub item_id: Option<&'a str>,
+    pub tool_name: &'a str,
+    pub title: Option<&'a str>,
+    pub target_path: Option<&'a str>,
+    pub command: Option<&'a str>,
+    pub resolution: &'a crate::autonomy::AutonomyResolution,
+    pub checkpoint_ref: Option<&'a str>,
+    pub undo_kind: Option<&'a str>,
+    pub undo_target: Option<&'a str>,
+    pub created_at_unix_ms: i64,
+}
+
+const MAX_THREAD_ACTION_LEDGER_ENTRIES: usize = 200;
+
+fn clip_ledger_text(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+pub fn summarize_autonomous_action(
+    tool_name: &str,
+    title: Option<&str>,
+    target_path: Option<&str>,
+    command: Option<&str>,
+) -> String {
+    if let Some(cmd) = command.map(str::trim).filter(|s| !s.is_empty()) {
+        return format!("Ran {}", clip_ledger_text(cmd, 80));
+    }
+    if let Some(path) = target_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let canon = crate::sensitive_guard::canonical_mcp_tool_name(tool_name);
+        let verb = match canon.as_str() {
+            "write_file" | "write_to_file" | "create_file" => "Wrote",
+            "edit_file" | "replace_file_content" | "multi_replace_file_content" | "patch"
+            | "apply_patch" => "Edited",
+            "delete_file" | "remove_file" | "rm" => "Deleted",
+            "mv" | "move_file" | "rename_file" => "Moved",
+            _ => tool_name.trim(),
+        };
+        if verb.is_empty() {
+            return clip_ledger_text(path, 96);
+        }
+        return format!("{verb} {}", clip_ledger_text(path, 80));
+    }
+    if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) {
+        return clip_ledger_text(t, 96);
+    }
+    let clean_tool = tool_name.trim();
+    if clean_tool.is_empty() {
+        "Autonomous action".to_string()
+    } else {
+        clean_tool.to_string()
+    }
+}
+
+fn opt_clean_str(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Records or updates a structured D1 autonomous action ledger entry on `thread`.
+pub fn record_autonomous_action_on_thread(
+    thread: &mut Value,
+    input: AutonomousActionRecordInput<'_>,
+) -> AutonomousActionLedgerEntry {
+    let run_id_clean = if input.run_id.trim().is_empty() {
+        "turn"
+    } else {
+        input.run_id.trim()
+    };
+    let item_id_clean = opt_clean_str(input.item_id);
+    let target_path_clean = opt_clean_str(input.target_path);
+    let command_clean = opt_clean_str(input.command);
+
+    let effective_cp = opt_clean_str(input.checkpoint_ref)
+        .filter(|r| is_safe_checkpoint_ref(r))
+        .or_else(|| run_checkpoint_ref(thread, run_id_clean))
+        .or_else(|| {
+            thread
+                .get("checkpointRef")
+                .and_then(Value::as_str)
+                .filter(|r| is_safe_checkpoint_ref(r))
+                .map(str::to_string)
+        });
+
+    let explicit_undo_kind = opt_clean_str(input.undo_kind);
+    let explicit_undo_target = opt_clean_str(input.undo_target);
+    let (undo_kind, undo_target) = match (explicit_undo_kind, explicit_undo_target) {
+        (Some(k), Some(t)) => (Some(k), Some(t)),
+        (_, _) => match effective_cp.clone() {
+            Some(cp) => (Some("checkpoint".to_string()), Some(cp)),
+            None => (None, None),
+        },
+    };
+    let undoable = undo_target.is_some();
+    let action_summary = summarize_autonomous_action(
+        input.tool_name,
+        input.title,
+        target_path_clean.as_deref(),
+        command_clean.as_deref(),
+    );
+    let why = AutonomousActionWhy {
+        deciding_layer: input.resolution.deciding_layer.as_str().to_string(),
+        deciding_label: input.resolution.deciding_label.clone(),
+        reason: input.resolution.reason.clone(),
+    };
+
+    if !thread.get("actionLedger").is_some_and(Value::is_array) {
+        thread["actionLedger"] = json!([]);
+    }
+
+    if let Some(arr) = thread.get_mut("actionLedger").and_then(Value::as_array_mut) {
+        if let Some(ref iid) = item_id_clean {
+            if let Some(slot) = arr.iter_mut().find(|entry| {
+                entry.get("runId").and_then(Value::as_str) == Some(run_id_clean)
+                    && entry.get("itemId").and_then(Value::as_str) == Some(iid.as_str())
+            }) {
+                if let Ok(mut existing) = serde_json::from_value::<AutonomousActionLedgerEntry>(slot.clone()) {
+                    existing.action_summary = action_summary;
+                    if existing.target_path.is_none() {
+                        existing.target_path = target_path_clean;
+                    }
+                    if existing.command.is_none() {
+                        existing.command = command_clean;
+                    }
+                    if existing.checkpoint_ref.is_none() {
+                        existing.checkpoint_ref = effective_cp;
+                    }
+                    if existing.undo_target.is_none() {
+                        existing.undo_kind = undo_kind;
+                        existing.undo_target = undo_target;
+                        existing.undoable = existing.undo_target.is_some();
+                    }
+                    if let Ok(val) = serde_json::to_value(&existing) {
+                        *slot = val;
+                    }
+                    return existing;
+                }
+            }
+
+            if let Some(slot) = arr.iter_mut().rev().find(|entry| {
+                entry.get("runId").and_then(Value::as_str) == Some(run_id_clean)
+                    && entry.get("itemId").is_none_or(Value::is_null)
+                    && entry.get("toolName").and_then(Value::as_str) == Some(input.tool_name.trim())
+                    && entry.get("targetPath").and_then(Value::as_str) == target_path_clean.as_deref()
+                    && entry.get("command").and_then(Value::as_str) == command_clean.as_deref()
+            }) {
+                if let Ok(mut existing) = serde_json::from_value::<AutonomousActionLedgerEntry>(slot.clone()) {
+                    existing.item_id = Some(iid.clone());
+                    existing.action_summary = action_summary;
+                    if existing.checkpoint_ref.is_none() {
+                        existing.checkpoint_ref = effective_cp;
+                    }
+                    if existing.undo_target.is_none() {
+                        existing.undo_kind = undo_kind;
+                        existing.undo_target = undo_target;
+                        existing.undoable = existing.undo_target.is_some();
+                    }
+                    if let Ok(val) = serde_json::to_value(&existing) {
+                        *slot = val;
+                    }
+                    return existing;
+                }
+            }
+        }
+    }
+
+    let entry = AutonomousActionLedgerEntry {
+        id: format!("ledger-{}", uuid::Uuid::new_v4().simple()),
+        thread_id: input.thread_id.trim().to_string(),
+        run_id: run_id_clean.to_string(),
+        item_id: item_id_clean,
+        tool_name: input.tool_name.trim().to_string(),
+        action_summary,
+        target_path: target_path_clean,
+        command: command_clean,
+        why,
+        checkpoint_ref: effective_cp,
+        undo_kind,
+        undo_target,
+        undoable,
+        undone: false,
+        undone_at_unix_ms: None,
+        created_at_unix_ms: input.created_at_unix_ms,
+    };
+
+    if let Some(arr) = thread.get_mut("actionLedger").and_then(Value::as_array_mut) {
+        if let Ok(val) = serde_json::to_value(&entry) {
+            arr.push(val);
+            if arr.len() > MAX_THREAD_ACTION_LEDGER_ENTRIES {
+                let drop_count = arr.len() - MAX_THREAD_ACTION_LEDGER_ENTRIES;
+                arr.drain(0..drop_count);
+            }
+        }
+    }
+
+    entry
+}
+
+/// Persists an autonomous action ledger entry onto the stored thread in `persist::threads()`.
+pub fn record_autonomous_action(
+    input: AutonomousActionRecordInput<'_>,
+) -> Option<AutonomousActionLedgerEntry> {
+    let tid = input.thread_id.trim();
+    if tid.is_empty() {
+        return None;
+    }
+    let recorded = {
+        let mut stored = crate::persist::threads().lock().ok()?;
+        let thread = stored
+            .iter_mut()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(tid))?;
+        let entry = record_autonomous_action_on_thread(thread, input);
+        crate::chat::threads::touch(thread);
+        entry
+    };
+    crate::persist::persist_async();
+    Some(recorded)
+}
+
+/// Returns all autonomous action ledger entries stored on a thread JSON value.
+pub fn list_thread_action_ledger(thread: &Value) -> Vec<AutonomousActionLedgerEntry> {
+    thread
+        .get("actionLedger")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| serde_json::from_value::<AutonomousActionLedgerEntry>(v.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Clean accessor for S2 briefs: lists autonomous action ledger entries for `thread_id`.
+pub fn list_thread_action_ledger_by_id(thread_id: &str) -> Vec<AutonomousActionLedgerEntry> {
+    let tid = thread_id.trim();
+    if tid.is_empty() {
+        return Vec::new();
+    }
+    let Ok(stored) = crate::persist::threads().lock() else {
+        return Vec::new();
+    };
+    stored
+        .iter()
+        .find(|t| t.get("id").and_then(Value::as_str) == Some(tid))
+        .map(list_thread_action_ledger)
+        .unwrap_or_default()
+}
+
+/// Clean accessor for S2 briefs: returns recent autonomous actions across all threads,
+/// sorted newest-first. Set `only_undoable` to keep only actions that can still be undone.
+pub fn recent_autonomous_actions(
+    limit: usize,
+    only_undoable: bool,
+) -> Vec<AutonomousActionLedgerEntry> {
+    let Ok(stored) = crate::persist::threads().lock() else {
+        return Vec::new();
+    };
+    let mut entries: Vec<AutonomousActionLedgerEntry> = stored
+        .iter()
+        .flat_map(list_thread_action_ledger)
+        .filter(|entry| !only_undoable || (entry.undoable && !entry.undone))
+        .collect();
+    entries.sort_by(|a, b| b.created_at_unix_ms.cmp(&a.created_at_unix_ms));
+    if limit > 0 && entries.len() > limit {
+        entries.truncate(limit);
+    }
+    entries
+}
+
+fn thread_owns_checkpoint_ref(thread: &Value, cp_ref: &str) -> bool {
+    if !is_safe_checkpoint_ref(cp_ref) {
+        return false;
+    }
+    if thread.get("checkpointRef").and_then(Value::as_str) == Some(cp_ref) {
+        return true;
+    }
+    if thread
+        .get("runCheckpoints")
+        .and_then(Value::as_object)
+        .is_some_and(|map| map.values().any(|v| v.as_str() == Some(cp_ref)))
+    {
+        return true;
+    }
+    list_thread_action_ledger(thread)
+        .iter()
+        .any(|entry| entry.checkpoint_ref.as_deref() == Some(cp_ref))
+}
+
+fn revert_commit_in_worktree(worktree: &Path, commit_oid: &str) -> Result<(), String> {
+    if !is_oid(commit_oid) {
+        return Err("Invalid commit target for branch revert.".to_string());
+    }
+    let out = git(worktree, &["revert", "--no-edit", commit_oid.trim()])
+        .map_err(|err| format!("Failed to execute git revert: {err}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(clip_git_error(&out))
+    }
+}
+
+/// Undoes an autonomous action on `thread_id` by restoring its checkpoint ref or
+/// reverting its branch/commit target, then marks matching ledger entries as undone.
+pub fn undo_autonomous_action(
+    thread_id: &str,
+    entry_id: Option<&str>,
+    checkpoint_ref: Option<&str>,
+) -> Result<Value, String> {
+    let tid = thread_id.trim();
+    if tid.is_empty() {
+        return Err("threadId is required".to_string());
+    }
+    crate::persist::hydrate_thread(tid);
+    let thread = {
+        let stored = crate::persist::threads()
+            .lock()
+            .map_err(|_| "Thread store lock poisoned.".to_string())?;
+        stored
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(tid))
+            .cloned()
+    }
+    .ok_or_else(|| crate::chat::threads::REWIND_THREAD_MISSING.to_string())?;
+
+    let worktree = workspace_dir(&thread)
+        .filter(|p| p.is_dir())
+        .ok_or_else(|| "The workspace folder is unavailable.".to_string())?;
+
+    let ledger = list_thread_action_ledger(&thread);
+    let requested_entry_id = opt_clean_str(entry_id);
+    let requested_cp = opt_clean_str(checkpoint_ref);
+
+    let matched_entry = if let Some(ref eid) = requested_entry_id {
+        let entry = ledger
+            .iter()
+            .find(|e| e.id == *eid)
+            .cloned()
+            .ok_or_else(|| "Autonomous action ledger entry not found.".to_string())?;
+        if entry.undone {
+            return Err("This autonomous action has already been undone.".to_string());
+        }
+        Some(entry)
+    } else if let Some(ref cp) = requested_cp {
+        ledger
+            .iter()
+            .rev()
+            .find(|e| e.checkpoint_ref.as_deref() == Some(cp.as_str()) && !e.undone)
+            .cloned()
+    } else {
+        ledger
+            .iter()
+            .rev()
+            .find(|e| e.undoable && !e.undone)
+            .cloned()
+    };
+
+    let (undo_kind, undo_target, resolved_entry_id) = if let Some(ref entry) = matched_entry {
+        let kind = entry
+            .undo_kind
+            .clone()
+            .unwrap_or_else(|| "checkpoint".to_string());
+        let target = entry
+            .undo_target
+            .clone()
+            .or_else(|| entry.checkpoint_ref.clone())
+            .or_else(|| requested_cp.clone())
+            .ok_or_else(|| "No undo target is stored for this autonomous action.".to_string())?;
+        (kind, target, Some(entry.id.clone()))
+    } else if let Some(cp) = requested_cp.or_else(|| {
+        thread
+            .get("checkpointRef")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    }) {
+        ("checkpoint".to_string(), cp, None)
+    } else {
+        return Err("No checkpoint or undo target is stored for this thread.".to_string());
+    };
+
+    let mut restored_checkpoint_ref: Option<String> = None;
+    if matches!(undo_kind.as_str(), "branch_revert" | "commit_revert") {
+        revert_commit_in_worktree(&worktree, &undo_target)?;
+    } else {
+        if !thread_owns_checkpoint_ref(&thread, &undo_target) {
+            return Err("No valid checkpoint is stored for this thread.".to_string());
+        }
+        apply_checkpoint(&worktree, &undo_target)?;
+        restored_checkpoint_ref = Some(undo_target.clone());
+    }
+
+    let now = crate::chat::utils::now_ms();
+    let updated_thread = {
+        let mut stored = crate::persist::threads()
+            .lock()
+            .map_err(|_| "Thread store lock poisoned.".to_string())?;
+        let target_thread = stored
+            .iter_mut()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(tid))
+            .ok_or_else(|| crate::chat::threads::REWIND_THREAD_MISSING.to_string())?;
+
+        let mut undone_item_ids: Vec<String> = Vec::new();
+        if let Some(arr) = target_thread
+            .get_mut("actionLedger")
+            .and_then(Value::as_array_mut)
+        {
+            for slot in arr.iter_mut() {
+                let slot_id = slot.get("id").and_then(Value::as_str).unwrap_or("");
+                let slot_cp = slot.get("checkpointRef").and_then(Value::as_str);
+                let matches_entry = resolved_entry_id
+                    .as_deref()
+                    .is_some_and(|eid| slot_id == eid);
+                let matches_checkpoint = restored_checkpoint_ref
+                    .as_deref()
+                    .is_some_and(|cp| slot_cp == Some(cp));
+                if matches_entry || matches_checkpoint {
+                    slot["undone"] = json!(true);
+                    slot["undoneAtUnixMs"] = json!(now);
+                    if let Some(iid) = slot.get("itemId").and_then(Value::as_str) {
+                        undone_item_ids.push(iid.to_string());
+                    }
+                }
+            }
+        }
+        if let Some(items) = target_thread.get_mut("items").and_then(Value::as_array_mut) {
+            for item in items.iter_mut() {
+                let iid = item.get("id").and_then(Value::as_str).unwrap_or("");
+                let matches_entry = resolved_entry_id.as_deref().is_some_and(|eid| {
+                    item.pointer("/autonomousAction/id").and_then(Value::as_str) == Some(eid)
+                });
+                let matches_cp = restored_checkpoint_ref.as_deref().is_some_and(|cp| {
+                    item.pointer("/autonomousAction/checkpointRef")
+                        .and_then(Value::as_str)
+                        == Some(cp)
+                });
+                if matches_entry || matches_cp || undone_item_ids.iter().any(|id| id == iid) {
+                    if let Some(auto_obj) =
+                        item.get_mut("autonomousAction").and_then(Value::as_object_mut)
+                    {
+                        auto_obj.insert("undone".to_string(), json!(true));
+                        auto_obj.insert("undoneAtUnixMs".to_string(), json!(now));
+                    }
+                }
+            }
+        }
+        crate::chat::threads::touch(target_thread);
+        target_thread.clone()
+    };
+    crate::persist::persist();
+
+    Ok(json!({
+        "restored": true,
+        "thread": updated_thread,
+        "undoneEntryId": resolved_entry_id,
+        "checkpointRef": restored_checkpoint_ref.unwrap_or(undo_target),
+        "error": Value::Null,
+    }))
 }
 
 /// The workspace folder for a thread, when one is registered and present.
@@ -1197,5 +1800,288 @@ mod tests {
 
         assert_eq!(stored["items"][0]["addedLines"], 2);
         assert_eq!(stored["items"][0]["removedLines"], 0);
+    }
+
+    #[test]
+    fn full_access_turn_captures_checkpoint_once_before_first_mutating_action_and_records_ledger_why() {
+        if skip_without_git("full access auto-checkpoint and undo") {
+            return;
+        }
+        let dir = TempDir::new("full-access-auto-undo");
+        init_repo(dir.path());
+        commit_file(dir.path(), "app.txt", "before\n", "base");
+        let head_before = rev_parse(dir.path(), "HEAD");
+
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let tid = format!("t-auto-undo-{suffix}");
+        let rid = format!("r-auto-undo-{suffix}");
+        let note_path = dir.path().join("app.txt");
+
+        {
+            let mut list = crate::persist::threads().lock().unwrap();
+            list.push(json!({
+                "id": tid,
+                "provider": "antigravity",
+                "mode": "fullAccess",
+                "modeSource": "user",
+                "status": "running",
+                "workingDirectory": dir.path().to_string_lossy().to_string(),
+                "items": [],
+                "pendingApproval": Value::Null,
+            }));
+        }
+
+        // 1. Read-only tool snapshot does NOT trigger a checkpoint or ledger entry.
+        let read_snap = crate::chat::normalize::ToolCallSnapshot {
+            id: "call_read_1".into(),
+            kind: "read".into(),
+            title: "Read app.txt".into(),
+            status: "completed".into(),
+            output: "before\n".into(),
+            tool_name: Some("read_file".into()),
+            path: Some(note_path.to_string_lossy().to_string()),
+            command: None,
+            query: None,
+            additions: None,
+            deletions: None,
+            raw_input: None,
+            subagent_meta: None,
+            swarm_meta: None,
+            parent_tool_use_id: None,
+        };
+        crate::chat::runtime::pipeline::upsert_tool_snapshot(&tid, &rid, &read_snap);
+        assert!(list_thread_action_ledger_by_id(&tid).is_empty());
+
+        // 2. First mutating action captures checkpoint BEFORE mutation and writes ledger with autonomy why.
+        let edit_snap_1 = crate::chat::normalize::ToolCallSnapshot {
+            id: "call_edit_1".into(),
+            kind: "edit".into(),
+            title: "Edit app.txt".into(),
+            status: "running".into(),
+            output: String::new(),
+            tool_name: Some("edit_file".into()),
+            path: Some(note_path.to_string_lossy().to_string()),
+            command: None,
+            query: None,
+            additions: None,
+            deletions: None,
+            raw_input: None,
+            subagent_meta: None,
+            swarm_meta: None,
+            parent_tool_use_id: None,
+        };
+        crate::chat::runtime::pipeline::upsert_tool_snapshot(&tid, &rid, &edit_snap_1);
+
+        // Simulate file edit on disk and a second mutating action in the same run.
+        fs::write(&note_path, "after-autonomous-edit\n").unwrap();
+        let edit_snap_2 = crate::chat::normalize::ToolCallSnapshot {
+            id: "call_edit_2".into(),
+            kind: "edit".into(),
+            title: "Edit app.txt again".into(),
+            status: "completed".into(),
+            output: "updated".into(),
+            tool_name: Some("write_file".into()),
+            path: Some(note_path.to_string_lossy().to_string()),
+            command: None,
+            query: None,
+            additions: Some(1),
+            deletions: Some(1),
+            raw_input: None,
+            subagent_meta: None,
+            swarm_meta: None,
+            parent_tool_use_id: None,
+        };
+        crate::chat::runtime::pipeline::upsert_tool_snapshot(&tid, &rid, &edit_snap_2);
+
+        let expected_ref = checkpoint_ref_name(&tid, &rid);
+        let stored_thread = {
+            let list = crate::persist::threads().lock().unwrap();
+            list.iter().find(|t| t["id"] == tid).cloned().unwrap()
+        };
+        assert_eq!(stored_thread["checkpointRef"], json!(expected_ref));
+        assert_eq!(stored_thread["runCheckpoints"][&rid], json!(expected_ref));
+        assert_eq!(rev_parse(dir.path(), "HEAD"), head_before);
+
+        let ledger = list_thread_action_ledger(&stored_thread);
+        assert_eq!(ledger.len(), 2);
+        assert_eq!(ledger[0].run_id, rid);
+        assert_eq!(ledger[0].checkpoint_ref.as_deref(), Some(expected_ref.as_str()));
+        assert_eq!(ledger[1].checkpoint_ref.as_deref(), Some(expected_ref.as_str()));
+        assert_eq!(ledger[0].why.deciding_layer, "thread_explicit_mode");
+        assert_eq!(ledger[0].why.deciding_label, "thread mode");
+        assert!(!ledger[0].why.reason.is_empty());
+        assert!(ledger[0].undoable);
+        assert!(!ledger[0].undone);
+
+        let recent_before = recent_autonomous_actions(20, true);
+        assert!(recent_before.iter().any(|e| e.id == ledger[0].id));
+
+        // 3. One-click Undo restores file contents back to pre-mutation checkpoint and marks undone.
+        let undo_res = undo_autonomous_action(&tid, Some(&ledger[0].id), None)
+            .expect("undo autonomous action succeeds");
+        assert_eq!(undo_res["restored"], json!(true));
+        assert_eq!(fs::read_to_string(&note_path).unwrap(), "before\n");
+        assert_eq!(rev_parse(dir.path(), "HEAD"), head_before);
+
+        let after_ledger = list_thread_action_ledger_by_id(&tid);
+        assert!(after_ledger.iter().all(|e| e.undone));
+        let recent_after = recent_autonomous_actions(20, true);
+        assert!(!recent_after.iter().any(|e| e.thread_id == tid));
+
+        crate::persist::threads()
+            .lock()
+            .unwrap()
+            .retain(|t| t["id"] != tid);
+    }
+
+    #[test]
+    fn irreversible_actions_still_ask_under_full_access_without_auto_ledger_entry() {
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let tid = format!("t-d2-ask-{suffix}");
+        let rid = format!("r-d2-ask-{suffix}");
+
+        {
+            let mut list = crate::persist::threads().lock().unwrap();
+            list.push(json!({
+                "id": tid,
+                "provider": "antigravity",
+                "mode": "fullAccess",
+                "modeSource": "user",
+                "status": "running",
+                "items": [],
+                "pendingApproval": Value::Null,
+            }));
+        }
+        {
+            let mut live = crate::chat::runtime::live_turns().lock().unwrap();
+            live.by_thread.insert(tid.clone(), rid.clone());
+            live.runs.insert(
+                rid.clone(),
+                crate::chat::runtime::TurnRun {
+                    revision: "rev".into(),
+                    events: Vec::new(),
+                    next_sequence: 0,
+                    assistant_id: "a1".into(),
+                    assistant_text: String::new(),
+                    child: None,
+                    stdin: None,
+                    closing: false,
+                    finished: false,
+                    started_at_ms: crate::chat::utils::now_ms(),
+                    finished_at_ms: None,
+                    routine_id: None,
+                    delivered_through: 0,
+                    file_baselines: std::collections::HashMap::new(),
+                },
+            );
+        }
+
+        // D2 irreversible/external command must still ask and never record an autonomous D1 ledger entry.
+        crate::chat::runtime::pipeline::project_approval_with_meta(
+            &tid,
+            &rid,
+            "req-d2-push",
+            true,
+            "bash",
+            "Push branch",
+            Some("git push origin feat/test --force"),
+            Some("git push origin feat/test --force"),
+            None,
+            Some("command"),
+            &json!({ "command": "git push origin feat/test --force" }),
+            &[],
+        );
+
+        let stored = {
+            let list = crate::persist::threads().lock().unwrap();
+            list.iter().find(|t| t["id"] == tid).cloned().unwrap()
+        };
+        assert_eq!(stored["status"], json!("waiting"));
+        assert_eq!(stored["pendingApproval"]["id"], json!("req-d2-push"));
+        assert!(list_thread_action_ledger(&stored).is_empty());
+
+        crate::chat::runtime::pipeline::clear_acp_approval_wire(&tid);
+        {
+            let mut live = crate::chat::runtime::live_turns().lock().unwrap();
+            live.runs.remove(&rid);
+            live.by_thread.remove(&tid);
+        }
+        crate::persist::threads()
+            .lock()
+            .unwrap()
+            .retain(|t| t["id"] != tid);
+    }
+
+    #[test]
+    fn undo_autonomous_action_supports_branch_revert_target() {
+        if skip_without_git("branch revert undo target") {
+            return;
+        }
+        let dir = TempDir::new("branch-revert-undo");
+        init_repo(dir.path());
+        commit_file(dir.path(), "notes.txt", "line1\n", "base");
+        commit_file(dir.path(), "notes.txt", "line1\nautonomous-line2\n", "autonomous commit");
+        let commit_oid = rev_parse(dir.path(), "HEAD");
+
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let tid = format!("t-revert-{suffix}");
+        let rid = format!("r-revert-{suffix}");
+        let res = crate::autonomy::AutonomyResolution {
+            requested_mode: "fullAccess".into(),
+            effective_mode: "fullAccess".into(),
+            mode_layer: crate::autonomy::AutonomyDecisionLayer::AgentDefaultMode,
+            provider_clamped: false,
+            provider_clamp_notice: None,
+            outcome: crate::autonomy::AutonomyOutcome::Allow,
+            deciding_layer: crate::autonomy::AutonomyDecisionLayer::AgentDefaultMode,
+            deciding_label: "agent mode".into(),
+            reason: "Allowed under effective fullAccess.".into(),
+        };
+
+        {
+            let mut list = crate::persist::threads().lock().unwrap();
+            list.push(json!({
+                "id": tid,
+                "provider": "antigravity",
+                "mode": "fullAccess",
+                "status": "idle",
+                "workingDirectory": dir.path().to_string_lossy().to_string(),
+                "items": [],
+            }));
+        }
+
+        let entry = record_autonomous_action(AutonomousActionRecordInput {
+            thread_id: &tid,
+            run_id: &rid,
+            item_id: Some("call_commit_1"),
+            tool_name: "bash",
+            title: Some("Commit feature slice"),
+            target_path: None,
+            command: Some("git commit -m 'autonomous commit'"),
+            resolution: &res,
+            checkpoint_ref: None,
+            undo_kind: Some("branch_revert"),
+            undo_target: Some(&commit_oid),
+            created_at_unix_ms: crate::chat::utils::now_ms(),
+        })
+        .expect("ledger entry recorded");
+
+        assert!(entry.undoable);
+        assert_eq!(entry.undo_kind.as_deref(), Some("branch_revert"));
+
+        let outcome = undo_autonomous_action(&tid, Some(&entry.id), None)
+            .expect("branch_revert undo succeeds");
+        assert_eq!(outcome["restored"], json!(true));
+        assert_eq!(
+            fs::read_to_string(dir.path().join("notes.txt")).unwrap(),
+            "line1\n"
+        );
+        let updated = list_thread_action_ledger_by_id(&tid);
+        assert!(updated[0].undone);
+
+        crate::persist::threads()
+            .lock()
+            .unwrap()
+            .retain(|t| t["id"] != tid);
     }
 }

@@ -13,8 +13,10 @@ use crate::agent_mind::memory::{
     sync_agent_instructions, update_memory_meta_at, write_agent_memory_at,
 };
 use crate::agent_mind::skills::{
-    capture_skill_from_chat_at, discover_available_skills_at, load_agent_skill_at,
-    remove_agent_skill_at, set_agent_skill_enabled_at, validate_linked_skill_ref,
+    agent_skills_dir, capture_skill_from_chat_at, discover_available_skills_at,
+    list_archived_skills_at, load_agent_skill_at, remove_agent_skill_at,
+    restore_archived_skill_at, rollback_skill_ledger_entry_at, run_agent_skill_curator_at,
+    set_agent_skill_enabled_at, set_skill_flags_at, validate_linked_skill_ref,
     write_agent_skill_at,
 };
 use crate::agent_mind::starters::{install_agent_starter_at, starter_summaries};
@@ -595,5 +597,308 @@ pub fn get_agent_learning_summary(request: Value) -> Result<Value, AgentMindErro
     let summary = get_agent_learning_summary_at(&agents_root(), agent_id, &bound_ws_ids)?;
     serde_json::to_value(summary).map_err(|_| {
         AgentMindError::new("agent_data_failed", "Could not serialize learning summary.")
+    })
+}
+
+#[tauri::command]
+pub fn get_agent_prompt_footprint(request: Value) -> Result<Value, AgentMindError> {
+    let req = request_body(&request);
+    let agent_id = req
+        .get("agentId")
+        .or_else(|| req.get("agent_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    require_known_agent(agent_id)?;
+    let fp = crate::agent_mind::memory::measure_agent_prompt_footprint_at(&agents_root(), agent_id)?;
+    serde_json::to_value(fp).map_err(|_| {
+        AgentMindError::new("agent_data_failed", "Could not serialize prompt footprint.")
+    })
+}
+
+#[tauri::command]
+pub fn list_agent_pending_writes(request: Value) -> Result<Value, AgentMindError> {
+    let req = request_body(&request);
+    let agent_id = req
+        .get("agentId")
+        .or_else(|| req.get("agent_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    require_known_agent(agent_id)?;
+    let status = req.get("status").and_then(Value::as_str);
+    let entries = crate::agent_mind::pending_writes::list_pending_writes_at(
+        &agents_root(),
+        agent_id,
+        status,
+    )?;
+    let pending_count = entries.iter().filter(|e| e.status == "pending").count();
+    Ok(json!({
+        "agentId": agent_id,
+        "entries": entries,
+        "pendingCount": pending_count,
+    }))
+}
+
+#[tauri::command]
+pub fn approve_agent_pending_write(request: Value) -> Result<Value, AgentMindError> {
+    let req = request_body(&request);
+    let agent_id = req
+        .get("agentId")
+        .or_else(|| req.get("agent_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    require_known_agent(agent_id)?;
+    let write_id = req
+        .get("writeId")
+        .or_else(|| req.get("write_id"))
+        .or_else(|| req.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let entry = crate::agent_mind::pending_writes::approve_pending_write_at(
+        &agents_root(),
+        agent_id,
+        write_id,
+    )?;
+    Ok(json!({ "ok": true, "entry": entry }))
+}
+
+#[tauri::command]
+pub fn reject_agent_pending_write(request: Value) -> Result<Value, AgentMindError> {
+    let req = request_body(&request);
+    let agent_id = req
+        .get("agentId")
+        .or_else(|| req.get("agent_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    require_known_agent(agent_id)?;
+    let write_id = req
+        .get("writeId")
+        .or_else(|| req.get("write_id"))
+        .or_else(|| req.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let entry = crate::agent_mind::pending_writes::reject_pending_write_at(
+        &agents_root(),
+        agent_id,
+        write_id,
+    )?;
+    Ok(json!({ "ok": true, "entry": entry }))
+}
+
+#[tauri::command]
+pub fn batch_review_agent_pending_writes(request: Value) -> Result<Value, AgentMindError> {
+    let req = request_body(&request);
+    let agent_id = req
+        .get("agentId")
+        .or_else(|| req.get("agent_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    require_known_agent(agent_id)?;
+    let approve = req.get("approve").and_then(Value::as_bool).unwrap_or(true);
+    let ids: Vec<String> = req
+        .get("ids")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    crate::agent_mind::pending_writes::batch_review_pending_writes_at(
+        &agents_root(),
+        agent_id,
+        &ids,
+        approve,
+    )
+}
+
+#[tauri::command]
+pub fn list_skill_ledger(request: Value) -> Result<Value, AgentMindError> {
+    let req = request_body(&request);
+    let agent_id = req
+        .get("agentId")
+        .or_else(|| req.get("agent_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    require_known_agent(agent_id)?;
+    let skill_id = req
+        .get("skillId")
+        .or_else(|| req.get("skill_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let limit = req
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|n| n.clamp(1, 200) as usize)
+        .unwrap_or(50);
+    let entries = kite_ctx::list_skill_ledger(&agent_skills_dir(&agents_root(), agent_id), skill_id, limit)
+        .map_err(|e| AgentMindError::new("agent_data_failed", &e.to_string()))?;
+    Ok(json!({
+        "agentId": agent_id,
+        "skillId": skill_id,
+        "entries": entries,
+    }))
+}
+
+#[tauri::command]
+pub fn diff_skill_ledger_entry(request: Value) -> Result<Value, AgentMindError> {
+    let req = request_body(&request);
+    let agent_id = req
+        .get("agentId")
+        .or_else(|| req.get("agent_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    require_known_agent(agent_id)?;
+    let entry_id = req
+        .get("entryId")
+        .or_else(|| req.get("entry_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let diff = kite_ctx::diff_ledger_entry(&agent_skills_dir(&agents_root(), agent_id), entry_id)
+        .map_err(|e| AgentMindError::new("agent_data_failed", &e.to_string()))?;
+    serde_json::to_value(diff)
+        .map_err(|_| AgentMindError::new("agent_data_failed", "Could not serialize skill diff."))
+}
+
+#[tauri::command]
+pub fn rollback_skill_ledger_entry(request: Value) -> Result<Value, AgentMindError> {
+    let req = request_body(&request);
+    let agent_id = req
+        .get("agentId")
+        .or_else(|| req.get("agent_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    require_known_agent(agent_id)?;
+    let entry_id = req
+        .get("entryId")
+        .or_else(|| req.get("entry_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let mode = match req
+        .get("mode")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("revert_entry_change")
+    {
+        "restore_entry_snapshot" | "snapshot" => kite_ctx::RollbackMode::RestoreEntrySnapshot,
+        _ => kite_ctx::RollbackMode::RevertEntryChange,
+    };
+    rollback_skill_ledger_entry_at(&agents_root(), agent_id, entry_id, mode, "user")
+}
+
+#[tauri::command]
+pub fn set_agent_skill_flags(request: Value) -> Result<Value, AgentMindError> {
+    let req = request_body(&request);
+    let agent_id = req
+        .get("agentId")
+        .or_else(|| req.get("agent_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    require_known_agent(agent_id)?;
+    let skill_id = req
+        .get("skillId")
+        .or_else(|| req.get("skill_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let locked = req.get("locked").and_then(Value::as_bool);
+    let pinned = req.get("pinned").and_then(Value::as_bool);
+    let always_inline = req
+        .get("alwaysInline")
+        .or_else(|| req.get("always_inline"))
+        .and_then(Value::as_bool);
+    let state = req.get("state").and_then(Value::as_str);
+    let skill = set_skill_flags_at(
+        &agents_root(),
+        agent_id,
+        skill_id,
+        locked,
+        pinned,
+        always_inline,
+        state,
+    )?;
+    Ok(json!({ "ok": true, "agentId": agent_id, "skill": skill }))
+}
+
+#[tauri::command]
+pub fn list_archived_skills(request: Value) -> Result<Value, AgentMindError> {
+    let req = request_body(&request);
+    let agent_id = req
+        .get("agentId")
+        .or_else(|| req.get("agent_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    require_known_agent(agent_id)?;
+    let skills = list_archived_skills_at(&agents_root(), agent_id)?;
+    Ok(json!({ "agentId": agent_id, "skills": skills }))
+}
+
+#[tauri::command]
+pub fn restore_archived_skill(request: Value) -> Result<Value, AgentMindError> {
+    let req = request_body(&request);
+    let agent_id = req
+        .get("agentId")
+        .or_else(|| req.get("agent_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    require_known_agent(agent_id)?;
+    let skill_id = req
+        .get("skillId")
+        .or_else(|| req.get("skill_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    restore_archived_skill_at(&agents_root(), agent_id, skill_id, "user")
+}
+
+#[tauri::command]
+pub fn scan_agent_skill_guard(request: Value) -> Result<Value, AgentMindError> {
+    let req = request_body(&request);
+    let skill_id = req
+        .get("skillId")
+        .or_else(|| req.get("skill_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("skill-draft")
+        .trim();
+    let content = req.get("content").and_then(Value::as_str).unwrap_or("");
+    let report = kite_ctx::scan_skill_source(skill_id, content);
+    serde_json::to_value(report).map_err(|_| {
+        AgentMindError::new("agent_data_failed", "Could not serialize skill guard report.")
+    })
+}
+
+#[tauri::command]
+pub fn run_agent_skill_curator(request: Value) -> Result<Value, AgentMindError> {
+    let req = request_body(&request);
+    let agent_id = req
+        .get("agentId")
+        .or_else(|| req.get("agent_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    require_known_agent(agent_id)?;
+    let dry_run = req
+        .get("dryRun")
+        .or_else(|| req.get("dry_run"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let force = req.get("force").and_then(Value::as_bool).unwrap_or(false);
+    let report = run_agent_skill_curator_at(&agents_root(), agent_id, dry_run, force)?;
+    serde_json::to_value(report).map_err(|_| {
+        AgentMindError::new("agent_data_failed", "Could not serialize curator report.")
     })
 }

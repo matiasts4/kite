@@ -168,7 +168,7 @@ function emitJsonLine(obj) {
   process.stdout.write(`${JSON.stringify(obj)}\n`);
 }
 
-function emitStepUpdate(step) {
+function emitStepUpdate(step, context = null) {
   if (step.textDelta !== undefined) {
     emitJsonLine({
       event: 'step_update',
@@ -198,6 +198,7 @@ function emitStepUpdate(step) {
       jsonrpc: '2.0',
       method: 'session/update',
       params: {
+        ...(context?.sessionId ? { sessionId: context.sessionId } : {}),
         update: {
           sessionUpdate: 'agent_message_chunk',
           content: { type: 'text', text: step.acpTextDelta },
@@ -304,7 +305,7 @@ async function runSteps(steps, context) {
     if (step.rawLine !== undefined) {
       process.stdout.write(`${step.rawLine}\n`);
     }
-    emitStepUpdate(step);
+    emitStepUpdate(step, context);
 
     if (step.exec) {
       await executeAndTrackCommand(step.exec, 'exec', context, currentStepIdx);
@@ -440,6 +441,7 @@ async function runAcpStdio(driver, scenario, args) {
       const context = {
         driver,
         prompt,
+        sessionId: sid,
         isChild: Boolean(process.env.KITE_ADDRESS && process.env.KITE_ADDRESS.startsWith('thread:')),
       };
       const rule = matchRule(scenario, context);

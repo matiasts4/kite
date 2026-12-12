@@ -301,18 +301,28 @@ export async function captureBrowserSurfaceScreenshot(
   });
 }
 
+export interface BrowserOcclusionCutoutRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  radius?: number;
+}
+
 export async function setBrowserGlobalOcclusion(
-  occluded: boolean
-): Promise<{ ok: boolean; occluded: boolean; affected: number }> {
+  occluded: boolean,
+  cutouts?: readonly BrowserOcclusionCutoutRect[],
+): Promise<{ ok: boolean; occluded: boolean; cutoutCount?: number; affected: number }> {
   if (!isTauriEnvironment()) {
-    return { ok: true, occluded, affected: 0 };
+    return { ok: true, occluded, cutoutCount: cutouts?.length ?? 0, affected: 0 };
   }
-  return invokeCommand<{ ok: boolean; occluded: boolean; affected: number }>(
+  return invokeCommand<{ ok: boolean; occluded: boolean; cutoutCount?: number; affected: number }>(
     'set_browser_global_occlusion',
     {
       supportedSchemaVersion: 1,
       occluded,
-    }
+      ...(cutouts !== undefined ? { cutouts } : {}),
+    },
   );
 }
 
@@ -417,6 +427,8 @@ export async function saveModelPricing(input: {
   cachedInputUsdPer1m: number;
   outputUsdPer1m: number;
   imageTokensPerShot: number;
+  cacheWrite5mUsdPer1m?: number;
+  cacheWrite1hUsdPer1m?: number;
 }): Promise<{
   ok: boolean;
   saved?: unknown;
@@ -424,4 +436,101 @@ export async function saveModelPricing(input: {
   error?: string;
 }> {
   return invokeCommand('save_model_pricing', input);
+}
+
+export type LoopGuardMode = 'off' | 'on';
+export type LoopGuardLevel = 'conservative' | 'default' | 'aggressive';
+export type EnvFactsMode = 'off' | 'envfacts' | 'on';
+export type ToolPruneMode = 'off' | 'propose' | 'auto';
+
+export interface CtxEconomyConfigValues {
+  enabled: boolean;
+  shadow: boolean;
+  loop_guard: LoopGuardMode;
+  loop_guard_level: LoopGuardLevel;
+  loop_guard_nudges: number;
+  env_facts: EnvFactsMode;
+  env_facts_propose_every: number;
+  env_facts_max_facts: number;
+  env_facts_max_tokens: number;
+  tool_prune: ToolPruneMode;
+  tool_prune_evidence: number;
+  tool_prune_min_sessions: number;
+  tool_prune_sessions: number;
+  tool_prune_quiet_minutes: number;
+  history_import: boolean;
+}
+
+export interface CtxEconomyFactSummary {
+  fact_id?: string;
+  layer?: string;
+  family?: string;
+  state?: string;
+  claim?: string;
+}
+
+export interface CtxEconomyConfigResponse {
+  ok: boolean;
+  error?: string;
+  repoKey?: string;
+  host?: string;
+  role?: string;
+  config?: CtxEconomyConfigValues;
+  facts?: CtxEconomyFactSummary[];
+  forgottenFacts?: CtxEconomyFactSummary[];
+  toolPrune?: {
+    summary?: {
+      tracked_tools?: number;
+      applied_count?: number;
+      kept_count?: number;
+      pending_count?: number;
+    };
+    appliedTools?: string[];
+  };
+  loopGuard?: {
+    nudges?: number;
+    aborts?: number;
+    shadow_events?: number;
+    resolved_samples?: number;
+    envelope?: number | null;
+  };
+}
+
+export interface SetCtxEconomyConfigRequest {
+  cwd?: string;
+  scope?: 'global' | 'repo';
+  host?: string;
+  role?: string;
+  updates?: {
+    enabled?: boolean;
+    shadow?: boolean;
+    loopGuard?: LoopGuardMode;
+    loopGuardLevel?: LoopGuardLevel;
+    loopGuardNudges?: number;
+    envFacts?: EnvFactsMode;
+    toolPrune?: ToolPruneMode;
+    toolPruneQuietMinutes?: number;
+  };
+  forgetFactIds?: string[];
+  unforgetFactIds?: string[];
+  restoreTools?: string[];
+  restoreAllTools?: boolean;
+  resetEnvelope?: boolean;
+}
+
+export async function getCtxEconomyConfig(request?: {
+  cwd?: string;
+  host?: string;
+  role?: string;
+}): Promise<CtxEconomyConfigResponse> {
+  return invokeCommand<CtxEconomyConfigResponse>('get_ctx_economy_config', request ?? {});
+}
+
+export async function setCtxEconomyConfig(
+  request: SetCtxEconomyConfigRequest
+): Promise<CtxEconomyConfigResponse> {
+  return invokeCommand<CtxEconomyConfigResponse>(
+    'set_ctx_economy_config',
+    request as Record<string, unknown>
+  );
 }

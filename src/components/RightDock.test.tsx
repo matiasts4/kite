@@ -854,7 +854,7 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
     expect(await screen.findByTestId('mock-files-view')).toBeInTheDocument();
   });
 
-  it('keeps dock smoothly closing instead of hard-unmounting on visible=false and interrupts cleanly when reopened', async () => {
+  it('keeps dock smoothly closing on same-thread visible=false and interrupts cleanly when reopened', async () => {
     vi.useFakeTimers();
     const prevInnerWidth = window.innerWidth;
     Object.defineProperty(window, 'innerWidth', { value: 1366, configurable: true, writable: true });
@@ -878,14 +878,14 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
       expect(aside).toHaveAttribute('data-dock-motion', 'open');
       expect(aside).toHaveStyle({ width: '540px' });
 
-      // Switching to a thread with a closed dock starts a smooth closing glide instead of instant unmount
+      // Toggling closed within the SAME thread starts a smooth closing glide instead of instant unmount
       rerender(
         <RightDock
           visible={false}
           onClose={vi.fn()}
           workspaceId="ws-smooth"
-          selectedThreadId="smooth-b"
-          scopeKey="thread:smooth-b"
+          selectedThreadId="smooth-a"
+          scopeKey="thread:smooth-a"
         />
       );
 
@@ -893,7 +893,7 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
       expect(closingAside).toHaveAttribute('data-dock-motion', 'closing');
       expect(closingAside).toHaveStyle({ width: '0px' });
 
-      // Interrupting mid-close by switching back to an open thread restores 'open' smoothly
+      // Interrupting mid-close by reopening within the same thread restores 'open' smoothly
       rerender(
         <RightDock
           visible={true}
@@ -906,20 +906,186 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
       expect(screen.getByTestId('app-browser-sidebar')).toHaveAttribute('data-dock-motion', 'open');
       expect(screen.getByTestId('app-browser-sidebar')).toHaveStyle({ width: '540px' });
 
-      // Completing a full close unmounts cleanly after the short close transition
+      // Completing a full same-thread close unmounts cleanly after the short close transition
       rerender(
         <RightDock
           visible={false}
           onClose={vi.fn()}
           workspaceId="ws-smooth"
-          selectedThreadId="smooth-b"
-          scopeKey="thread:smooth-b"
+          selectedThreadId="smooth-a"
+          scopeKey="thread:smooth-a"
         />
       );
       act(() => {
         vi.advanceTimersByTime(220);
       });
       expect(screen.queryByTestId('app-browser-sidebar')).toBeNull();
+    } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        value: prevInnerWidth,
+        configurable: true,
+        writable: true,
+      });
+      vi.useRealTimers();
+    }
+  });
+
+  it('snaps instantaneously on any conversation or mode switch without animation while preserving smooth toggles inside a thread', async () => {
+    vi.useFakeTimers();
+    const prevInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { value: 1366, configurable: true, writable: true });
+    try {
+      localStorage.clear();
+      const { resetDockScopeStoreForTest, setDockScopeWidth } = await import('./dock/dockScopeStore');
+      resetDockScopeStoreForTest();
+      setDockScopeWidth('thread:mode-a', 520, 1366);
+      setDockScopeWidth('code', 420, 1366);
+      setDockScopeWidth('thread:mode-b', 560, 1366);
+
+      // 1 & 2. Code (closed) -> Thread A (open, 520px) -> Thread B (closed) -> Thread A (open) -> Code (closed):
+      // every scope/thread change snaps directly without entering, closing, or width glide animations.
+      const first = render(
+        <RightDock
+          visible={false}
+          onClose={vi.fn()}
+          workspaceId="ws-mode"
+          selectedThreadId={null}
+          scopeKey="code"
+        />
+      );
+      first.rerender(
+        <RightDock
+          visible={true}
+          onClose={vi.fn()}
+          workspaceId="ws-mode"
+          selectedThreadId="mode-a"
+          scopeKey="thread:mode-a"
+        />
+      );
+      const threadOpenAside = screen.getByTestId('app-browser-sidebar');
+      expect(threadOpenAside).toHaveAttribute('data-dock-motion', 'open');
+      expect(threadOpenAside).toHaveStyle({ width: '520px' });
+      expect(threadOpenAside).not.toHaveClass('app-browser-sidebar--transitioning');
+      expect(threadOpenAside).not.toHaveClass('app-browser-sidebar--closing');
+      expect(threadOpenAside).not.toHaveClass('app-browser-sidebar--width-gliding');
+
+      // Thread A (open) -> Thread B (closed) hides immediately with NO closing animation
+      first.rerender(
+        <RightDock
+          visible={false}
+          onClose={vi.fn()}
+          workspaceId="ws-mode"
+          selectedThreadId="mode-b"
+          scopeKey="thread:mode-b"
+        />
+      );
+      expect(screen.queryByTestId('app-browser-sidebar')).toBeNull();
+
+      // Thread B (closed) -> Thread A (open) spawns immediately at full width with NO entering animation
+      first.rerender(
+        <RightDock
+          visible={true}
+          onClose={vi.fn()}
+          workspaceId="ws-mode"
+          selectedThreadId="mode-a"
+          scopeKey="thread:mode-a"
+        />
+      );
+      const respawnedAside = screen.getByTestId('app-browser-sidebar');
+      expect(respawnedAside).toHaveAttribute('data-dock-motion', 'open');
+      expect(respawnedAside).toHaveStyle({ width: '520px' });
+      expect(respawnedAside).not.toHaveClass('app-browser-sidebar--transitioning');
+      expect(respawnedAside).not.toHaveClass('app-browser-sidebar--closing');
+      expect(respawnedAside).not.toHaveClass('app-browser-sidebar--width-gliding');
+
+      // Thread A (open, 520px) -> Thread B (open, 560px) snaps width immediately with NO width glide
+      first.rerender(
+        <RightDock
+          visible={true}
+          onClose={vi.fn()}
+          workspaceId="ws-mode"
+          selectedThreadId="mode-b"
+          scopeKey="thread:mode-b"
+        />
+      );
+      const threadSwitchWidthAside = screen.getByTestId('app-browser-sidebar');
+      expect(threadSwitchWidthAside).toHaveAttribute('data-dock-motion', 'open');
+      expect(threadSwitchWidthAside).toHaveStyle({ width: '560px' });
+      expect(threadSwitchWidthAside).not.toHaveClass('app-browser-sidebar--width-gliding');
+      expect(threadSwitchWidthAside).not.toHaveClass('app-browser-sidebar--transitioning');
+
+      first.rerender(
+        <RightDock
+          visible={false}
+          onClose={vi.fn()}
+          workspaceId="ws-mode"
+          selectedThreadId={null}
+          scopeKey="code"
+        />
+      );
+      expect(screen.queryByTestId('app-browser-sidebar')).toBeNull();
+      first.unmount();
+
+      // 3. Code (open, 420px) -> Thread B (open, 560px) snaps width immediately with no width glide
+      const second = render(
+        <RightDock
+          visible={true}
+          onClose={vi.fn()}
+          workspaceId="ws-mode"
+          selectedThreadId={null}
+          scopeKey="code"
+        />
+      );
+      expect(screen.getByTestId('app-browser-sidebar')).toHaveStyle({ width: '420px' });
+
+      second.rerender(
+        <RightDock
+          visible={true}
+          onClose={vi.fn()}
+          workspaceId="ws-mode"
+          selectedThreadId="mode-b"
+          scopeKey="thread:mode-b"
+        />
+      );
+      const switchedAside = screen.getByTestId('app-browser-sidebar');
+      expect(switchedAside).toHaveAttribute('data-dock-motion', 'open');
+      expect(switchedAside).toHaveStyle({ width: '560px' });
+      expect(switchedAside).not.toHaveClass('app-browser-sidebar--width-gliding');
+      expect(switchedAside).not.toHaveClass('app-browser-sidebar--transitioning');
+      second.unmount();
+
+      // 4. Same-scope toggle (collapse/expand within Thread C) still animates smoothly
+      const third = render(
+        <RightDock
+          visible={false}
+          onClose={vi.fn()}
+          workspaceId="ws-mode"
+          selectedThreadId={null}
+          scopeKey="code"
+        />
+      );
+      third.rerender(
+        <RightDock
+          visible={false}
+          onClose={vi.fn()}
+          workspaceId="ws-mode"
+          selectedThreadId="mode-c"
+          scopeKey="thread:mode-c"
+        />
+      );
+      third.rerender(
+        <RightDock
+          visible={true}
+          onClose={vi.fn()}
+          workspaceId="ws-mode"
+          selectedThreadId="mode-c"
+          scopeKey="thread:mode-c"
+        />
+      );
+      const manualOpenAside = screen.getByTestId('app-browser-sidebar');
+      expect(manualOpenAside).toHaveAttribute('data-dock-motion', 'entering');
+      expect(manualOpenAside).toHaveClass('app-browser-sidebar--transitioning');
+      third.unmount();
     } finally {
       Object.defineProperty(window, 'innerWidth', {
         value: prevInnerWidth,
@@ -1318,7 +1484,7 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
       expect(aside).toHaveStyle({ width: '380px' });
       expect(aside).not.toHaveClass('app-browser-sidebar--width-gliding');
 
-      // Switching between threads with different stored widths DOES enable intentional width glide
+      // Switching between threads snaps width immediately without width-gliding animation
       rerender(
         <RightDock
           visible={true}
@@ -1329,6 +1495,11 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
         />
       );
       expect(screen.getByTestId('app-browser-sidebar')).toHaveStyle({ width: '360px' });
+      expect(screen.getByTestId('app-browser-sidebar')).not.toHaveClass('app-browser-sidebar--width-gliding');
+
+      // Double-clicking grip inside the same thread smoothly glides to the clamped default width (380px at 960px viewport)
+      fireEvent.doubleClick(screen.getByLabelText('Resize side panel'));
+      expect(screen.getByTestId('app-browser-sidebar')).toHaveStyle({ width: '380px' });
       expect(screen.getByTestId('app-browser-sidebar')).toHaveClass('app-browser-sidebar--width-gliding');
     } finally {
       document.documentElement.removeAttribute('data-window-state');
@@ -1376,6 +1547,19 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
       expect(dragStates).toEqual([true, false]);
       expect(aside).toHaveStyle({ width: '490px' });
       expect(aside).not.toHaveClass('app-browser-sidebar--width-gliding');
+
+      // Verify window blur mid-drag also cleans up drag passthrough safely.
+      const dragBoundsSpy = vi.fn();
+      window.addEventListener('kite:browser-drag-bounds', dragBoundsSpy);
+      try {
+        fireEvent.pointerDown(grip, { button: 0, clientX: 770, pointerId: 4 });
+        fireEvent.pointerMove(window, { clientX: 720 });
+        await waitFor(() => expect(dragBoundsSpy).toHaveBeenCalled());
+        fireEvent.blur(window);
+        expect(passthroughSpy).toHaveBeenLastCalledWith(false);
+      } finally {
+        window.removeEventListener('kite:browser-drag-bounds', dragBoundsSpy);
+      }
     } finally {
       window.removeEventListener('kite:browser-drag-state', onDragState);
       passthroughSpy.mockRestore();

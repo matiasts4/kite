@@ -1,0 +1,358 @@
+/* AgentEvolutionPanel — Compact multi-pass continuous evolution panel inside AgentControlPanel.
+   Follows AGENTS.md §1-§2 (4-tier radii, 3-tier control heights, theme tokens only). */
+
+.agent-evolution-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  min-width: 0;
+}
+
+.agent-evolution-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--card-radius);
+  border: 1px solid var(--glass-card-border, var(--vl-stroke));
+  background: var(--glass-elevated-bg, var(--block-fill));
+  min-width: 0;
+}
+
+.agent-evolution-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.agent-evolution-card__eyebrow {
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.agent-evolution-card__title {
+  margin: 0;
+  font-size: var(--text-row);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.agent-evolution-textarea,
+.agent-evolution-input {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--vl-stroke);
+  background: var(--glass-nested-bg, var(--pane));
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--text-meta);
+  padding: 8px 10px;
+}
+
+.agent-evolution-input {
+  height: var(--vl-control-md);
+  padding: 0 10px;
+}
+
+.agent-evolution-textarea:focus,
+.agent-evolution-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.agent-evolution-passes-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.agent-evolution-passes-label {
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+  font-weight: var(--weight-medium);
+}
+
+.agent-evolution-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--vl-stroke);
+  background: var(--glass-nested-bg, var(--pane));
+}
+
+.agent-evolution-segmented__btn {
+  height: var(--vl-control-sm);
+  min-width: 32px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--vl-radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-ink) var(--ease-ink),
+    color var(--duration-ink) var(--ease-ink),
+    border-color var(--duration-ink) var(--ease-ink);
+}
+
+.agent-evolution-segmented__btn:hover {
+  color: var(--text-primary);
+}
+
+.agent-evolution-segmented__btn--active {
+  background: var(--glass-elevated-bg, var(--selected-fill));
+  border-color: var(--glass-border, var(--vl-stroke));
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+}
+
+.agent-evolution-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.agent-evolution-btn-md {
+  height: var(--vl-control-md);
+  border-radius: var(--control-radius);
+  padding: 0 12px;
+  font-size: var(--text-meta);
+  font-weight: var(--weight-semibold);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.agent-evolution-btn-sm {
+  height: var(--control-row);
+  border-radius: var(--control-radius);
+  padding: 0 10px;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.agent-evolution-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--pill-radius);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.agent-evolution-pill--running {
+  background: color-mix(in srgb, var(--status-running) 16%, transparent);
+  color: var(--status-running);
+}
+
+.agent-evolution-pill--warn {
+  background: color-mix(in srgb, var(--warning) 16%, transparent);
+  color: var(--warning-text);
+}
+
+.agent-evolution-pill--failed {
+  background: color-mix(in srgb, var(--status-failed) 16%, transparent);
+  color: var(--status-failed);
+}
+
+.agent-evolution-pill--accent {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
+.agent-evolution-phases {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.agent-evolution-phase {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--vl-control-sm);
+  padding: 0 8px;
+  border-radius: var(--vl-radius-sm);
+  border: 1px solid var(--vl-stroke);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+}
+
+.agent-evolution-phase--active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+}
+
+.agent-evolution-phase--done {
+  border-color: color-mix(in srgb, var(--status-running) 35%, transparent);
+  color: var(--status-running);
+}
+
+.agent-evolution-scopes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.agent-evolution-scope-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--vl-control-sm);
+  padding: 0 8px;
+  border-radius: var(--pill-radius);
+  border: 1px solid var(--vl-stroke);
+  background: var(--glass-nested-bg, var(--pane));
+  color: var(--text-primary);
+  font-size: var(--text-caption);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-evolution-scope-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--vl-stroke);
+  background: var(--glass-nested-bg, var(--pane));
+}
+
+.agent-evolution-slice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.agent-evolution-slice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--vl-stroke);
+  background: var(--glass-nested-bg, var(--pane));
+  min-width: 0;
+}
+
+.agent-evolution-slice__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.agent-evolution-slice__title {
+  margin: 0;
+  font-size: var(--text-meta);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.agent-evolution-slice__summary {
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.agent-evolution-history {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agent-evolution-history__list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 8px;
+  border-left: 2px solid var(--vl-stroke);
+}
+
+.agent-evolution-history__item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+}
+
+.agent-evolution-history__item strong {
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+}
+
+.agent-evolution-history__findings {
+  margin: 0;
+  padding-left: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.agent-evolution-alert {
+  border-radius: var(--control-radius);
+  padding: 8px 10px;
+  font-size: var(--text-caption);
+  background: color-mix(in srgb, var(--status-failed) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--status-failed) 30%, transparent);
+  color: var(--text-primary);
+}
+
+.agent-evolution-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px;
+  border-radius: var(--control-radius);
+  border: 1px dashed var(--vl-stroke);
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+}
+
+.agent-evolution-empty strong {
+  color: var(--text-primary);
+  font-size: var(--text-meta);
+}
+
+.agent-evolution-footer-link {
+  display: flex;
+  justify-content: flex-end;
+}

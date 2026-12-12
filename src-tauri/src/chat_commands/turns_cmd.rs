@@ -342,6 +342,7 @@ pub fn respond_chat_approval(request: Option<Value>) -> Value {
 
     let parsed = crate::chat::approval::parse_decision(decision);
     if parsed == Some(crate::chat::ApprovalDecision::DenyAndStop) || decision == "denyAndStop" {
+        crate::chat::runtime::pipeline::clear_thread_risky_commands_approval(thread_id);
         crate::chat::cancel_host_approvals_for_thread(thread_id);
         cancel_turn(thread_id);
     }
@@ -893,5 +894,459 @@ pub(crate) fn get_agent_voice_context_at(root: &Path, request: Option<Value>) ->
 pub fn get_agent_voice_context(request: Option<Value>) -> Result<Value, String> {
     let root = crate::agent_mind::agents_root();
     get_agent_voice_context_at(&root, request)
+}
+
+pub fn pin_thread_item(request: Option<Value>) -> Value {
+    let req = body(&request);
+    let Some(thread_id) = req
+        .and_then(|r| r.get("threadId").or_else(|| r.get("thread_id")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    else {
+        return json!({ "ok": false, "error": "threadId is required" });
+    };
+    let Some(item_id) = req
+        .and_then(|r| r.get("itemId").or_else(|| r.get("item_id")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    else {
+        return json!({ "ok": false, "error": "itemId is required" });
+    };
+    let Some(pinned) = req.and_then(|r| r.get("pinned")).and_then(Value::as_bool) else {
+        return json!({ "ok": false, "error": "pinned boolean is required" });
+    };
+
+    crate::persist::hydrate_thread(&thread_id);
+    let mut found_thread = false;
+    let mut found_item = false;
+    {
+        let mut all = threads().lock().unwrap();
+        if let Some(thread) = all
+            .iter_mut()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id.as_str()))
+        {
+            found_thread = true;
+            if let Some(items) = thread.get_mut("items").and_then(Value::as_array_mut) {
+                if let Some(item) = items
+                    .iter_mut()
+                    .find(|it| it.get("id").and_then(Value::as_str) == Some(item_id.as_str()))
+                {
+                    item["pinned"] = json!(pinned);
+                    found_item = true;
+                }
+            }
+            if found_item {
+                touch(thread);
+            }
+        }
+    }
+
+    if !found_thread {
+        return json!({ "ok": false, "error": format!("Thread not found: {thread_id}") });
+    }
+    if !found_item {
+        return json!({ "ok": false, "error": format!("Item not found: {item_id}") });
+    }
+
+    persist();
+    json!({
+        "ok": true,
+        "threadId": thread_id,
+        "itemId": item_id,
+        "pinned": pinned,
+    })
+}
+
+fn build_side_question_context_digest(items: &[Value], max_items: usize, max_chars: usize) -> (String, usize) {
+    let eligible: Vec<&Value> = items
+        .iter()
+        .filter(|it| {
+            let streaming = it.get("streaming").and_then(Value::as_bool).unwrap_or(false);
+            let text = it.get("text").and_then(Value::as_str).unwrap_or("");
+            !streaming && !text.trim().is_empty()
+        })
+        .collect();
+    let start = eligible.len().saturating_sub(max_items);
+    let tail = &eligible[start..];
+    let mut lines: Vec<String> = Vec::with_capacity(tail.len());
+    for item in tail {
+        let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
+        let text = item.get("text").and_then(Value::as_str).unwrap_or("");
+        match kind {
+            "user" => {
+                if is_internal_dispatch_item(item) {
+                    continue;
+                }
+                let clipped = clip_voice_chars(text, 300);
+                if !clipped.is_empty() {
+                    lines.push(format!("[User]: {clipped}"));
+                }
+            }
+            "assistant" => {
+                let clipped = clip_voice_chars(text, 400);
+                if !clipped.is_empty() {
+                    lines.push(format!("[Assistant]: {clipped}"));
+                }
+            }
+            "tool" => {
+                let tool_name = item
+                    .get("toolName")
+                    .or_else(|| item.get("title"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("tool");
+                let status = item
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("completed");
+                let first_line = text
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("");
+                let clipped = clip_voice_chars(first_line, 180);
+                if clipped.is_empty() {
+                    lines.push(format!("[Tool {tool_name} ({status})]"));
+                } else {
+                    lines.push(format!("[Tool {tool_name} ({status})]: {clipped}"));
+                }
+            }
+            _ => {}
+        }
+    }
+    let count = lines.len();
+    let digest = clip_voice_chars(&lines.join("\n"), max_chars);
+    (digest, count)
+}
+
+pub fn ask_thread_side_question(request: Option<Value>) -> Value {
+    let req = body(&request);
+    let Some(thread_id) = req
+        .and_then(|r| r.get("threadId").or_else(|| r.get("thread_id")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    else {
+        return json!({ "ok": false, "error": "threadId is required" });
+    };
+    let Some(question) = req
+        .and_then(|r| r.get("question").or_else(|| r.get("prompt")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    else {
+        return json!({ "ok": false, "error": "question is required" });
+    };
+
+    crate::persist::hydrate_thread(&thread_id);
+
+    let main_snapshot = {
+        let all = threads().lock().unwrap();
+        all.iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id.as_str()))
+            .map(|t| {
+                let profile_id = t
+                    .get("profileId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let provider = t
+                    .get("provider")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("antigravity")
+                    .to_string();
+                let model = t
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let workspace_id = t
+                    .get("workspaceId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let working_dir = t
+                    .get("worktreePath")
+                    .or_else(|| t.get("workingDirectory"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let items = t
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                (profile_id, provider, model, workspace_id, working_dir, items)
+            })
+    };
+
+    let Some((profile_id, provider, model, workspace_id, working_dir, items)) = main_snapshot else {
+        return json!({ "ok": false, "error": format!("Thread not found: {thread_id}") });
+    };
+
+    let (digest, digest_count) = build_side_question_context_digest(&items, 12, 4_000);
+    let side_prompt = format!(
+        "[Side Question (/btw) — Read-Only Ephemeral Query]\n\
+         Answer the question concisely using the parent thread context digest below and read-only inspection only. Do not modify files, do not mutate parent thread state, and do not delegate subtasks.\n\n\
+         [Parent Thread Context Digest ({digest_count} recent items)]\n\
+         {}\n\n\
+         [Side Question]\n\
+         {question}",
+        if digest.is_empty() {
+            "(no prior items)"
+        } else {
+            &digest
+        }
+    );
+
+    let side_thread_id = Uuid::new_v4().to_string();
+    let side_title = format!("Side question: {}", clip_voice_chars(&question, 48));
+    let mut side = crate::chat::threads::blank_thread(
+        &side_thread_id,
+        profile_id.as_deref(),
+        &side_title,
+        &provider,
+        workspace_id.as_deref(),
+    );
+    side["mode"] = json!("readOnly");
+    side["plan"] = json!(false);
+    side["sideChat"] = json!(true);
+    side["ephemeral"] = json!(true);
+    side["parentThreadId"] = json!(thread_id);
+    side["providerSessionId"] = Value::Null;
+    if let Some(ref m) = model {
+        side["model"] = json!(m);
+    }
+    if let Some(ref dir) = working_dir {
+        side["workingDirectory"] = json!(dir);
+    }
+    {
+        let mut all = threads().lock().unwrap();
+        all.push(side);
+    }
+
+    let started = start_turn_with_display_prompt_and_user_id(
+        &side_thread_id,
+        profile_id.as_deref(),
+        &side_prompt,
+        Some(&question),
+        Vec::new(),
+        None,
+        None,
+        None,
+    );
+    let run_id = started
+        .get("runId")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if run_id.is_empty() {
+        return json!({ "ok": false, "error": "Failed to launch ephemeral side question run" });
+    }
+
+    let wait_ms = req
+        .and_then(|r| r.get("waitMs").or_else(|| r.get("wait_ms")))
+        .and_then(Value::as_u64)
+        .map(|ms| ms.min(90_000))
+        .unwrap_or(if cfg!(test) { 0 } else { 45_000 });
+    let mut settled = false;
+    if wait_ms > 0 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(wait_ms);
+        if let Ok(mut live) = live_turns().lock() {
+            loop {
+                if live.runs.get(&run_id).is_none_or(|run| run.finished) {
+                    settled = true;
+                    break;
+                }
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                let remaining = deadline.saturating_duration_since(now);
+                let Ok((guard, wait_res)) =
+                    crate::chat::runtime::live_cv().wait_timeout(live, remaining)
+                else {
+                    break;
+                };
+                live = guard;
+                if wait_res.timed_out() && std::time::Instant::now() >= deadline {
+                    settled = live.runs.get(&run_id).is_none_or(|run| run.finished);
+                    break;
+                }
+            }
+        }
+    }
+
+    let answer = {
+        let text = crate::chat::subagents::extract_final_assistant_text(&side_thread_id);
+        if !text.trim().is_empty() {
+            text
+        } else {
+            let all = threads().lock().unwrap();
+            all.iter()
+                .find(|t| t.get("id").and_then(Value::as_str) == Some(side_thread_id.as_str()))
+                .and_then(|t| t.pointer("/turnFailure/message").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_default()
+        }
+    };
+
+    if settled && !cfg!(test) {
+        let mut archived = false;
+        if let Ok(mut all) = threads().lock() {
+            if let Some(t) = all
+                .iter_mut()
+                .find(|t| t.get("id").and_then(Value::as_str) == Some(side_thread_id.as_str()))
+            {
+                t["archivedAtUnixMs"] = json!(now_ms());
+                touch(t);
+                archived = true;
+            }
+        }
+        if archived {
+            persist();
+        }
+    }
+
+    json!({
+        "ok": true,
+        "threadId": thread_id,
+        "sideThreadId": side_thread_id,
+        "runId": run_id,
+        "question": question,
+        "ephemeral": true,
+        "mode": "readOnly",
+        "answer": answer,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat::threads::blank_thread;
+
+    #[test]
+    fn pin_thread_item_toggles_item_pinned_state_and_persists() {
+        let tid = format!("pin-item-{}", Uuid::new_v4().simple());
+        let mut thread = blank_thread(&tid, None, "Pin Test", "claude", None);
+        thread["items"] = json!([
+            chat_item("item-1", "user", "First message", false),
+            chat_item("item-2", "assistant", "Second message", false),
+        ]);
+        {
+            threads().lock().unwrap().push(thread);
+        }
+
+        let missing = pin_thread_item(Some(json!({
+            "threadId": tid,
+            "itemId": "missing-id",
+            "pinned": true,
+        })));
+        assert_eq!(missing["ok"], json!(false));
+
+        let res = pin_thread_item(Some(json!({
+            "request": {
+                "threadId": tid,
+                "itemId": "item-2",
+                "pinned": true,
+            }
+        })));
+        assert_eq!(res["ok"], json!(true));
+        assert_eq!(res["threadId"], json!(tid));
+        assert_eq!(res["itemId"], json!("item-2"));
+        assert_eq!(res["pinned"], json!(true));
+
+        let pinned_val = {
+            let all = threads().lock().unwrap();
+            let t = all.iter().find(|t| t["id"] == tid).unwrap();
+            t["items"][1]["pinned"].clone()
+        };
+        assert_eq!(pinned_val, json!(true));
+
+        let unpin = pin_thread_item(Some(json!({
+            "threadId": tid,
+            "itemId": "item-2",
+            "pinned": false,
+        })));
+        assert_eq!(unpin["ok"], json!(true));
+        assert_eq!(unpin["pinned"], json!(false));
+
+        threads().lock().unwrap().retain(|t| t["id"] != tid);
+    }
+
+    #[test]
+    fn ask_thread_side_question_creates_readonly_ephemeral_side_query_without_mutating_main_thread() {
+        let tid = format!("btw-main-{}", Uuid::new_v4().simple());
+        let mut main = blank_thread(&tid, None, "Main Thread", "claude", None);
+        main["providerSessionId"] = json!("main-provider-sess-xyz");
+        let mut main_items = Vec::new();
+        for idx in 0..16 {
+            main_items.push(chat_item(
+                &format!("m-{idx}"),
+                if idx % 2 == 0 { "user" } else { "assistant" },
+                &format!("Main turn message {idx}"),
+                false,
+            ));
+        }
+        main["items"] = Value::Array(main_items);
+        let original_rev = main["revision"].clone();
+        let original_items = main["items"].clone();
+        {
+            threads().lock().unwrap().push(main);
+        }
+
+        let res = ask_thread_side_question(Some(json!({
+            "request": {
+                "threadId": tid,
+                "question": "What did turn 15 conclude?",
+            }
+        })));
+        assert_eq!(res["ok"], json!(true));
+        assert_eq!(res["threadId"], json!(tid));
+        assert_eq!(res["ephemeral"], json!(true));
+        let side_tid = res["sideThreadId"].as_str().unwrap().to_string();
+        let run_id = res["runId"].as_str().unwrap().to_string();
+        assert!(!side_tid.is_empty());
+        assert_ne!(side_tid, tid);
+        assert!(!run_id.is_empty());
+
+        // Main thread items, providerSessionId, and revision must remain completely untouched
+        {
+            let all = threads().lock().unwrap();
+            let main_after = all.iter().find(|t| t["id"] == tid).unwrap();
+            assert_eq!(main_after["revision"], original_rev);
+            assert_eq!(main_after["providerSessionId"], json!("main-provider-sess-xyz"));
+            assert_eq!(main_after["items"], original_items);
+
+            let side = all.iter().find(|t| t["id"] == side_tid).unwrap();
+            assert_eq!(side["sideChat"], json!(true));
+            assert_eq!(side["ephemeral"], json!(true));
+            assert_eq!(side["mode"], json!("readOnly"));
+            assert_eq!(side["parentThreadId"], json!(tid));
+            assert_eq!(side["providerSessionId"], Value::Null);
+        }
+
+        if let Ok(mut live) = live_turns().lock() {
+            live.runs.remove(&run_id);
+            live.by_thread.remove(&side_tid);
+        }
+        threads()
+            .lock()
+            .unwrap()
+            .retain(|t| t["id"] != tid && t["id"] != side_tid);
+    }
 }
 

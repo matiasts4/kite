@@ -633,7 +633,14 @@ describe('AgentChatSurface chrome hygiene (S6)', () => {
     expect(screen.queryByText('Thread Autonomy')).not.toBeInTheDocument();
     const autoBtn = screen.getByRole('button', { name: /^Auto$/i });
     expect(autoBtn).toBeInTheDocument();
-    expect(autoBtn.closest('.agent-rail__trailing')).not.toBeNull();
+    expect(autoBtn.closest('.agent-chat-header__auto-slot')).not.toBeNull();
+
+    fireEvent.click(screen.getByTestId('agent-chat-more-btn'));
+    const moreMenu = screen.getByTestId('agent-chat-more-menu');
+    expect(within(moreMenu).getByTestId('agent-chat-more-auto')).toHaveTextContent('Auto');
+    expect(within(moreMenu).getByTestId('agent-chat-more-archived')).toHaveTextContent(
+      'Archived chats'
+    );
   });
 
   it('mounts AgentReflectionCard in transcript, resets dismissal across threads, and opens thread via header action', async () => {
@@ -703,8 +710,9 @@ describe('AgentChatSurface chrome hygiene (S6)', () => {
       expect(screen.getByRole('region', { name: 'Memory reflection suggestion' })).toBeInTheDocument();
       expect(screen.getByText('Pre-push cargo check rule')).toBeInTheDocument();
 
-      const openThreadBtn = screen.getByRole('button', { name: 'Open in Thread' });
-      expect(openThreadBtn).toHaveClass('agent-chat-open-thread-btn');
+      fireEvent.click(screen.getByTestId('agent-chat-more-btn'));
+      const openThreadBtn = screen.getByRole('menuitem', { name: 'Open in Thread' });
+      expect(openThreadBtn).toHaveClass('agent-chat-more__item');
       expect(openThreadBtn).not.toHaveClass('chrome-button');
 
       const fsSpecifier = ['node', 'fs'].join(':');
@@ -715,9 +723,10 @@ describe('AgentChatSurface chrome hygiene (S6)', () => {
         'src/components/views/agents/agent-surface.css',
         'utf8'
       );
-      expect(surfaceCss).toMatch(/\.agent-rail__trailing\s*\{[^}]*display:\s*inline-flex/s);
-      expect(surfaceCss).toMatch(/\.agent-chat-open-thread-btn[^{]*\{[^}]*white-space:\s*nowrap/s);
-      expect(surfaceCss).toMatch(/\.agent-chat-open-thread-btn[^{]*\{[^}]*width:\s*auto/s);
+      expect(surfaceCss).toMatch(/\.agent-pane__header--unified[\s\S]*?height:\s*44px/s);
+      expect(surfaceCss).toMatch(
+        /\.agent-chat-switcher__popover\s*\{[^}]*border-radius:\s*var\(--card-radius\)/s
+      );
       expect(surfaceCss).toMatch(
         /\.pane\.agent-pane[^{]*\{[^}]*backdrop-filter:\s*none/s
       );
@@ -1177,12 +1186,35 @@ describe('AgentChatSurface inline proactive briefing', () => {
       ),
     );
 
-    // Collapsed by default when inspectorVisible && !isDraft
+    // Hidden completely when Inbox (inspectorVisible) is open to eliminate duplicate surface noise
+    await waitFor(() => {
+      expect(vi.mocked(ipc.invokeCommand)).toHaveBeenCalledWith('list_agent_suggestions', expect.anything());
+    });
+    expect(screen.queryByTestId('agent-proactive-briefing')).not.toBeInTheDocument();
+
+    // Collapsed by default when inspector is closed on an active non-draft thread
+    rerender(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(
+          AgentChatSurface,
+          makeProps({
+            activeThread: t1,
+            tabs: [{ id: t1.id, title: t1.title }],
+            selectedId: t1.id,
+            isDraft: false,
+            inspectorVisible: false,
+            onSendInitial,
+          }),
+        ),
+      ),
+    );
     const toggle = await screen.findByTestId('agent-proactive-briefing-toggle');
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(toggle).toHaveTextContent('1 needs you · 2 proposals');
 
-    // Expanded by default in draft state
+    // Expanded by default in draft state when inspector is closed
     rerender(
       createElement(
         MotionProvider,
@@ -1191,7 +1223,7 @@ describe('AgentChatSurface inline proactive briefing', () => {
           AgentChatSurface,
           makeProps({
             isDraft: true,
-            inspectorVisible: true,
+            inspectorVisible: false,
             onSendInitial,
           }),
         ),
@@ -1805,9 +1837,10 @@ describe('AgentChatSurface Voice Mode Parity & Bidirectional Sync (S1, S3, T8)',
     expect(screen.getAllByText('Nuevo turno por voz')).toHaveLength(1);
   });
 
-  it('renders green unread dot on unselected unread agent tabs and hides it on the selected tab or running/waiting tabs', () => {
+  it('renders green unread dot on unselected unread manual chats and inside switcher popover (S2)', () => {
     const tSelected = createAgentThread('agent-tab-sel', 'Selected Chat');
-    const tUnread = createAgentThread('agent-tab-unread', 'Routine: Roadmap Pulse');
+    const tUnreadManual = createAgentThread('agent-tab-unread-manual', 'Direct Followup');
+    const tUnreadRoutine = createAgentThread('agent-tab-unread', 'Routine: Roadmap Pulse');
     const tRunning = createAgentThread('agent-tab-run', 'Running Tab');
 
     render(
@@ -1823,7 +1856,8 @@ describe('AgentChatSurface Voice Mode Parity & Bidirectional Sync (S1, S3, T8)',
           activeThread: tSelected,
           tabs: [
             { id: tSelected.id, title: tSelected.title, unread: true },
-            { id: tUnread.id, title: tUnread.title, unread: true, routineId: 'r-1' },
+            { id: tUnreadManual.id, title: tUnreadManual.title, unread: true },
+            { id: tUnreadRoutine.id, title: tUnreadRoutine.title, unread: true, routineId: 'r-1' },
             { id: tRunning.id, title: tRunning.title, unread: true, running: true, status: 'running' },
           ],
           selectedId: tSelected.id,
@@ -1855,12 +1889,26 @@ describe('AgentChatSurface Voice Mode Parity & Bidirectional Sync (S1, S3, T8)',
       ),
     );
 
-    expect(screen.queryByTestId(`agent-tab-unread-dot-${tSelected.id}`)).toBeNull();
-    expect(screen.getByTestId(`agent-tab-unread-dot-${tUnread.id}`)).toBeInTheDocument();
-    expect(screen.queryByTestId(`agent-tab-unread-dot-${tRunning.id}`)).toBeNull();
+    expect(screen.getByTestId('agent-switcher-has-unread')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('agent-chat-switcher-trigger'));
+    const popover = screen.getByTestId('agent-chat-switcher-popover');
+
+    expect(within(popover).queryByTestId(`agent-tab-unread-dot-${tSelected.id}`)).toBeNull();
+    expect(within(popover).getByTestId(`agent-tab-unread-dot-${tUnreadManual.id}`)).toBeInTheDocument();
+    expect(within(popover).queryByTestId(`agent-tab-unread-dot-${tRunning.id}`)).toBeNull();
+
+    // Routine run stays collapsed until disclosed
+    const routinesToggle = within(popover).getByTestId('agent-chat-switcher-routines-toggle');
+    expect(routinesToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(within(popover).queryByTestId(`agent-tab-unread-dot-${tUnreadRoutine.id}`)).toBeNull();
+
+    fireEvent.click(routinesToggle);
+    expect(routinesToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(within(popover).getByTestId(`agent-tab-unread-dot-${tUnreadRoutine.id}`)).toBeInTheDocument();
   });
 
-  it('switches rail statuses, routine notice, and draft hero live between en and es', () => {
+  it('switches switcher statuses, overflow actions, routine notice, and draft hero live between en and es', () => {
     const tUnread = {
       ...createAgentThread('agent-tab-unread-i18n', 'Routine Pulse'),
       items: [],
@@ -1883,13 +1931,18 @@ describe('AgentChatSurface Voice Mode Parity & Bidirectional Sync (S1, S3, T8)',
     );
 
     expect(screen.getByText('What should we build?')).toBeInTheDocument();
-    expect(screen.getByText('New reply')).toBeInTheDocument();
     expect(
       screen.getByText(
         'This chat was created by a routine. Review it here; start a new chat to reply.'
       )
     ).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Open in Thread' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('agent-chat-switcher-trigger'));
+    fireEvent.click(screen.getByTestId('agent-chat-switcher-routines-toggle'));
+    expect(screen.getByText('New reply')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('agent-chat-more-btn'));
+    expect(screen.getByRole('menuitem', { name: 'Open in Thread' })).toBeInTheDocument();
 
     act(() => {
       setAppLocale('es');
@@ -1902,12 +1955,320 @@ describe('AgentChatSurface Voice Mode Parity & Bidirectional Sync (S1, S3, T8)',
         'Este chat fue creado por una rutina. Revísalo aquí; inicia un nuevo chat para responder.'
       )
     ).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Abrir en Hilo' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Abrir en Hilo' })).toBeInTheDocument();
 
     act(() => {
       setAppLocale('en');
     });
 
     expect(screen.getByText('What should we build?')).toBeInTheDocument();
+  });
+});
+
+describe('Option A AgentChatSwitcher & Unified Header (S2)', () => {
+  beforeEach(() => {
+    resetAppLocaleForTests('en');
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetAppLocaleForTests();
+  });
+
+  it('separates manual chats from routine runs, supports search (>4), inline rename, archive, footer actions, and unified header chrome', () => {
+    const onSelect = vi.fn();
+    const onNew = vi.fn();
+    const onRename = vi.fn();
+    const onArchive = vi.fn();
+    const onOpenArchived = vi.fn();
+    const onToggleInspector = vi.fn();
+    const onToggleEdit = vi.fn();
+    const tActive = createAgentThread('manual-1', 'Architecture Sync');
+
+    const baseProps = {
+      agentId: 'agent-1',
+      agentName: 'Architect',
+      engineLabel: 'Antigravity',
+      workspaceId: 'ws-1',
+      workspaceName: 'Workspace',
+      workspaces: [{ id: 'ws-1', name: 'Workspace' }],
+      activeThread: tActive,
+      tabs: [
+        { id: 'manual-1', title: 'Architecture Sync' },
+        { id: 'manual-2', title: 'Security Audit', unread: true },
+        { id: 'manual-3', title: 'Memory Schema' },
+        { id: 'routine-1', title: 'Nightly Check', routineId: 'r-1' },
+        { id: 'routine-2', title: 'Morning Digest', routineId: 'r-2' },
+      ],
+      selectedId: 'manual-1',
+      isDraft: false,
+      running: false,
+      prompt: '',
+      attachments: [],
+      totalTokens: 0,
+      dynamicModels: [],
+      onNew,
+      onSelect,
+      onRename,
+      onArchive,
+      onOpenArchived,
+      onChangePrompt: vi.fn(),
+      onSend: vi.fn(),
+      onStop: vi.fn(),
+      onPickAttachments: vi.fn(),
+      onStageFiles: vi.fn(),
+      onStagePaths: vi.fn(),
+      onRemoveAttachment: vi.fn(),
+      onUpdateConfig: vi.fn(),
+      unifiedHeader: {
+        inspectorVisible: false,
+        needsYouCount: 2,
+        sensitiveApprovalCount: 0,
+        sensitiveModules: [],
+        pendingSuggestionsCount: 1,
+        currentRunningCount: 0,
+        onToggleInspector,
+        onToggleEdit,
+      },
+    };
+
+    const { rerender } = render(
+      createElement(MotionProvider, null, createElement(AgentChatSurface, baseProps)),
+    );
+
+    // Unified single header renders identity + switcher + Inbox badge + Configure, and hides 0 working pill
+    expect(screen.getByRole('heading', { name: 'Architect' })).toBeInTheDocument();
+    expect(screen.queryByText(/0 working/i)).not.toBeInTheDocument();
+    expect(screen.getByTestId('agent-inspector-approval-count')).toHaveTextContent('2');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle agent inspector' }));
+    expect(onToggleInspector).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Edit agent' }));
+    expect(onToggleEdit).toHaveBeenCalledTimes(1);
+
+    // Rerender with active running count > 0
+    rerender(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(AgentChatSurface, {
+          ...baseProps,
+          unifiedHeader: {
+            ...baseProps.unifiedHeader,
+            currentRunningCount: 2,
+          },
+        }),
+      ),
+    );
+    expect(screen.getByText('2 working')).toBeInTheDocument();
+
+    // Open Switcher popover (>4 total tabs enables search)
+    fireEvent.click(screen.getByTestId('agent-chat-switcher-trigger'));
+    const popover = screen.getByTestId('agent-chat-switcher-popover');
+    const searchInput = within(popover).getByPlaceholderText('Search conversations…');
+    expect(within(popover).getByText('Security Audit')).toBeInTheDocument();
+    expect(within(popover).queryByText('Nightly Check')).not.toBeInTheDocument();
+
+    fireEvent.change(searchInput, { target: { value: 'Security' } });
+    expect(within(popover).getByText('Security Audit')).toBeInTheDocument();
+    expect(within(popover).queryByText('Memory Schema')).not.toBeInTheDocument();
+    fireEvent.change(searchInput, { target: { value: '' } });
+
+    // Inline rename
+    fireEvent.click(within(popover).getByRole('button', { name: 'Rename Security Audit' }));
+    const renameInput = within(popover).getByLabelText('Chat title') as HTMLInputElement;
+    fireEvent.change(renameInput, { target: { value: 'Security Followup' } });
+    fireEvent.submit(renameInput.closest('form')!);
+    expect(onRename).toHaveBeenCalledWith('manual-2', 'Security Followup');
+
+    // Archive and footer buttons
+    fireEvent.click(within(popover).getByRole('button', { name: 'Archive Memory Schema' }));
+    expect(onArchive).toHaveBeenCalledWith('manual-3');
+
+    fireEvent.click(within(popover).getByTestId('agent-chat-switcher-new'));
+    expect(onNew).toHaveBeenCalledTimes(1);
+
+    // Reopen and expand Routine runs (2)
+    fireEvent.click(screen.getByTestId('agent-chat-switcher-trigger'));
+    const reopened = screen.getByTestId('agent-chat-switcher-popover');
+    const routinesBtn = within(reopened).getByTestId('agent-chat-switcher-routines-toggle');
+    expect(routinesBtn).toHaveTextContent('Routine runs (2)');
+    fireEvent.click(routinesBtn);
+    expect(within(reopened).getByText('Nightly Check')).toBeInTheDocument();
+
+    fireEvent.click(within(reopened).getByTestId('agent-chat-switcher-archived'));
+    expect(onOpenArchived).toHaveBeenCalledTimes(1);
+
+    // Selecting a routine chat keeps Routine runs auto-expanded on next open
+    rerender(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(AgentChatSurface, {
+          ...baseProps,
+          selectedId: 'routine-1',
+        }),
+      ),
+    );
+    fireEvent.click(screen.getByTestId('agent-chat-switcher-trigger'));
+    expect(screen.getByTestId('agent-chat-switcher-routines-toggle')).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    expect(
+      within(screen.getByTestId('agent-chat-switcher-popover')).getByText('Nightly Check'),
+    ).toBeInTheDocument();
+  });
+
+  it('renders canonical AgentStatusIndicator for running/waiting states, separates background running from unread dots, and formats real relative timestamps', () => {
+    const tActive = createAgentThread('manual-idle', 'Current Idle Chat');
+    const now = Date.now();
+    render(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(AgentChatSurface, {
+          agentId: 'agent-1',
+          agentName: 'Ship Guard',
+          engineLabel: 'Antigravity',
+          workspaceId: 'ws-1',
+          workspaceName: 'Workspace',
+          workspaces: [{ id: 'ws-1', name: 'Workspace' }],
+          activeThread: tActive,
+          tabs: [
+            {
+              id: 'manual-idle',
+              title: 'Current Idle Chat',
+              updatedAtUnixMs: now - 3 * 3_600_000,
+            },
+            {
+              id: 'manual-running',
+              title: 'Active Security Sweep',
+              running: true,
+              status: 'running',
+              updatedAtUnixMs: now - 10_000,
+            },
+            {
+              id: 'manual-unread',
+              title: 'Finished Audit Report',
+              unread: true,
+              updatedAtUnixMs: now - 25 * 60_000,
+            },
+            {
+              id: 'routine-wait',
+              title: 'Routine: Push Gate',
+              status: 'waiting',
+              routineId: 'r-gate',
+              updatedAtUnixMs: now - 120_000,
+            },
+          ],
+          selectedId: 'manual-idle',
+          isDraft: false,
+          running: false,
+          prompt: '',
+          attachments: [],
+          totalTokens: 0,
+          dynamicModels: [],
+          onNew: vi.fn(),
+          onSelect: vi.fn(),
+          onRename: vi.fn(),
+          onArchive: vi.fn(),
+          onOpenArchived: vi.fn(),
+          onChangePrompt: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+          onPickAttachments: vi.fn(),
+          onStageFiles: vi.fn(),
+          onStagePaths: vi.fn(),
+          onRemoveAttachment: vi.fn(),
+          onUpdateConfig: vi.fn(),
+        }),
+      ),
+    );
+
+    const trigger = screen.getByTestId('agent-chat-switcher-trigger');
+    expect(within(trigger).getByTestId('agent-switcher-has-running')).toBeInTheDocument();
+    expect(within(trigger).getByTestId('agent-switcher-has-unread')).toBeInTheDocument();
+    expect(within(within(trigger).getByTestId('agent-switcher-has-running')).getByTestId('agent-status-indicator')).toHaveAttribute(
+      'data-status',
+      'running',
+    );
+
+    fireEvent.click(trigger);
+    const popover = screen.getByTestId('agent-chat-switcher-popover');
+
+    const runningRowBtn = within(popover).getByText('Active Security Sweep').closest('button')!;
+    expect(within(runningRowBtn).getByTestId('agent-status-indicator')).toHaveAttribute(
+      'data-status',
+      'running',
+    );
+    expect(within(runningRowBtn).queryByTestId('agent-tab-unread-dot-manual-running')).not.toBeInTheDocument();
+    expect(within(runningRowBtn).getByText('Working')).toBeInTheDocument();
+
+    const unreadRowBtn = within(popover).getByText('Finished Audit Report').closest('button')!;
+    expect(within(unreadRowBtn).queryByTestId('agent-status-indicator')).not.toBeInTheDocument();
+    expect(within(unreadRowBtn).getByTestId('agent-tab-unread-dot-manual-unread')).toBeInTheDocument();
+    expect(within(unreadRowBtn).getByText('New reply')).toBeInTheDocument();
+
+    const idleRowBtn = within(popover).getByText('Current Idle Chat').closest('button')!;
+    expect(within(idleRowBtn).getByText('3h ago')).toBeInTheDocument();
+
+    fireEvent.click(within(popover).getByTestId('agent-chat-switcher-routines-toggle'));
+    const waitingRowBtn = within(popover).getByText('Routine: Push Gate').closest('button')!;
+    expect(within(waitingRowBtn).getByTestId('agent-status-indicator')).toHaveAttribute(
+      'data-status',
+      'waiting',
+    );
+    expect(within(waitingRowBtn).getByText('Needs you')).toBeInTheDocument();
+  });
+
+  it('uses draftWorkspaceId when no activeThread exists and emits workspace updates on switch', () => {
+    const onUpdateConfig = vi.fn();
+    render(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(AgentChatSurface, {
+          agentId: 'agent-1',
+          agentName: 'Builder',
+          engineLabel: 'Claude',
+          workspaceId: 'ws-crm',
+          draftWorkspaceId: 'ws-kite',
+          workspaces: [
+            { id: 'ws-crm', name: 'crm-conecta' },
+            { id: 'ws-kite', name: 'kite' },
+          ],
+          tabs: [],
+          selectedId: null,
+          activeThread: null,
+          isDraft: true,
+          running: false,
+          prompt: '',
+          attachments: [],
+          totalTokens: 0,
+          dynamicModels: [],
+          onNew: vi.fn(),
+          onSelect: vi.fn(),
+          onRename: vi.fn(),
+          onArchive: vi.fn(),
+          onOpenArchived: vi.fn(),
+          onChangePrompt: vi.fn(),
+          onSend: vi.fn(),
+          onStop: vi.fn(),
+          onPickAttachments: vi.fn(),
+          onStageFiles: vi.fn(),
+          onStagePaths: vi.fn(),
+          onRemoveAttachment: vi.fn(),
+          onUpdateConfig,
+        }),
+      ),
+    );
+
+    const wsBtn = screen.getByRole('button', { name: 'kite' });
+    expect(wsBtn).toBeInTheDocument();
+
+    fireEvent.click(wsBtn);
+    fireEvent.click(screen.getByRole('button', { name: 'crm-conecta' }));
+    expect(onUpdateConfig).toHaveBeenCalledWith({ workspaceId: 'ws-crm' });
   });
 });

@@ -90,7 +90,9 @@ pub fn evaluate_quota_budget(
 ) -> QuotaDecision {
     let Some(status) = live_status else {
         snapshot.fallback_active = true;
-        if snapshot.slices_in_cycle >= policy.fallback_max_slices_per_cycle {
+        if policy.fallback_max_slices_per_cycle > 0
+            && snapshot.slices_in_cycle >= policy.fallback_max_slices_per_cycle
+        {
             return QuotaDecision::Pause {
                 reason: format!(
                     "Fallback slice cap reached ({}/{} slices without live quota telemetry).",
@@ -214,7 +216,9 @@ pub fn evaluate_quota_budget(
         };
     }
 
-    if snapshot.slices_in_cycle >= policy.fallback_max_slices_per_cycle {
+    if policy.fallback_max_slices_per_cycle > 0
+        && snapshot.slices_in_cycle >= policy.fallback_max_slices_per_cycle
+    {
         return QuotaDecision::Pause {
             reason: format!(
                 "Fallback cap reached ({}/{} slices without a weekly quota window).",

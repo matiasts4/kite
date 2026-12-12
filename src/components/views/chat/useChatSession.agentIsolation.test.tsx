@@ -232,4 +232,67 @@ describe('useChatSession agent vs thread isolation', () => {
     expect(result.current.threadsMap['general-t1']).toBeUndefined();
     expect(result.current.threadsMap['foreign-t1']).toBeUndefined();
   });
+
+  it('preserves typed unsent draft across agent chat tab switches and restores it on New Chat', async () => {
+    const existingAgentThread = {
+      id: 'ship-own-keep',
+      title: 'Release Verification',
+      provider: 'antigravity',
+      profileId: 'ship-guard',
+      status: 'idle',
+      items: [{ id: 'u-keep', kind: 'user', text: 'Check release' }],
+    };
+
+    vi.mocked(invokeCommand).mockImplementation(async (cmd, args) => {
+      const tid = (args as { threadId?: string } | undefined)?.threadId;
+      if (cmd === 'list_agent_chat_summaries') return { summaries: [existingAgentThread] };
+      if (cmd === 'load_agent_chat_thread') {
+        return tid === 'ship-own-keep' ? existingAgentThread : null;
+      }
+      if (cmd === 'list_chat_provider_models') return { models: [] };
+      if (cmd === 'list_provider_agents') return { agents: [] };
+      return null;
+    });
+
+    const { result } = renderHook(() =>
+      useChatSession({
+        workspaceId: 'ws-1',
+        agentId: 'ship-guard',
+        agentEngine: 'antigravity',
+        threadId: null,
+        agents: [SHIP_GUARD],
+      })
+    );
+
+    await waitFor(() => {
+      expect(result.current.focusedThreadId).toBe('ship-own-keep');
+    });
+
+    let draftId = '';
+    await act(async () => {
+      draftId = (await result.current.handleCreateNewThread()) || '';
+    });
+    expect(draftId.startsWith('draft-')).toBe(true);
+
+    act(() => {
+      result.current.setPromptMap((prev) => ({
+        ...prev,
+        [draftId]: 'Agent unsent prompt',
+      }));
+    });
+
+    await act(async () => {
+      await result.current.handleLoadThread('ship-own-keep');
+    });
+    expect(result.current.focusedThreadId).toBe('ship-own-keep');
+    expect(result.current.promptMap[draftId]).toBe('Agent unsent prompt');
+
+    let restoredDraftId = '';
+    await act(async () => {
+      restoredDraftId = (await result.current.handleCreateNewThread()) || '';
+    });
+    expect(restoredDraftId).toBe(draftId);
+    expect(result.current.focusedThreadId).toBe(draftId);
+    expect(result.current.promptMap[draftId]).toBe('Agent unsent prompt');
+  });
 });

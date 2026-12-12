@@ -26,8 +26,10 @@ pub mod agent_groups;
 pub mod agent_items;
 pub mod agent_mind;
 pub mod agent_playbooks;
+pub mod agent_reconcile;
 pub mod agent_suggestions;
 pub mod agent_templates;
+pub mod estop;
 pub mod workspaces;
 pub mod chat;
 pub mod chat_attachments;
@@ -125,7 +127,8 @@ use system_metrics::*;
 use android_qa::{get_android_qa_state, resume_android_qa, takeover_android_qa};
 use context_monitor::{
     fetch_context_monitor, get_android_cost_metrics, get_browser_cost_metrics,
-    refresh_context_monitor, reset_context_monitor, save_model_pricing,
+    get_ctx_economy_config, refresh_context_monitor, reset_context_monitor, save_model_pricing,
+    set_ctx_economy_config,
 };
 use terminal::*;
 use account_switcher::{close_residual_provider_processes, inspect_provider_sessions};
@@ -352,6 +355,49 @@ fn run_agent_campaign_cli(args: &[String]) -> i32 {
         "reject-slice" => crate::agent_campaigns::reject_campaign_slice(Some(serde_json::json!({
             "request": { "sliceId": sid, "reason": parsed.reason }
         }))),
+        "create" => crate::agent_campaigns::save_agent_campaign(Some(serde_json::json!({
+            "request": {
+                "name": parsed.name,
+                "goal": parsed.goal,
+                "agentId": parsed.agent_id,
+                "workspaceId": parsed.workspace_id,
+                "executionMode": parsed.execution_mode,
+                "debateMode": parsed.debate_mode,
+                "requireVisualPair": parsed.require_visual_pair,
+            }
+        }))),
+        "draft-from-roadmap" => crate::agent_campaigns::draft_campaign_from_roadmap(Some(serde_json::json!({
+            "request": {
+                "workspaceId": parsed.workspace_id,
+                "moduleSlug": parsed.module_slug,
+                "agentId": parsed.agent_id,
+                "executionMode": parsed.execution_mode,
+                "autoStart": parsed.auto_start,
+                "requestApproval": parsed.request_approval,
+            }
+        }))),
+        "upsert-focus" => crate::agent_campaigns::upsert_campaign_focus(Some(serde_json::json!({
+            "request": {
+                "campaignId": cid,
+                "focus": {
+                    "id": parsed.focus_id.unwrap_or_default(),
+                    "title": parsed.title.clone().or_else(|| parsed.goal.clone()).unwrap_or_default(),
+                    "goal": parsed.goal.or(parsed.title).unwrap_or_default(),
+                    "oddFilters": parsed.odd_filters,
+                    "scopePaths": parsed.scope_paths,
+                }
+            }
+        }))),
+        "request-launch" => crate::agent_campaigns::request_campaign_launch(Some(serde_json::json!({
+            "request": {
+                "campaignId": cid,
+                "agentId": parsed.agent_id,
+                "message": parsed.message,
+            }
+        }))),
+        "accept-all-ready" => crate::agent_campaigns::accept_all_ready_campaign_slices(Some(serde_json::json!({
+            "request": { "campaignId": cid }
+        }))),
         other => Err(format!("Unsupported campaign action '{other}'.")),
     };
     match res {
@@ -567,6 +613,9 @@ fn main() {
                     let _ = w.set_title("Kite Code (Dev)");
                 }
                 crate::window::set_webview_default_background_color(&w, 0x14, 0x14, 0x14, 0xFF);
+                if crate::window::is_background_window_mode() {
+                    let _ = crate::window::reveal_main_window_once(&w);
+                }
             }
             let reveal_handle = app.handle().clone();
             std::thread::spawn(move || {
@@ -585,6 +634,9 @@ fn main() {
             let _ = crate::chat::subagents::app_session_started_at_ms();
             std::thread::spawn(|| {
                 let _ = crate::persist::initial_state();
+                crate::estop::hydrate_estop_from_store();
+                crate::agent_reconcile::reconcile_on_startup_if_needed();
+                crate::background_tasks::reconcile_on_startup();
             });
             std::thread::spawn(|| {
                 crate::chat::session::global_process_governor().set_heavy_limit(
@@ -596,7 +648,6 @@ fn main() {
             std::thread::spawn(|| {
                 crate::notifications::init_os_notifications();
                 crate::agent_campaigns::reconcile_interrupted_campaigns();
-                crate::background_tasks::reconcile_on_startup();
             });
             std::thread::spawn(|| {
                 crate::dispatch_wire::start_gui_background();
@@ -858,6 +909,7 @@ fn main() {
             notifications_set_preferences,
             notifications_snapshot,
             open_external_link,
+            pick_agent_place_folder,
             pick_chat_attachments,
             preview_voice_import,
             poll_agent_inbox,
@@ -938,6 +990,8 @@ fn main() {
             set_app_menu_state,
             set_browser_global_occlusion,
             set_chat_thread_pinned,
+            pin_thread_item,
+            ask_thread_side_question,
             set_routine_enabled,
             set_workspace_pinned,
             stage_all_workspace_changes,
@@ -1032,6 +1086,8 @@ fn main() {
             reset_context_monitor,
             get_browser_cost_metrics,
             get_android_cost_metrics,
+            get_ctx_economy_config,
+            set_ctx_economy_config,
             workspace_mods_ipc::list_workspace_scripts,
             workspace_mods_ipc::list_git_timeline_snapshot,
             get_android_qa_state,
@@ -1209,8 +1265,26 @@ fn main() {
             sync_agent_odd_learnings,
             review_agent_learning,
             get_agent_learning_summary,
+            get_agent_prompt_footprint,
+            list_agent_pending_writes,
+            approve_agent_pending_write,
+            reject_agent_pending_write,
+            batch_review_agent_pending_writes,
+            list_skill_ledger,
+            diff_skill_ledger_entry,
+            rollback_skill_ledger_entry,
+            set_agent_skill_flags,
+            list_archived_skills,
+            restore_archived_skill,
+            scan_agent_skill_guard,
+            run_agent_skill_curator,
+            estop::get_estop_status,
+            estop::activate_estop,
+            estop::resume_estop,
             list_agent_template_catalog,
             install_agent_template_with_parts,
+            agent_reconcile::inspect_agent_reconciliation,
+            agent_reconcile::run_agent_reconciliation,
             list_agent_work_items,
             create_agent_work_item,
             update_agent_work_item,
@@ -1239,8 +1313,12 @@ fn main() {
             approve_campaign_proposal,
             list_campaign_slices,
             accept_campaign_slice,
+            accept_all_ready_campaign_slices,
             reject_campaign_slice,
             get_campaign_review_digest,
+            draft_campaign_from_roadmap,
+            upsert_campaign_focus,
+            request_campaign_launch,
         ]);
         let mut context = tauri::generate_context!();
         if cfg!(debug_assertions) {

@@ -50,7 +50,7 @@ pub fn collect_snapshot() -> Value {
                     && !lower_eng.is_empty());
 
             let title = if is_agent {
-                format!("Agente {}", engine)
+                format!("Agent {}", engine)
             } else {
                 format!("Terminal ({})", engine)
             };
@@ -102,7 +102,7 @@ pub fn collect_snapshot() -> Value {
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| {
                     if is_agent {
-                        format!("Agente {}", engine)
+                        format!("Agent {}", engine)
                     } else {
                         format!("Terminal ({})", engine)
                     }
@@ -133,6 +133,7 @@ pub fn collect_snapshot() -> Value {
     struct WsAccum {
         memory_bytes: u64,
         private_bytes: u64,
+        working_set_bytes: u64,
         process_count: usize,
         sessions: HashSet<String>,
     }
@@ -145,6 +146,7 @@ pub fn collect_snapshot() -> Value {
         root_pid: u32,
         memory_bytes: u64,
         private_bytes: u64,
+        working_set_bytes: u64,
         process_count: usize,
         agent_bytes: u64,
         mcp_bytes: u64,
@@ -167,6 +169,7 @@ pub fn collect_snapshot() -> Value {
             root_pid: *cpid,
             memory_bytes: 0,
             private_bytes: 0,
+            working_set_bytes: 0,
             process_count: 0,
             agent_bytes: 0,
             mcp_bytes: 0,
@@ -176,18 +179,20 @@ pub fn collect_snapshot() -> Value {
 
     let mut core_bytes = 0u64;
     let mut core_private_bytes = 0u64;
+    let mut core_working_set_bytes = 0u64;
     let mut core_count = 0usize;
     let mut webview_bytes = 0u64;
     let mut webview_private_bytes = 0u64;
+    let mut webview_working_set_bytes = 0u64;
     let mut webview_count = 0usize;
     let mut terminals_bytes = 0u64;
     let mut terminals_private_bytes = 0u64;
+    let mut terminals_working_set_bytes = 0u64;
     let mut terminals_count = 0usize;
     let mut agents_bytes = 0u64;
-    let mut agents_private_bytes = 0u64;
-    let mut agents_count = 0usize;
     let mut mcps_bytes = 0u64;
     let mut mcps_private_bytes = 0u64;
+    let mut mcps_working_set_bytes = 0u64;
     let mut mcps_count = 0usize;
     let mut current_proc_times: HashMap<u32, u64> = HashMap::new();
     let mut detailed_processes: Vec<Value> = Vec::with_capacity(tree.len());
@@ -245,24 +250,22 @@ pub fn collect_snapshot() -> Value {
                     && !(is_kite_cli && (has_agent_ancestor || has_daemon_ancestor))))
         {
             core_bytes = core_bytes.saturating_add(effective_mem);
-            core_private_bytes = core_private_bytes.saturating_add(effective_mem);
+            core_private_bytes = core_private_bytes.saturating_add(priv_mem);
+            core_working_set_bytes = core_working_set_bytes.saturating_add(ws_mem);
             core_count += 1;
             let lbl = if Some(node.pid) == daemon_pid || (node.pid != root_pid && node.name.contains("kite")) {
-                "Motor Persistente (kite-core --daemon)"
+                "Persistent Core (kite-core --daemon)"
             } else {
                 infer_process_label(&node.name)
             };
             ("core", "core", lbl)
         } else if node.name.contains("webview") || node.name.contains("msedge") {
             webview_bytes = webview_bytes.saturating_add(effective_mem);
-            webview_private_bytes = webview_private_bytes.saturating_add(effective_mem);
+            webview_private_bytes = webview_private_bytes.saturating_add(priv_mem);
+            webview_working_set_bytes = webview_working_set_bytes.saturating_add(ws_mem);
             webview_count += 1;
             ("webview", "webview", infer_process_label(&node.name))
         } else {
-            terminals_bytes = terminals_bytes.saturating_add(effective_mem);
-            terminals_private_bytes = terminals_private_bytes.saturating_add(effective_mem);
-            terminals_count += 1;
-
             let is_agent_term = matched_terminal.as_ref().map(|t| t.is_agent).unwrap_or(false);
             let r = if is_agent_term {
                 if is_bld {
@@ -295,17 +298,22 @@ pub fn collect_snapshot() -> Value {
             };
             if r == "mcp" {
                 mcps_bytes = mcps_bytes.saturating_add(effective_mem);
-                mcps_private_bytes = mcps_private_bytes.saturating_add(effective_mem);
+                mcps_private_bytes = mcps_private_bytes.saturating_add(priv_mem);
+                mcps_working_set_bytes = mcps_working_set_bytes.saturating_add(ws_mem);
                 mcps_count += 1;
-            } else if r == "agent" {
-                agents_bytes = agents_bytes.saturating_add(effective_mem);
-                agents_private_bytes = agents_private_bytes.saturating_add(effective_mem);
-                agents_count += 1;
+            } else {
+                terminals_bytes = terminals_bytes.saturating_add(effective_mem);
+                terminals_private_bytes = terminals_private_bytes.saturating_add(priv_mem);
+                terminals_working_set_bytes = terminals_working_set_bytes.saturating_add(ws_mem);
+                terminals_count += 1;
+                if r == "agent" {
+                    agents_bytes = agents_bytes.saturating_add(effective_mem);
+                }
             }
             let c = "terminals";
 
             let lbl = if node.name.contains("kite") {
-                "Servidor MCP (kite-tasks)"
+                "MCP Server (kite-tasks)"
             } else {
                 infer_process_label(&node.name)
             };
@@ -326,13 +334,15 @@ pub fn collect_snapshot() -> Value {
                 root_pid: node.pid,
                 memory_bytes: 0,
                 private_bytes: 0,
+                working_set_bytes: 0,
                 process_count: 0,
                 agent_bytes: 0,
                 mcp_bytes: 0,
                 shell_bytes: 0,
             });
             entry.memory_bytes = entry.memory_bytes.saturating_add(effective_mem);
-            entry.private_bytes = entry.private_bytes.saturating_add(effective_mem);
+            entry.private_bytes = entry.private_bytes.saturating_add(priv_mem);
+            entry.working_set_bytes = entry.working_set_bytes.saturating_add(ws_mem);
             entry.process_count += 1;
             if role == "mcp" {
                 entry.mcp_bytes = entry.mcp_bytes.saturating_add(effective_mem);
@@ -347,11 +357,13 @@ pub fn collect_snapshot() -> Value {
             let entry = ws_map.entry(ws.clone()).or_insert_with(|| WsAccum {
                 memory_bytes: 0,
                 private_bytes: 0,
+                working_set_bytes: 0,
                 process_count: 0,
                 sessions: HashSet::new(),
             });
             entry.memory_bytes = entry.memory_bytes.saturating_add(effective_mem);
-            entry.private_bytes = entry.private_bytes.saturating_add(effective_mem);
+            entry.private_bytes = entry.private_bytes.saturating_add(priv_mem);
+            entry.working_set_bytes = entry.working_set_bytes.saturating_add(ws_mem);
             entry.process_count += 1;
             if let Some(ref sid) = session_id {
                 entry.sessions.insert(sid.clone());
@@ -366,7 +378,7 @@ pub fn collect_snapshot() -> Value {
             "category": category,
             "role": role,
             "memoryBytes": effective_mem,
-            "privateBytes": effective_mem,
+            "privateBytes": priv_mem,
             "workingSetBytes": ws_mem,
             "sessionId": session_id,
             "workspaceId": workspace_id,
@@ -390,6 +402,7 @@ pub fn collect_snapshot() -> Value {
                 "displayName": ws_id,
                 "memoryBytes": accum.memory_bytes,
                 "privateBytes": accum.private_bytes,
+                "workingSetBytes": accum.working_set_bytes,
                 "processCount": accum.process_count,
                 "terminalCount": accum.sessions.len(),
             })
@@ -413,6 +426,7 @@ pub fn collect_snapshot() -> Value {
                 "rootPid": accum.root_pid,
                 "memoryBytes": accum.memory_bytes,
                 "privateBytes": accum.private_bytes,
+                "workingSetBytes": accum.working_set_bytes,
                 "processCount": accum.process_count,
                 "agentBytes": accum.agent_bytes,
                 "mcpBytes": accum.mcp_bytes,
@@ -428,10 +442,16 @@ pub fn collect_snapshot() -> Value {
 
     let app_total_bytes = core_bytes
         .saturating_add(webview_bytes)
-        .saturating_add(terminals_bytes);
+        .saturating_add(terminals_bytes)
+        .saturating_add(mcps_bytes);
     let app_private_bytes = core_private_bytes
         .saturating_add(webview_private_bytes)
-        .saturating_add(terminals_private_bytes);
+        .saturating_add(terminals_private_bytes)
+        .saturating_add(mcps_private_bytes);
+    let app_working_set_bytes = core_working_set_bytes
+        .saturating_add(webview_working_set_bytes)
+        .saturating_add(terminals_working_set_bytes)
+        .saturating_add(mcps_working_set_bytes);
 
     // 3. System & App CPU % calculation
     let (sys_idle, sys_kernel, sys_user) = unsafe {
@@ -557,7 +577,7 @@ pub fn collect_snapshot() -> Value {
     // - High: app takes >30% of machine RAM or system tight (<1.8GB free) and app is significant
     // - Moderate / Active: multi-process work (>14% of system or >4GB, or >3 active terminals)
     // - Low: very light footprint (<4% of RAM and <650MB)
-    // - Normal: healthy, smooth operation ("Buen rendimiento")
+    // - Normal: healthy, smooth operation
     let pressure = if (sys_avail_gb < 0.9 && sys_mem_pct >= 94.0) || app_share_pct >= 50.0 || app_total_gb >= 16.0 {
         "critical"
     } else if app_share_pct >= 30.0 || (sys_avail_gb < 1.8 && app_share_pct >= 18.0) {
@@ -578,32 +598,36 @@ pub fn collect_snapshot() -> Value {
     let mut breakdown_groups = vec![
         json!({
             "id": "core",
-            "label": "Núcleo Rust (Tauri Host)",
+            "label": "Rust Core (Tauri Host)",
             "memoryBytes": core_bytes,
             "privateBytes": core_private_bytes,
+            "workingSetBytes": core_working_set_bytes,
             "processCount": core_count
         }),
         json!({
             "id": "webview",
-            "label": "Motor UI (WebView2 / GPU)",
+            "label": "UI Engine (WebView2 / GPU)",
             "memoryBytes": webview_bytes,
             "privateBytes": webview_private_bytes,
+            "workingSetBytes": webview_working_set_bytes,
             "processCount": webview_count
         }),
         json!({
             "id": "terminals",
-            "label": "Terminales PTY & Agentes",
+            "label": "PTY Terminals & Agents",
             "memoryBytes": terminals_bytes,
             "privateBytes": terminals_private_bytes,
+            "workingSetBytes": terminals_working_set_bytes,
             "processCount": terminals_count
         }),
     ];
     if mcps_count > 0 {
         breakdown_groups.push(json!({
             "id": "mcps",
-            "label": "Servidores MCP & Herramientas",
+            "label": "MCP Servers & Tools",
             "memoryBytes": mcps_bytes,
             "privateBytes": mcps_private_bytes,
+            "workingSetBytes": mcps_working_set_bytes,
             "processCount": mcps_count
         }));
     }
@@ -615,6 +639,7 @@ pub fn collect_snapshot() -> Value {
         "memory": {
             "appTotalBytes": app_total_bytes,
             "appPrivateBytes": app_private_bytes,
+            "appWorkingSetBytes": app_working_set_bytes,
             "appCoreBytes": core_bytes.saturating_add(webview_bytes),
             "appTerminalsBytes": terminals_bytes,
             "appAgentsBytes": agents_bytes,

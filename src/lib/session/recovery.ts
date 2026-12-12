@@ -91,6 +91,8 @@ const PLAN_STATUSES: readonly SessionPlanStatus[] = [
 const APPROVAL_DECISIONS: readonly SessionApprovalDecision[] = [
   'allowOnce',
   'allowForSession',
+  'allowRiskyCommandsForSession',
+  'alwaysAllow',
   'deny',
   'denyAndStop',
 ];

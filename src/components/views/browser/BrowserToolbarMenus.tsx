@@ -47,8 +47,12 @@ export const BrowserViewportMenu: React.FC<BrowserViewportMenuProps> = ({
   const [widthInput, setWidthInput] = useState(String(customDimensions?.width ?? 393));
   const [heightInput, setHeightInput] = useState(String(customDimensions?.height ?? 852));
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
 
-  useBrowserOverlayOcclusion(open, 'browser-viewport-menu');
+  useBrowserOverlayOcclusion(open, 'browser-viewport-menu', {
+    elementRef: popoverRef,
+    radius: 12,
+  });
 
   useEffect(() => {
     if (!open) return undefined;
@@ -57,8 +61,18 @@ export const BrowserViewportMenu: React.FC<BrowserViewportMenuProps> = ({
         setOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    const onWindowBlur = () => setOpen(false);
     window.addEventListener('pointerdown', onPointerDown);
-    return () => window.removeEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('blur', onWindowBlur);
+    };
   }, [open]);
 
   const shortLabel = customDimensions
@@ -70,7 +84,11 @@ export const BrowserViewportMenu: React.FC<BrowserViewportMenuProps> = ({
         : t('browserDesktopLabel');
 
   const TriggerIcon =
-    viewport.mode === 'phone' ? Smartphone : viewport.mode === 'tablet' ? Tablet : Monitor;
+    viewport.mode === 'phone' || (customDimensions && customDimensions.width < 600)
+      ? Smartphone
+      : viewport.mode === 'tablet' || (customDimensions && customDimensions.width >= 600)
+        ? Tablet
+        : Monitor;
 
   const applyCustom = (e: React.FormEvent) => {
     e.preventDefault();
@@ -87,16 +105,18 @@ export const BrowserViewportMenu: React.FC<BrowserViewportMenuProps> = ({
         className={`browser-menu-trigger${viewport.mode !== 'desktop' || customDimensions ? ' browser-menu-trigger--active' : ''}`}
         data-testid="browser-viewport-menu-btn"
         aria-label={t('browserViewportMenuAria')}
+        title={`${t('browserViewportMenuAria')}: ${shortLabel}`}
         aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
       >
         <TriggerIcon size={12} aria-hidden="true" />
-        <span>{shortLabel}</span>
+        <span className="browser-menu-trigger__label">{shortLabel}</span>
         <ChevronDown size={10} aria-hidden="true" />
       </button>
 
       {open && (
         <div
+          ref={popoverRef}
           className="browser-popover-menu"
           role="dialog"
           aria-label={t('browserViewportMenuAria')}
@@ -117,10 +137,9 @@ export const BrowserViewportMenu: React.FC<BrowserViewportMenuProps> = ({
 
           <button
             type="button"
-            className={`browser-popover-menu__item${viewport.mode === 'phone' ? ' browser-popover-menu__item--active' : ''}`}
+            className={`browser-popover-menu__item${viewport.mode === 'phone' && !customDimensions ? ' browser-popover-menu__item--active' : ''}`}
             onClick={() => {
               onSelectViewport({ mode: 'phone', landscape: viewport.landscape });
-              onSelectCustomSize?.(393, 852, true);
               setOpen(false);
             }}
           >
@@ -131,9 +150,8 @@ export const BrowserViewportMenu: React.FC<BrowserViewportMenuProps> = ({
 
           <button
             type="button"
-            className="browser-popover-menu__item"
+            className={`browser-popover-menu__item${customDimensions?.width === 412 && customDimensions?.height === 915 ? ' browser-popover-menu__item--active' : ''}`}
             onClick={() => {
-              onSelectViewport({ mode: 'phone', landscape: viewport.landscape });
               onSelectCustomSize?.(412, 915, true);
               setOpen(false);
             }}
@@ -145,10 +163,9 @@ export const BrowserViewportMenu: React.FC<BrowserViewportMenuProps> = ({
 
           <button
             type="button"
-            className={`browser-popover-menu__item${viewport.mode === 'tablet' ? ' browser-popover-menu__item--active' : ''}`}
+            className={`browser-popover-menu__item${viewport.mode === 'tablet' && !customDimensions ? ' browser-popover-menu__item--active' : ''}`}
             onClick={() => {
               onSelectViewport({ mode: 'tablet', landscape: viewport.landscape });
-              onSelectCustomSize?.(820, 1180, false);
               setOpen(false);
             }}
           >
@@ -162,7 +179,12 @@ export const BrowserViewportMenu: React.FC<BrowserViewportMenuProps> = ({
             className="browser-popover-menu__item"
             disabled={viewport.mode === 'desktop' && !customDimensions}
             onClick={() => {
-              onSelectViewport({ mode: viewport.mode, landscape: !viewport.landscape });
+              onSelectViewport({
+                mode: viewport.mode,
+                landscape: !viewport.landscape,
+                ...(viewport.customWidth !== undefined ? { customWidth: viewport.customWidth } : {}),
+                ...(viewport.customHeight !== undefined ? { customHeight: viewport.customHeight } : {}),
+              });
               setOpen(false);
             }}
           >
@@ -227,8 +249,12 @@ export const BrowserDownloadsMenu: React.FC<BrowserDownloadsMenuProps> = ({
   const { t } = useMessages(browserMarketplacePanelsMessages);
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
 
-  useBrowserOverlayOcclusion(open, 'browser-downloads-menu');
+  useBrowserOverlayOcclusion(open, 'browser-downloads-menu', {
+    elementRef: popoverRef,
+    radius: 12,
+  });
 
   useEffect(() => {
     if (!open) return undefined;
@@ -237,8 +263,18 @@ export const BrowserDownloadsMenu: React.FC<BrowserDownloadsMenuProps> = ({
         setOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    const onWindowBlur = () => setOpen(false);
     window.addEventListener('pointerdown', onPointerDown);
-    return () => window.removeEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('blur', onWindowBlur);
+    };
   }, [open]);
 
   if (downloads.length === 0) return null;
@@ -265,6 +301,7 @@ export const BrowserDownloadsMenu: React.FC<BrowserDownloadsMenuProps> = ({
 
       {open && (
         <div
+          ref={popoverRef}
           className="browser-popover-menu browser-popover-menu--wide"
           role="dialog"
           aria-label={t('browserDownloadsAria')}
@@ -331,8 +368,12 @@ export const BrowserOverflowMenu: React.FC<BrowserOverflowMenuProps> = ({
   const { t } = useMessages(browserMarketplacePanelsMessages);
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
 
-  useBrowserOverlayOcclusion(open, 'browser-overflow-menu');
+  useBrowserOverlayOcclusion(open, 'browser-overflow-menu', {
+    elementRef: popoverRef,
+    radius: 12,
+  });
 
   useEffect(() => {
     if (!open) return undefined;
@@ -341,8 +382,18 @@ export const BrowserOverflowMenu: React.FC<BrowserOverflowMenuProps> = ({
         setOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    const onWindowBlur = () => setOpen(false);
     window.addEventListener('pointerdown', onPointerDown);
-    return () => window.removeEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('blur', onWindowBlur);
+    };
   }, [open]);
 
   return (
@@ -361,6 +412,7 @@ export const BrowserOverflowMenu: React.FC<BrowserOverflowMenuProps> = ({
 
       {open && (
         <div
+          ref={popoverRef}
           className="browser-popover-menu"
           role="menu"
           aria-label={t('browserOverflowAria')}

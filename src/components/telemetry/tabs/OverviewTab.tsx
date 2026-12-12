@@ -2,12 +2,12 @@ import React from 'react';
 import {
   type SystemMetricsSnapshot,
   formatBytes,
+  formatUptime,
 } from '../../../lib/systemMetrics';
 import { type RuntimeTransportMetrics } from '../../../lib/ipc/chat';
 import { formatPercent, formatTokenCount } from '../../../lib/contextMonitor';
-import { Sparkline } from '../TelemetryGauges';
+import { CircularGauge } from '../TelemetryGauges';
 import {
-  ActivityPulseIcon,
   ArrowRightIcon,
   HardDriveIcon,
 } from '../../titlebar/TopbarPopoverIcons';
@@ -16,8 +16,6 @@ import { rightDockChromeMessages } from '../../../lib/i18n/messages/rightDockChr
 
 export interface OverviewTabProps {
   snapshot: SystemMetricsSnapshot;
-  appCpuHistory: number[];
-  cpuColor: string;
   diskColor: string;
   uiFps: number;
   contextSummary?: {
@@ -32,15 +30,13 @@ export interface OverviewTabProps {
 
 export const OverviewTab: React.FC<OverviewTabProps> = React.memo(({
   snapshot,
-  appCpuHistory,
-  cpuColor,
   diskColor,
   uiFps,
   contextSummary,
   transportMetrics,
   onSelectTab,
 }) => {
-  const { t } = useMessages(rightDockChromeMessages);
+  const { locale, t } = useMessages(rightDockChromeMessages);
   const activeMuxDaemons = transportMetrics?.activeMuxDaemons ?? 0;
   const muxSessionsTotal =
     (transportMetrics?.agyAcp?.sessions ?? 0) +
@@ -58,55 +54,28 @@ export const OverviewTab: React.FC<OverviewTabProps> = React.memo(({
 
   return (
     <>
-      {/* OVERVIEW GRID: CPU & Disk Instrument Cards */}
-      <div className="tm-bento-grid">
-        {/* CPU Card */}
-        <button
-          type="button"
-          className="tm-bento-card"
-          onClick={() => onSelectTab('cpu')}
-        >
-          <div className="tm-bento-card__head">
-            <span className="tm-hero-kicker">{t('processorCpuTitle')}</span>
-            <span style={{ color: cpuColor }}>
-              <ActivityPulseIcon size={13} />
-            </span>
-          </div>
-          <div className="tm-bento-card__body">
-            <div>
-              <div className="tm-bento-card__val">
-                {snapshot.cpu.appUsagePercent.toFixed(1)}%
-              </div>
-              <div className="tm-bento-card__sub">
-                {t('appSystemCpuSub', { pct: snapshot.cpu.systemUsagePercent.toFixed(1) })}
-              </div>
-            </div>
-            <Sparkline values={appCpuHistory} maxVal={100} color={cpuColor} width={66} height={24} />
-          </div>
-          <div className="tp-meter">
-            <div
-              className="tp-meter__fill"
-              style={{
-                width: `${Math.max(3, Math.min(100, snapshot.cpu.systemUsagePercent))}%`,
-                backgroundColor: cpuColor,
-              }}
-            />
-          </div>
-        </button>
-
-        {/* Disk Card */}
-        <button
-          type="button"
-          className="tm-bento-card"
-          onClick={() => onSelectTab('disk')}
-        >
+      {/* OVERVIEW: Disk Circular Gauge Card */}
+      <button
+        type="button"
+        className="tm-disk-gauge-card"
+        onClick={() => onSelectTab('disk')}
+      >
+        <CircularGauge
+          percentage={snapshot.disk.usagePercent}
+          size={50}
+          strokeWidth={4.5}
+          color={diskColor}
+          label={`${Math.round(snapshot.disk.usagePercent)}%`}
+          caption={t('tabDisk')}
+        />
+        <div className="tm-disk-gauge-card__body">
           <div className="tm-bento-card__head">
             <span className="tm-hero-kicker">{t('diskMountTitle', { mount: snapshot.disk.mountPoint })}</span>
             <span style={{ color: diskColor }}>
               <HardDriveIcon size={13} />
             </span>
           </div>
-          <div>
+          <div className="tm-disk-gauge-card__summary">
             <div className="tm-bento-card__val">
               {t('diskFreeVal', { val: formatBytes(snapshot.disk.availableBytes, 0) })}
             </div>
@@ -126,32 +95,38 @@ export const OverviewTab: React.FC<OverviewTabProps> = React.memo(({
               }}
             />
           </div>
-        </button>
-      </div>
+        </div>
+      </button>
 
-      {/* RUNTIME & UI DIAGNOSTICS STRIP */}
-      <div className="tm-diag-strip">
-        <div className="tm-diag-cell">
-          <div className="tm-diag-cell__label">{t('ptyTerminalsLabel')}</div>
-          <div className="tm-diag-cell__val">
+      {/* RUNTIME & UI DIAGNOSTICS KPI TILES */}
+      <div className="tm-kpi-tiles" data-slot="resource-kpi-tiles">
+        <div className="tm-kpi-tile">
+          <span className="tm-kpi-tile__label">{t('uiFrameRateLabel')}</span>
+          <strong className="tm-kpi-tile__val tm-diag-cell__val--success">{uiFps} FPS</strong>
+        </div>
+        <div className="tm-kpi-tile">
+          <span className="tm-kpi-tile__label">
+            {locale === 'es' ? 'Tiempo activo' : 'Session Uptime'}
+          </span>
+          <strong className="tm-kpi-tile__val">{formatUptime(snapshot.uptimeSeconds)}</strong>
+        </div>
+        <div className="tm-kpi-tile">
+          <span className="tm-kpi-tile__label">{t('ptyTerminalsLabel')}</span>
+          <strong className="tm-kpi-tile__val">
             {t('countActive', { count: snapshot.runtime.activeTerminals })}
-          </div>
+          </strong>
         </div>
-        <div className="tm-diag-cell">
-          <div className="tm-diag-cell__label">{t('aiAgentsLabel')}</div>
-          <div className="tm-diag-cell__val tm-diag-cell__val--accent">
+        <div className="tm-kpi-tile">
+          <span className="tm-kpi-tile__label">
+            {t('aiAgentsLabel')} · {t('mcpServersLabel')}
+          </span>
+          <strong className="tm-kpi-tile__val tm-diag-cell__val--accent">
             {formatBytes(snapshot.memory.appAgentsBytes ?? snapshot.memory.appTerminalsBytes)}
-          </div>
-        </div>
-        <div className="tm-diag-cell">
-          <div className="tm-diag-cell__label">{t('mcpServersLabel')}</div>
-          <div className="tm-diag-cell__val tm-diag-cell__val--violet">
-            {snapshot.memory.appMcpsBytes ? formatBytes(snapshot.memory.appMcpsBytes) : '0 B'}
-          </div>
-        </div>
-        <div className="tm-diag-cell">
-          <div className="tm-diag-cell__label">{t('uiFrameRateLabel')}</div>
-          <div className="tm-diag-cell__val tm-diag-cell__val--success">{uiFps} FPS</div>
+            {' · '}
+            <span className="tm-diag-cell__val--violet">
+              {snapshot.memory.appMcpsBytes ? formatBytes(snapshot.memory.appMcpsBytes) : '0 B'}
+            </span>
+          </strong>
         </div>
       </div>
 

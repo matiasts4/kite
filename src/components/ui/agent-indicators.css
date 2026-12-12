@@ -437,6 +437,36 @@
   color: var(--text-secondary);
 }
 
+.subagent-role-icon__pixel {
+  display: block;
+  image-rendering: pixelated;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.subagent-role-icon__v2-crop {
+  display: block;
+  width: var(--role-icon-size, 18px);
+  height: var(--role-icon-size, 18px);
+  overflow: hidden;
+  transform: scale(1.16);
+  transform-origin: 50% 54%;
+  pointer-events: none;
+  user-select: none;
+}
+
+.subagent-role-icon__v2-strip {
+  display: block;
+  width: calc(var(--px-frames, 8) * 100%);
+  max-width: none;
+  height: 100%;
+  object-fit: fill;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  pointer-events: none;
+  user-select: none;
+}
+
 .subagent-role-icon--running,
 .subagent-role-icon--active {
   color: var(--accent);

@@ -630,10 +630,13 @@ describe('SwarmBoardInspector', () => {
         />,
       );
 
-      // 1. Switch to Overview -> body-less <html> viewHtml still receives bridge script inside srcDoc
+      // 1. Switch to Overview -> body-less <html> viewHtml still receives bridge script and host color-scheme inside srcDoc
       fireEvent.click(screen.getByTestId('swarm-tab-overview'));
       const iframe = screen.getByTestId('swarm-overview-iframe') as HTMLIFrameElement;
-      expect(iframe.getAttribute('srcdoc') ?? '').toContain('kite-swarm-overview');
+      const srcDoc = iframe.getAttribute('srcdoc') ?? '';
+      expect(srcDoc).toContain('kite-swarm-overview');
+      expect(srcDoc).toContain('<meta name="color-scheme" content="dark">');
+      expect(srcDoc).toContain('color-scheme: dark');
 
       // 2. Clicking systemAttention Open for a member without subagentId dispatches kite:select-thread
       fireEvent.click(screen.getByTestId('swarm-system-open-docs'));

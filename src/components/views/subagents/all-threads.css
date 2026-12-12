@@ -278,6 +278,68 @@
   color: var(--text-primary);
 }
 
+/* Compact global Agents summary & dual-SelectMenu toolbar */
+.all-threads-agents,
+.subagent-global {
+  padding: 8px 12px 14px;
+  gap: 8px;
+}
+
+.subagent-global__summary.subagent-global__summary--compact {
+  padding: 0 2px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  min-height: 18px;
+}
+
+.subagent-global__caught-up {
+  font-size: var(--text-caption, 11px);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.subagent-global__toolbar.subagent-global__toolbar--compact {
+  gap: 6px;
+  align-items: center;
+}
+
+.subagent-global__filter-menus {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.select-menu-trigger.subagent-global__select {
+  height: var(--vl-control-sm, 26px);
+  min-height: var(--vl-control-sm, 26px);
+  padding: 0 7px;
+  gap: 5px;
+  border: 1px solid var(--glass-inner-border, var(--block-stroke));
+  border-radius: var(--control-radius, 8px);
+  background: var(--glass-field-bg, var(--block-fill));
+  color: var(--text-secondary);
+  font-size: var(--text-caption, 11px);
+  font-weight: var(--weight-medium, 500);
+  max-width: 170px;
+}
+
+.select-menu-trigger.subagent-global__select:hover,
+.select-menu-trigger.subagent-global__select.select-menu-trigger--open {
+  background: var(--hover-fill);
+  border-color: var(--control-stroke-hover);
+  color: var(--text-primary);
+}
+
+.select-menu-trigger.subagent-global__select .select-menu-trigger__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .subagent-inspector__scope-unread-dot {
   width: 6px;
   height: 6px;

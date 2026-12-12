@@ -45,6 +45,9 @@
   z-index: 6;
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  max-width: calc(100% - 20px);
   gap: 6px;
   padding: 3px;
   border-radius: var(--control-radius, 8px);
@@ -450,11 +453,13 @@
 
 html[data-window-state='minimized'] .swarm-territory__beam-dot {
   animation-play-state: paused !important;
+  will-change: auto;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .swarm-territory__beam-dot {
     animation: none !important;
+    will-change: auto;
   }
 }
 

@@ -159,6 +159,19 @@ function isSafeFilePath(raw: string): boolean {
   return Boolean(trimmed) && !/[\0\r\n]/.test(trimmed) && !/^(javascript|data|vbscript):/i.test(trimmed);
 }
 
+function readHostColorScheme(): 'dark' | 'light' {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return 'dark';
+  const root = document.documentElement;
+  if (!root) return 'dark';
+  const attr = root.getAttribute('data-theme');
+  if (attr === 'light' || attr === 'dark') return attr;
+  if (typeof window.getComputedStyle === 'function') {
+    const scheme = window.getComputedStyle(root).colorScheme.trim().toLowerCase();
+    if (scheme === 'light' || scheme === 'dark') return scheme;
+  }
+  return 'dark';
+}
+
 function readThemeVarsCss(): string {
   if (typeof window === 'undefined' || typeof document === 'undefined') return '';
   const root = document.documentElement;
@@ -174,15 +187,17 @@ function readThemeVarsCss(): string {
 }
 
 function buildSandboxedViewHtml(rawHtml: string): string {
+  const colorScheme = readHostColorScheme();
   const cspMeta =
     '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; img-src data:;">';
-  const baseStyle = `<style>:root { ${readThemeVarsCss()} } html, body { margin: 0; padding: 10px; background: transparent; color: var(--text-primary, inherit); font-family: var(--font-sans, system-ui, sans-serif); font-size: 12px; line-height: 1.45; } a, button { font: inherit; }</style>`;
+  const colorSchemeMeta = `<meta name="color-scheme" content="${colorScheme}">`;
+  const baseStyle = `<style>:root { color-scheme: ${colorScheme}; ${readThemeVarsCss()} } html, body { color-scheme: ${colorScheme}; margin: 0; padding: 10px; background: transparent; color: var(--text-primary, inherit); font-family: var(--font-sans, system-ui, sans-serif); font-size: 12px; line-height: 1.45; } a, button { font: inherit; }</style>`;
   const bridgeScript = `<script>(function(){var SRC=${JSON.stringify(OVERVIEW_CHANNEL_SOURCE)};function send(type,value){window.parent.postMessage({source:SRC,type:type,value:value},'*');}window.kiteOverviewAction=send;document.addEventListener('click',function(e){var el=e.target&&e.target.closest?e.target.closest('[data-seq],[data-member],[data-file]'):null;if(!el)return;if(el.hasAttribute('data-seq')){e.preventDefault();send('seq',Number(el.getAttribute('data-seq')));return;}if(el.hasAttribute('data-member')){e.preventDefault();send('member',el.getAttribute('data-member')||'');return;}if(el.hasAttribute('data-file')){e.preventDefault();send('file',el.getAttribute('data-file')||'');}});function reportHeight(){var h=document.documentElement?document.documentElement.scrollHeight:0;if(h>0)send('height',h);}window.addEventListener('load',reportHeight);if(typeof ResizeObserver!=='undefined'){try{var target=document.body||document.documentElement;if(target)new ResizeObserver(reportHeight).observe(target);}catch(_err){}}})();</script>`;
 
   if (/<html[\s>]/i.test(rawHtml)) {
     const withHead = /<head[\s>]/i.test(rawHtml)
-      ? rawHtml.replace(/<head([^>]*)>/i, `<head$1>${cspMeta}${baseStyle}`)
-      : rawHtml.replace(/<html([^>]*)>/i, `<html$1><head>${cspMeta}${baseStyle}</head>`);
+      ? rawHtml.replace(/<head([^>]*)>/i, `<head$1>${cspMeta}${colorSchemeMeta}${baseStyle}`)
+      : rawHtml.replace(/<html([^>]*)>/i, `<html$1><head>${cspMeta}${colorSchemeMeta}${baseStyle}</head>`);
     if (/<\/body>/i.test(withHead)) {
       return withHead.replace(/<\/body>/i, `${bridgeScript}</body>`);
     }
@@ -191,7 +206,7 @@ function buildSandboxedViewHtml(rawHtml: string): string {
     }
     return `${withHead}${bridgeScript}`;
   }
-  return `<!doctype html><html><head><meta charset="utf-8">${cspMeta}${baseStyle}</head><body>${rawHtml}${bridgeScript}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8">${cspMeta}${colorSchemeMeta}${baseStyle}</head><body>${rawHtml}${bridgeScript}</body></html>`;
 }
 
 function memberPoseState(living: SwarmLivingMember): string {

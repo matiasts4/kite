@@ -1,14 +1,31 @@
 use crate::remote::auth::now_unix_ms;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::{broadcast, oneshot, watch};
 
 const EVENT_BUS_CAPACITY: usize = 512;
 const WATCHER_POLL_INTERVAL_MS: u64 = 120;
 pub const CONTEXT_UPDATED_THROTTLE_MS: i64 = 3_000;
+
+pub const GOVERNANCE_EVENT_MAPPINGS: [(&str, &str); 3] = [
+    ("kite:estop-changed", "estop_changed"),
+    ("kite:agent-pending-writes-changed", "agent_pending_writes_changed"),
+    ("kite:agent-learning-review-finished", "agent_learning_review_finished"),
+];
+
+pub fn map_governance_event_name(internal_event: &str) -> Option<&'static str> {
+    GOVERNANCE_EVENT_MAPPINGS
+        .iter()
+        .find(|(tauri_ev, _)| *tauri_ev == internal_event)
+        .map(|(_, mobile_ev)| *mobile_ev)
+}
+
+fn parse_tauri_event_payload(raw: &str) -> Value {
+    serde_json::from_str::<Value>(raw).unwrap_or_else(|_| Value::String(raw.to_string()))
+}
 
 #[derive(Debug, Clone)]
 pub struct RemotePushEvent {
@@ -44,12 +61,14 @@ pub struct RemoteEventBus {
     active_watchers: Mutex<HashMap<String, bool>>,
     initial_cursors: Mutex<HashMap<String, (String, u64)>>,
     last_context_updated_ms: Mutex<HashMap<String, i64>>,
+    governance_bridge_installed: AtomicBool,
+    self_weak: OnceLock<Weak<Self>>,
 }
 
 impl RemoteEventBus {
     pub fn new() -> Arc<Self> {
         let (tx, _) = broadcast::channel(EVENT_BUS_CAPACITY);
-        Arc::new(Self {
+        let bus = Arc::new(Self {
             tx,
             seq: AtomicU64::new(1),
             next_conn_id: AtomicU64::new(1),
@@ -61,10 +80,67 @@ impl RemoteEventBus {
             active_watchers: Mutex::new(HashMap::new()),
             initial_cursors: Mutex::new(HashMap::new()),
             last_context_updated_ms: Mutex::new(HashMap::new()),
-        })
+            governance_bridge_installed: AtomicBool::new(false),
+            self_weak: OnceLock::new(),
+        });
+        let _ = bus.self_weak.set(Arc::downgrade(&bus));
+        bus.ensure_governance_event_bridge();
+        bus
+    }
+
+    pub fn ensure_governance_event_bridge(&self) {
+        if self.governance_bridge_installed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let Some(app) = crate::get_app_handle() else {
+            self.governance_bridge_installed.store(false, Ordering::SeqCst);
+            return;
+        };
+        let Some(bus) = self.self_weak.get().and_then(Weak::upgrade) else {
+            self.governance_bridge_installed.store(false, Ordering::SeqCst);
+            return;
+        };
+        use tauri::Listener;
+        for (tauri_event, mobile_event) in GOVERNANCE_EVENT_MAPPINGS {
+            let bus_c = Arc::clone(&bus);
+            let remote_event = mobile_event.to_string();
+            let _id = app.listen(tauri_event, move |ev| {
+                let payload = parse_tauri_event_payload(ev.payload());
+                bus_c.publish(&remote_event, payload);
+            });
+        }
+    }
+
+    pub fn forward_internal_governance_event(&self, internal_event: &str, payload: Value) -> bool {
+        let Some(remote_event) = map_governance_event_name(internal_event) else {
+            return false;
+        };
+        self.publish(remote_event, payload);
+        true
+    }
+
+    pub fn publish_estop_changed(&self, status: &crate::estop::EstopStatus) {
+        let payload = serde_json::to_value(status)
+            .unwrap_or_else(|_| json!({ "active": status.active }));
+        self.publish("estop_changed", payload);
+    }
+
+    pub fn publish_agent_pending_writes_changed(&self, agent_id: &str, pending_count: usize) {
+        self.publish(
+            "agent_pending_writes_changed",
+            json!({
+                "agentId": agent_id,
+                "pendingCount": pending_count,
+            }),
+        );
+    }
+
+    pub fn publish_agent_learning_review_finished(&self, payload: Value) {
+        self.publish("agent_learning_review_finished", payload);
     }
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<RemotePushEvent> {
+        self.ensure_governance_event_bridge();
         self.tx.subscribe()
     }
 
@@ -145,6 +221,7 @@ impl RemoteEventBus {
     }
 
     pub fn register_connection(&self, device_id: &str) -> (u64, watch::Receiver<bool>) {
+        self.ensure_governance_event_bridge();
         let conn_id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
         let (kill_tx, kill_rx) = watch::channel(false);
         {
@@ -430,6 +507,100 @@ pub fn snapshot_turn_updates_readonly(
     }
 }
 
+/// Atomically pops the head `queuedRuns[0]` entry when `thread_id` is cleanly idle
+/// (no active non-finished run, not stopped by builder, no pending approval/input/failure).
+/// Returns `(profile_id, text, attachments, user_item_id)` if an item was popped.
+pub(crate) fn pop_next_queued_run_if_eligible(
+    thread_id: &str,
+) -> Option<(Option<String>, String, Vec<Value>, Option<String>)> {
+    {
+        let live = crate::chat::runtime::state::live_turns()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(run_id) = live.by_thread.get(thread_id) {
+            if live.runs.get(run_id).is_some_and(|r| !r.finished) {
+                return None;
+            }
+        }
+    }
+
+    let mut items = crate::persist::threads()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let thread = items
+        .iter_mut()
+        .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))?;
+
+    if thread.get("status").and_then(Value::as_str) != Some("idle") {
+        return None;
+    }
+    if thread
+        .get("stoppedByBuilder")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    if thread.get("pendingApproval").is_some_and(|v| !v.is_null())
+        || thread.get("pendingUserInput").is_some_and(|v| !v.is_null())
+        || thread.get("turnFailure").is_some_and(|v| !v.is_null())
+    {
+        return None;
+    }
+
+    let queue = thread.get_mut("queuedRuns").and_then(Value::as_array_mut)?;
+    if queue.is_empty() {
+        return None;
+    }
+
+    let mut popped: Option<(String, Vec<Value>, Option<String>)> = None;
+    while !queue.is_empty() {
+        let head = queue.remove(0);
+        let text = head
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let attachments = crate::chat::parse_attachments(Some(&head));
+        if text.is_empty() && attachments.is_empty() {
+            continue;
+        }
+        let item_id = head
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && *id != "queued")
+            .map(str::to_string);
+        popped = Some((text, attachments, item_id));
+        break;
+    }
+
+    let (text, attachments, user_item_id) = popped?;
+    let profile_id = thread
+        .get("profileId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    Some((profile_id, text, attachments, user_item_id))
+}
+
+fn try_pop_and_start_next_queued_run(thread_id: &str) -> Option<String> {
+    let (profile_id, text, attachments, user_item_id) = pop_next_queued_run_if_eligible(thread_id)?;
+    let res = crate::chat::runtime::turn::start_turn_with_display_prompt_and_user_id(
+        thread_id,
+        profile_id.as_deref(),
+        &text,
+        None,
+        attachments,
+        None,
+        None,
+        user_item_id.as_deref(),
+    );
+    res.get("runId").and_then(Value::as_str).map(str::to_string)
+}
+
 async fn emit_projected_snapshot(bus: &RemoteEventBus, thread_id: &str) -> Option<(String, bool)> {
     let tid = thread_id.to_string();
     let projected = tokio::task::spawn_blocking(move || {
@@ -674,6 +845,22 @@ async fn run_thread_watcher(bus: Arc<RemoteEventBus>, thread_id: String) {
                     thread_workspace_id.as_deref(),
                     json!({ "threadId": thread_id, "reason": "thread_finished" }),
                 );
+                let mut started_next_queued = false;
+                if final_status == "idle" {
+                    let tid_drain = thread_id.clone();
+                    if let Ok(Some(_next_run_id)) =
+                        tokio::task::spawn_blocking(move || try_pop_and_start_next_queued_run(&tid_drain)).await
+                    {
+                        started_next_queued = true;
+                        let _ = emit_projected_snapshot(&bus, &thread_id).await;
+                    }
+                }
+                if started_next_queued {
+                    active_run_id = None;
+                    after_sequence = 0;
+                    idle_polls = 0;
+                    continue;
+                }
                 if !bus.should_continue_or_remove_watcher(&thread_id) {
                     guard.disarmed = true;
                     return;
@@ -706,6 +893,21 @@ async fn run_thread_watcher(bus: Arc<RemoteEventBus>, thread_id: String) {
                     thread_workspace_id.as_deref(),
                     json!({ "threadId": thread_id, "reason": "thread_finished" }),
                 );
+                let mut started_next_queued = false;
+                if final_status == "idle" {
+                    let tid_drain = thread_id.clone();
+                    if let Ok(Some(_next_run_id)) =
+                        tokio::task::spawn_blocking(move || try_pop_and_start_next_queued_run(&tid_drain)).await
+                    {
+                        started_next_queued = true;
+                        let _ = emit_projected_snapshot(&bus, &thread_id).await;
+                    }
+                }
+                if started_next_queued {
+                    after_sequence = 0;
+                    idle_polls = 0;
+                    continue;
+                }
                 if !bus.should_continue_or_remove_watcher(&thread_id) {
                     guard.disarmed = true;
                     return;

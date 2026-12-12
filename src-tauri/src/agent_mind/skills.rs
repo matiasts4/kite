@@ -9,10 +9,27 @@ use crate::agent_mind::utils::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static SKILLS_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static THREAD_VIEWED_SKILLS: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
+static AGENT_SKILL_DELTAS: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
+
+fn skills_lock() -> &'static Mutex<()> {
+    SKILLS_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn default_skill_origin() -> String {
+    "user".to_string()
+}
+
+fn default_skill_state() -> String {
+    "active".to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +42,40 @@ pub(crate) struct SkillMeta {
     pub last_used: Option<i64>,
     #[serde(default)]
     pub last_outcome: Option<String>,
+    #[serde(default)]
+    pub always_inline: bool,
+    #[serde(default = "default_skill_origin")]
+    pub origin: String,
+    #[serde(default = "default_skill_state")]
+    pub state: String,
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub views: u64,
+    #[serde(default)]
+    pub patches: u64,
+    #[serde(default)]
+    pub friction_count: u64,
+    #[serde(default)]
+    pub last_patched_at: Option<i64>,
+    #[serde(default)]
+    pub created_at: Option<i64>,
+    #[serde(default)]
+    pub related_skills: Vec<String>,
+    #[serde(default)]
+    pub template_version: Option<u32>,
+    #[serde(default)]
+    pub baseline_sha256: Option<String>,
+    #[serde(default)]
+    pub fire_num: u64,
+    #[serde(default)]
+    pub fire_den: u64,
+    #[serde(default)]
+    pub confirm_count: u64,
+    #[serde(default)]
+    pub contradict_count: u64,
 }
 
 fn default_skill_enabled() -> bool {
@@ -38,6 +89,23 @@ impl Default for SkillMeta {
             uses: 0,
             last_used: None,
             last_outcome: None,
+            always_inline: false,
+            origin: default_skill_origin(),
+            state: default_skill_state(),
+            locked: false,
+            pinned: false,
+            views: 0,
+            patches: 0,
+            friction_count: 0,
+            last_patched_at: None,
+            created_at: None,
+            related_skills: Vec::new(),
+            template_version: None,
+            baseline_sha256: None,
+            fire_num: 0,
+            fire_den: 0,
+            confirm_count: 0,
+            contradict_count: 0,
         }
     }
 }
@@ -270,6 +338,11 @@ pub fn parse_skill_frontmatter(source: &str) -> (SkillFrontmatter, String) {
                         manual_only_flag = Some(b);
                     }
                 }
+                "always-inline" | "always_inline" => {
+                    if let Some(b) = parse_yaml_bool(value) {
+                        fm.always_inline = b;
+                    }
+                }
                 "context" | "context_mode" => {
                     let mode = unquote(value).trim().to_ascii_lowercase();
                     fm.context_mode = if mode == "fork" {
@@ -445,6 +518,19 @@ pub(crate) fn skill_summary_with_meta(
         "lastOutcome": entry.last_outcome,
         "manualOnly": fm.manual_only,
         "contextMode": fm.context_mode,
+        "alwaysInline": fm.always_inline || entry.always_inline,
+        "origin": entry.origin,
+        "state": entry.state,
+        "locked": entry.locked,
+        "pinned": entry.pinned,
+        "views": entry.views,
+        "patches": entry.patches,
+        "frictionCount": entry.friction_count,
+        "lastPatchedAt": entry.last_patched_at,
+        "createdAt": entry.created_at,
+        "relatedSkills": entry.related_skills,
+        "templateVersion": entry.template_version,
+        "baselineSha256": entry.baseline_sha256,
         "requiresBins": fm.requires_bins,
         "requiresEnv": fm.requires_env,
         "eligible": eligible,
@@ -491,6 +577,9 @@ pub(crate) fn read_skills(dir: &Path) -> (Vec<Value>, Vec<Value>) {
             issues.push(issue("skillPathRejected", None, None));
             continue;
         };
+        if file_name.starts_with('.') {
+            continue;
+        }
         let meta = match fs::symlink_metadata(&path) {
             Ok(meta) => meta,
             Err(_) => {
@@ -1413,5 +1502,1051 @@ pub fn capture_skill_from_chat_at(
         obj.insert("capturedSkillId".to_string(), json!(skill_id));
     }
     Ok(mind)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum SkillWriteOutcome {
+    Committed {
+        skill_id: String,
+        summary: Value,
+        entry: kite_ctx::SkillLedgerEntry,
+        warnings: Vec<kite_ctx::SkillGuardFinding>,
+    },
+    Staged {
+        skill_id: String,
+        pending: crate::agent_mind::pending_writes::PendingMindWrite,
+        warnings: Vec<kite_ctx::SkillGuardFinding>,
+    },
+}
+
+pub fn record_thread_skill_viewed(thread_id: &str, skill_id: &str) {
+    let tid = thread_id.trim();
+    let sid = skill_id.trim();
+    if tid.is_empty() || sid.is_empty() {
+        return;
+    }
+    let map = THREAD_VIEWED_SKILLS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = map.lock() {
+        let list = guard.entry(tid.to_string()).or_default();
+        if !list.iter().any(|x| x == sid) {
+            list.push(sid.to_string());
+        }
+    }
+}
+
+pub fn peek_thread_viewed_skills(thread_id: &str) -> Vec<String> {
+    let tid = thread_id.trim();
+    if tid.is_empty() {
+        return Vec::new();
+    }
+    let map = THREAD_VIEWED_SKILLS.get_or_init(|| Mutex::new(HashMap::new()));
+    map.lock()
+        .ok()
+        .and_then(|g| g.get(tid).cloned())
+        .unwrap_or_default()
+}
+
+pub fn take_thread_viewed_skills(thread_id: &str) -> Vec<String> {
+    let tid = thread_id.trim();
+    if tid.is_empty() {
+        return Vec::new();
+    }
+    let map = THREAD_VIEWED_SKILLS.get_or_init(|| Mutex::new(HashMap::new()));
+    map.lock()
+        .ok()
+        .and_then(|mut g| g.remove(tid))
+        .unwrap_or_default()
+}
+
+pub fn push_skill_index_delta(agent_id: &str, notice: &str) {
+    let aid = agent_id.trim();
+    let line = notice.trim();
+    if aid.is_empty() || line.is_empty() {
+        return;
+    }
+    let map = AGENT_SKILL_DELTAS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = map.lock() {
+        let list = guard.entry(aid.to_string()).or_default();
+        if !list.iter().any(|x| x == line) {
+            list.push(line.to_string());
+        }
+        if list.len() > 24 {
+            let drain = list.len() - 24;
+            list.drain(0..drain);
+        }
+    }
+}
+
+pub fn peek_skill_index_deltas(agent_id: &str) -> Vec<String> {
+    let aid = agent_id.trim();
+    if aid.is_empty() {
+        return Vec::new();
+    }
+    let map = AGENT_SKILL_DELTAS.get_or_init(|| Mutex::new(HashMap::new()));
+    map.lock()
+        .ok()
+        .and_then(|g| g.get(aid).cloned())
+        .unwrap_or_default()
+}
+
+pub fn drain_skill_index_deltas(agent_id: &str) -> Vec<String> {
+    let aid = agent_id.trim();
+    if aid.is_empty() {
+        return Vec::new();
+    }
+    let map = AGENT_SKILL_DELTAS.get_or_init(|| Mutex::new(HashMap::new()));
+    map.lock()
+        .ok()
+        .and_then(|mut g| g.remove(aid))
+        .unwrap_or_default()
+}
+
+pub fn agent_skills_dir(root: &Path, agent_id: &str) -> PathBuf {
+    root.join(agent_id).join("skills")
+}
+
+pub fn list_agent_skills_at(root: &Path, agent_id: &str) -> Result<Value, AgentMindError> {
+    ensure_agent_id(agent_id)?;
+    let dir = agent_skills_dir(root, agent_id);
+    let (skills, issues) = read_skills(&dir);
+    let archived = list_archived_skills_at(root, agent_id).unwrap_or_default();
+    Ok(json!({
+        "agentId": agent_id,
+        "skills": skills,
+        "archivedCount": archived.len(),
+        "issues": issues,
+    }))
+}
+
+fn archive_skill_path(root: &Path, agent_id: &str, skill_id: &str) -> PathBuf {
+    agent_skills_dir(root, agent_id)
+        .join(".archive")
+        .join(format!("{skill_id}.md"))
+}
+
+pub fn view_skill_at(
+    root: &Path,
+    agent_id: &str,
+    skill_id_or_ref: &str,
+    workspace_roots: &[PathBuf],
+    home: &Path,
+) -> Result<Value, AgentMindError> {
+    ensure_agent_id(agent_id)?;
+    let needle = skill_id_or_ref.trim();
+    if needle.is_empty() {
+        return Err(AgentMindError::new(
+            "agent_data_failed",
+            "Skill id or ref is required.",
+        ));
+    }
+
+    if needle.contains(':') {
+        let loaded = read_linked_skill_content_in_roots(needle, workspace_roots, home)?;
+        let guard_report = kite_ctx::scan_skill_source(&loaded.id, &loaded.source);
+        return Ok(json!({
+            "id": loaded.ref_key,
+            "slug": loaded.id,
+            "scope": loaded.scope,
+            "name": loaded.frontmatter.name.unwrap_or_else(|| loaded.id.clone()),
+            "description": loaded.frontmatter.description.unwrap_or_default(),
+            "contextMode": loaded.frontmatter.context_mode,
+            "alwaysInline": loaded.frontmatter.always_inline,
+            "content": loaded.source,
+            "path": loaded.path,
+            "revision": sha256_hex(loaded.source.as_bytes()),
+            "guardReport": guard_report,
+        }));
+    }
+
+    ensure_skill_id(needle)?;
+    let _guard = skills_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(path) = resolve_skill_file(root, agent_id, needle) else {
+        return Err(AgentMindError::new(
+            "skill_not_found",
+            "That skill does not exist.",
+        ));
+    };
+    let Some(source) = read_skill_source(&path)? else {
+        return Err(AgentMindError::new(
+            "skill_not_found",
+            "That skill does not exist.",
+        ));
+    };
+    let agent_dir = root.join(agent_id);
+    let mut meta = read_skills_meta(&agent_dir);
+    let entry = meta.entry(needle.to_string()).or_default();
+    entry.views = entry.views.saturating_add(1);
+    let _ = write_skills_meta(root, agent_id, &meta);
+    let updated_entry = meta.get(needle).cloned().unwrap_or_default();
+    let (mut summary, _) = skill_summary_with_meta(needle, &source, &path, &updated_entry);
+    let guard_report = kite_ctx::scan_skill_source(needle, &source);
+    if let Some(obj) = summary.as_object_mut() {
+        obj.insert("scope".to_string(), json!("agent"));
+        obj.insert("content".to_string(), json!(source));
+        obj.insert("guardReport".to_string(), json!(guard_report));
+    }
+    Ok(summary)
+}
+
+pub fn create_skill_package_at(
+    root: &Path,
+    agent_id: &str,
+    skill_id: &str,
+    source: &str,
+    actor: &str,
+    reason: Option<&str>,
+) -> Result<SkillWriteOutcome, AgentMindError> {
+    ensure_agent_id(agent_id)?;
+    ensure_skill_id(skill_id)?;
+    let guard_report = kite_ctx::scan_skill_source(skill_id, source);
+    if guard_report.blocked {
+        let first_msg = guard_report
+            .findings
+            .first()
+            .map(|f| f.message.as_str())
+            .unwrap_or("Skill blocked by security scan.");
+        return Err(AgentMindError::new("agent_data_unsafe", first_msg));
+    }
+
+    let _guard = skills_lock().lock().unwrap_or_else(|e| e.into_inner());
+    if resolve_skill_file(root, agent_id, skill_id).is_some() {
+        return Err(AgentMindError::new(
+            "skill_exists",
+            "Skill already exists; use action='patch' to refine it.",
+        ));
+    }
+    let clean_source = guard_report.sanitized_source;
+    store_skill_file(root, agent_id, skill_id, &clean_source)?;
+
+    let now = now_unix_ms();
+    let agent_dir = root.join(agent_id);
+    let mut meta = read_skills_meta(&agent_dir);
+    let entry = meta.entry(skill_id.to_string()).or_default();
+    entry.origin = if actor == "user" {
+        "user".to_string()
+    } else {
+        "agent".to_string()
+    };
+    entry.state = "active".to_string();
+    entry.created_at = Some(now);
+    entry.last_patched_at = Some(now);
+    let entry_snapshot = entry.clone();
+    write_skills_meta(root, agent_id, &meta)?;
+
+    let ledger_entry = kite_ctx::record_skill_change(
+        &agent_skills_dir(root, agent_id),
+        skill_id,
+        "create",
+        actor,
+        reason,
+        None,
+        &clean_source,
+        now,
+    )
+    .map_err(|e| AgentMindError::new("agent_data_failed", &e.to_string()))?;
+
+    push_skill_index_delta(
+        agent_id,
+        &format!(
+            "Created skill `{skill_id}` ({}) — load via `kite_skill(action=\"view\", id=\"{skill_id}\")`",
+            entry_snapshot.origin
+        ),
+    );
+    let _ = sync_agent_instructions(root, agent_id);
+
+    let path = resolve_skill_file(root, agent_id, skill_id)
+        .unwrap_or_else(|| skill_path(root, agent_id, skill_id));
+    let (summary, _) = skill_summary_with_meta(skill_id, &clean_source, &path, &entry_snapshot);
+    Ok(SkillWriteOutcome::Committed {
+        skill_id: skill_id.to_string(),
+        summary,
+        entry: ledger_entry,
+        warnings: guard_report.warnings,
+    })
+}
+
+pub fn install_managed_skill_at(
+    root: &Path,
+    agent_id: &str,
+    skill_id: &str,
+    markdown: &str,
+    origin: &str,
+    template_version: Option<u32>,
+    actor: &str,
+) -> Result<String, AgentMindError> {
+    ensure_agent_id(agent_id)?;
+    ensure_skill_id(skill_id)?;
+
+    let guard_report = kite_ctx::scan_skill_source(skill_id, markdown);
+    if guard_report.blocked {
+        let first_msg = guard_report
+            .findings
+            .first()
+            .map(|f| f.message.as_str())
+            .unwrap_or("Skill blocked by security scan.");
+        return Err(AgentMindError::new("agent_data_unsafe", first_msg));
+    }
+
+    let clean_source = guard_report.sanitized_source;
+    if clean_source.len() > SKILL_BYTE_LIMIT {
+        return Err(AgentMindError::new(
+            "agent_data_too_large",
+            "The agent data exceeds Kite's safe limit.",
+        ));
+    }
+
+    let sha = sha256_hex(clean_source.as_bytes());
+    {
+        let _guard = skills_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let before_opt = match resolve_skill_file(root, agent_id, skill_id) {
+            Some(existing) => read_skill_source(&existing)?,
+            None => None,
+        };
+
+        let skills_dir = agent_skills_dir(root, agent_id);
+        let skill_subdir = skills_dir.join(skill_id);
+        if fs::symlink_metadata(&skill_subdir).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(AgentMindError::new(
+                "agent_data_unsafe",
+                "Agent data could not be opened safely.",
+            ));
+        }
+        let dir_skill = skill_subdir.join("SKILL.md");
+        if fs::symlink_metadata(&dir_skill).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(AgentMindError::new(
+                "agent_data_unsafe",
+                "Agent data could not be opened safely.",
+            ));
+        }
+        prepare_file(root, &dir_skill)?;
+        let tmp_path = skill_subdir.join("SKILL.md.tmp");
+        fs::write(&tmp_path, clean_source.as_bytes()).map_err(|_| {
+            let _ = fs::remove_file(&tmp_path);
+            AgentMindError::new("agent_data_failed", "Kite could not store this agent data.")
+        })?;
+        if fs::rename(&tmp_path, &dir_skill).is_err() {
+            let write_res = fs::write(&dir_skill, clean_source.as_bytes());
+            let _ = fs::remove_file(&tmp_path);
+            write_res.map_err(|_| {
+                AgentMindError::new("agent_data_failed", "Kite could not store this agent data.")
+            })?;
+        }
+
+        let flat_path = skill_path(root, agent_id, skill_id);
+        if fs::symlink_metadata(&flat_path).is_ok_and(|m| m.file_type().is_file()) {
+            let _ = fs::remove_file(&flat_path);
+        }
+
+        let now = now_unix_ms();
+        let agent_dir = root.join(agent_id);
+        let mut meta = read_skills_meta(&agent_dir);
+        let entry = meta.entry(skill_id.to_string()).or_default();
+        entry.origin = match origin.trim() {
+            "template" => "template",
+            "starter" => "starter",
+            "agent" => "agent",
+            _ => "user",
+        }
+        .to_string();
+        entry.state = "active".to_string();
+        if entry.created_at.is_none() {
+            entry.created_at = Some(now);
+        }
+        if before_opt.is_some() {
+            entry.last_patched_at = Some(now);
+        }
+        entry.template_version = template_version;
+        entry.baseline_sha256 = Some(sha.clone());
+        write_skills_meta(root, agent_id, &meta)?;
+
+        let has_ledger = !kite_ctx::list_skill_ledger(&skills_dir, Some(skill_id), 1)
+            .unwrap_or_default()
+            .is_empty();
+        if before_opt.as_deref() != Some(clean_source.as_str()) || !has_ledger {
+            let op = if before_opt.is_some() { "upgrade" } else { "create" };
+            let _ = kite_ctx::record_skill_change(
+                &skills_dir,
+                skill_id,
+                op,
+                actor,
+                None,
+                before_opt.as_deref(),
+                &clean_source,
+                now,
+            );
+        }
+    }
+
+    let _ = sync_agent_instructions(root, agent_id);
+    Ok(sha)
+}
+
+pub fn patch_skill_package_at(
+    root: &Path,
+    agent_id: &str,
+    skill_id: &str,
+    new_source: &str,
+    actor: &str,
+    reason: Option<&str>,
+) -> Result<SkillWriteOutcome, AgentMindError> {
+    ensure_agent_id(agent_id)?;
+    ensure_skill_id(skill_id)?;
+
+    let (before, entry_snapshot, path) = {
+        let _guard = skills_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let Some(path) = resolve_skill_file(root, agent_id, skill_id) else {
+            return Err(AgentMindError::new(
+                "skill_not_found",
+                "That skill does not exist.",
+            ));
+        };
+        let Some(before) = read_skill_source(&path)? else {
+            return Err(AgentMindError::new(
+                "skill_not_found",
+                "That skill does not exist.",
+            ));
+        };
+        let meta = read_skills_meta(&root.join(agent_id));
+        let entry = meta.get(skill_id).cloned().unwrap_or_default();
+        (before, entry, path)
+    };
+
+    let guard_report = kite_ctx::scan_skill_patch(skill_id, &before, new_source);
+    if guard_report.blocked {
+        let first_msg = guard_report
+            .findings
+            .first()
+            .map(|f| f.message.as_str())
+            .unwrap_or("Skill patch blocked by security scan.");
+        return Err(AgentMindError::new("agent_data_unsafe", first_msg));
+    }
+
+    let clean_source = guard_report.sanitized_source;
+    let requires_approval =
+        actor != "user" && (entry_snapshot.origin == "user" || entry_snapshot.locked);
+    if requires_approval {
+        let (summary_diff, unified) = kite_ctx::compute_compact_diff(&before, &clean_source);
+        let stage_reason = reason
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| "user_skill_or_locked".to_string());
+        let pending = crate::agent_mind::pending_writes::stage_pending_write_at(
+            root,
+            agent_id,
+            crate::agent_mind::pending_writes::NewPendingMindWrite {
+                target_kind: "skill".to_string(),
+                target_id: skill_id.to_string(),
+                action: "patch".to_string(),
+                summary: format!("Patch skill `{skill_id}` ({summary_diff})"),
+                diff_preview: unified,
+                proposed_content: clean_source,
+                origin: actor.to_string(),
+                reason: Some(stage_reason),
+            },
+        )?;
+        return Ok(SkillWriteOutcome::Staged {
+            skill_id: skill_id.to_string(),
+            pending,
+            warnings: guard_report.warnings,
+        });
+    }
+
+    let _guard = skills_lock().lock().unwrap_or_else(|e| e.into_inner());
+    store_skill_file(root, agent_id, skill_id, &clean_source)?;
+    let now = now_unix_ms();
+    let agent_dir = root.join(agent_id);
+    let mut meta = read_skills_meta(&agent_dir);
+    let entry = meta.entry(skill_id.to_string()).or_default();
+    entry.patches = entry.patches.saturating_add(1);
+    entry.last_patched_at = Some(now);
+    entry.state = "active".to_string();
+    let updated_entry = entry.clone();
+    write_skills_meta(root, agent_id, &meta)?;
+
+    let ledger_entry = kite_ctx::record_skill_change(
+        &agent_skills_dir(root, agent_id),
+        skill_id,
+        "patch",
+        actor,
+        reason,
+        Some(&before),
+        &clean_source,
+        now,
+    )
+    .map_err(|e| AgentMindError::new("agent_data_failed", &e.to_string()))?;
+
+    push_skill_index_delta(
+        agent_id,
+        &format!(
+            "Refined skill `{skill_id}` (patch #{}, {})",
+            updated_entry.patches, ledger_entry.diff_summary
+        ),
+    );
+    let _ = sync_agent_instructions(root, agent_id);
+
+    let (summary, _) = skill_summary_with_meta(skill_id, &clean_source, &path, &updated_entry);
+    Ok(SkillWriteOutcome::Committed {
+        skill_id: skill_id.to_string(),
+        summary,
+        entry: ledger_entry,
+        warnings: guard_report.warnings,
+    })
+}
+
+pub fn apply_approved_skill_write_at(
+    root: &Path,
+    agent_id: &str,
+    skill_id: &str,
+    source: &str,
+    reason: Option<&str>,
+) -> Result<(), AgentMindError> {
+    ensure_agent_id(agent_id)?;
+    ensure_skill_id(skill_id)?;
+    let guard_report = kite_ctx::scan_skill_source(skill_id, source);
+    if guard_report.blocked {
+        return Err(AgentMindError::new(
+            "agent_data_unsafe",
+            "Approved skill content failed security guard check.",
+        ));
+    }
+    let clean_source = guard_report.sanitized_source;
+    let _guard = skills_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let before = resolve_skill_file(root, agent_id, skill_id)
+        .and_then(|p| read_skill_source(&p).ok().flatten());
+    store_skill_file(root, agent_id, skill_id, &clean_source)?;
+
+    let now = now_unix_ms();
+    let agent_dir = root.join(agent_id);
+    let mut meta = read_skills_meta(&agent_dir);
+    let entry = meta.entry(skill_id.to_string()).or_default();
+    if before.is_some() {
+        entry.patches = entry.patches.saturating_add(1);
+    } else if entry.created_at.is_none() {
+        entry.created_at = Some(now);
+    }
+    entry.last_patched_at = Some(now);
+    entry.state = "active".to_string();
+    write_skills_meta(root, agent_id, &meta)?;
+
+    let op = if before.is_some() { "patch" } else { "create" };
+    let _ = kite_ctx::record_skill_change(
+        &agent_skills_dir(root, agent_id),
+        skill_id,
+        op,
+        "user",
+        reason,
+        before.as_deref(),
+        &clean_source,
+        now,
+    );
+    push_skill_index_delta(agent_id, &format!("Approved user write to skill `{skill_id}`"));
+    let _ = sync_agent_instructions(root, agent_id);
+    Ok(())
+}
+
+pub fn archive_skill_at(
+    root: &Path,
+    agent_id: &str,
+    skill_id: &str,
+    actor: &str,
+    reason: Option<&str>,
+) -> Result<Value, AgentMindError> {
+    ensure_agent_id(agent_id)?;
+    ensure_skill_id(skill_id)?;
+    let _guard = skills_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(path) = resolve_skill_file(root, agent_id, skill_id) else {
+        return Err(AgentMindError::new(
+            "skill_not_found",
+            "That skill does not exist.",
+        ));
+    };
+    let Some(source) = read_skill_source(&path)? else {
+        return Err(AgentMindError::new(
+            "skill_not_found",
+            "That skill does not exist.",
+        ));
+    };
+    let agent_dir = root.join(agent_id);
+    let mut meta = read_skills_meta(&agent_dir);
+    let entry = meta.entry(skill_id.to_string()).or_default();
+    if actor != "user" && (entry.origin == "user" || entry.locked || entry.pinned) {
+        return Err(AgentMindError::new(
+            "skill_protected",
+            "User-owned, locked, or pinned skills cannot be archived autonomously.",
+        ));
+    }
+
+    let archive_dest = archive_skill_path(root, agent_id, skill_id);
+    prepare_file(root, &archive_dest)?;
+    fs::write(&archive_dest, source.as_bytes()).map_err(|_| {
+        AgentMindError::new("agent_data_failed", "Could not write archived skill snapshot.")
+    })?;
+    fs::remove_file(&path).map_err(|_| {
+        AgentMindError::new("agent_data_failed", "Could not remove active skill file during archive.")
+    })?;
+    if path.file_name().and_then(|n| n.to_str()) == Some("SKILL.md") {
+        if let Some(dir) = path.parent() {
+            let _ = fs::remove_dir(dir);
+        }
+    }
+
+    let now = now_unix_ms();
+    entry.state = "archived".to_string();
+    write_skills_meta(root, agent_id, &meta)?;
+    let ledger_entry = kite_ctx::record_skill_change(
+        &agent_skills_dir(root, agent_id),
+        skill_id,
+        "archive",
+        actor,
+        reason,
+        Some(&source),
+        "",
+        now,
+    )
+    .map_err(|e| AgentMindError::new("agent_data_failed", &e.to_string()))?;
+
+    push_skill_index_delta(agent_id, &format!("Archived skill `{skill_id}` to .archive/"));
+    let _ = sync_agent_instructions(root, agent_id);
+    Ok(json!({
+        "archived": true,
+        "skillId": skill_id,
+        "entry": ledger_entry,
+    }))
+}
+
+pub fn restore_archived_skill_at(
+    root: &Path,
+    agent_id: &str,
+    skill_id: &str,
+    actor: &str,
+) -> Result<Value, AgentMindError> {
+    ensure_agent_id(agent_id)?;
+    ensure_skill_id(skill_id)?;
+    let _guard = skills_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let archive_src = archive_skill_path(root, agent_id, skill_id);
+    let Some(source) = read_skill_source(&archive_src)? else {
+        return Err(AgentMindError::new(
+            "skill_not_found",
+            "No archived skill found with that id.",
+        ));
+    };
+    store_skill_file(root, agent_id, skill_id, &source)?;
+    let _ = fs::remove_file(&archive_src);
+
+    let now = now_unix_ms();
+    let agent_dir = root.join(agent_id);
+    let mut meta = read_skills_meta(&agent_dir);
+    let entry = meta.entry(skill_id.to_string()).or_default();
+    entry.state = "active".to_string();
+    write_skills_meta(root, agent_id, &meta)?;
+    let ledger_entry = kite_ctx::record_skill_change(
+        &agent_skills_dir(root, agent_id),
+        skill_id,
+        "restore",
+        actor,
+        Some("restored from archive"),
+        None,
+        &source,
+        now,
+    )
+    .map_err(|e| AgentMindError::new("agent_data_failed", &e.to_string()))?;
+
+    push_skill_index_delta(agent_id, &format!("Restored skill `{skill_id}` from archive"));
+    let _ = sync_agent_instructions(root, agent_id);
+    Ok(json!({
+        "restored": true,
+        "skillId": skill_id,
+        "entry": ledger_entry,
+        "mind": load_agent_mind_at(root, agent_id)?,
+    }))
+}
+
+pub fn list_archived_skills_at(root: &Path, agent_id: &str) -> Result<Vec<Value>, AgentMindError> {
+    ensure_agent_id(agent_id)?;
+    let archive_dir = agent_skills_dir(root, agent_id).join(".archive");
+    if !archive_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let meta = read_skills_meta(&root.join(agent_id));
+    let mut out = Vec::new();
+    let entries = fs::read_dir(&archive_dir)
+        .map_err(|_| AgentMindError::new("agent_data_unreadable", "Could not list archived skills."))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !fname.ends_with(".md") {
+            continue;
+        }
+        let skill_id = &fname[..fname.len() - 3];
+        if !skill_id_ok(skill_id) {
+            continue;
+        }
+        if let Ok(Some(source)) = read_skill_source(&path) {
+            let meta_entry = meta.get(skill_id).cloned().unwrap_or_default();
+            let (mut summary, _) = skill_summary_with_meta(skill_id, &source, &path, &meta_entry);
+            if let Some(obj) = summary.as_object_mut() {
+                obj.insert("state".to_string(), json!("archived"));
+            }
+            out.push(summary);
+        }
+    }
+    out.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    Ok(out)
+}
+
+pub fn set_skill_flags_at(
+    root: &Path,
+    agent_id: &str,
+    skill_id: &str,
+    locked: Option<bool>,
+    pinned: Option<bool>,
+    always_inline: Option<bool>,
+    state: Option<&str>,
+) -> Result<Value, AgentMindError> {
+    ensure_agent_id(agent_id)?;
+    ensure_skill_id(skill_id)?;
+    let _guard = skills_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(path) = resolve_skill_file(root, agent_id, skill_id) else {
+        return Err(AgentMindError::new(
+            "skill_not_found",
+            "That skill does not exist.",
+        ));
+    };
+    let Some(source) = read_skill_source(&path)? else {
+        return Err(AgentMindError::new(
+            "skill_not_found",
+            "That skill does not exist.",
+        ));
+    };
+    let agent_dir = root.join(agent_id);
+    let mut meta = read_skills_meta(&agent_dir);
+    let entry = meta.entry(skill_id.to_string()).or_default();
+    if let Some(val) = locked {
+        entry.locked = val;
+    }
+    if let Some(val) = pinned {
+        entry.pinned = val;
+    }
+    if let Some(val) = always_inline {
+        entry.always_inline = val;
+    }
+    if let Some(st) = state.map(str::trim).filter(|s| !s.is_empty()) {
+        if !matches!(st, "active" | "stale" | "archived") {
+            return Err(AgentMindError::new(
+                "agent_data_failed",
+                "Invalid skill state; expected active, stale, or archived.",
+            ));
+        }
+        entry.state = st.to_string();
+    }
+    let updated = entry.clone();
+    write_skills_meta(root, agent_id, &meta)?;
+    let _ = sync_agent_instructions(root, agent_id);
+    let (summary, _) = skill_summary_with_meta(skill_id, &source, &path, &updated);
+    Ok(summary)
+}
+
+pub fn rollback_skill_ledger_entry_at(
+    root: &Path,
+    agent_id: &str,
+    entry_id: &str,
+    mode: kite_ctx::RollbackMode,
+    actor: &str,
+) -> Result<Value, AgentMindError> {
+    ensure_agent_id(agent_id)?;
+    let _guard = skills_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let skills_dir = agent_skills_dir(root, agent_id);
+    let (entry, restored) = kite_ctx::resolve_rollback_content(&skills_dir, entry_id, mode)
+        .map_err(|e| AgentMindError::new("agent_data_failed", &e.to_string()))?;
+
+    let current = resolve_skill_file(root, agent_id, &entry.skill_id)
+        .and_then(|p| read_skill_source(&p).ok().flatten());
+    if restored.trim().is_empty() {
+        return Err(AgentMindError::new(
+            "agent_data_failed",
+            "Cannot restore empty skill snapshot.",
+        ));
+    }
+    let guard_report = kite_ctx::scan_skill_source(&entry.skill_id, &restored);
+    if guard_report.blocked {
+        return Err(AgentMindError::new(
+            "agent_data_unsafe",
+            "Rollback target failed security scan.",
+        ));
+    }
+    store_skill_file(root, agent_id, &entry.skill_id, &restored)?;
+
+    let now = now_unix_ms();
+    let agent_dir = root.join(agent_id);
+    let mut meta = read_skills_meta(&agent_dir);
+    let meta_entry = meta.entry(entry.skill_id.clone()).or_default();
+    meta_entry.state = "active".to_string();
+    meta_entry.last_patched_at = Some(now);
+    let updated_meta = meta_entry.clone();
+    write_skills_meta(root, agent_id, &meta)?;
+
+    let rollback_entry = kite_ctx::record_skill_change(
+        &skills_dir,
+        &entry.skill_id,
+        "rollback",
+        actor,
+        Some(&format!("rollback via entry {}", entry.entry_id)),
+        current.as_deref(),
+        &restored,
+        now,
+    )
+    .map_err(|e| AgentMindError::new("agent_data_failed", &e.to_string()))?;
+
+    push_skill_index_delta(
+        agent_id,
+        &format!("Rolled back skill `{}` ({})", entry.skill_id, rollback_entry.entry_id),
+    );
+    let _ = sync_agent_instructions(root, agent_id);
+
+    let path = resolve_skill_file(root, agent_id, &entry.skill_id)
+        .unwrap_or_else(|| skill_path(root, agent_id, &entry.skill_id));
+    let (summary, _) = skill_summary_with_meta(&entry.skill_id, &restored, &path, &updated_meta);
+    Ok(json!({
+        "rolledBack": true,
+        "skillId": entry.skill_id,
+        "entry": rollback_entry,
+        "skill": summary,
+    }))
+}
+
+pub fn record_skill_friction_at(root: &Path, agent_id: &str, skill_id: &str) {
+    if ensure_agent_id(agent_id).is_err() || ensure_skill_id(skill_id).is_err() {
+        return;
+    }
+    let _guard = skills_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let agent_dir = root.join(agent_id);
+    if !agent_dir.exists() {
+        return;
+    }
+    let mut meta = read_skills_meta(&agent_dir);
+    let entry = meta.entry(skill_id.to_string()).or_default();
+    entry.friction_count = entry.friction_count.saturating_add(1);
+    let _ = write_skills_meta(root, agent_id, &meta);
+}
+
+pub fn run_agent_skill_curator_at(
+    root: &Path,
+    agent_id: &str,
+    dry_run: bool,
+    force: bool,
+) -> Result<kite_ctx::CuratorReport, AgentMindError> {
+    ensure_agent_id(agent_id)?;
+    let skills_dir = agent_skills_dir(root, agent_id);
+    let agent_dir = root.join(agent_id);
+    if !skills_dir.is_dir() {
+        return kite_ctx::evaluate_skill_curator(
+            &skills_dir,
+            &[],
+            &kite_ctx::CuratorPolicy::default(),
+            now_unix_ms(),
+            dry_run,
+            force,
+        )
+        .map_err(|e| AgentMindError::new("agent_data_failed", &e.to_string()));
+    }
+
+    let mut referenced_ids: HashSet<String> = HashSet::new();
+    if crate::persist::stores_initialized() {
+        if let Some(arr) = crate::routines::list_routines(Some(json!({ "agentId": agent_id }))).as_array() {
+            for r in arr {
+                if let Some(refs) = r.get("linkedSkillRefs").and_then(Value::as_array) {
+                    for raw in refs {
+                        if let Some(s) = raw.as_str() {
+                            referenced_ids.insert(s.trim().to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let (summaries, _) = read_skills(&skills_dir);
+    let meta = read_skills_meta(&agent_dir);
+    let policy = kite_ctx::CuratorPolicy::default();
+    let candidates: Vec<kite_ctx::CuratorSkillCandidate> = summaries
+        .iter()
+        .filter_map(|item| {
+            let id = item.get("id").and_then(Value::as_str)?.trim().to_string();
+            let entry = meta.get(&id).cloned().unwrap_or_default();
+            let evidence_score = if entry.confirm_count == 0 && entry.contradict_count == 0 {
+                None
+            } else {
+                Some(
+                    (entry.confirm_count as f64)
+                        - policy.contradiction_weight * (entry.contradict_count as f64),
+                )
+            };
+            Some(kite_ctx::CuratorSkillCandidate {
+                routine_referenced: referenced_ids.contains(&id),
+                skill_id: id,
+                state: entry.state,
+                pinned: entry.pinned,
+                locked: entry.locked,
+                uses: entry.uses,
+                last_used_ms: entry.last_used,
+                created_at_ms: entry.created_at,
+                last_patched_at_ms: entry.last_patched_at,
+                friction_count: entry.friction_count,
+                fire_num: entry.fire_num,
+                fire_den: entry.fire_den,
+                confirm_count: entry.confirm_count,
+                contradict_count: entry.contradict_count,
+                evidence_score,
+            })
+        })
+        .collect();
+
+    let report = kite_ctx::evaluate_skill_curator(
+        &skills_dir,
+        &candidates,
+        &policy,
+        now_unix_ms(),
+        dry_run,
+        force,
+    )
+    .map_err(|e| AgentMindError::new("agent_data_failed", &e.to_string()))?;
+
+    if !dry_run && !report.grace_skipped {
+        for tr in &report.transitions {
+            match tr.to_state.as_str() {
+                "stale" => {
+                    let _ = set_skill_flags_at(
+                        root,
+                        agent_id,
+                        &tr.skill_id,
+                        None,
+                        None,
+                        None,
+                        Some("stale"),
+                    );
+                }
+                "archived" => {
+                    let _ = archive_skill_at(
+                        root,
+                        agent_id,
+                        &tr.skill_id,
+                        "curator",
+                        Some(&tr.reason),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(report)
+}
+
+#[cfg(test)]
+mod managed_skill_tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn install_managed_skill_at_tracks_provenance_upgrades_flat_and_allows_agent_patch() {
+        let root = std::env::temp_dir().join(format!("kite-managed-skill-{}", Uuid::new_v4()));
+        let aid = Uuid::new_v4().to_string();
+        let skills_dir = agent_skills_dir(&root, &aid);
+        fs::create_dir_all(&skills_dir).unwrap();
+
+        // Seed legacy flat skill to verify upgrade migration to SKILL.md
+        let legacy_src = "---\nname: Managed One\ndescription: Old flat skill.\n---\nOld steps.\n";
+        fs::write(skills_dir.join("managed-one.md"), legacy_src).unwrap();
+
+        let v2_src = "---\nname: Managed One\ndescription: Concise managed skill.\n---\nStep 1.\n";
+        let sha = install_managed_skill_at(
+            &root,
+            &aid,
+            "managed-one",
+            v2_src,
+            "template",
+            Some(2),
+            "template_install",
+        )
+        .unwrap();
+        assert_eq!(sha, sha256_hex(v2_src.as_bytes()));
+        assert!(skills_dir.join("managed-one").join("SKILL.md").is_file());
+        assert!(!skills_dir.join("managed-one.md").exists());
+
+        let meta = read_skills_meta(&root.join(&aid));
+        let entry = meta.get("managed-one").unwrap();
+        assert_eq!(entry.origin, "template");
+        assert_eq!(entry.state, "active");
+        assert!(entry.created_at.is_some());
+        assert_eq!(entry.template_version, Some(2));
+        assert_eq!(entry.baseline_sha256.as_deref(), Some(sha.as_str()));
+
+        let ledger = kite_ctx::list_skill_ledger(&skills_dir, Some("managed-one"), 10).unwrap();
+        assert_eq!(ledger.len(), 1);
+        assert_eq!(ledger[0].op, "upgrade");
+
+        // Agent can patch unlocked template skill directly
+        let patched_src = "---\nname: Managed One\ndescription: Concise managed skill.\n---\nStep 1.\nStep 2.\n";
+        match patch_skill_package_at(&root, &aid, "managed-one", patched_src, "agent", Some("refine")).unwrap() {
+            SkillWriteOutcome::Committed { .. } => {}
+            other => panic!("Expected Committed for unlocked template skill, got {other:?}"),
+        }
+
+        // Starter skill is also agent-editable unless locked
+        let starter_src = "---\nname: Starter Skill\ndescription: Starter concise desc.\n---\nStarter steps.\n";
+        install_managed_skill_at(&root, &aid, "starter-one", starter_src, "starter", Some(2), "starter_install").unwrap();
+        let starter_v2 = "---\nname: Starter Skill\ndescription: Starter concise desc.\n---\nStarter steps v2.\n";
+        match patch_skill_package_at(&root, &aid, "starter-one", starter_v2, "agent", None).unwrap() {
+            SkillWriteOutcome::Committed { .. } => {}
+            other => panic!("Expected Committed for unlocked starter skill, got {other:?}"),
+        }
+
+        // Locking prevents direct agent patch and stages instead
+        set_skill_flags_at(&root, &aid, "starter-one", Some(true), None, None, None).unwrap();
+        let starter_v3 = "---\nname: Starter Skill\ndescription: Starter concise desc.\n---\nStarter steps v3.\n";
+        match patch_skill_package_at(&root, &aid, "starter-one", starter_v3, "agent", None).unwrap() {
+            SkillWriteOutcome::Staged { .. } => {}
+            other => panic!("Expected Staged for locked starter skill, got {other:?}"),
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn skill_meta_evidence_counters_deserialize_backwards_compatibly_and_drive_curator_decay() {
+        let legacy_json = r#"{"enabled":true,"uses":2,"state":"active"}"#;
+        let parsed: SkillMeta = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.fire_num, 0);
+        assert_eq!(parsed.fire_den, 0);
+        assert_eq!(parsed.confirm_count, 0);
+        assert_eq!(parsed.contradict_count, 0);
+
+        let root = std::env::temp_dir().join(format!("kite-curator-ev-{}", Uuid::new_v4()));
+        let aid = Uuid::new_v4().to_string();
+        let skills_dir = agent_skills_dir(&root, &aid);
+        fs::create_dir_all(&skills_dir).unwrap();
+        let skill_src = "---\nname: Decay Skill\ndescription: Skill with negative evidence.\n---\nSteps.\n";
+        install_managed_skill_at(&root, &aid, "decay-skill", skill_src, "agent", Some(1), "test")
+            .unwrap();
+
+        let mut meta = read_skills_meta(&root.join(&aid));
+        let entry = meta.get_mut("decay-skill").unwrap();
+        entry.fire_num = 1;
+        entry.fire_den = 5;
+        entry.confirm_count = 1;
+        entry.contradict_count = 2;
+        write_skills_meta(&root, &aid, &meta).unwrap();
+
+        let report = run_agent_skill_curator_at(&root, &aid, false, true).unwrap();
+        assert_eq!(report.transitions.len(), 1);
+        assert_eq!(report.transitions[0].skill_id, "decay-skill");
+        assert_eq!(report.transitions[0].from_state, "active");
+        assert_eq!(report.transitions[0].to_state, "stale");
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }
 

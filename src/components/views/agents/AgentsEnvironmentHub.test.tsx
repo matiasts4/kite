@@ -416,4 +416,66 @@ describe('AgentsEnvironmentHub', () => {
     expect(screen.getByText('Agents Workspace')).toBeInTheDocument();
     expect(screen.getByText('Sidebar Display Policy')).toBeInTheDocument();
   });
+
+  it('forwards selected Project workspacePath from Templates gallery to installAgentTemplateWithParts', async () => {
+    const onAgentCreated = vi.fn();
+    const installedAgent = makeAgent({ id: 'a-evo', name: 'Evolution Architect' });
+    vi.mocked(templateIpc.installAgentTemplateWithParts).mockResolvedValue({
+      installed: true,
+      created: true,
+      templateId: 'evolution-architect',
+      agentId: 'a-evo',
+      agent: installedAgent,
+      installedSkillIds: [],
+      seededRoutineIds: [],
+      soulWritten: true,
+    });
+
+    render(
+      <AgentsEnvironmentHub
+        agents={[]}
+        workspaces={[
+          {
+            id: 'ws-crm',
+            displayName: 'crm-conecta',
+            path: 'C:\\Repos\\crm-conecta',
+            createdAtUnixMs: 1,
+            lastOpenedAtUnixMs: 2,
+            pinned: false,
+            available: true,
+          } as any,
+          {
+            id: 'ws-kite',
+            displayName: 'kite',
+            path: 'C:\\Repos\\kite',
+            createdAtUnixMs: 2,
+            lastOpenedAtUnixMs: 1,
+            pinned: false,
+            available: true,
+          } as any,
+        ]}
+        workspaceId="ws-crm"
+        initialTab="templates"
+        onOpenAgentChat={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+        onAgentCreated={onAgentCreated}
+        onCreateCustomAgent={vi.fn()}
+      />
+    );
+
+    const projectSelect = await screen.findByRole('combobox', { name: 'Project' });
+    fireEvent.click(projectSelect);
+    const projectLists = screen.getAllByRole('listbox');
+    const projectList = projectLists[projectLists.length - 1]!;
+    fireEvent.click(within(projectList).getByRole('option', { name: /kite/i }));
+
+    fireEvent.click(screen.getByRole('button', { name: /Create from Template/i }));
+    await waitFor(() => {
+      expect(templateIpc.installAgentTemplateWithParts).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspacePath: 'C:\\Repos\\kite',
+        })
+      );
+    });
+  });
 });

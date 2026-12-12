@@ -830,7 +830,10 @@ pub fn should_dispatch_group_turn(
     turn_depth: u32,
     dispatch: bool,
 ) -> bool {
-    dispatch && !routed_agent_ids.is_empty() && turn_depth < MAX_GROUP_TURN_DEPTH
+    !crate::estop::is_estop_active()
+        && dispatch
+        && !routed_agent_ids.is_empty()
+        && turn_depth < MAX_GROUP_TURN_DEPTH
 }
 
 fn chat_provider_for_engine(engine: &str) -> &'static str {
@@ -861,6 +864,9 @@ fn run_group_agent_turn(
     target_agent: &AgentProfile,
     prompt: &str,
 ) -> Result<String, String> {
+    if crate::estop::is_estop_active() {
+        return Err("Global E-STOP is active.".to_string());
+    }
     let provider = chat_provider_for_engine(&target_agent.engine);
     let thread = crate::chat::create_thread(
         Some(&target_agent.id),
@@ -960,6 +966,7 @@ pub fn spawn_group_room_dispatch(
     next_turn_depth: u32,
 ) {
     if cfg!(test)
+        || crate::estop::is_estop_active()
         || routed_agent_ids.is_empty()
         || next_turn_depth == 0
         || next_turn_depth > MAX_GROUP_TURN_DEPTH
@@ -978,6 +985,10 @@ pub fn spawn_group_room_dispatch(
 
         let mut steps = 0usize;
         while let Some((target_agent_id, turn_depth)) = queue.pop_front() {
+            if crate::estop::is_estop_active() {
+                emit_group_room_updated(&group_id, &[], None, Some("Global E-STOP is active."));
+                return;
+            }
             if turn_depth > MAX_GROUP_TURN_DEPTH || steps >= MAX_DISPATCH_STEPS {
                 continue;
             }
@@ -1685,12 +1696,32 @@ mod tests {
 
     #[test]
     fn should_dispatch_group_turn_respects_opt_out_and_max_depth() {
+        let _estop_guard = crate::estop::EstopTestGuard::acquire();
+        let _ = crate::estop::resume_estop_inner();
         let routed = vec![Uuid::new_v4().to_string()];
         assert!(should_dispatch_group_turn(&routed, 0, true));
         assert!(should_dispatch_group_turn(&routed, 2, true));
         assert!(!should_dispatch_group_turn(&routed, 3, true));
         assert!(!should_dispatch_group_turn(&routed, 0, false));
         assert!(!should_dispatch_group_turn(&[], 0, true));
+    }
+
+    #[test]
+    fn should_dispatch_group_turn_blocks_when_estop_active() {
+        let _estop_guard = crate::estop::EstopTestGuard::acquire();
+        let routed = vec![Uuid::new_v4().to_string()];
+
+        let _ = crate::estop::resume_estop_inner();
+        assert!(should_dispatch_group_turn(&routed, 0, true));
+
+        let _ = crate::estop::activate_estop_inner(
+            Some("Emergency pause".to_string()),
+            Some("test".to_string()),
+        );
+        assert!(!should_dispatch_group_turn(&routed, 0, true));
+
+        let _ = crate::estop::resume_estop_inner();
+        assert!(should_dispatch_group_turn(&routed, 0, true));
     }
 
     #[test]

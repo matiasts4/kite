@@ -16,6 +16,17 @@ export interface LearnedSkillSummary {
   requiresEnv?: string[];
   eligible?: boolean;
   missingRequirements?: string[];
+  origin?: 'user' | 'agent' | string;
+  state?: 'active' | 'stale' | 'archived' | string;
+  locked?: boolean;
+  pinned?: boolean;
+  alwaysInline?: boolean;
+  views?: number;
+  patches?: number;
+  frictionCount?: number;
+  lastPatchedAt?: number | null;
+  createdAt?: number | null;
+  relatedSkills?: string[];
 }
 
 export interface DiscoverableSkill {
@@ -129,6 +140,7 @@ export interface FullAgentProfile extends AgentProfile {
   reflectionMode?: string;
   allowAgentScheduling?: boolean;
   allowAgentMessaging?: boolean;
+  continuousEvolutionEnabled?: boolean | null;
   placeDisplayNames?: string[];
   toolPolicies?: Record<string, 'allow' | 'ask' | 'deny'>;
   maxTurnsPerRun?: number | null;
@@ -361,4 +373,99 @@ export interface AgentMindDelta {
     addedLines: string[];
     removedLines: string[];
   }>;
+}
+
+export interface PromptSectionFootprint {
+  id: string;
+  label: string;
+  chars: number;
+  layer: 'stable' | 'volatile' | string;
+}
+
+export interface PromptFootprint {
+  totalChars: number;
+  stablePrefixChars: number;
+  volatileSuffixChars: number;
+  memoryChars: number;
+  userChars: number;
+  skillsIndexChars: number;
+  guardrailsChars: number;
+  projectMemoryChars: number;
+  indexedProjectRecords: number;
+  skillCount: number;
+  inlinedSkillCount: number;
+  volatileFindings: number;
+  sections: PromptSectionFootprint[];
+}
+
+export interface PendingMindWrite {
+  id: string;
+  agentId: string;
+  targetKind: string;
+  targetId: string;
+  action: string;
+  summary: string;
+  diffPreview: string;
+  proposedContent: string;
+  origin: string;
+  createdAtUnixMs: number;
+  status: string;
+  decidedAtUnixMs?: number | null;
+  reason?: string | null;
+}
+
+export interface SkillLedgerEntry {
+  entryId: string;
+  skillId: string;
+  op: string;
+  actor: string;
+  reason?: string | null;
+  prevHash?: string | null;
+  newHash: string;
+  timestampMs: number;
+  diffSummary: string;
+}
+
+export interface SkillLedgerDiff {
+  entry: SkillLedgerEntry;
+  before: string;
+  after: string;
+  unifiedDiff: string;
+}
+
+export interface SkillGuardFinding {
+  code: string;
+  severity: 'block' | 'warn';
+  message: string;
+  excerpt?: string | null;
+}
+
+export interface SkillGuardReport {
+  allowed: boolean;
+  blocked: boolean;
+  redacted: boolean;
+  strippedInvisibleChars: number;
+  sanitizedSource: string;
+  findings: SkillGuardFinding[];
+  warnings: SkillGuardFinding[];
+}
+
+export interface CuratorReport {
+  dryRun: boolean;
+  graceSkipped: boolean;
+  transitions: Array<{
+    skillId: string;
+    fromState: string;
+    toState: string;
+    reason: string;
+  }>;
+  reviewCandidates: string[];
+  keptCount: number;
+}
+
+export interface EstopStatus {
+  active: boolean;
+  reason?: string | null;
+  activatedAtUnixMs?: number | null;
+  activatedBy?: string | null;
 }

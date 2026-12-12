@@ -2,6 +2,7 @@ import { convertFileSrc, isTauri } from '@tauri-apps/api/core';
 import { invokeCommand } from './core';
 
 export type CampaignExecutionMode = 'autonomous' | 'propose_first' | string;
+export type CampaignDebateMode = 'adaptive' | 'always' | 'skip' | string;
 
 export interface FocusReference {
   label: string;
@@ -59,9 +60,13 @@ export interface TasteRejection {
 export interface EvolutionCampaign {
   id: string;
   name: string;
+  goal?: string | null;
   agentId: string;
   workspaceId?: string | null;
   executionMode?: CampaignExecutionMode;
+  debateMode?: CampaignDebateMode;
+  maxRefinementPasses?: number;
+  requireVisualPair?: boolean;
   dryRun?: boolean;
   status: 'idle' | 'running' | 'paused' | 'completed' | 'failed' | string;
   pauseReason?: string | null;
@@ -72,6 +77,7 @@ export interface EvolutionCampaign {
     | 'blind_debate'
     | 'odd_and_build'
     | 'verify_and_evidence'
+    | 'refine'
     | 'settle'
     | string;
   currentSliceId?: string | null;
@@ -135,6 +141,16 @@ export interface CandidateProposalSummary {
   nonGoals: string[];
 }
 
+export interface RefinementPassRecord {
+  pass: number;
+  phase: string;
+  verdict: 'APPROVE' | 'REFINE' | 'REJECT' | string;
+  qualityScore?: number | null;
+  findings: string[];
+  summary?: string | null;
+  recordedAtUnixMs: number;
+}
+
 export interface CampaignSlice {
   id: string;
   campaignId: string;
@@ -148,12 +164,16 @@ export interface CampaignSlice {
     | 'approved_for_build'
     | 'building'
     | 'verifying'
+    | 'refining'
     | 'ready_for_review'
     | 'accepted'
     | 'rejected'
     | 'needs_you'
     | 'debate_rejected'
     | string;
+  refinementPass?: number;
+  maxRefinementPasses?: number;
+  refinementHistory?: RefinementPassRecord[];
   branchName?: string | null;
   worktreePath?: string | null;
   oddPath?: string | null;
@@ -182,12 +202,51 @@ export interface CampaignReviewDigest {
 export interface SaveCampaignParams {
   id?: string;
   name: string;
-  agentId: string;
+  goal?: string | null;
+  agentId?: string;
   workspaceId?: string | null;
   executionMode?: CampaignExecutionMode;
+  debateMode?: CampaignDebateMode;
+  maxRefinementPasses?: number;
+  requireVisualPair?: boolean;
   dryRun?: boolean;
   quotaPolicy?: CampaignQuotaPolicy;
-  focuses: FocusCharter[];
+  focuses?: FocusCharter[];
+}
+
+export interface DraftCampaignFromRoadmapParams {
+  workspaceId?: string | null;
+  moduleSlug?: string | null;
+  agentId?: string | null;
+  executionMode?: CampaignExecutionMode;
+  debateMode?: CampaignDebateMode;
+  maxRefinementPasses?: number;
+  autoStart?: boolean;
+  requestApproval?: boolean;
+}
+
+export interface DraftCampaignFromRoadmapResponse {
+  campaign: EvolutionCampaign;
+  workItem?: Record<string, unknown> | null;
+  started: boolean;
+}
+
+export interface RequestCampaignLaunchParams {
+  campaignId: string;
+  agentId?: string | null;
+  message?: string | null;
+}
+
+export interface RequestCampaignLaunchResponse {
+  campaign: EvolutionCampaign;
+  workItem: Record<string, unknown>;
+}
+
+export interface AcceptAllReadySlicesResponse {
+  accepted: CampaignSlice[];
+  failed: Array<{ sliceId: string; title: string; error: string }>;
+  acceptedCount: number;
+  failedCount: number;
 }
 
 export function buildCampaignEvidenceUrl(sliceId: string, artifactIndex: number): string {
@@ -302,5 +361,57 @@ export async function approveCampaignProposal(
   return invokeCommand<{ slice: CampaignSlice; started: boolean }>(
     'approve_campaign_proposal',
     { sliceId, autoStart },
+  );
+}
+
+export async function draftCampaignFromRoadmap(
+  params: DraftCampaignFromRoadmapParams = {},
+): Promise<DraftCampaignFromRoadmapResponse> {
+  return invokeCommand<DraftCampaignFromRoadmapResponse>(
+    'draft_campaign_from_roadmap',
+    {
+      ...(params.workspaceId !== undefined ? { workspaceId: params.workspaceId } : {}),
+      ...(params.moduleSlug !== undefined ? { moduleSlug: params.moduleSlug } : {}),
+      ...(params.agentId !== undefined ? { agentId: params.agentId } : {}),
+      ...(params.executionMode !== undefined ? { executionMode: params.executionMode } : {}),
+      ...(params.debateMode !== undefined ? { debateMode: params.debateMode } : {}),
+      ...(params.maxRefinementPasses !== undefined
+        ? { maxRefinementPasses: params.maxRefinementPasses }
+        : {}),
+      ...(params.autoStart !== undefined ? { autoStart: params.autoStart } : {}),
+      ...(params.requestApproval !== undefined ? { requestApproval: params.requestApproval } : {}),
+    },
+  );
+}
+
+export async function upsertCampaignFocus(
+  campaignId: string,
+  focus: Partial<FocusCharter> & { title: string; goal: string },
+): Promise<{ campaign: EvolutionCampaign }> {
+  return invokeCommand<{ campaign: EvolutionCampaign }>('upsert_campaign_focus', {
+    campaignId,
+    focus,
+  });
+}
+
+export async function requestCampaignLaunch(
+  params: RequestCampaignLaunchParams,
+): Promise<RequestCampaignLaunchResponse> {
+  return invokeCommand<RequestCampaignLaunchResponse>(
+    'request_campaign_launch',
+    {
+      campaignId: params.campaignId,
+      ...(params.agentId !== undefined ? { agentId: params.agentId } : {}),
+      ...(params.message !== undefined ? { message: params.message } : {}),
+    },
+  );
+}
+
+export async function acceptAllReadyCampaignSlices(
+  campaignId: string,
+): Promise<AcceptAllReadySlicesResponse> {
+  return invokeCommand<AcceptAllReadySlicesResponse>(
+    'accept_all_ready_campaign_slices',
+    { campaignId },
   );
 }

@@ -230,6 +230,46 @@ pub fn resolve_workspace_from_payload(payload: &Value) -> Option<PathBuf> {
 
 /// Build a compact (`<= max_bytes` UTF-8) workspace snapshot within the scan circuit breaker.
 pub fn build_workspace_snapshot(workspace_dir: &Path, opts: &SnapshotOptions) -> WorkspaceSnapshot {
+    build_workspace_snapshot_with_env_facts(workspace_dir, opts, None)
+}
+
+/// Render KV-cache-safe repository environment facts for a `SessionStart` snapshot.
+///
+/// Resumed sessions replay the byte-identical `rendered_block` persisted in `session_injections`,
+/// while fresh sessions render active `injectable()` facts (`<= 150` tokens) and persist them.
+pub fn render_session_env_facts_for_snapshot(
+    store: &crate::store::ContextStore,
+    session_id: &str,
+    host: &str,
+    workspace_dir: &Path,
+    is_fresh: bool,
+) -> Option<String> {
+    let sid = session_id.trim();
+    if sid.is_empty() {
+        return None;
+    }
+    let repo_key = crate::economy_config::derive_canonical_repo_key(workspace_dir);
+    let cfg = crate::economy_config::EconomyConfigStore::new(store.clone())
+        .resolve(Some(&repo_key), None)
+        .ok()?;
+    if !cfg.enabled || cfg.env_facts == crate::economy_config::EnvFactsMode::Off {
+        return None;
+    }
+    let ef = crate::env_facts::EnvFactsStore::new(store.clone());
+    ef.render_for_session(sid, host, &repo_key, is_fresh)
+        .ok()
+        .flatten()
+        .map(|r| r.rendered_block)
+        .filter(|b| !b.trim().is_empty())
+}
+
+/// Build a compact (`<= max_bytes` UTF-8) workspace snapshot, optionally appending an
+/// `env_facts_block` after `Active ODD:` and strictly before `rule_notice`.
+pub fn build_workspace_snapshot_with_env_facts(
+    workspace_dir: &Path,
+    opts: &SnapshotOptions,
+    env_facts_block: Option<&str>,
+) -> WorkspaceSnapshot {
     let started = Instant::now();
     if is_unsafe_snapshot_dir(workspace_dir) {
         return WorkspaceSnapshot {
@@ -274,6 +314,11 @@ pub fn build_workspace_snapshot(workspace_dir: &Path, opts: &SnapshotOptions) ->
     let odd_items = collect_active_odd_specs(workspace_dir, scan_deadline);
     if !odd_items.is_empty() {
         lines.push(format!("Active ODD: {}", odd_items.join(", ")));
+    }
+
+    // 4b. KV-cache-safe environment facts (after Active ODD, strictly before rule_notice)
+    if let Some(facts) = env_facts_block.map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(facts.to_string());
     }
 
     // 5. Rule-file 24 KB truncation notice (always preserved at tail if present)
@@ -338,7 +383,80 @@ pub fn evaluate_session_start_input(stdin_json: &str, opts: &SnapshotOptions) ->
     let Some(ws_dir) = resolve_workspace_from_payload(&parsed) else {
         return "{}".to_string();
     };
-    let snap = build_workspace_snapshot(&ws_dir, opts);
+
+    let session_id = parsed
+        .get("session_id")
+        .or_else(|| parsed.get("sessionId"))
+        .or_else(|| parsed.get("sessionID"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let host = parsed
+        .get("host")
+        .or_else(|| parsed.get("agent"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("antigravity");
+    let is_fresh = parsed
+        .get("is_fresh")
+        .or_else(|| parsed.get("isFresh"))
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| {
+            parsed
+                .get("source")
+                .and_then(Value::as_str)
+                .map(|s| {
+                    matches!(
+                        s.trim().to_ascii_lowercase().as_str(),
+                        "startup" | "new" | "clear" | "compact"
+                    )
+                })
+                .unwrap_or(true)
+        });
+
+    let mut env_facts_block: Option<String> = None;
+    if let Ok(store) = crate::store::ContextStore::open_default() {
+        let repo_key = crate::economy_config::derive_canonical_repo_key(&ws_dir);
+        if let Ok(cfg) = crate::economy_config::EconomyConfigStore::new(store.clone())
+            .resolve(Some(&repo_key), None)
+        {
+            if cfg.enabled && cfg.env_facts != crate::economy_config::EnvFactsMode::Off {
+                if !session_id.is_empty() {
+                    env_facts_block = render_session_env_facts_for_snapshot(
+                        &store,
+                        session_id,
+                        host,
+                        &ws_dir,
+                        is_fresh,
+                    );
+                }
+                let home = crate::hooks::resolve_home_dir();
+                if let Ok(stale) = crate::env_facts::pending_stale_sessions(
+                    &store,
+                    &home,
+                    host,
+                    &repo_key,
+                    (!session_id.is_empty()).then_some(session_id),
+                    crate::env_facts::DEFAULT_STALE_SESSION_SECS,
+                ) {
+                    for item in stale.into_iter().take(2) {
+                        if let Some(ref tpath) = item.transcript_path {
+                            let _ = crate::env_facts::spawn_detached_fold(
+                                &store,
+                                &item.session_id,
+                                &item.host,
+                                &ws_dir,
+                                tpath,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let snap = build_workspace_snapshot_with_env_facts(&ws_dir, opts, env_facts_block.as_deref());
     format_antigravity_session_start_json(&snap)
 }
 
@@ -836,5 +954,108 @@ mod tests {
         let snap = build_workspace_snapshot(ws, &opts);
         assert!(snap.text.len() <= 220);
         assert!(snap.text.contains("24,000 B"));
+    }
+
+    #[test]
+    fn resumed_session_replays_byte_identical_env_facts_and_fresh_persists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path();
+        let store = crate::store::ContextStore::open_in_memory().unwrap();
+        let repo_key = crate::economy_config::derive_canonical_repo_key(ws);
+
+        let mut lc = crate::env_facts::FactLifecycle::new(false, false);
+        for i in 0..3 {
+            lc.update(true, &format!("seed-{i}"), "none", 100 + i, false);
+        }
+        for _ in 0..4 {
+            lc.record_firing(true);
+        }
+        assert!(lc.injectable());
+
+        let rec = crate::env_facts::EnvFactRecord {
+            repo_key: repo_key.clone(),
+            host: "antigravity".to_string(),
+            fact_id: "fr-pytest".to_string(),
+            layer: "envfacts".to_string(),
+            family: crate::env_facts::FactFamily::FormRepair,
+            lifecycle: lc,
+            params: crate::env_facts::FactParams::FormRepair {
+                intent: crate::env_facts::CommandIntent::RunTests,
+                bare_tool: "pytest".to_string(),
+                forms: BTreeMap::from([(
+                    "uv run pytest".to_string(),
+                    crate::env_facts::FormStats {
+                        form: "uv run pytest".to_string(),
+                        worked: 3,
+                        failed: 0,
+                        has_cd: false,
+                        cd_dir: None,
+                        env_root: Some("uv".to_string()),
+                    },
+                )]),
+            },
+            detector_json: None,
+            updated_at: 200,
+        };
+        crate::env_facts::upsert_fact(&store, &rec).unwrap();
+
+        let fresh_block =
+            render_session_env_facts_for_snapshot(&store, "sess-1", "antigravity", ws, true)
+                .expect("fresh session should render injectable facts");
+        assert!(fresh_block.contains("EnvFacts:"));
+        assert!(fresh_block.contains("uv run pytest"));
+
+        // Retire the underlying fact; resumed session must still replay the exact persisted block.
+        let mut retired = rec.clone();
+        retired.lifecycle.state = crate::env_facts::FactState::Retired;
+        crate::env_facts::upsert_fact(&store, &retired).unwrap();
+
+        let resumed_block =
+            render_session_env_facts_for_snapshot(&store, "sess-1", "antigravity", ws, false)
+                .expect("resumed session should replay persisted block");
+        assert_eq!(resumed_block, fresh_block);
+
+        // Unseen non-fresh session returns None
+        assert!(
+            render_session_env_facts_for_snapshot(&store, "sess-unseen", "antigravity", ws, false)
+                .is_none()
+        );
+        let _ = repo_key;
+    }
+
+    #[test]
+    fn env_facts_placed_after_active_odd_and_never_evict_rule_notice() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path();
+        std::fs::create_dir_all(ws.join("odd").join("tasks")).unwrap();
+        std::fs::write(
+            ws.join("odd").join("tasks").join("ctx-v4.md"),
+            "# Spec\n## Tasks\n- [ ] T1\n",
+        )
+        .unwrap();
+        std::fs::write(ws.join("AGENTS.md"), "x".repeat(25_500)).unwrap();
+
+        let facts_block = "EnvFacts:\n- Use `uv run pytest` instead of bare `pytest` (run_tests)\n";
+        let full_snap =
+            build_workspace_snapshot_with_env_facts(ws, &SnapshotOptions::default(), Some(facts_block));
+        let odd_pos = full_snap.text.find("Active ODD:").unwrap();
+        let facts_pos = full_snap.text.find("EnvFacts:").unwrap();
+        let notice_pos = full_snap.text.find("Warning: rule file(s) exceed 24,000 B cap").unwrap();
+        assert!(odd_pos < facts_pos);
+        assert!(facts_pos < notice_pos);
+
+        // Even under a tight cap, rule_notice is never evicted or truncated
+        let tight_facts = format!(
+            "EnvFacts:\n{}\n",
+            "- Use `uv run pytest` instead of bare `pytest` (run_tests)\n".repeat(10)
+        );
+        let tight_opts = SnapshotOptions {
+            max_bytes: 280,
+            ..SnapshotOptions::default()
+        };
+        let tight_snap = build_workspace_snapshot_with_env_facts(ws, &tight_opts, Some(&tight_facts));
+        assert!(tight_snap.text.len() <= 280);
+        assert!(tight_snap.text.contains("Warning: rule file(s) exceed 24,000 B cap"));
+        assert!(tight_snap.text.contains("AGENTS.md"));
     }
 }

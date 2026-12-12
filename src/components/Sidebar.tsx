@@ -4,10 +4,9 @@ import {
   Archive,
   Clock,
   Columns,
-  Compass,
   FileDiff,
   FolderKanban,
-  LayoutGrid,
+  MessagesSquare,
   Radar,
   Search,
   Users,
@@ -52,7 +51,6 @@ import { invokeCommand } from '../lib/ipc';
 import { useMessages } from '../lib/i18n/react';
 import { sidebarNavigationMessages } from '../lib/i18n/messages/sidebarNavigation';
 import { openFileInRightDock } from '../lib/filePreviewNav';
-import { openMarketplace } from '../lib/marketplaceNav';
 import { useEffectiveLayoutStructure } from '../lib/templates/useSurfaceSlot';
 import {
   TEMPLATE_CHANGED_EVENT,
@@ -246,12 +244,12 @@ const SidebarInner: React.FC<
   onRestoreThread,
   onOpenRoutines,
   routinesOpen = false,
-  onOpenCampaigns,
+  onOpenCampaigns: _onOpenCampaigns,
   campaignsOpen = false,
-  campaignsReadyCount = 0,
+  campaignsReadyCount: _campaignsReadyCount = 0,
   onOpenCommandPalette,
   marketplaceOpen = false,
-  onOpenMarketplace,
+  onOpenMarketplace: _onOpenMarketplace,
   onOpenTemplates: _onOpenTemplates,
   onOpenRooms,
   onOpenAgentsHub,
@@ -259,9 +257,9 @@ const SidebarInner: React.FC<
   needsYouCount: _needsYouCount,
   activeAgentNav = null,
   groupRooms,
-  selectedGroupId = null,
-  onSelectGroupRoom,
-  onNewGroupRoom,
+  selectedGroupId: _selectedGroupId = null,
+  onSelectGroupRoom: _onSelectGroupRoom,
+  onNewGroupRoom: _onNewGroupRoom,
   workspaceGitSummaries,
   runningAgentsCount,
   onRailActivitySummaryChange,
@@ -846,30 +844,6 @@ const SidebarInner: React.FC<
     }
   };
 
-  const handleOpenCampaignsClick = () => {
-    if (onOpenCampaigns) {
-      onOpenCampaigns();
-    } else {
-      window.dispatchEvent(
-        new CustomEvent('kite:op-request', {
-          detail: {
-            reqId: 'sidebar-campaigns',
-            kind: 'navigate-view',
-            payload: { view: 'campaigns' },
-          },
-        })
-      );
-    }
-  };
-
-  const handleOpenMarketplaceClick = () => {
-    if (onOpenMarketplace) {
-      onOpenMarketplace();
-    } else {
-      openMarketplace();
-    }
-  };
-
   const handleOpenModFile = React.useCallback(
     (relativePath: string) => {
       if (onOpenFile) {
@@ -1336,30 +1310,19 @@ const SidebarInner: React.FC<
                     </button>
                   ) : null}
 
-                  {onOpenCampaigns ? (
+                  {effectiveMode === 'chat' && onOpenRooms ? (
                     <button
                       type="button"
-                      className={`icon-rail__btn${campaignsOpen ? ' icon-rail__btn--active' : ''}`}
-                      aria-label={t('campaigns')}
-                      aria-pressed={campaignsOpen}
-                      title={t('campaigns')}
-                      onClick={handleOpenCampaignsClick}
+                      className={`icon-rail__btn${activeAgentNav === 'rooms' ? ' icon-rail__btn--active' : ''}`}
+                      data-testid="sidebar-nav-group-rooms"
+                      aria-label={t('groupRooms')}
+                      aria-pressed={activeAgentNav === 'rooms'}
+                      title={t('groupRooms')}
+                      onClick={onOpenRooms}
                     >
-                      <Compass size={14} aria-hidden="true" />
+                      <MessagesSquare size={14} aria-hidden="true" />
                     </button>
                   ) : null}
-
-                  <button
-                    type="button"
-                    className={`icon-rail__btn${marketplaceOpen ? ' icon-rail__btn--active' : ''}`}
-                    data-testid="sidebar-nav-marketplace"
-                    aria-label={t('gallery')}
-                    aria-pressed={marketplaceOpen}
-                    title={t('gallery')}
-                    onClick={handleOpenMarketplaceClick}
-                  >
-                    <LayoutGrid size={14} aria-hidden="true" />
-                  </button>
 
                   {effectiveMode === 'chat' && onOpenArchivedChats ? (
                     <button
@@ -1536,9 +1499,6 @@ const SidebarInner: React.FC<
                       onStatusFilterChange={setThreadFilter}
                       onOpenRoutines={handleOpenRoutinesClick}
                       routinesOpen={routinesOpen}
-                      onOpenCampaigns={handleOpenCampaignsClick}
-                      campaignsOpen={campaignsOpen}
-                      campaignsReadyCount={campaignsReadyCount}
                       renderAgentsBand={({ searchQuery }) => (
                         <SidebarAgentsBand
                           agents={agents}
@@ -1570,14 +1530,7 @@ const SidebarInner: React.FC<
                           searchQuery={searchQuery}
                           activeAgentNav={activeAgentNav}
                           onOpenNeedsYou={onOpenNeedsYou}
-                          onOpenRooms={onOpenRooms}
-                          onOpenCampaigns={handleOpenCampaignsClick}
-                          campaignsReadyCount={campaignsReadyCount}
                           onOpenAgentsHub={onOpenAgentsHub}
-                          groupRooms={groupRooms}
-                          selectedGroupId={selectedGroupId}
-                          onSelectGroupRoom={onSelectGroupRoom}
-                          onNewGroupRoom={onNewGroupRoom}
                         />
                       )}
                     />
@@ -1586,21 +1539,28 @@ const SidebarInner: React.FC<
               )}
             </div>
 
-            <div className="sidebar__nav-footer">
-              <button
-                type="button"
-                className={`chat-rail__more sidebar__routines-button${
-                  marketplaceOpen ? ' sidebar__routines-button--active' : ''
-                }`}
-                data-testid="sidebar-nav-marketplace"
-                aria-label={t('gallery')}
-                aria-pressed={marketplaceOpen}
-                onClick={handleOpenMarketplaceClick}
-              >
-                <LayoutGrid size={13} aria-hidden="true" />
-                <span>{t('gallery')}</span>
-              </button>
-            </div>
+            {effectiveMode === 'chat' && onOpenRooms ? (
+              <div className="sidebar__nav-footer">
+                <button
+                  type="button"
+                  className={`chat-rail__more sidebar__routines-button${
+                    activeAgentNav === 'rooms' ? ' sidebar__routines-button--active' : ''
+                  }`}
+                  data-testid="sidebar-nav-group-rooms"
+                  aria-label={t('groupRooms')}
+                  aria-pressed={activeAgentNav === 'rooms'}
+                  onClick={onOpenRooms}
+                >
+                  <MessagesSquare size={13} aria-hidden="true" />
+                  <span>{t('groupRooms')}</span>
+                  {(groupRooms?.length ?? 0) > 0 && (
+                    <span className="chat-rail__badge" aria-hidden="true">
+                      {groupRooms?.length}
+                    </span>
+                  )}
+                </button>
+              </div>
+            ) : null}
           </section>
 
           {/* Region Mod Host for enabled sidebar.mod-dock mods (returns null when empty on default) */}

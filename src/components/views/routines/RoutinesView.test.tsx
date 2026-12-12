@@ -1264,4 +1264,124 @@ describe('RoutinesView (T4 Cron, Event Triggers & Run History)', () => {
 
     expect(screen.getByText('Automated Routines')).toBeInTheDocument();
   });
+
+  it('shows bound project on cards, edits routine workspaceId, and reloads on kite:routines-changed', async () => {
+    const listCalls = { count: 0 };
+    const savedUpdates: any[] = [];
+    const savedCreates: any[] = [];
+    mockInvokeCommand.mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd === 'list_routines') {
+        listCalls.count += 1;
+        return {
+          schemaVersion: 1,
+          routines: [
+            {
+              id: 'routine-evo',
+              agentId: 'agent-evo',
+              name: 'Charter & Slice Scout',
+              prompt: 'Scout slices',
+              cadence: { kind: 'interval', seconds: 1800 },
+              enabled: true,
+              author: 'template',
+              workspaceId: 'ws-crm',
+              createdAtUnixMs: 1000,
+              nextRunAtUnixMs: Date.now() + 60000,
+              triggerType: 'schedule',
+              outputActions: ['notify_desktop'],
+            },
+          ],
+          agentRevisions: [{ agentId: 'agent-evo', revision: 'b'.repeat(64) }],
+          runNowAvailability: { available: true, reason: '' },
+        };
+      }
+      if (cmd === 'list_agent_profiles') {
+        return [
+          {
+            id: 'agent-evo',
+            name: 'Evolution Architect',
+            engine: 'claude-code',
+            purpose: 'Drive slices',
+            createdAtUnixMs: 1000,
+            pinned: false,
+            order: 0,
+            placeDisplayNames: ['C:\\Repos\\kite'],
+          },
+        ];
+      }
+      if (cmd === 'update_routine') {
+        savedUpdates.push(args);
+        return {
+          schemaVersion: 1,
+          routines: [],
+          agentRevisions: [],
+          runNowAvailability: { available: true, reason: '' },
+        };
+      }
+      if (cmd === 'create_routine') {
+        savedCreates.push(args);
+        return {
+          schemaVersion: 1,
+          routines: [],
+          agentRevisions: [],
+          runNowAvailability: { available: true, reason: '' },
+        };
+      }
+      return [];
+    });
+
+    const workspaces = [
+      {
+        id: 'ws-crm',
+        displayName: 'crm-conecta',
+        path: 'C:\\Repos\\crm-conecta',
+        createdAtUnixMs: 1,
+        lastOpenedAtUnixMs: 2,
+        pinned: false,
+        available: true,
+      },
+      {
+        id: 'ws-kite',
+        displayName: 'kite',
+        path: 'C:\\Repos\\kite',
+        createdAtUnixMs: 2,
+        lastOpenedAtUnixMs: 1,
+        pinned: false,
+        available: true,
+      },
+    ];
+
+    render(<RoutinesView workspaceId="ws-crm" workspaces={workspaces} />);
+
+    expect(await screen.findByText('crm-conecta')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Charter & Slice Scout' }));
+    const projectPicker = await screen.findByRole('combobox', { name: 'Project / Workspace' });
+    fireEvent.click(projectPicker);
+    fireEvent.click(await screen.findByRole('option', { name: /kite/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Routine' }));
+
+    await waitFor(() => {
+      expect(savedUpdates).toHaveLength(1);
+    });
+    expect(savedUpdates[0].update.workspaceId).toBe('ws-kite');
+
+    // Creating a new routine defaults to agent primary Place ('ws-kite') rather than fallback 'ws-crm'
+    fireEvent.click(screen.getAllByRole('button', { name: /New routine/i })[0]!);
+    fireEvent.change(screen.getByLabelText(/Routine Name/i), { target: { value: 'Kite Check' } });
+    fireEvent.change(screen.getByLabelText(/Instructions Prompt/i), { target: { value: 'Check kite' } });
+    fireEvent.click(screen.getByRole('button', { name: /Create Routine/i }));
+
+    await waitFor(() => {
+      expect(savedCreates).toHaveLength(1);
+    });
+    expect(savedCreates[0].draft.workspaceId).toBe('ws-kite');
+
+    const beforeEventCount = listCalls.count;
+    act(() => {
+      window.dispatchEvent(new CustomEvent('kite:routines-changed'));
+    });
+    await waitFor(() => {
+      expect(listCalls.count).toBeGreaterThan(beforeEventCount);
+    });
+  });
 });

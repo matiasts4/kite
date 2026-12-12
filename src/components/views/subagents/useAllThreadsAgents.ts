@@ -192,6 +192,16 @@ function entryStatusPriority(entry: AllThreadsAgentEntry): number {
   return 4;
 }
 
+function isStandaloneArgosSubagent(item: {
+  parentThreadId?: string | null;
+  startedByAgent?: boolean;
+  sideChat?: boolean;
+  subagentRole?: string | null;
+}): boolean {
+  if (item.parentThreadId) return false;
+  return Boolean(item.startedByAgent && (item.sideChat || item.subagentRole?.trim()));
+}
+
 function classifyThreadStatus(
   summary: ChatThreadSummary,
   liveRun?: LiveChatRun,
@@ -633,15 +643,25 @@ export function useAllThreadsAgents({
       };
     };
 
-    // 1. General top-level chat threads
+    // 1. General top-level chat threads (including standalone Argos subagents)
     for (const summary of chatSummaries) {
       if (!summary?.id) continue;
-      if (summary.parentThreadId || summary.sideChat) {
+      const standaloneSubagent = isStandaloneArgosSubagent(summary);
+      if (summary.parentThreadId || (summary.sideChat && !standaloneSubagent)) {
         skippedChildThreadIds.add(summary.id);
         continue;
       }
       const liveRun = liveByThread.get(summary.id);
-      const subStats = resolveSubagentStats(summary.id, summary);
+      const subStats = standaloneSubagent
+        ? {
+            subagents: [],
+            subagentCount: 0,
+            liveSubagentCount: 0,
+            waitingSubagentCount: 0,
+            subagentsLoaded: true,
+            subagentsLoading: false,
+          }
+        : resolveSubagentStats(summary.id, summary);
       if (
         summary.hasContent === false &&
         !liveRun &&
@@ -656,11 +676,21 @@ export function useAllThreadsAgents({
       const status = classifyThreadStatus(summary, liveRun);
       const wsId = summary.workspaceId ?? liveRun?.workspaceId ?? null;
       const provider = summary.provider ?? liveRun?.provider ?? null;
+      const fallbackRoleTitle = summary.subagentRole?.trim()
+        ? `${summary.subagentRole.trim()}: ${summary.title?.trim() || 'Argos Subagent'}`
+        : summary.title?.trim() || liveRun?.title?.trim() || 'Argos Subagent';
       resultMap.set(summary.id, {
-        id: `thread:${summary.id}`,
-        kind: 'thread',
+        id: standaloneSubagent ? `agent-chat:${summary.id}` : `thread:${summary.id}`,
+        kind: standaloneSubagent ? 'agent-chat' : 'thread',
         threadId: summary.id,
-        title: summary.title?.trim() || liveRun?.title?.trim() || 'Untitled Thread',
+        ...(standaloneSubagent
+          ? {
+              agentName: summary.subagentRole?.trim() || 'Argos Subagent',
+              title: fallbackRoleTitle,
+            }
+          : {
+              title: summary.title?.trim() || liveRun?.title?.trim() || 'Untitled Thread',
+            }),
         provider,
         modelLabel: provider ? formatInspectorModelName(null, provider) : null,
         workspaceId: wsId,
@@ -727,28 +757,38 @@ export function useAllThreadsAgents({
       });
     }
 
-    // 3. Any live top-level run whose summary was not yet returned (never promote child subagent threads)
+    // 3. Any live top-level run whose summary was not yet returned (promote standalone Argos subagents, never parented children)
     for (const run of liveRuns) {
       if (
         !run?.threadId ||
         resultMap.has(run.threadId) ||
         run.parentThreadId ||
-        run.sideChat ||
+        (run.sideChat && !run.startedByAgent) ||
         skippedChildThreadIds.has(run.threadId)
       ) {
         continue;
       }
+      const standaloneSubagent = isStandaloneArgosSubagent(run);
       const agent = run.profileId ? agentById.get(run.profileId) : undefined;
-      const subStats = resolveSubagentStats(run.threadId);
+      const subStats = standaloneSubagent
+        ? {
+            subagents: [],
+            subagentCount: 0,
+            liveSubagentCount: 0,
+            waitingSubagentCount: 0,
+            subagentsLoaded: true,
+            subagentsLoading: false,
+          }
+        : resolveSubagentStats(run.threadId);
       const wsId = run.workspaceId ?? null;
       const status: AllThreadsEntryStatus = run.needsYou ? 'waiting' : 'running';
       resultMap.set(run.threadId, {
-        id: `${agent ? 'agent-chat' : 'thread'}:${run.threadId}`,
-        kind: agent ? 'agent-chat' : 'thread',
+        id: `${agent || standaloneSubagent ? 'agent-chat' : 'thread'}:${run.threadId}`,
+        kind: agent || standaloneSubagent ? 'agent-chat' : 'thread',
         threadId: run.threadId,
         agentId: agent?.id ?? run.profileId ?? null,
-        agentName: agent?.name ?? null,
-        title: run.title?.trim() || agent?.name || 'Untitled Thread',
+        agentName: agent?.name ?? (standaloneSubagent ? 'Argos Subagent' : null),
+        title: run.title?.trim() || agent?.name || (standaloneSubagent ? 'Argos Subagent' : 'Untitled Thread'),
         provider: run.provider || agent?.engine || null,
         modelLabel: run.provider ? formatInspectorModelName(null, run.provider) : null,
         workspaceId: wsId,

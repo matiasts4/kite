@@ -13,6 +13,7 @@
     "incremental": true,
     "tsBuildInfoFile": ".kite/cache/tsconfig.tsbuildinfo",
     "jsx": "react-jsx",
+    "preserveSymlinks": true,
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,

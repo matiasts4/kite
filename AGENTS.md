@@ -96,6 +96,9 @@ To prevent jarring height jumps when users navigate across lateral tabs and pane
    - Use `cargo check --manifest-path src-tauri/Cargo.toml --bins` for compile checks, `cargo test --manifest-path src-tauri/Cargo.toml -p <crate>` for workspace crates (`kite-ctx`, `kite-exec`, `kite-acp`, `kite-show`, `kite-tickets`, `kite-vt`, `kite-templates`, `kite-native-agent`, `kite-browser-core`, `kite-cli-core`), `--bin kite-code <module>::` ONLY for touched monolith modules, and `npx vitest run <file>` for frontend slices.
    - NEVER pass `--no-default-features` on `kite-code` (default features are already `[]` for dev/test so `cargo check`, `cargo test`, `npm run app`, and E2E share one warm debug cache; release bundles pass `--features custom-protocol`).
    - Defer full `tsc --noEmit` and `npm run verify:gate` to the post-merge coordinator or Sentinel verifier.
+7. **Agent Surface Impact & Reconciliation**:
+   - Whenever a feature or fix alters agent MCP tools (`src-tauri/src/dispatch/mcp.rs`), prompt compilation (`src-tauri/src/agent_mind/`), autonomy/tool policies (`src-tauri/src/agents.rs`), routine modes/cadences (`src-tauri/src/routines.rs`), ESTOP/safety contracts (`src-tauri/src/estop.rs`), or core agent skills (`.agents/skills/`), the ODD MUST include an `Agent Impact:` line (either detailing template/skill/migration updates or stating `Agent Impact: none — <reason>`).
+   - When `Agent Impact` applies: update `BUNDLED_SKILLS`, `STARTERS`, and `AGENT_TEMPLATES` (`src-tauri/src/agent_templates.rs`, `src-tauri/src/agent_mind/types.rs`) + full frontend catalog parity (`src/components/views/agents/agentTemplatesCatalog.ts`, `agentPresets.ts`), bump `AGENT_CONTRACT_VERSION` in `src-tauri/src/agent_reconcile.rs` (plus add/update 3-way reconciliation and Agent Doctor rules), and run `npm run verify:agent-contracts` (enforced inside `npm run verify:gate`).
 
 ---
 

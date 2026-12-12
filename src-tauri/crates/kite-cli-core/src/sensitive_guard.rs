@@ -647,6 +647,11 @@ fn extract_command_from_parameters(parameters: &Value) -> Option<String> {
     None
 }
 
+/// Returns true when the tool parameters carry a non-empty shell/command invocation field.
+pub fn has_command_in_parameters(parameters: &Value) -> bool {
+    extract_command_from_parameters(parameters).is_some()
+}
+
 fn split_compound_commands(command: &str) -> Vec<String> {
     let mut segments = Vec::new();
     let mut current = String::new();

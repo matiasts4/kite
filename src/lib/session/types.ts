@@ -35,7 +35,13 @@ export const SESSION_LIFECYCLES: readonly SessionLifecycle[] = [
 export type SessionMode = 'persistent' | 'resumable' | 'oneShot';
 
 /** The approval vocabulary every adapter maps onto its driver. */
-export type SessionApprovalDecision = 'allowOnce' | 'allowForSession' | 'deny' | 'denyAndStop';
+export type SessionApprovalDecision =
+  | 'allowOnce'
+  | 'allowForSession'
+  | 'allowRiskyCommandsForSession'
+  | 'alwaysAllow'
+  | 'deny'
+  | 'denyAndStop';
 
 /** The binding a live session started with. */
 export interface SessionBinding {

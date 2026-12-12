@@ -39,10 +39,14 @@ fn make_campaign(focuses: Vec<FocusCharter>) -> EvolutionCampaign {
     EvolutionCampaign {
         id: "camp-test-1".to_string(),
         name: "Nightly Thread Polish".to_string(),
+        goal: None,
         agent_id: "agent-evo".to_string(),
         workspace_id: None,
         execution_mode: "autonomous".to_string(),
+        debate_mode: "adaptive".to_string(),
+        require_visual_pair: false,
         dry_run: false,
+        max_refinement_passes: 3,
         status: "running".to_string(),
         pause_reason: None,
         current_focus_id: None,
@@ -118,6 +122,7 @@ struct MockExecutor {
     needs_you: Mutex<Vec<(String, String)>>,
     build_call_count: Mutex<usize>,
     scout_call_count: Mutex<usize>,
+    fix_feedbacks: Mutex<Vec<Option<String>>>,
 }
 
 impl MockExecutor {
@@ -132,6 +137,7 @@ impl MockExecutor {
             needs_you: Mutex::new(Vec::new()),
             build_call_count: Mutex::new(0),
             scout_call_count: Mutex::new(0),
+            fix_feedbacks: Mutex::new(Vec::new()),
         }
     }
 }
@@ -187,11 +193,15 @@ impl StageExecutor for MockExecutor {
         slice: &CampaignSlice,
         _proposal: &CandidateProposal,
         _guards: &[String],
-        _fix_feedback: Option<&str>,
+        fix_feedback: Option<&str>,
         _round: u32,
         _worktree_dir: Option<&Path>,
     ) -> Result<BuildOutcome, String> {
         *self.build_call_count.lock().unwrap() += 1;
+        self.fix_feedbacks
+            .lock()
+            .unwrap()
+            .push(fix_feedback.map(str::to_string));
         self.builds.lock().unwrap().pop_front().unwrap_or_else(|| {
             Ok(BuildOutcome {
                 odd_path: Some("odd/tasks/sample.md".to_string()),
@@ -231,6 +241,9 @@ impl StageExecutor for MockExecutor {
                     }],
                 },
                 failure_reason: None,
+                non_blocking_note: None,
+                quality_score: Some(90),
+                refinement_findings: Vec::new(),
             })
         })
     }
@@ -336,10 +349,10 @@ fn quota_guard_tracks_weekly_delta_rollover_warn_and_pause_and_fallback() {
     assert_eq!(evaluate_quota_budget(&policy, &mut snap, Some(&w_reset)), QuotaDecision::Allow);
     assert_eq!(snap.baseline_usage_percent, 5.0);
 
-    // Fallback without weekly window (only 5h bucket): pauses at fallback_max_slices_per_cycle
+    // Fallback without weekly window (only 5h bucket): pauses at fallback_max_slices_per_cycle (default 8)
     let mut fb_snap = CampaignQuotaSnapshot {
         provider_id: "antigravity".to_string(),
-        slices_in_cycle: 4,
+        slices_in_cycle: 8,
         ..Default::default()
     };
     let only_5h = make_quota_status(
@@ -358,6 +371,14 @@ fn quota_guard_tracks_weekly_delta_rollover_warn_and_pause_and_fallback() {
         QuotaDecision::Pause { .. }
     ));
     assert!(fb_snap.fallback_active);
+
+    // fallback_max_slices_per_cycle = 0 disables slice-count cap in fallback mode
+    let mut unlimited_policy = policy.clone();
+    unlimited_policy.fallback_max_slices_per_cycle = 0;
+    assert_eq!(
+        evaluate_quota_budget(&unlimited_policy, &mut fb_snap, Some(&only_5h)),
+        QuotaDecision::Allow
+    );
 }
 
 #[test]
@@ -523,6 +544,9 @@ fn campaign_loop_parks_needs_you_and_continues_then_trips_circuit_breaker() {
                 artifacts: vec![],
             },
             failure_reason: Some("Button clipped at 960x680".to_string()),
+            non_blocking_note: None,
+            quality_score: Some(40),
+            refinement_findings: vec!["Fix button clipping at 960x680".to_string()],
         }));
     }
     exec.scouts
@@ -542,6 +566,9 @@ fn campaign_loop_parks_needs_you_and_continues_then_trips_circuit_breaker() {
             artifacts: vec![],
         },
         failure_reason: None,
+        non_blocking_note: None,
+        quality_score: Some(92),
+        refinement_findings: Vec::new(),
     }));
 
     for name in ["Bad Slice 3", "Bad Slice 4"] {
@@ -572,7 +599,8 @@ fn campaign_loop_parks_needs_you_and_continues_then_trips_circuit_breaker() {
 #[test]
 fn campaign_loop_handles_blind_debate_rejection_and_quota_pause_and_reconcile() {
     let mut store = InMemoryCampaignStore::new();
-    let camp = make_campaign(vec![make_focus("f1", "Thread UX", 1, 3)]);
+    let mut camp = make_campaign(vec![make_focus("f1", "Thread UX", 1, 3)]);
+    camp.debate_mode = "always".to_string();
     store.save_campaign(&camp).unwrap();
 
     let exec = MockExecutor::new();
@@ -876,7 +904,10 @@ fn diff_guardrails_blocks_titlebar_and_out_of_scope_and_allows_valid_paths() {
     assert!(super::runner::check_diff_guardrails(&titlebar_hit, &forbidden, &scope).is_err());
 
     let out_of_scope = vec!["src/App.tsx".to_string()];
-    assert!(super::runner::check_diff_guardrails(&out_of_scope, &forbidden, &scope).is_err());
+    assert!(
+        super::runner::check_diff_guardrails(&out_of_scope, &forbidden, &scope).is_ok(),
+        "scope_paths should be soft focus guidance rather than hard-failing valid edits"
+    );
 }
 
 #[test]
@@ -937,6 +968,9 @@ fn accept_slice_with_repo_preserves_worktree_on_collision_and_merges_when_clean(
         needs_you_question: None,
         active_thread_id: None,
         review_note: None,
+        refinement_pass: 1,
+        max_refinement_passes: 3,
+        refinement_history: Vec::new(),
         created_at_unix_ms: now_ms(),
         updated_at_unix_ms: now_ms(),
     };
@@ -1009,6 +1043,9 @@ fn reconcile_interrupted_campaigns_recovers_orphaned_inflight_slices() {
         needs_you_question: None,
         active_thread_id: Some("thread-dead".to_string()),
         review_note: None,
+        refinement_pass: 1,
+        max_refinement_passes: 3,
+        refinement_history: Vec::new(),
         created_at_unix_ms: now_ms(),
         updated_at_unix_ms: now_ms(),
     };
@@ -1134,6 +1171,9 @@ fn round1_revise_invokes_run_scout_revise_before_round2_rejudge() {
                     artifacts: vec![],
                 },
                 failure_reason: None,
+                non_blocking_note: None,
+                quality_score: Some(90),
+                refinement_findings: Vec::new(),
             })
         }
         fn notify_quota(&self, _: &str, _: &str, _: &str, _: &str, _: f64, _: f64, _: Option<&str>) {}
@@ -1146,6 +1186,7 @@ fn round1_revise_invokes_run_scout_revise_before_round2_rejudge() {
     let mut store = TempSqliteCampaignStore::new("revise_round", None);
     let mut camp = make_campaign(vec![make_focus("f1", "Focus", 1, 1)]);
     camp.execution_mode = "propose_first".to_string();
+    camp.debate_mode = "always".to_string();
     store.save_campaign(&camp).unwrap();
 
     let exec = ReviseExecutor {
@@ -1252,6 +1293,9 @@ fn media_resolver_serves_valid_evidence_and_rejects_traversal() {
         needs_you_question: None,
         active_thread_id: None,
         review_note: None,
+        refinement_pass: 1,
+        max_refinement_passes: 3,
+        refinement_history: Vec::new(),
         created_at_unix_ms: now_ms(),
         updated_at_unix_ms: now_ms(),
     };
@@ -1407,4 +1451,353 @@ fn campaign_scout_and_judge_prompts_enforce_builder_proposal_language() {
 
     let judge = super::debate::build_judge_prompt("skeptic", &focus, &prop, "fn demo() {}");
     assert!(judge.contains(&format!("in {expected_lang}")));
+}
+
+#[test]
+fn zero_config_save_campaign_synthesizes_focus_and_defaults() {
+    let store = TempSqliteCampaignStore::new("zero_config_save", None);
+    let saved = save_campaign_in_conn(
+        &store.conn,
+        &json!({
+            "goal": "Polish campaign flows and remove friction",
+            "executionMode": "propose_first"
+        }),
+    )
+    .unwrap();
+    assert!(!saved.id.is_empty());
+    assert!(!saved.agent_id.is_empty());
+    assert_eq!(saved.debate_mode, "adaptive");
+    assert!(!saved.require_visual_pair);
+    assert_eq!(saved.quota_policy.fallback_max_slices_per_cycle, 8);
+    assert_eq!(saved.focuses.len(), 1);
+    assert!(saved.focuses[0].scope_paths.is_empty());
+    assert!(saved.focuses[0]
+        .forbidden_zones
+        .iter()
+        .any(|z| z.contains("TitleBar.tsx")));
+}
+
+#[test]
+fn adaptive_blind_debate_skips_tier1_tier2_and_open_odd_tier3() {
+    let mut camp = make_campaign(vec![make_focus("f1", "Focus", 1, 2)]);
+    let mut prop = sample_proposal("f1", "Small UX Polish");
+
+    camp.debate_mode = "adaptive".to_string();
+    prop.tier = "tier2".to_string();
+    assert!(!super::runner::should_run_blind_debate(&camp, &prop, false));
+
+    prop.tier = "tier3".to_string();
+    assert!(super::runner::should_run_blind_debate(&camp, &prop, false));
+    assert!(!super::runner::should_run_blind_debate(&camp, &prop, true));
+
+    camp.debate_mode = "always".to_string();
+    prop.tier = "tier1".to_string();
+    assert!(super::runner::should_run_blind_debate(&camp, &prop, true));
+
+    camp.debate_mode = "skip".to_string();
+    prop.tier = "tier3".to_string();
+    assert!(!super::runner::should_run_blind_debate(&camp, &prop, false));
+}
+
+#[test]
+fn upsert_remove_focus_and_roadmap_draft_and_launch_approval() {
+    let tmp = std::env::temp_dir().join(format!("kite_camp_roadmap_{}", Uuid::new_v4().simple()));
+    let odd_dir = tmp.join("odd");
+    let tasks_dir = odd_dir.join("tasks");
+    fs::create_dir_all(&tasks_dir).unwrap();
+    fs::write(
+        odd_dir.join("ROADMAP.md"),
+        "# Roadmap\n\n## Active Focus\n- `core-ux`\n\n## Modules\n\n### Core UX (`core-ux`)\n- Status: active\n- Priority: P1\n- Definition of Done: Smooth zero-config UX.\n- Next Milestone: Ship 1-step creator.\n",
+    )
+    .unwrap();
+
+    let store = TempSqliteCampaignStore::new("roadmap_draft", Some(tmp.clone()));
+    let drafted = draft_campaign_from_roadmap_in_conn(
+        &store.conn,
+        &json!({ "moduleSlug": "core-ux" }),
+        Some(&tmp),
+    )
+    .unwrap();
+    assert_eq!(drafted.focuses.len(), 1);
+    assert_eq!(drafted.focuses[0].title, "Core UX");
+    assert_eq!(drafted.debate_mode, "adaptive");
+
+    let updated = upsert_focus_in_conn(
+        &store.conn,
+        &drafted.id,
+        &json!({
+            "title": "Secondary Focus",
+            "goal": "Extra focus"
+        }),
+    )
+    .unwrap();
+    assert_eq!(updated.focuses.len(), 2);
+
+    let second_id = updated.focuses[1].id.clone();
+    let after_rm = remove_focus_in_conn(&store.conn, &drafted.id, &second_id).unwrap();
+    assert_eq!(after_rm.focuses.len(), 1);
+
+    let items_root = tmp.join("agents_items");
+    let (_, work_item) = request_campaign_launch_approval_in_conn(
+        &store.conn,
+        &drafted.id,
+        None,
+        Some("Ready for review"),
+        Some(&items_root),
+    )
+    .unwrap();
+    assert_eq!(
+        work_item.get("gateKind").and_then(Value::as_str),
+        Some("campaign_launch_approval")
+    );
+    assert_eq!(
+        work_item.get("linkedCampaignId").and_then(Value::as_str),
+        Some(drafted.id.as_str())
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn global_db_commands_zero_config_save_draft_and_request_launch_do_not_deadlock() {
+    let saved = save_agent_campaign(Some(json!({
+        "goal": "Deadlock regression zero-config campaign"
+    })))
+    .expect("save_agent_campaign with omitted agentId must not deadlock");
+    let cid = saved["campaign"]["id"]
+        .as_str()
+        .expect("saved campaign id")
+        .to_string();
+
+    let launch_res = request_campaign_launch(Some(json!({
+        "campaignId": cid,
+        "agentId": "test-deadlock-campaign-agent",
+        "message": "Verify no db_connection lock re-entrancy"
+    })))
+    .expect("request_campaign_launch must drop db_connection before agent_items/notifications");
+    assert_eq!(
+        launch_res["workItem"]["gateKind"].as_str(),
+        Some("campaign_launch_approval")
+    );
+    assert_eq!(
+        launch_res["workItem"]["linkedCampaignId"].as_str(),
+        Some(cid.as_str())
+    );
+
+    let accept_all = accept_all_ready_campaign_slices(Some(json!({
+        "campaignId": cid
+    })))
+    .expect("accept_all_ready_campaign_slices must succeed without deadlock");
+    assert_eq!(accept_all["acceptedCount"].as_u64(), Some(0));
+
+    let _ = delete_agent_campaign(Some(json!({ "campaignId": cid })));
+    let _ = fs::remove_dir_all(crate::agent_mind::agents_root().join("test-deadlock-campaign-agent"));
+}
+
+#[test]
+fn save_campaign_clamps_max_refinement_passes_and_defaults_to_three() {
+    let store = InMemoryCampaignStore::new();
+    let defaulted = save_campaign_in_conn(
+        &store.conn,
+        &json!({ "name": "Default Passes", "agentId": "agent-evo" }),
+    )
+    .unwrap();
+    assert_eq!(defaulted.max_refinement_passes, 3);
+
+    let clamped_low = save_campaign_in_conn(
+        &store.conn,
+        &json!({ "name": "Low Passes", "agentId": "agent-evo", "maxRefinementPasses": 0 }),
+    )
+    .unwrap();
+    assert_eq!(clamped_low.max_refinement_passes, 1);
+
+    let clamped_high = save_campaign_in_conn(
+        &store.conn,
+        &json!({ "name": "High Passes", "agentId": "agent-evo", "maxRefinementPasses": 99 }),
+    )
+    .unwrap();
+    assert_eq!(clamped_high.max_refinement_passes, 5);
+}
+
+#[test]
+fn multi_pass_refinement_converges_from_refine_to_approve_and_persists_history() {
+    let mut store = TempSqliteCampaignStore::new("refine_converge", None);
+    let mut camp = make_campaign(vec![make_focus("f1", "Focus", 1, 1)]);
+    camp.max_refinement_passes = 3;
+    store.save_campaign(&camp).unwrap();
+
+    let exec = MockExecutor::new();
+    exec.scouts
+        .lock()
+        .unwrap()
+        .push_back(Ok(sample_proposal("f1", "Polish Card Layout")));
+    exec.verifies.lock().unwrap().push_back(Ok(VerifyOutcome {
+        evidence: EvidenceBundle {
+            odd_path: Some("odd/tasks/polish.md".to_string()),
+            branch_name: None,
+            commit_sha: Some("sha-pass-1".to_string()),
+            diff_stat: None,
+            gate_verdict: "PASS".to_string(),
+            tier: "tier2".to_string(),
+            verifier_verdict: Some("REFINE".to_string()),
+            test_summary: Some("Gate passed; needs spacing polish".to_string()),
+            artifacts: vec![],
+        },
+        failure_reason: None,
+        non_blocking_note: None,
+        quality_score: Some(74),
+        refinement_findings: vec!["Align card header padding to 8px grid".to_string()],
+    }));
+    exec.verifies.lock().unwrap().push_back(Ok(VerifyOutcome {
+        evidence: EvidenceBundle {
+            odd_path: Some("odd/tasks/polish.md".to_string()),
+            branch_name: None,
+            commit_sha: Some("sha-pass-2".to_string()),
+            diff_stat: None,
+            gate_verdict: "PASS".to_string(),
+            tier: "tier2".to_string(),
+            verifier_verdict: Some("APPROVE".to_string()),
+            test_summary: Some("All checks and polish verified".to_string()),
+            artifacts: vec![],
+        },
+        failure_reason: None,
+        non_blocking_note: None,
+        quality_score: Some(93),
+        refinement_findings: Vec::new(),
+    }));
+
+    let cancel = AtomicBool::new(false);
+    run_campaign_loop_with_store(&camp.id, &cancel, &exec, &mut store).unwrap();
+
+    assert_eq!(*exec.build_call_count.lock().unwrap(), 2);
+    let feedbacks = exec.fix_feedbacks.lock().unwrap();
+    assert!(feedbacks[0].is_none());
+    let pass2_fb = feedbacks[1].as_deref().expect("pass 2 feedback");
+    assert!(pass2_fb.contains("Iterative Refinement Pass 2/3"));
+    assert!(pass2_fb.contains("74/100"));
+    assert!(pass2_fb.contains("Align card header padding to 8px grid"));
+
+    let reloaded = list_slices_in_conn(&store.conn, Some(&camp.id), None).unwrap();
+    assert_eq!(reloaded.len(), 1);
+    let s = &reloaded[0];
+    assert_eq!(s.status, "ready_for_review");
+    assert_eq!(s.refinement_pass, 2);
+    assert_eq!(s.max_refinement_passes, 3);
+    assert_eq!(s.refinement_history.len(), 2);
+    assert_eq!(s.refinement_history[0].pass, 1);
+    assert_eq!(s.refinement_history[0].verdict, "REFINE");
+    assert_eq!(s.refinement_history[0].quality_score, Some(74));
+    assert_eq!(s.refinement_history[1].pass, 2);
+    assert_eq!(s.refinement_history[1].verdict, "APPROVE");
+    assert_eq!(s.refinement_history[1].quality_score, Some(93));
+}
+
+#[test]
+fn multi_pass_refinement_max_pass_with_passing_gate_settles_ready_for_review() {
+    let mut store = TempSqliteCampaignStore::new("refine_max_pass", None);
+    let mut camp = make_campaign(vec![make_focus("f1", "Focus", 1, 1)]);
+    camp.max_refinement_passes = 2;
+    store.save_campaign(&camp).unwrap();
+
+    let exec = MockExecutor::new();
+    exec.scouts
+        .lock()
+        .unwrap()
+        .push_back(Ok(sample_proposal("f1", "Max Pass Slice")));
+    for (pass, score, note) in [
+        (1, 72, "Tighten empty-state copy"),
+        (2, 84, "Minor tooltip phrasing nit"),
+    ] {
+        exec.verifies.lock().unwrap().push_back(Ok(VerifyOutcome {
+            evidence: EvidenceBundle {
+                odd_path: Some("odd/tasks/max.md".to_string()),
+                branch_name: None,
+                commit_sha: Some(format!("sha-{pass}")),
+                diff_stat: None,
+                gate_verdict: "PASS".to_string(),
+                tier: "tier2".to_string(),
+                verifier_verdict: Some("REFINE".to_string()),
+                test_summary: Some("Gate passed".to_string()),
+                artifacts: vec![],
+            },
+            failure_reason: None,
+            non_blocking_note: None,
+            quality_score: Some(score),
+            refinement_findings: vec![note.to_string()],
+        }));
+    }
+
+    let cancel = AtomicBool::new(false);
+    run_campaign_loop_with_store(&camp.id, &cancel, &exec, &mut store).unwrap();
+
+    assert_eq!(*exec.build_call_count.lock().unwrap(), 2);
+    let slices = store.list_slices(&camp.id).unwrap();
+    assert_eq!(slices.len(), 1);
+    assert_eq!(slices[0].status, "ready_for_review");
+    assert_eq!(slices[0].refinement_history.len(), 2);
+    let review_note = slices[0].review_note.as_deref().unwrap_or("");
+    assert!(review_note.contains("Minor tooltip phrasing nit"));
+}
+
+#[test]
+fn multi_pass_refinement_quota_pause_mid_refinement_preserves_checkpoint() {
+    let mut store = TempSqliteCampaignStore::new("refine_quota_pause", None);
+    let mut camp = make_campaign(vec![make_focus("f1", "Focus", 1, 1)]);
+    camp.max_refinement_passes = 3;
+    camp.quota_policy.weekly_pause_percent = 20.0;
+    store.save_campaign(&camp).unwrap();
+
+    let exec = MockExecutor::new();
+    // 1st quota check (loop start): 95% rem (delta 0%)
+    // 2nd quota check (pre-build): 90% rem (delta 5%)
+    // 3rd quota check (before pass 2): 70% rem (delta 25% >= 20% pause!)
+    for rem in [95.0, 90.0, 70.0] {
+        exec.quotas.lock().unwrap().push_back(Some(make_quota_status(
+            vec![QuotaWindow {
+                name: "Weekly".to_string(),
+                usage_percent: 100.0 - rem,
+                remaining_fraction: rem / 100.0,
+                resets_at: Some("2026-12-17T00:00:00Z".to_string()),
+                time_until_reset_ms: None,
+                is_exhausted: false,
+            }],
+            rem,
+        )));
+    }
+    exec.scouts
+        .lock()
+        .unwrap()
+        .push_back(Ok(sample_proposal("f1", "Quota Paused Refinement")));
+    exec.verifies.lock().unwrap().push_back(Ok(VerifyOutcome {
+        evidence: EvidenceBundle {
+            odd_path: Some("odd/tasks/qp.md".to_string()),
+            branch_name: None,
+            commit_sha: Some("sha-1".to_string()),
+            diff_stat: None,
+            gate_verdict: "PASS".to_string(),
+            tier: "tier2".to_string(),
+            verifier_verdict: Some("REFINE".to_string()),
+            test_summary: Some("Gate passed".to_string()),
+            artifacts: vec![],
+        },
+        failure_reason: None,
+        non_blocking_note: None,
+        quality_score: Some(78),
+        refinement_findings: vec!["Add extra unit test".to_string()],
+    }));
+
+    let cancel = AtomicBool::new(false);
+    run_campaign_loop_with_store(&camp.id, &cancel, &exec, &mut store).unwrap();
+
+    assert_eq!(*exec.build_call_count.lock().unwrap(), 1);
+    let final_camp = store.get_campaign(&camp.id).unwrap().unwrap();
+    assert_eq!(final_camp.status, "paused");
+    assert_eq!(final_camp.current_stage, "idle");
+
+    let slices = store.list_slices(&camp.id).unwrap();
+    assert_eq!(slices.len(), 1);
+    assert_eq!(slices[0].status, "refining");
+    assert_eq!(slices[0].refinement_pass, 2);
+    assert_eq!(slices[0].refinement_history.len(), 1);
+    assert!(slices[0].needs_you_item_id.is_none());
 }

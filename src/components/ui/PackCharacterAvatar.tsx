@@ -1,25 +1,100 @@
-import React, { useId } from 'react';
+import React, { useCallback, useEffect, useId, useSyncExternalStore } from 'react';
 import {
   normalizePackState,
   resolvePackCharacter,
   resolvePackPixelState,
   resolvePackPose,
   resolvePackRigGait,
+  type PackPixelState,
   type ResolvePackCharacterInput,
 } from '../../lib/packCharacters';
 import {
   DEFAULT_PACK_PIXEL_PRESET,
+  PACK_PIXEL_PRESET_CHANGE_EVENT,
+  PACK_PIXEL_PRESET_STORAGE_KEY,
+  compileSpansToPathGroups,
   getPackPedestalPalette,
   getPackPixelSprite,
   getPackPixelSpriteDataUri,
   getPackPixelStateLayer,
+  getPixelPackVersion,
+  isPixelPackLoaded,
+  loadPixelPack,
   mapKiteArchetypeToPixel,
+  normalizePackPixelPreset,
+  readStoredPackPixelPreset,
   resolvePixelToneFill,
+  subscribePixelPackLoad,
+  writeStoredPackPixelPreset,
   type PackPixelArchetype,
   type PackPixelPreset,
+  type PackPixelPresetInput,
   type PixelSpan,
 } from '../../lib/pack/packPixelPack';
+import {
+  KITE_CHARACTERS_V2_MANIFEST,
+  type KiteCharacterV2Archetype,
+} from '../../lib/pixelfx/kiteCharactersManifest.generated';
+import {
+  toPixelFxSpriteBudgetMode,
+  usePixelFxBudget,
+} from '../../lib/pixelfx/pixelFxPrefs';
+import {
+  PixelCharacterV2Sprite,
+  mapPackStateToPixelFx,
+} from '../pixelfx/PixelFxCharacterStage';
+import { PixelFxSprite, type PixelFxBudgetMode } from '../pixelfx/PixelFxSprite';
 import './pack-characters.css';
+
+function toV2PackArchetype(archetype: PackPixelArchetype): KiteCharacterV2Archetype {
+  if (archetype === 'alpha') return 'coordinator';
+  return archetype;
+}
+
+function subscribePackPixelPreset(onStoreChange: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const onCustom = () => onStoreChange();
+  const onStorage = (ev: StorageEvent) => {
+    if (!ev.key || ev.key === PACK_PIXEL_PRESET_STORAGE_KEY) {
+      onStoreChange();
+    }
+  };
+  window.addEventListener(PACK_PIXEL_PRESET_CHANGE_EVENT, onCustom);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    window.removeEventListener(PACK_PIXEL_PRESET_CHANGE_EVENT, onCustom);
+    window.removeEventListener('storage', onStorage);
+  };
+}
+
+function getDefaultPackPixelPreset(): PackPixelPreset {
+  return DEFAULT_PACK_PIXEL_PRESET;
+}
+
+export function usePackPixelPreset(): readonly [
+  PackPixelPreset,
+  (next: PackPixelPresetInput) => void,
+] {
+  const preset = useSyncExternalStore(
+    subscribePackPixelPreset,
+    readStoredPackPixelPreset,
+    getDefaultPackPixelPreset,
+  );
+  const setPreset = useCallback((next: PackPixelPresetInput) => {
+    writeStoredPackPixelPreset(next);
+  }, []);
+  return [preset, setPreset] as const;
+}
+
+function usePixelPackReady(preset: PackPixelPreset): boolean {
+  useSyncExternalStore(subscribePixelPackLoad, getPixelPackVersion, getPixelPackVersion);
+  useEffect(() => {
+    if (!isPixelPackLoaded(preset)) {
+      void loadPixelPack(preset);
+    }
+  }, [preset]);
+  return isPixelPackLoaded(preset);
+}
 
 export type PackAvatarSize = 'xs' | 'sm' | 'md' | 'lg' | 'hero';
 
@@ -28,13 +103,16 @@ export interface PackCharacterAvatarProps extends ResolvePackCharacterInput {
   isStalled?: boolean;
   failureKind?: string | null;
   size?: PackAvatarSize;
-  pixelPreset?: PackPixelPreset;
+  pixelPreset?: PackPixelPresetInput;
+  pixelArchetype?: PackPixelArchetype;
+  pixelState?: PackPixelState;
+  ariaLabel?: string;
   showArchetypePill?: boolean;
   showStateDot?: boolean;
   className?: string;
 }
 
-export const PackCharacterAvatar: React.FC<PackCharacterAvatarProps> = ({
+const PackCharacterAvatarBase: React.FC<PackCharacterAvatarProps> = ({
   name,
   role,
   systemRole,
@@ -44,41 +122,76 @@ export const PackCharacterAvatar: React.FC<PackCharacterAvatarProps> = ({
   isStalled = false,
   failureKind = null,
   size = 'sm',
-  pixelPreset = DEFAULT_PACK_PIXEL_PRESET,
+  pixelPreset,
+  pixelArchetype: pixelArchetypeProp,
+  pixelState: pixelStateProp,
+  ariaLabel,
   showArchetypePill = false,
   showStateDot = false,
   className = '',
 }) => {
+  const [storedPreset] = usePackPixelPreset();
+  const resolvedPreset = normalizePackPixelPreset(pixelPreset ?? storedPreset);
+  usePixelPackReady(resolvedPreset);
   const input = { name, role, systemRole, typeName, isCoordinator };
   const meta = resolvePackCharacter(input);
   const normalizedState = normalizePackState(state, failureKind, isStalled);
-  const pixelState = resolvePackPixelState(state, failureKind, isStalled);
+  const resolvedPixelState = pixelStateProp ?? resolvePackPixelState(state, failureKind, isStalled);
   const effectiveCoordinator =
     isCoordinator ||
     (name ?? '').trim().replace(/^@/, '').toLowerCase() === 'coordinator' ||
     (systemRole ?? '').trim().toLowerCase() === 'coordinator';
-  const pixelArchetype = mapKiteArchetypeToPixel(meta.id, effectiveCoordinator);
-  const spriteUri = getPackPixelSpriteDataUri(pixelArchetype, pixelState, pixelPreset);
+  const resolvedPixelArchetype =
+    pixelArchetypeProp ?? mapKiteArchetypeToPixel(meta.id, effectiveCoordinator);
+  const useV2Sculpted = resolvedPreset === 'pack';
+  const v2Entry = useV2Sculpted
+    ? KITE_CHARACTERS_V2_MANIFEST[toV2PackArchetype(resolvedPixelArchetype)][resolvedPixelState]
+    : null;
+  const spriteUri = useV2Sculpted
+    ? ''
+    : getPackPixelSpriteDataUri(
+        resolvedPixelArchetype,
+        resolvedPixelState,
+        resolvedPreset,
+      );
   const dotVisible = showStateDot && (normalizedState === 'working' || normalizedState === 'alert');
 
   const avatarEl = (
     <span
-      className={`pack-avatar pack-avatar--${size} ${meta.toneClass} pack-avatar--state-${normalizedState} pack-avatar--pixel-${pixelState}${className ? ` ${className}` : ''}`}
+      className={`pack-avatar pack-avatar--${size} ${meta.toneClass} pack-avatar--state-${normalizedState} pack-avatar--pixel-${resolvedPixelState}${useV2Sculpted ? ' pack-avatar--v2' : ''}${className ? ` ${className}` : ''}`}
       data-testid="pack-character-avatar"
       data-pack-archetype={meta.id}
-      data-pack-pixel-archetype={pixelArchetype}
+      data-pack-pixel-archetype={resolvedPixelArchetype}
       data-pack-state={normalizedState}
-      data-pack-pixel-state={pixelState}
+      data-pack-pixel-state={resolvedPixelState}
       data-pack-render="pixel"
-      data-pack-preset={pixelPreset}
+      data-pack-preset={resolvedPreset}
+      data-pack-engine={useV2Sculpted ? 'v2-sculpted' : 'preset-svg'}
       title={`${meta.name} · ${meta.roleTitle}`}
     >
-      <img
-        src={spriteUri}
-        alt={meta.name}
-        className="pack-avatar__img pack-avatar__img--pixel"
-        decoding="async"
-      />
+      {v2Entry ? (
+        <span
+          className="pack-avatar__v2-crop"
+          style={{ '--px-frames': v2Entry.frames } as React.CSSProperties}
+        >
+          <img
+            src={v2Entry.src}
+            alt={ariaLabel ?? meta.name}
+            width={v2Entry.width * v2Entry.frames}
+            height={v2Entry.height}
+            className="pack-avatar__v2-strip"
+            decoding="async"
+            draggable={false}
+          />
+        </span>
+      ) : (
+        <img
+          src={spriteUri}
+          alt={ariaLabel ?? meta.name}
+          className="pack-avatar__img pack-avatar__img--pixel"
+          decoding="async"
+        />
+      )}
       {dotVisible && (
         <span
           className={`pack-avatar__dot pack-avatar__dot--${normalizedState}`}
@@ -102,6 +215,9 @@ export const PackCharacterAvatar: React.FC<PackCharacterAvatarProps> = ({
   );
 };
 
+export const PackCharacterAvatar = React.memo(PackCharacterAvatarBase);
+PackCharacterAvatar.displayName = 'PackCharacterAvatar';
+
 export type PackPoseSize = 'sm' | 'md' | 'stage';
 export type PackPoseVariant = 'floating' | 'framed';
 
@@ -113,7 +229,10 @@ export interface PackPoseFigureProps extends ResolvePackCharacterInput {
   variant?: PackPoseVariant;
   animated?: boolean;
   rigSize?: number;
-  pixelPreset?: PackPixelPreset;
+  pixelPreset?: PackPixelPresetInput;
+  pixelArchetype?: PackPixelArchetype;
+  pixelState?: PackPixelState;
+  ariaLabel?: string;
   showCaption?: boolean;
   className?: string;
 }
@@ -134,24 +253,42 @@ function resolveStagePx(size: PackPoseSize, rigSize?: number): number {
   return Math.max(44, Math.min(84, Math.round(rigSize)));
 }
 
-function renderPixelSpans(
-  spans: readonly PixelSpan[],
-  archetype: PackPixelArchetype,
-  prefix: string,
-): React.ReactNode {
-  return spans.map((span, idx) => (
-    <rect
-      key={`${prefix}-${idx}`}
-      x={span.x}
-      y={span.y}
-      width={span.w}
-      height={span.h ?? 1}
-      fill={resolvePixelToneFill(span.c, archetype)}
-    />
-  ));
+interface PackPixelLayerProps {
+  spans: readonly PixelSpan[];
+  archetype: PackPixelArchetype;
+  prefix: string;
+  className: string;
+  dataSlot?: string;
+  dataExpression?: PackPixelState;
+  dataBadgeState?: PackPixelState;
+  dataFrameIndex?: number;
 }
 
-export const PackPoseFigure: React.FC<PackPoseFigureProps> = ({
+const PackPixelLayer = React.memo<PackPixelLayerProps>(
+  ({ spans, archetype, prefix, className, dataSlot, dataExpression, dataBadgeState, dataFrameIndex }) => {
+    const groups = compileSpansToPathGroups(spans);
+    return (
+      <g
+        data-slot={dataSlot}
+        data-expression={dataExpression}
+        data-badge-state={dataBadgeState}
+        data-frame-index={dataFrameIndex}
+        className={className}
+      >
+        {groups.map((group) => (
+          <path
+            key={`${prefix}-${group.tone}`}
+            d={group.d}
+            fill={resolvePixelToneFill(group.tone, archetype)}
+          />
+        ))}
+      </g>
+    );
+  },
+);
+PackPixelLayer.displayName = 'PackPixelLayer';
+
+const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
   name,
   role,
   systemRole,
@@ -164,10 +301,19 @@ export const PackPoseFigure: React.FC<PackPoseFigureProps> = ({
   variant = 'floating',
   animated = false,
   rigSize,
-  pixelPreset = DEFAULT_PACK_PIXEL_PRESET,
+  pixelPreset,
+  pixelArchetype: pixelArchetypeProp,
+  pixelState: pixelStateProp,
+  ariaLabel,
   showCaption = false,
   className = '',
 }) => {
+  const [storedPreset] = usePackPixelPreset();
+  const [pixelFxBudget] = usePixelFxBudget();
+  const resolvedPreset = normalizePackPixelPreset(pixelPreset ?? storedPreset);
+  const packReady = usePixelPackReady(resolvedPreset);
+  const effectivePreset: PackPixelPreset = packReady ? resolvedPreset : 'pack';
+  const useV2Sculpted = effectivePreset === 'pack';
   const rawUid = useId();
   const safeUid = rawUid.replace(/[^a-zA-Z0-9_-]/g, '');
   const input = {
@@ -183,36 +329,83 @@ export const PackPoseFigure: React.FC<PackPoseFigureProps> = ({
   const meta = resolvePackCharacter(input);
   const pose = resolvePackPose(input);
   const normalizedState = normalizePackState(state, failureKind, isStalled);
-  const pixelState = resolvePackPixelState(state, failureKind, isStalled);
+  const pixelState = pixelStateProp ?? resolvePackPixelState(state, failureKind, isStalled);
   const gait = animated ? resolvePackRigGait(input) : null;
 
   const effectiveCoordinator =
     isCoordinator ||
     (name ?? '').trim().replace(/^@/, '').toLowerCase() === 'coordinator' ||
     (systemRole ?? '').trim().toLowerCase() === 'coordinator';
-  const pixelArchetype = mapKiteArchetypeToPixel(meta.id, effectiveCoordinator);
-  const sprite = getPackPixelSprite(pixelArchetype, pixelPreset);
-  const stateLayer = getPackPixelStateLayer(pixelState, pixelPreset, pixelArchetype);
+  const pixelArchetype =
+    pixelArchetypeProp ?? mapKiteArchetypeToPixel(meta.id, effectiveCoordinator);
+  const sprite = getPackPixelSprite(pixelArchetype, effectivePreset);
+  const stateLayer = getPackPixelStateLayer(pixelState, effectivePreset, pixelArchetype);
   const pedestal = getPackPedestalPalette(pixelArchetype, pixelState);
 
   const stagePx = resolveStagePx(size, rigSize);
   const spritePx = Math.round(stagePx * 0.76);
+  const v2ActorPx = Math.round(stagePx * 0.86);
+  const fxSizePx = Math.round(stagePx * 1.18);
+  const spriteWidthPx =
+    resolvedPreset === 'prowl' ? Math.round(spritePx * (sprite.width / sprite.height)) : spritePx;
+  const spriteHeightPx = spritePx;
+  const fxMapping = mapPackStateToPixelFx(pixelState);
+  const showPixelFx = pixelFxBudget !== 'off' && fxMapping.fxId !== null;
+  const spriteBudgetMode: PixelFxBudgetMode = !animated
+    ? 'reduced'
+    : toPixelFxSpriteBudgetMode(pixelFxBudget);
   const isMotionActive =
     animated && (pixelState === 'working' || pixelState === 'needs_you' || pixelState === 'issue');
+
+  const rawBodyFrames =
+    pixelState === 'working'
+      ? sprite.bodyFrames
+      : (sprite.stateFrames?.[pixelState] ?? sprite.bodyFrames);
+  const effectiveBodySequence =
+    pixelState === 'waiting' && rawBodyFrames.length > 2
+      ? rawBodyFrames.slice(0, 2)
+      : rawBodyFrames;
+  const animateFrames =
+    animated && pixelState !== 'retired' && effectiveBodySequence.length > 1;
+  const visibleBodyFrames = animateFrames
+    ? effectiveBodySequence
+    : [effectiveBodySequence[0] ?? sprite.body];
+
+  const rawAccFrames = sprite.accessoryFrames;
+  const animateAccFrames =
+    animateFrames && Boolean(rawAccFrames && rawAccFrames.length > 1 && pixelState === 'working');
+  const visibleAccFrames =
+    animateAccFrames && rawAccFrames
+      ? rawAccFrames
+      : sprite.accessory.length > 0
+        ? [sprite.accessory]
+        : [];
+
+  const rawEyeFrames = stateLayer.eyeFrames;
+  const animateEyeFrames =
+    animateFrames && Boolean(rawEyeFrames && rawEyeFrames.length > 1);
+  const visibleEyeFrames =
+    animateEyeFrames && rawEyeFrames ? rawEyeFrames : [stateLayer.eyes];
+
+  const isStride = animateFrames && resolvedPreset === 'prowl' && pixelState === 'working';
+  const isCalm = animateFrames && (pixelState === 'waiting' || pixelState === 'done');
 
   const pedGlowId = `kite-pack-glow-${safeUid}`;
   const pedTopId = `kite-pack-top-${safeUid}`;
   const pedRimId = `kite-pack-rim-${safeUid}`;
 
-  const motionClass = isMotionActive
-    ? pixelState === 'working'
-      ? 'pack-pose-stage__sprite-wrap--working'
-      : 'pack-pose-stage__sprite-wrap--alert'
-    : '';
+  const motionClass =
+    !useV2Sculpted && isMotionActive
+      ? pixelState === 'working'
+        ? resolvedPreset === 'prowl'
+          ? ''
+          : 'pack-pose-stage__sprite-wrap--working'
+        : 'pack-pose-stage__sprite-wrap--alert'
+      : '';
 
   return (
     <span
-      className={`pack-pose-stage pack-pose-stage--${size} pack-pose-stage--${variant} ${meta.toneClass} pack-pose-stage--${normalizedState} pack-pose-stage--pixel-${pixelState}${className ? ` ${className}` : ''}`}
+      className={`pack-pose-stage pack-pose-stage--${size} pack-pose-stage--${variant} ${meta.toneClass} pack-pose-stage--${normalizedState} pack-pose-stage--pixel-${pixelState}${useV2Sculpted ? ' pack-pose-stage--v2' : ''}${className ? ` ${className}` : ''}`}
       data-testid="pack-pose-figure"
       data-pack-pose={pose.id}
       data-pack-archetype={meta.id}
@@ -221,13 +414,22 @@ export const PackPoseFigure: React.FC<PackPoseFigureProps> = ({
       data-pack-animated={isMotionActive ? 'true' : 'false'}
       data-pack-gait={gait ?? 'static'}
       data-pack-render="pixel"
-      data-pack-preset={pixelPreset}
+      data-pack-preset={resolvedPreset}
+      data-pack-engine={useV2Sculpted ? 'v2-sculpted' : 'preset-svg'}
+      data-pixelfx-budget={pixelFxBudget}
       data-pack-pixel-state={pixelState}
       title={`${meta.name} · ${pose.label}`}
     >
       <span
         className="pack-pose-stage__media pack-pose-stage__media--pixel"
-        style={{ '--pack-stage-size': `${stagePx}px`, '--pack-sprite-size': `${spritePx}px` } as React.CSSProperties}
+        style={
+          {
+            '--pack-stage-size': `${stagePx}px`,
+            '--pack-sprite-size': `${useV2Sculpted ? v2ActorPx : spritePx}px`,
+            '--pack-sprite-w': `${useV2Sculpted ? v2ActorPx : spriteWidthPx}px`,
+            '--pack-sprite-h': `${useV2Sculpted ? v2ActorPx : spriteHeightPx}px`,
+          } as React.CSSProperties
+        }
       >
         <svg
           className="pack-pose-stage__pedestal"
@@ -271,6 +473,7 @@ export const PackPoseFigure: React.FC<PackPoseFigureProps> = ({
             fill={pedestal.rimBase}
             stroke={`url(#${pedRimId})`}
             strokeWidth="1.6"
+            className="pack-pedestal__rim-base"
           />
           <ellipse
             cx="32"
@@ -291,59 +494,156 @@ export const PackPoseFigure: React.FC<PackPoseFigureProps> = ({
             strokeWidth="0.95"
             strokeOpacity="0.5"
           />
-          <ellipse cx="32" cy="10.8" rx="13.5" ry="4.4" fill={pedestal.shadow} fillOpacity="0.78" />
+          <ellipse cx="32" cy="10.8" rx="13.5" ry="4.4" fill={pedestal.shadow} className="pack-pedestal__shadow" />
         </svg>
+
+        {showPixelFx && fxMapping.fxId && (
+          <PixelFxSprite
+            fxId={fxMapping.fxId}
+            layer="back"
+            size={fxSizePx}
+            budgetMode={spriteBudgetMode}
+          />
+        )}
 
         <span
           className={`pack-pose-stage__sprite-wrap${motionClass ? ` ${motionClass}` : ''}`}
+          data-animated={isMotionActive ? 'true' : 'false'}
+          data-state={pixelState}
           role="img"
-          aria-label={`${meta.name} — ${pose.label}`}
+          aria-label={ariaLabel ?? `${meta.name} — ${pose.label}`}
         >
-          <svg
-            className="pack-pose-stage__pixel-svg"
-            width={spritePx}
-            height={spritePx}
-            viewBox={`0 0 ${sprite.width} ${sprite.height}`}
-            shapeRendering="crispEdges"
-            overflow="visible"
-            aria-hidden="true"
-            focusable="false"
-            data-slot="pack-pixel-sprite"
-            data-pixel-preset={pixelPreset}
-            data-state-layer={pixelState}
-          >
-            {sprite.accessory.length > 0 && (
-              <g className="pack-pixel__acc">{renderPixelSpans(sprite.accessory, pixelArchetype, 'acc')}</g>
-            )}
-            <g className="pack-pixel__body">{renderPixelSpans(sprite.body, pixelArchetype, 'body')}</g>
-            <g
-              data-slot="pack-pixel-eyes"
-              data-expression={pixelState}
-              className={
-                isMotionActive && pixelState === 'working'
-                  ? 'pack-pixel__eyes pack-pixel__eyes--blink'
-                  : 'pack-pixel__eyes'
-              }
+          {useV2Sculpted ? (
+            <PixelCharacterV2Sprite
+              archetype={toV2PackArchetype(pixelArchetype)}
+              state={pixelState}
+              size={v2ActorPx}
+              budgetMode={spriteBudgetMode}
+            />
+          ) : (
+            <svg
+              className="pack-pose-stage__pixel-svg"
+              width={spriteWidthPx}
+              height={spriteHeightPx}
+              viewBox={`0 0 ${sprite.width} ${sprite.height}`}
+              preserveAspectRatio="xMidYMid meet"
+              shapeRendering="crispEdges"
+              overflow="visible"
+              aria-hidden="true"
+              focusable="false"
+              data-slot="pack-pixel-sprite"
+              data-pixel-preset={resolvedPreset}
+              data-state-layer={pixelState}
+              data-frame-count={visibleBodyFrames.length}
             >
-              {renderPixelSpans(stateLayer.eyes, pixelArchetype, 'eye')}
-            </g>
-            {stateLayer.badge.length > 0 && (
+              {visibleAccFrames.length > 0 && (
+                <g
+                  className={
+                    isMotionActive && pixelState === 'working'
+                      ? 'pack-pixel__acc pack-pixel__acc--working'
+                      : 'pack-pixel__acc'
+                  }
+                >
+                  {visibleAccFrames.map((accSpans, idx) => (
+                    <PackPixelLayer
+                      key={`acc-f-${idx}`}
+                      spans={accSpans}
+                      archetype={pixelArchetype}
+                      prefix={`acc${idx}`}
+                      dataFrameIndex={idx}
+                      className={[
+                        'pack-pixel__frame',
+                        `pack-pixel__frame--${idx}`,
+                        animateAccFrames ? `pack-pixel__frame--cycle-${visibleAccFrames.length}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ')}
+                    />
+                  ))}
+                </g>
+              )}
               <g
-                data-slot="pack-pixel-badge"
-                data-badge-state={pixelState}
+                className="pack-pixel__body"
+                data-frame-count={visibleBodyFrames.length}
+                data-animated-frames={animateFrames ? 'true' : 'false'}
+              >
+                {visibleBodyFrames.map((bodySpans, idx) => (
+                  <PackPixelLayer
+                    key={`body-f-${idx}`}
+                    spans={bodySpans}
+                    archetype={pixelArchetype}
+                    prefix={`b${idx}`}
+                    dataSlot={`pack-pixel-frame-${idx}`}
+                    dataFrameIndex={idx}
+                    className={[
+                      'pack-pixel__frame',
+                      `pack-pixel__frame--${idx}`,
+                      animateFrames ? `pack-pixel__frame--cycle-${visibleBodyFrames.length}` : '',
+                      isStride ? 'pack-pixel__frame--stride' : '',
+                      isCalm ? 'pack-pixel__frame--calm' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                  />
+                ))}
+              </g>
+              <g
+                data-slot="pack-pixel-eyes"
+                data-expression={pixelState}
                 className={
-                  isMotionActive
-                    ? 'pack-pixel__badge pack-pixel__badge--pulse'
-                    : 'pack-pixel__badge'
+                  isMotionActive && pixelState === 'working'
+                    ? 'pack-pixel__eyes pack-pixel__eyes--blink'
+                    : 'pack-pixel__eyes'
                 }
               >
-                {renderPixelSpans(stateLayer.badge, pixelArchetype, 'badge')}
+                {visibleEyeFrames.map((eyeSpans, idx) => (
+                  <PackPixelLayer
+                    key={`eye-f-${idx}`}
+                    spans={eyeSpans}
+                    archetype={pixelArchetype}
+                    prefix={`eye${idx}`}
+                    dataFrameIndex={idx}
+                    className={[
+                      'pack-pixel__frame',
+                      `pack-pixel__frame--${idx}`,
+                      animateEyeFrames ? `pack-pixel__frame--cycle-${visibleEyeFrames.length}` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                  />
+                ))}
               </g>
-            )}
-          </svg>
+              {stateLayer.badge.length > 0 && (
+                <PackPixelLayer
+                  spans={stateLayer.badge}
+                  archetype={pixelArchetype}
+                  prefix="badge"
+                  dataSlot="pack-pixel-badge"
+                  dataBadgeState={pixelState}
+                  className={
+                    isMotionActive
+                      ? 'pack-pixel__badge pack-pixel__badge--pulse'
+                      : 'pack-pixel__badge'
+                  }
+                />
+              )}
+            </svg>
+          )}
         </span>
+
+        {showPixelFx && fxMapping.fxId && (
+          <PixelFxSprite
+            fxId={fxMapping.fxId}
+            layer="front"
+            size={fxSizePx}
+            budgetMode={spriteBudgetMode}
+          />
+        )}
       </span>
       {showCaption && <span className="pack-pose-stage__caption">{pose.label}</span>}
     </span>
   );
 };
+
+export const PackPoseFigure = React.memo(PackPoseFigureBase);
+PackPoseFigure.displayName = 'PackPoseFigure';

@@ -6,6 +6,7 @@ import type { ActionReceipt, TurnContext } from '../contract';
 import { loadOperatorConfig, loadZedMemoryNotes } from '../operatorConfig';
 import { formatReactObservationBatch } from '../context/reactEnvelope';
 import type { LiveWorkRadarSnapshot } from '../context/liveWorkRadar';
+import { formatStageSnapshotForPrompt } from '../context/stageSnapshot';
 import {
   formatWorkingContextForPrompt,
   getSessionWorkingContext,
@@ -103,14 +104,19 @@ export function buildRealtimeSessionInstructions(
       '- Habla de forma cualitativa (comportamiento, causas y opciones concretas); nunca leas en voz alta nombres de archivos, rutas, líneas, UUIDs, hashes ni markdown salvo que el usuario pregunte explícitamente.\n' +
       '- Estado y búsqueda: usa peek_work_status para resumir agentes/threads activos y search_threads para ubicar hilos (luego navigate_view o launch_thread).\n' +
       '- Propuestas y ejecución: usa propose_task antes de lanzar cambios o subagentes grandes (confirm_proposal/refine_proposal/cancel_proposal), call_thinker_agent para análisis largo en segundo plano y hang_up al despedir.\n' +
-      '- Proactividad y gestión: usa resolve_proactive_item (answer_needs_you, accept_suggestion, dismiss_suggestion, approve_campaign_proposal con confirmed=true solo tras confirmación explícita; nunca mezcla slices), manage_tasks (list/create/update/move_state) y manage_routines (list/toggle/run_now/create; pide confirmación en fullAccess).',
+      '- Proactividad y gestión: usa resolve_proactive_item (answer_needs_you, accept_suggestion, dismiss_suggestion, approve_campaign_proposal con confirmed=true solo tras confirmación explícita; nunca mezcla slices), manage_tasks (list/create/update/move_state) y manage_routines (list/toggle/run_now/create; pide confirmación en fullAccess).' +
+      (!isAgentPersona
+        ? '\n- Director UI (solo Argos): ejecuta navigate_view, control_dock(left-sidebar/right-dock), control_thread_layout(keep_only/split), open_browser y agents.open_subagent; otros dominios vía inspect_capability->run_capability.'
+        : ''),
   ];
 
-  // Active workspace header
+  // Active workspace header & live UI Stage
   const wsName = context?.workspaceName || 'Proyecto activo';
   const branchPart = context?.gitBranch ? ` (rama ${context.gitBranch})` : '';
   const modePart = context?.mode ? ` | Modo: ${context.mode}` : '';
-  sections.push(`CONTEXTO ACTUAL:\n- Proyecto: ${wsName}${branchPart}${modePart}`);
+  const stageLine = formatStageSnapshotForPrompt(context?.stage);
+  const stagePart = stageLine ? `\n- PANTALLA: ${stageLine}` : '';
+  sections.push(`CONTEXTO ACTUAL:\n- Proyecto: ${wsName}${branchPart}${modePart}${stagePart}`);
 
   // Bound Autonomous Agent Soul / Memory / Guardrails / Skills / Pending items
   if (isAgentPersona) {

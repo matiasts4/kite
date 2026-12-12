@@ -116,7 +116,7 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
       : 'Ctrl+K';
 
   return (
-    <footer className="sidebar__footer">
+    <footer className="sidebar__footer sidebar-footer">
       <UpdateDetailCard
         isOpen={showUpdateDetails}
         onClose={() => setShowUpdateDetails(false)}
@@ -180,60 +180,62 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
           </span>
         </button>
 
-        {runningAgentsCount > 0 && (
-          <span
-            className="sidebar-footer__running-pill"
-            data-testid="sidebar-footer-running"
-            title={t('runningCountLabel', { count: runningAgentsCount })}
-          >
-            <span aria-hidden="true" className="sidebar-footer__running-dot" />
-            <span>{runningAgentsCount}</span>
-          </span>
-        )}
+        <div className="sidebar-footer__actions">
+          {runningAgentsCount > 0 && (
+            <span
+              className="sidebar-footer__running-pill"
+              data-testid="sidebar-footer-running"
+              title={t('runningCountLabel', { count: runningAgentsCount })}
+            >
+              <span aria-hidden="true" className="sidebar-footer__running-dot" />
+              <span>{runningAgentsCount}</span>
+            </span>
+          )}
 
-        <SidebarFooterSlot
-          workspaceId={workspaceId}
-          effectiveMode={effectiveMode}
-          onAction={onModAction}
-        />
+          <SidebarFooterSlot
+            workspaceId={workspaceId}
+            effectiveMode={effectiveMode}
+            onAction={onModAction}
+          />
 
-        {onOpenCommandPalette && (
+          {onOpenCommandPalette && (
+            <button
+              aria-label={t('commandPalette')}
+              className="chrome-button sidebar-footer__icon-btn"
+              onClick={onOpenCommandPalette}
+              title={t('commandPaletteShortcut', { shortcut: commandShortcut })}
+              type="button"
+            >
+              <Search size={13} aria-hidden="true" />
+            </button>
+          )}
+
+          {/* Circular update button */}
+          <UpdateCircularButton
+            onToggleDetails={() => setShowUpdateDetails((prev) => !prev)}
+            isDetailsOpen={showUpdateDetails}
+          />
+
           <button
-            aria-label={t('commandPalette')}
-            className="chrome-button"
-            onClick={onOpenCommandPalette}
-            title={t('commandPaletteShortcut', { shortcut: commandShortcut })}
+            aria-label={appearance === 'dark' ? t('useLightTheme') : t('useDarkTheme')}
+            className="chrome-button sidebar-footer__icon-btn"
+            onClick={onToggleAppearance}
+            title={appearance === 'dark' ? t('useLightTheme') : t('useDarkTheme')}
             type="button"
           >
-            <Search size={13} aria-hidden="true" />
+            {appearance === 'dark' ? <SunIcon /> : <MoonIcon />}
           </button>
-        )}
 
-        {/* Circular update button */}
-        <UpdateCircularButton
-          onToggleDetails={() => setShowUpdateDetails((prev) => !prev)}
-          isDetailsOpen={showUpdateDetails}
-        />
-
-        <button
-          aria-label={appearance === 'dark' ? t('useLightTheme') : t('useDarkTheme')}
-          className="chrome-button"
-          onClick={onToggleAppearance}
-          title={appearance === 'dark' ? t('useLightTheme') : t('useDarkTheme')}
-          type="button"
-        >
-          {appearance === 'dark' ? <SunIcon /> : <MoonIcon />}
-        </button>
-
-        <button
-          aria-label={t('settings')}
-          className="chrome-button"
-          onClick={onOpenSettings}
-          title={t('settings')}
-          type="button"
-        >
-          <SettingsIcon />
-        </button>
+          <button
+            aria-label={t('settings')}
+            className="chrome-button sidebar-footer__icon-btn"
+            onClick={onOpenSettings}
+            title={t('settings')}
+            type="button"
+          >
+            <SettingsIcon />
+          </button>
+        </div>
       </div>
     </footer>
   );

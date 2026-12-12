@@ -208,6 +208,51 @@ fn sync_child_thread_to_parent_inner(
     if depth >= 8 || !visited.insert(child_thread_id.to_string()) {
         return;
     }
+    let standalone_events = {
+        let Ok(all_threads) = lock_hydrated_threads(&[child_thread_id]) else {
+            return;
+        };
+        let Some(child) = all_threads
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(child_thread_id))
+        else {
+            return;
+        };
+        let has_parent = child
+            .get("parentThreadId")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_parent && is_standalone_subagent_thread(child) {
+            let run = build_standalone_subagent_run(child);
+            let prompt = run
+                .get("prompt")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let raw_items = child
+                .get("items")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let filtered_items = filter_subagent_stream_items(&raw_items, prompt.as_deref());
+            let mut steps_run = run.clone();
+            steps_run["items"] = Value::Array(filtered_items);
+            Some((run, steps_run))
+        } else {
+            None
+        }
+    };
+    if let Some((run, steps_run)) = standalone_events {
+        emit_subagent_event(json!({
+            "kind": "subagentRunUpdated",
+            "threadId": child_thread_id,
+            "subagentId": child_thread_id,
+            "childThreadId": child_thread_id,
+            "run": run,
+        }));
+        emit_subagent_steps_event(child_thread_id, child_thread_id, &steps_run);
+        return;
+    }
+
     let snapshot = {
         let Ok(all_threads) = lock_hydrated_threads(&[child_thread_id]) else {
             return;
@@ -810,7 +855,111 @@ pub fn steer_subagent_thread(
     send_subagent_message_with_launcher(thread_id, subagent_id, message, None)
 }
 
+fn cancel_standalone_subagent_thread(cid: &str) -> Result<Value, String> {
+    let outcome = crate::chat::kill_registry::try_mark_thread_killed(cid);
+    if outcome == crate::chat::kill_registry::MarkKillOutcome::AlreadySettled {
+        return Ok(build_subagent_detail(cid, cid).unwrap_or(Value::Null));
+    }
+
+    crate::chat::cancel_turn(cid);
+    if let Ok(mut manager) = crate::chat::session_manager().lock() {
+        let already_closed = manager
+            .status(cid)
+            .is_some_and(|r| r.state == crate::chat::SessionState::Closed);
+        if !already_closed {
+            let _ = manager.stop(cid);
+        }
+    }
+
+    let now = now_ms();
+    let mut updated_run: Option<Value> = None;
+    let mut should_clear_killed = false;
+    {
+        let mut all = lock_hydrated_threads(&[cid])?;
+        if let Some(child) = all
+            .iter_mut()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(cid))
+        {
+            let cur_status = child
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("idle");
+            let settled_non_killed = cur_status == "error"
+                || child
+                    .get("subagentTerminalStatus")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s == "completed" || s == "failed");
+            if settled_non_killed {
+                should_clear_killed = true;
+                updated_run = Some(build_standalone_subagent_run(child));
+            } else {
+                child["status"] = json!("idle");
+                child["subagentTerminalStatus"] = json!("killed");
+                touch(child);
+                let mut run = build_standalone_subagent_run(child);
+                run["status"] = json!("killed");
+                run["latestActivity"] = json!("Stopped by user");
+                run["updatedAtUnixMs"] = json!(now);
+                run["completedAtUnixMs"] = json!(now);
+                updated_run = Some(run);
+            }
+        }
+    }
+
+    if should_clear_killed {
+        crate::chat::kill_registry::clear_thread_killed(cid);
+    } else {
+        persist();
+        if let Some(ref run) = updated_run {
+            let mut list_run = run.clone();
+            list_run["items"] = json!([]);
+            emit_subagent_event(json!({
+                "kind": "subagentRunUpdated",
+                "threadId": cid,
+                "subagentId": cid,
+                "childThreadId": cid,
+                "run": list_run,
+            }));
+            emit_subagent_steps_event(cid, cid, run);
+        }
+    }
+
+    Ok(build_subagent_detail(cid, cid)
+        .or(updated_run)
+        .unwrap_or(Value::Null))
+}
+
 pub fn cancel_subagent_thread(thread_id: &str, subagent_id: &str) -> Result<Value, String> {
+    let standalone_cid = {
+        let all = lock_hydrated_threads(&[thread_id, subagent_id])?;
+        let parent_has_run = all
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))
+            .and_then(|parent| parent.get("subagentRuns").and_then(Value::as_array))
+            .is_some_and(|runs| {
+                runs.iter().any(|r| {
+                    r.get("subagentId").and_then(Value::as_str) == Some(subagent_id)
+                        || r.get("parentToolCallId").and_then(Value::as_str) == Some(subagent_id)
+                        || r.get("childThreadId").and_then(Value::as_str) == Some(subagent_id)
+                })
+            });
+        if parent_has_run {
+            None
+        } else {
+            all.iter()
+                .find(|t| {
+                    let tid = t.get("id").and_then(Value::as_str);
+                    (tid == Some(subagent_id) || tid == Some(thread_id))
+                        && is_standalone_subagent_thread(t)
+                })
+                .and_then(|t| t.get("id").and_then(Value::as_str))
+                .map(str::to_string)
+        }
+    };
+    if let Some(cid) = standalone_cid {
+        return cancel_standalone_subagent_thread(&cid);
+    }
+
     let mut did_kill = false;
     let (child_tid, existing_status, settled_detail, already_settled_nat) = {
         let all = lock_hydrated_threads(&[thread_id])?;

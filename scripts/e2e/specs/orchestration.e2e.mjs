@@ -391,6 +391,28 @@ export async function run(ctx) {
   await overviewTab.click();
   await page.waitForSelector('[data-testid="swarm-overview-tab"]', { timeout: 10_000 });
   await page.waitForSelector('[data-testid="swarm-overview-iframe"]', { timeout: 10_000 });
+  const overviewFrameHeading = page
+    .frameLocator('[data-testid="swarm-overview-iframe"]')
+    .getByText('E2E Custom Overview');
+  await overviewFrameHeading.waitFor({ state: 'visible', timeout: 10_000 });
+  const headingColor = await overviewFrameHeading.evaluate((el) => getComputedStyle(el).color);
+  const rgbMatch = headingColor.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (!rgbMatch || (Number(rgbMatch[1]) + Number(rgbMatch[2]) + Number(rgbMatch[3])) / 3 < 140) {
+    throw new Error(`Expected light legible text inside Swarm Overview iframe, got color=${headingColor}`);
+  }
+  await page
+    .waitForFunction(
+      () => {
+        const frame = document.querySelector('[data-testid="swarm-overview-iframe"]');
+        return Boolean(frame && frame instanceof HTMLIFrameElement && frame.style.height);
+      },
+      null,
+      { timeout: 5_000 },
+    )
+    .catch(() => {});
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
   await captureArtifactScreenshot(page, artifactsDir, '03-swarm-overview-live');
 
   const plainToggle = page.locator('[data-testid="swarm-overview-plain-toggle"]');

@@ -9,7 +9,8 @@ export type ToolSuiteId =
   | 'orchestration'
   | 'terminals'
   | 'tasks_routines'
-  | 'workspace_ops';
+  | 'workspace_ops'
+  | 'director';
 
 export interface NativeToolDefinition {
   type: string;
@@ -19,6 +20,15 @@ export interface NativeToolDefinition {
     parameters: Record<string, unknown>;
   };
 }
+
+export const DIRECTOR_ONLY_TOOL_NAMES = new Set<string>([
+  'navigate_view',
+  'control_dock',
+  'control_thread_layout',
+  'open_browser',
+  'inspect_capability',
+  'run_capability',
+]);
 
 export const TOOL_SUITE_DEFINITIONS: Record<ToolSuiteId, readonly string[]> = {
   conversational: ['stay_silent', 'stop_speaking'],
@@ -57,6 +67,14 @@ export const TOOL_SUITE_DEFINITIONS: Record<ToolSuiteId, readonly string[]> = {
   ],
   tasks_routines: ['manage_tasks', 'manage_routines', 'manage_memory'],
   workspace_ops: ['switch_workspace', 'navigate_view', 'run_check', 'open_browser'],
+  director: [
+    'navigate_view',
+    'control_dock',
+    'control_thread_layout',
+    'open_browser',
+    'inspect_capability',
+    'run_capability',
+  ],
 };
 
 const INSPECT_RE =
@@ -73,6 +91,9 @@ const TASKS_ROUTINES_RE =
 
 const WORKSPACE_OPS_RE =
   /\b(?:switch_workspace|cambia(?:r)?\s+(?:de\s+)?(?:proyecto|workspace)|abre\s+(?:el\s+)?proyecto|navega(?:r)?\s+(?:a|hacia)|vista\s+de|settings|ajustes|navegador|browser|abre\s+url|https?:\/\/|corre(?:r)?\s+tests|run\s+check|vitest|tsc)\b/i;
+
+const DIRECTOR_RE =
+  /\b(?:mu[eé]strame|mostrame|ense[nñ]ame|abre|abr[ií]|cierra|cerr[aá]|oculta|esconde|enfoca|splitea|divide|al\s+lado|dock|right\s*dock|panel|browser|navegador|localhost|transcripci[oó]n|transcript|hilo|thread|triad|agentes?|ejecuci[oó]n|marketplace|campa[nñ]as?|rutinas?|tareas?|diffs?|pantalla|vista|testea(?:r|s)?|prueba|pasa\s+esta\s+conversaci[oó]n)\b/i;
 
 export function filterToolsBySuites<T extends { function: { name: string } }>(
   suites: readonly ToolSuiteId[],
@@ -110,6 +131,11 @@ export function classifyIntentSuites<T extends { function: { name: string } }>(
   catalog: readonly T[] = OPERATOR_NATIVE_TOOLS as unknown as readonly T[]
 ): IntentSuiteClassification {
   const clean = (input || '').trim();
+  const isBoundAgent = Boolean(
+    (typeof context?.boundAgentId === 'string' && context.boundAgentId.trim().length > 0) ||
+      context?.agentVoiceContext ||
+      context?.directorAuthorized === false
+  );
   const suites: ToolSuiteId[] = [];
 
   if (context?.draftProposal) {
@@ -130,6 +156,9 @@ export function classifyIntentSuites<T extends { function: { name: string } }>(
   if (WORKSPACE_OPS_RE.test(clean)) {
     suites.push('workspace_ops');
   }
+  if (!isBoundAgent && DIRECTOR_RE.test(clean)) {
+    suites.push('director');
+  }
 
   if (suites.length === 0) {
     const convTools = filterToolsBySuites(['conversational'], catalog);
@@ -141,15 +170,31 @@ export function classifyIntentSuites<T extends { function: { name: string } }>(
     };
   }
 
-  // Always allow stop_speaking / stay_silent alongside active domains only if needed,
-  // or keep domain suites tight (`0–2` on conversational, domain-only otherwise).
-  const matchedTools = filterToolsBySuites(suites, catalog);
+  // Argos Director always has progressive-disclosure discovery on active non-conversational turns
+  if (!isBoundAgent && !suites.includes('director')) {
+    suites.push('director');
+  }
+
+  let matchedTools = filterToolsBySuites(suites, catalog);
+  if (isBoundAgent) {
+    matchedTools = matchedTools.filter(
+      (tool) => !DIRECTOR_ONLY_TOOL_NAMES.has(tool?.function?.name)
+    );
+  }
+
   if (matchedTools.length === 0) {
-    // Fallback to orchestration + inspect if the matched suite only had optional unimplemented tools
-    const fallbackSuites: ToolSuiteId[] = ['orchestration', 'inspect'];
+    const fallbackSuites: ToolSuiteId[] = isBoundAgent
+      ? ['orchestration', 'inspect']
+      : ['director', 'orchestration', 'inspect'];
+    let fallbackTools = filterToolsBySuites(fallbackSuites, catalog);
+    if (isBoundAgent) {
+      fallbackTools = fallbackTools.filter(
+        (tool) => !DIRECTOR_ONLY_TOOL_NAMES.has(tool?.function?.name)
+      );
+    }
     return {
       suites: fallbackSuites,
-      tools: filterToolsBySuites(fallbackSuites, catalog) as unknown as NativeToolDefinition[],
+      tools: fallbackTools as unknown as NativeToolDefinition[],
       confidence: 'low',
       isConversational: false,
     };

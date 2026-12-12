@@ -1538,7 +1538,9 @@ pub fn render_learned_guardrails_section_at(
         items
     };
 
-    entries.retain(|e| e.status == "active");
+    // ODD-derived entries stay pull-only inside `kite-ctx` ProjectMemoryStore unless explicitly
+    // pinned by the builder so prompts never get flooded with raw ODD quotes.
+    entries.retain(|e| e.status == "active" && (e.source_kind != "odd" || e.pinned));
     if entries.is_empty() {
         return String::new();
     }
@@ -1602,70 +1604,17 @@ pub fn render_learned_guardrails_section_for_routine(
         if !workspace_ids.contains(&project_scope_id) {
             workspace_ids.push(project_scope_id);
         }
-    }
-
-    // Sync ODD learnings ONCE into shared WORKSPACE_LEARNING_DIR + ProjectMemoryStore
-    // rather than duplicating odd_sync_state.json per agent.
-    let allow_persist = crate::agent_mind::utils::is_uuid(agent_id) || root.join(agent_id).is_dir();
-    if allow_persist {
-        if let Some(dir) = workspace_dir {
-            let _ = sync_odd_learnings_in_roots_at(
-                root,
-                WORKSPACE_LEARNING_DIR,
-                &[dir.to_path_buf()],
-                false,
-            );
-            if dir.join("odd").join("tasks").is_dir() {
-                if let Ok(engine) = crate::context_monitor::shared_context_engine() {
-                    let _ = sync_odd_corpus_to_project_memory_at(dir, &engine);
-                }
+        // Keep ODD corpus indexed in kite-ctx for on-demand pull via `kite_memory(search_project)`
+        // without pushing raw ODD quotes into routine prompts.
+        let allow_persist = crate::agent_mind::utils::is_uuid(agent_id) || root.join(agent_id).is_dir();
+        if allow_persist && dir.join("odd").join("tasks").is_dir() {
+            if let Ok(engine) = crate::context_monitor::shared_context_engine() {
+                let _ = sync_odd_corpus_to_project_memory_at(dir, &engine);
             }
         }
     }
 
-    let rendered = render_learned_guardrails_section_at(root, agent_id, &workspace_ids, char_budget);
-    if !rendered.is_empty() {
-        return rendered;
-    }
-
-    // Fallback for transient/non-persisted test agents when a workspace directory has ODD signals.
-    if let Some(dir) = workspace_dir {
-        let taste = crate::agent_campaigns::debate::extract_odd_taste_profile(dir, &[]);
-        if taste.dislike_signals.is_empty()
-            && taste.preference_signals.is_empty()
-            && taste.open_tasks.is_empty()
-        {
-            return String::new();
-        }
-        let mut out = String::from("## Learned Preferences & Guardrails\n\n");
-        for item in taste.dislike_signals.iter().take(4) {
-            let line = format!("- [Dislike] {item}\n");
-            if out.chars().count() + line.chars().count() + 1 > char_budget {
-                break;
-            }
-            out.push_str(&line);
-        }
-        for item in taste.preference_signals.iter().take(4) {
-            let line = format!("- [Preference] {item}\n");
-            if out.chars().count() + line.chars().count() + 1 > char_budget {
-                break;
-            }
-            out.push_str(&line);
-        }
-        for item in taste.open_tasks.iter().take(2) {
-            let line = format!("- [Open ODD] {item}\n");
-            if out.chars().count() + line.chars().count() + 1 > char_budget {
-                break;
-            }
-            out.push_str(&line);
-        }
-        if out != "## Learned Preferences & Guardrails\n\n" {
-            out.push('\n');
-            return out;
-        }
-    }
-
-    String::new()
+    render_learned_guardrails_section_at(root, agent_id, &workspace_ids, char_budget)
 }
 
 fn read_shared_user_text_for_promote(root: &Path, agent_id: &str) -> Result<String, AgentMindError> {
@@ -1937,27 +1886,27 @@ pub fn resolve_agent_bound_workspace_ids(agent_id: &str) -> Vec<String> {
         .lock()
         .ok()
         .and_then(|list| list.iter().find(|a| a.id == agent_id).cloned());
-    let workspaces = crate::persist::list_workspaces_snapshot();
     let mut ids: Vec<String> = Vec::new();
+    let mut has_explicit_places = false;
     if let Some(agent) = agent_opt.as_ref() {
         for raw in &agent.place_display_names {
-            let place = raw.trim();
-            if place.is_empty() {
-                continue;
-            }
-            if let Some(ws) = workspaces
-                .iter()
-                .find(|w| w.display_name.eq_ignore_ascii_case(place) || w.id == place)
-            {
-                if !ids.contains(&ws.id) {
-                    ids.push(ws.id.clone());
+            if let Some(ws_id) = crate::agents::find_matching_workspace_id_for_place(raw) {
+                if !ids.contains(&ws_id) {
+                    ids.push(ws_id);
                 }
             }
         }
+        let place_roots = crate::agents::resolve_agent_place_roots_only(&agent.place_display_names);
+        has_explicit_places = !ids.is_empty() || !place_roots.is_empty();
+    }
+    if has_explicit_places {
+        return ids;
     }
     if let Ok(threads) = crate::persist::threads().lock() {
         for thread in threads.iter() {
-            if thread.get("profileId").and_then(|v| v.as_str()) == Some(agent_id) {
+            if thread.get("profileId").and_then(|v| v.as_str()) == Some(agent_id)
+                && crate::chat::threads::archived_at_ms(thread).is_none()
+            {
                 if let Some(ws_id) = thread
                     .get("workspaceId")
                     .and_then(|v| v.as_str())
@@ -2051,5 +2000,138 @@ pub fn sync_odd_learnings_for_workspace_dir(workspace_dir: &Path) {
         if let Ok(summary) = get_agent_learning_summary_at(&root, &agent.id, &bound_ids) {
             emit_agent_learning_updated(&agent.id, &summary);
         }
+    }
+}
+
+pub fn purge_legacy_odd_learnings_at(
+    root: &Path,
+    agent_id: &str,
+    dry_run: bool,
+) -> Result<usize, AgentMindError> {
+    validate_learning_scope_id(agent_id)?;
+    let count = {
+        let _guard = learning_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let mut store = load_learned_store_unlocked(root, agent_id)?;
+        let count = store
+            .entries
+            .iter()
+            .filter(|entry| entry.source_kind == "odd")
+            .count();
+        if !dry_run {
+            let odd_state = odd_sync_state_path(root, agent_id)?;
+            if count > 0 || store.last_odd_sync_unix_ms.is_some() {
+                store.entries.retain(|entry| entry.source_kind != "odd");
+                store.last_odd_sync_unix_ms = None;
+                save_learned_store_unlocked(root, agent_id, &store)?;
+            }
+            if odd_state.is_file() {
+                let _ = fs::remove_file(&odd_state);
+            }
+        }
+        count
+    };
+    if !dry_run && count > 0 {
+        let _ = sync_memory_files_at(root, agent_id);
+        if agent_id != WORKSPACE_LEARNING_DIR {
+            let _ = sync_agent_instructions(root, agent_id);
+        }
+    }
+    Ok(count)
+}
+
+#[cfg(test)]
+mod purge_tests {
+    use super::*;
+
+    #[test]
+    fn purge_legacy_odd_learnings_respects_dry_run_and_preserves_prompt_manual_and_dismissed() {
+        let root = std::env::temp_dir().join(format!("kite-purge-odd-{}", Uuid::new_v4()));
+        let aid = Uuid::new_v4().to_string();
+        fs::create_dir_all(root.join(&aid)).unwrap();
+
+        assert_eq!(purge_legacy_odd_learnings_at(&root, &aid, false).unwrap(), 0);
+
+        let store = LearnedStoreFile {
+            schema_version: 1,
+            entries: vec![
+                AgentLearningRecord {
+                    id: "odd-1".to_string(),
+                    agent_id: aid.clone(),
+                    text: "Legacy ODD note".to_string(),
+                    summary: "Legacy ODD note".to_string(),
+                    category: "decision".to_string(),
+                    source_kind: "odd".to_string(),
+                    source_ref: "odd/tasks/foo.md".to_string(),
+                    workspace_id: None,
+                    linked_thread_id: None,
+                    status: "active".to_string(),
+                    confidence: "explicit".to_string(),
+                    learned_at_unix_ms: 10,
+                    last_seen_at_unix_ms: 10,
+                    seen_count: 1,
+                    pinned: false,
+                },
+                AgentLearningRecord {
+                    id: "prompt-1".to_string(),
+                    agent_id: aid.clone(),
+                    text: "Keep prompt preference".to_string(),
+                    summary: "Keep prompt preference".to_string(),
+                    category: "preference".to_string(),
+                    source_kind: "prompt".to_string(),
+                    source_ref: "chat".to_string(),
+                    workspace_id: None,
+                    linked_thread_id: None,
+                    status: "active".to_string(),
+                    confidence: "explicit".to_string(),
+                    learned_at_unix_ms: 20,
+                    last_seen_at_unix_ms: 20,
+                    seen_count: 1,
+                    pinned: false,
+                },
+                AgentLearningRecord {
+                    id: "manual-1".to_string(),
+                    agent_id: aid.clone(),
+                    text: "Keep manual guardrail".to_string(),
+                    summary: "Keep manual guardrail".to_string(),
+                    category: "constraint".to_string(),
+                    source_kind: "manual".to_string(),
+                    source_ref: "builder".to_string(),
+                    workspace_id: None,
+                    linked_thread_id: None,
+                    status: "active".to_string(),
+                    confidence: "explicit".to_string(),
+                    learned_at_unix_ms: 30,
+                    last_seen_at_unix_ms: 30,
+                    seen_count: 1,
+                    pinned: true,
+                },
+            ],
+            dismissed_keys: vec!["dismissed legacy key".to_string()],
+            last_odd_sync_unix_ms: Some(12345),
+        };
+        save_learned_store_unlocked(&root, &aid, &store).unwrap();
+        let odd_state = odd_sync_state_path(&root, &aid).unwrap();
+        fs::write(&odd_state, "{}").unwrap();
+
+        // Dry run counts ODD entry without deleting anything
+        assert_eq!(purge_legacy_odd_learnings_at(&root, &aid, true).unwrap(), 1);
+        assert!(odd_state.is_file());
+        let after_dry = load_learned_store_unlocked(&root, &aid).unwrap();
+        assert_eq!(after_dry.entries.len(), 3);
+
+        // Actual purge removes ODD entry + odd_sync_state.json, keeps prompt/manual + dismissed_keys
+        assert_eq!(purge_legacy_odd_learnings_at(&root, &aid, false).unwrap(), 1);
+        assert!(!odd_state.exists());
+        let after_purge = load_learned_store_unlocked(&root, &aid).unwrap();
+        assert_eq!(after_purge.entries.len(), 2);
+        assert!(after_purge.entries.iter().any(|e| e.id == "prompt-1"));
+        assert!(after_purge.entries.iter().any(|e| e.id == "manual-1"));
+        assert_eq!(after_purge.dismissed_keys, vec!["dismissed legacy key".to_string()]);
+        assert_eq!(after_purge.last_odd_sync_unix_ms, None);
+
+        // Idempotent second call returns 0
+        assert_eq!(purge_legacy_odd_learnings_at(&root, &aid, false).unwrap(), 0);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -150,6 +150,67 @@ describe('ChatApprovalCard', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Approve once' }));
     expect(onDecision).toHaveBeenCalledWith('allowOnce', 'req-1');
+    expect(screen.queryByTestId('chat-approval-allow-all-commands')).not.toBeInTheDocument();
+  });
+
+  it('shows extra Allow all commands button on sensitive risky-command approvals only in fullAccess and hides it in acceptEdits/readOnly', () => {
+    const onDecision = vi.fn();
+    const riskyApproval = makeApproval({
+      toolName: 'bash',
+      title: 'Inspect .env configuration',
+      detail: 'cat .env',
+      risk: 'command',
+      sensitiveGate: {
+        matchedModules: ['Sensitive Paths'],
+        matchedPaths: ['.env'],
+        reason: 'Touches protected Sensitive Paths module (.env*)',
+        allowRiskyCommandsForSession: true,
+      },
+    });
+
+    const { rerender } = render(
+      <ChatApprovalCard
+        approval={riskyApproval}
+        threadMode="fullAccess"
+        onDecision={onDecision}
+      />,
+    );
+
+    const allowAllBtn = screen.getByTestId('chat-approval-allow-all-commands');
+    expect(allowAllBtn).toHaveTextContent('Allow all commands');
+    expect(screen.queryByTestId('chat-approval-scope-trigger')).not.toBeInTheDocument();
+
+    fireEvent.click(allowAllBtn);
+    expect(onDecision).toHaveBeenCalledWith('allowRiskyCommandsForSession', 'req-1');
+
+    act(() => {
+      setAppLocale('es');
+    });
+    expect(screen.getByTestId('chat-approval-allow-all-commands')).toHaveTextContent(
+      'Permitir todos los comandos',
+    );
+    act(() => {
+      setAppLocale('en');
+    });
+
+    rerender(
+      <ChatApprovalCard
+        approval={riskyApproval}
+        threadMode="acceptEdits"
+        onDecision={onDecision}
+      />,
+    );
+    expect(screen.queryByTestId('chat-approval-allow-all-commands')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Approve once' })).toBeInTheDocument();
+
+    rerender(
+      <ChatApprovalCard
+        approval={riskyApproval}
+        threadMode="readOnly"
+        onDecision={onDecision}
+      />,
+    );
+    expect(screen.queryByTestId('chat-approval-allow-all-commands')).not.toBeInTheDocument();
   });
 
   it('keeps Approve once label consistent when sensitive approval is minimized in docked mode and restores focus on Escape', () => {

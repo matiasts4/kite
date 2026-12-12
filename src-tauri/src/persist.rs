@@ -112,6 +112,17 @@ impl AgentProfile {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentProvenance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconciled_contract_version: Option<u32>,
+}
+
 pub fn app_data_folder() -> &'static str {
     if cfg!(debug_assertions) {
         "Kite Code Dev"
@@ -341,7 +352,10 @@ CREATE TABLE IF NOT EXISTS agents (
     place_display_names TEXT NOT NULL DEFAULT '[]',
     disabled_plugin_ids TEXT NOT NULL DEFAULT '[]',
     linked_skill_refs TEXT NOT NULL DEFAULT '[]',
-    proactive_posture TEXT
+    proactive_posture TEXT,
+    template_id TEXT,
+    template_version INTEGER,
+    reconciled_contract_version INTEGER
 );
 CREATE TABLE IF NOT EXISTS threads (
     id TEXT PRIMARY KEY,
@@ -504,9 +518,13 @@ fn open_connection() -> Connection {
         "brief TEXT", "default_provider_options TEXT", "place_display_names TEXT", "disabled_plugin_ids TEXT",
         "linked_skill_refs TEXT NOT NULL DEFAULT '[]'",
         "proactive_posture TEXT",
+        "template_id TEXT",
+        "template_version INTEGER",
+        "reconciled_contract_version INTEGER",
     ] {
         let _ = conn.execute(&format!("ALTER TABLE agents ADD COLUMN {col}"), []);
     }
+    load_agent_provenance_cache_from_conn(&conn);
     if let Err(error) = crate::chat::search_fts::ensure_fts_schema_and_backfill(&conn) {
         log_trace(&format!("Failed to initialize thread FTS5 schema/backfill: {error}"));
     }
@@ -1038,6 +1056,175 @@ pub fn set_agent_linked_skill_refs(agent_id: &str, refs: &[String]) -> Result<()
     Ok(())
 }
 
+fn agent_provenance_cache() -> &'static Mutex<HashMap<String, AgentProvenance>> {
+    static CELL: std::sync::OnceLock<Mutex<HashMap<String, AgentProvenance>>> =
+        std::sync::OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn normalize_provenance(provenance: &AgentProvenance) -> AgentProvenance {
+    AgentProvenance {
+        template_id: provenance
+            .template_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        template_version: provenance.template_version,
+        reconciled_contract_version: provenance.reconciled_contract_version,
+    }
+}
+
+fn load_agent_provenance_cache_from_conn(conn: &Connection) {
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT id, template_id, template_version, reconciled_contract_version FROM agents",
+    ) else {
+        return;
+    };
+    let Ok(rows) = stmt.query_map([], |row| {
+        let id: String = row.get(0)?;
+        let template_id = row
+            .get::<_, Option<String>>(1)
+            .ok()
+            .flatten()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let template_version = row
+            .get::<_, Option<i64>>(2)
+            .ok()
+            .flatten()
+            .and_then(|n| u32::try_from(n).ok());
+        let reconciled_contract_version = row
+            .get::<_, Option<i64>>(3)
+            .ok()
+            .flatten()
+            .and_then(|n| u32::try_from(n).ok());
+        Ok((
+            id,
+            AgentProvenance {
+                template_id,
+                template_version,
+                reconciled_contract_version,
+            },
+        ))
+    }) else {
+        return;
+    };
+    if let Ok(mut cache) = agent_provenance_cache().lock() {
+        for (id, prov) in rows.flatten() {
+            if prov != AgentProvenance::default() {
+                cache.insert(id, prov);
+            }
+        }
+    }
+}
+
+pub fn get_agent_provenance_in_conn(conn: &Connection, agent_id: &str) -> AgentProvenance {
+    let aid = agent_id.trim();
+    if aid.is_empty() {
+        return AgentProvenance::default();
+    }
+    conn.query_row(
+        "SELECT template_id, template_version, reconciled_contract_version FROM agents WHERE id = ?1 LIMIT 1",
+        params![aid],
+        |row| {
+            let template_id = row
+                .get::<_, Option<String>>(0)
+                .ok()
+                .flatten()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let template_version = row
+                .get::<_, Option<i64>>(1)
+                .ok()
+                .flatten()
+                .and_then(|n| u32::try_from(n).ok());
+            let reconciled_contract_version = row
+                .get::<_, Option<i64>>(2)
+                .ok()
+                .flatten()
+                .and_then(|n| u32::try_from(n).ok());
+            Ok(AgentProvenance {
+                template_id,
+                template_version,
+                reconciled_contract_version,
+            })
+        },
+    )
+    .unwrap_or_default()
+}
+
+pub fn set_agent_provenance_in_conn(
+    conn: &Connection,
+    agent_id: &str,
+    provenance: &AgentProvenance,
+) -> Result<usize, String> {
+    let aid = agent_id.trim();
+    if aid.is_empty() {
+        return Err("agent_id is required".to_string());
+    }
+    let clean = normalize_provenance(provenance);
+    let tv = clean.template_version.map(i64::from);
+    let rcv = clean.reconciled_contract_version.map(i64::from);
+    conn.execute(
+        "UPDATE agents SET template_id = ?2, template_version = ?3, reconciled_contract_version = ?4 WHERE id = ?1",
+        params![aid, clean.template_id, tv, rcv],
+    )
+    .map_err(|e| e.to_string())
+}
+
+pub fn get_agent_provenance(agent_id: &str) -> AgentProvenance {
+    let aid = agent_id.trim();
+    if aid.is_empty() {
+        return AgentProvenance::default();
+    }
+    if !is_daemon_process() {
+        if let Ok(cache) = agent_provenance_cache().lock() {
+            if let Some(cached) = cache.get(aid) {
+                return cached.clone();
+            }
+        }
+    }
+    let Ok(conn) = db_connection().lock() else {
+        return AgentProvenance::default();
+    };
+    let prov = get_agent_provenance_in_conn(&conn, aid);
+    if !is_daemon_process() && prov != AgentProvenance::default() {
+        if let Ok(mut cache) = agent_provenance_cache().lock() {
+            cache.insert(aid.to_string(), prov.clone());
+        }
+    }
+    prov
+}
+
+pub fn set_agent_provenance(agent_id: &str, provenance: &AgentProvenance) -> Result<(), String> {
+    let aid = agent_id.trim();
+    if aid.is_empty() {
+        return Err("agent_id is required".to_string());
+    }
+    let clean = normalize_provenance(provenance);
+    if let Ok(mut cache) = agent_provenance_cache().lock() {
+        cache.insert(aid.to_string(), clean.clone());
+    }
+    if let Ok(conn) = db_connection().lock() {
+        let updated = set_agent_provenance_in_conn(&conn, aid, &clean)?;
+        drop(conn);
+        if updated == 0 && stores_initialized() {
+            if let Ok(list) = agents().try_lock() {
+                let exists_in_mem = list.iter().any(|a| a.id == aid);
+                drop(list);
+                if exists_in_mem {
+                    persist();
+                    if let Ok(conn2) = db_connection().lock() {
+                        let _ = set_agent_provenance_in_conn(&conn2, aid, &clean)?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 const LEGACY_BLOAT_COMPACTED_KEY: &str = "legacy_bloat_compacted_v1";
 const AGENTS_ROUTINES_FULL_ACCESS_MIGRATED_KEY: &str = "agents_routines_full_access_migrated_v1";
 const DISPATCH_AUDIT_RETENTION_ROWS: i64 = 2_000;
@@ -1497,6 +1684,7 @@ fn load_or_migrate_sqlite() -> DiskState {
     let (workspaces, paths) =
         read_workspaces_from_conn(conn).expect("failed to query workspaces");
     let agents = read_agents_from_conn(conn).expect("failed to query agents");
+    load_agent_provenance_cache_from_conn(conn);
 
     let mut th_stmt = conn.prepare("SELECT data FROM threads ORDER BY updated_at_unix_ms ASC").expect("failed to prepare threads query");
     let th_rows = th_stmt.query_map([], |row| {
@@ -3349,4 +3537,46 @@ pub fn app_state_set(key: &str, value: &str) {
 #[cfg(test)]
 #[path = "persist_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod provenance_tests {
+    use super::*;
+
+    #[test]
+    fn agent_provenance_roundtrips_in_conn_and_cache() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA_SQL).unwrap();
+        conn.execute(
+            "INSERT INTO agents (id, name, engine, purpose, created_at_unix_ms, pinned, sort_order)
+             VALUES (?1, 'Tester', 'claude-code', 'Check provenance', 1, 0, 0)",
+            params!["prov-conn-1"],
+        )
+        .unwrap();
+
+        assert_eq!(
+            get_agent_provenance_in_conn(&conn, "prov-conn-1"),
+            AgentProvenance::default()
+        );
+
+        let prov = AgentProvenance {
+            template_id: Some("  ship-guard  ".to_string()),
+            template_version: Some(2),
+            reconciled_contract_version: Some(2),
+        };
+        let updated = set_agent_provenance_in_conn(&conn, "prov-conn-1", &prov).unwrap();
+        assert_eq!(updated, 1);
+
+        let loaded = get_agent_provenance_in_conn(&conn, "prov-conn-1");
+        assert_eq!(loaded.template_id.as_deref(), Some("ship-guard"));
+        assert_eq!(loaded.template_version, Some(2));
+        assert_eq!(loaded.reconciled_contract_version, Some(2));
+
+        let mem_id = format!("mem-only-prov-{}", uuid::Uuid::new_v4());
+        set_agent_provenance(&mem_id, &loaded).unwrap();
+        assert_eq!(get_agent_provenance(&mem_id), loaded);
+
+        set_agent_provenance(&mem_id, &AgentProvenance::default()).unwrap();
+        assert_eq!(get_agent_provenance(&mem_id), AgentProvenance::default());
+    }
+}
 

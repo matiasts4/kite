@@ -93,10 +93,18 @@ export const AgentProactiveBriefing: React.FC<AgentProactiveBriefingProps> = ({
   // Active conversations stay non-obstructive by default (sleek 1-line micro-bar);
   // only empty draft canvases auto-expand briefing cards.
   const [expanded, setExpanded] = useState<boolean>(() => isDraft);
+  const [hasChecked, setHasChecked] = useState<boolean>(false);
 
   useEffect(() => {
+    setHasChecked(false);
     setExpanded(isDraft);
-  }, [agentId, isDraft]);
+  }, [agentId]);
+
+  useEffect(() => {
+    if (!hasChecked) {
+      setExpanded(isDraft);
+    }
+  }, [hasChecked, isDraft]);
 
   const loadBriefing = useCallback(
     async (silent = false) => {
@@ -205,7 +213,7 @@ export const AgentProactiveBriefing: React.FC<AgentProactiveBriefingProps> = ({
     return cards;
   }, [sortedNeedsYou, suggestions]);
 
-  if (needsYouItems.length === 0 && suggestions.length === 0) {
+  if (inspectorVisible || (needsYouItems.length === 0 && suggestions.length === 0)) {
     return null;
   }
 
@@ -349,6 +357,7 @@ export const AgentProactiveBriefing: React.FC<AgentProactiveBriefingProps> = ({
               handleReviewInPanel();
               return;
             }
+            setHasChecked(true);
             setExpanded((prev) => !prev);
           }}
         >

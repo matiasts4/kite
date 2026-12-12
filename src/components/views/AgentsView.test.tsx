@@ -15,7 +15,37 @@ vi.mock('../../lib/ipc/core', () => ({
 }));
 
 vi.mock('./ChatView', () => ({
-  ChatView: () => <div data-testid="mock-chat-view">ChatView</div>,
+  ChatView: (props: {
+    unifiedHeader?: {
+      inspectorVisible: boolean;
+      needsYouCount: number;
+      sensitiveApprovalCount: number;
+      pendingSuggestionsCount: number;
+      onToggleInspector: () => void;
+      onToggleEdit: () => void;
+    };
+  }) => (
+    <div data-testid="mock-chat-view">
+      {props.unifiedHeader ? (
+        <button
+          type="button"
+          aria-label="Toggle agent inspector"
+          aria-pressed={props.unifiedHeader.inspectorVisible}
+          onClick={props.unifiedHeader.onToggleInspector}
+        >
+          <span>Inbox</span>
+          {props.unifiedHeader.needsYouCount > 0 || props.unifiedHeader.sensitiveApprovalCount > 0 ? (
+            <span data-testid="agent-inspector-approval-count">
+              {props.unifiedHeader.sensitiveApprovalCount > 0
+                ? props.unifiedHeader.sensitiveApprovalCount
+                : props.unifiedHeader.needsYouCount}
+            </span>
+          ) : null}
+        </button>
+      ) : null}
+      ChatView
+    </div>
+  ),
 }));
 
 const sampleAgent: AgentProfile = {

@@ -411,6 +411,7 @@ pub fn finish_run_with_options(
     let mut workspace_learning_task: Option<(Option<String>, String, String)> = None;
     let mut quota_events: Option<(Value, Value)> = None;
     let mut exhausted_turn_ctx: Option<ExhaustedThreadTurnContext> = None;
+    let mut env_facts_fold_task: Option<(Value, String, std::path::PathBuf)> = None;
 
     let mut error_item = if !ok && !stopped && assistant_text.is_empty() && !error_text.is_empty() {
         Some(chat_item(&format!("e{}", Uuid::new_v4().simple()), "error", error_text, false))
@@ -584,6 +585,22 @@ pub fn finish_run_with_options(
 
             // ── Quota Exhaustion & Handoff Detection (snapshot only under lock) ──
             let current_provider = thread.get("provider").and_then(|v| v.as_str()).unwrap_or("antigravity").to_string();
+            let settled_provider = current_provider.clone();
+            let settled_repo_root = thread
+                .get("worktreePath")
+                .or_else(|| thread.get("workingDirectory"))
+                .and_then(Value::as_str)
+                .map(std::path::PathBuf::from)
+                .or_else(|| {
+                    thread
+                        .get("workspaceId")
+                        .and_then(Value::as_str)
+                        .and_then(crate::persist::workspace_path)
+                        .map(std::path::PathBuf::from)
+                })
+                .unwrap_or_else(|| {
+                    std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
+                });
             let combined_output = format!("{}\n{}", assistant_text, error_text);
             let quota_snapshot = if !ok && !stopped {
                 crate::handoff::detect_quota_exhaustion(&current_provider, &combined_output).map(|reason| {
@@ -648,8 +665,28 @@ pub fn finish_run_with_options(
                     }
                 }
             }
+            if !waiting_for_permission && !settled_is_subagent && !thread_id.is_empty() {
+                env_facts_fold_task = Some((
+                    thread.clone(),
+                    settled_provider.clone(),
+                    settled_repo_root.clone(),
+                ));
+            }
             touch(thread);
             drop(items);
+
+            if !waiting_for_permission {
+                if let Ok(engine) = crate::context_monitor::shared_context_engine() {
+                    finish_loop_guard_turn_with_store(
+                        engine.store(),
+                        &thread_id,
+                        &settled_provider,
+                        &settled_repo_root,
+                        ok && !stopped,
+                        settled_is_subagent,
+                    );
+                }
+            }
 
             if let Some((
                 thread_snap,
@@ -774,8 +811,31 @@ pub fn finish_run_with_options(
                     json!({ "agentId": pid, "threadId": thread_id }),
                 );
             }
+            crate::agent_mind::review_loop::maybe_enqueue_post_turn_review(
+                pid,
+                &thread_id,
+                ok,
+                stopped,
+                settled_is_subagent,
+                waiting_for_permission,
+            );
         }
         if !thread_id.is_empty() && !settled_is_subagent {
+            if let Some((thread_snap, provider, repo_root)) = env_facts_fold_task.take() {
+                let tid = thread_id.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    if let Ok(engine) = crate::context_monitor::shared_context_engine() {
+                        let _ = fold_kite_thread_env_facts_with_store(
+                            engine.store(),
+                            &thread_snap,
+                            &tid,
+                            &provider,
+                            &repo_root,
+                            false,
+                        );
+                    }
+                });
+            }
             if let Some(app) = crate::get_app_handle() {
                 use tauri::Emitter;
                 let _ = app.emit(
@@ -1447,6 +1507,151 @@ pub(crate) fn handle_thread_quota_exhaustion_after_settle(ctx: &ExhaustedThreadT
     );
 }
 
+/// Finalize any in-process `TurnGuard` state on turn settle, feeding `repo_envelopes` for
+/// ended-green non-subagent turns.
+pub(crate) fn finish_loop_guard_turn_with_store(
+    store: &kite_ctx::store::ContextStore,
+    thread_id: &str,
+    host: &str,
+    repo_root: &std::path::Path,
+    stopped_normally: bool,
+    is_subagent: bool,
+) {
+    let lg = kite_ctx::loop_guard::LoopGuardStore::new(store.clone());
+    let Ok(Some(mut guard)) = lg.load_turn(thread_id) else {
+        return;
+    };
+    let repo_key = if guard.repo_key.trim().is_empty() {
+        kite_ctx::economy_config::derive_canonical_repo_key(repo_root)
+    } else {
+        guard.repo_key.clone()
+    };
+    let Ok(cfg) =
+        kite_ctx::economy_config::EconomyConfigStore::new(store.clone()).resolve(Some(&repo_key), None)
+    else {
+        return;
+    };
+    if !cfg.enabled || cfg.loop_guard == kite_ctx::economy_config::LoopGuardMode::Off {
+        return;
+    }
+    let _ = lg.finish_turn(&guard, &cfg, stopped_normally, is_subagent);
+    let next_seq = guard.turn_seq + 1;
+    guard.reset_for_new_turn(format!("{host}-{next_seq}"));
+    let _ = lg.save_turn(&guard);
+}
+
+fn build_session_trace_from_kite_thread(
+    thread: &Value,
+    thread_id: &str,
+    provider: &str,
+    repo_root: &std::path::Path,
+) -> kite_ctx::trace::SessionTrace {
+    let host = kite_ctx::trace::AgentHost::parse(provider)
+        .unwrap_or(kite_ctx::trace::AgentHost::Antigravity);
+    let repo_str = repo_root.to_string_lossy().into_owned();
+    let items = thread
+        .get("items")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+
+    let mut prompts = 0usize;
+    let mut tool_calls = Vec::new();
+    for item in items {
+        let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
+        if kind == "user" {
+            prompts += 1;
+            continue;
+        }
+        if kind != "tool" {
+            continue;
+        }
+        let name = item
+            .get("toolName")
+            .or_else(|| item.get("tool_name"))
+            .or_else(|| item.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("tool")
+            .to_string();
+        let canonical_kind = kite_ctx::trace::canonicalize_tool_name(&name);
+        let command = item
+            .get("command")
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        let file_paths = item
+            .get("filePath")
+            .or_else(|| item.get("path"))
+            .and_then(Value::as_str)
+            .map(|p| vec![p.to_string()])
+            .unwrap_or_default();
+        let output_text = item
+            .get("text")
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        let exit_code = item
+            .get("exitCode")
+            .and_then(Value::as_i64)
+            .map(|c| c as i32);
+        let is_error = item.get("status").and_then(Value::as_str) == Some("failed")
+            || exit_code.is_some_and(|c| c != 0);
+        tool_calls.push(kite_ctx::trace::NormalizedToolCall {
+            name,
+            canonical_kind,
+            args_summary: String::new(),
+            command,
+            file_paths,
+            output_text,
+            exit_code,
+            is_error,
+            cwd: Some(repo_str.clone()),
+        });
+    }
+
+    kite_ctx::trace::SessionTrace {
+        session_id: thread_id.to_string(),
+        host,
+        repo_root: Some(repo_root.to_path_buf()),
+        model: thread
+            .get("model")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        prompts: prompts.max(1),
+        tool_calls,
+        cwds: vec![repo_str],
+        tool_catalog: std::collections::BTreeMap::new(),
+        usage: None,
+    }
+}
+
+/// Fold a completed non-subagent Kite thread into `EnvFactsStore::fold_trace` in-process
+/// (zero subprocess spawn, fail-open).
+pub(crate) fn fold_kite_thread_env_facts_with_store(
+    store: &kite_ctx::store::ContextStore,
+    thread_snapshot: &Value,
+    thread_id: &str,
+    provider: &str,
+    repo_root: &std::path::Path,
+    is_subagent: bool,
+) -> Option<kite_ctx::env_facts::FoldSummary> {
+    let tid = thread_id.trim();
+    if is_subagent || tid.is_empty() {
+        return None;
+    }
+    let repo_key = kite_ctx::economy_config::derive_canonical_repo_key(repo_root);
+    let cfg = kite_ctx::economy_config::EconomyConfigStore::new(store.clone())
+        .resolve(Some(&repo_key), None)
+        .ok()?;
+    if !cfg.enabled || cfg.env_facts == kite_ctx::economy_config::EnvFactsMode::Off {
+        return None;
+    }
+    let trace = build_session_trace_from_kite_thread(thread_snapshot, tid, provider, repo_root);
+    if trace.tool_calls.is_empty() {
+        return None;
+    }
+    let ef = kite_ctx::env_facts::EnvFactsStore::new(store.clone());
+    ef.fold_trace(&trace, &repo_key, false, None).ok().flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2024,5 +2229,124 @@ mod tests {
         assert_eq!(stopped["status"], "idle");
         assert_eq!(stopped["ok"], false);
         assert_eq!(stopped["stopped"], true);
+    }
+
+    #[test]
+    fn settle_records_ended_green_turn_into_repo_envelopes_and_skips_subagents() {
+        let tmp = std::env::temp_dir().join(format!(
+            "kite-settle-lg-test-{}-{}",
+            std::process::id(),
+            kite_ctx::now_unix_secs()
+        ));
+        let ws = tmp.join("repo");
+        std::fs::create_dir_all(&ws).unwrap();
+        let store = kite_ctx::store::ContextStore::open_in_memory().unwrap();
+        let repo_key = kite_ctx::economy_config::derive_canonical_repo_key(&ws);
+        let lg = kite_ctx::loop_guard::LoopGuardStore::new(store.clone());
+
+        let mut main_guard = kite_ctx::loop_guard::TurnGuard::new("main-t1", "kite", &repo_key);
+        main_guard.cum_turns = 4;
+        lg.save_turn(&main_guard).unwrap();
+
+        finish_loop_guard_turn_with_store(&store, "main-t1", "kite", &ws, true, false);
+        let env = kite_ctx::loop_guard::load_envelope(&store, &repo_key, "kite")
+            .unwrap()
+            .expect("ended-green turn should record into repo_envelopes");
+        assert_eq!(env.resolved_turns, vec![4]);
+
+        let mut sub_guard = kite_ctx::loop_guard::TurnGuard::new("sub-t1", "kite", &repo_key);
+        sub_guard.cum_turns = 9;
+        lg.save_turn(&sub_guard).unwrap();
+
+        finish_loop_guard_turn_with_store(&store, "sub-t1", "kite", &ws, true, true);
+        let env_after = kite_ctx::loop_guard::load_envelope(&store, &repo_key, "kite")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            env_after.resolved_turns,
+            vec![4],
+            "subagent turn must not mutate repo_envelopes"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn settle_folds_kite_thread_env_facts_in_process_and_skips_subagents() {
+        let tmp = std::env::temp_dir().join(format!(
+            "kite-settle-ef-test-{}-{}",
+            std::process::id(),
+            kite_ctx::now_unix_secs()
+        ));
+        let ws = tmp.join("repo");
+        std::fs::create_dir_all(&ws).unwrap();
+        let store = kite_ctx::store::ContextStore::open_in_memory().unwrap();
+        let repo_key = kite_ctx::economy_config::derive_canonical_repo_key(&ws);
+
+        let thread = json!({
+            "id": "kite-main-1",
+            "provider": "antigravity",
+            "model": "gemini-4-hydrogen",
+            "items": [
+                { "id": "u1", "kind": "user", "text": "Run pytest" },
+                {
+                    "id": "t1",
+                    "kind": "tool",
+                    "toolName": "shell",
+                    "command": "pytest",
+                    "status": "failed",
+                    "exitCode": 127,
+                    "text": "pytest: command not found"
+                },
+                {
+                    "id": "t2",
+                    "kind": "tool",
+                    "toolName": "shell",
+                    "command": "uv run pytest",
+                    "status": "completed",
+                    "exitCode": 0,
+                    "text": "1 passed"
+                }
+            ]
+        });
+
+        // Subagent threads must be skipped
+        assert!(fold_kite_thread_env_facts_with_store(
+            &store,
+            &thread,
+            "kite-sub-1",
+            "antigravity",
+            &ws,
+            true,
+        )
+        .is_none());
+
+        let summary = fold_kite_thread_env_facts_with_store(
+            &store,
+            &thread,
+            "kite-main-1",
+            "antigravity",
+            &ws,
+            false,
+        )
+        .expect("main thread should fold in-process");
+        assert_eq!(summary.session_id, "kite-main-1");
+        assert!(summary.facts_updated >= 1);
+
+        let facts = kite_ctx::env_facts::load_facts(&store, &repo_key, "antigravity").unwrap();
+        assert!(facts
+            .iter()
+            .any(|f| f.family == kite_ctx::env_facts::FactFamily::FormRepair));
+
+        // Idempotent second call for same thread returns None
+        assert!(fold_kite_thread_env_facts_with_store(
+            &store,
+            &thread,
+            "kite-main-1",
+            "antigravity",
+            &ws,
+            false,
+        )
+        .is_none());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

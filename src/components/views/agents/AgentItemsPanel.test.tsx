@@ -110,14 +110,21 @@ describe('AgentItemsPanel (S2)', () => {
     });
   });
 
-  it('filters items by Needs You, Waiting, and Done tabs', async () => {
-    render(<AgentItemsPanel agentId="agent-1" />);
+  it('filters items by Needs You, Waiting, and Done tabs without internal version prefix', async () => {
+    const { container } = render(<AgentItemsPanel agentId="agent-1" />);
 
     await waitFor(() => {
       expect(screen.getByText('Approve database index')).toBeInTheDocument();
       expect(screen.getByText('Wait for CI build')).toBeInTheDocument();
     });
     expect(screen.queryByText('Shipped auth refactor')).not.toBeInTheDocument();
+    const timeLabels = Array.from(container.querySelectorAll('.agent-items__time')).map(
+      (el) => el.textContent ?? '',
+    );
+    expect(timeLabels.length).toBeGreaterThan(0);
+    for (const label of timeLabels) {
+      expect(label).not.toMatch(/^v\d+\s*·/u);
+    }
 
     fireEvent.click(screen.getByRole('tab', { name: /Waiting/i }));
     expect(screen.getByText('Wait for CI build')).toBeInTheDocument();
@@ -516,5 +523,101 @@ describe('AgentItemsPanel (S2)', () => {
     });
 
     expect(screen.getByRole('button', { name: 'New Item' })).toBeInTheDocument();
+  });
+
+  it('renders long multi-line decision labels with dedicated option-label wrapper and non-clipping CSS', async () => {
+    const longLabel = 'Authorize git push origin feat/agents-platform-v4 with 38 clean verified commits';
+    mockInvokeCommand.mockImplementationOnce(async () => ({
+      agentId: 'agent-1',
+      items: [
+        {
+          id: 'item-long',
+          agentId: 'agent-1',
+          title: 'Authorization to push branch',
+          status: 'needs_you',
+          question: 'Proceed pushing the 38 commits?',
+          options: [
+            { id: 'push', label: longLabel, recommended: true },
+            { id: 'hold', label: 'Keep local without pushing yet', recommended: false },
+          ],
+          version: 1,
+          createdAtUnixMs: Date.now() - 60_000,
+          updatedAtUnixMs: Date.now() - 30_000,
+        },
+      ],
+      summary: makeSummary({ activeItemCount: 1, workingCount: 0, waitingCount: 0, doneCount: 0 }),
+    }));
+
+    const { container } = render(<AgentItemsPanel agentId="agent-1" />);
+    await waitFor(() => {
+      expect(screen.getByText(longLabel)).toBeInTheDocument();
+    });
+
+    const labelEl = container.querySelector('.agent-items__option-label');
+    expect(labelEl).toHaveTextContent(longLabel);
+    const pillBtn = labelEl?.closest('button.agent-items__option-pill');
+    expect(pillBtn).toBeInTheDocument();
+    expect(pillBtn?.querySelector('.agent-items__option-tag')).toHaveTextContent('Recommended');
+
+    const fsSpecifier = ['node', 'fs'].join(':');
+    const fsMod = (await import(/* @vite-ignore */ fsSpecifier)) as {
+      readFileSync: (filePath: string, encoding: 'utf8') => string;
+    };
+    const itemsCss = fsMod.readFileSync('src/components/views/agents/agent-items.css', 'utf8');
+    expect(itemsCss).toMatch(/\.agent-items__option-pill\s*\{[^}]*height:\s*auto/s);
+    expect(itemsCss).toMatch(/\.agent-items__option-pill\s*\{[^}]*white-space:\s*normal/s);
+    expect(itemsCss).toMatch(/\.agent-items__filters\s*\{[^}]*flex-wrap:\s*wrap/s);
+  });
+
+  it('renders localized campaign_launch_approval gate label and Open in Campaigns button when linkedCampaignId is set', async () => {
+    mockInvokeCommand.mockImplementationOnce(async () => ({
+      agentId: 'agent-1',
+      items: [
+        {
+          id: 'item-camp',
+          agentId: 'agent-1',
+          title: 'Launch Roadmap Campaign',
+          status: 'needs_you',
+          gateKind: 'campaign_launch_approval',
+          linkedCampaignId: 'camp-linked-1',
+          question: 'Start autonomous campaign now?',
+          options: [
+            { id: 'approve_and_start', label: 'Approve & Start', recommended: true },
+            { id: 'discard', label: 'Discard', recommended: false },
+          ],
+          version: 1,
+          createdAtUnixMs: Date.now() - 60_000,
+          updatedAtUnixMs: Date.now() - 30_000,
+        },
+      ],
+      summary: makeSummary({ activeItemCount: 1, sensitiveApprovalCount: 1 }),
+    }));
+
+    const openEvents: Array<{ campaignId?: string }> = [];
+    const onOpenCampaigns = (ev: Event) => {
+      openEvents.push((ev as CustomEvent<{ campaignId?: string }>).detail);
+    };
+    window.addEventListener('kite:open-campaigns', onOpenCampaigns);
+
+    try {
+      render(<AgentItemsPanel agentId="agent-1" />);
+      await waitFor(() => {
+        expect(screen.getByText('Campaign Launch')).toBeInTheDocument();
+      });
+
+      const openBtn = screen.getByTestId('open-linked-campaign-item-camp');
+      expect(openBtn).toHaveTextContent('Open in Campaigns');
+
+      fireEvent.click(openBtn);
+      expect(openEvents).toEqual([{ campaignId: 'camp-linked-1' }]);
+
+      act(() => {
+        setAppLocale('es');
+      });
+      expect(screen.getByText('Aprobación de campaña')).toBeInTheDocument();
+      expect(openBtn).toHaveTextContent('Ver en Campañas');
+    } finally {
+      window.removeEventListener('kite:open-campaigns', onOpenCampaigns);
+    }
   });
 });

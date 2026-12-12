@@ -695,6 +695,16 @@ export function untrackDelegatedSubagent(childThreadId: string): void {
 }
 
 /**
+ * Returns tracked delegated subagents ordered from newest launch to oldest.
+ */
+export function listTrackedSubagents(): TrackedSubagentMeta[] {
+  hydrateTrackedFromStorage(activeRuntime?.now() ?? Date.now());
+  return Array.from(trackedSubagents.values()).sort(
+    (a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)
+  );
+}
+
+/**
  * Processes a `chat-subagent-event` payload (or fallback poll transition).
  * Reads real findings via `dispatch_read`, records them into Working Context & Episodic Memory,
  * appends a proactive report to the voice thread timeline, and narrates via `VoiceTurnArbitrator`.

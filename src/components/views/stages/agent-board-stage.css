@@ -280,7 +280,6 @@
   flex-direction: column;
   border-radius: var(--control-radius, 8px);
   border: 1px solid var(--glass-card-border, var(--vl-stroke));
-  border-left: 3px solid var(--ab-lane-tone);
   background: var(--glass-elevated-bg, var(--block-fill));
   overflow: hidden;
   transition: border-color 140ms ease;

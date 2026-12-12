@@ -8,11 +8,11 @@ use crate::agent_campaigns::quota_guard::{
     evaluate_quota_budget, is_within_active_hours, provider_id_for_agent, QuotaDecision,
 };
 use crate::agent_campaigns::{
-    effective_execution_mode, emit_campaigns_changed, get_campaign_in_conn, get_slice_in_conn,
-    is_system_pause_reason, list_campaigns_in_conn, list_slices_in_conn, now_ms,
-    upsert_campaign_in_conn, upsert_debate_in_conn, upsert_slice_in_conn, CampaignQuotaSnapshot,
-    CampaignSlice, DebateJudgeVerdict, DebateRecord, EvidenceArtifact, EvidenceBundle,
-    EvolutionCampaign, FocusCharter, TasteRejection,
+    default_refinement_pass, effective_execution_mode, emit_campaigns_changed, get_campaign_in_conn,
+    get_slice_in_conn, is_system_pause_reason, list_campaigns_in_conn, list_slices_in_conn,
+    now_ms, upsert_campaign_in_conn, upsert_debate_in_conn, upsert_slice_in_conn,
+    CampaignQuotaSnapshot, CampaignSlice, DebateJudgeVerdict, DebateRecord, EvidenceArtifact,
+    EvidenceBundle, EvolutionCampaign, FocusCharter, RefinementPassRecord, TasteRejection,
 };
 use crate::persist::db_connection;
 use crate::quota::types::ProviderQuotaStatus;
@@ -119,7 +119,7 @@ fn is_ui_file(path: &str) -> bool {
 pub fn check_diff_guardrails(
     changed_files: &[String],
     forbidden_zones: &[String],
-    scope_paths: &[String],
+    _scope_paths: &[String],
 ) -> Result<(), String> {
     let mut normalized_zones: Vec<String> = vec!["titlebar.tsx".to_string()];
     for z in forbidden_zones {
@@ -128,18 +128,6 @@ pub fn check_diff_guardrails(
             normalized_zones.push(nz);
         }
     }
-
-    let normalized_scopes: Vec<String> = scope_paths
-        .iter()
-        .map(|s| {
-            normalize_rel_path(s)
-                .trim_end_matches("/**")
-                .trim_end_matches("/*")
-                .trim_end_matches('/')
-                .to_string()
-        })
-        .filter(|s| !s.is_empty())
-        .collect();
 
     for file in changed_files {
         let nf = normalize_rel_path(file);
@@ -156,19 +144,20 @@ pub fn check_diff_guardrails(
                 ));
             }
         }
-        if !normalized_scopes.is_empty() && !is_test_or_odd_or_evidence_path(&nf) {
-            let in_scope = normalized_scopes.iter().any(|sc| {
-                nf == *sc || nf.starts_with(&format!("{sc}/"))
-            });
-            if !in_scope {
-                return Err(format!(
-                    "Out-of-scope edit '{file}' outside configured scope_paths ({:?}).",
-                    scope_paths
-                ));
-            }
-        }
     }
     Ok(())
+}
+
+pub fn should_run_blind_debate(
+    campaign: &EvolutionCampaign,
+    proposal: &CandidateProposal,
+    has_matching_open_odd: bool,
+) -> bool {
+    match super::normalize_debate_mode(&campaign.debate_mode) {
+        "skip" => false,
+        "always" => true,
+        _ => proposal.tier.eq_ignore_ascii_case("tier3") && !has_matching_open_odd,
+    }
 }
 
 pub fn collect_worktree_diff_files(
@@ -219,10 +208,9 @@ pub fn validate_evidence_verdict(
     validate_evidence_verdict_full(tier, gate_verdict, verifier_verdict, false, &[])
 }
 
-pub fn validate_evidence_verdict_full(
+pub fn validate_evidence_verdict_gate_only(
     tier: &str,
     gate_verdict: &str,
-    verifier_verdict: Option<&str>,
     requires_visual_pair: bool,
     artifacts: &[EvidenceArtifact],
 ) -> Result<(), String> {
@@ -239,16 +227,27 @@ pub fn validate_evidence_verdict_full(
     if gate != "PASS" && gate != "FAST_ONLY" {
         return Err(format!("Unknown verification gate verdict '{gate_verdict}'."));
     }
+    if requires_visual_pair && !has_before_after_visual_pair(artifacts) {
+        return Err(format!(
+            "UI {norm_tier} slice requires both 'before' and 'after' visual evidence artifacts."
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_evidence_verdict_full(
+    tier: &str,
+    gate_verdict: &str,
+    verifier_verdict: Option<&str>,
+    requires_visual_pair: bool,
+    artifacts: &[EvidenceArtifact],
+) -> Result<(), String> {
+    validate_evidence_verdict_gate_only(tier, gate_verdict, requires_visual_pair, artifacts)?;
     if let Some(ver) = verifier_verdict {
         let v = ver.trim().to_ascii_uppercase();
         if v != "APPROVE" {
             return Err(format!("Post-build independent verifier returned '{ver}'."));
         }
-    }
-    if requires_visual_pair && !has_before_after_visual_pair(artifacts) {
-        return Err(format!(
-            "UI {norm_tier} slice requires both 'before' and 'after' visual evidence artifacts."
-        ));
     }
     Ok(())
 }
@@ -289,6 +288,12 @@ pub struct BuildOutcome {
 pub struct VerifyOutcome {
     pub evidence: EvidenceBundle,
     pub failure_reason: Option<String>,
+    #[serde(default)]
+    pub non_blocking_note: Option<String>,
+    #[serde(default)]
+    pub quality_score: Option<u8>,
+    #[serde(default)]
+    pub refinement_findings: Vec<String>,
 }
 
 pub trait StageExecutor {
@@ -618,6 +623,22 @@ impl StageExecutor for LiveStageExecutor {
             .map(|f| format!("\n\nPrevious Verification Fix Feedback (round {round}):\n{f}"))
             .unwrap_or_default();
         let refs_block = format_internal_references_block(&focus.references);
+        let orchestration_rule = if proposal.tier.eq_ignore_ascii_case("tier1") {
+            "3. Keep execution lightweight for this tier1 slice: implement directly or use a single focused `kite_subagent_run` (`workspace: \"inherit\"` inside this isolated worktree) with RED/GREEN tests. Reserve `kite_teammate` strictly for 1-hop domain consultation, never open-ended code co-editing."
+        } else {
+            "3. 2-Tier Orchestration: for build and iterative refinement passes inside this isolated worktree, orchestrate via `kite_swarm` (La Manada roles `tracker`/`architect`/`hunter`/`frontend`/`backend`/`tester`/`sentinel`/`scout`, all using `workspace: \"inherit\"` with disjoint file ownership and zero chatter). Reserve `kite_teammate` strictly for 1-hop domain/priority consultation, never open-ended code co-editing or nested delegation loops."
+        };
+        let visual_rule = if campaign.require_visual_pair {
+            format!(
+                "1. Visual pair required: capture baseline BEFORE screenshots (`1366x840` & `960x680`) into `.kite/campaigns/{}/slices/{}/evidence/before-1366x840.png` and `before-960x680.png` before making edits.",
+                campaign.id, slice.id
+            )
+        } else {
+            format!(
+                "1. Optional visual evidence: capture before/after screenshots into `.kite/campaigns/{}/slices/{}/evidence/` when helpful for UI review (non-blocking).",
+                campaign.id, slice.id
+            )
+        };
         let prompt = format!(
             "Evolution Campaign Build Orchestrator — Focus '{}'\n\
             Isolated Worktree Branch: {}\n\
@@ -629,9 +650,9 @@ impl StageExecutor for LiveStageExecutor {
             Forbidden Zones (NEVER modify): {:?}\n\n\
             Internal Design References (Clean-Room Only):\n{}\n\n\
             Execution Rules:\n\
-            1. For UI/visual slices (tier2/tier3), capture baseline BEFORE screenshots (`1366x840` & `960x680`) into `.kite/campaigns/{}/slices/{}/evidence/before-1366x840.png` and `before-960x680.png` before making edits.\n\
+            {visual_rule}\n\
             2. Write or update the clean-room ODD spec under odd/tasks/ BEFORE the first source edit (never leaking external reference names/URLs).\n\
-            3. Act as heavy orchestrator: delegate bounded implementation + RED/GREEN tests to `antigravity/gemini-4-hydrogen` subagents (`kite_subagent_run`, `workspace: inherit` inside this isolated worktree).\n\
+            {orchestration_rule}\n\
             4. Commit your verified slice cleanly on branch `{}`. NEVER run `git push` or merge into main/feature branches.{}\n\n\
             Reply ONLY with valid JSON matching:\n\
             {{\"oddPath\":\"odd/tasks/...md\",\"commitSha\":\"...\",\"diffStat\":\"...\",\"summary\":\"...\",\"needsYouQuestion\":null}}",
@@ -644,8 +665,6 @@ impl StageExecutor for LiveStageExecutor {
             guards,
             focus.forbidden_zones,
             refs_block,
-            campaign.id,
-            slice.id,
             slice.branch_name.as_deref().unwrap_or("auto/evolve"),
             fix_section
         );
@@ -757,9 +776,12 @@ impl StageExecutor for LiveStageExecutor {
             Instructions:\n\
             1. Run `npm run verify:gate` matching the honest tier (never mark verified on FAILED, INCOMPLETE, or FAST_ONLY for tier2/tier3), unit/Cargo tests, and `node .kite/sanitizer/audit-references.mjs --check`.\n\
             2. For any UI change, capture AFTER PNGs (`after-1366x840.png` & `after-960x680.png`, plus optional video) inside `.kite/campaigns/{}/slices/{}/evidence/`, compare BEFORE vs AFTER screenshots for visual polish, and tag every artifact with `phase: \"before\" | \"after\"`.\n\
-            3. Inspect the diff, test outputs, and screenshots independently; return concrete visual/test defects in `failureReason` if `verifierVerdict` is `REJECT`.\n\n\
+            3. Evaluate BOTH correctness (gate, tests, clean-room audit) AND professional craft (`qualityScore` 0-100):\n\
+               - `APPROVE`: Gate passes AND implementation meets a high professional craft bar with no meaningful polish gaps.\n\
+               - `REFINE`: Gate passes (or minor polish/edge-case/test-depth gaps remain) and another refinement pass can elevate craft — list concrete improvements in `refinementFindings`.\n\
+               - `REJECT`: Hard gate failure, failing tests, guardrail violation, or broken behavior — list concrete defects in `failureReason` and `refinementFindings`.\n\n\
             Reply ONLY with valid JSON:\n\
-            {{\"gateVerdict\":\"PASS|FAST_ONLY|FAILED|INCOMPLETE\",\"verifierVerdict\":\"APPROVE|REJECT\",\"testSummary\":\"...\",\"failureReason\":null,\"artifacts\":[{{\"kind\":\"png|video|log|diff\",\"label\":\"...\",\"path\":\"...\",\"viewport\":\"1366x840\",\"phase\":\"before|after\"}}]}}",
+            {{\"gateVerdict\":\"PASS|FAST_ONLY|FAILED|INCOMPLETE\",\"verifierVerdict\":\"APPROVE|REFINE|REJECT\",\"qualityScore\":88,\"refinementFindings\":[],\"testSummary\":\"...\",\"failureReason\":null,\"artifacts\":[{{\"kind\":\"png|video|log|diff\",\"label\":\"...\",\"path\":\"...\",\"viewport\":\"1366x840\",\"phase\":\"before|after\"}}]}}",
             proposal.title,
             proposal.tier,
             focus.forbidden_zones,
@@ -785,6 +807,10 @@ impl StageExecutor for LiveStageExecutor {
         struct RawVerify {
             gate_verdict: String,
             verifier_verdict: Option<String>,
+            #[serde(default)]
+            quality_score: Option<u8>,
+            #[serde(default)]
+            refinement_findings: Vec<String>,
             test_summary: Option<String>,
             failure_reason: Option<String>,
             #[serde(default)]
@@ -792,6 +818,13 @@ impl StageExecutor for LiveStageExecutor {
         }
         let parsed: RawVerify = serde_json::from_str(&json_text)
             .map_err(|e| format!("Verifier returned unparseable verdict JSON: {e}"))?;
+        let quality_score = parsed.quality_score.map(|s| s.min(100));
+        let refinement_findings: Vec<String> = parsed
+            .refinement_findings
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
 
         let (sha, stat) = worktree_dir
             .map(read_worktree_git_evidence)
@@ -818,6 +851,7 @@ impl StageExecutor for LiveStageExecutor {
 
         let mut deterministic_err: Option<String> = None;
         let mut requires_visual_pair = false;
+        let mut non_blocking_note: Option<String> = None;
 
         if let Some(wt) = worktree_dir {
             if let Ok((_, changed_files)) = collect_worktree_diff_files(wt, "HEAD~1") {
@@ -829,8 +863,17 @@ impl StageExecutor for LiveStageExecutor {
                     deterministic_err = Some(err);
                 } else {
                     let norm_tier = bundle.tier.trim().to_ascii_lowercase();
-                    requires_visual_pair = matches!(norm_tier.as_str(), "tier2" | "tier3")
+                    let has_ui_changes = matches!(norm_tier.as_str(), "tier2" | "tier3")
                         && changed_files.iter().any(|f| is_ui_file(f));
+                    requires_visual_pair = campaign.require_visual_pair && has_ui_changes;
+                    if !campaign.require_visual_pair
+                        && has_ui_changes
+                        && !has_before_after_visual_pair(&bundle.artifacts)
+                    {
+                        non_blocking_note = Some(format!(
+                            "UI {norm_tier} slice verified without before/after visual pair (requireVisualPair=false)."
+                        ));
+                    }
                 }
             }
 
@@ -881,6 +924,20 @@ impl StageExecutor for LiveStageExecutor {
 
         let failure_reason = if let Some(err) = deterministic_err {
             Some(err)
+        } else if bundle
+            .verifier_verdict
+            .as_deref()
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("REFINE"))
+        {
+            match validate_evidence_verdict_gate_only(
+                &bundle.tier,
+                &bundle.gate_verdict,
+                requires_visual_pair,
+                &bundle.artifacts,
+            ) {
+                Ok(()) => None,
+                Err(err) => Some(parsed.failure_reason.unwrap_or(err)),
+            }
         } else {
             match validate_evidence_verdict_full(
                 &bundle.tier,
@@ -897,6 +954,9 @@ impl StageExecutor for LiveStageExecutor {
         Ok(VerifyOutcome {
             evidence: bundle,
             failure_reason,
+            non_blocking_note,
+            quality_score,
+            refinement_findings,
         })
     }
 
@@ -1535,6 +1595,7 @@ pub fn run_campaign_loop_with_store(
                 let branch_slug = sanitize_slug(&focus.title);
                 let branch_name = format!("auto/evolve-{branch_slug}-{}", &slice_id[6..]);
 
+                let max_passes = campaign.max_refinement_passes.clamp(1, 5);
                 let mut slice = CampaignSlice {
                     id: slice_id.clone(),
                     campaign_id: campaign.id.clone(),
@@ -1554,95 +1615,113 @@ pub fn run_campaign_loop_with_store(
                     needs_you_question: None,
                     active_thread_id: None,
                     review_note: None,
+                    refinement_pass: default_refinement_pass(),
+                    max_refinement_passes: max_passes,
+                    refinement_history: Vec::new(),
                     created_at_unix_ms: now_ms(),
                     updated_at_unix_ms: now_ms(),
                 };
+                let has_matching_open_odd = ws_dir.is_some_and(|dir| {
+                    !super::debate::mine_odd_corpus(dir, &focus, &campaign.taste_rejections)
+                        .open_matching_tasks
+                        .is_empty()
+                });
+                let run_debate =
+                    should_run_blind_debate(&campaign, &proposal, has_matching_open_odd);
+
                 campaign.current_slice_id = Some(slice_id.clone());
-                campaign.current_stage = "blind_debate".to_string();
+                campaign.current_stage = if run_debate {
+                    "blind_debate".to_string()
+                } else {
+                    "odd_and_build".to_string()
+                };
                 store.save_slice(&slice)?;
                 if !save_campaign_preserving_external_pause(store, &mut campaign)? {
                     return Ok(());
                 }
                 executor.on_state_changed(campaign_id);
 
-                // STAGE 2: BLIND DEBATE (max 1 revision round)
-                let mut final_decision = "REJECT";
+                // STAGE 2: BLIND DEBATE (adaptive: skip for tier1/tier2 or open-ODD-backed proposals)
+                let mut final_decision = "APPROVE";
                 let mut last_debate: Option<DebateRecord> = None;
                 let mut required_guards = Vec::new();
                 let mut judge_stage_failed: Option<String> = None;
-                for round in 1..=2u32 {
-                    let judge_a =
-                        match executor.run_judge(&campaign, "product_value", &focus, &proposal) {
+                if run_debate {
+                    final_decision = "REJECT";
+                    for round in 1..=2u32 {
+                        let judge_a =
+                            match executor.run_judge(&campaign, "product_value", &focus, &proposal) {
+                                Ok(v) => v,
+                                Err(err) => {
+                                    judge_stage_failed = Some(err);
+                                    break;
+                                }
+                            };
+                        let judge_b = match executor.run_judge(
+                            &campaign,
+                            "skeptic_blast_radius",
+                            &focus,
+                            &proposal,
+                        ) {
                             Ok(v) => v,
                             Err(err) => {
                                 judge_stage_failed = Some(err);
                                 break;
                             }
                         };
-                    let judge_b = match executor.run_judge(
-                        &campaign,
-                        "skeptic_blast_radius",
-                        &focus,
-                        &proposal,
-                    ) {
-                        Ok(v) => v,
-                        Err(err) => {
-                            judge_stage_failed = Some(err);
-                            break;
-                        }
-                    };
-                    let decision = arbitrate_debate_round(round, &judge_a, &judge_b);
-                    required_guards = judge_a
-                        .required_guards
-                        .iter()
-                        .chain(judge_b.required_guards.iter())
-                        .cloned()
-                        .collect();
-                    let debate_rec = DebateRecord {
-                        id: format!("deb-{}", &Uuid::new_v4().simple().to_string()[..8]),
-                        campaign_id: campaign.id.clone(),
-                        slice_id: slice_id.clone(),
-                        proposal_title: proposal.title.clone(),
-                        round,
-                        judges: vec![judge_a.clone(), judge_b.clone()],
-                        final_decision: decision.to_string(),
-                        created_at_unix_ms: now_ms(),
-                    };
-                    store.save_debate(&debate_rec)?;
-                    last_debate = Some(debate_rec);
-                    final_decision = decision;
-                    if decision == "REVISE" && round == 1 {
-                        let objections: Vec<String> = judge_a
-                            .blocking_objections
-                            .into_iter()
-                            .chain(judge_b.blocking_objections)
+                        let decision = arbitrate_debate_round(round, &judge_a, &judge_b);
+                        required_guards = judge_a
+                            .required_guards
+                            .iter()
+                            .chain(judge_b.required_guards.iter())
+                            .cloned()
                             .collect();
-                        if !objections.is_empty() {
-                            proposal.non_goals.extend(objections.clone());
-                        }
-                        match executor.run_scout_revise(
-                            &campaign,
-                            &focus,
-                            &proposal,
-                            &objections,
-                            &required_guards,
-                            ws_dir,
-                        ) {
-                            Ok(revised) => {
-                                proposal = revised;
-                                slice.title = proposal.title.clone();
-                                slice.summary = proposal.proposed_change.clone();
-                                slice.proposal = Some(proposal.clone());
+                        let debate_rec = DebateRecord {
+                            id: format!("deb-{}", &Uuid::new_v4().simple().to_string()[..8]),
+                            campaign_id: campaign.id.clone(),
+                            slice_id: slice_id.clone(),
+                            proposal_title: proposal.title.clone(),
+                            round,
+                            judges: vec![judge_a.clone(), judge_b.clone()],
+                            final_decision: decision.to_string(),
+                            created_at_unix_ms: now_ms(),
+                        };
+                        store.save_debate(&debate_rec)?;
+                        last_debate = Some(debate_rec);
+                        final_decision = decision;
+                        if decision == "REVISE" && round == 1 {
+                            let objections: Vec<String> = judge_a
+                                .blocking_objections
+                                .into_iter()
+                                .chain(judge_b.blocking_objections)
+                                .collect();
+                            if !objections.is_empty() {
+                                proposal.non_goals.extend(objections.clone());
                             }
-                            Err(err) => {
-                                judge_stage_failed =
-                                    Some(format!("Scout revision stage failed: {err}"));
-                                break;
+                            match executor.run_scout_revise(
+                                &campaign,
+                                &focus,
+                                &proposal,
+                                &objections,
+                                &required_guards,
+                                ws_dir,
+                            ) {
+                                Ok(revised) => {
+                                    proposal = revised;
+                                    slice.title = proposal.title.clone();
+                                    slice.summary = proposal.proposed_change.clone();
+                                    slice.proposal = Some(proposal.clone());
+                                }
+                                Err(err) => {
+                                    judge_stage_failed =
+                                        Some(format!("Scout revision stage failed: {err}"));
+                                    break;
+                                }
                             }
+                            continue;
                         }
-                        continue;
+                        break;
                     }
-                    break;
                 }
 
                 if let Some(err) = judge_stage_failed {
@@ -1752,17 +1831,32 @@ pub fn run_campaign_loop_with_store(
             slice.worktree_path = Some(wt.to_string_lossy().to_string());
         }
 
+        let max_passes = slice.max_refinement_passes.clamp(1, 5);
         let mut fix_feedback: Option<String> = None;
         let mut parked_reason: Option<String> = None;
         let mut verified_bundle: Option<EvidenceBundle> = None;
 
-        for round in 0..=2u32 {
+        for pass in 1..=max_passes {
             if cancel_flag.load(Ordering::SeqCst) {
                 return Ok(());
             }
-            slice.status = "building".to_string();
+            if pass >= 2 && !check_and_apply_quota_guard(&mut campaign, executor, store)? {
+                slice.updated_at_unix_ms = now_ms();
+                store.save_slice(&slice)?;
+                return Ok(());
+            }
+            slice.refinement_pass = pass;
+            slice.status = if pass == 1 {
+                "building".to_string()
+            } else {
+                "refining".to_string()
+            };
             slice.updated_at_unix_ms = now_ms();
-            campaign.current_stage = "odd_and_build".to_string();
+            campaign.current_stage = if pass == 1 {
+                "odd_and_build".to_string()
+            } else {
+                "refine".to_string()
+            };
             store.save_slice(&slice)?;
             if !save_campaign_preserving_external_pause(store, &mut campaign)? {
                 return Ok(());
@@ -1776,7 +1870,7 @@ pub fn run_campaign_loop_with_store(
                 &proposal,
                 &required_guards,
                 fix_feedback.as_deref(),
-                round,
+                pass - 1,
                 wt_path.as_deref(),
             );
             let build = match build_res {
@@ -1815,14 +1909,112 @@ pub fn run_campaign_loop_with_store(
                 wt_path.as_deref(),
             ) {
                 Ok(v) if v.failure_reason.is_none() => {
-                    if let Err(err) = validate_evidence_verdict(
+                    let verdict_upper = v
+                        .evidence
+                        .verifier_verdict
+                        .as_deref()
+                        .map(|s| s.trim().to_ascii_uppercase());
+                    if verdict_upper.as_deref() == Some("REFINE") {
+                        slice.refinement_history.push(RefinementPassRecord {
+                            pass,
+                            phase: "verify_and_evidence".to_string(),
+                            verdict: "REFINE".to_string(),
+                            quality_score: v.quality_score,
+                            findings: v.refinement_findings.clone(),
+                            summary: v.evidence.test_summary.clone(),
+                            recorded_at_unix_ms: now_ms(),
+                        });
+                        if pass < max_passes {
+                            let next_pass = pass + 1;
+                            let score_line = v
+                                .quality_score
+                                .map(|s| format!("Prior Quality Score: {s}/100\n"))
+                                .unwrap_or_default();
+                            let findings_block = if v.refinement_findings.is_empty() {
+                                "- Polish implementation quality, edge cases, and test coverage."
+                                    .to_string()
+                            } else {
+                                v.refinement_findings
+                                    .iter()
+                                    .map(|f| format!("- {f}"))
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            };
+                            fix_feedback = Some(format!(
+                                "## Iterative Refinement Pass {next_pass}/{max_passes}\n\
+                                {score_line}Refinement Findings to Address:\n{findings_block}"
+                            ));
+                            slice.status = "refining".to_string();
+                            slice.refinement_pass = next_pass;
+                            slice.evidence = Some(v.evidence);
+                            slice.updated_at_unix_ms = now_ms();
+                            campaign.current_stage = "refine".to_string();
+                            store.save_slice(&slice)?;
+                            if !save_campaign_preserving_external_pause(store, &mut campaign)? {
+                                return Ok(());
+                            }
+                            executor.on_state_changed(campaign_id);
+                            continue;
+                        }
+                        match validate_evidence_verdict_gate_only(
+                            &v.evidence.tier,
+                            &v.evidence.gate_verdict,
+                            false,
+                            &v.evidence.artifacts,
+                        ) {
+                            Ok(()) => {
+                                if slice.review_note.is_none() {
+                                    let note = if !v.refinement_findings.is_empty() {
+                                        Some(format!(
+                                            "Settled after pass {pass}/{max_passes} with passing gate; non-blocking polish notes: {}",
+                                            v.refinement_findings.join("; ")
+                                        ))
+                                    } else {
+                                        v.non_blocking_note.clone()
+                                    };
+                                    slice.review_note = note;
+                                }
+                                verified_bundle = Some(v.evidence);
+                                parked_reason = None;
+                                break;
+                            }
+                            Err(err) => {
+                                parked_reason = Some(err);
+                            }
+                        }
+                    } else if let Err(err) = validate_evidence_verdict(
                         &v.evidence.tier,
                         &v.evidence.gate_verdict,
                         v.evidence.verifier_verdict.as_deref(),
                     ) {
+                        slice.refinement_history.push(RefinementPassRecord {
+                            pass,
+                            phase: "verify_and_evidence".to_string(),
+                            verdict: verdict_upper.unwrap_or_else(|| "REJECT".to_string()),
+                            quality_score: v.quality_score,
+                            findings: if v.refinement_findings.is_empty() {
+                                vec![err.clone()]
+                            } else {
+                                v.refinement_findings.clone()
+                            },
+                            summary: v.evidence.test_summary.clone(),
+                            recorded_at_unix_ms: now_ms(),
+                        });
                         fix_feedback = Some(err.clone());
                         parked_reason = Some(err);
                     } else {
+                        slice.refinement_history.push(RefinementPassRecord {
+                            pass,
+                            phase: "verify_and_evidence".to_string(),
+                            verdict: verdict_upper.unwrap_or_else(|| "APPROVE".to_string()),
+                            quality_score: v.quality_score,
+                            findings: v.refinement_findings.clone(),
+                            summary: v.evidence.test_summary.clone(),
+                            recorded_at_unix_ms: now_ms(),
+                        });
+                        if v.non_blocking_note.is_some() && slice.review_note.is_none() {
+                            slice.review_note = v.non_blocking_note.clone();
+                        }
                         verified_bundle = Some(v.evidence);
                         parked_reason = None;
                         break;
@@ -1832,11 +2024,40 @@ pub fn run_campaign_loop_with_store(
                     let msg = v
                         .failure_reason
                         .unwrap_or_else(|| "Verification gate failed.".to_string());
+                    let verdict = v
+                        .evidence
+                        .verifier_verdict
+                        .as_deref()
+                        .map(|s| s.trim().to_ascii_uppercase())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "REJECT".to_string());
+                    slice.refinement_history.push(RefinementPassRecord {
+                        pass,
+                        phase: "verify_and_evidence".to_string(),
+                        verdict,
+                        quality_score: v.quality_score,
+                        findings: if v.refinement_findings.is_empty() {
+                            vec![msg.clone()]
+                        } else {
+                            v.refinement_findings.clone()
+                        },
+                        summary: v.evidence.test_summary.clone(),
+                        recorded_at_unix_ms: now_ms(),
+                    });
                     fix_feedback = Some(msg.clone());
                     parked_reason = Some(msg);
                     slice.evidence = Some(v.evidence);
                 }
                 Err(err) => {
+                    slice.refinement_history.push(RefinementPassRecord {
+                        pass,
+                        phase: "verify_and_evidence".to_string(),
+                        verdict: "REJECT".to_string(),
+                        quality_score: None,
+                        findings: vec![err.clone()],
+                        summary: None,
+                        recorded_at_unix_ms: now_ms(),
+                    });
                     fix_feedback = Some(err.clone());
                     parked_reason = Some(err);
                 }

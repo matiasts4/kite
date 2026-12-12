@@ -104,10 +104,14 @@ export function buildCorePipeName(runId) {
   return path.join(os.tmpdir(), `kite-core-e2e-${runId}.sock`);
 }
 
+function parseTruthyEnv(value) {
+  return /^(1|true|yes|on)$/i.test(String(value || '').trim());
+}
+
 /**
  * Creates an isolated filesystem sandbox for Kite Code desktop E2E tests so tests never
  * share SQLite databases, WebView2 user-data folders, or named pipes with live user instances.
- * @param {{ runId?: string, extraPathDirs?: string[], extraEnv?: Record<string, string> }} [options]
+ * @param {{ runId?: string, extraPathDirs?: string[], extraEnv?: Record<string, string>, showWindow?: boolean }} [options]
  */
 export async function createDesktopSandbox(options = {}) {
   const runId = options.runId || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -168,6 +172,9 @@ export async function createDesktopSandbox(options = {}) {
   delete env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS;
   delete env.WEBVIEW2_BROWSER_EXECUTABLE_FOLDER;
   delete env.KITE_E2E_SCENARIO;
+  delete env.KITE_BACKGROUND_WINDOW;
+
+  const showWindow = Boolean(options.showWindow) || parseTruthyEnv(process.env.KITE_E2E_SHOW_WINDOW);
 
   Object.assign(env, {
     APPDATA: appDataDir,
@@ -178,6 +185,7 @@ export async function createDesktopSandbox(options = {}) {
     KITE_AUDIO_TEST_MODE: 'virtual',
     KITE_DISABLE_AUDIO_DUCKING: '1',
     KITE_VIRTUAL_MIC: '1',
+    ...(showWindow ? {} : { KITE_BACKGROUND_WINDOW: '1' }),
     WEBVIEW2_USER_DATA_FOLDER: webviewUserDataDir,
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${cdpPort} --mute-audio --disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding`,
     ...(fixedWebView2Dir ? { WEBVIEW2_BROWSER_EXECUTABLE_FOLDER: fixedWebView2Dir } : {}),
@@ -202,6 +210,7 @@ export async function createDesktopSandbox(options = {}) {
     webviewUserDataDir,
     cdpPort,
     pipeName,
+    showWindow,
     env,
   };
 }

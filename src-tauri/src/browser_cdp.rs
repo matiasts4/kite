@@ -382,6 +382,16 @@ pub fn nav_wait_state(surface_id: &str) -> Arc<NavWaitState> {
         .clone()
 }
 
+/// Immediately wakes any `wait_for_navigation_ready` waiter on `surface_id`
+/// so user takeover/stop cancels in-flight navigation waits without delay.
+pub fn notify_surface_takeover(surface_id: &str) {
+    if let Ok(map) = nav_wait_map().lock() {
+        if let Some(state) = map.get(surface_id) {
+            state.notify.notify_waiters();
+        }
+    }
+}
+
 pub fn build_browser_agent_step_payload(
     surface_id: &str,
     step_index: usize,
@@ -458,7 +468,7 @@ pub fn snapshot_diagnostics(surface_id: &str) -> Value {
 }
 
 #[tauri::command]
-pub fn get_browser_diagnostics(request: Option<Value>) -> Result<Value, String> {
+pub async fn get_browser_diagnostics(request: Option<Value>) -> Result<Value, String> {
     let body = crate::persist::body(&request).unwrap_or(&Value::Null);
     let surface_id = body
         .get("surfaceId")
@@ -469,7 +479,31 @@ pub fn get_browser_diagnostics(request: Option<Value>) -> Result<Value, String> 
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "surfaceId is required".to_string())?;
-    Ok(snapshot_diagnostics(surface_id))
+    let is_attached = telemetry_map()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(surface_id).map(|st| st.attached))
+        .unwrap_or(false);
+    let app_opt = browser::cached_app_handle().or_else(|| crate::get_app_handle().cloned());
+    if !is_attached {
+        if let Some(ref app) = app_opt {
+            if let Some(webview) = browser::webview_for_surface(app, surface_id) {
+                let sid = surface_id.to_string();
+                tauri::async_runtime::spawn(async move {
+                    let _ = ensure_telemetry_attached(&sid, &webview).await;
+                });
+            }
+        }
+    }
+    let mut diag = snapshot_diagnostics(surface_id);
+    if let Some(ref app) = app_opt {
+        if let Some(native_geom) = browser::inspect_native_webview_geometry(app, surface_id).await {
+            if let Some(obj) = diag.as_object_mut() {
+                obj.insert("nativeGeometry".to_string(), native_geom);
+            }
+        }
+    }
+    Ok(diag)
 }
 
 #[tauri::command]
@@ -5857,7 +5891,13 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                         )
                         .await;
                     }
-                    let (live_url, _) = read_page_meta(&webview).await;
+                    let (live_url, live_title) = read_page_meta(&webview).await;
+                    if !live_title.trim().is_empty() {
+                        browser::update_surface_title(&placement.surface_id, &live_title);
+                    }
+                    if !browser::is_agent_takeover_requested(&placement.surface_id) {
+                        browser::set_browser_surface_agent_state(&placement.surface_id, false, None);
+                    }
                     let effective_url = if live_url.is_empty() {
                         placement.url.clone()
                     } else {
@@ -7578,11 +7618,18 @@ mod tests {
         ingest_cdp_event(sid, "Page.navigatedWithinDocument", &json!({ "url": "http://localhost/next" }));
         assert_eq!(state.load_seq.load(Ordering::Acquire), 1);
         assert_eq!(state.spa_nav_seq.load(Ordering::Acquire), 1);
+
+        let takeover_wait = state.notify.notified();
+        tokio::pin!(takeover_wait);
+        notify_surface_takeover(sid);
+        tokio::time::timeout(Duration::from_millis(200), takeover_wait)
+            .await
+            .expect("notify_surface_takeover should wake pending navigation waiters immediately");
         clear_surface_cdp_state(sid);
     }
 
-    #[test]
-    fn diagnostics_drift_guard_and_agent_step_payload_work_cleanly() {
+    #[tokio::test]
+    async fn diagnostics_drift_guard_and_agent_step_payload_work_cleanly() {
         let sid = "test-diag-surface";
         clear_surface_cdp_state(sid);
 
@@ -7611,7 +7658,7 @@ mod tests {
             }),
         );
 
-        let diag = get_browser_diagnostics(Some(json!({ "surfaceId": sid }))).unwrap();
+        let diag = get_browser_diagnostics(Some(json!({ "surfaceId": sid }))).await.unwrap();
         assert_eq!(diag["ok"], true);
         assert_eq!(diag["surfaceId"], sid);
         assert_eq!(diag["errorsCount"], 2);

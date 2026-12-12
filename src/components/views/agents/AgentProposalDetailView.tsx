@@ -72,6 +72,7 @@ function formatGateLabel(gateKind: string | null | undefined, t: TranslateFn): s
   if (gateKind === 'live_tool_approval') return t('gateLiveTool');
   if (gateKind === 'worktree_merge_approval') return t('gateWorktreeMerge');
   if (gateKind === 'commit_approval') return t('gateCommit');
+  if (gateKind === 'campaign_launch_approval') return t('gateCampaignLaunch');
   return gateKind ? gateKind.replace(/_/g, ' ') : t('gateSensitiveFallback');
 }
 
@@ -247,6 +248,14 @@ export const AgentProposalDetailView: React.FC<AgentProposalDetailViewProps> = (
       );
       const isBusy = busyAction !== null;
 
+      const summaryText = suggestion.summary?.trim() ?? '';
+      const technicalText =
+        suggestion.technicalDetails?.trim() || suggestion.why?.trim() || '';
+      const showTechnicalSection =
+        Boolean(technicalText) && technicalText !== summaryText;
+      const hasTwoLayerFields = Boolean(summaryText || suggestion.technicalDetails?.trim());
+      const isHighImpact = suggestion.impact === 'high';
+
       return (
         <div className="agent-proposal-detail__content" data-testid="agent-proposal-detail-suggestion">
           <div className="agent-proposal-detail__hero agent-proposal-detail__hero--accent">
@@ -255,6 +264,14 @@ export const AgentProposalDetailView: React.FC<AgentProposalDetailViewProps> = (
                 <Sparkles size={12} aria-hidden="true" />
                 <span>{t('suggestionsProposalBadge')}</span>
               </span>
+              {isHighImpact && (
+                <span
+                  className="agent-proposal-detail__badge"
+                  data-testid="detail-suggestion-impact-high"
+                >
+                  {t('suggestionsImpactHigh')}
+                </span>
+              )}
               {suggestion.createdAtUnixMs > 0 && (
                 <span className="agent-proposal-detail__time">
                   {formatCreatedAt(suggestion.createdAtUnixMs, t)}
@@ -270,12 +287,36 @@ export const AgentProposalDetailView: React.FC<AgentProposalDetailViewProps> = (
             </div>
           )}
 
-          {suggestion.why && (
-            <section className="agent-proposal-detail__section" aria-label={t('detailWhyHeading')}>
-              <h4 className="agent-proposal-detail__section-title">{t('detailWhyHeading')}</h4>
+          {summaryText && (
+            <section
+              className="agent-proposal-detail__section"
+              aria-label={t('detailSummaryHeading')}
+              data-testid="detail-suggestion-summary"
+            >
+              <h4 className="agent-proposal-detail__section-title">
+                {t('detailSummaryHeading')}
+              </h4>
               <div className="agent-proposal-detail__markdown">
                 <MarkdownMessage
-                  text={suggestion.why}
+                  text={summaryText}
+                  workspaceId={suggestion.workspaceId ?? null}
+                />
+              </div>
+            </section>
+          )}
+
+          {showTechnicalSection && (
+            <section
+              className="agent-proposal-detail__section"
+              aria-label={hasTwoLayerFields ? t('detailTechnicalHeading') : t('detailWhyHeading')}
+              data-testid="detail-suggestion-technical"
+            >
+              <h4 className="agent-proposal-detail__section-title">
+                {hasTwoLayerFields ? t('detailTechnicalHeading') : t('detailWhyHeading')}
+              </h4>
+              <div className="agent-proposal-detail__markdown">
+                <MarkdownMessage
+                  text={technicalText}
                   workspaceId={suggestion.workspaceId ?? null}
                 />
               </div>
@@ -285,11 +326,11 @@ export const AgentProposalDetailView: React.FC<AgentProposalDetailViewProps> = (
           {suggestion.ask && (
             <section
               className="agent-proposal-detail__section"
-              aria-label={t('detailKickoffHeading')}
+              aria-label={hasTwoLayerFields ? t('detailSpecHeading') : t('detailKickoffHeading')}
             >
               <div className="agent-proposal-detail__section-head">
                 <h4 className="agent-proposal-detail__section-title">
-                  {t('detailKickoffHeading')}
+                  {hasTwoLayerFields ? t('detailSpecHeading') : t('detailKickoffHeading')}
                 </h4>
                 <button
                   type="button"
@@ -590,16 +631,36 @@ export const AgentProposalDetailView: React.FC<AgentProposalDetailViewProps> = (
           </div>
         )}
 
-        {item.linkedThreadId && (
+        {(item.linkedCampaignId || item.linkedThreadId) && (
           <div className="agent-proposal-detail__footer">
-            <button
-              type="button"
-              className="agent-proposal-detail__btn"
-              onClick={() => handleInspectThread(item.linkedThreadId!)}
-            >
-              <MessagesSquare size={13} aria-hidden="true" />
-              <span>{t('itemsInspectThread')}</span>
-            </button>
+            {item.linkedCampaignId && (
+              <button
+                type="button"
+                className="agent-proposal-detail__btn"
+                data-testid={`open-linked-campaign-${item.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  window.dispatchEvent(
+                    new CustomEvent('kite:open-campaigns', {
+                      detail: { campaignId: item.linkedCampaignId },
+                    }),
+                  );
+                }}
+              >
+                <Sparkles size={13} aria-hidden="true" />
+                <span>{t('openInCampaigns')}</span>
+              </button>
+            )}
+            {item.linkedThreadId && (
+              <button
+                type="button"
+                className="agent-proposal-detail__btn"
+                onClick={() => handleInspectThread(item.linkedThreadId!)}
+              >
+                <MessagesSquare size={13} aria-hidden="true" />
+                <span>{t('itemsInspectThread')}</span>
+              </button>
+            )}
           </div>
         )}
       </div>

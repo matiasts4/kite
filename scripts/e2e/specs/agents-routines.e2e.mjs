@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import {
   assertNativeTauriShell,
   assertNoHorizontalOverflow,
@@ -6,10 +8,174 @@ import {
   captureArtifactScreenshot,
   waitForBootCoverCleared,
 } from '../assertions.mjs';
+import { prepareFakeDriverSandbox } from '../fake-driver/setup.mjs';
 
 export const meta = {
   id: 'AGENTS-ROUTINES-01',
   title: 'Verify unified Thread + Agents team band, Agent control panel, Routines surface, and 2-mode TitleBar compact/standard layout',
+};
+
+const ORION_ID = 'c3333333-3333-4333-8333-333333333333';
+
+const SCENARIO = {
+  rules: [
+    {
+      driver: 'agy',
+      promptIncludes: 'Switcher live running check',
+      steps: [
+        { delayMs: 250, textDelta: 'SWEEP_MID ' },
+        { delayMs: 4200, textDelta: 'SWEEP_DONE' },
+      ],
+    },
+    {
+      driver: 'claude',
+      promptIncludes: 'Switcher live running check',
+      steps: [
+        { delayMs: 250, textDelta: 'SWEEP_MID ' },
+        { delayMs: 4200, textDelta: 'SWEEP_DONE' },
+      ],
+    },
+  ],
+};
+
+function buildSeededSwitcherState(workspaceDir) {
+  const nowMs = Date.now();
+  return {
+    workspaces: [
+      {
+        id: 'ws-alpha',
+        displayName: 'Project Alpha',
+        createdAtUnixMs: nowMs - 3_600_000,
+        lastOpenedAtUnixMs: nowMs - 60_000,
+        pinned: false,
+        available: true,
+      },
+    ],
+    paths: {
+      'ws-alpha': workspaceDir,
+    },
+    lastProvider: 'antigravity',
+    revision: 1,
+    threads: [
+      {
+        schemaVersion: 1,
+        revision: 'rev-e2e-old',
+        id: 'e2e-orion-old',
+        profileId: ORION_ID,
+        routineId: null,
+        title: 'Memory Schema Review',
+        provider: 'antigravity',
+        mode: 'fullAccess',
+        plan: false,
+        status: 'idle',
+        unread: false,
+        isSettled: true,
+        hasContent: true,
+        createdAtUnixMs: nowMs - 3 * 3_600_000,
+        updatedAtUnixMs: nowMs - 3 * 3_600_000,
+        providerOptions: [],
+        subagentRuns: [],
+        availableCommands: [],
+        plans: [],
+        items: [
+          {
+            id: 'e2e-old-u',
+            kind: 'user',
+            text: 'Review memory schema invariants',
+            createdAtUnixMs: nowMs - 3 * 3_600_000,
+          },
+          {
+            id: 'e2e-old-a',
+            kind: 'assistant',
+            text: 'Memory schema invariants verified.',
+            createdAtUnixMs: nowMs - 3 * 3_600_000 + 5_000,
+          },
+        ],
+      },
+      {
+        schemaVersion: 1,
+        revision: 'rev-e2e-routine',
+        id: 'e2e-orion-routine',
+        profileId: ORION_ID,
+        routineId: 'e2e-routine-daily',
+        title: 'Routine: Daily Health Check',
+        provider: 'antigravity',
+        mode: 'fullAccess',
+        plan: false,
+        status: 'idle',
+        unread: false,
+        isSettled: true,
+        hasContent: true,
+        createdAtUnixMs: nowMs - 25 * 60_000,
+        updatedAtUnixMs: nowMs - 25 * 60_000,
+        providerOptions: [],
+        subagentRuns: [],
+        availableCommands: [],
+        plans: [],
+        items: [
+          {
+            id: 'e2e-rt-u',
+            kind: 'user',
+            text: 'Run daily repository health check',
+            createdAtUnixMs: nowMs - 25 * 60_000,
+          },
+          {
+            id: 'e2e-rt-a',
+            kind: 'assistant',
+            text: 'All checks passed.',
+            createdAtUnixMs: nowMs - 25 * 60_000 + 5_000,
+          },
+        ],
+      },
+      {
+        schemaVersion: 1,
+        revision: 'rev-e2e-unread',
+        id: 'e2e-orion-unread',
+        profileId: ORION_ID,
+        routineId: null,
+        title: 'Security Audit Findings',
+        provider: 'antigravity',
+        mode: 'fullAccess',
+        plan: false,
+        status: 'idle',
+        unread: true,
+        isSettled: false,
+        hasContent: true,
+        createdAtUnixMs: nowMs - 15 * 60_000,
+        updatedAtUnixMs: nowMs - 15 * 60_000,
+        providerOptions: [],
+        subagentRuns: [],
+        availableCommands: [],
+        plans: [],
+        items: [
+          {
+            id: 'e2e-unr-u',
+            kind: 'user',
+            text: 'Audit permission guards',
+            createdAtUnixMs: nowMs - 15 * 60_000,
+          },
+          {
+            id: 'e2e-unr-a',
+            kind: 'assistant',
+            text: 'Found zero guard regressions.',
+            createdAtUnixMs: nowMs - 15 * 60_000 + 5_000,
+          },
+        ],
+      },
+    ],
+  };
+}
+
+export const launchOptions = {
+  setupSandbox: async (sandbox) => {
+    await prepareFakeDriverSandbox(sandbox, SCENARIO);
+    const seededState = JSON.stringify(buildSeededSwitcherState(sandbox.workspaceDir));
+    for (const folder of ['Kite Code Dev', 'Kite Code']) {
+      const dir = path.join(sandbox.appDataDir, folder);
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(path.join(dir, 'state.json'), seededState, 'utf8');
+    }
+  },
 };
 
 async function auditAgentViewport(page, artifactsDir, tag, width, height) {
@@ -112,6 +278,95 @@ export async function run(ctx) {
 
   await auditAgentViewport(page, artifactsDir, '01-unified-agent-1366x840', 1366, 840);
 
+  // Verify Option A single header + switcher (no horizontal conversation tab rail, Inbox closed by default).
+  const legacyRailCount = await page.locator('aside._rail_33zx5_27').count();
+  if (legacyRailCount !== 0) {
+    throw new Error(`Expected legacy horizontal agent chat rail to be removed, found ${legacyRailCount}`);
+  }
+  const initialPanelCount = await page.locator('[data-testid="agent-control-panel"]').count();
+  if (initialPanelCount !== 0) {
+    throw new Error(`Expected Agent Inbox panel closed by default, found ${initialPanelCount}`);
+  }
+  const switcherTrigger = page.locator('[data-testid="agent-chat-switcher-trigger"]');
+  if (await switcherTrigger.isVisible().catch(() => false)) {
+    await assertVisibleAndClickableRect(switcherTrigger, 'Option A Chat Switcher trigger');
+
+    // Start a real live turn via New chat + composer submit so Option A switcher verifies
+    // authentic Rust summary_of() routineId separation, AgentStatusIndicator running state,
+    // unselected green unread dot, and non-"now" relative timestamps inside WebView2.
+    const newAgentChatBtn = page.locator('[data-testid="agent-new-chat-btn"]');
+    await assertVisibleAndClickableRect(newAgentChatBtn, 'Agent header New chat button');
+    await newAgentChatBtn.click();
+
+    const agentTextarea = page.locator('section.agent-pane textarea.kite-composer-textarea').first();
+    await assertVisibleAndClickableRect(agentTextarea, 'Agent composer textarea');
+    await agentTextarea.click();
+    await agentTextarea.fill('Switcher live running check');
+
+    const agentSendBtn = page.locator('section.agent-pane button.kite-composer-action-btn--send').first();
+    await assertVisibleAndClickableRect(agentSendBtn, 'Agent composer Send button');
+    await agentSendBtn.click();
+
+    const liveRunningTriggerDot = switcherTrigger.locator(
+      '[data-testid="agent-status-indicator"][data-status="running"]',
+    );
+    await liveRunningTriggerDot.waitFor({ state: 'visible', timeout: 10_000 });
+
+    await switcherTrigger.click();
+    const switcherPopover = page.locator('[data-testid="agent-chat-switcher-popover"]');
+    await switcherPopover.waitFor({ state: 'visible', timeout: 5_000 });
+    await switcherPopover
+      .getByText('Memory Schema Review')
+      .waitFor({ state: 'visible', timeout: 5_000 });
+
+    const routinesToggle = switcherPopover.getByTestId('agent-chat-switcher-routines-toggle');
+    await assertVisibleAndClickableRect(routinesToggle, 'Routine runs toggle inside Switcher');
+    await routinesToggle.click();
+    await switcherPopover
+      .getByText('Routine: Daily Health Check')
+      .waitFor({ state: 'visible', timeout: 5_000 });
+    await page.waitForTimeout(140);
+
+    const switcherChecks = await page.evaluate((unreadId) => {
+      const pop = document.querySelector('[data-testid="agent-chat-switcher-popover"]');
+      if (!pop) return { ok: false, reason: 'missing-popover' };
+      const runningInd = pop.querySelector('[data-testid="agent-status-indicator"][data-status="running"]');
+      const unreadDot = pop.querySelector(`[data-testid="agent-tab-unread-dot-${unreadId}"]`);
+      const text = pop.textContent || '';
+      const slots = Array.from(pop.querySelectorAll('.agent-chat-switcher__status-slot, .agent-chat-switcher__dot-spacer'));
+      const misalignedSlot = slots.some((el) => el.getBoundingClientRect().width < 11);
+      const hasRoutineAge = /2[5-8]m ago/.test(text);
+      return {
+        ok: Boolean(runningInd && unreadDot && text.includes('3h ago') && hasRoutineAge && !misalignedSlot),
+        hasRunningInd: Boolean(runningInd),
+        hasUnreadDot: Boolean(unreadDot),
+        has3h: text.includes('3h ago'),
+        has25m: hasRoutineAge,
+        misalignedSlot,
+      };
+    }, 'e2e-orion-unread');
+    if (!switcherChecks.ok) {
+      throw new Error(`Populated Switcher visual checks failed: ${JSON.stringify(switcherChecks)}`);
+    }
+
+    await assertNoHorizontalOverflow(page, 'Option A Chat Switcher Popover (1366x840)', [
+      '[data-testid="agent-chat-switcher-popover"]',
+    ]);
+    await captureArtifactScreenshot(page, artifactsDir, '01-unified-agent-switcher-popover-1366x840');
+    await page.keyboard.press('Escape');
+    await switcherPopover.waitFor({ state: 'hidden', timeout: 5_000 });
+
+    await page.waitForFunction(
+      () => {
+        const pane = document.querySelector('section.agent-pane');
+        const txt = pane?.textContent || '';
+        return txt.includes('SWEEP_DONE');
+      },
+      null,
+      { timeout: 15_000 },
+    );
+  }
+
   // 2a. Seed real populated approvals (Needs You work item + live thread approval mirror) in the isolated E2E profile
   // to verify layout, zero overflow, and visual polish across lateral AgentControlPanel & AgentProactiveBriefing.
   const seeded = await page.evaluate(async () => {
@@ -131,7 +386,8 @@ export async function run(ctx) {
           options: [
             {
               id: 'approve_plan',
-              label: 'Approve plan',
+              label:
+                'Approve updating feat/agents-platform-v4 with 38 verified commits and Swarm state refactor',
               description: 'Apply refactor and run targeted Cargo + Vitest suites.',
               recommended: true,
             },
@@ -150,9 +406,12 @@ export async function run(ctx) {
       const createdSuggestion = await internals.invoke('create_agent_suggestion', {
         request: {
           agentId: first.id,
-          title: 'Add regression guard for ACP turn cancellation',
+          title: 'Prevent stuck approvals when canceling an active turn',
+          summary: 'Canceling a running turn clears pending approval banners cleanly so the chat stays responsive.',
           why: 'Cancellation races when a turn settles mid-tool approval lacked an explicit end-to-end assertion.',
+          technicalDetails: 'Cancellation races in `AgentChatShell.tsx` when an ACP turn settles mid-tool approval lacked an explicit regression guard.',
           ask: 'Add a focused test ensuring canceled turns clear pending live approvals cleanly.',
+          impact: 'high',
           link: 'src/components/views/agents/AgentChatShell.tsx',
           workspaceId: null,
           sourceRoutineId: null,
@@ -168,10 +427,17 @@ export async function run(ctx) {
             approval: {
               id: 'e2e-live-apr-1',
               toolName: 'shell',
-              title: 'Run targeted Cargo test suite',
-              detail: 'cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code agent_items::',
+              title: 'Inspect remote .env configuration',
+              detail: 'cat .env',
               risk: 'command',
-              impact: 'Verifies agent work item persistence and approval resolution.',
+              impact: 'Touches protected Sensitive Paths (.env*) in a full-access chat.',
+              sensitiveGate: {
+                matchedModules: ['Sensitive Paths'],
+                matchedPaths: ['.env'],
+                reason: 'Touches protected Sensitive Paths module (.env*)',
+                severity: 'sensitive',
+                allowRiskyCommandsForSession: true,
+              },
             },
           },
         }),
@@ -194,11 +460,7 @@ export async function run(ctx) {
         throw new Error(`Expected Teammate inbox strip to be removed from Agents, found ${inboxCount}`);
       }
 
-      await page.locator('[data-testid="control-panel-live-approval"]').waitFor({ state: 'visible', timeout: 5_000 }).catch(() => {});
-      await page.locator(`[data-testid="agent-work-item-${seeded.itemId}"]`).waitFor({ state: 'visible', timeout: 5_000 }).catch(() => {});
-      await page.waitForTimeout(240);
-
-      // Ensure briefing bar starts collapsed for minimized capsule capture (draft chats auto-expand)
+      // With Inbox closed by default, center proactive briefing bar renders inline cleanly
       const briefingToggle = page.locator('[data-testid="agent-proactive-briefing-toggle"]');
       const wasExpanded = (await briefingToggle.getAttribute('aria-expanded').catch(() => null)) === 'true';
       if (wasExpanded) {
@@ -206,44 +468,180 @@ export async function run(ctx) {
         await page.waitForTimeout(140);
       }
 
-      await assertNoHorizontalOverflow(page, 'Agent Populated Approvals & Minimized Capsule (1366x840)', [
-        '.agent-control-panel',
-        'section.agent-pane',
-      ]);
-      await captureArtifactScreenshot(page, artifactsDir, '01a-agent-approvals-populated-1366x840');
-
       // Expand center proactive briefing to inspect editorial Proposal & Needs You spotlight cards
       if (await briefingToggle.isVisible().catch(() => false)) {
         await briefingToggle.click();
         await page.waitForTimeout(180);
         await assertNoHorizontalOverflow(page, 'Agent Expanded Center Proposals (1366x840)', [
-          '.agent-control-panel',
           '[data-testid="agent-proactive-briefing"]',
           'section.agent-pane',
         ]);
+        const briefingPillIssues = await page.evaluate(() => {
+          const briefing = document.querySelector('[data-testid="agent-proactive-briefing"]');
+          if (!briefing) return ['missing-briefing'];
+          const bRect = briefing.getBoundingClientRect();
+          const issues = [];
+          briefing.querySelectorAll('.agent-proactive-card__pill').forEach((el) => {
+            const rect = el.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) return;
+            if (rect.right > bRect.right + 1.5 || rect.left < bRect.left - 1.5) {
+              issues.push(`horizontal:${Math.round(rect.left)}..${Math.round(rect.right)}`);
+            }
+            if (el.scrollWidth > el.clientWidth + 2 || el.scrollHeight > el.clientHeight + 2) {
+              issues.push(
+                `bleed:${el.clientWidth}x${el.clientHeight}<${el.scrollWidth}x${el.scrollHeight}`,
+              );
+            }
+          });
+          return issues;
+        });
+        if (briefingPillIssues.length > 0) {
+          throw new Error(
+            `Briefing option pill overflow detected: ${JSON.stringify(briefingPillIssues)}`,
+          );
+        }
         await captureArtifactScreenshot(page, artifactsDir, '01a1-agent-briefing-expanded-1366x840');
         await briefingToggle.click();
         await page.waitForTimeout(120);
       }
 
+      // Open lateral Agent Inbox and verify briefing hides immediately (zero duplication)
+      const inboxToggleBtn = page.locator('section.agent-pane button[aria-label="Toggle agent inspector"]');
+      await assertVisibleAndClickableRect(inboxToggleBtn, 'Agent Inbox toggle button');
+      await inboxToggleBtn.click();
+
+      await page.locator('[data-testid="agent-control-panel"]').waitFor({ state: 'visible', timeout: 5_000 });
+      await page.evaluate((agentId) => {
+        window.dispatchEvent(new CustomEvent('kite:agent-items-changed', { detail: { agentId } }));
+        window.dispatchEvent(
+          new CustomEvent('kite:agent-live-approval', {
+            detail: {
+              agentId,
+              threadId: 'e2e-live-thread',
+              approval: {
+                id: 'e2e-live-apr-1',
+                toolName: 'shell',
+                title: 'Inspect remote .env configuration',
+                detail: 'cat .env',
+                risk: 'command',
+                impact: 'Touches protected Sensitive Paths (.env*) in a full-access chat.',
+                sensitiveGate: {
+                  matchedModules: ['Sensitive Paths'],
+                  matchedPaths: ['.env'],
+                  reason: 'Touches protected Sensitive Paths module (.env*)',
+                  severity: 'sensitive',
+                  allowRiskyCommandsForSession: true,
+                },
+              },
+            },
+          }),
+        );
+      }, seeded.agentId);
+      await page.locator('[data-testid="control-panel-live-approval"]').waitFor({ state: 'visible', timeout: 5_000 });
+      await page.locator('[data-testid="chat-approval-allow-all-commands"]').waitFor({ state: 'visible', timeout: 5_000 });
+      await page.locator(`[data-testid="agent-work-item-${seeded.itemId}"]`).waitFor({ state: 'visible', timeout: 5_000 }).catch(() => {});
+      await page.waitForTimeout(240);
+
+      const dupBriefingCount = await page.locator('[data-testid="agent-proactive-briefing"]').count();
+      if (dupBriefingCount !== 0) {
+        throw new Error(`Expected AgentProactiveBriefing to hide when lateral Inbox is open, found ${dupBriefingCount}`);
+      }
+
+      await assertNoHorizontalOverflow(page, 'Agent Populated Approvals & Inbox Open (1366x840)', [
+        '.agent-control-panel',
+        'section.agent-pane',
+      ]);
+      const inboxBounds = await page.evaluate(() => {
+        const panel = document.querySelector('[data-testid="agent-control-panel"]');
+        if (!panel) return { missingPanel: true, issues: [] };
+        const panelRect = panel.getBoundingClientRect();
+        const issues = [];
+        panel
+          .querySelectorAll('[role="tab"], .agent-items__filter, .agent-items__card, .agent-items__option-pill, .chat-approval-card__allow-all-btn')
+          .forEach((el) => {
+            const rect = el.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) return;
+            if (rect.right > panelRect.right + 1.5 || rect.left < panelRect.left - 1.5) {
+              issues.push(
+                `horizontal-clip:${el.className}:el=[${Math.round(rect.left)}..${Math.round(rect.right)}],panel=[${Math.round(panelRect.left)}..${Math.round(panelRect.right)}]`,
+              );
+            }
+            if (el.classList.contains('agent-items__option-pill')) {
+              if (el.scrollWidth > el.clientWidth + 2 || el.scrollHeight > el.clientHeight + 2) {
+                issues.push(
+                  `pill-overflow:${el.clientWidth}x${el.clientHeight}<${el.scrollWidth}x${el.scrollHeight}`,
+                );
+              }
+            }
+          });
+        panel.querySelectorAll('.agent-control-panel__tab-label').forEach((labelEl) => {
+          if (labelEl.scrollWidth > labelEl.clientWidth + 1) {
+            issues.push(
+              `tab-ellipsis:${labelEl.textContent?.trim()}:${labelEl.clientWidth}<${labelEl.scrollWidth}`,
+            );
+          }
+        });
+        return { missingPanel: false, issues };
+      });
+      if (inboxBounds.missingPanel || inboxBounds.issues.length > 0) {
+        throw new Error(
+          `Agent Inbox bounding check failed: ${JSON.stringify(inboxBounds)}`,
+        );
+      }
+      await captureArtifactScreenshot(page, artifactsDir, '01a-agent-approvals-populated-1366x840');
+
+      // Clear live approval overlay after verifying & capturing it so the seeded work item sits cleanly above bottom toasts.
+      await page.evaluate((agentId) => {
+        window.dispatchEvent(
+          new CustomEvent('kite:agent-live-approval', {
+            detail: { agentId, threadId: 'e2e-live-thread', approval: null },
+          }),
+        );
+      }, seeded.agentId);
+      await page.waitForTimeout(120);
+
       // Inspect approval item in AgentProposalDetailView inside the lateral panel
       const seededCard = page.locator(`[data-testid="agent-work-item-${seeded.itemId}"]`);
-      if (await seededCard.isVisible().catch(() => false)) {
-        await seededCard.click();
-        await page.locator('[data-testid="agent-proposal-detail-item"]').waitFor({ state: 'visible', timeout: 5_000 }).catch(() => {});
-        await page.waitForTimeout(160);
-        await assertNoHorizontalOverflow(page, 'Agent Approval Detail View (1366x840)', [
-          '.agent-control-panel',
-          '[data-testid="agent-proposal-detail"]',
-          'section.agent-pane',
-        ]);
-        await captureArtifactScreenshot(page, artifactsDir, '01a2-agent-approval-detail-1366x840');
-        const backBtn = page.locator('[data-testid="agent-proposal-detail"] button[aria-label="Back to list"]');
-        if (await backBtn.isVisible().catch(() => false)) {
-          await backBtn.click();
-          await page.waitForTimeout(100);
-        }
+      await seededCard.waitFor({ state: 'visible', timeout: 5_000 });
+      const detailsBtn = seededCard.getByRole('button', { name: 'Details' });
+      await assertVisibleAndClickableRect(detailsBtn, 'Agent Work Item Details button');
+      await detailsBtn.click();
+      const detailView = page.locator('[data-testid="agent-proposal-detail-item"]');
+      await detailView.waitFor({ state: 'visible', timeout: 5_000 });
+      await page.waitForTimeout(160);
+      await assertNoHorizontalOverflow(page, 'Agent Approval Detail View (1366x840)', [
+        '.agent-control-panel',
+        '[data-testid="agent-proposal-detail"]',
+        'section.agent-pane',
+      ]);
+      const detailIssues = await page.evaluate(() => {
+        const panel = document.querySelector('[data-testid="agent-control-panel"]');
+        const detail = document.querySelector('[data-testid="agent-proposal-detail-item"]');
+        if (!panel || !detail) return ['missing-panel-or-detail'];
+        const panelRect = panel.getBoundingClientRect();
+        const issues = [];
+        detail.querySelectorAll('.agent-proposal-detail__option').forEach((el) => {
+          const rect = el.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) return;
+          if (rect.right > panelRect.right + 1.5 || rect.left < panelRect.left - 1.5) {
+            issues.push(`detail-option-clip:${Math.round(rect.left)}..${Math.round(rect.right)}`);
+          }
+          if (el.scrollWidth > el.clientWidth + 2 || el.scrollHeight > el.clientHeight + 2) {
+            issues.push(
+              `detail-option-overflow:${el.clientWidth}x${el.clientHeight}<${el.scrollWidth}x${el.scrollHeight}`,
+            );
+          }
+        });
+        return issues;
+      });
+      if (detailIssues.length > 0) {
+        throw new Error(`Agent Approval Detail View bounding check failed: ${JSON.stringify(detailIssues)}`);
       }
+      await captureArtifactScreenshot(page, artifactsDir, '01a2-agent-approval-detail-1366x840');
+      const backBtn = page.locator('[data-testid="agent-proposal-detail"] button[aria-label="Back to list"]');
+      await assertVisibleAndClickableRect(backBtn, 'Back to list button');
+      await backBtn.click();
+      await seededCard.waitFor({ state: 'visible', timeout: 5_000 });
 
       // Capture populated Suggestions tab + Proposal detail view while seeded proposal is active
       const seededTablist = page.locator('[role="tablist"][aria-label="Control panel sections"]');
@@ -330,6 +728,7 @@ export async function run(ctx) {
           `Expected AgentControlPanel to widen on ArrowLeft resize (before=${beforeBox.width}, after=${afterBox.width})`,
         );
       }
+      await resizeHandle.blur().catch(() => {});
       // If a suggestion card is present, verify clicking it opens AgentProposalDetailView cleanly.
       const firstSuggestionCard = page.locator('.agent-suggestions__card').first();
       if (await firstSuggestionCard.isVisible().catch(() => false)) {
@@ -360,6 +759,44 @@ export async function run(ctx) {
     await assertVisibleAndClickableRect(overviewTab, 'Control Panel Overview tab');
     await overviewTab.click();
     await page.locator('section[aria-label="Identity and engine"]').waitFor({ state: 'visible', timeout: 5_000 });
+
+    const postureGroup = page.locator('[data-testid="control-panel-proactive-posture"]');
+    await postureGroup.waitFor({ state: 'visible', timeout: 5_000 });
+    const autonomousBtn = page.locator('[data-testid="proactive-posture-autonomous"]');
+    await assertVisibleAndClickableRect(autonomousBtn, 'Proactive Posture Autonomous card');
+    await autonomousBtn.click();
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('[data-testid="proactive-posture-autonomous"]')
+          ?.getAttribute('aria-checked') === 'true' &&
+        document
+          .querySelector('[data-testid="agent-posture-detail"]')
+          ?.getAttribute('data-posture') === 'autonomous',
+      null,
+      { timeout: 5_000 },
+    );
+
+    const postureIssues = await page.evaluate(() => {
+      const panel = document.querySelector('[data-testid="agent-control-panel"]');
+      if (!panel) return ['missing-panel'];
+      const panelRect = panel.getBoundingClientRect();
+      const issues = [];
+      panel.querySelectorAll('.agent-posture-card').forEach((card) => {
+        const rect = card.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) {
+          issues.push(`zero-box:${card.getAttribute('data-posture')}`);
+        }
+        if (rect.right > panelRect.right + 1.5 || rect.left < panelRect.left - 1.5) {
+          issues.push(`clip:${card.getAttribute('data-posture')}`);
+        }
+      });
+      return issues;
+    });
+    if (postureIssues.length > 0) {
+      throw new Error(`Overview Proactive Posture geometry failed: ${JSON.stringify(postureIssues)}`);
+    }
+
     await page.waitForTimeout(140);
     await assertNoHorizontalOverflow(page, 'Agent ControlPanel Overview (1366x840)', [
       '.agent-control-panel',
@@ -428,6 +865,10 @@ export async function run(ctx) {
     await assertVisibleAndClickableRect(editAgentBtn, 'Agent Edit toggle button');
     await editAgentBtn.click();
     await page.locator('.agent-face-tabs').waitFor({ state: 'visible', timeout: 5_000 });
+    const editTabCount = await page.locator('.agent-face-tabs .ui-tab').count();
+    if (editTabCount !== 4) {
+      throw new Error(`Expected 4 consolidated Agent Edit tabs (General, Memory, Skills, Automation), found ${editTabCount}`);
+    }
     await page.locator('.agent-settings').waitFor({ state: 'visible', timeout: 10_000 });
     await page.waitForTimeout(140);
     await assertNoHorizontalOverflow(page, 'Agent Edit tabs (1366x840)', [
@@ -436,10 +877,60 @@ export async function run(ctx) {
       'section.agent-pane',
     ]);
     await captureArtifactScreenshot(page, artifactsDir, '01d-agent-edit-tabs-1366x840');
+
+    // Scroll to Places, demonstrate Primary + Unresolved warning + Browse folder button, then save resolved Project Alpha.
+    const placesSection = page.locator('section.agent-setting-group:has(ul[aria-label="Approved place names"])');
+    const placesInput = placesSection.locator('input[aria-label="Add folder or place name"]');
+    const placesAddBtn = placesSection.locator('.agent-settings__places-add').getByRole('button', { name: 'Add', exact: true });
+    const browsePlaceBtn = placesSection.locator('button[aria-label="Browse folder for agent Places"]');
+    await placesInput.scrollIntoViewIfNeeded();
+    await placesInput.fill('Project Alpha');
+    await placesAddBtn.click();
+    await placesInput.fill('MissingRepo');
+    await placesAddBtn.click();
+    await page.locator('.agent-settings__place-badge--primary').waitFor({ state: 'visible', timeout: 5_000 });
+    await page.locator('.agent-settings__hint--warn[role="status"]').waitFor({ state: 'visible', timeout: 5_000 });
+    await assertVisibleAndClickableRect(browsePlaceBtn, 'Browse folder for agent Places button');
+    await placesSection.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+    await page.waitForTimeout(140);
+    await assertNoHorizontalOverflow(page, 'Agent Settings Places (1366x840)', [
+      '.agent-settings',
+      '.agent-settings__places',
+      '.agent-settings__places-add',
+    ]);
+    await captureArtifactScreenshot(page, artifactsDir, '01d2-agent-settings-places-1366x840');
+
+    await page.setViewportSize({ width: 960, height: 680 });
+    await placesSection.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+    await page.waitForTimeout(160);
+    await assertNoHorizontalOverflow(page, 'Agent Settings Places Compact (960x680)', [
+      '.agent-settings',
+      '.agent-settings__places',
+      '.agent-settings__places-add',
+    ]);
+    await captureArtifactScreenshot(page, artifactsDir, '01d3-agent-settings-places-compact-960x680');
+    await page.setViewportSize({ width: 1366, height: 840 });
+    await page.waitForTimeout(140);
+
+    // Keep resolved Primary Place ("Project Alpha") cleanly and save so routines inherit ws-alpha.
+    await page.locator('ul[aria-label="Approved place names"] button[aria-label*="MissingRepo"]').click();
+    const saveSettingsBtn = page.locator('footer.agent-settings__footer button.primary-button');
+    if (await saveSettingsBtn.isEnabled().catch(() => false)) {
+      await saveSettingsBtn.click();
+      await page.waitForTimeout(300);
+    }
+
     const backToChatBtn = page.locator('section.agent-pane button[aria-label="Back to chat"]');
     await assertVisibleAndClickableRect(backToChatBtn, 'Agent Back to chat button');
     await backToChatBtn.click();
     await page.waitForTimeout(140);
+  }
+
+  // Close lateral Inbox panel before continuing to Hub / compact views so default calm state is restored
+  const closeInboxBtn = page.locator('[data-testid="agent-control-panel"] button[aria-label="Close agent inbox"]');
+  if (await closeInboxBtn.isVisible().catch(() => false)) {
+    await closeInboxBtn.click();
+    await page.locator('[data-testid="agent-control-panel"]').waitFor({ state: 'hidden', timeout: 5_000 });
   }
 
   // 2c. Open Agents Workspace Hub from sidebar Manage button -> My Agents / Templates / Environment (1366x840 & 960x680).
@@ -462,7 +953,11 @@ export async function run(ctx) {
   const templatesTab = hubTabs.getByRole('tab', { name: /Templates/i });
   await assertVisibleAndClickableRect(templatesTab, 'Agents Hub Templates tab');
   await templatesTab.click();
-  await agentsHub.locator('.agent-templates-gallery').waitFor({ state: 'visible', timeout: 10_000 });
+  const templatesGallery = agentsHub.locator('.agent-templates-gallery');
+  await templatesGallery.waitFor({ state: 'visible', timeout: 10_000 });
+  const templateProjectSelect = templatesGallery.getByRole('combobox', { name: /Project/i });
+  await templateProjectSelect.waitFor({ state: 'visible', timeout: 5_000 });
+  await templateProjectSelect.scrollIntoViewIfNeeded();
   await page.waitForTimeout(140);
   await assertNoHorizontalOverflow(page, 'Agents Workspace Hub Templates (1366x840)', [
     '.titlebar',
@@ -576,7 +1071,11 @@ export async function run(ctx) {
   await seededSwitch.click();
   await page.waitForFunction(
     (expected) => {
-      const sw = document.querySelector('section.routine-pane [role="switch"]');
+      const sw = Array.from(document.querySelectorAll('section.routine-pane [role="switch"]')).find(
+        (el) =>
+          /Daily Project Health Check/i.test(el.getAttribute('aria-label') || '') ||
+          /Daily Project Health Check/i.test(el.closest('article, li, div.routine-card')?.textContent || ''),
+      );
       const err = document.querySelector('section.routine-pane .routine-feedback--error');
       return err || (sw && sw.getAttribute('aria-checked') === expected);
     },
@@ -591,14 +1090,51 @@ export async function run(ctx) {
   await seededSwitch.click();
   await page.waitForFunction(
     (expected) => {
-      const sw = document.querySelector('section.routine-pane [role="switch"]');
+      const sw = Array.from(document.querySelectorAll('section.routine-pane [role="switch"]')).find(
+        (el) =>
+          /Daily Project Health Check/i.test(el.getAttribute('aria-label') || '') ||
+          /Daily Project Health Check/i.test(el.closest('article, li, div.routine-card')?.textContent || ''),
+      );
       return sw && sw.getAttribute('aria-checked') === expected;
     },
     initialChecked,
     { timeout: 10_000 },
   );
 
+  await routinePane.getByText('Project Alpha').first().waitFor({ state: 'visible', timeout: 5_000 });
   await captureArtifactScreenshot(page, artifactsDir, '02-routines-1366x840');
+
+  // Open RoutineEditorDrawer to verify & capture Project / Workspace binding dropdown at 1366x840 and 960x680.
+  const editRoutineBtn = routinePane.getByRole('button', { name: 'Edit Daily Project Health Check' });
+  await editRoutineBtn.scrollIntoViewIfNeeded();
+  await editRoutineBtn.click();
+  const routineWorkspaceSelect = page.getByRole('combobox', { name: 'Project / Workspace' });
+  await routineWorkspaceSelect.waitFor({ state: 'visible', timeout: 5_000 });
+  await routineWorkspaceSelect.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(160);
+  await assertNoHorizontalOverflow(page, 'Routine Editor Drawer Workspace (1366x840)', [
+    '.titlebar',
+    'section.routine-pane',
+    '.notif-modal-dialog',
+    '.notif-modal-dialog form > div',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '02b-routine-editor-workspace-1366x840');
+
+  await page.setViewportSize({ width: 960, height: 680 });
+  await routineWorkspaceSelect.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(160);
+  await assertNoHorizontalOverflow(page, 'Routine Editor Drawer Workspace Compact (960x680)', [
+    '.titlebar',
+    'section.routine-pane',
+    '.notif-modal-dialog',
+    '.notif-modal-dialog form > div',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '03b-routine-editor-compact-960x680');
+
+  await page.getByRole('button', { name: 'Cancel' }).first().click();
+  await routineWorkspaceSelect.waitFor({ state: 'hidden', timeout: 5_000 });
+  await page.setViewportSize({ width: 1366, height: 840 });
+  await page.waitForTimeout(140);
 
   // Verify compact viewport layout inside Routines (960x680) without overlap or overflow.
   await page.setViewportSize({ width: 960, height: 680 });

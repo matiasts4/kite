@@ -76,6 +76,14 @@ export const agentConfigSkillsMessages = defineMessages({
     teammatesHint:
       'When this is on, the agent can message your other agents and be messaged back. Both agents need it on.',
 
+    // AgentSettingsTab — Continuous Evolution
+    continuousEvolutionHeading: 'Continuous Evolution',
+    continuousEvolutionLabel: 'Enable continuous evolution',
+    continuousEvolutionDesc:
+      'Lets {name} run multi-pass iterative refinement cycles in isolated worktrees.',
+    continuousEvolutionHint:
+      'When enabled, this agent gets an Evolution tab for multi-pass improvement cycles and branch review.',
+
     // AgentSettingsTab — Places
     placesHeading: 'Places',
     placesApprovedAria: 'Approved place names',
@@ -86,6 +94,13 @@ export const agentConfigSkillsMessages = defineMessages({
     placesWorkspaceSelectLabel: 'Add from workspace',
     placesWorkspaceSelectTrigger: 'Add from workspace…',
     placesWorkspaceFallback: 'Workspace',
+    placesBrowseButton: 'Browse folder…',
+    placesBrowseAria: 'Browse folder for agent Places',
+    placesPrimaryBadge: 'Primary',
+    placesUnresolvedBadge: 'Unresolved',
+    placesUnresolvedHint: 'Not matched to a registered workspace or directory path.',
+    placesUnresolvedWarning:
+      'One or more Places do not match a registered workspace or full folder path, so runtime root access skips them.',
     placesHint:
       'Folders beyond its home that new chats may write in. It always runs from its home and can read anywhere.',
 
@@ -252,6 +267,7 @@ export const agentConfigSkillsMessages = defineMessages({
     skillsErrCapture: 'Failed to capture skill from chat',
     skillsNewButton: '+ New Skill',
     skillsCaptureFromChatButton: 'Capture from Chat',
+    skillsBrowseStarters: 'Browse starters',
     skillsStarterTitle: 'Give {agentName} its own copy of a starter skill',
     skillsStarterLoading: 'Loading starters…',
     skillsStarterAdd: 'Add starter',
@@ -554,6 +570,14 @@ export const agentConfigSkillsMessages = defineMessages({
     teammatesHint:
       'Cuando está activado, el agente puede enviar y recibir mensajes de tus otros agentes. Ambos deben tenerlo activado.',
 
+    // AgentSettingsTab — Continuous Evolution
+    continuousEvolutionHeading: 'Mejora continua',
+    continuousEvolutionLabel: 'Habilitar mejora continua',
+    continuousEvolutionDesc:
+      'Permite que {name} ejecute ciclos iterativos de refinamiento en worktrees aislados.',
+    continuousEvolutionHint:
+      'Cuando está activado, este agente obtiene una pestaña de Evolución para ciclos de mejora multipaso y revisión de ramas.',
+
     // AgentSettingsTab — Places
     placesHeading: 'Lugares',
     placesApprovedAria: 'Nombres de lugares aprobados',
@@ -564,6 +588,13 @@ export const agentConfigSkillsMessages = defineMessages({
     placesWorkspaceSelectLabel: 'Agregar desde espacio de trabajo',
     placesWorkspaceSelectTrigger: 'Agregar desde espacio de trabajo…',
     placesWorkspaceFallback: 'Espacio de trabajo',
+    placesBrowseButton: 'Explorar carpeta…',
+    placesBrowseAria: 'Explorar carpeta para lugares del agente',
+    placesPrimaryBadge: 'Principal',
+    placesUnresolvedBadge: 'Sin resolver',
+    placesUnresolvedHint: 'No coincide con un proyecto registrado ni con una ruta de directorio.',
+    placesUnresolvedWarning:
+      'Uno o más lugares no coinciden con un proyecto registrado o una ruta completa, por lo que el entorno de ejecución los omite.',
     placesHint:
       'Carpetas fuera de su directorio base donde los nuevos chats pueden escribir. Siempre se ejecuta desde su base y puede leer en cualquier lugar.',
 
@@ -749,6 +780,7 @@ export const agentConfigSkillsMessages = defineMessages({
     skillsErrCapture: 'No se pudo capturar la habilidad desde el chat',
     skillsNewButton: '+ Nueva habilidad',
     skillsCaptureFromChatButton: 'Capturar desde chat',
+    skillsBrowseStarters: 'Explorar iniciales',
     skillsStarterTitle:
       'Dale a {agentName} su propia copia de una habilidad inicial',
     skillsStarterLoading: 'Cargando iniciales…',

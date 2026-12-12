@@ -743,6 +743,64 @@ struct HubRegistry {
     upstreams: HashMap<PooledServerKey, Arc<UpstreamSlot>>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct McpHubRequestScope {
+    pub workspace_path: Option<String>,
+    pub role: Option<String>,
+}
+
+fn hub_scope_target(server_name: &str) -> String {
+    let trimmed = server_name.trim();
+    if trimmed.is_empty() {
+        "mcp:stdio".to_string()
+    } else if trimmed.starts_with("mcp:") {
+        trimmed.to_string()
+    } else {
+        format!("mcp:{trimmed}")
+    }
+}
+
+fn resolve_hub_repo_key(scope: &McpHubRequestScope) -> String {
+    if let Some(ws) = scope
+        .workspace_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return kite_ctx::economy_config::derive_canonical_repo_key(std::path::Path::new(ws));
+    }
+    if let Ok(ws) = std::env::var("KITE_WORKSPACE_PATH") {
+        let trimmed = ws.trim();
+        if !trimmed.is_empty() {
+            return kite_ctx::economy_config::derive_canonical_repo_key(std::path::Path::new(trimmed));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        return kite_ctx::economy_config::derive_canonical_repo_key(&cwd);
+    }
+    "default".to_string()
+}
+
+fn resolve_hub_role(scope: &McpHubRequestScope) -> String {
+    if let Some(role) = scope
+        .role
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return role.to_string();
+    }
+    for key in ["KITE_SUBAGENT_ROLE", "KITE_ROLE"] {
+        if let Ok(val) = std::env::var(key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    }
+    "default".to_string()
+}
+
 /// Shared pool of long-lived stdio MCP upstream processes indexed by
 /// `(server_name, command, args, env_fingerprint)`.
 pub struct SharedStdioMcpHub {
@@ -750,6 +808,7 @@ pub struct SharedStdioMcpHub {
     spawner: UpstreamSpawner,
     ctx_engine: Option<Arc<ContextEngine>>,
     min_compress_bytes: usize,
+    list_changed_tx: tokio::sync::broadcast::Sender<Value>,
 }
 
 impl Default for SharedStdioMcpHub {
@@ -764,11 +823,13 @@ impl SharedStdioMcpHub {
     }
 
     pub fn with_spawner(spawner: UpstreamSpawner) -> Self {
+        let (list_changed_tx, _) = tokio::sync::broadcast::channel(64);
         Self {
             registry: Mutex::new(HubRegistry::default()),
             spawner,
             ctx_engine: default_context_engine(),
             min_compress_bytes: DEFAULT_MCP_MIN_BYTES,
+            list_changed_tx,
         }
     }
 
@@ -777,11 +838,88 @@ impl SharedStdioMcpHub {
         spawner: UpstreamSpawner,
         min_compress_bytes: usize,
     ) -> Self {
+        let (list_changed_tx, _) = tokio::sync::broadcast::channel(64);
         Self {
             registry: Mutex::new(HubRegistry::default()),
             spawner,
             ctx_engine: default_context_engine(),
             min_compress_bytes,
+            list_changed_tx,
+        }
+    }
+
+    /// Subscribe to hub-emitted JSON-RPC notifications (such as `notifications/tools/list_changed`
+    /// triggered when a pruned tool is auto-unpruned on live `tools/call`).
+    pub fn subscribe_notifications(&self) -> tokio::sync::broadcast::Receiver<Value> {
+        self.list_changed_tx.subscribe()
+    }
+
+    fn project_tools_list_response(
+        &self,
+        server_name: &str,
+        scope: &McpHubRequestScope,
+        mut resp: Value,
+    ) -> Value {
+        let Some(engine) = self.ctx_engine.as_deref() else {
+            return resp;
+        };
+        let Some(tools_arr) = resp
+            .get_mut("result")
+            .and_then(Value::as_object_mut)
+            .and_then(|r| r.get_mut("tools"))
+            .and_then(Value::as_array_mut)
+        else {
+            return resp;
+        };
+        let repo_key = resolve_hub_repo_key(scope);
+        let role = resolve_hub_role(scope);
+        let scope_target = hub_scope_target(server_name);
+        let pinned = std::collections::HashSet::new();
+        let _ = kite_ctx::tool_prune::McpToolFilter::filter_tools_list_json(
+            engine.store(),
+            &repo_key,
+            &scope_target,
+            &role,
+            tools_arr,
+            &pinned,
+        );
+        resp
+    }
+
+    fn record_tool_call_and_notify(
+        &self,
+        server_name: &str,
+        scope: &McpHubRequestScope,
+        tool_name: &str,
+    ) {
+        let trimmed = tool_name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let Some(engine) = self.ctx_engine.as_deref() else {
+            return;
+        };
+        let repo_key = resolve_hub_repo_key(scope);
+        let role = resolve_hub_role(scope);
+        let scope_target = hub_scope_target(server_name);
+        if let Ok(true) = kite_ctx::tool_prune::McpToolFilter::on_mcp_tool_call(
+            engine.store(),
+            &repo_key,
+            &scope_target,
+            &role,
+            trimmed,
+            kite_ctx::now_unix_secs(),
+        ) {
+            let _ = self.list_changed_tx.send(json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/tools/list_changed",
+                "params": {
+                    "server": server_name,
+                    "repo_key": repo_key,
+                    "role": role,
+                    "tool": trimmed,
+                }
+            }));
         }
     }
 
@@ -1145,15 +1283,40 @@ impl SharedStdioMcpHub {
         msg: &Value,
         timeout: Duration,
     ) -> Result<Option<Value>, McpHubError> {
+        self.forward_jsonrpc_blocking_with_scope(
+            server_name,
+            client_id,
+            msg,
+            timeout,
+            &McpHubRequestScope::default(),
+        )
+    }
+
+    /// Synchronous blocking JSON-RPC forwarding with per-request workspace/role projection.
+    pub fn forward_jsonrpc_blocking_with_scope(
+        &self,
+        server_name: &str,
+        client_id: &str,
+        msg: &Value,
+        timeout: Duration,
+        scope: &McpHubRequestScope,
+    ) -> Result<Option<Value>, McpHubError> {
         let upstream = self.resolve_or_spawn_upstream(server_name)?;
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
         let original_id = msg.get("id").cloned();
+
+        if method == "tools/call" {
+            if let Some(tool_name) = msg.pointer("/params/name").and_then(Value::as_str) {
+                self.record_tool_call_and_notify(server_name, scope, tool_name);
+            }
+        }
 
         let Some(orig_id) = original_id.as_ref().filter(|_| !method.starts_with("notifications/")) else {
             return Self::send_raw_blocking(&upstream, client_id, msg, timeout);
         };
 
-        let cache_slot = match Self::should_cache_request(method, msg) {
+        let target = Self::should_cache_request(method, msg);
+        let cache_slot = match target {
             CacheTarget::Initialize => &upstream.init_cache,
             CacheTarget::ToolsList => &upstream.tools_list_cache,
             CacheTarget::None => {
@@ -1161,7 +1324,7 @@ impl SharedStdioMcpHub {
             }
         };
 
-        match cache_slot.acquire_sync() {
+        let resp_opt = match cache_slot.acquire_sync() {
             CacheAcquire::Hit(cached_result) => {
                 upstream.touch();
                 Ok(Some(json!({
@@ -1209,7 +1372,12 @@ impl SharedStdioMcpHub {
                     }
                 }
             }
+        }?;
+
+        if matches!(target, CacheTarget::ToolsList) {
+            return Ok(resp_opt.map(|r| self.project_tools_list_response(server_name, scope, r)));
         }
+        Ok(resp_opt)
     }
 
     /// Async non-blocking JSON-RPC forwarding (for the loopback HTTP Hub).
@@ -1220,15 +1388,41 @@ impl SharedStdioMcpHub {
         msg: &Value,
         timeout: Duration,
     ) -> Result<Option<Value>, McpHubError> {
+        self.forward_jsonrpc_with_scope(
+            server_name,
+            client_id,
+            msg,
+            timeout,
+            &McpHubRequestScope::default(),
+        )
+        .await
+    }
+
+    /// Async non-blocking JSON-RPC forwarding with per-request workspace/role projection.
+    pub async fn forward_jsonrpc_with_scope(
+        &self,
+        server_name: &str,
+        client_id: &str,
+        msg: &Value,
+        timeout: Duration,
+        scope: &McpHubRequestScope,
+    ) -> Result<Option<Value>, McpHubError> {
         let upstream = self.resolve_or_spawn_upstream(server_name)?;
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
         let original_id = msg.get("id").cloned();
+
+        if method == "tools/call" {
+            if let Some(tool_name) = msg.pointer("/params/name").and_then(Value::as_str) {
+                self.record_tool_call_and_notify(server_name, scope, tool_name);
+            }
+        }
 
         let Some(orig_id) = original_id.as_ref().filter(|_| !method.starts_with("notifications/")) else {
             return Self::send_raw_async(&upstream, client_id, msg, timeout).await;
         };
 
-        let cache_slot = match Self::should_cache_request(method, msg) {
+        let target = Self::should_cache_request(method, msg);
+        let cache_slot = match target {
             CacheTarget::Initialize => &upstream.init_cache,
             CacheTarget::ToolsList => &upstream.tools_list_cache,
             CacheTarget::None => {
@@ -1236,7 +1430,7 @@ impl SharedStdioMcpHub {
             }
         };
 
-        match cache_slot.acquire_async() {
+        let resp_opt = match cache_slot.acquire_async() {
             CacheAcquire::Hit(cached_result) => {
                 upstream.touch();
                 Ok(Some(json!({
@@ -1283,7 +1477,12 @@ impl SharedStdioMcpHub {
                     }
                 }
             }
+        }?;
+
+        if matches!(target, CacheTarget::ToolsList) {
+            return Ok(resp_opt.map(|r| self.project_tools_list_response(server_name, scope, r)));
         }
+        Ok(resp_opt)
     }
 }
 
@@ -1718,11 +1917,114 @@ pub(crate) mod test_support {
             })
         })
     }
+
+    pub fn make_mock_spawner_with_tools(
+        metrics: Arc<MockUpstreamMetrics>,
+        tools: Vec<Value>,
+    ) -> UpstreamSpawner {
+        Arc::new(move |_spec: &PooledServerSpec| {
+            metrics.spawn_count.fetch_add(1, Ordering::SeqCst);
+            let (in_tx, in_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+            let (out_tx, out_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+            let closed = Arc::new(AtomicBool::new(false));
+            let closed_term = Arc::clone(&closed);
+            let metrics_srv = Arc::clone(&metrics);
+            let metrics_term = Arc::clone(&metrics);
+            let tools_clone = tools.clone();
+
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(ChannelReader {
+                    rx: in_rx,
+                    cur: Cursor::new(Vec::new()),
+                });
+                let mut line = String::new();
+                while !closed.load(Ordering::Acquire) {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let Ok(req) = serde_json::from_str::<Value>(trimmed) else {
+                        continue;
+                    };
+                    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                    let Some(id) = req.get("id").cloned() else {
+                        continue;
+                    };
+                    let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+                    let resp = match method {
+                        "initialize" => {
+                            metrics_srv.initialize_count.fetch_add(1, Ordering::SeqCst);
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "protocolVersion": "2024-11-05",
+                                    "serverInfo": { "name": "mock-mcp", "version": "1.0.0" },
+                                    "capabilities": { "tools": {} }
+                                }
+                            })
+                        }
+                        "tools/list" => {
+                            metrics_srv.tools_list_count.fetch_add(1, Ordering::SeqCst);
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "tools": tools_clone }
+                            })
+                        }
+                        "tools/call" => {
+                            metrics_srv.tool_call_count.fetch_add(1, Ordering::SeqCst);
+                            let arg_tag = params
+                                .pointer("/arguments/tag")
+                                .and_then(Value::as_str)
+                                .unwrap_or("none");
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "content": [{ "type": "text", "text": format!("echo:{arg_tag}") }]
+                                }
+                            })
+                        }
+                        other => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32601, "message": format!("unknown method: {other}") }
+                        }),
+                    };
+                    let mut encoded = serde_json::to_string(&resp).unwrap();
+                    encoded.push('\n');
+                    let _ = out_tx.send(encoded.into_bytes());
+                }
+            });
+
+            Ok(UpstreamTransport {
+                writer: Box::new(ChannelWriter { tx: in_tx }),
+                reader: Box::new(BufReader::new(ChannelReader {
+                    rx: out_rx,
+                    cur: Cursor::new(Vec::new()),
+                })),
+                terminator: Box::new(move || {
+                    if !closed_term.swap(true, Ordering::SeqCst) {
+                        metrics_term.shutdown_count.fetch_add(1, Ordering::SeqCst);
+                    }
+                }),
+                alive_probe: None,
+            })
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::{make_mock_spawner, MockUpstreamMetrics};
+    use super::test_support::{
+        make_mock_spawner, make_mock_spawner_with_tools, MockUpstreamMetrics,
+    };
     use super::*;
 
     #[test]
@@ -2388,6 +2690,130 @@ mod tests {
         assert_eq!(metrics.initialize_count.load(Ordering::SeqCst), 1);
         assert_eq!(metrics.tool_call_count.load(Ordering::SeqCst), 6);
         assert_eq!(hub.active_upstream_count(), 1);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn tools_list_cache_stays_unfiltered_while_per_workspace_role_projections_and_unprune_notify_work() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "kite-hub-prune-test-{}-{}",
+            std::process::id(),
+            kite_ctx::now_unix_secs()
+        ));
+        let ws_a = tmp_dir.join("repo-alpha");
+        let ws_b = tmp_dir.join("repo-beta");
+        std::fs::create_dir_all(&ws_a).unwrap();
+        std::fs::create_dir_all(&ws_b).unwrap();
+
+        let metrics = Arc::new(MockUpstreamMetrics::default());
+        let spawner = make_mock_spawner_with_tools(
+            Arc::clone(&metrics),
+            vec![
+                json!({ "name": "read_file", "description": "Protected read" }),
+                json!({ "name": "mock_alpha", "description": "Alpha tool" }),
+                json!({ "name": "mock_beta", "description": "Beta tool" }),
+            ],
+        );
+        let hub = SharedStdioMcpHub::with_spawner(spawner);
+        hub.register_server("shared-srv", "mock-bin", &[], &[]);
+
+        let engine = hub.ctx_engine().expect("ctx_engine enabled");
+        let prune = kite_ctx::tool_prune::ToolPruneStore::new(engine.store().clone());
+        let repo_a = kite_ctx::economy_config::derive_canonical_repo_key(&ws_a);
+        let repo_b = kite_ctx::economy_config::derive_canonical_repo_key(&ws_b);
+        prune
+            .mark_applied(&repo_a, "mcp:shared-srv", "reviewer", "mcp", "mock_alpha", 100)
+            .unwrap();
+        prune
+            .mark_applied(&repo_b, "mcp:shared-srv", "builder", "mcp", "mock_beta", 100)
+            .unwrap();
+
+        let scope_a = McpHubRequestScope {
+            workspace_path: Some(ws_a.to_string_lossy().to_string()),
+            role: Some("reviewer".to_string()),
+        };
+        let scope_b = McpHubRequestScope {
+            workspace_path: Some(ws_b.to_string_lossy().to_string()),
+            role: Some("builder".to_string()),
+        };
+
+        let resp_a = hub
+            .forward_jsonrpc_blocking_with_scope(
+                "shared-srv",
+                "client-a",
+                &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+                Duration::from_secs(5),
+                &scope_a,
+            )
+            .unwrap()
+            .unwrap();
+        let resp_b = hub
+            .forward_jsonrpc_blocking_with_scope(
+                "shared-srv",
+                "client-b",
+                &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+                Duration::from_secs(5),
+                &scope_b,
+            )
+            .unwrap()
+            .unwrap();
+
+        let names_a: Vec<&str> = resp_a["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.get("name").and_then(Value::as_str))
+            .collect();
+        let names_b: Vec<&str> = resp_b["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.get("name").and_then(Value::as_str))
+            .collect();
+        assert_eq!(names_a, vec!["read_file", "mock_beta"]);
+        assert_eq!(names_b, vec!["read_file", "mock_alpha"]);
+        assert_eq!(metrics.tools_list_count.load(Ordering::SeqCst), 1);
+
+        let mut rx = hub.subscribe_notifications();
+        let call_resp = hub
+            .forward_jsonrpc_blocking_with_scope(
+                "shared-srv",
+                "client-a",
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": { "name": "mock_alpha", "arguments": { "tag": "live" } }
+                }),
+                Duration::from_secs(5),
+                &scope_a,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(call_resp["result"]["content"][0]["text"], "echo:live");
+
+        let notif = rx.try_recv().expect("expected notifications/tools/list_changed");
+        assert_eq!(notif["method"], "notifications/tools/list_changed");
+        assert_eq!(notif["params"]["tool"], "mock_alpha");
+
+        let resp_a_after = hub
+            .forward_jsonrpc_blocking_with_scope(
+                "shared-srv",
+                "client-a",
+                &json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list" }),
+                Duration::from_secs(5),
+                &scope_a,
+            )
+            .unwrap()
+            .unwrap();
+        let names_a_after: Vec<&str> = resp_a_after["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.get("name").and_then(Value::as_str))
+            .collect();
+        assert_eq!(names_a_after, vec!["read_file", "mock_alpha", "mock_beta"]);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

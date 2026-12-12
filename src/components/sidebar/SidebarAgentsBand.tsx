@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronRight, Compass, MessagesSquare } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import type { AgentProfile } from '../../types';
 import {
   setSidebarAgentHidden,
@@ -210,18 +210,17 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
   searchQuery = '',
   activeAgentNav = null,
   onOpenNeedsYou,
-  onOpenRooms,
-  onOpenCampaigns,
-  campaignsReadyCount = 0,
+  onOpenRooms: _onOpenRooms,
+  onOpenCampaigns: _onOpenCampaigns,
+  campaignsReadyCount: _campaignsReadyCount = 0,
   onOpenAgentsHub,
-  groupRooms,
-  selectedGroupId = null,
-  onSelectGroupRoom,
-  onNewGroupRoom,
+  groupRooms: _groupRooms,
+  selectedGroupId: _selectedGroupId = null,
+  onSelectGroupRoom: _onSelectGroupRoom,
+  onNewGroupRoom: _onNewGroupRoom,
 }) => {
   const [bandExpanded, setBandExpanded] = useState(true);
   const [listExpanded, setListExpanded] = useState(false);
-  const [roomsExpanded, setRoomsExpanded] = useState(true);
   const { t, locale } = useMessages(sidebarNavigationMessages);
   const { visibilityMode, hiddenSet } = useSidebarAgentPrefs();
 
@@ -271,7 +270,6 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
     ],
   );
 
-  const rooms = groupRooms ?? [];
   const totalNeedsYou = useMemo(() => {
     let total = 0;
     for (const agent of allAgents) {
@@ -292,8 +290,6 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
     Boolean(onOpenAgentsHub) &&
     visibleAgents.length > 0 &&
     (hiddenByUserCount > 0 || (visibilityMode === 'pinned-only' && unpinnedOmittedCount > 0));
-  const showRoomsSublist =
-    !normalizedQuery && (rooms.length > 0 || activeAgentNav === 'rooms');
 
   const handleInstallEngine = (engine: string) => {
     void startAgentEngineInstall(engine, shownAvailability, onInstallAgent, onUpdateAvailability);
@@ -376,38 +372,6 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
               onClick={() => onOpenAgentsHub('agents')}
             >
               <SlidersHorizontalIcon size={15} />
-            </button>
-          )}
-          {onOpenCampaigns && (
-            <button
-              type="button"
-              className={`sidebar-agents-band__icon-btn${
-                activeAgentNav === 'campaigns' ? ' sidebar-agents-band__icon-btn--active' : ''
-              }`}
-              aria-label={t('evolutionCampaigns')}
-              title={t('evolutionCampaigns')}
-              onClick={onOpenCampaigns}
-            >
-              <Compass size={15} aria-hidden="true" />
-              {campaignsReadyCount > 0 && (
-                <span className="sidebar-agents-band__mini-count">{campaignsReadyCount}</span>
-              )}
-            </button>
-          )}
-          {onOpenRooms && (
-            <button
-              type="button"
-              className={`sidebar-agents-band__icon-btn${
-                activeAgentNav === 'rooms' ? ' sidebar-agents-band__icon-btn--active' : ''
-              }`}
-              aria-label={t('groupRooms')}
-              title={t('groupRooms')}
-              onClick={onOpenRooms}
-            >
-              <MessagesSquare size={15} aria-hidden="true" />
-              {rooms.length > 0 && (
-                <span className="sidebar-agents-band__mini-count">{rooms.length}</span>
-              )}
             </button>
           )}
           <button
@@ -606,82 +570,6 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
                   : t('manageAgentsHiddenPlural', { count: hiddenByUserCount })
                 : t('allAgentsCount', { count: allAgents.length })}
             </button>
-          )}
-
-          {showRoomsSublist && (
-            <div className="sidebar-agents-band__rooms" aria-label={t('groupRooms')}>
-              <div className="sidebar-agents-band__rooms-header">
-                <button
-                  type="button"
-                  className="sidebar-roster__groups-toggle"
-                  aria-expanded={roomsExpanded}
-                  onClick={() => setRoomsExpanded((prev) => !prev)}
-                >
-                  <ChevronRight
-                    size={10}
-                    aria-hidden="true"
-                    className={`sidebar-agents-band__chevron${
-                      roomsExpanded ? ' sidebar-agents-band__chevron--open' : ''
-                    }`}
-                  />
-                  <span>{t('groupRooms')}</span>
-                  <span className="sidebar-agents-band__count">{rooms.length}</span>
-                </button>
-                {onNewGroupRoom && (
-                  <button
-                    type="button"
-                    className="sidebar-roster__group-new"
-                    aria-label={t('newGroupRoomAria')}
-                    title={t('newGroupRoomTitle')}
-                    onClick={onNewGroupRoom}
-                  >
-                    <span>{t('plusNew')}</span>
-                  </button>
-                )}
-              </div>
-
-              {roomsExpanded && (
-                <div className="sidebar-roster__group-list">
-                  {rooms.length === 0 ? (
-                    <p className="sidebar-roster__groups-empty">{t('noGroupRoomsYet')}</p>
-                  ) : (
-                    rooms.map((room) => {
-                      const isRoomSelected =
-                        activeAgentNav === 'rooms' && selectedGroupId === room.id;
-                      const memberCount = room.memberAgentIds.length;
-                      return (
-                        <button
-                          key={room.id}
-                          type="button"
-                          aria-current={isRoomSelected ? 'page' : undefined}
-                          className={`sidebar-roster__room-row${
-                            isRoomSelected ? ' sidebar-roster__room-row--selected' : ''
-                          }`}
-                          onClick={() => onSelectGroupRoom?.(room.id)}
-                        >
-                          <MessagesSquare
-                            size={13}
-                            aria-hidden="true"
-                            className="sidebar-roster__room-icon"
-                          />
-                          <span className="sidebar-roster__room-name">{room.name}</span>
-                          <span
-                            className="sidebar-roster__room-members"
-                            title={
-                              memberCount === 1
-                                ? t('memberSingular', { count: memberCount })
-                                : t('memberPlural', { count: memberCount })
-                            }
-                          >
-                            {memberCount}
-                          </span>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-              )}
-            </div>
           )}
         </>
       )}

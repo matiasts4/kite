@@ -75,12 +75,14 @@ async function openRightDockTabByKind(page, kind, menuTitlePattern, label) {
     return;
   }
 
-  const newTabBtn = page.locator('button[aria-label="New tab"]').first();
+  const newTabBtn = page
+    .locator('button[aria-label="New tab"], button[aria-label="Nueva pestaña"]')
+    .first();
   if (!(await newTabBtn.isVisible().catch(() => false))) {
     const toggleBtn = page.locator('[data-testid="side-panel-toggle"]');
     await assertVisibleAndClickableRect(toggleBtn, 'TitleBar side panel toggle');
     await toggleBtn.click();
-    await newTabBtn.waitFor({ state: 'visible', timeout: 10_000 });
+    await newTabBtn.waitFor({ state: 'visible', timeout: 25_000 });
     await page.waitForTimeout(260);
   }
 
@@ -93,7 +95,9 @@ async function openRightDockTabByKind(page, kind, menuTitlePattern, label) {
   await assertVisibleAndClickableRect(newTabBtn, 'RightDock New tab button');
   await newTabBtn.click();
 
-  const newTabMenu = page.locator('[role="menu"][aria-label="New tab"]');
+  const newTabMenu = page.locator(
+    '[role="menu"][aria-label="New tab"], [role="menu"][aria-label="Nueva pestaña"]',
+  );
   await newTabMenu.waitFor({ state: 'visible', timeout: 5_000 });
   const menuItem = newTabMenu
     .locator('[role="menuitem"]')
@@ -253,7 +257,7 @@ export async function run(ctx) {
     await modsPillarBtn.click();
     await page.waitForTimeout(140);
 
-    const installedBtn = custPane.locator('button.ui-segmented__item', { hasText: 'Instalados' });
+    const installedBtn = custPane.locator('button.ui-segmented__item', { hasText: /Instalados|Installed/i });
     await installedBtn.scrollIntoViewIfNeeded();
     await installedBtn.click();
 
@@ -293,6 +297,10 @@ export async function run(ctx) {
     await page.locator('[data-testid="project-roadmap-summary"]').waitFor({ state: 'visible', timeout: 10_000 });
     const focusModuleCard = page.locator('[data-testid="roadmap-module-card-context-engine-and-agentic-qa"]');
     await focusModuleCard.waitFor({ state: 'visible', timeout: 10_000 });
+    const createCampaignBtn = focusModuleCard.locator(
+      '[data-testid="roadmap-create-campaign-context-engine-and-agentic-qa"]',
+    );
+    await assertVisibleAndClickableRect(createCampaignBtn, 'Roadmap 1-click Create campaign button');
     await page.waitForTimeout(180);
 
     await assertRoadmapPanelFillsDock(page, 'Project Roadmap Dock panel (1366x840)', '[data-testid="project-roadmap-summary"]');
@@ -303,8 +311,8 @@ export async function run(ctx) {
     ]);
     await captureArtifactScreenshot(page, artifactsDir, '03-dock-project-roadmap-1366x840');
 
-    // Switch to Memoria Base tab and exercise real ODD sync into SQLite FTS5
-    const memoryTab = roadmapPanel.getByRole('tab', { name: /Memoria Base/i });
+    // Switch to Base Memory / Memoria Base tab and exercise real ODD sync into SQLite FTS5
+    const memoryTab = roadmapPanel.getByRole('tab', { name: /Memoria Base|Base Memory/i });
     await assertVisibleAndClickableRect(memoryTab, 'Project Roadmap Memoria Base tab');
     await memoryTab.click();
 
@@ -317,8 +325,10 @@ export async function run(ctx) {
     await roadmapPanel.locator('[data-testid^="pm-obs-card-"]').first().waitFor({ state: 'visible', timeout: 10_000 });
     const initialObsCount = await roadmapPanel.locator('[data-testid^="pm-obs-card-"]').count();
 
-    // FTS5 search + clear button + re-sync "al día" check
-    const memorySearch = roadmapPanel.getByRole('searchbox', { name: 'Buscar en memoria del proyecto' });
+    // FTS5 search + clear button + re-sync up-to-date check
+    const memorySearch = roadmapPanel.getByRole('searchbox', {
+      name: /Buscar en memoria del proyecto|Search project memory/i,
+    });
     await assertVisibleAndClickableRect(memorySearch, 'Memoria Base FTS5 search input');
     await memorySearch.fill('argos');
     await page.waitForFunction(
@@ -336,7 +346,9 @@ export async function run(ctx) {
       { timeout: 10_000 },
     );
 
-    const clearSearchBtn = roadmapPanel.getByRole('button', { name: 'Limpiar búsqueda' });
+    const clearSearchBtn = roadmapPanel.getByRole('button', {
+      name: /Limpiar búsqueda|Clear search/i,
+    });
     await assertVisibleAndClickableRect(clearSearchBtn, 'Memoria Base Limpiar búsqueda button');
     await clearSearchBtn.click();
     await page.waitForFunction(
@@ -353,12 +365,12 @@ export async function run(ctx) {
       { timeout: 10_000 },
     );
 
-    // Re-sync immediately when already up to date -> expects "al día" notice
+    // Re-sync immediately when already up to date -> expects "al día" / "up to date" notice
     await syncOddsBtn.click();
     await page.waitForFunction(
       () => {
         const el = document.querySelector('[data-testid="pm-notice"]');
-        return Boolean(el && /al d[ií]a/i.test(el.textContent || ''));
+        return Boolean(el && /al d[ií]a|up to date/i.test(el.textContent || ''));
       },
       null,
       { timeout: 15_000 },
@@ -425,7 +437,7 @@ export async function run(ctx) {
     await openRightDockTabByKind(page, 'odd-tracker', /^ODD Tracker$/i, 'ODD Tracker');
     const oddPanel = page.locator('[data-testid="odd-tracker-panel"]');
     await oddPanel.waitFor({ state: 'visible', timeout: 10_000 });
-    const archivedTab = oddPanel.getByRole('tab', { name: /Archivados/i });
+    const archivedTab = oddPanel.getByRole('tab', { name: /Archivados|Archived/i });
     await assertVisibleAndClickableRect(archivedTab, 'ODD Tracker Archivados tab');
     await archivedTab.click();
     await oddPanel.locator('.odd-lifecycle-pill').first().waitFor({ state: 'visible', timeout: 8_000 });

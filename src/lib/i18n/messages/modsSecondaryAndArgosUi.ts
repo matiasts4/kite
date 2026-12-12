@@ -203,6 +203,8 @@ export const modsSecondaryAndArgosUiMessages = defineMessages({
     argosBarEndAria: 'End voice session',
     argosBarEndBtn: 'End',
     argosBarCloseFeedbackAria: 'Close response',
+    argosBarCloseAria: 'Close Argos Companion bar',
+    argosBarCloseTitle: 'Close (Esc)',
 
     // ArgosOrb
     argosOrbAriaLabel: 'Argos voice assistant ({state})',
@@ -238,6 +240,8 @@ export const modsSecondaryAndArgosUiMessages = defineMessages({
     argosStripAccessiblePlaceholder: 'e.g. open 2 terminals with grok and run tests',
     argosStripAccessibleAria: 'Text command for Argos',
     argosStripAccessibleSendAria: 'Send accessible command',
+    argosStripMaterializeTitle: 'Open Argos conversation as a Thread',
+    argosStripMaterializeAria: 'Open Argos conversation as a Thread',
 
     // AgentAvatar
     avatarClickToPoke: 'Click to poke',
@@ -580,6 +584,8 @@ export const modsSecondaryAndArgosUiMessages = defineMessages({
     argosBarEndAria: 'Finalizar sesión de voz',
     argosBarEndBtn: 'Finalizar',
     argosBarCloseFeedbackAria: 'Cerrar respuesta',
+    argosBarCloseAria: 'Cerrar barra de Argos Companion',
+    argosBarCloseTitle: 'Cerrar (Esc)',
 
     // ArgosOrb
     argosOrbAriaLabel: 'Asistente de voz Argos ({state})',
@@ -615,6 +621,8 @@ export const modsSecondaryAndArgosUiMessages = defineMessages({
     argosStripAccessiblePlaceholder: 'Ej: abre 2 terminales con grok y ejecuta los test',
     argosStripAccessibleAria: 'Comando de texto para Argos',
     argosStripAccessibleSendAria: 'Enviar comando accesible',
+    argosStripMaterializeTitle: 'Abrir conversación de Argos en un hilo',
+    argosStripMaterializeAria: 'Abrir conversación de Argos en un hilo',
 
     // AgentAvatar
     avatarClickToPoke: 'Haz clic para interactuar',

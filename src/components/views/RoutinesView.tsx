@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import type { AgentProfile } from '../../types';
+import type { AgentProfile, Workspace } from '../../types';
 import { translate, useMessages, type AppLocale } from '../../lib/i18n';
 import { routinesPluginsNotificationsMessages } from '../../lib/i18n/messages/routinesPluginsNotifications';
 import type {
@@ -38,6 +38,7 @@ import './notifications.css';
 
 export interface RoutinesViewProps {
   workspaceId?: string | null;
+  workspaces?: Workspace[];
   onBack?: () => void;
   onOpenThread?: (agentId: string, threadId: string) => void;
   onOpenLastRun?: (agentId: string, threadId: string) => void;
@@ -216,6 +217,7 @@ function normalizeRoutineTriggerFilter(routine: RoutineItem): 'schedule' | 'webh
 
 export const RoutinesView: React.FC<RoutinesViewProps> = ({
   workspaceId = null,
+  workspaces = [],
   onBack,
   onOpenThread,
   onOpenLastRun,
@@ -298,6 +300,14 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
 
   useEffect(() => {
     loadData();
+  }, [loadData]);
+
+  useEffect(() => {
+    const onRoutinesChanged = () => {
+      void loadData();
+    };
+    window.addEventListener('kite:routines-changed', onRoutinesChanged);
+    return () => window.removeEventListener('kite:routines-changed', onRoutinesChanged);
   }, [loadData]);
 
   useEffect(() => {
@@ -444,6 +454,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
     name: string;
     prompt: string;
     agentId: string;
+    workspaceId?: string | null;
     cadence: RoutineCadence;
     triggerType: RoutineTriggerType;
     permissionMode?: RoutinePermissionMode;
@@ -505,7 +516,10 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
               prompt: draft.prompt,
               cadence: draft.cadence,
               triggerType: draft.triggerType,
-              workspaceId: editingRoutine.workspaceId ?? workspaceId ?? null,
+              workspaceId:
+                draft.workspaceId !== undefined
+                  ? draft.workspaceId
+                  : (editingRoutine.workspaceId ?? workspaceId ?? null),
               permissionMode: effectivePermission,
               maxRetries: draft.maxRetries ?? 0,
               outputActions: draft.outputActions ?? [],
@@ -534,7 +548,8 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
               prompt: draft.prompt,
               cadence: draft.cadence,
               triggerType: draft.triggerType,
-              workspaceId: workspaceId ?? null,
+              workspaceId:
+                draft.workspaceId !== undefined ? draft.workspaceId : (workspaceId ?? null),
               permissionMode: effectivePermission,
               maxRetries: draft.maxRetries ?? 0,
               outputActions: draft.outputActions ?? [],
@@ -1028,6 +1043,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                     key={routine.id}
                     routine={effectiveRoutine}
                     agent={agent}
+                    workspaces={workspaces}
                     busy={busy}
                     readOnly={readOnly}
                     isRunning={isRunning}
@@ -1071,6 +1087,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
         editingRoutine={editingRoutine}
         agents={agents}
         workspaceId={workspaceId}
+        workspaces={workspaces}
         initialPresetId={editorInitialPresetId}
         busy={busy}
       />

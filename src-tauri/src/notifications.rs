@@ -391,6 +391,9 @@ fn resolve_windows_toast_icon_uri() -> Option<String> {
 }
 
 pub fn init_os_notifications() {
+    if crate::window::is_background_window_mode() {
+        return;
+    }
     static OS_NOTIF_INIT: OnceLock<()> = OnceLock::new();
     OS_NOTIF_INIT.get_or_init(|| {
         #[cfg(all(windows, not(test)))]
@@ -474,6 +477,9 @@ pub fn send_os_notification(
 ) -> Result<(), String> {
     if title.trim().is_empty() && body.trim().is_empty() {
         return Err("Notification title and body cannot both be empty.".to_string());
+    }
+    if crate::window::is_background_window_mode() {
+        return Ok(());
     }
 
     #[cfg(all(windows, not(test)))]

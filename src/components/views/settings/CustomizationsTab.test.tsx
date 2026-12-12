@@ -573,4 +573,40 @@ describe('CustomizationsTab UI overhaul', () => {
 
     expect(screen.getByRole('heading', { name: /^Dark theme packs$/i })).toBeInTheDocument();
   });
+
+  it('persists PixelFX budget selection (Balanced / Eco / Off) and updates live preview figure', async () => {
+    const user = userEvent.setup();
+    window.localStorage.removeItem('kite:pixelfx-budget');
+
+    render(
+      <CustomizationsTab
+        mode="dark"
+        appearanceMode="dark"
+        palette="kite-dark"
+        customizations={DEFAULT_THEME_CUSTOMIZATIONS}
+        onToggleMode={vi.fn()}
+        onSelectTheme={vi.fn()}
+        onUpdateCustomizations={vi.fn()}
+        onResetThemeOverrides={vi.fn()}
+        onResetAllCustomizations={vi.fn()}
+      />
+    );
+
+    const balancedBtn = screen.getByTestId('customizations-pixelfx-budget-balanced');
+    const ecoBtn = screen.getByTestId('customizations-pixelfx-budget-eco');
+    const offBtn = screen.getByTestId('customizations-pixelfx-budget-off');
+
+    expect(balancedBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(ecoBtn).toHaveAttribute('aria-pressed', 'false');
+
+    await user.click(ecoBtn);
+    expect(ecoBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(window.localStorage.getItem('kite:pixelfx-budget')).toBe('eco');
+
+    await user.click(offBtn);
+    expect(offBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(window.localStorage.getItem('kite:pixelfx-budget')).toBe('off');
+
+    window.localStorage.removeItem('kite:pixelfx-budget');
+  });
 });

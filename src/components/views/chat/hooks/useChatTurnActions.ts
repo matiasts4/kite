@@ -13,6 +13,7 @@ import type { PlanActionPayload } from '../ChatPlanPanel';
 import type { ApprovalDecision } from '../ChatApprovalCard';
 import { expandCitations } from '../citationChip';
 import { expandMentions, mentionSpans } from '../mentionChip';
+import { expandBrowserContext } from '../browserContextChip';
 import { expandCrossProviderSwarmPrompt } from '../threadInteraction';
 import { pollTurnUpdates } from '../turnPolling';
 import { readThreadSendBinding } from './useChatConnectionBindings';
@@ -31,7 +32,7 @@ export function buildOptimisticUserTurnPayload(
   attachments: ChatAttachment[],
   userItemId?: string
 ): { expandedPrompt: string; promptText: string; userItem: ChatItem } {
-  const expandedPrompt = expandMentions(expandCitations(rawPrompt));
+  const expandedPrompt = expandBrowserContext(expandMentions(expandCitations(rawPrompt)));
   const agentMentions = mentionSpans(rawPrompt).filter((span) => span.mention.kind === 'agent');
   const uniqueAgentMentions = Array.from(
     new Map(agentMentions.map((span) => [span.mention.id, span.mention])).values()

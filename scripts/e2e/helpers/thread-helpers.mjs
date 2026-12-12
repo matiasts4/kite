@@ -160,16 +160,32 @@ export async function switchToSidebarThread(page, threadTitle) {
  * @param {import('playwright-core').Page} page
  */
 export async function openSubagentsRightDockTab(page) {
+  const inspectorView = page.locator('[data-testid="subagent-inspector-view"]');
+  const inspectorLoading = page.locator('[data-testid="subagent-inspector-loading"]');
+  const waitForInspectorSettled = async () => {
+    await inspectorView.waitFor({ state: 'visible', timeout: 10_000 });
+    await inspectorLoading.waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => {});
+    const allThreadsView = page.locator('[data-testid="all-threads-agents-view"]');
+    if (await allThreadsView.isVisible().catch(() => false)) {
+      await page
+        .locator('[data-testid="all-threads-agent-card"], [data-testid="all-threads-agents-empty"]')
+        .first()
+        .waitFor({ state: 'visible', timeout: 5_000 })
+        .catch(() => {});
+    }
+  };
+
   const tabSelect = page.locator('.side-panel-tab[data-kind="agents"] button.side-panel-tab__select');
   if (await tabSelect.isVisible().catch(() => false)) {
     await assertVisibleAndClickableRect(tabSelect, 'RightDock Agents tab');
     await tabSelect.click();
+    await waitForInspectorSettled();
     return;
   }
 
   const newTabBtn = page.locator('button[aria-label="New tab"]').first();
   if (!(await newTabBtn.isVisible().catch(() => false))) {
-    const toggleBtn = page.locator('[data-testid="side-panel-toggle"]').first();
+    const toggleBtn = page.locator('[data-testid="side-panel-toggle"]:visible').first();
     await assertVisibleAndClickableRect(toggleBtn, 'Side panel toggle');
     await toggleBtn.click();
     await newTabBtn.waitFor({ state: 'visible', timeout: 10_000 });
@@ -180,6 +196,7 @@ export async function openSubagentsRightDockTab(page) {
     await assertVisibleAndClickableRect(tabSelect, 'RightDock Agents tab');
     await tabSelect.click();
   }
+  await waitForInspectorSettled();
 }
 
 /**

@@ -3,7 +3,7 @@ import { ChevronRight } from 'lucide-react';
 import type { ChatItem, SwarmState } from '../../../types';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
 import { BrandLogo } from '../../ui/BrandLogo';
-import { PackCharacterAvatar } from '../../ui/PackCharacterAvatar';
+import { PackCharacterAvatar, usePackPixelPreset } from '../../ui/PackCharacterAvatar';
 import { SubagentRoleIcon } from '../../ui/SubagentRoleIcon';
 import { plainPreviewLine } from './SubagentActivityCard';
 import { prefersReducedMotion } from '../../../motion/contract';
@@ -36,6 +36,7 @@ export const SwarmActivityCard: React.FC<SwarmActivityCardProps> = ({
   enter = false,
 }) => {
   const { t } = useMessages(chatComposerToolsMessages);
+  const [pixelPreset] = usePackPixelPreset();
   const meta = item.swarmMeta;
   const isNative = swarmState?.engine === 'native' || meta?.engine === 'native';
   const swarmId = swarmState?.swarmId || meta?.swarmId || item.id;
@@ -137,6 +138,7 @@ export const SwarmActivityCard: React.FC<SwarmActivityCardProps> = ({
             isCoordinator
             state={isRunning ? 'working' : isFailed ? 'error' : 'waiting'}
             size="sm"
+            pixelPreset={pixelPreset}
             className="chat-swarm-card__alpha-avatar"
           />
         )}
@@ -182,15 +184,15 @@ export const SwarmActivityCard: React.FC<SwarmActivityCardProps> = ({
             <div className="chat-swarm-card__roster">
               {shownMembers.map((member) => (
                 <span key={member.name} className="chat-swarm-member-chip">
-                  <span className={`chat-swarm-dot chat-swarm-dot--${member.state || 'waiting'}`} aria-hidden="true" />
                   <PackCharacterAvatar
                     name={member.name}
                     role={member.role}
                     systemRole={member.systemRole}
                     state={member.state}
-                    size="xs"
+                    size="sm"
+                    pixelPreset={pixelPreset}
+                    showStateDot
                   />
-                  <SubagentRoleIcon role={member.role} name={member.name} size={11} />
                   <span>@{member.name}</span>
                   {member.provider ? <BrandLogo engine={member.provider} size={10} /> : null}
                 </span>

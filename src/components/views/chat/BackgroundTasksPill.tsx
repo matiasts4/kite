@@ -19,9 +19,7 @@ import {
   backgroundTasksMessages,
   type BackgroundTasksMessageKey,
 } from '../../../lib/i18n/messages/backgroundTasks';
-import { openSubagentInRightDock } from '../../../lib/subagentNav';
 import { isEphemeralDraftId } from '../../../lib/ephemeralDraft';
-import type { SubagentRun } from '../../../types';
 import {
   ChevronDownIcon,
   ChevronRightIcon,
@@ -31,7 +29,6 @@ import {
   StopIcon,
 } from './ChatIcons';
 import { LiveElapsedClock } from './LiveElapsedClock';
-import { dedupeSubagentRuns, isSuppressedNoiseRun } from './subagentRunHelpers';
 import {
   anchoredPopoverPositionStyle,
   getAnchoredPopoverCoords,
@@ -41,7 +38,6 @@ import { composerMenuStyle } from './composer/composerMenu';
 
 export interface BackgroundTasksPillProps {
   threadId: string | null | undefined;
-  subagentRuns?: SubagentRun[] | null;
   className?: string;
 }
 
@@ -56,92 +52,36 @@ interface BackgroundTasksUpdatedPayload {
 
 const POPOVER_WIDTH = 336;
 const POPOVER_HEIGHT = 272;
-const RECENT_SUBAGENT_WINDOW_MS = 10 * 60 * 1000;
 const EMPTY_SNAPSHOT: BackgroundTasksSnapshot = { tasks: [], activeCount: 0, waitingCount: 0 };
 
-const KIND_LABEL_KEY: Record<BackgroundTaskKind, BackgroundTasksMessageKey> = { thread: 'kindThread', subagent: 'kindSubagent', teammate: 'kindTeammate', process: 'kindProcess', terminal: 'kindTerminal' };
-const STATUS_LABEL_KEY: Record<BackgroundTaskStatus, BackgroundTasksMessageKey> = { running: 'statusRunning', waiting: 'statusWaiting', done: 'statusDone', error: 'statusError', stopped: 'statusStopped' };
-const STATUS_WEIGHT: Record<BackgroundTaskStatus, number> = { waiting: 0, running: 1, error: 2, stopped: 3, done: 4 };
+const KIND_LABEL_KEY: Record<BackgroundTaskKind, BackgroundTasksMessageKey> = {
+  thread: 'kindThread',
+  teammate: 'kindTeammate',
+  process: 'kindProcess',
+  terminal: 'kindTerminal',
+};
+const STATUS_LABEL_KEY: Record<BackgroundTaskStatus, BackgroundTasksMessageKey> = {
+  running: 'statusRunning',
+  waiting: 'statusWaiting',
+  done: 'statusDone',
+  error: 'statusError',
+  stopped: 'statusStopped',
+};
+const STATUS_WEIGHT: Record<BackgroundTaskStatus, number> = {
+  waiting: 0,
+  running: 1,
+  error: 2,
+  stopped: 3,
+  done: 4,
+};
 const isActiveStatus = (s: BackgroundTaskStatus) => s === 'running' || s === 'waiting';
 const isFinishedStatus = (s: BackgroundTaskStatus) => s === 'done' || s === 'error' || s === 'stopped';
 const shouldSkipThread = (id: string | null | undefined) => !id || id === 'draft' || isEphemeralDraftId(id);
-
-function mapSubagentStatus(raw?: string | null): BackgroundTaskStatus {
-  const s = (raw ?? '').trim().toLowerCase();
-  if (s === 'waiting' || s === 'needsinput' || s === 'blocked') return 'waiting';
-  if (s === 'failed' || s === 'error') return 'error';
-  if (s === 'killed' || s === 'cancelled' || s === 'canceled' || s === 'stopped') return 'stopped';
-  if (s === 'completed' || s === 'done' || s === 'ok') return 'done';
-  return 'running';
-}
-
-function taskMatchesRun(task: BackgroundTaskItem, run: SubagentRun): boolean {
-  return Boolean(
-    (run.childThreadId && task.targetId === run.childThreadId) ||
-      (task.subagentId && task.subagentId === run.subagentId) ||
-      task.id === run.subagentId ||
-      task.targetId === run.subagentId,
-  );
-}
-
-function mergeTasksWithSubagentRuns(
-  backendTasks: BackgroundTaskItem[],
-  subagentRuns: SubagentRun[] | null | undefined,
-  threadId: string,
-  dismissedIds: Set<string>,
-  nowMs: number,
-): BackgroundTaskItem[] {
-  const dedupedRuns = dedupeSubagentRuns(subagentRuns).filter(
-    (run, _idx, all) => !isSuppressedNoiseRun(run, all),
-  );
-  const merged = backendTasks.map((task) => {
-    const run = dedupedRuns.find((item) => taskMatchesRun(task, item));
-    if (!run || run.updatedAtUnixMs <= task.updatedAtUnixMs) return task;
-    return {
-      ...task,
-      status: mapSubagentStatus(run.status),
-      summary: task.summary || run.latestActivity || null,
-      updatedAtUnixMs: run.updatedAtUnixMs,
-      finishedAtUnixMs: task.finishedAtUnixMs ?? run.completedAtUnixMs ?? null,
-    };
-  });
-
-  for (const run of dedupedRuns) {
-    if (merged.some((task) => taskMatchesRun(task, run))) continue;
-    if (dismissedIds.has(run.subagentId) || (run.childThreadId && dismissedIds.has(run.childThreadId))) {
-      continue;
-    }
-    const status = mapSubagentStatus(run.status);
-    const recencyTs = run.completedAtUnixMs ?? run.updatedAtUnixMs ?? run.startedAtUnixMs ?? 0;
-    const recent = recencyTs > 0 && nowMs - recencyTs <= RECENT_SUBAGENT_WINDOW_MS;
-    if (!isActiveStatus(status) && !recent) continue;
-    merged.push({
-      id: run.subagentId,
-      ownerThreadId: threadId || run.parentThreadId,
-      targetKind: 'subagent',
-      targetId: run.childThreadId || run.subagentId,
-      title: (run.role || run.typeName || run.swarmMemberName || 'Subagent').trim(),
-      status,
-      outlive: false,
-      wakePolicy: 'on_each',
-      summary: run.latestActivity ?? null,
-      startedAtUnixMs: run.startedAtUnixMs,
-      updatedAtUnixMs: run.updatedAtUnixMs,
-      finishedAtUnixMs: run.completedAtUnixMs ?? null,
-      subagentId: run.subagentId,
-    });
-  }
-
-  return merged.sort((a, b) => {
-    const diff = STATUS_WEIGHT[a.status] - STATUS_WEIGHT[b.status];
-    return diff !== 0 ? diff : (b.updatedAtUnixMs || b.startedAtUnixMs) - (a.updatedAtUnixMs || a.startedAtUnixMs);
-  });
-}
+const normalizeThreadKey = (id: string | null | undefined) => (id ?? '').trim().replace(/^thread:/, '');
 
 /** Compact composer pill + upward popover listing active/recent background tasks. */
 export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
   threadId,
-  subagentRuns,
   className = '',
 }) => {
   const { t } = useMessages(backgroundTasksMessages);
@@ -150,9 +90,9 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
   const [coords, setCoords] = useState<PopoverCoords | null>(null);
   const [pendingById, setPendingById] = useState<Record<string, 'stopping' | 'unwatching'>>({});
   const [expandedOutputIds, setExpandedOutputIds] = useState<Record<string, boolean>>({});
-  const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => new Set());
   const [clearingFinished, setClearingFinished] = useState(false);
   const [stoppingAll, setStoppingAll] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -182,9 +122,9 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
     setCoords(null);
     setPendingById({});
     setExpandedOutputIds({});
-    setDismissedIds(new Set());
     setClearingFinished(false);
     setStoppingAll(false);
+    setActionError(null);
     setSnapshot(EMPTY_SNAPSHOT);
     if (!isSkipThread) void refreshTasks();
   }, [threadId, isSkipThread, refreshTasks]);
@@ -193,11 +133,12 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
     if (isSkipThread || !threadId) return;
     let cancelled = false;
     let unlistenTauri: (() => void) | null = null;
+    const normalizedCurrent = normalizeThreadKey(threadId);
 
     const handlePayload = (payload: BackgroundTasksUpdatedPayload | null | undefined) => {
       if (cancelled || !mountedRef.current) return;
-      const target = payload?.ownerThreadId ?? payload?.threadId;
-      if (target && target !== threadId) return;
+      const target = normalizeThreadKey(payload?.ownerThreadId ?? payload?.threadId);
+      if (target && target !== normalizedCurrent) return;
       if (payload?.snapshot && Array.isArray(payload.snapshot.tasks)) {
         setSnapshot(normalizeBackgroundTasksSnapshot(payload.snapshot));
         return;
@@ -236,20 +177,46 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
     };
   }, [threadId, isSkipThread, refreshTasks]);
 
-  const mergedTasks = useMemo(() => {
+  const visibleTasks = useMemo(() => {
     if (isSkipThread || !threadId) return [];
-    return mergeTasksWithSubagentRuns(snapshot.tasks, subagentRuns, threadId, dismissedIds, Date.now());
-  }, [isSkipThread, threadId, snapshot.tasks, subagentRuns, dismissedIds]);
+    return snapshot.tasks
+      .filter((task) => String((task as { targetKind?: string }).targetKind ?? '').toLowerCase() !== 'subagent')
+      .slice()
+      .sort((a, b) => {
+        const diff = STATUS_WEIGHT[a.status] - STATUS_WEIGHT[b.status];
+        return diff !== 0 ? diff : (b.updatedAtUnixMs || b.startedAtUnixMs) - (a.updatedAtUnixMs || a.startedAtUnixMs);
+      });
+  }, [isSkipThread, threadId, snapshot.tasks]);
 
-  const activeTasks = useMemo(() => mergedTasks.filter((t) => isActiveStatus(t.status)), [mergedTasks]);
-  const waitingCount = useMemo(() => mergedTasks.filter((t) => t.status === 'waiting').length, [mergedTasks]);
+  const activeTasks = useMemo(() => visibleTasks.filter((task) => isActiveStatus(task.status)), [visibleTasks]);
+  const waitingCount = useMemo(() => visibleTasks.filter((task) => task.status === 'waiting').length, [visibleTasks]);
+  const failedCount = useMemo(() => visibleTasks.filter((task) => task.status === 'error').length, [visibleTasks]);
   const activeCount = activeTasks.length;
-  const hasError = useMemo(() => mergedTasks.some((t) => t.status === 'error'), [mergedTasks]);
-  const hasFinishedTasks = useMemo(() => mergedTasks.some((t) => isFinishedStatus(t.status)), [mergedTasks]);
+  const hasError = failedCount > 0;
+  const hasFinishedTasks = useMemo(() => visibleTasks.some((task) => isFinishedStatus(task.status)), [visibleTasks]);
 
   useEffect(() => {
-    if (mergedTasks.length === 0 && open) setOpen(false);
-  }, [mergedTasks.length, open]);
+    if (visibleTasks.length === 0 && open) setOpen(false);
+  }, [visibleTasks.length, open]);
+
+  useEffect(() => {
+    if (!open) setActionError(null);
+  }, [open]);
+
+  const hasExpandedRunningPreview = useMemo(
+    () => open && visibleTasks.some((task) => Boolean(expandedOutputIds[task.id]) && task.status === 'running'),
+    [open, visibleTasks, expandedOutputIds],
+  );
+
+  useEffect(() => {
+    if (!hasExpandedRunningPreview || isSkipThread) return;
+    const timer = window.setInterval(() => {
+      void refreshTasks();
+    }, 2000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [hasExpandedRunningPreview, isSkipThread, refreshTasks]);
 
   const updatePosition = useCallback(() => {
     if (!triggerRef.current) return;
@@ -259,7 +226,7 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
   useLayoutEffect(() => {
     if (open) updatePosition();
     else setCoords(null);
-  }, [open, updatePosition, mergedTasks.length]);
+  }, [open, updatePosition, visibleTasks.length, actionError]);
 
   useEffect(() => {
     if (!open) return;
@@ -299,33 +266,40 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
   };
 
   const handleOpenTask = (task: BackgroundTaskItem) => {
-    if (task.targetKind === 'thread' || task.targetKind === 'teammate') {
+    if (task.targetKind === 'thread') {
       window.dispatchEvent(new CustomEvent('kite:select-thread', { detail: { threadId: task.targetId } }));
       setOpen(false);
-    } else if (task.targetKind === 'subagent') {
-      openSubagentInRightDock({
-        threadId: task.ownerThreadId,
-        subagentId: task.subagentId || task.targetId,
-        childThreadId: task.targetId,
-      });
+    } else if (task.targetKind === 'teammate') {
+      window.dispatchEvent(
+        new CustomEvent('kite:select-thread', {
+          detail: { threadId: task.targetId, preferAgentMode: true },
+        }),
+      );
       setOpen(false);
     }
   };
 
   const handleStopTask = async (task: BackgroundTaskItem) => {
     if (pendingById[task.id]) return;
+    setActionError(null);
     setPendingById((prev) => ({ ...prev, [task.id]: 'stopping' }));
     try {
-      const res = await stopBackgroundTask(task.id, task.ownerThreadId);
-      if (res.ok && mountedRef.current) {
-        setSnapshot((prev) => ({
-          ...prev,
-          tasks: prev.tasks.map((item) =>
-            item.id === task.id
-              ? { ...item, status: 'stopped', finishedAtUnixMs: item.finishedAtUnixMs ?? Date.now() }
-              : item,
-          ),
-        }));
+      const ownerId = task.ownerThreadId || threadId || undefined;
+      const res = await stopBackgroundTask(task.id, ownerId);
+      if (mountedRef.current) {
+        if (res.ok) {
+          setSnapshot((prev) =>
+            normalizeBackgroundTasksSnapshot({
+              tasks: prev.tasks.map((item) =>
+                item.id === task.id
+                  ? { ...item, status: 'stopped', finishedAtUnixMs: item.finishedAtUnixMs ?? Date.now() }
+                  : item,
+              ),
+            }),
+          );
+        } else {
+          setActionError(res.error || t('actionErrorFallback'));
+        }
       }
       await refreshTasks();
     } finally {
@@ -335,21 +309,19 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
 
   const handleUnwatchTask = async (task: BackgroundTaskItem) => {
     if (pendingById[task.id]) return;
+    setActionError(null);
     setPendingById((prev) => ({ ...prev, [task.id]: 'unwatching' }));
     try {
-      const res = await unwatchBackgroundTask(task.id, task.ownerThreadId);
-      const isSynthetic = !snapshot.tasks.some((item) => item.id === task.id);
-      if (mountedRef.current && (res.ok || isSynthetic)) {
-        setDismissedIds((prev) => {
-          const next = new Set(prev);
-          next.add(task.id);
-          if (task.subagentId) next.add(task.subagentId);
-          if (task.targetId) next.add(task.targetId);
-          return next;
-        });
-        setSnapshot((prev) =>
-          normalizeBackgroundTasksSnapshot({ tasks: prev.tasks.filter((i) => i.id !== task.id) }),
-        );
+      const ownerId = task.ownerThreadId || threadId || undefined;
+      const res = await unwatchBackgroundTask(task.id, ownerId);
+      if (mountedRef.current) {
+        if (res.ok) {
+          setSnapshot((prev) =>
+            normalizeBackgroundTasksSnapshot({ tasks: prev.tasks.filter((i) => i.id !== task.id) }),
+          );
+        } else {
+          setActionError(res.error || t('actionErrorFallback'));
+        }
       }
       await refreshTasks();
     } finally {
@@ -359,20 +331,17 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
 
   const handleClearFinished = async () => {
     if (!threadId || clearingFinished) return;
+    setActionError(null);
     setClearingFinished(true);
     try {
       const res = await clearCompletedBackgroundTasks(threadId);
       if (mountedRef.current) {
-        const finishedSyntheticIds = mergedTasks
-          .filter((item) => isFinishedStatus(item.status) && !snapshot.tasks.some((b) => b.id === item.id))
-          .flatMap((item) => [item.id, item.subagentId, item.targetId].filter(Boolean) as string[]);
-        if (finishedSyntheticIds.length > 0) {
-          setDismissedIds((prev) => new Set([...prev, ...finishedSyntheticIds]));
-        }
         if (res.ok) {
           setSnapshot((prev) =>
             normalizeBackgroundTasksSnapshot({ tasks: prev.tasks.filter((i) => !isFinishedStatus(i.status)) }),
           );
+        } else {
+          setActionError(res.error || t('actionErrorFallback'));
         }
       }
       await refreshTasks();
@@ -383,6 +352,7 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
 
   const handleStopAllActive = async () => {
     if (stoppingAll || activeTasks.length < 2) return;
+    setActionError(null);
     setStoppingAll(true);
     setPendingById((prev) => {
       const next = { ...prev };
@@ -390,7 +360,21 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
       return next;
     });
     try {
-      await Promise.allSettled(activeTasks.map((task) => stopBackgroundTask(task.id, task.ownerThreadId)));
+      const results = await Promise.allSettled(
+        activeTasks.map((task) => stopBackgroundTask(task.id, task.ownerThreadId || threadId || undefined)),
+      );
+      if (mountedRef.current) {
+        const failed = results.find(
+          (r) => r.status === 'rejected' || (r.status === 'fulfilled' && !r.value.ok),
+        );
+        if (failed) {
+          const message =
+            failed.status === 'fulfilled'
+              ? failed.value.error || t('actionErrorFallback')
+              : t('actionErrorFallback');
+          setActionError(message);
+        }
+      }
       await refreshTasks();
     } finally {
       if (mountedRef.current) {
@@ -400,11 +384,16 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
     }
   };
 
-  if (mergedTasks.length === 0) return null;
+  if (visibleTasks.length === 0) return null;
 
-  const displayCount = activeCount > 0 ? activeCount : mergedTasks.length;
   const dotVariant =
     waitingCount > 0 ? 'waiting' : activeCount > 0 ? 'running' : hasError ? 'error' : 'done';
+  const pillLabel =
+    activeCount > 0
+      ? t(activeCount === 1 ? 'pillOne' : 'pillMany', { count: activeCount })
+      : failedCount === visibleTasks.length
+        ? t(visibleTasks.length === 1 ? 'pillFailedOne' : 'pillFailedMany', { count: visibleTasks.length })
+        : t(visibleTasks.length === 1 ? 'pillFinishedOne' : 'pillFinishedMany', { count: visibleTasks.length });
 
   return (
     <div className={className ? `bg-tasks-strip ${className}` : 'bg-tasks-strip'}>
@@ -419,9 +408,7 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
         onClick={() => setOpen((prev) => !prev)}
       >
         <span className={`bg-tasks-pill__dot bg-tasks-pill__dot--${dotVariant}`} aria-hidden="true" />
-        <span className="bg-tasks-pill__label">
-          {t(displayCount === 1 ? 'pillOne' : 'pillMany', { count: displayCount })}
-        </span>
+        <span className="bg-tasks-pill__label">{pillLabel}</span>
         {waitingCount > 0 && (
           <span className="bg-tasks-pill__waiting">{t('waitingBadge', { waiting: waitingCount })}</span>
         )}
@@ -445,7 +432,7 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
             <div className="bg-tasks-popover__header">
               <div className="bg-tasks-popover__title-group">
                 <span className="bg-tasks-popover__title">{t('headerTitle')}</span>
-                <span className="bg-tasks-popover__count">{mergedTasks.length}</span>
+                <span className="bg-tasks-popover__count">{visibleTasks.length}</span>
               </div>
               {hasFinishedTasks && (
                 <button
@@ -460,14 +447,25 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
               )}
             </div>
 
+            {actionError && (
+              <div
+                role="alert"
+                className="bg-tasks-popover__error"
+                data-testid="background-tasks-error"
+              >
+                {actionError}
+              </div>
+            )}
+
             <div className="bg-tasks-popover__list" role="list">
-              {mergedTasks.map((task) => {
+              {visibleTasks.map((task) => {
                 const isActive = isActiveStatus(task.status);
                 const isPending = Boolean(pendingById[task.id]);
                 const isStopping = pendingById[task.id] === 'stopping';
                 const isOutputCapable = task.targetKind === 'process' || task.targetKind === 'terminal';
                 const isOutputOpen = Boolean(expandedOutputIds[task.id]);
                 const outputText = task.outputTail || task.summary || task.command || '';
+                const canDismissOrUnwatch = !isActive || task.targetKind !== 'process';
 
                 return (
                   <div
@@ -493,7 +491,13 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
                               aria-label={isOutputOpen ? t('actionHideOutput') : t('actionPreviewOutput')}
                               aria-pressed={isOutputOpen}
                               title={isOutputOpen ? t('actionHideOutput') : t('actionPreviewOutput')}
-                              onClick={() => setExpandedOutputIds((prev) => ({ ...prev, [task.id]: !prev[task.id] }))}
+                              onClick={() => {
+                                const expanding = !expandedOutputIds[task.id];
+                                setExpandedOutputIds((prev) => ({ ...prev, [task.id]: !prev[task.id] }));
+                                if (expanding) {
+                                  void refreshTasks();
+                                }
+                              }}
                             >
                               <EyeIcon size={12} />
                             </button>
@@ -524,17 +528,19 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
                             </button>
                           )}
 
-                          <button
-                            type="button"
-                            className="bg-tasks-row__action"
-                            data-testid={`background-task-unwatch-${task.id}`}
-                            aria-label={isActive ? t('actionUnwatch') : t('actionDismiss')}
-                            title={isActive ? t('actionUnwatch') : t('actionDismiss')}
-                            disabled={isPending}
-                            onClick={() => void handleUnwatchTask(task)}
-                          >
-                            <CloseIcon size={11} />
-                          </button>
+                          {canDismissOrUnwatch && (
+                            <button
+                              type="button"
+                              className="bg-tasks-row__action"
+                              data-testid={`background-task-unwatch-${task.id}`}
+                              aria-label={isActive ? t('actionUnwatch') : t('actionDismiss')}
+                              title={isActive ? t('actionUnwatch') : t('actionDismiss')}
+                              disabled={isPending}
+                              onClick={() => void handleUnwatchTask(task)}
+                            >
+                              <CloseIcon size={11} />
+                            </button>
+                          )}
                         </div>
                       </div>
 

@@ -83,12 +83,14 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
   const streamRef = useRef<HTMLDivElement | null>(null);
   const atBottomRef = useRef(true);
   const seenStepIdsRef = useRef<Set<string>>(new Set());
+  const pendingModeRef = useRef<InspectorMode | null>(null);
 
   const isGlobalScope = scope === 'all' || scope === 'subagents';
   const effectiveTarget = isGlobalScope ? globalTarget : requestedTarget;
   const activeThreadId = isGlobalScope
     ? (globalTarget?.threadId ?? null)
     : (requestedTarget?.threadId ?? selectedThreadId);
+  const isInspectingThread = scope === 'thread' || Boolean(globalTarget);
 
   const prevThreadIdRef = useRef<string | null>(activeThreadId);
 
@@ -106,6 +108,8 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
   } = useSubagentInspectorThread({
     workspaceId,
     activeThreadId,
+    selectedThreadId,
+    isInspectingThread,
     requestedTarget: effectiveTarget,
     mode,
     selectedSubagentId,
@@ -165,9 +169,14 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
   useEffect(() => {
     if (prevThreadIdRef.current === activeThreadId) return;
     prevThreadIdRef.current = activeThreadId;
+    const pendingMode = pendingModeRef.current;
+    pendingModeRef.current = null;
     const targetForThread =
       effectiveTarget && effectiveTarget.threadId === activeThreadId ? effectiveTarget : null;
-    if (
+    if (pendingMode) {
+      setMode(pendingMode);
+      setSelectedSubagentId(pendingMode === 'swarm' ? null : resolveRequestedRunId(targetForThread));
+    } else if (
       targetForThread?.mode === 'swarm' ||
       (targetForThread?.swarmId && !resolveRequestedRunId(targetForThread))
     ) {
@@ -283,7 +292,13 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
 
   const handleChildApprovalDecision = useCallback(
     async (
-      decision: 'allowOnce' | 'allowForSession' | 'deny' | 'denyAndStop',
+      decision:
+        | 'allowOnce'
+        | 'allowForSession'
+        | 'allowRiskyCommandsForSession'
+        | 'alwaysAllow'
+        | 'deny'
+        | 'denyAndStop',
       requestId: string,
     ) => {
       const childTid = activeRun?.childThreadId;
@@ -351,20 +366,24 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
     }
   };
 
-  const handleSelectScope = (nextScope: InspectorScope) => {
+  const handleSelectScope = (nextScope: InspectorScope, preferredMode?: InspectorMode) => {
     if (nextScope === 'thread') {
       if (requestedTarget && selectedThreadId && requestedTarget.threadId !== selectedThreadId) {
         onClearTarget?.();
       }
+      const nextMode = preferredMode ?? (hasRuns ? 'subagent' : hasSwarm ? 'swarm' : 'subagent');
+      pendingModeRef.current = activeThreadId !== (requestedTarget?.threadId ?? selectedThreadId) ? nextMode : null;
       setGlobalTarget(null);
       setScope('thread');
       setSelectedSubagentId(null);
       setFromSwarmRoster(false);
-      setMode(hasRuns ? 'subagent' : hasSwarm ? 'swarm' : 'subagent');
+      setMode(nextMode);
     } else if (nextScope === 'subagents') {
+      pendingModeRef.current = null;
       setGlobalTarget(null);
       setScope('subagents');
     } else {
+      pendingModeRef.current = null;
       setGlobalTarget(null);
       setScope('all');
     }
@@ -412,7 +431,7 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
     ? allThreadsEntries.find((entry) => entry.threadId === selectedThreadId)
     : undefined;
   const threadScopeBadgeCount =
-    scope === 'thread'
+    scope === 'thread' || (thread && selectedThreadId && thread.id === selectedThreadId)
       ? runs.length
       : selectedAllThreadsEntry
         ? selectedAllThreadsEntry.subagentCount
@@ -448,9 +467,9 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
         mode={mode}
         hasRuns={hasRuns}
         hasSwarm={hasSwarm}
-        runs={runs}
-        activeRun={activeRun}
-        showingOverview={showingThreadOverview}
+        runs={isGlobalScope && !globalTarget ? [] : runs}
+        activeRun={isGlobalScope && !globalTarget ? null : activeRun}
+        showingOverview={isGlobalScope && !globalTarget ? false : showingThreadOverview}
         fromGlobalView={fromGlobalView}
         parentModelLabel={parentModelLabel}
         stoppingRun={Boolean(

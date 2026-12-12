@@ -13,6 +13,10 @@ pub struct ModelPricingRow {
     pub cached_input_usd_per_1m: f64,
     pub output_usd_per_1m: f64,
     pub image_tokens_per_shot: usize,
+    #[serde(default)]
+    pub cache_write_5m_usd_per_1m: f64,
+    #[serde(default)]
+    pub cache_write_1h_usd_per_1m: f64,
     pub updated_at: i64,
 }
 
@@ -99,127 +103,54 @@ pub struct BrowserCostSummary {
 
 /// Built-in baseline pricing profiles used when no user override exists in `model_pricing`.
 pub fn default_pricing_profiles() -> Vec<ModelPricingRow> {
+    fn profile(
+        model_pattern: &str,
+        input_usd_per_1m: f64,
+        cached_input_usd_per_1m: f64,
+        output_usd_per_1m: f64,
+        cache_write_5m_usd_per_1m: f64,
+        cache_write_1h_usd_per_1m: f64,
+        image_tokens_per_shot: usize,
+    ) -> ModelPricingRow {
+        ModelPricingRow {
+            model_pattern: model_pattern.to_string(),
+            input_usd_per_1m,
+            cached_input_usd_per_1m,
+            output_usd_per_1m,
+            image_tokens_per_shot,
+            cache_write_5m_usd_per_1m,
+            cache_write_1h_usd_per_1m,
+            updated_at: 0,
+        }
+    }
+
     vec![
-        ModelPricingRow {
-            model_pattern: "opus".to_string(),
-            input_usd_per_1m: 15.0,
-            cached_input_usd_per_1m: 1.50,
-            output_usd_per_1m: 75.0,
-            image_tokens_per_shot: 1600,
-            updated_at: 0,
-        },
-        ModelPricingRow {
-            model_pattern: "sonnet".to_string(),
-            input_usd_per_1m: 3.0,
-            cached_input_usd_per_1m: 0.30,
-            output_usd_per_1m: 15.0,
-            image_tokens_per_shot: 1300,
-            updated_at: 0,
-        },
-        ModelPricingRow {
-            model_pattern: "haiku".to_string(),
-            input_usd_per_1m: 0.80,
-            cached_input_usd_per_1m: 0.08,
-            output_usd_per_1m: 4.0,
-            image_tokens_per_shot: 1000,
-            updated_at: 0,
-        },
-        ModelPricingRow {
-            model_pattern: "gemini-4-neon".to_string(),
-            input_usd_per_1m: 2.50,
-            cached_input_usd_per_1m: 0.25,
-            output_usd_per_1m: 15.0,
-            image_tokens_per_shot: 1024,
-            updated_at: 0,
-        },
-        ModelPricingRow {
-            model_pattern: "neon".to_string(),
-            input_usd_per_1m: 2.50,
-            cached_input_usd_per_1m: 0.25,
-            output_usd_per_1m: 15.0,
-            image_tokens_per_shot: 1024,
-            updated_at: 0,
-        },
-        ModelPricingRow {
-            model_pattern: "gemini-4-hydrogen".to_string(),
-            input_usd_per_1m: 1.25,
-            cached_input_usd_per_1m: 0.125,
-            output_usd_per_1m: 7.50,
-            image_tokens_per_shot: 768,
-            updated_at: 0,
-        },
-        ModelPricingRow {
-            model_pattern: "hydrogen".to_string(),
-            input_usd_per_1m: 1.25,
-            cached_input_usd_per_1m: 0.125,
-            output_usd_per_1m: 7.50,
-            image_tokens_per_shot: 768,
-            updated_at: 0,
-        },
-        ModelPricingRow {
-            model_pattern: "gemini-pro".to_string(),
-            input_usd_per_1m: 1.25,
-            cached_input_usd_per_1m: 0.31,
-            output_usd_per_1m: 10.0,
-            image_tokens_per_shot: 1024,
-            updated_at: 0,
-        },
-        ModelPricingRow {
-            model_pattern: "pro".to_string(),
-            input_usd_per_1m: 1.25,
-            cached_input_usd_per_1m: 0.31,
-            output_usd_per_1m: 10.0,
-            image_tokens_per_shot: 1024,
-            updated_at: 0,
-        },
-        ModelPricingRow {
-            model_pattern: "flash".to_string(),
-            input_usd_per_1m: 0.30,
-            cached_input_usd_per_1m: 0.075,
-            output_usd_per_1m: 2.50,
-            image_tokens_per_shot: 768,
-            updated_at: 0,
-        },
-        ModelPricingRow {
-            model_pattern: "gpt-5".to_string(),
-            input_usd_per_1m: 2.50,
-            cached_input_usd_per_1m: 0.625,
-            output_usd_per_1m: 10.0,
-            image_tokens_per_shot: 1100,
-            updated_at: 0,
-        },
-        ModelPricingRow {
-            model_pattern: "gpt-4o".to_string(),
-            input_usd_per_1m: 2.50,
-            cached_input_usd_per_1m: 0.625,
-            output_usd_per_1m: 10.0,
-            image_tokens_per_shot: 1100,
-            updated_at: 0,
-        },
-        ModelPricingRow {
-            model_pattern: "mini".to_string(),
-            input_usd_per_1m: 0.40,
-            cached_input_usd_per_1m: 0.10,
-            output_usd_per_1m: 1.60,
-            image_tokens_per_shot: 768,
-            updated_at: 0,
-        },
-        ModelPricingRow {
-            model_pattern: "grok".to_string(),
-            input_usd_per_1m: 3.0,
-            cached_input_usd_per_1m: 0.75,
-            output_usd_per_1m: 15.0,
-            image_tokens_per_shot: 1100,
-            updated_at: 0,
-        },
-        ModelPricingRow {
-            model_pattern: "default".to_string(),
-            input_usd_per_1m: 3.0,
-            cached_input_usd_per_1m: 0.30,
-            output_usd_per_1m: 15.0,
-            image_tokens_per_shot: 1300,
-            updated_at: 0,
-        },
+        profile("claude-fable-5", 5.0, 0.125, 25.0, 6.25, 10.0, 1300),
+        profile("claude-mythos-5", 15.0, 0.375, 75.0, 18.75, 30.0, 1600),
+        profile("claude-opus-5-5", 15.0, 0.75, 75.0, 18.75, 30.0, 1600),
+        profile("claude-sonnet-5-5", 3.0, 0.15, 15.0, 3.75, 6.0, 1300),
+        profile("claude-haiku-4.5", 1.0, 0.10, 5.0, 1.25, 2.0, 1000),
+        profile("opus", 15.0, 1.50, 75.0, 18.75, 30.0, 1600),
+        profile("sonnet", 3.0, 0.30, 15.0, 3.75, 6.0, 1300),
+        profile("haiku", 0.80, 0.08, 4.0, 1.0, 1.60, 1000),
+        profile("gemini-4-neon", 2.50, 0.25, 15.0, 0.0, 0.0, 1024),
+        profile("neon", 2.50, 0.25, 15.0, 0.0, 0.0, 1024),
+        profile("gemini-4-hydrogen", 1.25, 0.125, 7.50, 0.0, 0.0, 768),
+        profile("hydrogen", 1.25, 0.125, 7.50, 0.0, 0.0, 768),
+        profile("gemini-4-pro", 2.50, 0.125, 15.0, 0.0, 0.0, 1024),
+        profile("gemini-4-flash", 0.30, 0.015, 2.50, 0.0, 0.0, 768),
+        profile("gemini-4", 1.25, 0.0625, 7.50, 0.0, 0.0, 1024),
+        profile("gemini-pro", 1.25, 0.31, 10.0, 0.0, 0.0, 1024),
+        profile("pro", 1.25, 0.31, 10.0, 0.0, 0.0, 1024),
+        profile("flash", 0.30, 0.075, 2.50, 0.0, 0.0, 768),
+        profile("gpt-6.2", 3.0, 0.15, 18.0, 3.75, 0.0, 1100),
+        profile("gpt-6.1", 2.50, 0.125, 15.0, 3.125, 0.0, 1100),
+        profile("gpt-5.6", 2.50, 0.25, 15.0, 3.125, 0.0, 1100),
+        profile("gpt-5", 2.50, 0.625, 10.0, 0.0, 0.0, 1100),
+        profile("gpt-4o", 2.50, 0.625, 10.0, 0.0, 0.0, 1100),
+        profile("mini", 0.40, 0.10, 1.60, 0.0, 0.0, 768),
+        profile("grok", 3.0, 0.75, 15.0, 0.0, 0.0, 1100),
+        profile("default", 3.0, 0.30, 15.0, 0.0, 0.0, 1300),
     ]
 }
 
@@ -248,6 +179,8 @@ impl BrowserCostStore {
         validate_rate("input_usd_per_1m", row.input_usd_per_1m)?;
         validate_rate("cached_input_usd_per_1m", row.cached_input_usd_per_1m)?;
         validate_rate("output_usd_per_1m", row.output_usd_per_1m)?;
+        validate_rate("cache_write_5m_usd_per_1m", row.cache_write_5m_usd_per_1m)?;
+        validate_rate("cache_write_1h_usd_per_1m", row.cache_write_1h_usd_per_1m)?;
 
         let img_tokens = row.image_tokens_per_shot.clamp(64, 16_384);
         let now = now_unix_secs();
@@ -259,13 +192,16 @@ impl BrowserCostStore {
             conn.execute(
                 "INSERT INTO model_pricing (
                     model_pattern, input_usd_per_1m, cached_input_usd_per_1m,
-                    output_usd_per_1m, image_tokens_per_shot, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                    output_usd_per_1m, image_tokens_per_shot,
+                    cache_write_5m_usd_per_1m, cache_write_1h_usd_per_1m, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                 ON CONFLICT(model_pattern) DO UPDATE SET
                     input_usd_per_1m = excluded.input_usd_per_1m,
                     cached_input_usd_per_1m = excluded.cached_input_usd_per_1m,
                     output_usd_per_1m = excluded.output_usd_per_1m,
                     image_tokens_per_shot = excluded.image_tokens_per_shot,
+                    cache_write_5m_usd_per_1m = excluded.cache_write_5m_usd_per_1m,
+                    cache_write_1h_usd_per_1m = excluded.cache_write_1h_usd_per_1m,
                     updated_at = excluded.updated_at",
                 params![
                     row.model_pattern,
@@ -273,6 +209,8 @@ impl BrowserCostStore {
                     row.cached_input_usd_per_1m,
                     row.output_usd_per_1m,
                     row.image_tokens_per_shot as i64,
+                    row.cache_write_5m_usd_per_1m,
+                    row.cache_write_1h_usd_per_1m,
                     row.updated_at
                 ],
             )?;
@@ -432,7 +370,8 @@ pub(crate) fn list_pricing_with_conn(conn: &Connection) -> Result<Vec<ModelPrici
     let mut rows = Vec::new();
     if let Ok(mut stmt) = conn.prepare(
         "SELECT model_pattern, input_usd_per_1m, cached_input_usd_per_1m,
-                output_usd_per_1m, image_tokens_per_shot, updated_at
+                output_usd_per_1m, image_tokens_per_shot,
+                cache_write_5m_usd_per_1m, cache_write_1h_usd_per_1m, updated_at
          FROM model_pricing
          ORDER BY CASE WHEN model_pattern = 'default' THEN 1 ELSE 0 END, model_pattern ASC",
     ) {
@@ -443,7 +382,9 @@ pub(crate) fn list_pricing_with_conn(conn: &Connection) -> Result<Vec<ModelPrici
                 cached_input_usd_per_1m: r.get(2)?,
                 output_usd_per_1m: r.get(3)?,
                 image_tokens_per_shot: r.get::<_, i64>(4)?.max(64) as usize,
-                updated_at: r.get(5)?,
+                cache_write_5m_usd_per_1m: r.get(5)?,
+                cache_write_1h_usd_per_1m: r.get(6)?,
+                updated_at: r.get(7)?,
             })
         })?;
         for item in iter {
@@ -500,7 +441,7 @@ fn is_size_tier_pattern(pat: &str) -> bool {
 }
 
 pub fn resolve_pricing_from_rows(rows: &[ModelPricingRow], model: &str) -> ModelPricingRow {
-    let normalized = model.trim().to_ascii_lowercase();
+    let normalized = crate::pricing::normalize_model_id(model);
     if !normalized.is_empty() {
         if let Some(exact) = rows
             .iter()
@@ -793,6 +734,8 @@ mod tests {
             cached_input_usd_per_1m: 0.25,
             output_usd_per_1m: 5.0,
             image_tokens_per_shot: 2_000,
+            cache_write_5m_usd_per_1m: 0.0,
+            cache_write_1h_usd_per_1m: 0.0,
             updated_at: 0,
         })
         .unwrap();
@@ -825,6 +768,8 @@ mod tests {
             cached_input_usd_per_1m: 0.9,
             output_usd_per_1m: 18.0,
             image_tokens_per_shot: 1200,
+            cache_write_5m_usd_per_1m: 0.0,
+            cache_write_1h_usd_per_1m: 0.0,
             updated_at: 0,
         })
         .unwrap();
@@ -877,6 +822,8 @@ mod tests {
                 output_usd_per_1m: 1.60,
                 cached_input_usd_per_1m: 0.10,
                 image_tokens_per_shot: 1024,
+                cache_write_5m_usd_per_1m: 0.0,
+                cache_write_1h_usd_per_1m: 0.0,
                 updated_at: 0,
             },
             ModelPricingRow {
@@ -885,6 +832,8 @@ mod tests {
                 output_usd_per_1m: 0.60,
                 cached_input_usd_per_1m: 0.075,
                 image_tokens_per_shot: 1024,
+                cache_write_5m_usd_per_1m: 0.0,
+                cache_write_1h_usd_per_1m: 0.0,
                 updated_at: 0,
             },
         ];
@@ -922,5 +871,43 @@ mod tests {
             .unwrap();
 
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn model_pricing_cache_write_columns_round_trip_and_serde_default() {
+        let store = ContextStore::open_in_memory().unwrap();
+        let cost = BrowserCostStore::new(store);
+
+        cost.upsert_pricing(ModelPricingRow {
+            model_pattern: "claude-opus-5-5".to_string(),
+            input_usd_per_1m: 15.0,
+            cached_input_usd_per_1m: 0.75,
+            output_usd_per_1m: 75.0,
+            image_tokens_per_shot: 1600,
+            cache_write_5m_usd_per_1m: 18.75,
+            cache_write_1h_usd_per_1m: 30.0,
+            updated_at: 0,
+        })
+        .unwrap();
+
+        let listed = cost.list_pricing().unwrap();
+        let row = listed
+            .iter()
+            .find(|r| r.model_pattern == "claude-opus-5-5")
+            .expect("upserted row present");
+        assert!((row.cache_write_5m_usd_per_1m - 18.75).abs() < 1e-9);
+        assert!((row.cache_write_1h_usd_per_1m - 30.0).abs() < 1e-9);
+
+        let legacy_json = r#"{
+            "modelPattern": "legacy-model",
+            "inputUsdPer1m": 2.0,
+            "cachedInputUsdPer1m": 0.2,
+            "outputUsdPer1m": 8.0,
+            "imageTokensPerShot": 1024,
+            "updatedAt": 123
+        }"#;
+        let parsed: ModelPricingRow = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.cache_write_5m_usd_per_1m, 0.0);
+        assert_eq!(parsed.cache_write_1h_usd_per_1m, 0.0);
     }
 }

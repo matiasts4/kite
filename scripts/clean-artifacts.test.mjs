@@ -332,3 +332,74 @@ test('prunes extracted workspace crates and repo-local e2e-build / verify-check 
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('prunes stale video-rec dirs and underscore runtime/sqlite temp leftovers while keeping fresh and persistent folders', () => {
+  const root = createTempFixture();
+  const tempRoot = createTempFixture();
+  try {
+    const now = Date.now();
+    const hour = 60 * 60 * 1000;
+
+    // Stale targets (>24h video rec, >2h runtime/campaign/uuid leftovers)
+    const staleRec = path.join(tempRoot, 'kite-v7-rec-06-agentic-browser-UvgHXf');
+    touchFile(path.join(staleRec, 'clip.webm'), 1200, now - 30 * hour);
+    touchDir(staleRec, now - 30 * hour);
+
+    const staleStage = path.join(tempRoot, 'kite-v7-stage-2Vu0b6');
+    touchFile(path.join(staleStage, 'frame.png'), 800, now - 26 * hour);
+    touchDir(staleStage, now - 26 * hour);
+
+    const staleKvCtx = path.join(tempRoot, 'kite_runtime_kv_ctx_1234_1796000000000');
+    touchFile(path.join(staleKvCtx, 'state.json'), 400, now - 4 * hour);
+    touchDir(staleKvCtx, now - 4 * hour);
+
+    const staleSqlite = path.join(tempRoot, 'kite_camp_test_dry_run_1234567890abcdef1234567890abcdef.sqlite');
+    touchFile(staleSqlite, 300, now - 4 * hour);
+
+    const staleEndpoint = path.join(tempRoot, 'kite-cli-wire-endpoint-1234567890abcdef1234567890abcdef.json');
+    touchFile(staleEndpoint, 150, now - 4 * hour);
+
+    // Fresh (<24h video rec, <2h runtime) & persistent named folders MUST survive
+    const freshRec = path.join(tempRoot, 'kite-rec-02-swarm-live-JaY4Fg');
+    touchFile(path.join(freshRec, 'active.webm'), 900, now - 6 * hour);
+    touchDir(freshRec, now - 6 * hour);
+
+    const freshKv = path.join(tempRoot, 'kite_runtime_kv_ctx_9999_1796900000000');
+    touchFile(path.join(freshKv, 'state.json'), 200, now - 1 * hour);
+    touchDir(freshKv, now - 1 * hour);
+
+    const namedDev = path.join(tempRoot, 'kite-dev');
+    const namedClipboard = path.join(tempRoot, 'kite-clipboard');
+    const namedAndroid = path.join(tempRoot, 'kite-android-qa');
+    touchFile(path.join(namedDev, 'keep.txt'), 100, now - 100 * hour);
+    touchDir(namedDev, now - 100 * hour);
+    touchFile(path.join(namedClipboard, 'clip.png'), 100, now - 100 * hour);
+    touchDir(namedClipboard, now - 100 * hour);
+    touchFile(path.join(namedAndroid, 'state.json'), 100, now - 100 * hour);
+    touchDir(namedAndroid, now - 100 * hour);
+
+    const res = cleanArtifacts({
+      repoRoot: root,
+      tempDir: tempRoot,
+      includeTemp: true,
+      dryRun: false,
+      nowMs: now,
+    });
+
+    assert.equal(fs.existsSync(staleRec), false);
+    assert.equal(fs.existsSync(staleStage), false);
+    assert.equal(fs.existsSync(staleKvCtx), false);
+    assert.equal(fs.existsSync(staleSqlite), false);
+    assert.equal(fs.existsSync(staleEndpoint), false);
+
+    assert.equal(fs.existsSync(freshRec), true);
+    assert.equal(fs.existsSync(freshKv), true);
+    assert.equal(fs.existsSync(namedDev), true);
+    assert.equal(fs.existsSync(namedClipboard), true);
+    assert.equal(fs.existsSync(namedAndroid), true);
+    assert.equal(res.reclaimedBytes, 1200 + 800 + 400 + 300 + 150);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});

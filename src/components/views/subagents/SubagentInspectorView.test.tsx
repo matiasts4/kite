@@ -898,10 +898,13 @@ describe('SubagentInspectorView', () => {
     expect(globalView).toHaveTextContent('Remote Repo Audit');
     expect(screen.getAllByTestId('global-subagent-thread-group')).toHaveLength(2);
 
-    // Project workspace filter narrows to ws-1
-    fireEvent.click(screen.getByRole('tab', { name: /This project/i }));
+    // Project workspace filter narrows to ws-1 via compact SelectMenu
+    expect(globalView.querySelectorAll('.subagent-inspector__segmented')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('combobox', { name: /Workspace filter/i }));
+    fireEvent.click(screen.getByRole('option', { name: /This project/i }));
     expect(screen.getAllByTestId('global-subagent-thread-group')).toHaveLength(1);
-    fireEvent.click(screen.getByRole('tab', { name: /All projects/i }));
+    fireEvent.click(screen.getByRole('combobox', { name: /Workspace filter/i }));
+    fireEvent.click(screen.getByRole('option', { name: /All projects/i }));
 
     // Thread groups start collapsed by default; expand on demand before drilling into detail stream
     expect(screen.queryByRole('button', { name: /Inspect Codebase Researcher/i })).toBeNull();
@@ -984,10 +987,65 @@ describe('SubagentInspectorView', () => {
       expect(screen.getByText('Previous Session Work')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: /This session/i }));
+    fireEvent.click(screen.getByRole('combobox', { name: /Session history scope/i }));
+    fireEvent.click(screen.getByRole('option', { name: /This session/i }));
     await waitFor(() => {
       expect(screen.getByText('No subagents in this session yet')).toBeInTheDocument();
     });
+  });
+
+  it('shows Swarm tab proactively across All Threads and Sub-agents when active thread has a swarm and hides it when active thread has none', async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    const swarmThread = makeThread({ id: 'thread-with-swarm', title: 'Swarm Thread', subagentRuns: [] });
+    const plainThread = makeThread({ id: 'thread-no-swarm', title: 'Plain Thread', subagentRuns: [], swarmState: null });
+    loadChatThreadMock.mockImplementation(async (tid: string) => {
+      if (tid === 'thread-with-swarm') return swarmThread;
+      if (tid === 'thread-no-swarm') return plainThread;
+      return null;
+    });
+
+    const { rerender } = render(
+      <SubagentInspectorView
+        workspaceId="ws-1"
+        selectedThreadId="thread-with-swarm"
+      />,
+    );
+
+    // Defaults to All Threads, yet Swarm button appears immediately without clicking This Thread first.
+    await screen.findByTestId('all-threads-agents-view');
+    const swarmTab = await screen.findByTestId('agents-scope-swarm');
+    expect(swarmTab).toBeInTheDocument();
+    expect(swarmTab).toHaveAttribute('aria-selected', 'false');
+
+    // Switching to Sub-agents keeps Swarm tab visible for the active swarm thread.
+    fireEvent.click(screen.getByRole('tab', { name: /Sub-agents/i }));
+    expect(screen.getByTestId('agents-scope-swarm')).toBeInTheDocument();
+
+    // Clicking Swarm jumps directly to SwarmBoardInspector.
+    fireEvent.click(screen.getByTestId('agents-scope-swarm'));
+    await waitFor(() => {
+      expect(screen.getByTestId('swarm-board-inspector')).toBeInTheDocument();
+    });
+
+    // Switching to a thread with NO swarm hides the Swarm button immediately.
+    fireEvent.click(screen.getByRole('tab', { name: /All Threads/i }));
+    rerender(
+      <SubagentInspectorView
+        workspaceId="ws-1"
+        selectedThreadId="thread-no-swarm"
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId('agents-scope-swarm')).toBeNull();
+    });
+
+    // Live chat-swarm-event while on All Threads reveals Swarm immediately when a swarm starts.
+    emitTauriEvent('chat-swarm-event', {
+      kind: 'swarmStateUpdated',
+      threadId: 'thread-no-swarm',
+      swarmState: swarmThread.swarmState,
+    });
+    expect(await screen.findByTestId('agents-scope-swarm')).toBeInTheDocument();
   });
 
   it('displays parentModelLabel when subagent model is inherit and applies live subagent events without reloading the thread', async () => {
@@ -1839,5 +1897,58 @@ describe('SubagentInspectorView', () => {
     });
 
     expect(screen.getByRole('button', { name: /Task Brief/i })).toBeInTheDocument();
+  });
+
+  it('synthesizes a subagent run when opening a standalone Argos child thread directly', async () => {
+    const standaloneChild = makeThread({
+      id: 'argos-child-direct-1',
+      title: 'Inspect Footer Spacing',
+      parentThreadId: null,
+      startedByAgent: true,
+      sideChat: true,
+      subagentRole: 'Explorer',
+      status: 'running',
+      swarmState: null,
+      subagentRuns: [],
+      items: [
+        makeItem({
+          id: 'u-1',
+          kind: 'user',
+          text: 'Inspect Footer Spacing',
+        }),
+        makeItem({
+          id: 't-1',
+          kind: 'tool',
+          title: 'Read argosFloat.css',
+          toolKind: 'read',
+          filePath: 'src/components/argosFloat.css',
+          status: 'completed',
+        }),
+        makeItem({
+          id: 'a-1',
+          kind: 'assistant',
+          text: 'Found modal footer spacing mismatch.',
+          status: 'completed',
+        }),
+      ],
+    });
+    loadChatThreadMock.mockResolvedValueOnce(standaloneChild);
+
+    render(
+      <SubagentInspectorView
+        workspaceId="ws-1"
+        selectedThreadId="thread-other"
+        requestedTarget={{
+          threadId: 'argos-child-direct-1',
+          subagentId: 'argos-child-direct-1',
+          childThreadId: 'argos-child-direct-1',
+          mode: 'subagent',
+        }}
+      />,
+    );
+
+    expect(await screen.findByText('Explorer')).toBeInTheDocument();
+    expect(await screen.findByText('Found modal footer spacing mismatch.')).toBeInTheDocument();
+    expect(screen.queryByTestId('subagent-inspector-empty')).not.toBeInTheDocument();
   });
 });

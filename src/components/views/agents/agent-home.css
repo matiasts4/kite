@@ -539,17 +539,19 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
 }
 
 .agent-overview-learnings__item {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 6px 8px;
-  border-radius: var(--control-radius);
-  border: 1px solid var(--separator);
-  background: var(--chip-fill);
+  gap: 4px;
+  padding: 8px 2px;
+  border-top: 1px solid color-mix(in srgb, var(--separator) 72%, transparent);
+}
+
+.agent-overview-learnings__item:first-child {
+  padding-top: 2px;
+  border-top: none;
 }
 
 .agent-overview-learnings__item-head {
@@ -562,28 +564,28 @@
 .agent-overview-learnings__source {
   display: inline-flex;
   align-items: center;
-  padding: 1px 5px;
+  padding: 1px 6px;
   border-radius: var(--vl-radius-xs);
-  border: 1px solid var(--block-stroke);
+  border: 1px solid var(--separator);
   background: var(--chip-fill);
   color: var(--text-secondary);
   font-size: var(--text-badge, 10px);
-  font-weight: var(--weight-semibold, 600);
+  font-weight: var(--weight-medium, 500);
 }
 
 .agent-overview-learnings__source--odd {
   color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 34%, var(--block-stroke));
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--separator));
 }
 
 .agent-overview-learnings__source--prompt {
   color: var(--status-running);
-  border-color: color-mix(in srgb, var(--status-running) 34%, var(--block-stroke));
+  border-color: color-mix(in srgb, var(--status-running) 34%, var(--separator));
 }
 
 .agent-overview-learnings__text {
   font-size: var(--text-caption, 11px);
-  line-height: 1.35;
+  line-height: 1.4;
   color: var(--text-primary);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -599,20 +601,18 @@
   width: 100%;
   height: var(--vl-control-md);
   min-height: var(--vl-control-md);
-  padding: 0 10px;
+  padding: 0 6px;
+  border: 0;
+  border-top: 1px solid color-mix(in srgb, var(--separator) 75%, transparent);
   border-radius: var(--control-radius);
-  border: 1px solid var(--block-stroke);
-  background: var(--chip-fill);
+  background: transparent;
   color: var(--text-primary);
   font-size: var(--text-caption, 11px);
   font-weight: var(--weight-medium, 500);
   cursor: pointer;
-  transition:
-    background-color var(--duration-ink) var(--ease-ink),
-    border-color var(--duration-ink) var(--ease-ink);
+  transition: background-color var(--duration-ink) var(--ease-ink);
 }
 
 .agent-overview-learnings__inspect-btn:hover {
   background: var(--hover-fill);
-  border-color: var(--vl-stroke-strong);
 }

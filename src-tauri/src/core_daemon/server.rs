@@ -389,6 +389,40 @@ pub fn handle_control_rpc_request(
             Ok(result)
         }
 
+        "bg_task.stop" => {
+            let p = params.unwrap_or_else(|| json!({}));
+            let task_id = p.get("taskId").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if task_id.is_empty() {
+                return Err("bg_task.stop requires taskId".to_string());
+            }
+            let stopped = crate::background_tasks::process::stop_managed_process(task_id)?;
+            Ok(json!({ "stopped": stopped }))
+        }
+
+        "bg_task.process_info" => {
+            let p = params.unwrap_or_else(|| json!({}));
+            let task_id = p.get("taskId").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if task_id.is_empty() {
+                return Ok(json!({ "running": false }));
+            }
+            let max_chars = p
+                .get("maxChars")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(800) as usize;
+            let running = crate::background_tasks::process::is_process_running(task_id);
+            let pid = crate::background_tasks::process::get_process_pid(task_id);
+            let output_tail = if max_chars > 0 {
+                crate::background_tasks::process::read_process_tail(task_id, max_chars)
+            } else {
+                None
+            };
+            Ok(json!({
+                "running": running,
+                "pid": pid,
+                "outputTail": output_tail,
+            }))
+        }
+
         "core.shutdown" => {
             log_trace("core.shutdown requested: snapshotting and terminating all background terminals");
             crate::terminal::snapshot_and_shutdown_all_terminals("core_shutdown");

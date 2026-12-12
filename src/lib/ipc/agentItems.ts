@@ -18,7 +18,8 @@ export interface AgentWorkItemOption {
 export type SensitiveGateKind =
   | 'live_tool_approval'
   | 'worktree_merge_approval'
-  | 'commit_approval';
+  | 'commit_approval'
+  | 'campaign_launch_approval';
 
 export interface AgentWorkItem {
   id: string;
@@ -38,6 +39,7 @@ export interface AgentWorkItem {
   gateKind?: SensitiveGateKind | string | null;
   approvalRequestId?: string | null;
   linkedRoutineId?: string | null;
+  linkedCampaignId?: string | null;
   sensitiveModules?: string[];
   targetPaths?: string[];
   commandPreview?: string | null;

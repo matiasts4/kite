@@ -2,7 +2,6 @@ import React from 'react';
 import {
   AlertCircle,
   Clock,
-  Compass,
   LayoutTemplate,
   MessagesSquare,
   Search,
@@ -48,14 +47,14 @@ export const SidebarQuickNav: React.FC<SidebarQuickNavProps> = ({
   mode,
   needsYouCount = 0,
   routinesOpen = false,
-  campaignsOpen = false,
-  campaignsReadyCount = 0,
+  campaignsOpen: _campaignsOpen = false,
+  campaignsReadyCount: _campaignsReadyCount = 0,
   groupRoomsCount = 0,
   activeAgentNav = null,
   onOpenCommandPalette,
   onOpenNeedsYou,
   onOpenRoutines,
-  onOpenCampaigns,
+  onOpenCampaigns: _onOpenCampaigns,
   onOpenTemplates,
   onOpenRooms,
 }) => {
@@ -66,7 +65,6 @@ export const SidebarQuickNav: React.FC<SidebarQuickNavProps> = ({
 
   const shortcutLabel = getCommandShortcutLabel();
   const routinesActive = routinesOpen || activeAgentNav === 'routines';
-  const campaignsActive = campaignsOpen || activeAgentNav === 'campaigns';
 
   return (
     <div className="sidebar-quick-nav" data-testid="sidebar-quick-nav">
@@ -115,27 +113,6 @@ export const SidebarQuickNav: React.FC<SidebarQuickNavProps> = ({
         >
           <Clock size={14} aria-hidden="true" className="sidebar-quick-nav__item-icon" />
           <span className="sidebar-quick-nav__item-label">{t('routines')}</span>
-        </button>
-
-        <button
-          type="button"
-          aria-label={t('campaigns')}
-          aria-pressed={campaignsActive}
-          className={`sidebar-quick-nav__item${
-            campaignsActive ? ' sidebar-quick-nav__item--active' : ''
-          }`}
-          onClick={() => onOpenCampaigns?.()}
-        >
-          <Compass size={14} aria-hidden="true" className="sidebar-quick-nav__item-icon" />
-          <span className="sidebar-quick-nav__item-label">{t('campaigns')}</span>
-          {campaignsReadyCount > 0 && (
-            <span
-              className="sidebar-quick-nav__badge"
-              data-testid="quick-nav-campaigns-badge"
-            >
-              {campaignsReadyCount}
-            </span>
-          )}
         </button>
 
         <button

@@ -13,6 +13,7 @@ import {
   MoreHorizontal,
   Plus,
   ShieldAlert,
+  Sparkles,
   Terminal,
   Trash2,
   X,
@@ -41,6 +42,7 @@ function formatGateLabel(gateKind: string | null | undefined, t: TranslateFn): s
   if (gateKind === 'live_tool_approval') return t('gateLiveTool');
   if (gateKind === 'worktree_merge_approval') return t('gateWorktreeMerge');
   if (gateKind === 'commit_approval') return t('gateCommit');
+  if (gateKind === 'campaign_launch_approval') return t('gateCampaignLaunch');
   return gateKind ? gateKind.replace(/_/g, ' ') : t('gateSensitiveFallback');
 }
 
@@ -797,7 +799,7 @@ export const AgentItemsPanel: React.FC<AgentItemsPanelProps> = ({
                                 void handleQuickReply(item, opt.id);
                               }}
                             >
-                              <span>{opt.label}</span>
+                              <span className="agent-items__option-label">{opt.label}</span>
                               {opt.recommended ? (
                                 <span className="agent-items__option-tag">
                                   {t('recommendedTag')}
@@ -888,6 +890,25 @@ export const AgentItemsPanel: React.FC<AgentItemsPanelProps> = ({
                       </button>
                     ) : null}
 
+                    {item.linkedCampaignId ? (
+                      <button
+                        type="button"
+                        className="agent-items__btn agent-items__btn--ghost"
+                        data-testid={`open-linked-campaign-${item.id}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          window.dispatchEvent(
+                            new CustomEvent('kite:open-campaigns', {
+                              detail: { campaignId: item.linkedCampaignId },
+                            }),
+                          );
+                        }}
+                      >
+                        <Sparkles size={12} aria-hidden="true" />
+                        <span>{t('openInCampaigns')}</span>
+                      </button>
+                    ) : null}
+
                     {item.linkedThreadId && (isSensitive || onOpenThread) ? (
                       <button
                         type="button"
@@ -918,7 +939,7 @@ export const AgentItemsPanel: React.FC<AgentItemsPanelProps> = ({
                     onClick={(e) => e.stopPropagation()}
                   >
                     <span className="agent-items__time">
-                      v{item.version} · {formatUpdatedAt(item.updatedAtUnixMs, t)}
+                      {formatUpdatedAt(item.updatedAtUnixMs, t)}
                     </span>
 
                     <button

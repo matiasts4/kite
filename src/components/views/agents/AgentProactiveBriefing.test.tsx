@@ -494,7 +494,7 @@ describe('AgentProactiveBriefing', () => {
     });
     fireEvent.submit(screen.getByTestId('argos-brief-reminder-form'));
 
-    await waitFor(() => {
+      await waitFor(() => {
       expect(mockInvokeCommand).toHaveBeenCalledWith(
         'create_argos_reminder',
         expect.objectContaining({
@@ -503,6 +503,245 @@ describe('AgentProactiveBriefing', () => {
           targetThreadId: 'thread-worker-x',
         }),
       );
+    });
+  });
+
+  it('never fetches get_argos_brief or list_mandates and never renders argos-brief-panel for non-Argos specialist agents (Finding #8)', async () => {
+    mockInvokeCommand.mockImplementation(async (cmd: string) => {
+      if (cmd === 'list_agent_work_items') {
+        return { agentId: 'git-steward', items: [] };
+      }
+      if (cmd === 'list_agent_suggestions') {
+        return {
+          agentId: 'git-steward',
+          suggestions: [
+            {
+              id: 'sug-gs-1',
+              agentId: 'git-steward',
+              title: 'Prune stale branches',
+              why: 'Keep worktrees tidy.',
+              ask: 'Prune merged branches.',
+              status: 'pending',
+              createdAtUnixMs: Date.now() - 10_000,
+            },
+          ],
+          dismissedTitles: [],
+          pendingCount: 1,
+        };
+      }
+      if (cmd === 'get_argos_brief') {
+        return {
+          period: 'on_demand',
+          generatedAtUnixMs: Date.now(),
+          argosAgentId: ARGOS_PRIMARY_AGENT_ID,
+          donePerAgent: [{ agentId: 'orion', agentName: 'Orion', completedItems: [], autonomousActions: [], totalDoneCount: 1 }],
+          readyToReview: [],
+          needsYouBatch: [],
+          pendingItems: { openOddTasks: [], openNeedsYouCount: 0, unmergedMandateBranches: [], dirtyGitWorkspaces: [], totalCount: 1 },
+          routedItems: [],
+          reminders: [],
+          costSpent: {
+            freeLaneTodayUsd: 0.25,
+            freeLaneTodayTokens: 1000,
+            freeLaneTodayMinutes: 1,
+            freeLaneDailyLimitUsd: 2,
+            freeLaneExhausted: false,
+            mandatesSpentUsd: 0,
+            mandatesSpentTokens: 0,
+            mandatesSpentMinutes: 0,
+            totalUsd: 0.25,
+            totalTokens: 1000,
+          },
+        };
+      }
+      return null;
+    });
+
+    render(
+      <AgentProactiveBriefing
+        agentId="git-steward"
+        agentName="Git Steward"
+        isDraft={true}
+        onStartPrompt={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('briefing-suggestion-sug-gs-1')).toBeInTheDocument();
+    });
+
+    expect(mockInvokeCommand).not.toHaveBeenCalledWith('get_argos_brief', expect.anything());
+    expect(mockInvokeCommand).not.toHaveBeenCalledWith('list_mandates', expect.anything());
+    expect(screen.queryByTestId('argos-brief-panel')).not.toBeInTheDocument();
+  });
+
+  it('mounts MandateApprovalCard inside Argos briefing panel for proposed/paused mandates and refreshes on authorize/decline (Finding #4)', async () => {
+    const now = Date.now();
+    let mandates = [
+      {
+        id: 'man-prop-1',
+        title: 'Notification tiers',
+        scope: 'Implement notification tiers for Argos',
+        lane: 'proposal',
+        linkedOdd: 'odd/tasks/argos.md',
+        budgetTokens: 50000,
+        budgetMinutes: 15,
+        budgetUsd: 1.5,
+        spentTokens: 0,
+        spentMinutes: 0,
+        spentUsd: 0,
+        host: 'local',
+        worktreePath: null,
+        worktreeBranch: 'mandate/notification-tiers',
+        status: 'proposed',
+        estimatedCostUsd: 0.45,
+        estimatedTokens: 15000,
+        estimatedMinutes: 8,
+        proposedByAgentId: ARGOS_PRIMARY_AGENT_ID,
+        approvedBy: null,
+        needsYouItemId: null,
+        createdAtUnixMs: now - 5000,
+        updatedAtUnixMs: now - 5000,
+      },
+      {
+        id: 'man-paused-2',
+        title: 'Voice bridge',
+        scope: 'Wire voice brief commands',
+        lane: 'builder',
+        linkedOdd: 'odd/tasks/argos.md',
+        budgetTokens: 40000,
+        budgetMinutes: 10,
+        budgetUsd: 1.0,
+        spentTokens: 40000,
+        spentMinutes: 10,
+        spentUsd: 1.0,
+        host: 'local',
+        worktreePath: null,
+        worktreeBranch: 'mandate/voice-bridge',
+        status: 'paused_budget',
+        estimatedCostUsd: 0.8,
+        estimatedTokens: 30000,
+        estimatedMinutes: 10,
+        proposedByAgentId: ARGOS_PRIMARY_AGENT_ID,
+        approvedBy: 'builder',
+        needsYouItemId: null,
+        createdAtUnixMs: now - 4000,
+        updatedAtUnixMs: now - 2000,
+      },
+      {
+        id: 'man-active-3',
+        title: 'Already active mandate',
+        scope: 'Should not show in pending approval list',
+        lane: 'builder',
+        linkedOdd: null,
+        budgetTokens: 10000,
+        budgetMinutes: 5,
+        budgetUsd: 0.5,
+        spentTokens: 1000,
+        spentMinutes: 1,
+        spentUsd: 0.05,
+        host: 'local',
+        worktreePath: null,
+        worktreeBranch: null,
+        status: 'active',
+        estimatedCostUsd: 0.2,
+        estimatedTokens: 5000,
+        estimatedMinutes: 3,
+        proposedByAgentId: ARGOS_PRIMARY_AGENT_ID,
+        approvedBy: 'builder',
+        needsYouItemId: null,
+        createdAtUnixMs: now - 9000,
+        updatedAtUnixMs: now - 8000,
+      },
+    ];
+
+    mockInvokeCommand.mockImplementation(async (cmd: string, payload?: any) => {
+      if (cmd === 'list_agent_work_items') {
+        return { agentId: ARGOS_PRIMARY_AGENT_ID, items: [] };
+      }
+      if (cmd === 'list_agent_suggestions') {
+        return { agentId: ARGOS_PRIMARY_AGENT_ID, suggestions: [] };
+      }
+      if (cmd === 'get_argos_brief') {
+        return {
+          period: 'on_demand',
+          generatedAtUnixMs: now,
+          argosAgentId: ARGOS_PRIMARY_AGENT_ID,
+          donePerAgent: [],
+          readyToReview: [],
+          needsYouBatch: [],
+          pendingItems: {
+            openOddTasks: [],
+            openNeedsYouCount: 0,
+            unmergedMandateBranches: [],
+            dirtyGitWorkspaces: [],
+            totalCount: 0,
+          },
+          routedItems: [],
+          reminders: [],
+          costSpent: {
+            freeLaneTodayUsd: 0,
+            freeLaneTodayTokens: 0,
+            freeLaneTodayMinutes: 0,
+            freeLaneDailyLimitUsd: 2.0,
+            freeLaneExhausted: false,
+            mandatesSpentUsd: 0,
+            mandatesSpentTokens: 0,
+            mandatesSpentMinutes: 0,
+            totalUsd: 0,
+            totalTokens: 0,
+          },
+        };
+      }
+      if (cmd === 'list_mandates') {
+        return { mandates: mandates.slice() };
+      }
+      if (cmd === 'approve_mandate') {
+        mandates = mandates.map((m) =>
+          m.id === payload?.id ? { ...m, status: 'active', approvedBy: 'builder' } : m,
+        );
+        return { mandate: mandates.find((m) => m.id === payload?.id) };
+      }
+      if (cmd === 'reject_mandate') {
+        mandates = mandates.map((m) =>
+          m.id === payload?.id ? { ...m, status: 'canceled' } : m,
+        );
+        return { mandate: mandates.find((m) => m.id === payload?.id) };
+      }
+      return null;
+    });
+
+    render(
+      <AgentProactiveBriefing
+        agentId={ARGOS_PRIMARY_AGENT_ID}
+        agentName="Argos"
+        isDraft={true}
+        onStartPrompt={vi.fn()}
+      />,
+    );
+
+    const mandatesPanel = await screen.findByTestId('argos-brief-mandates');
+    expect(mandatesPanel).toHaveTextContent('Notification tiers');
+    expect(mandatesPanel).toHaveTextContent('Voice bridge');
+    expect(mandatesPanel).not.toHaveTextContent('Already active mandate');
+    expect(screen.getAllByTestId('mandate-approval-card')).toHaveLength(2);
+
+    // Authorize first mandate
+    fireEvent.click(screen.getByRole('button', { name: 'Authorize Mandate' }));
+    await waitFor(() => {
+      expect(mockInvokeCommand).toHaveBeenCalledWith('approve_mandate', { id: 'man-prop-1' });
+    });
+    await waitFor(() => {
+      expect(screen.queryByText('Notification tiers')).not.toBeInTheDocument();
+    });
+
+    // Decline second (paused_budget) mandate
+    fireEvent.click(screen.getByRole('button', { name: 'Decline' }));
+    await waitFor(() => {
+      expect(mockInvokeCommand).toHaveBeenCalledWith('reject_mandate', { id: 'man-paused-2' });
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('argos-brief-mandates')).not.toBeInTheDocument();
     });
   });
 });

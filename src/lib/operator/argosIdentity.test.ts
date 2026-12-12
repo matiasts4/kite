@@ -1,13 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as ipc from '../ipc';
 import * as agentsIpc from '../ipc/agents';
+import * as agentHomeIpc from '../ipc/agentHome';
 import {
   ARGOS_PRIMARY_AGENT_ID,
   getArgosPrimaryIdentity,
   loadArgosMindContext,
   syncArgosMemoryToAgentMind,
 } from './argosIdentity';
-import { buildArgosSystemInstructions, DEFAULT_ARGOS_PERSONA, saveArgosMemoryNotes } from './config/persona';
+import {
+  buildArgosSystemInstructions,
+  buildArgosSystemInstructionsWithMind,
+  DEFAULT_ARGOS_PERSONA,
+  saveArgosMemoryNotes,
+} from './config/persona';
 import { DEFAULT_OPERATOR_CONFIG } from './operatorConfig';
 
 vi.mock('../ipc', async () => {
@@ -25,6 +31,14 @@ vi.mock('../ipc/agents', async () => {
     ...actual,
     loadAgentMind: vi.fn(),
     writeAgentMemory: vi.fn(),
+  };
+});
+
+vi.mock('../ipc/agentHome', async () => {
+  const actual = await vi.importActual<typeof import('../ipc/agentHome')>('../ipc/agentHome');
+  return {
+    ...actual,
+    loadAgentSoul: vi.fn(),
   };
 });
 
@@ -66,6 +80,14 @@ describe('argosIdentity (S1 — one identity, two bodies)', () => {
 
   it('bridges loadArgosMindContext and syncArgosMemoryToAgentMind to agent_mind in Tauri', async () => {
     vi.mocked(ipc.isTauriEnvironment).mockReturnValue(true);
+    vi.mocked(agentHomeIpc.loadAgentSoul).mockResolvedValue({
+      schemaVersion: 1,
+      agentId: ARGOS_PRIMARY_AGENT_ID,
+      soul: 'I am Argos, Chief Orchestrator.',
+      revision: 'rev-s1',
+      updatedAtUnixMs: 123,
+      readIssue: null,
+    });
     vi.mocked(agentsIpc.loadAgentMind).mockResolvedValue({
       schemaVersion: 1,
       agentId: ARGOS_PRIMARY_AGENT_ID,
@@ -93,9 +115,19 @@ describe('argosIdentity (S1 — one identity, two bodies)', () => {
 
     const loaded = await loadArgosMindContext();
     expect(agentsIpc.loadAgentMind).toHaveBeenCalledWith(ARGOS_PRIMARY_AGENT_ID);
+    expect(agentHomeIpc.loadAgentSoul).toHaveBeenCalledWith(ARGOS_PRIMARY_AGENT_ID);
     expect(loaded.source).toBe('agent_mind');
+    expect(loaded.soulText).toContain('Chief Orchestrator');
     expect(loaded.memoryText).toContain('Keeps release lane clean');
     expect(loaded.userText).toContain('Language: es');
+
+    const prompt = await buildArgosSystemInstructionsWithMind({
+      ...DEFAULT_OPERATOR_CONFIG,
+      persona: DEFAULT_ARGOS_PERSONA,
+    });
+    expect(prompt).toContain('Chief Orchestrator');
+    expect(prompt).toContain('Keeps release lane clean');
+    expect(prompt).toContain('Language: es');
 
     const synced = await syncArgosMemoryToAgentMind('New voice preference');
     expect(agentsIpc.writeAgentMemory).toHaveBeenCalledWith(

@@ -7,7 +7,13 @@ import type {
   ArgosFigureDescriptor,
   OperatorProviderConfig,
 } from './types';
-import { ARGOS_PRIMARY_AGENT_ID } from '../argosIdentity';
+import {
+  ARGOS_PRIMARY_AGENT_ID,
+  getCachedArgosMindContext,
+  loadArgosMindContext,
+  syncArgosMemoryToAgentMind,
+  type ArgosMindContext,
+} from '../argosIdentity';
 import { legacyOperatorMemoryNotesStorageKey } from '../../kiteLegacyIds';
 
 export { ARGOS_PRIMARY_AGENT_ID };
@@ -228,10 +234,23 @@ export function loadArgosMemoryNotes(): ArgosMemoryNote[] {
 export const loadZedMemoryNotes = loadArgosMemoryNotes;
 
 export function saveArgosMemoryNotes(notes: ArgosMemoryNote[]): void {
+  const prevContents = new Set(loadArgosMemoryNotes().map((n) => n.content.trim()));
   try {
     localStorage.setItem(MEMORY_NOTES_STORAGE_KEY, JSON.stringify(notes.slice(0, 50)));
-  } catch {
-    // ignore storage errors
+  } catch (err) {
+    console.warn('[persona] Failed saving Argos memory notes to localStorage:', err);
+  }
+  const addedNotes = notes.filter((n) => n.content.trim() && !prevContents.has(n.content.trim()));
+  if (addedNotes.length > 0) {
+    void (async () => {
+      for (const note of addedNotes) {
+        try {
+          await syncArgosMemoryToAgentMind(note.content, note.workspace);
+        } catch (err) {
+          console.warn('[persona] Failed syncing memory note to Argos agent mind:', err);
+        }
+      }
+    })();
   }
 }
 
@@ -268,9 +287,13 @@ export function buildArgosOpeningPreview(persona: ArgosPersonaConfig): string {
 
 export const buildZedOpeningPreview = buildArgosOpeningPreview;
 
-export function buildArgosSystemInstructions(config: OperatorProviderConfig): string {
+export function buildArgosSystemInstructions(
+  config: OperatorProviderConfig,
+  mindContext?: ArgosMindContext | null
+): string {
   const p = config.persona ?? DEFAULT_ARGOS_PERSONA;
   const name = migrateLegacyPersonaName(p.name);
+  const effectiveMind = mindContext ?? getCachedArgosMindContext();
   const toneDesc: Record<ArgosTone, string> = {
     calm: 'Steady, unhurried, and composed.',
     crisp: 'Concise, sharp, and technical with zero fluff.',
@@ -289,7 +312,17 @@ export function buildArgosSystemInstructions(config: OperatorProviderConfig): st
   const memoryNotes = p.rememberBetweenCalls ? loadArgosMemoryNotes() : [];
   const memoryBlock =
     memoryNotes.length > 0
-      ? `\nShared Memory Notes:\n${memoryNotes.map((n) => `- ${n.content}`).join('\n')}`
+      ? `Shared Memory Notes:\n${memoryNotes.map((n) => `- ${n.content}`).join('\n')}`
+      : '';
+  const soulBlock = effectiveMind?.soulText?.trim()
+    ? `Argos Soul (SOUL.md):\n${effectiveMind.soulText.trim().slice(0, 800)}`
+    : '';
+  const userBlock = effectiveMind?.userText?.trim()
+    ? `Builder Profile (USER.md):\n${effectiveMind.userText.trim().slice(0, 600)}`
+    : '';
+  const agentMemoryBlock =
+    p.rememberBetweenCalls && effectiveMind?.memoryText?.trim()
+      ? `Backend Agent Memory (MEMORY.md):\n${effectiveMind.memoryText.trim().slice(0, 800)}`
       : '';
 
   return [
@@ -301,10 +334,25 @@ export function buildArgosSystemInstructions(config: OperatorProviderConfig): st
     p.standingInstructions.trim()
       ? `Standing Instructions from Builder:\n${p.standingInstructions.trim().slice(0, 600)}`
       : '',
+    soulBlock,
+    userBlock,
+    agentMemoryBlock,
     memoryBlock,
   ]
     .filter(Boolean)
     .join('\n');
+}
+
+export async function buildArgosSystemInstructionsWithMind(
+  config: OperatorProviderConfig
+): Promise<string> {
+  let mind: ArgosMindContext | null = null;
+  try {
+    mind = await loadArgosMindContext();
+  } catch (err) {
+    console.warn('[persona] Failed loading Argos mind context for system instructions:', err);
+  }
+  return buildArgosSystemInstructions(config, mind);
 }
 
 export const buildZedSystemInstructions = buildArgosSystemInstructions;

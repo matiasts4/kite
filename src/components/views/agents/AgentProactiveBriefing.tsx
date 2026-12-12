@@ -43,9 +43,11 @@ import {
   type NotificationTier,
   type ReminderKind,
 } from '../../../lib/ipc/argosBrief';
+import { listMandates, type MandateRecord } from '../../../lib/ipc/mandates';
 import { undoAutonomousAction } from '../../../lib/ipc/chat';
 import { useMessages, type MessageParams } from '../../../lib/i18n';
 import { agentControlPanelMessages } from '../../../lib/i18n/messages/agentControlPanel';
+import { MandateApprovalCard } from './MandateApprovalCard';
 import './agent-hub.css';
 import './agent-briefing.css';
 
@@ -114,6 +116,7 @@ export const AgentProactiveBriefing: React.FC<AgentProactiveBriefingProps> = ({
   const [needsYouItems, setNeedsYouItems] = useState<AgentWorkItem[]>([]);
   const [suggestions, setSuggestions] = useState<AgentSuggestion[]>([]);
   const [argosBrief, setArgosBrief] = useState<ArgosBriefSnapshot | null>(null);
+  const [pendingMandates, setPendingMandates] = useState<MandateRecord[]>([]);
   const [briefPeriod, setBriefPeriod] = useState<ArgosBriefPeriod>('on_demand');
   const [batchSelections, setBatchSelections] = useState<Record<string, string>>({});
   const [reminderKind, setReminderKind] = useState<ReminderKind>('time');
@@ -148,13 +151,21 @@ export const AgentProactiveBriefing: React.FC<AgentProactiveBriefingProps> = ({
       }
       const activePeriod = periodOverride ?? briefPeriod;
       try {
-        const [itemsRes, suggestionsRes, briefRes] = await Promise.all([
+        const [itemsRes, suggestionsRes, briefRes, mandatesRes] = await Promise.all([
           listAgentWorkItems(agentId, 'needs_you'),
           listAgentSuggestions(agentId, 'pending'),
-          getArgosBrief({ period: activePeriod }).catch((err: unknown) => {
-            console.warn('[AgentProactiveBriefing] Failed to load Argos brief:', err);
-            return null;
-          }),
+          isArgos
+            ? getArgosBrief({ period: activePeriod }).catch((err: unknown) => {
+                console.warn('[AgentProactiveBriefing] Failed to load Argos brief:', err);
+                return null;
+              })
+            : Promise.resolve(null),
+          isArgos
+            ? listMandates().catch((err: unknown) => {
+                console.warn('[AgentProactiveBriefing] Failed to load mandates:', err);
+                return null;
+              })
+            : Promise.resolve(null),
         ]);
         const nextItems = Array.isArray(itemsRes?.items)
           ? itemsRes.items.filter((item) => item.status === 'needs_you')
@@ -169,9 +180,16 @@ export const AgentProactiveBriefing: React.FC<AgentProactiveBriefingProps> = ({
                   (a.updatedAtUnixMs ?? a.createdAtUnixMs ?? 0),
               )
           : [];
+        const nextPendingMandates =
+          isArgos && Array.isArray(mandatesRes?.mandates)
+            ? mandatesRes.mandates.filter(
+                (m) => m.status === 'proposed' || m.status === 'paused_budget',
+              )
+            : [];
         setNeedsYouItems(nextItems);
         setSuggestions(nextSuggestions);
-        if (briefRes && typeof briefRes === 'object' && 'donePerAgent' in briefRes) {
+        setPendingMandates(nextPendingMandates);
+        if (isArgos && briefRes && typeof briefRes === 'object' && 'donePerAgent' in briefRes) {
           setArgosBrief(briefRes);
           setBatchSelections((prev) => {
             const next: Record<string, string> = {};
@@ -192,13 +210,14 @@ export const AgentProactiveBriefing: React.FC<AgentProactiveBriefingProps> = ({
         console.warn('[AgentProactiveBriefing] Failed to load briefing:', err);
       }
     },
-    [agentId, briefPeriod],
+    [agentId, briefPeriod, isArgos],
   );
 
   useEffect(() => {
     setNeedsYouItems([]);
     setSuggestions([]);
     setArgosBrief(null);
+    setPendingMandates([]);
     setError(null);
     void loadBriefing();
   }, [loadBriefing]);
@@ -271,14 +290,7 @@ export const AgentProactiveBriefing: React.FC<AgentProactiveBriefingProps> = ({
   }, [sortedNeedsYou, suggestions]);
 
   const hasArgosBriefContent = Boolean(
-    argosBrief &&
-      (isArgos ||
-        argosBrief.donePerAgent.length > 0 ||
-        argosBrief.readyToReview.length > 0 ||
-        argosBrief.needsYouBatch.length > 0 ||
-        argosBrief.pendingItems.totalCount > 0 ||
-        argosBrief.reminders.length > 0 ||
-        argosBrief.costSpent.totalUsd > 0),
+    isArgos && (argosBrief || pendingMandates.length > 0),
   );
 
   if (
@@ -312,7 +324,14 @@ export const AgentProactiveBriefing: React.FC<AgentProactiveBriefingProps> = ({
       }),
     );
   }
-  if (summaryParts.length === 0 && argosBrief) {
+  if (isArgos && pendingMandates.length > 0) {
+    summaryParts.push(
+      isEs
+        ? `${pendingMandates.length} mandato${pendingMandates.length === 1 ? '' : 's'} pendiente${pendingMandates.length === 1 ? '' : 's'}`
+        : `${pendingMandates.length} pending mandate${pendingMandates.length === 1 ? '' : 's'}`,
+    );
+  }
+  if (summaryParts.length === 0 && isArgos && argosBrief) {
     const doneTotal = argosBrief.donePerAgent.reduce((acc, g) => acc + g.totalDoneCount, 0);
     const pendingTotal = argosBrief.pendingItems.totalCount;
     summaryParts.push(isEs ? 'Resumen de Argos' : 'Argos brief');
@@ -823,50 +842,90 @@ export const AgentProactiveBriefing: React.FC<AgentProactiveBriefingProps> = ({
             );
           })}
 
-          {argosBrief && hasArgosBriefContent && (
+          {isArgos && hasArgosBriefContent && (
             <div className="argos-brief" data-testid="argos-brief-panel">
-              <div className="argos-brief__header">
-                <div
-                  className="argos-brief__periods"
-                  role="group"
-                  aria-label={isEs ? 'Período del resumen' : 'Brief period'}
-                >
-                  {(
-                    [
-                      ['morning', isEs ? 'Mañana' : 'Morning'],
-                      ['evening', isEs ? 'Tarde/Noche' : 'Evening'],
-                      ['on_demand', isEs ? 'Ahora' : 'On demand'],
-                    ] as const
-                  ).map(([periodKey, label]) => (
-                    <button
-                      key={periodKey}
-                      type="button"
-                      data-testid={`argos-brief-period-${periodKey}`}
-                      className={`argos-brief__period-btn${
-                        briefPeriod === periodKey ? ' argos-brief__period-btn--active' : ''
-                      }`}
-                      onClick={() => handlePeriodChange(periodKey)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
+              {argosBrief && (
+                <div className="argos-brief__header">
+                  <div
+                    className="argos-brief__periods"
+                    role="group"
+                    aria-label={isEs ? 'Período del resumen' : 'Brief period'}
+                  >
+                    {(
+                      [
+                        ['morning', isEs ? 'Mañana' : 'Morning'],
+                        ['evening', isEs ? 'Tarde/Noche' : 'Evening'],
+                        ['on_demand', isEs ? 'Ahora' : 'On demand'],
+                      ] as const
+                    ).map(([periodKey, label]) => (
+                      <button
+                        key={periodKey}
+                        type="button"
+                        data-testid={`argos-brief-period-${periodKey}`}
+                        className={`argos-brief__period-btn${
+                          briefPeriod === periodKey ? ' argos-brief__period-btn--active' : ''
+                        }`}
+                        onClick={() => handlePeriodChange(periodKey)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
 
-                <div className="argos-brief__cost-pill" data-testid="argos-brief-cost">
-                  <Coins size={12} aria-hidden="true" />
-                  <span>
-                    {isEs ? 'Costo:' : 'Spent:'}{' '}
-                    <strong>${argosBrief.costSpent.totalUsd.toFixed(2)}</strong>
-                  </span>
-                  <span>·</span>
-                  <span>
-                    {argosBrief.costSpent.totalTokens.toLocaleString()}{' '}
-                    {isEs ? 'tokens' : 'tokens'}
-                  </span>
+                  <div className="argos-brief__cost-pill" data-testid="argos-brief-cost">
+                    <Coins size={12} aria-hidden="true" />
+                    <span>
+                      {isEs ? 'Costo:' : 'Spent:'}{' '}
+                      <strong>${argosBrief.costSpent.totalUsd.toFixed(2)}</strong>
+                    </span>
+                    <span>·</span>
+                    <span>
+                      {argosBrief.costSpent.totalTokens.toLocaleString()}{' '}
+                      {isEs ? 'tokens' : 'tokens'}
+                    </span>
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div className="argos-brief__grid">
+                {pendingMandates.length > 0 && (
+                  <article
+                    className="argos-brief__card argos-brief__card--wide"
+                    data-testid="argos-brief-mandates"
+                  >
+                    <div className="argos-brief__card-head">
+                      <h3 className="argos-brief__card-title">
+                        <ShieldAlert size={13} aria-hidden="true" />
+                        <span>{isEs ? 'Mandatos por autorizar' : 'Pending mandates'}</span>
+                      </h3>
+                      <span className="argos-brief__count-badge">{pendingMandates.length}</span>
+                    </div>
+                    <div className="argos-brief__list">
+                      {pendingMandates.map((mandate) => (
+                        <MandateApprovalCard
+                          key={mandate.id}
+                          mandate={mandate}
+                          onAuthorized={(updated) => {
+                            setPendingMandates((prev) =>
+                              prev.filter((m) => m.id !== updated.id),
+                            );
+                            void loadBriefing(true);
+                          }}
+                          onDeclined={(updated) => {
+                            setPendingMandates((prev) =>
+                              prev.filter((m) => m.id !== updated.id),
+                            );
+                            void loadBriefing(true);
+                          }}
+                          onError={(msg) => setError(msg)}
+                        />
+                      ))}
+                    </div>
+                  </article>
+                )}
+
+                {argosBrief && (
+                  <>
                 <article className="argos-brief__card" data-testid="argos-brief-done-per-agent">
                   <div className="argos-brief__card-head">
                     <h3 className="argos-brief__card-title">
@@ -1233,6 +1292,8 @@ export const AgentProactiveBriefing: React.FC<AgentProactiveBriefingProps> = ({
                     </ul>
                   )}
                 </article>
+                  </>
+                )}
               </div>
             </div>
           )}

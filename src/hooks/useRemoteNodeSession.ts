@@ -4,6 +4,7 @@ import {
   remoteNodeApprove,
   remoteNodeBootstrap,
   remoteNodeCancelThread,
+  remoteNodeConfigureThread,
   remoteNodeCreateThread,
   remoteNodeFileDiff,
   remoteNodeListThreads,
@@ -46,6 +47,8 @@ export {
 } from './remoteNodeSessionUtils';
 
 const EVENT_REFRESH_DEBOUNCE_MS = 45;
+const INITIAL_THREAD_TAIL_ITEMS = 120;
+const LOAD_OLDER_STEP_ITEMS = 200;
 
 /**
  * Reactive session controller for a selected BYO Remote Node (`kite-remote/v1`).
@@ -81,6 +84,7 @@ export function useRemoteNodeSession(
   const [diffLoading, setDiffLoading] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [threadLoading, setThreadLoading] = useState<boolean>(false);
+  const [loadingOlder, setLoadingOlder] = useState<boolean>(false);
   const [sending, setSending] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -88,6 +92,8 @@ export function useRemoteNodeSession(
   const mountedRef = useRef<boolean>(true);
   const sessionEpochRef = useRef<number>(0);
   const threadLoadSeqRef = useRef<number>(0);
+  const loadOlderSeqRef = useRef<number>(0);
+  const threadTailLimitRef = useRef<Map<string, number | null>>(new Map());
   const diffLoadSeqRef = useRef<number>(0);
   const listSeqRef = useRef<number>(0);
   const branchSeqRef = useRef<number>(0);
@@ -138,9 +144,16 @@ export function useRemoteNodeSession(
       targetNodeId: string,
       threadId: string,
       epoch: number,
-      explicitAgentId?: string
+      explicitAgentId?: string,
+      explicitTailItems?: number | null
     ): Promise<RemoteThreadDetail | null> => {
       const seq = ++threadLoadSeqRef.current;
+      const effectiveTail =
+        explicitTailItems !== undefined
+          ? explicitTailItems
+          : threadTailLimitRef.current.has(threadId)
+            ? (threadTailLimitRef.current.get(threadId) ?? null)
+            : INITIAL_THREAD_TAIL_ITEMS;
       if (mountedRef.current) {
         setThreadLoading(true);
       }
@@ -148,7 +161,7 @@ export function useRemoteNodeSession(
         const agentId = explicitAgentId ?? resolveThreadAgentId(threadId);
         const detail = await remoteNodeLoadThread(targetNodeId, threadId, {
           subscribe: true,
-          tailItems: 120,
+          ...(effectiveTail !== null ? { tailItems: effectiveTail } : {}),
           ...(agentId ? { agentId } : {}),
         });
         if (
@@ -365,6 +378,7 @@ export function useRemoteNodeSession(
     mountedRef.current = true;
     sessionEpochRef.current += 1;
     threadLoadSeqRef.current += 1;
+    loadOlderSeqRef.current += 1;
     diffLoadSeqRef.current += 1;
     listSeqRef.current += 1;
     branchSeqRef.current += 1;
@@ -372,6 +386,7 @@ export function useRemoteNodeSession(
     const epoch = sessionEpochRef.current;
 
     clearPendingRefresh();
+    threadTailLimitRef.current.clear();
 
     if (!trimmedNodeId) {
       setBootstrap(null);
@@ -395,6 +410,7 @@ export function useRemoteNodeSession(
       setDiffLoading(false);
       setLoading(false);
       setThreadLoading(false);
+      setLoadingOlder(false);
       setSending(false);
       setError(null);
       setActionError(null);
@@ -430,6 +446,7 @@ export function useRemoteNodeSession(
     setDiffTruncated(false);
     setDiffLoading(false);
     setThreadLoading(false);
+    setLoadingOlder(false);
     setSending(false);
     setError(null);
     setActionError(null);
@@ -648,6 +665,80 @@ export function useRemoteNodeSession(
       await loadThreadInternal(targetNodeId, trimmed, epoch);
     },
     [loadThreadInternal]
+  );
+
+  const loadEarlierMessages = useCallback(async (): Promise<RemoteThreadDetail | null> => {
+    const targetNodeId = activeNodeIdRef.current;
+    const current = activeThreadRef.current;
+    const targetThreadId = current?.id ?? selectedThreadIdRef.current;
+    if (!targetNodeId || !targetThreadId) return null;
+
+    const epoch = sessionEpochRef.current;
+    const olderSeq = ++loadOlderSeqRef.current;
+    const currentItems = Array.isArray(current?.items) ? current.items.length : INITIAL_THREAD_TAIL_ITEMS;
+    const prevTail = threadTailLimitRef.current.has(targetThreadId)
+      ? threadTailLimitRef.current.get(targetThreadId) ?? null
+      : Math.max(INITIAL_THREAD_TAIL_ITEMS, currentItems);
+    const total = typeof current?.totalItems === 'number' ? current.totalItems : null;
+
+    let nextTail: number | null;
+    if (prevTail === null) {
+      nextTail = null;
+    } else {
+      const candidate = prevTail + LOAD_OLDER_STEP_ITEMS;
+      nextTail = total !== null && candidate >= total ? null : candidate;
+    }
+
+    threadTailLimitRef.current.set(targetThreadId, nextTail);
+    setLoadingOlder(true);
+    setActionError(null);
+    try {
+      return await loadThreadInternal(targetNodeId, targetThreadId, epoch, undefined, nextTail);
+    } finally {
+      if (
+        mountedRef.current &&
+        sessionEpochRef.current === epoch &&
+        loadOlderSeqRef.current === olderSeq
+      ) {
+        setLoadingOlder(false);
+      }
+    }
+  }, [loadThreadInternal]);
+
+  const configureThread = useCallback(
+    async (patch: {
+      provider?: string;
+      model?: string;
+      mode?: string;
+    }): Promise<RemoteThreadDetail | null> => {
+      const targetNodeId = activeNodeIdRef.current;
+      const targetThreadId = selectedThreadIdRef.current;
+      if (!targetNodeId || !targetThreadId) return null;
+
+      const epoch = sessionEpochRef.current;
+      const agentId = resolveThreadAgentId(targetThreadId);
+      setActionError(null);
+      try {
+        const updated = await remoteNodeConfigureThread(targetNodeId, {
+          threadId: targetThreadId,
+          ...(agentId ? { agentId } : {}),
+          ...patch,
+        });
+        if (!mountedRef.current || sessionEpochRef.current !== epoch) return null;
+        if (selectedThreadIdRef.current === targetThreadId) {
+          setActiveThread(updated);
+        }
+        void refreshListAndBootstrap(targetNodeId, epoch);
+        return updated;
+      } catch (err) {
+        console.warn('[useRemoteNodeSession] Failed to configure remote thread:', err);
+        if (mountedRef.current && sessionEpochRef.current === epoch) {
+          setActionError(extractErrorMessage(err, 'Could not update remote thread settings.'));
+        }
+        return null;
+      }
+    },
+    [refreshListAndBootstrap, resolveThreadAgentId]
   );
 
   const createThread = useCallback(
@@ -930,6 +1021,7 @@ export function useRemoteNodeSession(
     diffLoading,
     loading,
     threadLoading,
+    loadingOlder,
     sending,
     error,
     actionError,
@@ -937,7 +1029,9 @@ export function useRemoteNodeSession(
     selectWorkspace,
     setThreadFilter,
     selectThread,
+    loadEarlierMessages,
     createThread,
+    configureThread,
     sendPrompt,
     cancelActiveRun,
     resolveApproval,

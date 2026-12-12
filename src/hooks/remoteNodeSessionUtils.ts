@@ -51,6 +51,7 @@ export interface UseRemoteNodeSessionResult {
   diffLoading: boolean;
   loading: boolean;
   threadLoading: boolean;
+  loadingOlder: boolean;
   sending: boolean;
   error: string | null;
   actionError: string | null;
@@ -58,7 +59,13 @@ export interface UseRemoteNodeSessionResult {
   selectWorkspace: (id: string) => Promise<void>;
   setThreadFilter: (filter: RemoteThreadFilter) => Promise<void>;
   selectThread: (threadId: string) => Promise<void>;
+  loadEarlierMessages: () => Promise<RemoteThreadDetail | null>;
   createThread: (input: CreateRemoteThreadInput) => Promise<RemoteThreadDetail | null>;
+  configureThread: (patch: {
+    provider?: string;
+    model?: string;
+    mode?: string;
+  }) => Promise<RemoteThreadDetail | null>;
   sendPrompt: (prompt: string) => Promise<RemoteThreadSendResult | null>;
   cancelActiveRun: () => Promise<boolean>;
   resolveApproval: (

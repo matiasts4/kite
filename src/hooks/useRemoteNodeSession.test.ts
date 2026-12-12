@@ -19,6 +19,7 @@ const {
   mockRemoteNodeListThreads,
   mockRemoteNodeLoadThread,
   mockRemoteNodeCreateThread,
+  mockRemoteNodeConfigureThread,
   mockRemoteNodeSendMessage,
   mockRemoteNodeCancelThread,
   mockRemoteNodeApprove,
@@ -31,6 +32,7 @@ const {
   mockRemoteNodeListThreads: vi.fn(),
   mockRemoteNodeLoadThread: vi.fn(),
   mockRemoteNodeCreateThread: vi.fn(),
+  mockRemoteNodeConfigureThread: vi.fn(),
   mockRemoteNodeSendMessage: vi.fn(),
   mockRemoteNodeCancelThread: vi.fn(),
   mockRemoteNodeApprove: vi.fn(),
@@ -45,6 +47,7 @@ vi.mock('../lib/ipc/remote', () => ({
   remoteNodeListThreads: mockRemoteNodeListThreads,
   remoteNodeLoadThread: mockRemoteNodeLoadThread,
   remoteNodeCreateThread: mockRemoteNodeCreateThread,
+  remoteNodeConfigureThread: mockRemoteNodeConfigureThread,
   remoteNodeSendMessage: mockRemoteNodeSendMessage,
   remoteNodeCancelThread: mockRemoteNodeCancelThread,
   remoteNodeApprove: mockRemoteNodeApprove,
@@ -500,5 +503,65 @@ describe('useRemoteNodeSession', () => {
       await switchA;
     });
     expect(result.current.threads.map((t) => t.id)).toEqual(['th-b']);
+  });
+
+  it('loads earlier messages when truncated and preserves expanded history limit, and configures remote thread model', async () => {
+    mockRemoteNodeLoadThread
+      .mockResolvedValueOnce(
+        makeThreadDetail({
+          truncated: true,
+          totalItems: 260,
+          items: [
+            { id: 'item-141', kind: 'user', text: 'Recent prompt' },
+            { id: 'item-142', kind: 'assistant', text: 'Recent reply' },
+          ],
+        })
+      )
+      .mockResolvedValueOnce(
+        makeThreadDetail({
+          truncated: false,
+          totalItems: 260,
+          items: [
+            { id: 'item-1', kind: 'user', text: 'Oldest prompt' },
+            { id: 'item-141', kind: 'user', text: 'Recent prompt' },
+            { id: 'item-142', kind: 'assistant', text: 'Recent reply' },
+          ],
+        })
+      );
+
+    mockRemoteNodeConfigureThread.mockResolvedValueOnce(
+      makeThreadDetail({
+        provider: 'openai',
+        model: 'gpt-5',
+      })
+    );
+
+    const { result } = renderHook(() => useRemoteNodeSession('node-1'));
+
+    await waitFor(() => {
+      expect(result.current.activeThread?.truncated).toBe(true);
+    });
+
+    await act(async () => {
+      await result.current.loadEarlierMessages();
+    });
+
+    // 120 + 200 >= 260 => omits tailItems to load full history
+    expect(mockRemoteNodeLoadThread).toHaveBeenLastCalledWith('node-1', 'th-1', {
+      subscribe: true,
+    });
+    expect(result.current.activeThread?.truncated).toBe(false);
+    expect(result.current.activeThread?.items[0]?.id).toBe('item-1');
+
+    await act(async () => {
+      await result.current.configureThread({ provider: 'openai', model: 'gpt-5' });
+    });
+
+    expect(mockRemoteNodeConfigureThread).toHaveBeenCalledWith('node-1', {
+      threadId: 'th-1',
+      provider: 'openai',
+      model: 'gpt-5',
+    });
+    expect(result.current.activeThread?.model).toBe('gpt-5');
   });
 });

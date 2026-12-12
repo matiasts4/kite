@@ -1,5 +1,15 @@
-import React, { useEffect, useState } from 'react';
-import { Bot, Plus, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Bot,
+  ChevronDown,
+  ChevronRight,
+  Folder,
+  FolderOpen,
+  Layers,
+  MessageSquare,
+  Plus,
+  X,
+} from 'lucide-react';
 import type {
   CreateRemoteThreadInput,
   RemoteThreadFilter,
@@ -12,7 +22,10 @@ import type {
   RemoteThreadSummary,
   RemoteWorkspaceInfo,
 } from '../../../lib/ipc/remote';
+import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
+import { BrandLogo } from '../../ui/BrandLogo';
 import {
+  extractProviderModelOptions,
   getThreadChangedFilesCount,
   isThreadSummaryLive,
   type TranslateFn,
@@ -22,6 +35,7 @@ export interface RemoteWorkspaceRailProps {
   workspaces: RemoteWorkspaceInfo[];
   agents: RemoteAgentInfo[];
   providerIds: string[];
+  providerModels?: Record<string, unknown[]>;
   selectedWorkspaceId: string;
   threadFilter: RemoteThreadFilter;
   threads: RemoteThreadSummary[];
@@ -42,6 +56,7 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
   workspaces,
   agents,
   providerIds,
+  providerModels,
   selectedWorkspaceId,
   threadFilter,
   threads,
@@ -61,7 +76,14 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
   const [creatorWorkspaceId, setCreatorWorkspaceId] = useState<string>('');
   const [creatorAgentId, setCreatorAgentId] = useState<string>('');
   const [creatorProvider, setCreatorProvider] = useState<string>('');
+  const [creatorModel, setCreatorModel] = useState<string>('');
   const [creatingThread, setCreatingThread] = useState(false);
+  const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<Set<string>>(() => new Set());
+
+  const creatorModelOptions = useMemo(
+    () => extractProviderModelOptions(providerModels, creatorProvider),
+    [creatorProvider, providerModels]
+  );
 
   useEffect(() => {
     if (!creatorOpen) return;
@@ -76,6 +98,48 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
     });
   }, [agents, creatorOpen, selectedWorkspaceId, workspaces]);
 
+  useEffect(() => {
+    if (!creatorModel) return;
+    if (!creatorModelOptions.some((m) => m.id === creatorModel)) {
+      setCreatorModel('');
+    }
+  }, [creatorModel, creatorModelOptions]);
+
+  const threadsByWorkspace = useMemo(() => {
+    const map = new Map<string, RemoteThreadSummary[]>();
+    const knownIds = new Set(workspaces.map((w) => w.id));
+    const unassigned: RemoteThreadSummary[] = [];
+
+    for (const thread of threads) {
+      const wsId = thread.workspaceId?.trim();
+      if (wsId && knownIds.has(wsId)) {
+        const list = map.get(wsId) ?? [];
+        list.push(thread);
+        map.set(wsId, list);
+      } else {
+        unassigned.push(thread);
+      }
+    }
+    return { map, unassigned };
+  }, [threads, workspaces]);
+
+  const toggleWorkspaceExpanded = (workspaceId: string) => {
+    setCollapsedWorkspaces((prev) => {
+      const next = new Set(prev);
+      if (next.has(workspaceId)) {
+        next.delete(workspaceId);
+      } else {
+        next.add(workspaceId);
+      }
+      return next;
+    });
+  };
+
+  const handleOpenCreatorForWorkspace = (workspaceId: string) => {
+    setCreatorWorkspaceId(workspaceId);
+    onSetCreatorOpen(true);
+  };
+
   const handleCreateSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (creatingThread) return;
@@ -86,6 +150,7 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
         ...(creatorWorkspaceId ? { workspaceId: creatorWorkspaceId } : {}),
         ...(creatorKind === 'agent' && creatorAgentId ? { agentId: creatorAgentId } : {}),
         ...(creatorProvider ? { provider: creatorProvider } : {}),
+        ...(creatorModel ? { model: creatorModel } : {}),
       });
       if (created) {
         onSetCreatorOpen(false);
@@ -96,61 +161,83 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
     }
   };
 
+  const renderThreadRow = (thread: RemoteThreadSummary, indented: boolean) => {
+    const selected = selectedThreadId === thread.id;
+    const live = isThreadSummaryLive(thread, liveRuns);
+    const hasApproval =
+      Boolean(thread.pendingApproval) ||
+      pendingApprovals.some((entry) => entry.threadId === thread.id);
+    const filesCount = getThreadChangedFilesCount(thread);
+
+    return (
+      <button
+        key={thread.id}
+        type="button"
+        onClick={() => {
+          onThreadOpened();
+          void onSelectThread(thread.id);
+        }}
+        data-testid={`remote-thread-row-${thread.id}`}
+        aria-current={selected ? 'true' : undefined}
+        className={`remote-ws__thread-row${indented ? ' remote-ws__thread-row--nested' : ''}${
+          selected ? ' is-active' : ''
+        }`}
+      >
+        <span className="remote-ws__thread-row-lead">
+          <span className="remote-ws__thread-row-icon" aria-hidden="true">
+            {live ? (
+              <AgentStatusIndicator status="running" size={12} />
+            ) : thread.provider ? (
+              <BrandLogo engine={thread.provider} size={13} />
+            ) : (
+              <MessageSquare size={13} strokeWidth={1.6} />
+            )}
+          </span>
+          <span className="remote-ws__thread-row-title">
+            {thread.title || thread.id}
+          </span>
+        </span>
+
+        <span className="remote-ws__thread-row-trail">
+          {filesCount > 0 && (
+            <span className="remote-ws__files-count">
+              {t('threadChangedFilesBadge', { count: filesCount })}
+            </span>
+          )}
+          {hasApproval && (
+            <span
+              title={t('threadApprovalDotTitle')}
+              aria-label={t('threadApprovalDotTitle')}
+              data-testid={`thread-approval-badge-${thread.id}`}
+              className="remote-ws__approval-dot"
+            />
+          )}
+        </span>
+      </button>
+    );
+  };
+
   return (
     <aside
       data-testid="remote-left-rail"
       className="remote-ws__rail"
     >
       <div className="remote-ws__rail-head">
-        <div className="remote-ws__rail-title-row">
-          <span className="remote-ws__eyebrow">
-            {t('workspacesRailTitle')}
-          </span>
-          <button
-            type="button"
-            onClick={() => onSetCreatorOpen((prev) => !prev)}
-            data-testid="remote-new-thread-btn"
-            className="remote-ws__btn remote-ws__btn--primary"
-          >
-            <Plus size={13} aria-hidden="true" />
-            <span>{t('newThreadButton')}</span>
-          </button>
-        </div>
-
-        <div className="remote-ws__chip-row">
-          <button
-            type="button"
-            onClick={() => void onSelectWorkspace('all')}
-            data-testid="workspace-filter-all"
-            aria-pressed={selectedWorkspaceId === 'all'}
-            className={selectedWorkspaceId === 'all' ? 'remote-ws__chip-btn is-active' : 'remote-ws__chip-btn'}
-          >
-            {t('workspaceFilterAll')}
-          </button>
-          {workspaces.map((ws) => {
-            const selected = selectedWorkspaceId === ws.id;
-            return (
-              <button
-                key={ws.id}
-                type="button"
-                onClick={() => void onSelectWorkspace(ws.id)}
-                data-testid={`workspace-filter-${ws.id}`}
-                aria-pressed={selected}
-                className={selected ? 'remote-ws__chip-btn is-active' : 'remote-ws__chip-btn'}
-              >
-                <span className="remote-ws__chip-label">{ws.displayName || ws.name}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="remote-ws__chip-row">
+        <div
+          role="group"
+          aria-label={t('threadsListTitle')}
+          className="remote-ws__rail-segmented"
+        >
           <button
             type="button"
             onClick={() => void onSetThreadFilter('all')}
             data-testid="thread-filter-all"
             aria-pressed={threadFilter === 'all'}
-            className={threadFilter === 'all' ? 'remote-ws__chip-btn is-active' : 'remote-ws__chip-btn'}
+            className={
+              threadFilter === 'all'
+                ? 'remote-ws__rail-seg-btn is-active'
+                : 'remote-ws__rail-seg-btn'
+            }
           >
             {t('threadFilterAll')}
           </button>
@@ -159,12 +246,28 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
             onClick={() => void onSetThreadFilter('agents')}
             data-testid="thread-filter-agents"
             aria-pressed={threadFilter === 'agents'}
-            className={threadFilter === 'agents' ? 'remote-ws__chip-btn is-active' : 'remote-ws__chip-btn'}
+            className={
+              threadFilter === 'agents'
+                ? 'remote-ws__rail-seg-btn is-active'
+                : 'remote-ws__rail-seg-btn'
+            }
           >
-            <Bot size={11} aria-hidden="true" />
+            <Bot size={12} strokeWidth={1.6} aria-hidden="true" />
             <span>{t('threadFilterAgents')}</span>
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={() => onSetCreatorOpen((prev) => !prev)}
+          data-testid="remote-new-thread-btn"
+          aria-expanded={creatorOpen}
+          aria-label={t('newThreadButton')}
+          title={t('newThreadButton')}
+          className="remote-ws__rail-new-btn"
+        >
+          <Plus size={14} strokeWidth={2} aria-hidden="true" />
+        </button>
       </div>
 
       {creatorOpen && (
@@ -180,10 +283,10 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
             <button
               type="button"
               onClick={() => onSetCreatorOpen(false)}
-              className="remote-ws__btn remote-ws__btn--icon"
+              className="remote-ws__chrome-btn remote-ws__chrome-btn--icon"
               aria-label={t('newThreadCancel')}
             >
-              <X size={12} aria-hidden="true" />
+              <X size={13} aria-hidden="true" />
             </button>
           </div>
 
@@ -192,28 +295,38 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
               <span className="remote-ws__creator-label">
                 {t('newThreadWorkspaceLabel')}
               </span>
-              <div className="remote-ws__chip-row">
+              <div className="remote-ws__option-row">
                 {workspaces.map((ws) => (
                   <button
                     key={ws.id}
                     type="button"
                     onClick={() => setCreatorWorkspaceId(ws.id)}
                     data-testid={`creator-workspace-${ws.id}`}
-                    className={creatorWorkspaceId === ws.id ? 'remote-ws__chip-btn is-active' : 'remote-ws__chip-btn'}
+                    aria-pressed={creatorWorkspaceId === ws.id}
+                    className={
+                      creatorWorkspaceId === ws.id
+                        ? 'remote-ws__option-btn is-active'
+                        : 'remote-ws__option-btn'
+                    }
                   >
-                    <span className="remote-ws__chip-label">{ws.displayName || ws.name}</span>
+                    <span className="remote-ws__truncate">{ws.displayName || ws.name}</span>
                   </button>
                 ))}
               </div>
             </div>
           )}
 
-          <div className="remote-ws__chip-row">
+          <div className="remote-ws__option-row">
             <button
               type="button"
               onClick={() => setCreatorKind('general')}
               data-testid="creator-kind-general"
-              className={creatorKind === 'general' ? 'remote-ws__chip-btn is-active' : 'remote-ws__chip-btn'}
+              aria-pressed={creatorKind === 'general'}
+              className={
+                creatorKind === 'general'
+                  ? 'remote-ws__option-btn is-active'
+                  : 'remote-ws__option-btn'
+              }
             >
               {t('newThreadKindGeneral')}
             </button>
@@ -221,7 +334,12 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
               type="button"
               onClick={() => setCreatorKind('agent')}
               data-testid="creator-kind-agent"
-              className={creatorKind === 'agent' ? 'remote-ws__chip-btn is-active' : 'remote-ws__chip-btn'}
+              aria-pressed={creatorKind === 'agent'}
+              className={
+                creatorKind === 'agent'
+                  ? 'remote-ws__option-btn is-active'
+                  : 'remote-ws__option-btn'
+              }
             >
               {t('newThreadKindAgent')}
             </button>
@@ -232,16 +350,21 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
               <span className="remote-ws__creator-label">
                 {t('newThreadAgentLabel')}
               </span>
-              <div className="remote-ws__chip-row">
+              <div className="remote-ws__option-row">
                 {agents.map((ag) => (
                   <button
                     key={ag.id}
                     type="button"
                     onClick={() => setCreatorAgentId(ag.id)}
                     data-testid={`creator-agent-${ag.id}`}
-                    className={creatorAgentId === ag.id ? 'remote-ws__chip-btn is-active' : 'remote-ws__chip-btn'}
+                    aria-pressed={creatorAgentId === ag.id}
+                    className={
+                      creatorAgentId === ag.id
+                        ? 'remote-ws__option-btn is-active'
+                        : 'remote-ws__option-btn'
+                    }
                   >
-                    <span className="remote-ws__chip-label">{ag.name}</span>
+                    <span className="remote-ws__truncate">{ag.name}</span>
                   </button>
                 ))}
               </div>
@@ -253,16 +376,53 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
               <span className="remote-ws__creator-label">
                 {t('newThreadProviderLabel')}
               </span>
-              <div className="remote-ws__chip-row">
+              <div className="remote-ws__option-row">
                 {providerIds.map((pid) => (
                   <button
                     key={pid}
                     type="button"
-                    onClick={() => setCreatorProvider((prev) => (prev === pid ? '' : pid))}
+                    onClick={() => {
+                      setCreatorProvider((prev) => (prev === pid ? '' : pid));
+                      setCreatorModel('');
+                    }}
                     data-testid={`creator-provider-${pid}`}
-                    className={creatorProvider === pid ? 'remote-ws__chip-btn is-active' : 'remote-ws__chip-btn'}
+                    aria-pressed={creatorProvider === pid}
+                    className={
+                      creatorProvider === pid
+                        ? 'remote-ws__option-btn is-active'
+                        : 'remote-ws__option-btn'
+                    }
                   >
-                    {pid}
+                    <BrandLogo engine={pid} size={12} />
+                    <span>{pid}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {creatorProvider && creatorModelOptions.length > 0 && (
+            <div className="remote-ws__creator-field">
+              <span className="remote-ws__creator-label">
+                {t('newThreadModelLabel')}
+              </span>
+              <div className="remote-ws__option-row">
+                {creatorModelOptions.map((model) => (
+                  <button
+                    key={model.id}
+                    type="button"
+                    onClick={() =>
+                      setCreatorModel((prev) => (prev === model.id ? '' : model.id))
+                    }
+                    data-testid={`creator-model-${model.id}`}
+                    aria-pressed={creatorModel === model.id}
+                    className={
+                      creatorModel === model.id
+                        ? 'remote-ws__option-btn is-active'
+                        : 'remote-ws__option-btn'
+                    }
+                  >
+                    <span className="remote-ws__truncate">{model.label}</span>
                   </button>
                 ))}
               </div>
@@ -273,7 +433,7 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
             <button
               type="button"
               onClick={() => onSetCreatorOpen(false)}
-              className="remote-ws__btn remote-ws__btn--sm"
+              className="remote-ws__chrome-btn"
             >
               {t('newThreadCancel')}
             </button>
@@ -291,71 +451,141 @@ export const RemoteWorkspaceRail: React.FC<RemoteWorkspaceRailProps> = ({
 
       <div
         data-testid="remote-threads-list"
-        className="remote-ws__threads scroll-quiet"
+        className="remote-ws__rail-tree scroll-quiet"
       >
-        <div className="remote-ws__eyebrow remote-ws__threads-label">
-          {t('threadsListTitle')}
-        </div>
+        {workspaces.length > 1 && (
+          <button
+            type="button"
+            onClick={() => void onSelectWorkspace('all')}
+            data-testid="workspace-filter-all"
+            aria-pressed={selectedWorkspaceId === 'all'}
+            className={
+              selectedWorkspaceId === 'all'
+                ? 'remote-ws__ws-all-row is-active'
+                : 'remote-ws__ws-all-row'
+            }
+          >
+            <Layers size={13} strokeWidth={1.6} aria-hidden="true" />
+            <span className="remote-ws__truncate">{t('allWorkspacesLabel')}</span>
+            {selectedWorkspaceId === 'all' && (
+              <span className="remote-ws__rail-count">{threads.length}</span>
+            )}
+          </button>
+        )}
 
-        {threads.length === 0 ? (
-          <div className="remote-ws__threads-empty">
-            {t('threadsEmpty')}
+        {workspaces.length === 0 ? (
+          <div className="remote-ws__rail-flat-group">
+            <div className="remote-ws__section-label">{t('threadsListTitle')}</div>
+            {threads.length === 0 ? (
+              <div className="remote-ws__threads-empty">{t('threadsEmpty')}</div>
+            ) : (
+              threads.map((thread) => renderThreadRow(thread, false))
+            )}
           </div>
         ) : (
-          threads.map((thread) => {
-            const selected = selectedThreadId === thread.id;
-            const live = isThreadSummaryLive(thread, liveRuns);
-            const hasApproval =
-              Boolean(thread.pendingApproval) ||
-              pendingApprovals.some((entry) => entry.threadId === thread.id);
-            const filesCount = getThreadChangedFilesCount(thread);
+          <div className="remote-ws__ws-groups">
+            {workspaces.map((ws) => {
+              const isSelectedWs = selectedWorkspaceId === ws.id;
+              const isAllMode = selectedWorkspaceId === 'all';
+              const wsThreads = threadsByWorkspace.map.get(ws.id) ?? [];
+              const showChildren = (isSelectedWs || isAllMode) && !collapsedWorkspaces.has(ws.id);
+              const label = ws.displayName || ws.name;
 
-            return (
-              <button
-                key={thread.id}
-                type="button"
-                onClick={() => {
-                  onThreadOpened();
-                  void onSelectThread(thread.id);
-                }}
-                data-testid={`remote-thread-row-${thread.id}`}
-                aria-current={selected ? 'true' : undefined}
-                className={selected ? 'remote-ws__thread-row is-active' : 'remote-ws__thread-row'}
-              >
-                <div className="remote-ws__thread-row-top">
-                  <span className="remote-ws__thread-row-title">
-                    {thread.title || thread.id}
-                  </span>
-                  {hasApproval && (
-                    <span
-                      title={t('threadApprovalDotTitle')}
-                      aria-label={t('threadApprovalDotTitle')}
-                      data-testid={`thread-approval-badge-${thread.id}`}
-                      className="remote-ws__approval-dot"
-                    />
+              return (
+                <div key={ws.id} className="remote-ws__ws-group">
+                  <div
+                    className={
+                      isSelectedWs
+                        ? 'remote-ws__ws-row is-active'
+                        : 'remote-ws__ws-row'
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!isSelectedWs && !isAllMode) {
+                          setCollapsedWorkspaces((prev) => {
+                            if (!prev.has(ws.id)) return prev;
+                            const next = new Set(prev);
+                            next.delete(ws.id);
+                            return next;
+                          });
+                          void onSelectWorkspace(ws.id);
+                          return;
+                        }
+                        toggleWorkspaceExpanded(ws.id);
+                      }}
+                      aria-expanded={showChildren}
+                      aria-label={label}
+                      data-testid={`workspace-chevron-${ws.id}`}
+                      className="remote-ws__ws-chevron-btn"
+                    >
+                      {showChildren ? (
+                        <ChevronDown size={12} strokeWidth={1.6} aria-hidden="true" />
+                      ) : (
+                        <ChevronRight size={12} strokeWidth={1.6} aria-hidden="true" />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (collapsedWorkspaces.has(ws.id)) {
+                          toggleWorkspaceExpanded(ws.id);
+                        }
+                        void onSelectWorkspace(ws.id);
+                      }}
+                      data-testid={`workspace-filter-${ws.id}`}
+                      aria-pressed={isSelectedWs}
+                      className="remote-ws__ws-select-btn"
+                    >
+                      {showChildren ? (
+                        <FolderOpen size={13} strokeWidth={1.6} aria-hidden="true" className="remote-ws__ws-folder-icon" />
+                      ) : (
+                        <Folder size={13} strokeWidth={1.6} aria-hidden="true" className="remote-ws__ws-folder-icon" />
+                      )}
+                      <span className="remote-ws__truncate">{label}</span>
+                      {(isSelectedWs || isAllMode) && wsThreads.length > 0 && (
+                        <span className="remote-ws__rail-count">{wsThreads.length}</span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleOpenCreatorForWorkspace(ws.id)}
+                      title={t('newThreadInWorkspace', { name: label })}
+                      aria-label={t('newThreadInWorkspace', { name: label })}
+                      data-testid={`workspace-new-thread-${ws.id}`}
+                      className="remote-ws__ws-add-btn"
+                    >
+                      <Plus size={12} strokeWidth={1.8} aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  {showChildren && (
+                    <div className="remote-ws__ws-children">
+                      {wsThreads.length === 0 ? (
+                        isSelectedWs ? (
+                          <div className="remote-ws__threads-empty remote-ws__threads-empty--nested">
+                            {t('threadsEmpty')}
+                          </div>
+                        ) : null
+                      ) : (
+                        wsThreads.map((thread) => renderThreadRow(thread, true))
+                      )}
+                    </div>
                   )}
                 </div>
-                <div className="remote-ws__thread-row-meta">
-                  {live && (
-                    <span className="remote-ws__live-badge remote-ws__live-badge--compact">
-                      <span
-                        aria-hidden="true"
-                        data-status="connected"
-                        className="remote-ws__status-dot remote-ws__status-dot--sm"
-                      />
-                      {t('threadLiveBadge')}
-                    </span>
-                  )}
-                  {thread.provider && <span className="remote-ws__truncate">{thread.provider}</span>}
-                  {filesCount > 0 && (
-                    <span className="remote-ws__files-badge">
-                      {t('threadChangedFilesBadge', { count: filesCount })}
-                    </span>
-                  )}
-                </div>
-              </button>
-            );
-          })
+              );
+            })}
+
+            {threadsByWorkspace.unassigned.length > 0 && (
+              <div className="remote-ws__rail-flat-group">
+                <div className="remote-ws__section-label">{t('threadsListTitle')}</div>
+                {threadsByWorkspace.unassigned.map((thread) => renderThreadRow(thread, false))}
+              </div>
+            )}
+          </div>
         )}
       </div>
     </aside>

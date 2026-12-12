@@ -702,6 +702,30 @@ export async function remoteNodeCancelThread(
 }
 
 /**
+ * Updates provider, model, or mode configuration on an existing remote thread.
+ */
+export async function remoteNodeConfigureThread(
+  nodeId: string,
+  params: {
+    threadId: string;
+    agentId?: string;
+    provider?: string;
+    model?: string;
+    mode?: string;
+  }
+): Promise<RemoteThreadDetail> {
+  const trimmedThreadId = requireNonEmptyParam(
+    params.threadId,
+    'threadId',
+    'remoteNodeConfigureThread'
+  );
+  return callRemoteNodeRpc<RemoteThreadDetail>(nodeId, 'thread.configure', {
+    ...params,
+    threadId: trimmedThreadId,
+  });
+}
+
+/**
  * Resolves a pending HITL approval request on a remote thread.
  */
 export async function remoteNodeApprove(

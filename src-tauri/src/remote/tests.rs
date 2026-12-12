@@ -4310,3 +4310,53 @@ async fn v2_voice_proactive_resolve_and_realtime_rpcs() {
     .expect("voice.realtime.tool_result should return structured response");
     assert_eq!(tool_res["ok"], json!(false));
 }
+
+#[tokio::test]
+async fn v2_config_snapshot_and_apply_dry_run_rpc_round_trip() {
+    let ctx = make_rpc_test_ctx();
+
+    let snapshot = crate::remote::rpc::dispatch_method(&ctx, "config.snapshot", json!({}))
+        .await
+        .expect("config.snapshot RPC should succeed");
+    assert_eq!(snapshot["schemaVersion"], json!(1));
+    assert!(snapshot["agents"].is_array());
+    assert!(snapshot["playbooks"].is_array());
+    assert!(snapshot["campaigns"].is_array());
+    assert!(snapshot["preferences"].is_object());
+
+    let dry_run = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "config.apply",
+        json!({
+            "snapshot": snapshot,
+            "mode": "merge",
+            "dryRun": true
+        }),
+    )
+    .await
+    .expect("config.apply dryRun RPC should succeed");
+    assert_eq!(dry_run["applied"], json!(false));
+    assert_eq!(dry_run["dryRun"], json!(true));
+    assert!(dry_run["counts"].is_object());
+
+    let bad_mode = crate::remote::rpc::dispatch_method(
+        &ctx,
+        "config.apply",
+        json!({
+            "snapshot": {
+                "schemaVersion": 1,
+                "exportedAtUnixMs": 1,
+                "sourceHostName": "mock-node",
+                "agents": [],
+                "playbooks": [],
+                "campaigns": [],
+                "preferences": {}
+            },
+            "mode": "invalid-mode",
+            "dryRun": true
+        }),
+    )
+    .await;
+    assert!(bad_mode.is_err());
+    assert_eq!(bad_mode.unwrap_err().code, "invalid_params");
+}

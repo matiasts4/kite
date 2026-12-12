@@ -1,0 +1,396 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import * as remoteIpc from '../lib/ipc/remote';
+import type {
+  RemoteConfigSyncDirection,
+  RemoteNodeBootstrapResult,
+  RemoteNodeConfigSyncResult,
+  RemoteNodeInfo,
+} from '../lib/ipc/remote';
+
+export const REMOTE_NODES_LOCAL_SYNC_EVENT = 'kite:remote-nodes-local-sync';
+
+export type RemoteNodeBusyAction =
+  | 'connect'
+  | 'disconnect'
+  | 'remove'
+  | 'sync'
+  | 'autoConnect'
+  | null;
+
+export interface UseRemoteNodesResult {
+  nodes: RemoteNodeInfo[];
+  loading: boolean;
+  error: string | null;
+  busyNodeId: string | null;
+  busyAction: RemoteNodeBusyAction;
+  lastSyncByNodeId: Record<string, RemoteNodeConfigSyncResult>;
+  refresh: () => Promise<void>;
+  connect: (nodeId: string) => Promise<RemoteNodeBootstrapResult | null>;
+  disconnect: (nodeId: string) => Promise<RemoteNodeInfo | null>;
+  remove: (nodeId: string) => Promise<void>;
+  setAutoConnect: (nodeId: string, enabled: boolean) => Promise<RemoteNodeInfo | null>;
+  syncConfig: (
+    nodeId: string,
+    direction: RemoteConfigSyncDirection,
+    dryRun?: boolean
+  ) => Promise<RemoteNodeConfigSyncResult | null>;
+}
+
+interface RemoteNodesLocalSyncDetail {
+  sourceId?: string;
+  nodes?: RemoteNodeInfo[];
+  upsertNode?: RemoteNodeInfo;
+  lastSyncByNodeId?: Record<string, RemoteNodeConfigSyncResult>;
+}
+
+let nextHookInstanceSeq = 1;
+
+function getOptionalRemoteFn<K extends keyof typeof remoteIpc>(
+  key: K
+): (typeof remoteIpc)[K] | null {
+  try {
+    const candidate = remoteIpc[key];
+    return typeof candidate === 'function' ? candidate : null;
+  } catch {
+    // Legacy partial module mocks in unit tests omit newer remote_node_* exports.
+    return null;
+  }
+}
+
+function extractErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim()) return err.message;
+  if (typeof err === 'string' && err.trim()) return err;
+  return fallback;
+}
+
+function upsertRemoteNode(list: RemoteNodeInfo[], node: RemoteNodeInfo): RemoteNodeInfo[] {
+  const index = list.findIndex((item) => item.id === node.id);
+  if (index === -1) {
+    return [...list, node];
+  }
+  return list.map((item, idx) => (idx === index ? node : item));
+}
+
+function dispatchLocalSync(detail: RemoteNodesLocalSyncDetail): void {
+  if (typeof window === 'undefined' || typeof CustomEvent === 'undefined') return;
+  window.dispatchEvent(new CustomEvent<RemoteNodesLocalSyncDetail>(REMOTE_NODES_LOCAL_SYNC_EVENT, { detail }));
+}
+
+/**
+ * Shared reactive store hook for BYO Remote Nodes across Settings and Shell.
+ * Subscribes to `remote:nodes-changed` Tauri events and local cross-component mutations with zero polling.
+ */
+export function useRemoteNodes(): UseRemoteNodesResult {
+  const [nodes, setNodes] = useState<RemoteNodeInfo[]>([]);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busyNodeId, setBusyNodeId] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<RemoteNodeBusyAction>(null);
+  const [lastSyncByNodeId, setLastSyncByNodeId] = useState<
+    Record<string, RemoteNodeConfigSyncResult>
+  >({});
+
+  const mountedRef = useRef<boolean>(true);
+  const busyNodeIdRef = useRef<string | null>(null);
+  const nodesRef = useRef<RemoteNodeInfo[]>([]);
+  const lastSyncRef = useRef<Record<string, RemoteNodeConfigSyncResult>>({});
+  const instanceIdRef = useRef<string>(`useRemoteNodes-${nextHookInstanceSeq++}`);
+
+  const commitNodes = useCallback((nextNodes: RemoteNodeInfo[], broadcast = false) => {
+    nodesRef.current = nextNodes;
+    if (mountedRef.current) {
+      setNodes(nextNodes);
+    }
+    if (broadcast) {
+      dispatchLocalSync({ sourceId: instanceIdRef.current, nodes: nextNodes });
+    }
+  }, []);
+
+  const commitSyncResult = useCallback(
+    (nodeId: string, result: RemoteNodeConfigSyncResult, nextNodes?: RemoteNodeInfo[]) => {
+      const nextSyncMap = { ...lastSyncRef.current, [nodeId]: result };
+      lastSyncRef.current = nextSyncMap;
+      if (nextNodes) {
+        nodesRef.current = nextNodes;
+      }
+      if (mountedRef.current) {
+        setLastSyncByNodeId(nextSyncMap);
+        if (nextNodes) {
+          setNodes(nextNodes);
+        }
+      }
+      dispatchLocalSync({
+        sourceId: instanceIdRef.current,
+        nodes: nextNodes,
+        lastSyncByNodeId: nextSyncMap,
+      });
+    },
+    []
+  );
+
+  const setBusy = useCallback((nodeId: string | null, action: RemoteNodeBusyAction) => {
+    busyNodeIdRef.current = nodeId;
+    if (mountedRef.current) {
+      setBusyNodeId(nodeId);
+      setBusyAction(action);
+    }
+  }, []);
+
+  const refresh = useCallback(async () => {
+    const listNodesFn = getOptionalRemoteFn('listRemoteNodes');
+    if (!listNodesFn) return;
+    if (mountedRef.current) {
+      setLoading(true);
+      setError(null);
+    }
+    try {
+      const fetched = await listNodesFn();
+      const nextNodes = Array.isArray(fetched) ? fetched : [];
+      commitNodes(nextNodes, true);
+    } catch (err) {
+      console.warn('[useRemoteNodes] Failed to list remote nodes:', err);
+      if (mountedRef.current) {
+        setError(extractErrorMessage(err, 'Could not load saved remote nodes.'));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setLoading(false);
+      }
+    }
+  }, [commitNodes]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    let cancelled = false;
+    let unlistenTauri: (() => void) | null = null;
+
+    void refresh();
+
+    const subscribeFn = getOptionalRemoteFn('onRemoteNodesChanged');
+    if (subscribeFn) {
+      void subscribeFn((updatedNodes) => {
+        if (!cancelled && Array.isArray(updatedNodes)) {
+          commitNodes(updatedNodes, false);
+        }
+      })
+        .then((unlisten) => {
+          if (cancelled) {
+            unlisten();
+          } else {
+            unlistenTauri = unlisten;
+          }
+        })
+        .catch((err) => {
+          console.warn('[useRemoteNodes] Failed to attach remote:nodes-changed listener:', err);
+        });
+    }
+
+    const handleLocalSync = (event: Event) => {
+      const customEvent = event as CustomEvent<RemoteNodesLocalSyncDetail>;
+      const detail = customEvent.detail;
+      if (!detail || detail.sourceId === instanceIdRef.current) return;
+
+      if (Array.isArray(detail.nodes)) {
+        nodesRef.current = detail.nodes;
+        if (mountedRef.current) {
+          setNodes(detail.nodes);
+        }
+      } else if (detail.upsertNode) {
+        const nextNodes = upsertRemoteNode(nodesRef.current, detail.upsertNode);
+        nodesRef.current = nextNodes;
+        if (mountedRef.current) {
+          setNodes(nextNodes);
+        }
+      }
+
+      if (detail.lastSyncByNodeId) {
+        lastSyncRef.current = detail.lastSyncByNodeId;
+        if (mountedRef.current) {
+          setLastSyncByNodeId(detail.lastSyncByNodeId);
+        }
+      }
+    };
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener(REMOTE_NODES_LOCAL_SYNC_EVENT, handleLocalSync);
+    }
+
+    return () => {
+      cancelled = true;
+      mountedRef.current = false;
+      if (unlistenTauri) {
+        unlistenTauri();
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener(REMOTE_NODES_LOCAL_SYNC_EVENT, handleLocalSync);
+      }
+    };
+  }, [commitNodes, refresh]);
+
+  const connect = useCallback(
+    async (nodeId: string): Promise<RemoteNodeBootstrapResult | null> => {
+      if (busyNodeIdRef.current) return null;
+      const connectFn = getOptionalRemoteFn('connectRemoteNode');
+      if (!connectFn) return null;
+
+      setBusy(nodeId, 'connect');
+      if (mountedRef.current) setError(null);
+
+      try {
+        const result = await connectFn(nodeId);
+        const enrichedNode: RemoteNodeInfo = {
+          ...result.node,
+          workspaceCount: result.node.workspaceCount ?? result.workspaceCount,
+          agentCount: result.node.agentCount ?? result.agentCount,
+          liveRunCount: result.node.liveRunCount ?? result.liveRunCount,
+          pendingApprovalCount:
+            result.node.pendingApprovalCount ?? result.pendingApprovalCount,
+        };
+        commitNodes(upsertRemoteNode(nodesRef.current, enrichedNode), true);
+        return result;
+      } catch (err) {
+        console.warn('[useRemoteNodes] Failed to connect remote node:', err);
+        const errMsg = extractErrorMessage(err, 'Could not connect to remote node.');
+        if (mountedRef.current) {
+          setError(errMsg);
+        }
+        const updatedNodes = nodesRef.current.map((item) =>
+          item.id === nodeId
+            ? { ...item, status: 'error' as const, latencyMs: null, lastError: errMsg }
+            : item
+        );
+        commitNodes(updatedNodes, true);
+        return null;
+      } finally {
+        setBusy(null, null);
+      }
+    },
+    [commitNodes, setBusy]
+  );
+
+  const disconnect = useCallback(
+    async (nodeId: string): Promise<RemoteNodeInfo | null> => {
+      if (busyNodeIdRef.current) return null;
+      const disconnectFn = getOptionalRemoteFn('disconnectRemoteNode');
+      if (!disconnectFn) return null;
+
+      setBusy(nodeId, 'disconnect');
+      if (mountedRef.current) setError(null);
+
+      try {
+        const updated = await disconnectFn(nodeId);
+        commitNodes(upsertRemoteNode(nodesRef.current, updated), true);
+        return updated;
+      } catch (err) {
+        console.warn('[useRemoteNodes] Failed to disconnect remote node:', err);
+        if (mountedRef.current) {
+          setError(extractErrorMessage(err, 'Could not disconnect remote node.'));
+        }
+        return null;
+      } finally {
+        setBusy(null, null);
+      }
+    },
+    [commitNodes, setBusy]
+  );
+
+  const remove = useCallback(
+    async (nodeId: string): Promise<void> => {
+      if (busyNodeIdRef.current) return;
+      const removeFn = getOptionalRemoteFn('removeRemoteNode');
+      if (!removeFn) return;
+
+      setBusy(nodeId, 'remove');
+      if (mountedRef.current) setError(null);
+
+      try {
+        const remaining = await removeFn(nodeId);
+        commitNodes(Array.isArray(remaining) ? remaining : [], true);
+      } catch (err) {
+        console.warn('[useRemoteNodes] Failed to remove remote node:', err);
+        if (mountedRef.current) {
+          setError(extractErrorMessage(err, 'Could not remove remote node.'));
+        }
+      } finally {
+        setBusy(null, null);
+      }
+    },
+    [commitNodes, setBusy]
+  );
+
+  const setAutoConnect = useCallback(
+    async (nodeId: string, enabled: boolean): Promise<RemoteNodeInfo | null> => {
+      if (busyNodeIdRef.current) return null;
+      const setAutoConnectFn = getOptionalRemoteFn('setRemoteNodeAutoConnect');
+      if (!setAutoConnectFn) return null;
+
+      setBusy(nodeId, 'autoConnect');
+      if (mountedRef.current) setError(null);
+
+      try {
+        const updated = await setAutoConnectFn(nodeId, enabled);
+        commitNodes(upsertRemoteNode(nodesRef.current, updated), true);
+        return updated;
+      } catch (err) {
+        console.warn('[useRemoteNodes] Failed to update remote node auto-connect:', err);
+        if (mountedRef.current) {
+          setError(extractErrorMessage(err, 'Could not update auto-connect setting.'));
+        }
+        return null;
+      } finally {
+        setBusy(null, null);
+      }
+    },
+    [commitNodes, setBusy]
+  );
+
+  const syncConfig = useCallback(
+    async (
+      nodeId: string,
+      direction: RemoteConfigSyncDirection,
+      dryRun?: boolean
+    ): Promise<RemoteNodeConfigSyncResult | null> => {
+      if (busyNodeIdRef.current) return null;
+      const syncFn = getOptionalRemoteFn('syncRemoteNodeConfig');
+      if (!syncFn) return null;
+
+      setBusy(nodeId, 'sync');
+      if (mountedRef.current) setError(null);
+
+      try {
+        const result = await syncFn(nodeId, direction, dryRun);
+        const nextNodes = !result.dryRun
+          ? nodesRef.current.map((item) =>
+              item.id === nodeId ? { ...item, lastSyncedAtUnixMs: result.syncedAtUnixMs } : item
+            )
+          : undefined;
+        commitSyncResult(nodeId, result, nextNodes);
+        return result;
+      } catch (err) {
+        console.warn('[useRemoteNodes] Failed to sync remote node config:', err);
+        if (mountedRef.current) {
+          setError(extractErrorMessage(err, 'Could not synchronize configuration with remote node.'));
+        }
+        return null;
+      } finally {
+        setBusy(null, null);
+      }
+    },
+    [commitSyncResult, setBusy]
+  );
+
+  return {
+    nodes,
+    loading,
+    error,
+    busyNodeId,
+    busyAction,
+    lastSyncByNodeId,
+    refresh,
+    connect,
+    disconnect,
+    remove,
+    setAutoConnect,
+    syncConfig,
+  };
+}

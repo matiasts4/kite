@@ -1,0 +1,504 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import type {
+  RemoteBootstrapPayload,
+  RemoteNodeEventEnvelope,
+  RemoteThreadDetail,
+  RemoteThreadSummary,
+} from '../lib/ipc/remote';
+import {
+  CLOSE_REMOTE_WORKSPACE_EVENT,
+  closeRemoteWorkspace,
+  consumeRemoteWorkspaceHint,
+  OPEN_REMOTE_WORKSPACE_EVENT,
+  openRemoteWorkspace,
+} from '../lib/remoteNodeNav';
+
+const {
+  mockRemoteNodeBootstrap,
+  mockRemoteNodeListThreads,
+  mockRemoteNodeLoadThread,
+  mockRemoteNodeCreateThread,
+  mockRemoteNodeSendMessage,
+  mockRemoteNodeCancelThread,
+  mockRemoteNodeApprove,
+  mockRemoteNodeWorkspaceBranches,
+  mockRemoteNodeWorkspaceChanges,
+  mockRemoteNodeFileDiff,
+  mockOnRemoteNodeEvent,
+} = vi.hoisted(() => ({
+  mockRemoteNodeBootstrap: vi.fn(),
+  mockRemoteNodeListThreads: vi.fn(),
+  mockRemoteNodeLoadThread: vi.fn(),
+  mockRemoteNodeCreateThread: vi.fn(),
+  mockRemoteNodeSendMessage: vi.fn(),
+  mockRemoteNodeCancelThread: vi.fn(),
+  mockRemoteNodeApprove: vi.fn(),
+  mockRemoteNodeWorkspaceBranches: vi.fn(),
+  mockRemoteNodeWorkspaceChanges: vi.fn(),
+  mockRemoteNodeFileDiff: vi.fn(),
+  mockOnRemoteNodeEvent: vi.fn(),
+}));
+
+vi.mock('../lib/ipc/remote', () => ({
+  remoteNodeBootstrap: mockRemoteNodeBootstrap,
+  remoteNodeListThreads: mockRemoteNodeListThreads,
+  remoteNodeLoadThread: mockRemoteNodeLoadThread,
+  remoteNodeCreateThread: mockRemoteNodeCreateThread,
+  remoteNodeSendMessage: mockRemoteNodeSendMessage,
+  remoteNodeCancelThread: mockRemoteNodeCancelThread,
+  remoteNodeApprove: mockRemoteNodeApprove,
+  remoteNodeWorkspaceBranches: mockRemoteNodeWorkspaceBranches,
+  remoteNodeWorkspaceChanges: mockRemoteNodeWorkspaceChanges,
+  remoteNodeFileDiff: mockRemoteNodeFileDiff,
+  onRemoteNodeEvent: mockOnRemoteNodeEvent,
+}));
+
+import {
+  extractFileDiffText,
+  normalizeWorkspaceChanges,
+  useRemoteNodeSession,
+} from './useRemoteNodeSession';
+
+function makeBootstrap(overrides: Partial<RemoteBootstrapPayload> = {}): RemoteBootstrapPayload {
+  return {
+    protocol: 'kite-remote/v1',
+    locale: 'en',
+    hostName: 'build-vps',
+    appVersion: '0.1.124',
+    workspaces: [
+      { id: 'ws-1', name: 'kite', path: '/srv/kite', branch: 'main' },
+      { id: 'ws-2', name: 'docs', path: '/srv/docs', branch: 'main' },
+    ],
+    agents: [
+      { id: 'ag-1', name: 'Builder', role: 'hunter' },
+    ],
+    liveRuns: [{ threadId: 'th-1', title: 'Build fix', status: 'running', workspaceId: 'ws-1' }],
+    pendingApprovals: [
+      {
+        threadId: 'th-1',
+        title: 'Build fix',
+        approval: { id: 'apr-1', title: 'Run cargo check' },
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function makeSummary(overrides: Partial<RemoteThreadSummary> = {}): RemoteThreadSummary {
+  return {
+    id: 'th-1',
+    title: 'Build fix',
+    workspaceId: 'ws-1',
+    status: 'running',
+    updatedAtUnixMs: 1_760_000_000_000,
+    itemCount: 2,
+    ...overrides,
+  };
+}
+
+function makeThreadDetail(overrides: Partial<RemoteThreadDetail> = {}): RemoteThreadDetail {
+  return {
+    id: 'th-1',
+    title: 'Build fix',
+    workspaceId: 'ws-1',
+    status: 'idle',
+    running: false,
+    items: [
+      { id: 'item-1', kind: 'user', text: 'Check tests' },
+      { id: 'item-2', kind: 'assistant', text: 'Running checks now.' },
+    ],
+    pendingApproval: null,
+    ...overrides,
+  };
+}
+
+describe('useRemoteNodeSession', () => {
+  let activeEventListener: ((ev: RemoteNodeEventEnvelope) => void) | null = null;
+  let mockUnlisten: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sessionStorage.clear();
+    activeEventListener = null;
+    mockUnlisten = vi.fn();
+
+    mockRemoteNodeBootstrap.mockResolvedValue(makeBootstrap());
+    mockRemoteNodeListThreads.mockResolvedValue({
+      summaries: [makeSummary()],
+      liveRuns: [{ threadId: 'th-1', title: 'Build fix', status: 'running', workspaceId: 'ws-1' }],
+    });
+    mockRemoteNodeLoadThread.mockResolvedValue(makeThreadDetail());
+    mockRemoteNodeWorkspaceBranches.mockResolvedValue({
+      current: 'feat/remote',
+      branches: ['main', 'feat/remote'],
+    });
+    mockRemoteNodeWorkspaceChanges.mockResolvedValue({
+      branch: 'feat/remote',
+      files: [
+        { path: 'src/App.tsx', status: 'modified', staged: false, unstaged: true },
+        { path: 'notes.md', status: 'untracked', staged: false, unstaged: true },
+      ],
+    });
+    mockRemoteNodeFileDiff.mockResolvedValue({
+      path: 'src/App.tsx',
+      diff: '@@ -1,2 +1,2 @@\n-old\n+new',
+      truncated: false,
+    });
+    mockOnRemoteNodeEvent.mockImplementation(
+      async (listener: (ev: RemoteNodeEventEnvelope) => void) => {
+        activeEventListener = listener;
+        return mockUnlisten;
+      }
+    );
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('loads bootstrap, threads, branches, and subscribes to initial thread with zero setInterval polling', async () => {
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+
+    const { result, unmount } = renderHook(() => useRemoteNodeSession('node-1'));
+
+    // Spy BEFORE waitFor so we only inspect setInterval calls made by useRemoteNodeSession itself.
+    expect(setIntervalSpy).not.toHaveBeenCalled();
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+      expect(result.current.activeThread?.id).toBe('th-1');
+    });
+
+    expect(mockRemoteNodeBootstrap).toHaveBeenCalledWith('node-1');
+    expect(mockRemoteNodeListThreads).toHaveBeenCalledWith('node-1', { workspaceId: 'ws-1' });
+    expect(mockRemoteNodeWorkspaceBranches).toHaveBeenCalledWith('node-1', 'ws-1');
+    expect(mockRemoteNodeLoadThread).toHaveBeenCalledWith('node-1', 'th-1', {
+      subscribe: true,
+      tailItems: 120,
+    });
+    expect(result.current.selectedWorkspaceId).toBe('ws-1');
+    expect(result.current.branchInfo?.current).toBe('feat/remote');
+    expect(result.current.pendingApprovals).toHaveLength(1);
+
+    // Confirm zero background polling calls even if time advances.
+    const bootstrapCallsAfterInit = mockRemoteNodeBootstrap.mock.calls.length;
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        vi.advanceTimersByTime(120_000);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(mockRemoteNodeBootstrap).toHaveBeenCalledTimes(bootstrapCallsAfterInit);
+
+    unmount();
+    expect(mockUnlisten).toHaveBeenCalledTimes(1);
+  });
+
+  it('accumulates thread.delta streaming tokens and refreshes cleanly on thread.finished', async () => {
+    const { result } = renderHook(() =>
+      useRemoteNodeSession('node-1', { workspaceId: 'ws-1', threadId: 'th-1' })
+    );
+
+    await waitFor(() => {
+      expect(result.current.activeThread?.id).toBe('th-1');
+    });
+
+    // Event for another node or another thread is ignored
+    act(() => {
+      activeEventListener?.({
+        nodeId: 'other-node',
+        event: 'thread.delta',
+        payload: { threadId: 'th-1', delta: 'IGNORED' },
+      });
+      activeEventListener?.({
+        nodeId: 'node-1',
+        event: 'thread.delta',
+        payload: { threadId: 'other-thread', delta: 'IGNORED_THREAD' },
+      });
+    });
+    expect(result.current.streamingDelta).toBe('');
+
+    // Supports both direct delta/text and kite-remote/v1 events array deltas
+    act(() => {
+      activeEventListener?.({
+        nodeId: 'node-1',
+        event: 'thread.delta',
+        payload: { threadId: 'th-1', delta: 'Hello ' },
+      });
+      activeEventListener?.({
+        nodeId: 'node-1',
+        event: 'thread.delta',
+        payload: {
+          threadId: 'th-1',
+          events: [{ kind: 'delta', text: 'world!' }],
+        },
+      });
+    });
+    expect(result.current.streamingDelta).toBe('Hello world!');
+
+    const updatedThread = makeThreadDetail({
+      items: [
+        { id: 'item-1', kind: 'user', text: 'Check tests' },
+        { id: 'item-2', kind: 'assistant', text: 'Hello world!' },
+      ],
+    });
+    mockRemoteNodeLoadThread.mockResolvedValueOnce(updatedThread);
+
+    act(() => {
+      activeEventListener?.({
+        nodeId: 'node-1',
+        event: 'thread.finished',
+        payload: { threadId: 'th-1', status: 'idle' },
+      });
+    });
+
+    expect(result.current.streamingDelta).toBe('');
+    await waitFor(() => {
+      expect(result.current.activeThread?.items[1].text).toBe('Hello world!');
+    });
+    expect(mockRemoteNodeBootstrap).toHaveBeenCalledTimes(2);
+  });
+
+  it('supports creating threads, sending prompts, cancelling, and resolving approvals', async () => {
+    const { result } = renderHook(() => useRemoteNodeSession('node-1'));
+
+    await waitFor(() => {
+      expect(result.current.activeThread?.id).toBe('th-1');
+    });
+
+    const createdThread = makeThreadDetail({
+      id: 'th-2',
+      title: 'Agent run',
+      profileId: 'ag-1',
+    });
+    mockRemoteNodeCreateThread.mockResolvedValueOnce(createdThread);
+    mockRemoteNodeSendMessage.mockResolvedValueOnce({ runId: 'run-2', thread: createdThread });
+    mockRemoteNodeCancelThread.mockResolvedValueOnce({ ok: true, threadId: 'th-2' });
+
+    await act(async () => {
+      const created = await result.current.createThread({ kind: 'agent', agentId: 'ag-1' });
+      expect(created?.id).toBe('th-2');
+    });
+    expect(mockRemoteNodeCreateThread).toHaveBeenCalledWith('node-1', {
+      kind: 'agent',
+      agentId: 'ag-1',
+      workspaceId: 'ws-1',
+    });
+    expect(result.current.selectedThreadId).toBe('th-2');
+
+    await act(async () => {
+      await result.current.sendPrompt('  Deploy preview  ');
+    });
+    expect(mockRemoteNodeSendMessage).toHaveBeenCalledWith('node-1', {
+      threadId: 'th-2',
+      prompt: 'Deploy preview',
+      agentId: 'ag-1',
+    });
+
+    await act(async () => {
+      const cancelled = await result.current.cancelActiveRun();
+      expect(cancelled).toBe(true);
+    });
+    expect(mockRemoteNodeCancelThread).toHaveBeenCalledWith('node-1', 'th-2', 'ag-1');
+
+    const approvedThread = makeThreadDetail({ id: 'th-2', pendingApproval: null });
+    mockRemoteNodeApprove.mockResolvedValueOnce(approvedThread);
+    mockRemoteNodeBootstrap.mockResolvedValueOnce(makeBootstrap({ pendingApprovals: [] }));
+    await act(async () => {
+      await result.current.resolveApproval('th-1', 'allowOnce', 'apr-1');
+    });
+    expect(mockRemoteNodeApprove).toHaveBeenCalledWith('node-1', {
+      threadId: 'th-1',
+      decision: 'allowOnce',
+      approvalId: 'apr-1',
+      requestId: 'apr-1',
+    });
+    await waitFor(() => {
+      expect(result.current.pendingApprovals).toHaveLength(0);
+    });
+  });
+
+  it('loads normalized workspace changes and file diffs, and clears errors cleanly', async () => {
+    const { result } = renderHook(() => useRemoteNodeSession('node-1'));
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    await act(async () => {
+      const entries = await result.current.loadChanges();
+      expect(entries).toHaveLength(2);
+      expect(entries[1].untracked).toBe(true);
+    });
+
+    await act(async () => {
+      const diffText = await result.current.selectDiffFile('src/App.tsx');
+      expect(diffText).toContain('+new');
+    });
+    expect(result.current.selectedDiffPath).toBe('src/App.tsx');
+    expect(result.current.activeDiff).toContain('+new');
+
+    mockRemoteNodeFileDiff.mockRejectedValueOnce(new Error('Permission denied'));
+    await act(async () => {
+      const failed = await result.current.selectDiffFile('secret.bin');
+      expect(failed).toBeNull();
+    });
+    expect(result.current.actionError).toBe('Permission denied');
+
+    act(() => {
+      result.current.clearError();
+    });
+    expect(result.current.actionError).toBeNull();
+    expect(result.current.error).toBeNull();
+  });
+
+  it('cancels pending debounced event refreshes on unmount', async () => {
+    const { result, unmount } = renderHook(() =>
+      useRemoteNodeSession('node-1', { workspaceId: 'ws-1', threadId: 'th-1' })
+    );
+
+    await waitFor(() => {
+      expect(result.current.activeThread?.id).toBe('th-1');
+    });
+
+    const loadCallsBefore = mockRemoteNodeLoadThread.mock.calls.length;
+
+    act(() => {
+      activeEventListener?.({
+        nodeId: 'node-1',
+        event: 'thread.item',
+        payload: { threadId: 'th-1' },
+      });
+    });
+
+    unmount();
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    expect(mockRemoteNodeLoadThread).toHaveBeenCalledTimes(loadCallsBefore);
+  });
+
+  it('normalizes bucketed workspace changes and rawPatch/lines diffs cleanly', () => {
+    const merged = normalizeWorkspaceChanges({
+      staged: [{ path: 'a.ts', status: 'modified' }],
+      unstaged: [{ path: 'a.ts', status: 'modified' }, { path: 'b.ts', status: 'modified' }],
+      untracked: [{ path: 'c.ts', status: '' }],
+    });
+    expect(merged).toEqual([
+      { path: 'a.ts', status: 'modified', staged: true, unstaged: true },
+      { path: 'b.ts', status: 'modified', unstaged: true },
+      { path: 'c.ts', status: 'untracked', untracked: true },
+    ]);
+
+    expect(extractFileDiffText({ rawPatch: 'diff --git a/x b/x' })).toBe('diff --git a/x b/x');
+    expect(
+      extractFileDiffText({
+        lines: [
+          { kind: 'context', text: 'const a = 1;' },
+          { kind: 'removed', text: 'const b = 2;' },
+          { kind: 'added', text: 'const b = 3;' },
+        ],
+      })
+    ).toBe(' const a = 1;\n-const b = 2;\n+const b = 3;');
+    expect(extractFileDiffText({ binary: true, diff: 'ignored' })).toBe('');
+  });
+
+  it('dispatches and consumes remoteNodeNav events and sessionStorage hints', () => {
+    const openSpy = vi.fn();
+    const closeSpy = vi.fn();
+    window.addEventListener(OPEN_REMOTE_WORKSPACE_EVENT, openSpy);
+    window.addEventListener(CLOSE_REMOTE_WORKSPACE_EVENT, closeSpy);
+
+    try {
+      openRemoteWorkspace({ nodeId: 'node-1', workspaceId: 'ws-1', tab: 'changes' });
+      expect(openSpy).toHaveBeenCalledTimes(1);
+      expect(consumeRemoteWorkspaceHint()).toEqual({
+        nodeId: 'node-1',
+        workspaceId: 'ws-1',
+        tab: 'changes',
+      });
+      expect(consumeRemoteWorkspaceHint()).toBeNull();
+
+      openRemoteWorkspace({ nodeId: 'node-1' });
+      closeRemoteWorkspace();
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+      expect(consumeRemoteWorkspaceHint()).toBeNull();
+    } finally {
+      window.removeEventListener(OPEN_REMOTE_WORKSPACE_EVENT, openSpy);
+      window.removeEventListener(CLOSE_REMOTE_WORKSPACE_EVENT, closeSpy);
+    }
+  });
+
+  it('resets sending/loading flags on node switch mid-request and ignores stale workspace switches', async () => {
+    let resolveSend: ((v: unknown) => void) | null = null;
+    mockRemoteNodeSendMessage.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        resolveSend = resolve;
+      })
+    );
+
+    const { result, rerender } = renderHook(
+      ({ nodeId }: { nodeId: string }) => useRemoteNodeSession(nodeId),
+      { initialProps: { nodeId: 'node-1' } }
+    );
+
+    await waitFor(() => {
+      expect(result.current.activeThread?.id).toBe('th-1');
+    });
+
+    // Start a send on node-1 that stays in-flight while switching to node-2
+    let sendPromise: Promise<unknown> | undefined;
+    act(() => {
+      sendPromise = result.current.sendPrompt('Pending prompt');
+    });
+    expect(result.current.sending).toBe(true);
+
+    rerender({ nodeId: 'node-2' });
+    expect(result.current.sending).toBe(false);
+    expect(result.current.threadLoading).toBe(false);
+    expect(result.current.diffLoading).toBe(false);
+
+    // Resolving the stale node-1 send must not touch node-2 state
+    await act(async () => {
+      resolveSend?.({ schemaVersion: 1, runId: 'run-stale', thread: { id: 'th-1', items: [] } });
+      await sendPromise;
+    });
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+    expect(result.current.sending).toBe(false);
+
+    // Out-of-order workspace switches: ws-a resolves AFTER ws-b must be discarded
+    let resolveWsA: ((v: unknown) => void) | null = null;
+    mockRemoteNodeListThreads
+      .mockImplementationOnce(
+        () => new Promise((resolve) => {
+          resolveWsA = resolve;
+        })
+      )
+      .mockResolvedValueOnce({
+        summaries: [{ id: 'th-b', title: 'Workspace B thread', workspaceId: 'ws-b' }],
+        liveRuns: [],
+      });
+
+    let switchA: Promise<void> | undefined;
+    act(() => {
+      switchA = result.current.selectWorkspace('ws-a');
+    });
+    await act(async () => {
+      await result.current.selectWorkspace('ws-b');
+    });
+    expect(result.current.threads.map((t) => t.id)).toEqual(['th-b']);
+
+    await act(async () => {
+      resolveWsA?.({
+        summaries: [{ id: 'th-a-stale', title: 'Stale A thread', workspaceId: 'ws-a' }],
+        liveRuns: [],
+      });
+      await switchA;
+    });
+    expect(result.current.threads.map((t) => t.id)).toEqual(['th-b']);
+  });
+});

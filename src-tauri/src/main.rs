@@ -85,6 +85,8 @@ pub mod voice_realtime;
 pub mod remote;
 pub mod native_agent;
 pub mod workspace_mods_ipc;
+pub mod host_events;
+pub mod headless_server;
 
 use logger::{log_fatal, log_trace};
 use tauri::Manager;
@@ -400,6 +402,12 @@ fn main() {
         crate::core_daemon::run_core_daemon_main();
         return;
     }
+    if args.len() >= 2
+        && (args[1] == "--server" || args[1] == "server" || args[1] == "kite-server")
+    {
+        let code = crate::headless_server::run_headless_server_main(&args[2..]);
+        std::process::exit(code);
+    }
     if args.len() >= 2 && (args[1] == "mcp" || args[1] == "mcp-tasks" || args[1] == "kite-tasks") {
         crate::tickets::run_mcp_server(&args[1..]);
         return;
@@ -619,6 +627,7 @@ fn main() {
             std::thread::spawn(move || {
                 crate::window::init_companion_global_shortcut(shortcut_handle);
                 crate::remote::start_remote_gateway_if_enabled();
+                crate::remote::start_auto_connect_remote_nodes();
             });
             crate::plugin_runtime::init_plugin_runtime_background();
             let windows = app.webview_windows();
@@ -1194,6 +1203,16 @@ fn main() {
             remote::remote_publish_proactive_event,
             remote::remote_gateway_tailscale_status,
             remote::remote_gateway_configure_tailscale,
+            remote::client::remote_node_list,
+            remote::client::remote_node_add,
+            remote::client::remote_node_pair,
+            remote::client::remote_node_connect,
+            remote::client::remote_node_disconnect,
+            remote::client::remote_node_remove,
+            remote::client::remote_node_bootstrap,
+            remote::client::remote_node_set_auto_connect,
+            remote::client::remote_node_sync_config,
+            remote::client::remote_node_rpc,
             native_agent::get_runtime_transport_metrics,
             native_agent::save_runtime_resource_settings,
             native_agent::get_runtime_resource_settings,
@@ -1263,7 +1282,9 @@ fn main() {
             tauri::RunEvent::ExitRequested { code, .. } => {
                 log_trace(&format!("App ExitRequested with code: {:?}, exiting cleanly", code));
                 crate::audio_ducking::restore_audio_immediate();
+                crate::browser_cdp::shutdown_managed_headless_chromium();
                 crate::plugin_runtime::shutdown_plugin_runtime();
+                crate::remote::shutdown_remote_node_sessions();
                 crate::remote::shutdown_remote_gateway();
                 crate::operator_runtime::shutdown_warm_operator_sessions();
                 crate::chat::title_gen::shutdown_warm_title_worker();
@@ -1273,7 +1294,9 @@ fn main() {
             tauri::RunEvent::Exit => {
                 log_trace("App RunEvent::Exit, detaching GUI from persistent core");
                 crate::audio_ducking::restore_audio_immediate();
+                crate::browser_cdp::shutdown_managed_headless_chromium();
                 crate::plugin_runtime::shutdown_plugin_runtime();
+                crate::remote::shutdown_remote_node_sessions();
                 crate::remote::shutdown_remote_gateway();
                 crate::operator_runtime::shutdown_warm_operator_sessions();
                 crate::chat::title_gen::shutdown_warm_title_worker();

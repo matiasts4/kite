@@ -299,6 +299,45 @@ Supports live local web preview over LAN and Tailscale without exposing the sess
   - Validates that `port` is an active discovered loopback HTTP server (`>= 1024`, not Kite Remote's own port). Bounded to 8 active sessions per gateway, 30-minute TTL, bound to the calling `deviceId`, and auto-revoked on `preview.stop` or device revocation.
 - **`preview.stop`** `{ "sessionId": string }` -> `{ "ok": true, "sessionId": string, "stopped": boolean }`
 
+### Portable Config Sync
+- **`config.snapshot`** `{}` -> `PortableConfigSnapshot`
+  ```json
+  {
+    "schemaVersion": 1,
+    "exportedAtUnixMs": 1791772000000,
+    "sourceHostName": "WORKSTATION",
+    "agents": [PortableAgentProfile],
+    "playbooks": [PlaybookDefinition],
+    "campaigns": [EvolutionCampaign],
+    "preferences": {
+      "locale": "en",
+      "subagentSettings": {}
+    }
+  }
+  ```
+  - Exports portable Agent profiles (including SOULs, autonomy policies, and linked skill refs), Playbooks, Evolution Campaigns & Focus Charters, and portable preferences (`locale`, `subagentSettings`).
+  - Strictly strips sensitive fields (`token`, `secret`, `password`, `apiKey`, `credential`, `oauth`, `refresh_token`, `access_token`, `private_key`, `deviceToken`, `runToken`, `activeThreadId`) and machine-local filesystem paths (`authorizedRoots`, `repoRoot`, `workspacePath`, `cwd`, `worktreePath`, `baseDir`, `homeDir`, `C:\...`, `/home/...`, `/Users/...`, `/root/...`).
+- **`config.apply`** `{ "snapshot": PortableConfigSnapshot, "mode"?: "merge" | "replace", "dryRun"?: boolean }` ->
+  ```json
+  {
+    "applied": true,
+    "dryRun": false,
+    "counts": {
+      "agentsAdded": 1,
+      "agentsUpdated": 0,
+      "playbooksAdded": 1,
+      "playbooksUpdated": 0,
+      "campaignsAdded": 1,
+      "campaignsUpdated": 0,
+      "preferencesUpdated": 1
+    },
+    "skippedSensitiveCount": 0,
+    "warnings": []
+  }
+  ```
+  - Validates `schemaVersion == 1` and `mode` in `"merge" | "replace"` (defaults to `"merge"`, `dryRun: false`).
+  - Defensively scrubs incoming snapshots before persistence, preserves existing local `authorizedRoots` / local workspace paths when updating an existing agent ID, forces newly imported campaigns to `"paused"` so they never auto-fire unexpectedly on the target node, and supports non-mutating `dryRun: true` previews.
+
 ---
 
 ## 5. Push Events (`Host -> Client`)

@@ -7,6 +7,7 @@ import type { AgentsHubTab } from '../views/agents/AgentsEnvironmentHub';
 import type { Workspace, AgentProfile } from '../../types';
 import type { ChatThreadSummary, WorkspaceSessionTab } from '../sidebar/types';
 import type { WorkspaceStageId } from '../../lib/stages/stageRegistry';
+import type { OpenRemoteWorkspaceDetail } from '../../lib/remoteNodeNav';
 import { useEffectiveLayoutStructure } from '../../lib/templates/useSurfaceSlot';
 import { requestThreadSplit } from '../../lib/threadSplitNav';
 import { readCachedSavedGrid } from '../views/chat/hooks/useChatGridPersistence';
@@ -49,6 +50,10 @@ const loadReviewStudioStage = () =>
   import('../views/stages/ReviewStudioStage').then((m) => ({
     default: m.ReviewStudioStage,
   }));
+const loadRemoteNodeWorkspaceView = () =>
+  import('../views/remote/RemoteNodeWorkspaceView').then((m) => ({
+    default: m.RemoteNodeWorkspaceView,
+  }));
 
 const AgentsView = lazy(loadAgentsView);
 const CodeWorkspace = lazy(loadCodeWorkspace);
@@ -60,6 +65,7 @@ const PlansBoardStage = lazy(loadPlansBoardStage);
 const MarketplaceView = lazy(loadMarketplaceView);
 const AgentBoardStage = lazy(loadAgentBoardStage);
 const ReviewStudioStage = lazy(loadReviewStudioStage);
+const RemoteNodeWorkspaceView = lazy(loadRemoteNodeWorkspaceView);
 
 const StageLoadingFallback: React.FC = () => (
   <div
@@ -108,6 +114,9 @@ export interface AppMainStageProps {
   setCampaignsOpen?: (open: boolean) => void;
   marketplaceOpen?: boolean;
   setMarketplaceOpen?: (open: boolean) => void;
+  remoteWorkspaceTarget?: OpenRemoteWorkspaceDetail | null;
+  onSelectRemoteWorkspaceNode?: (nodeId: string) => void;
+  onCloseRemoteWorkspace?: () => void;
   onCampaignDigestCountChange?: (readyCount: number) => void;
   setSettingsOpen: (open: boolean) => void;
   hasOpenedChat: boolean;
@@ -157,6 +166,9 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
   setCampaignsOpen,
   marketplaceOpen = false,
   setMarketplaceOpen,
+  remoteWorkspaceTarget = null,
+  onSelectRemoteWorkspaceNode,
+  onCloseRemoteWorkspace,
   onCampaignDigestCountChange,
   setSettingsOpen,
   hasOpenedChat,
@@ -329,12 +341,21 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
     ],
   );
 
+  const remoteWorkspaceOpen = Boolean(remoteWorkspaceTarget?.nodeId);
+
   useEffect(() => {
     const rafId = window.requestAnimationFrame(() => {
       window.dispatchEvent(new Event('resize'));
     });
     return () => window.cancelAnimationFrame(rafId);
-  }, [workMode, effectiveThreadSurface, routinesOpen, campaignsOpen, marketplaceOpen]);
+  }, [
+    workMode,
+    effectiveThreadSurface,
+    routinesOpen,
+    campaignsOpen,
+    marketplaceOpen,
+    remoteWorkspaceOpen,
+  ]);
 
   const renderFallbackView = () => {
     if (!isTauriEnvironment()) {
@@ -530,6 +551,7 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
     !routinesOpen &&
     !campaignsOpen &&
     !marketplaceOpen &&
+    !remoteWorkspaceOpen &&
     (activeWorkspaceStage === 'command-center' ||
       activeWorkspaceStage === 'plans-board' ||
       activeWorkspaceStage === 'agent-board' ||
@@ -539,18 +561,21 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
     !routinesOpen &&
     !campaignsOpen &&
     !marketplaceOpen &&
+    !remoteWorkspaceOpen &&
     !isCustomStageActive;
   const isCodeLayerVisible =
     isCodeSurfaceSelected &&
     !routinesOpen &&
     !campaignsOpen &&
     !marketplaceOpen &&
+    !remoteWorkspaceOpen &&
     !isCustomStageActive;
   const isChatLayerVisible =
     isChatSurfaceSelected &&
     !routinesOpen &&
     !campaignsOpen &&
     !marketplaceOpen &&
+    !remoteWorkspaceOpen &&
     !isCustomStageActive;
 
   const activeWorkspace = workspaces.find((ws) => ws.id === selectedWorkspaceId) ?? workspaces[0] ?? null;
@@ -772,6 +797,24 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
                 <ErrorBoundary name="MarketplaceView">
                   <Suspense fallback={<StageLoadingFallback />}>
                     <MarketplaceView onClose={handleCloseMarketplace} />
+                  </Suspense>
+                </ErrorBoundary>
+              </div>
+            </div>
+          )}
+          {remoteWorkspaceTarget?.nodeId && (
+            <div className="mode-layer mode-layer--visible" data-testid="remote-workspace-stage-layer">
+              <div className="main-pane__surface">
+                <ErrorBoundary name="RemoteNodeWorkspaceView">
+                  <Suspense fallback={<StageLoadingFallback />}>
+                    <RemoteNodeWorkspaceView
+                      nodeId={remoteWorkspaceTarget.nodeId}
+                      initialWorkspaceId={remoteWorkspaceTarget.workspaceId}
+                      initialThreadId={remoteWorkspaceTarget.threadId}
+                      initialTab={remoteWorkspaceTarget.tab}
+                      onSelectNode={onSelectRemoteWorkspaceNode}
+                      onClose={() => onCloseRemoteWorkspace?.()}
+                    />
                   </Suspense>
                 </ErrorBoundary>
               </div>

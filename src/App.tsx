@@ -9,6 +9,11 @@ import {
   OPEN_MARKETPLACE_EVENT,
   openMarketplace,
 } from './lib/marketplaceNav';
+import {
+  CLOSE_REMOTE_WORKSPACE_EVENT,
+  OPEN_REMOTE_WORKSPACE_EVENT,
+  type OpenRemoteWorkspaceDetail,
+} from './lib/remoteNodeNav';
 import { OPEN_WORKSPACE_STAGE_EVENT } from './lib/stages/stageRegistry';
 import {
   OPEN_RIGHT_DOCK_SIDECAR_EVENT,
@@ -126,6 +131,7 @@ import { subscribeLiveChatRuns } from './lib/liveChatRunsStore';
 import { useBrowserOverlayOcclusion } from './lib/browserOcclusion';
 import { translate, useMessages } from './lib/i18n';
 import { appShellMessages } from './lib/i18n/messages/appShell';
+import { remoteWorkspaceMessages } from './lib/i18n/messages/remoteWorkspace';
 
 export type ShellRoute =
   | { kind: 'agent' }
@@ -135,6 +141,7 @@ export type ShellRoute =
 
 export const App: React.FC = () => {
   const { t } = useMessages(appShellMessages);
+  const { t: tRemoteWorkspace } = useMessages(remoteWorkspaceMessages);
   const hadSavedWorkModeRef = useRef<boolean>(readSavedWorkMode() !== null);
   const initialModeState = React.useMemo(() => normalizeWorkMode(readSavedWorkMode()), []);
   const [workMode, setWorkModeState] = useState<WorkMode>(() => initialModeState.workMode);
@@ -438,20 +445,24 @@ export const App: React.FC = () => {
   const [routinesOpen, setRoutinesOpen] = useState<boolean>(false);
   const [campaignsOpen, setCampaignsOpen] = useState<boolean>(false);
   const [marketplaceOpen, setMarketplaceOpen] = useState<boolean>(false);
+  const [remoteWorkspaceTarget, setRemoteWorkspaceTarget] = useState<OpenRemoteWorkspaceDetail | null>(null);
   const [campaignsReadyCount, setCampaignsReadyCount] = useState<number>(0);
   useEffect(() => {
     if (routinesOpen || campaignsOpen || settingsOpen) {
       closeWorkspaceStage();
+      setRemoteWorkspaceTarget(null);
     }
   }, [routinesOpen, campaignsOpen, settingsOpen, closeWorkspaceStage]);
   useEffect(() => {
     if (settingsOpen) {
       setMarketplaceOpen(false);
+      setRemoteWorkspaceTarget(null);
     }
   }, [settingsOpen]);
   useEffect(() => {
     const handleOpenMarketplace = () => {
       setMarketplaceOpen(true);
+      setRemoteWorkspaceTarget(null);
       setSettingsOpen(false);
       setRoutinesOpen(false);
       setCampaignsOpen(false);
@@ -461,16 +472,34 @@ export const App: React.FC = () => {
     };
     const handleOpenWorkspaceStage = () => {
       setMarketplaceOpen(false);
+      setRemoteWorkspaceTarget(null);
+    };
+    const handleOpenRemoteWorkspace = (event: Event) => {
+      const detail = (event as CustomEvent<OpenRemoteWorkspaceDetail | undefined>).detail;
+      if (!detail?.nodeId) return;
+      setRemoteWorkspaceTarget(detail);
+      setSettingsOpen(false);
+      setRoutinesOpen(false);
+      setCampaignsOpen(false);
+      setMarketplaceOpen(false);
+      closeWorkspaceStage();
+    };
+    const handleCloseRemoteWorkspace = () => {
+      setRemoteWorkspaceTarget(null);
     };
     window.addEventListener(OPEN_MARKETPLACE_EVENT, handleOpenMarketplace);
     window.addEventListener(CLOSE_MARKETPLACE_EVENT, handleCloseMarketplace);
     window.addEventListener(OPEN_WORKSPACE_STAGE_EVENT, handleOpenWorkspaceStage);
+    window.addEventListener(OPEN_REMOTE_WORKSPACE_EVENT, handleOpenRemoteWorkspace);
+    window.addEventListener(CLOSE_REMOTE_WORKSPACE_EVENT, handleCloseRemoteWorkspace);
     return () => {
       window.removeEventListener(OPEN_MARKETPLACE_EVENT, handleOpenMarketplace);
       window.removeEventListener(CLOSE_MARKETPLACE_EVENT, handleCloseMarketplace);
       window.removeEventListener(OPEN_WORKSPACE_STAGE_EVENT, handleOpenWorkspaceStage);
+      window.removeEventListener(OPEN_REMOTE_WORKSPACE_EVENT, handleOpenRemoteWorkspace);
+      window.removeEventListener(CLOSE_REMOTE_WORKSPACE_EVENT, handleCloseRemoteWorkspace);
     };
-  }, []);
+  }, [closeWorkspaceStage]);
   useEffect(() => {
     if (!isTauriEnvironment()) return;
     let cancelled = false;
@@ -525,7 +554,7 @@ export const App: React.FC = () => {
     if (workMode === 'code' && activeTerminalSessionId) {
       ids.add(activeTerminalSessionId);
     }
-    if (!settingsOpen && !routinesOpen && !marketplaceOpen) {
+    if (!settingsOpen && !routinesOpen && !marketplaceOpen && !remoteWorkspaceTarget) {
       for (const sid of collectVisibleDockTerminalSessionIds(dockScopeState)) {
         ids.add(sid);
       }
@@ -1034,6 +1063,7 @@ export const App: React.FC = () => {
         setRoutinesOpen(false);
         setCampaignsOpen(false);
         setMarketplaceOpen(false);
+        setRemoteWorkspaceTarget(null);
         if (payload.threadId) setSelectedThreadId(payload.threadId);
       } else if (view === 'code') {
         setWorkMode('code');
@@ -1041,6 +1071,7 @@ export const App: React.FC = () => {
         setRoutinesOpen(false);
         setCampaignsOpen(false);
         setMarketplaceOpen(false);
+        setRemoteWorkspaceTarget(null);
         if (payload.filePath) {
           setRightDockVisible(true);
           const cmd = panelCommandFromUiRequest(custom.detail.kind, custom.detail.payload);
@@ -1058,6 +1089,7 @@ export const App: React.FC = () => {
         setRoutinesOpen(false);
         setCampaignsOpen(false);
         setMarketplaceOpen(false);
+        setRemoteWorkspaceTarget(null);
       } else if (view === 'diffs') {
         setRightDockVisible(true);
         const cmd = panelCommandFromUiRequest(custom.detail.kind, custom.detail.payload);
@@ -1082,15 +1114,18 @@ export const App: React.FC = () => {
         setRoutinesOpen(true);
         setCampaignsOpen(false);
         setMarketplaceOpen(false);
+        setRemoteWorkspaceTarget(null);
         setSettingsOpen(false);
       } else if (view === 'campaigns') {
         setCampaignsOpen(true);
         setRoutinesOpen(false);
         setMarketplaceOpen(false);
+        setRemoteWorkspaceTarget(null);
         setSettingsOpen(false);
       } else if (view === 'settings') {
         setSettingsOpen(true);
         setMarketplaceOpen(false);
+        setRemoteWorkspaceTarget(null);
       }
       sendUiAck({ reqId: custom.detail.reqId, ok: true, data: { view } });
     };
@@ -1152,6 +1187,7 @@ export const App: React.FC = () => {
     setRoutinesOpen(false);
     setCampaignsOpen(false);
     setMarketplaceOpen(false);
+    setRemoteWorkspaceTarget(null);
     requestNewThread(targetWorkspaceId);
   }, [setThreadSurface, setWorkMode]);
 
@@ -1159,6 +1195,7 @@ export const App: React.FC = () => {
     setRoutinesOpen(false);
     setCampaignsOpen(false);
     setMarketplaceOpen(false);
+    setRemoteWorkspaceTarget(null);
     setSettingsOpen(false);
     if (workModeRef.current === 'chat' && threadSurfaceRef.current === 'agent') {
       setAgentEditorOpen(false);
@@ -1172,6 +1209,7 @@ export const App: React.FC = () => {
       setRoutinesOpen(false);
       setCampaignsOpen(false);
       setMarketplaceOpen(false);
+      setRemoteWorkspaceTarget(null);
     },
     [setSelectedWorkspaceId, setWorkMode],
   );
@@ -1189,6 +1227,7 @@ export const App: React.FC = () => {
       setRoutinesOpen(false);
       setCampaignsOpen(false);
       setMarketplaceOpen(false);
+      setRemoteWorkspaceTarget(null);
     },
     [setSelectedAgentId, setThreadSurface, setWorkMode],
   );
@@ -1201,6 +1240,7 @@ export const App: React.FC = () => {
       setRoutinesOpen(false);
       setCampaignsOpen(false);
       setMarketplaceOpen(false);
+      setRemoteWorkspaceTarget(null);
       markThreadReadIfNeeded(id);
     },
     [setSelectedThreadId, setThreadSurface, setWorkMode, markThreadReadIfNeeded],
@@ -1214,6 +1254,7 @@ export const App: React.FC = () => {
     setRoutinesOpen(false);
     setCampaignsOpen(false);
     setMarketplaceOpen(false);
+    setRemoteWorkspaceTarget(null);
   }, [setThreadSurface, setWorkMode]);
 
   const handleAddWorkspaceClick = useCallback(() => {
@@ -1238,6 +1279,7 @@ export const App: React.FC = () => {
       setRoutinesOpen(false);
       setCampaignsOpen(false);
       setMarketplaceOpen(false);
+      setRemoteWorkspaceTarget(null);
       window.dispatchEvent(new CustomEvent('studio-new-agent-chat', { detail: { agentId } }));
     },
     [setSelectedAgentId, setThreadSurface, setWorkMode],
@@ -1254,6 +1296,7 @@ export const App: React.FC = () => {
       setRoutinesOpen(false);
       setCampaignsOpen(false);
       setMarketplaceOpen(false);
+      setRemoteWorkspaceTarget(null);
     },
     [setSelectedAgentId, setThreadSurface, setWorkMode],
   );
@@ -1264,6 +1307,7 @@ export const App: React.FC = () => {
       if (next) {
         setCampaignsOpen(false);
         setMarketplaceOpen(false);
+        setRemoteWorkspaceTarget(null);
       }
       return next;
     });
@@ -1276,6 +1320,7 @@ export const App: React.FC = () => {
       if (next) {
         setRoutinesOpen(false);
         setMarketplaceOpen(false);
+        setRemoteWorkspaceTarget(null);
       }
       return next;
     });
@@ -1294,6 +1339,7 @@ export const App: React.FC = () => {
       setRoutinesOpen(false);
       setCampaignsOpen(false);
       setMarketplaceOpen(false);
+      setRemoteWorkspaceTarget(null);
       setNewSessionRequest((n) => n + 1);
     },
     [setSelectedWorkspaceId, setWorkMode],
@@ -1307,13 +1353,23 @@ export const App: React.FC = () => {
       setRoutinesOpen(false);
       setCampaignsOpen(false);
       setMarketplaceOpen(false);
+      setRemoteWorkspaceTarget(null);
     },
     [setSelectedWorkspaceId, setWorkMode],
   );
 
   const handleOpenSettings = useCallback(() => {
     setMarketplaceOpen(false);
+    setRemoteWorkspaceTarget(null);
     setSettingsOpen(true);
+  }, []);
+
+  const handleSelectRemoteWorkspaceNode = useCallback((nodeId: string) => {
+    setRemoteWorkspaceTarget((prev) => ({ nodeId, tab: prev?.tab }));
+  }, []);
+
+  const handleCloseRemoteWorkspace = useCallback(() => {
+    setRemoteWorkspaceTarget(null);
   }, []);
   const handleOpenArchivedChats = useCallback(() => setIsArchivedChatsOpen(true), []);
   const handleConnectSsh = useCallback(() => setIsSshModalOpen(true), []);
@@ -1543,6 +1599,7 @@ export const App: React.FC = () => {
       setRoutinesOpen(false);
       setCampaignsOpen(false);
       setMarketplaceOpen(false);
+      setRemoteWorkspaceTarget(null);
       setSettingsOpen(false);
       setAgentEditorOpen(false);
       setAgentViewMode('hub');
@@ -1558,6 +1615,7 @@ export const App: React.FC = () => {
     setRoutinesOpen(false);
     setCampaignsOpen(false);
     setMarketplaceOpen(false);
+    setRemoteWorkspaceTarget(null);
     setSettingsOpen(false);
     setAgentEditorOpen(false);
     setAgentViewMode('groups');
@@ -1568,6 +1626,7 @@ export const App: React.FC = () => {
     setRoutinesOpen(false);
     setCampaignsOpen(false);
     setMarketplaceOpen(false);
+    setRemoteWorkspaceTarget(null);
     setSettingsOpen(false);
     setAgentEditorOpen(false);
     setAgentViewMode('chats');
@@ -1581,6 +1640,7 @@ export const App: React.FC = () => {
       setRoutinesOpen(false);
       setCampaignsOpen(false);
       setMarketplaceOpen(false);
+      setRemoteWorkspaceTarget(null);
       setSettingsOpen(false);
       setAgentEditorOpen(false);
       setAgentViewMode('groups');
@@ -1597,6 +1657,7 @@ export const App: React.FC = () => {
     setRoutinesOpen(false);
     setCampaignsOpen(false);
     setMarketplaceOpen(false);
+    setRemoteWorkspaceTarget(null);
     setSettingsOpen(false);
     setAgentEditorOpen(false);
     setAgentViewMode('groups');
@@ -1730,6 +1791,7 @@ export const App: React.FC = () => {
       setRoutinesOpen(false);
       setCampaignsOpen(false);
       setMarketplaceOpen(false);
+      setRemoteWorkspaceTarget(null);
       setSettingsOpen(false);
       setActiveWorkspaceStage(stageId);
     },
@@ -1773,6 +1835,7 @@ export const App: React.FC = () => {
         setRoutinesOpen(false);
         setCampaignsOpen(false);
         setMarketplaceOpen(false);
+        setRemoteWorkspaceTarget(null);
         setSettingsOpen(false);
         setActiveWorkspaceStage('command-center');
         return;
@@ -1781,6 +1844,7 @@ export const App: React.FC = () => {
         setRoutinesOpen(false);
         setCampaignsOpen(false);
         setMarketplaceOpen(false);
+        setRemoteWorkspaceTarget(null);
         setSettingsOpen(false);
         setActiveWorkspaceStage('plans-board');
         return;
@@ -1791,6 +1855,7 @@ export const App: React.FC = () => {
       }
       if (action === 'settings.open:customizations' || action === 'settings.open:layouts-mods') {
         setMarketplaceOpen(false);
+        setRemoteWorkspaceTarget(null);
         setSettingsOpen(true);
         openSettingsTab('layouts-mods');
       }
@@ -1832,6 +1897,7 @@ export const App: React.FC = () => {
     !routinesOpen &&
     !campaignsOpen &&
     !marketplaceOpen &&
+    !remoteWorkspaceTarget &&
     activeWorkspaceStage === 'default' &&
     visibleThreadPaneCount > 0;
   const hasBottomDrawerMounted = dockScopeState.bottomDrawerVisibility !== 'closed';
@@ -1871,27 +1937,31 @@ export const App: React.FC = () => {
 
   const activeViewAttr = settingsOpen
     ? 'settings'
-    : routinesOpen
-      ? 'routines'
-      : workMode === 'code'
-        ? 'code'
-        : isViewingAgent
-          ? 'agents'
-          : 'threads';
+    : remoteWorkspaceTarget
+      ? 'remote-workspace'
+      : routinesOpen
+        ? 'routines'
+        : workMode === 'code'
+          ? 'code'
+          : isViewingAgent
+            ? 'agents'
+            : 'threads';
   const activeAgentIdAttr = isViewingAgent && selectedAgentId ? selectedAgentId : undefined;
   const activeViewTitleAttr = settingsOpen
     ? t('viewSettings')
-    : routinesOpen
-      ? t('viewRoutines')
-      : campaignsOpen
-        ? t('viewCampaigns')
-        : marketplaceOpen
-          ? t('viewMarketplace')
-          : isViewingAgent
-            ? agents.find((a) => a.id === selectedAgentId)?.name || t('viewAgents')
-            : workMode === 'code'
-              ? workspaces.find((w) => w.id === selectedWorkspaceId)?.displayName || t('viewCode')
-              : threads.find((tItem) => tItem.id === selectedThreadId)?.title || t('viewThreads');
+    : remoteWorkspaceTarget
+      ? tRemoteWorkspace('viewTitle')
+      : routinesOpen
+        ? t('viewRoutines')
+        : campaignsOpen
+          ? t('viewCampaigns')
+          : marketplaceOpen
+            ? t('viewMarketplace')
+            : isViewingAgent
+              ? agents.find((a) => a.id === selectedAgentId)?.name || t('viewAgents')
+              : workMode === 'code'
+                ? workspaces.find((w) => w.id === selectedWorkspaceId)?.displayName || t('viewCode')
+                : threads.find((tItem) => tItem.id === selectedThreadId)?.title || t('viewThreads');
 
   return (
     <div
@@ -1930,6 +2000,7 @@ export const App: React.FC = () => {
             setRoutinesOpen(false);
             setCampaignsOpen(false);
             setMarketplaceOpen(false);
+            setRemoteWorkspaceTarget(null);
             closeWorkspaceStage();
           }}
           sidebarVisible={sidebarVisible}
@@ -2056,7 +2127,7 @@ export const App: React.FC = () => {
             onOpenNeedsYou={handleOpenNeedsYou}
             needsYouCount={statusNeedsYouCount}
             activeAgentNav={
-              marketplaceOpen
+              marketplaceOpen || remoteWorkspaceTarget
                 ? null
                 : isViewingAgent
                   ? routinesOpen
@@ -2128,6 +2199,9 @@ export const App: React.FC = () => {
               setCampaignsOpen={setCampaignsOpen}
               marketplaceOpen={marketplaceOpen}
               setMarketplaceOpen={setMarketplaceOpen}
+              remoteWorkspaceTarget={remoteWorkspaceTarget}
+              onSelectRemoteWorkspaceNode={handleSelectRemoteWorkspaceNode}
+              onCloseRemoteWorkspace={handleCloseRemoteWorkspace}
               onCampaignDigestCountChange={setCampaignsReadyCount}
               setSettingsOpen={setSettingsOpen}
               hasOpenedChat={hasOpenedChat}
@@ -2211,6 +2285,7 @@ export const App: React.FC = () => {
           workMode={workMode}
           setWorkMode={(mode) => {
             setMarketplaceOpen(false);
+            setRemoteWorkspaceTarget(null);
             setWorkMode(mode);
           }}
           setThreadSurface={setThreadSurface}
@@ -2235,6 +2310,7 @@ export const App: React.FC = () => {
             setRoutinesOpen(false);
             setCampaignsOpen(false);
             setMarketplaceOpen(false);
+            setRemoteWorkspaceTarget(null);
             await loadThreads();
             if (threadId) {
               setSelectedThreadId(threadId);
@@ -2250,6 +2326,7 @@ export const App: React.FC = () => {
             setRoutinesOpen(false);
             setCampaignsOpen(false);
             setMarketplaceOpen(false);
+            setRemoteWorkspaceTarget(null);
           }}
         />
 
@@ -2352,6 +2429,7 @@ export const App: React.FC = () => {
                 setRoutinesOpen(false);
                 setCampaignsOpen(false);
                 setMarketplaceOpen(false);
+                setRemoteWorkspaceTarget(null);
                 setCompanionBarOpen(false);
               }}
               onEndSession={() => setCompanionBarOpen(false)}

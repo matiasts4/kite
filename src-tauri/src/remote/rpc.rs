@@ -125,6 +125,8 @@ pub async fn dispatch_method(ctx: &RpcContext, method: &str, params: Value) -> R
         || method.starts_with("project_memory.")
     {
         handle_context_roadmap_memory(method, params).await
+    } else if method.starts_with("config.") {
+        handle_config_sync(method, params).await
     } else if method.starts_with("preview.") {
         crate::remote::preview_proxy::handle_preview_rpc(ctx, method, params).await
     } else if method == "mobile.update.check" || method.starts_with("mobile.") {
@@ -1032,6 +1034,58 @@ async fn handle_context_roadmap_memory(method: &str, params: Value) -> Result<Va
                 .map_err(RpcError::internal)
             })
             .await?
+        }
+        _ => Err(RpcError::new(
+            "method_not_found",
+            format!("Unknown method '{method}'."),
+        )),
+    }
+}
+
+async fn handle_config_sync(method: &str, params: Value) -> Result<Value, RpcError> {
+    match method {
+        "config.snapshot" => {
+            let snapshot = blocking(crate::remote::config_sync::export_portable_config_snapshot)
+                .await?
+                .map_err(RpcError::internal)?;
+            serde_json::to_value(snapshot).map_err(|e| RpcError::internal(e.to_string()))
+        }
+        "config.apply" => {
+            let snapshot_val = params
+                .get("snapshot")
+                .cloned()
+                .ok_or_else(|| RpcError::invalid_params("snapshot is required."))?;
+            let snapshot: crate::remote::config_sync::PortableConfigSnapshot =
+                serde_json::from_value(snapshot_val).map_err(|e| {
+                    RpcError::invalid_params(format!("Invalid portable config snapshot: {e}"))
+                })?;
+            if snapshot.schema_version != crate::remote::config_sync::PORTABLE_CONFIG_SCHEMA_VERSION
+            {
+                return Err(RpcError::invalid_params(format!(
+                    "Unsupported portable config schemaVersion '{}'. Expected {}.",
+                    snapshot.schema_version,
+                    crate::remote::config_sync::PORTABLE_CONFIG_SCHEMA_VERSION
+                )));
+            }
+            let mode = opt_str(&params, "mode").unwrap_or_else(|| "merge".to_string());
+            let mode_norm = mode.to_ascii_lowercase();
+            if mode_norm != "merge" && mode_norm != "replace" {
+                return Err(RpcError::invalid_params(format!(
+                    "Unsupported config sync mode '{mode}'. Expected 'merge' or 'replace'."
+                )));
+            }
+            let dry_run = params
+                .get("dryRun")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let result = blocking(move || {
+                crate::remote::config_sync::apply_portable_config_snapshot(
+                    &snapshot, &mode_norm, dry_run,
+                )
+            })
+            .await?
+            .map_err(RpcError::internal)?;
+            serde_json::to_value(result).map_err(|e| RpcError::internal(e.to_string()))
         }
         _ => Err(RpcError::new(
             "method_not_found",

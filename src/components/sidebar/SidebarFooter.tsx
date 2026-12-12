@@ -8,6 +8,7 @@ import { surfaceMotion } from '../../motion/standard/surfaces';
 import { SunIcon, MoonIcon, SettingsIcon } from './sidebarIcons';
 import type { ContextMenuState } from './types';
 import { UpdateDetailCard, UpdateCircularButton } from './UpdatePill';
+import { RemoteNodePill } from './RemoteNodePill';
 import { useAppUpdater } from '../../hooks/useAppUpdater';
 import { useMessages } from '../../lib/i18n/react';
 import { sidebarNavigationMessages } from '../../lib/i18n/messages/sidebarNavigation';
@@ -48,6 +49,7 @@ export interface SidebarFooterProps {
   appearance: 'dark' | 'light';
   onToggleAppearance: () => void;
   onOpenSettings: () => void;
+  onOpenRemoteSettings?: () => void;
   onOpenCommandPalette?: () => void;
   runningAgentsCount?: number;
   workspaceId?: string | null;
@@ -62,6 +64,7 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
   appearance,
   onToggleAppearance,
   onOpenSettings,
+  onOpenRemoteSettings,
   onOpenCommandPalette,
   runningAgentsCount = 0,
   workspaceId,
@@ -121,6 +124,7 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
         isOpen={showUpdateDetails}
         onClose={() => setShowUpdateDetails(false)}
       />
+      <RemoteNodePill onOpenSettings={onOpenRemoteSettings ?? onOpenSettings} />
       {stageHomeDef && (
         <button
           type="button"

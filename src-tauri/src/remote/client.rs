@@ -1,0 +1,3786 @@
+use crate::remote::auth::{host_name, now_unix_ms, percent_decode};
+use futures_util::{SinkExt, StreamExt};
+use reqwest::StatusCode;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::header::{HeaderValue, AUTHORIZATION};
+use tokio_tungstenite::tungstenite::Message;
+use uuid::Uuid;
+
+const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const WS_RPC_TIMEOUT: Duration = Duration::from_secs(15);
+const DEFAULT_PAIRING_PORT: u16 = 17420;
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(45);
+const EVENT_REFRESH_DEBOUNCE: Duration = Duration::from_secs(2);
+const RECONNECT_BACKOFF_SCHEDULE: [u64; 6] = [2, 4, 8, 15, 30, 60];
+
+const LIVE_RPC_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteNodeEventEnvelope {
+    pub node_id: String,
+    pub event: String,
+    pub seq: Option<u64>,
+    pub ts: Option<u64>,
+    pub payload: Value,
+}
+
+pub fn is_allowed_remote_rpc_method(method: &str) -> bool {
+    matches!(
+        method,
+        "system.ping"
+            | "system.bootstrap"
+            | "workspace.list"
+            | "workspace.branches"
+            | "workspace.changes"
+            | "workspace.file_diff"
+            | "workspace.file_preview"
+            | "thread.list"
+            | "thread.load"
+            | "thread.create"
+            | "thread.send"
+            | "thread.cancel"
+            | "thread.configure"
+            | "thread.approve"
+            | "thread.respond_input"
+            | "thread.mark_read"
+            | "thread.subscribe"
+            | "thread.unsubscribe"
+            | "agent.list"
+            | "agent.playbooks.list"
+            | "agent.playbooks.run"
+            | "agent.suggestions.list"
+            | "agent.suggestions.accept"
+            | "agent.suggestions.dismiss"
+            | "agent.items.list"
+            | "agent.items.answer"
+            | "subagent.list"
+            | "subagent.send"
+            | "subagent.stop"
+            | "swarm.state"
+            | "swarm.post"
+            | "swarm.kill"
+            | "campaign.list"
+            | "campaign.digest"
+            | "campaign.start"
+            | "campaign.pause"
+            | "campaign.resume"
+            | "campaign.proposal.approve"
+            | "campaign.slice.accept"
+            | "campaign.slice.reject"
+            | "context.summary"
+            | "roadmap.snapshot"
+            | "project_memory.context"
+            | "project_memory.search"
+            | "provider.models"
+            | "config.snapshot"
+            | "config.apply"
+    )
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteNodeInfo {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub device_id: Option<String>,
+    pub host_name: Option<String>,
+    pub protocol: Option<String>,
+    pub app_version: Option<String>,
+    pub status: String,
+    pub latency_ms: Option<u64>,
+    pub last_connected_at_unix_ms: Option<u64>,
+    pub last_error: Option<String>,
+    pub has_token: bool,
+    pub auto_connect: bool,
+    pub workspace_count: Option<usize>,
+    pub agent_count: Option<usize>,
+    pub live_run_count: Option<usize>,
+    pub pending_approval_count: Option<usize>,
+    pub last_synced_at_unix_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteNodeConfigSyncResult {
+    pub node_id: String,
+    pub direction: String, // "push" | "pull" | "merge"
+    pub dry_run: bool,
+    pub synced_at_unix_ms: u64,
+    pub local_applied: Option<crate::remote::config_sync::ConfigSyncCounts>,
+    pub remote_applied: Option<crate::remote::config_sync::ConfigSyncCounts>,
+    pub skipped_sensitive_count: usize,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteNodeBootstrapResult {
+    pub node: RemoteNodeInfo,
+    pub latency_ms: u64,
+    pub host_name: Option<String>,
+    pub app_version: Option<String>,
+    pub protocol: Option<String>,
+    pub workspace_count: usize,
+    pub agent_count: usize,
+    pub live_run_count: usize,
+    pub pending_approval_count: usize,
+    pub workspaces: Vec<Value>,
+    pub agents: Vec<Value>,
+    pub live_runs: Vec<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedPairingUri {
+    pub base_url: String,
+    pub candidate_urls: Vec<String>,
+    pub code: String,
+    pub secret: String,
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteNodeRecord {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    #[serde(default)]
+    pub device_id: Option<String>,
+    pub device_token: String,
+    #[serde(default)]
+    pub host_name: Option<String>,
+    #[serde(default)]
+    pub protocol: Option<String>,
+    #[serde(default)]
+    pub app_version: Option<String>,
+    #[serde(default)]
+    pub last_connected_at_unix_ms: Option<u64>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub auto_connect: bool,
+    #[serde(default)]
+    pub last_synced_at_unix_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct RemoteNodesFile {
+    #[serde(default)]
+    nodes: Vec<RemoteNodeRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RuntimeNodeState {
+    status: String,
+    latency_ms: Option<u64>,
+    last_error: Option<String>,
+    workspace_count: Option<usize>,
+    agent_count: Option<usize>,
+    live_run_count: Option<usize>,
+    pending_approval_count: Option<usize>,
+}
+
+impl Default for RuntimeNodeState {
+    fn default() -> Self {
+        Self {
+            status: "disconnected".to_string(),
+            latency_ms: None,
+            last_error: None,
+            workspace_count: None,
+            agent_count: None,
+            live_run_count: None,
+            pending_approval_count: None,
+        }
+    }
+}
+
+struct PendingRpcCommand {
+    method: String,
+    params: Value,
+    reply_tx: oneshot::Sender<Result<Value, String>>,
+}
+
+struct StoreInner {
+    config_path: PathBuf,
+    nodes: Vec<RemoteNodeRecord>,
+    runtime: HashMap<String, RuntimeNodeState>,
+    active_sessions: HashMap<String, watch::Sender<bool>>,
+    active_rpc_senders: HashMap<String, mpsc::UnboundedSender<PendingRpcCommand>>,
+    active_session_tokens: HashMap<String, u64>,
+    next_session_token: u64,
+}
+
+#[derive(Clone)]
+pub struct RemoteNodeStore {
+    state: Arc<Mutex<StoreInner>>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct HealthProbeInfo {
+    host_name: Option<String>,
+    app_version: Option<String>,
+    protocol: Option<String>,
+}
+
+static DEFAULT_STORE: OnceLock<Arc<RemoteNodeStore>> = OnceLock::new();
+
+fn default_store() -> &'static Arc<RemoteNodeStore> {
+    DEFAULT_STORE.get_or_init(|| Arc::new(RemoteNodeStore::new(RemoteNodeStore::default_path())))
+}
+
+pub fn reconnect_backoff_secs(attempt: u32) -> u64 {
+    let idx = (attempt as usize).min(RECONNECT_BACKOFF_SCHEDULE.len() - 1);
+    RECONNECT_BACKOFF_SCHEDULE[idx]
+}
+
+impl RemoteNodeStore {
+    pub fn default_path() -> PathBuf {
+        crate::persist::roaming_app_dir().join("remote-nodes.json")
+    }
+
+    pub fn new(config_path: PathBuf) -> Self {
+        let file_data = load_nodes_from_disk(&config_path);
+        let mut runtime = HashMap::new();
+        for node in &file_data.nodes {
+            runtime.insert(
+                node.id.clone(),
+                RuntimeNodeState {
+                    status: if node.last_error.is_some() {
+                        "error".to_string()
+                    } else {
+                        "disconnected".to_string()
+                    },
+                    latency_ms: None,
+                    last_error: node.last_error.clone(),
+                    workspace_count: None,
+                    agent_count: None,
+                    live_run_count: None,
+                    pending_approval_count: None,
+                },
+            );
+        }
+        Self {
+            state: Arc::new(Mutex::new(StoreInner {
+                config_path,
+                nodes: file_data.nodes,
+                runtime,
+                active_sessions: HashMap::new(),
+                active_rpc_senders: HashMap::new(),
+                active_session_tokens: HashMap::new(),
+                next_session_token: 0,
+            })),
+        }
+    }
+
+    fn lock_state(&self) -> MutexGuard<'_, StoreInner> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn emit_nodes_changed(&self) {
+        let nodes = self.list_nodes();
+        crate::host_events::emit_gui_event("remote:nodes-changed", &nodes);
+    }
+
+    pub fn list_nodes(&self) -> Vec<RemoteNodeInfo> {
+        let guard = self.lock_state();
+        guard
+            .nodes
+            .iter()
+            .map(|rec| to_node_info(rec, guard.runtime.get(&rec.id)))
+            .collect()
+    }
+
+    pub async fn add_node(
+        &self,
+        name: String,
+        base_url: String,
+        device_token: String,
+    ) -> Result<RemoteNodeInfo, String> {
+        let trimmed_name = validate_node_name(&name)?;
+        let normalized_url = normalize_node_base_url(&base_url)?;
+        let trimmed_token = device_token.trim().to_string();
+        if trimmed_token.is_empty() {
+            return Err("deviceToken is required.".to_string());
+        }
+
+        let client = build_http_client()?;
+        let device_id = probe_session(&client, &normalized_url, &trimmed_token)
+            .await
+            .map_err(|err| redact_secret(&err, &trimmed_token))?;
+        let health = probe_health(&client, &normalized_url)
+            .await
+            .map_err(|err| redact_secret(&err, &trimmed_token))?;
+
+        let record = RemoteNodeRecord {
+            id: Uuid::new_v4().to_string(),
+            name: trimmed_name,
+            base_url: normalized_url,
+            device_id,
+            device_token: trimmed_token,
+            host_name: health.host_name,
+            protocol: health.protocol,
+            app_version: health.app_version,
+            last_connected_at_unix_ms: None,
+            last_error: None,
+            auto_connect: false,
+            last_synced_at_unix_ms: None,
+        };
+
+        let info = self.insert_record(record)?;
+        self.emit_nodes_changed();
+        Ok(info)
+    }
+
+    pub async fn pair_node(
+        &self,
+        name: Option<String>,
+        pairing_uri: Option<String>,
+        base_url: Option<String>,
+        code: Option<String>,
+        secret: Option<String>,
+    ) -> Result<RemoteNodeInfo, String> {
+        let parsed_uri = match pairing_uri
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw_uri) => Some(parse_pairing_uri(raw_uri)?),
+            None => None,
+        };
+
+        let explicit_base = base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(normalize_node_base_url)
+            .transpose()?;
+        let explicit_code = code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let explicit_secret = secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let target_base_url = explicit_base
+            .or_else(|| parsed_uri.as_ref().map(|p| p.base_url.clone()))
+            .ok_or_else(|| "Either pairingUri or baseUrl is required.".to_string())?;
+        let pair_code = explicit_code
+            .or_else(|| parsed_uri.as_ref().map(|p| p.code.clone()))
+            .ok_or_else(|| "Pairing code is required.".to_string())?;
+        let pair_secret = explicit_secret
+            .or_else(|| parsed_uri.as_ref().map(|p| p.secret.clone()))
+            .ok_or_else(|| "Pairing secret is required.".to_string())?;
+
+        let client = build_http_client()?;
+        let pair_url = format!("{target_base_url}/api/v1/pair");
+        let resp = client
+            .post(&pair_url)
+            .json(&json!({
+                "code": pair_code,
+                "secret": pair_secret,
+                "deviceName": host_name(),
+                "platform": "web",
+            }))
+            .send()
+            .await
+            .map_err(|e| format!("Failed connecting to remote node for pairing: {e}"))?;
+
+        let status = resp.status();
+        let body_text = resp
+            .text()
+            .await
+            .map_err(|e| format!("Failed reading pairing response: {e}"))?;
+        if !status.is_success() {
+            return Err(format_http_error("Pairing failed", status, &body_text));
+        }
+
+        let pair_json: Value = serde_json::from_str(&body_text)
+            .map_err(|e| format!("Invalid pairing JSON response: {e}"))?;
+        let device_id = pair_json
+            .get("deviceId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| "Remote node pairing response missing deviceId.".to_string())?;
+        let device_token = pair_json
+            .get("deviceToken")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| "Remote node pairing response missing deviceToken.".to_string())?;
+        let resp_host_name = opt_json_str(&pair_json, "hostName");
+        let resp_protocol = opt_json_str(&pair_json, "protocol");
+
+        let health = probe_health(&client, &target_base_url)
+            .await
+            .unwrap_or_default();
+        let effective_host_name = resp_host_name.or(health.host_name);
+        let effective_protocol = resp_protocol.or(health.protocol);
+
+        let resolved_name = name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| parsed_uri.and_then(|p| p.name))
+            .or_else(|| effective_host_name.clone())
+            .unwrap_or_else(|| target_base_url.clone());
+        let validated_name = validate_node_name(&resolved_name)?;
+
+        let record = RemoteNodeRecord {
+            id: Uuid::new_v4().to_string(),
+            name: validated_name,
+            base_url: target_base_url,
+            device_id: Some(device_id),
+            device_token,
+            host_name: effective_host_name,
+            protocol: effective_protocol,
+            app_version: health.app_version,
+            last_connected_at_unix_ms: None,
+            last_error: None,
+            auto_connect: false,
+            last_synced_at_unix_ms: None,
+        };
+
+        let info = self.insert_record(record)?;
+        self.emit_nodes_changed();
+        Ok(info)
+    }
+
+    pub async fn connect_node(&self, node_id: String) -> Result<RemoteNodeBootstrapResult, String> {
+        let target_id = validate_node_id(&node_id)?;
+        let record = self.get_record(&target_id)?;
+        if record.device_token.trim().is_empty() {
+            let msg = "Remote node has no stored device token.".to_string();
+            let _ = self.mark_error(&target_id, &msg);
+            self.emit_nodes_changed();
+            return Err(msg);
+        }
+
+        let connect_token = self.mark_connecting(&target_id)?;
+        self.emit_nodes_changed();
+
+        match self.probe_and_bootstrap(&record, connect_token).await {
+            Ok(outcome) => {
+                let workspace_count = outcome.workspaces.len();
+                let agent_count = outcome.agents.len();
+                let live_run_count = outcome.live_runs.len();
+                let pending_approval_count = outcome.pending_approval_count;
+                let (updated_node, shutdown_rx, rpc_rx) = self
+                    .complete_connect_and_register_session(
+                        &target_id,
+                        connect_token,
+                        outcome.session_device_id,
+                        outcome.host_name.clone(),
+                        outcome.app_version.clone(),
+                        outcome.protocol.clone(),
+                        outcome.latency_ms,
+                        workspace_count,
+                        agent_count,
+                        live_run_count,
+                        pending_approval_count,
+                    )?;
+                let store = self.clone();
+                let node_id_owned = target_id.clone();
+                spawn_background(async move {
+                    run_persistent_session(
+                        store,
+                        node_id_owned,
+                        connect_token,
+                        shutdown_rx,
+                        rpc_rx,
+                    )
+                    .await;
+                });
+                self.emit_nodes_changed();
+                Ok(RemoteNodeBootstrapResult {
+                    node: updated_node,
+                    latency_ms: outcome.latency_ms,
+                    host_name: outcome.host_name,
+                    app_version: outcome.app_version,
+                    protocol: outcome.protocol,
+                    workspace_count,
+                    agent_count,
+                    live_run_count,
+                    pending_approval_count,
+                    workspaces: outcome.workspaces,
+                    agents: outcome.agents,
+                    live_runs: outcome.live_runs,
+                })
+            }
+            Err(err) => {
+                let redacted = redact_secret(&err, &record.device_token);
+                if self.mark_error_for_connect(&target_id, connect_token, &redacted) {
+                    self.emit_nodes_changed();
+                }
+                Err(redacted)
+            }
+        }
+    }
+
+    pub async fn bootstrap_node(
+        &self,
+        node_id: String,
+    ) -> Result<RemoteNodeBootstrapResult, String> {
+        self.connect_node(node_id).await
+    }
+
+    pub fn disconnect_node(&self, node_id: String) -> Result<RemoteNodeInfo, String> {
+        let target_id = validate_node_id(&node_id)?;
+        let info = {
+            let mut guard = self.lock_state();
+            let idx = guard
+                .nodes
+                .iter()
+                .position(|n| n.id == target_id)
+                .ok_or_else(|| format!("Remote node '{target_id}' not found."))?;
+            if let Some(tx) = guard.active_sessions.remove(&target_id) {
+                let _ = tx.send(true);
+            }
+            guard.active_rpc_senders.remove(&target_id);
+            guard.active_session_tokens.remove(&target_id);
+            let had_persisted_error = guard.nodes[idx].last_error.take().is_some();
+            if had_persisted_error {
+                save_nodes_snapshot(&guard.config_path, &guard.nodes)?;
+            }
+            guard
+                .runtime
+                .insert(target_id.clone(), RuntimeNodeState::default());
+            to_node_info(&guard.nodes[idx], guard.runtime.get(&target_id))
+        };
+        self.emit_nodes_changed();
+        Ok(info)
+    }
+
+    pub fn remove_node(&self, node_id: String) -> Result<Vec<RemoteNodeInfo>, String> {
+        let target_id = validate_node_id(&node_id)?;
+        let nodes = {
+            let mut guard = self.lock_state();
+            let before = guard.nodes.len();
+            if !guard.nodes.iter().any(|n| n.id == target_id) {
+                return Err(format!("Remote node '{target_id}' not found."));
+            }
+            if let Some(tx) = guard.active_sessions.remove(&target_id) {
+                let _ = tx.send(true);
+            }
+            guard.active_rpc_senders.remove(&target_id);
+            guard.active_session_tokens.remove(&target_id);
+            guard.nodes.retain(|n| n.id != target_id);
+            debug_assert!(guard.nodes.len() < before);
+            guard.runtime.remove(&target_id);
+            save_nodes_snapshot(&guard.config_path, &guard.nodes)?;
+            guard
+                .nodes
+                .iter()
+                .map(|rec| to_node_info(rec, guard.runtime.get(&rec.id)))
+                .collect()
+        };
+        self.emit_nodes_changed();
+        Ok(nodes)
+    }
+
+    pub fn set_auto_connect(
+        &self,
+        node_id: String,
+        auto_connect: bool,
+    ) -> Result<RemoteNodeInfo, String> {
+        let target_id = validate_node_id(&node_id)?;
+        let info = {
+            let mut guard = self.lock_state();
+            let idx = guard
+                .nodes
+                .iter()
+                .position(|n| n.id == target_id)
+                .ok_or_else(|| format!("Remote node '{target_id}' not found."))?;
+            guard.nodes[idx].auto_connect = auto_connect;
+            save_nodes_snapshot(&guard.config_path, &guard.nodes)?;
+            to_node_info(&guard.nodes[idx], guard.runtime.get(&target_id))
+        };
+        self.emit_nodes_changed();
+        Ok(info)
+    }
+
+    pub fn start_auto_connect_sessions(&self) {
+        let auto_ids: Vec<String> = {
+            let guard = self.lock_state();
+            guard
+                .nodes
+                .iter()
+                .filter(|n| n.auto_connect && !n.device_token.trim().is_empty())
+                .map(|n| n.id.clone())
+                .collect()
+        };
+        if auto_ids.is_empty() {
+            return;
+        }
+        for node_id in auto_ids {
+            let store = self.clone();
+            spawn_background(async move {
+                let _ = store.connect_node(node_id).await;
+            });
+        }
+    }
+
+    pub fn shutdown_all_sessions(&self) {
+        let changed = {
+            let mut guard = self.lock_state();
+            let had_sessions = !guard.active_sessions.is_empty();
+            for (_, tx) in guard.active_sessions.drain() {
+                let _ = tx.send(true);
+            }
+            guard.active_rpc_senders.clear();
+            guard.active_session_tokens.clear();
+            let mut state_changed = false;
+            for rt in guard.runtime.values_mut() {
+                if rt.status != "disconnected" && rt.status != "error" {
+                    *rt = RuntimeNodeState::default();
+                    state_changed = true;
+                }
+            }
+            had_sessions || state_changed
+        };
+        if changed {
+            self.emit_nodes_changed();
+        }
+    }
+
+    pub async fn sync_node_config(
+        &self,
+        node_id: String,
+        direction: String,
+        dry_run: bool,
+    ) -> Result<RemoteNodeConfigSyncResult, String> {
+        let target_id = validate_node_id(&node_id)?;
+        let dir = direction.trim().to_ascii_lowercase();
+        match dir.as_str() {
+            "push" | "pull" | "merge" => {}
+            _ => {
+                return Err(format!(
+                    "Unsupported config sync direction '{direction}'. Expected 'push', 'pull', or 'merge'."
+                ));
+            }
+        }
+
+        let record = self.get_record(&target_id)?;
+        if record.device_token.trim().is_empty() {
+            return Err("Remote node has no stored device token.".to_string());
+        }
+
+        let mut local_applied: Option<crate::remote::config_sync::ConfigSyncCounts> = None;
+        let mut remote_applied: Option<crate::remote::config_sync::ConfigSyncCounts> = None;
+        let mut skipped_sensitive_count: usize = 0;
+        let mut warnings: Vec<String> = Vec::new();
+
+        if dir == "pull" || dir == "merge" {
+            let remote_val = call_remote_ws_rpc(&record, "config.snapshot", json!({})).await?;
+            let remote_snap: crate::remote::config_sync::PortableConfigSnapshot =
+                serde_json::from_value(remote_val).map_err(|e| {
+                    redact_secret(
+                        &format!("Invalid config.snapshot response payload: {e}"),
+                        &record.device_token,
+                    )
+                })?;
+            let apply_res = tokio::task::spawn_blocking(move || {
+                IntoSyncApply::into_sync_apply(
+                    crate::remote::config_sync::apply_portable_config_snapshot(
+                        &remote_snap,
+                        "merge",
+                        dry_run,
+                    ),
+                )
+            })
+            .await
+            .map_err(|e| format!("Failed applying portable config snapshot: {e}"))??;
+            let apply_val = serde_json::to_value(&apply_res)
+                .map_err(|e| format!("Failed serializing local config apply result: {e}"))?;
+            local_applied = Some(parse_config_sync_counts(&apply_val)?);
+            skipped_sensitive_count = skipped_sensitive_count
+                .saturating_add(extract_usize(&apply_val, "skippedSensitiveCount"));
+            warnings.extend(extract_string_vec(&apply_val, "warnings"));
+        }
+
+        if dir == "push" || dir == "merge" {
+            let local_snap = tokio::task::spawn_blocking(|| {
+                IntoSyncSnapshot::into_sync_snapshot(
+                    crate::remote::config_sync::export_portable_config_snapshot(),
+                )
+            })
+            .await
+            .map_err(|e| format!("Failed exporting portable config snapshot: {e}"))??;
+            let remote_val = call_remote_ws_rpc(
+                &record,
+                "config.apply",
+                json!({
+                    "snapshot": local_snap,
+                    "mode": "merge",
+                    "dryRun": dry_run,
+                }),
+            )
+            .await?;
+            remote_applied = Some(parse_config_sync_counts(&remote_val)?);
+            skipped_sensitive_count = skipped_sensitive_count
+                .saturating_add(extract_usize(&remote_val, "skippedSensitiveCount"));
+            warnings.extend(extract_string_vec(&remote_val, "warnings"));
+        }
+
+        let synced_at_unix_ms = u64::try_from(now_unix_ms()).unwrap_or(0);
+        if !dry_run {
+            let mut guard = self.lock_state();
+            if let Some(node) = guard.nodes.iter_mut().find(|n| n.id == target_id) {
+                node.last_synced_at_unix_ms = Some(synced_at_unix_ms);
+                save_nodes_snapshot(&guard.config_path, &guard.nodes)?;
+            }
+            drop(guard);
+            self.emit_nodes_changed();
+        }
+
+        Ok(RemoteNodeConfigSyncResult {
+            node_id: target_id,
+            direction: dir,
+            dry_run,
+            synced_at_unix_ms,
+            local_applied,
+            remote_applied,
+            skipped_sensitive_count,
+            warnings,
+        })
+    }
+
+    fn insert_record(&self, record: RemoteNodeRecord) -> Result<RemoteNodeInfo, String> {
+        let mut guard = self.lock_state();
+        let node_id = record.id.clone();
+        guard.nodes.push(record);
+        if let Err(err) = save_nodes_snapshot(&guard.config_path, &guard.nodes) {
+            guard.nodes.pop();
+            return Err(err);
+        }
+        guard
+            .runtime
+            .insert(node_id.clone(), RuntimeNodeState::default());
+        let inserted = guard
+            .nodes
+            .iter()
+            .find(|n| n.id == node_id)
+            .expect("just inserted remote node");
+        Ok(to_node_info(inserted, guard.runtime.get(&node_id)))
+    }
+
+    fn get_record(&self, node_id: &str) -> Result<RemoteNodeRecord, String> {
+        let guard = self.lock_state();
+        guard
+            .nodes
+            .iter()
+            .find(|n| n.id == node_id)
+            .cloned()
+            .ok_or_else(|| format!("Remote node '{node_id}' not found."))
+    }
+
+    fn mark_connecting(&self, node_id: &str) -> Result<u64, String> {
+        let mut guard = self.lock_state();
+        if !guard.nodes.iter().any(|n| n.id == node_id) {
+            return Err(format!("Remote node '{node_id}' not found."));
+        }
+        if let Some(old_tx) = guard.active_sessions.remove(node_id) {
+            let _ = old_tx.send(true);
+        }
+        guard.active_rpc_senders.remove(node_id);
+        guard.next_session_token = guard.next_session_token.saturating_add(1).max(1);
+        let connect_token = guard.next_session_token;
+        guard
+            .active_session_tokens
+            .insert(node_id.to_string(), connect_token);
+        let entry = guard.runtime.entry(node_id.to_string()).or_default();
+        entry.status = "connecting".to_string();
+        entry.last_error = None;
+        Ok(connect_token)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn complete_connect_and_register_session(
+        &self,
+        node_id: &str,
+        connect_token: u64,
+        session_device_id: Option<String>,
+        host_name: Option<String>,
+        app_version: Option<String>,
+        protocol: Option<String>,
+        latency_ms: u64,
+        workspace_count: usize,
+        agent_count: usize,
+        live_run_count: usize,
+        pending_approval_count: usize,
+    ) -> Result<
+        (
+            RemoteNodeInfo,
+            watch::Receiver<bool>,
+            mpsc::UnboundedReceiver<PendingRpcCommand>,
+        ),
+        String,
+    > {
+        let mut guard = self.lock_state();
+        if guard.active_session_tokens.get(node_id) != Some(&connect_token) {
+            return Err("Remote node connection was cancelled.".to_string());
+        }
+        let Some(idx) = guard.nodes.iter().position(|n| n.id == node_id) else {
+            guard.active_sessions.remove(node_id);
+            guard.active_rpc_senders.remove(node_id);
+            guard.active_session_tokens.remove(node_id);
+            guard.runtime.remove(node_id);
+            return Err(format!("Remote node '{node_id}' not found."));
+        };
+        if guard.nodes[idx].device_id.is_none() {
+            guard.nodes[idx].device_id = session_device_id;
+        }
+        if let Some(hn) = host_name {
+            guard.nodes[idx].host_name = Some(hn);
+        }
+        if let Some(av) = app_version {
+            guard.nodes[idx].app_version = Some(av);
+        }
+        if let Some(proto) = protocol {
+            guard.nodes[idx].protocol = Some(proto);
+        }
+        let now_ms = u64::try_from(now_unix_ms()).unwrap_or(0);
+        guard.nodes[idx].last_connected_at_unix_ms = Some(now_ms);
+        guard.nodes[idx].last_error = None;
+        save_nodes_snapshot(&guard.config_path, &guard.nodes)?;
+        guard.runtime.insert(
+            node_id.to_string(),
+            RuntimeNodeState {
+                status: "connected".to_string(),
+                latency_ms: Some(latency_ms),
+                last_error: None,
+                workspace_count: Some(workspace_count),
+                agent_count: Some(agent_count),
+                live_run_count: Some(live_run_count),
+                pending_approval_count: Some(pending_approval_count),
+            },
+        );
+        if let Some(old_tx) = guard.active_sessions.remove(node_id) {
+            let _ = old_tx.send(true);
+        }
+        guard.active_rpc_senders.remove(node_id);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (rpc_tx, rpc_rx) = mpsc::unbounded_channel();
+        guard
+            .active_sessions
+            .insert(node_id.to_string(), shutdown_tx);
+        guard
+            .active_rpc_senders
+            .insert(node_id.to_string(), rpc_tx);
+        guard
+            .active_session_tokens
+            .insert(node_id.to_string(), connect_token);
+        let info = to_node_info(&guard.nodes[idx], guard.runtime.get(node_id));
+        Ok((info, shutdown_rx, rpc_rx))
+    }
+
+    pub async fn call_node_rpc(
+        &self,
+        node_id: String,
+        method: String,
+        params: Option<Value>,
+    ) -> Result<Value, String> {
+        let target_id = validate_node_id(&node_id)?;
+        let trimmed_method = method.trim();
+        if !is_allowed_remote_rpc_method(trimmed_method) {
+            return Err(format!(
+                "Remote RPC method '{trimmed_method}' is not allowed."
+            ));
+        }
+
+        let normalized_params = match params {
+            None | Some(Value::Null) => json!({}),
+            Some(Value::Object(map)) => Value::Object(map),
+            Some(_) => {
+                return Err("RPC params must be a JSON object.".to_string());
+            }
+        };
+
+        let record = self.get_record(&target_id)?;
+        if record.device_token.trim().is_empty() {
+            return Err("Remote node has no stored device token.".to_string());
+        }
+
+        let active_sender = {
+            let guard = self.lock_state();
+            guard.active_rpc_senders.get(&target_id).cloned()
+        };
+
+        if let Some(rpc_tx) = active_sender {
+            let (reply_tx, reply_rx) = oneshot::channel();
+            let cmd = PendingRpcCommand {
+                method: trimmed_method.to_string(),
+                params: normalized_params,
+                reply_tx,
+            };
+            match rpc_tx.send(cmd) {
+                Ok(()) => {
+                    return match tokio::time::timeout(LIVE_RPC_TIMEOUT, reply_rx).await {
+                        Ok(Ok(res)) => res.map_err(|e| redact_secret(&e, &record.device_token)),
+                        Ok(Err(_)) => Err(
+                            "Remote node WebSocket disconnected before RPC completed.".to_string(),
+                        ),
+                        Err(_) => Err(format!(
+                            "Timed out waiting for remote RPC '{trimmed_method}'."
+                        )),
+                    };
+                }
+                Err(mpsc::error::SendError(cmd)) => {
+                    return call_remote_ws_rpc(&record, &cmd.method, cmd.params).await;
+                }
+            }
+        }
+
+        call_remote_ws_rpc(&record, trimmed_method, normalized_params).await
+    }
+
+    fn mark_error(&self, node_id: &str, error_msg: &str) -> Result<(), String> {
+        let mut guard = self.lock_state();
+        if let Some(tx) = guard.active_sessions.remove(node_id) {
+            let _ = tx.send(true);
+        }
+        guard.active_rpc_senders.remove(node_id);
+        guard.active_session_tokens.remove(node_id);
+        let Some(idx) = guard.nodes.iter().position(|n| n.id == node_id) else {
+            guard.runtime.remove(node_id);
+            return Ok(());
+        };
+        let redacted = redact_secret(error_msg, &guard.nodes[idx].device_token);
+        guard.nodes[idx].last_error = Some(redacted.clone());
+        let _ = save_nodes_snapshot(&guard.config_path, &guard.nodes);
+        guard.runtime.insert(
+            node_id.to_string(),
+            RuntimeNodeState {
+                status: "error".to_string(),
+                latency_ms: None,
+                last_error: Some(redacted),
+                workspace_count: None,
+                agent_count: None,
+                live_run_count: None,
+                pending_approval_count: None,
+            },
+        );
+        Ok(())
+    }
+
+    fn mark_error_for_connect(&self, node_id: &str, connect_token: u64, error_msg: &str) -> bool {
+        let mut guard = self.lock_state();
+        if guard.active_session_tokens.get(node_id) != Some(&connect_token) {
+            return false;
+        }
+        if let Some(tx) = guard.active_sessions.remove(node_id) {
+            let _ = tx.send(true);
+        }
+        guard.active_rpc_senders.remove(node_id);
+        guard.active_session_tokens.remove(node_id);
+        let Some(idx) = guard.nodes.iter().position(|n| n.id == node_id) else {
+            guard.runtime.remove(node_id);
+            return false;
+        };
+        let redacted = redact_secret(error_msg, &guard.nodes[idx].device_token);
+        guard.nodes[idx].last_error = Some(redacted.clone());
+        let _ = save_nodes_snapshot(&guard.config_path, &guard.nodes);
+        guard.runtime.insert(
+            node_id.to_string(),
+            RuntimeNodeState {
+                status: "error".to_string(),
+                latency_ms: None,
+                last_error: Some(redacted),
+                workspace_count: None,
+                agent_count: None,
+                live_run_count: None,
+                pending_approval_count: None,
+            },
+        );
+        true
+    }
+
+    fn is_session_active(&self, node_id: &str, session_token: u64) -> bool {
+        let guard = self.lock_state();
+        guard
+            .active_session_tokens
+            .get(node_id)
+            .is_some_and(|t| *t == session_token)
+    }
+
+    fn mark_reconnecting_for_session(
+        &self,
+        node_id: &str,
+        session_token: u64,
+        transient_error: Option<String>,
+    ) {
+        let changed = {
+            let mut guard = self.lock_state();
+            if guard.active_session_tokens.get(node_id) != Some(&session_token) {
+                return;
+            }
+            let Some(token_secret) = guard
+                .nodes
+                .iter()
+                .find(|n| n.id == node_id)
+                .map(|n| n.device_token.clone())
+            else {
+                guard.active_sessions.remove(node_id);
+                guard.active_rpc_senders.remove(node_id);
+                guard.active_session_tokens.remove(node_id);
+                guard.runtime.remove(node_id);
+                return;
+            };
+            let redacted = transient_error.map(|e| redact_secret(&e, &token_secret));
+            let entry = guard.runtime.entry(node_id.to_string()).or_default();
+            let was_same = entry.status == "reconnecting"
+                && entry.latency_ms.is_none()
+                && entry.last_error == redacted;
+            entry.status = "reconnecting".to_string();
+            entry.latency_ms = None;
+            entry.last_error = redacted;
+            !was_same
+        };
+        if changed {
+            self.emit_nodes_changed();
+        }
+    }
+
+    fn mark_error_for_session(&self, node_id: &str, session_token: u64, error_msg: &str) {
+        let changed = {
+            let mut guard = self.lock_state();
+            if guard.active_session_tokens.get(node_id) != Some(&session_token) {
+                return;
+            }
+            guard.active_sessions.remove(node_id);
+            guard.active_rpc_senders.remove(node_id);
+            guard.active_session_tokens.remove(node_id);
+            let Some(idx) = guard.nodes.iter().position(|n| n.id == node_id) else {
+                guard.runtime.remove(node_id);
+                return;
+            };
+            let redacted = redact_secret(error_msg, &guard.nodes[idx].device_token);
+            guard.nodes[idx].last_error = Some(redacted.clone());
+            let _ = save_nodes_snapshot(&guard.config_path, &guard.nodes);
+            guard.runtime.insert(
+                node_id.to_string(),
+                RuntimeNodeState {
+                    status: "error".to_string(),
+                    latency_ms: None,
+                    last_error: Some(redacted),
+                    workspace_count: None,
+                    agent_count: None,
+                    live_run_count: None,
+                    pending_approval_count: None,
+                },
+            );
+            true
+        };
+        if changed {
+            self.emit_nodes_changed();
+        }
+    }
+
+    fn update_session_latency(&self, node_id: &str, session_token: u64, latency_ms: u64) {
+        let changed = {
+            let mut guard = self.lock_state();
+            if guard.active_session_tokens.get(node_id) != Some(&session_token) {
+                return;
+            }
+            if !guard.nodes.iter().any(|n| n.id == node_id) {
+                guard.active_sessions.remove(node_id);
+                guard.active_rpc_senders.remove(node_id);
+                guard.active_session_tokens.remove(node_id);
+                guard.runtime.remove(node_id);
+                return;
+            }
+            let entry = guard.runtime.entry(node_id.to_string()).or_default();
+            let was_same = entry.status == "connected"
+                && entry.latency_ms == Some(latency_ms)
+                && entry.last_error.is_none();
+            entry.status = "connected".to_string();
+            entry.latency_ms = Some(latency_ms);
+            entry.last_error = None;
+            !was_same
+        };
+        if changed {
+            self.emit_nodes_changed();
+        }
+    }
+
+    fn apply_session_bootstrap(
+        &self,
+        node_id: &str,
+        session_token: u64,
+        host_name: Option<String>,
+        app_version: Option<String>,
+        protocol: Option<String>,
+        workspace_count: usize,
+        agent_count: usize,
+        live_run_count: usize,
+        pending_approval_count: usize,
+    ) {
+        let changed = {
+            let mut guard = self.lock_state();
+            if guard.active_session_tokens.get(node_id) != Some(&session_token) {
+                return;
+            }
+            let Some(idx) = guard.nodes.iter().position(|n| n.id == node_id) else {
+                return;
+            };
+            let mut meta_changed = false;
+            if let Some(hn) = host_name {
+                if guard.nodes[idx].host_name.as_deref() != Some(hn.as_str()) {
+                    guard.nodes[idx].host_name = Some(hn);
+                    meta_changed = true;
+                }
+            }
+            if let Some(av) = app_version {
+                if guard.nodes[idx].app_version.as_deref() != Some(av.as_str()) {
+                    guard.nodes[idx].app_version = Some(av);
+                    meta_changed = true;
+                }
+            }
+            if let Some(proto) = protocol {
+                if guard.nodes[idx].protocol.as_deref() != Some(proto.as_str()) {
+                    guard.nodes[idx].protocol = Some(proto);
+                    meta_changed = true;
+                }
+            }
+            if guard.nodes[idx].last_error.is_some() {
+                guard.nodes[idx].last_error = None;
+                meta_changed = true;
+            }
+            if meta_changed {
+                let _ = save_nodes_snapshot(&guard.config_path, &guard.nodes);
+            }
+            let entry = guard.runtime.entry(node_id.to_string()).or_default();
+            let prev = entry.clone();
+            entry.status = "connected".to_string();
+            entry.last_error = None;
+            entry.workspace_count = Some(workspace_count);
+            entry.agent_count = Some(agent_count);
+            entry.live_run_count = Some(live_run_count);
+            entry.pending_approval_count = Some(pending_approval_count);
+            meta_changed || *entry != prev
+        };
+        if changed {
+            self.emit_nodes_changed();
+        }
+    }
+
+    async fn probe_and_bootstrap(
+        &self,
+        record: &RemoteNodeRecord,
+        connect_token: u64,
+    ) -> Result<BootstrapOutcome, String> {
+        let client = build_http_client()?;
+        let session_device_id =
+            probe_session(&client, &record.base_url, &record.device_token).await?;
+
+        if !self.is_session_active(&record.id, connect_token) {
+            return Err("Remote node connection was cancelled.".to_string());
+        }
+
+        let ws_request = build_ws_request(&record.base_url, &record.device_token)?;
+        let (ws_stream, _) = tokio::time::timeout(
+            WS_CONNECT_TIMEOUT,
+            tokio_tungstenite::connect_async(ws_request),
+        )
+        .await
+        .map_err(|_| "Timed out connecting to remote node WebSocket.".to_string())?
+        .map_err(|e| {
+            redact_secret(
+                &format!("Failed connecting to remote node WebSocket: {e}"),
+                &record.device_token,
+            )
+        })?;
+
+        let (mut ws_tx, mut ws_rx) = ws_stream.split();
+
+        let ping_started = Instant::now();
+        let ping_req = json!({
+            "type": "req",
+            "id": "ping-1",
+            "method": "system.ping",
+            "params": {}
+        })
+        .to_string();
+        ws_tx
+            .send(Message::Text(ping_req))
+            .await
+            .map_err(|e| format!("Failed sending system.ping over WebSocket: {e}"))?;
+        let ping_res = wait_ws_rpc_response(&mut ws_tx, &mut ws_rx, "ping-1").await?;
+        if ping_res.get("ok").and_then(Value::as_bool) != Some(true) {
+            let err_msg = extract_ws_rpc_error(&ping_res, "system.ping failed");
+            let _ = ws_tx.close().await;
+            return Err(err_msg);
+        }
+        let latency_ms = ping_started.elapsed().as_millis() as u64;
+
+        let boot_req = json!({
+            "type": "req",
+            "id": "boot-1",
+            "method": "system.bootstrap",
+            "params": {}
+        })
+        .to_string();
+        ws_tx
+            .send(Message::Text(boot_req))
+            .await
+            .map_err(|e| format!("Failed sending system.bootstrap over WebSocket: {e}"))?;
+        let boot_res = wait_ws_rpc_response(&mut ws_tx, &mut ws_rx, "boot-1").await?;
+        let _ = ws_tx.close().await;
+
+        if boot_res.get("ok").and_then(Value::as_bool) != Some(true) {
+            return Err(extract_ws_rpc_error(&boot_res, "system.bootstrap failed"));
+        }
+
+        let result = boot_res
+            .get("result")
+            .ok_or_else(|| "system.bootstrap response missing result payload.".to_string())?;
+        let workspaces = result
+            .get("workspaces")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let agents = result
+            .get("agents")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let live_runs = result
+            .get("liveRuns")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let pending_approval_count = result
+            .get("pendingApprovals")
+            .and_then(Value::as_array)
+            .map(|a| a.len())
+            .unwrap_or(0);
+
+        Ok(BootstrapOutcome {
+            session_device_id,
+            latency_ms,
+            host_name: opt_json_str(result, "hostName"),
+            app_version: opt_json_str(result, "appVersion"),
+            protocol: opt_json_str(result, "protocol"),
+            workspaces,
+            agents,
+            live_runs,
+            pending_approval_count,
+        })
+    }
+}
+
+struct BootstrapOutcome {
+    session_device_id: Option<String>,
+    latency_ms: u64,
+    host_name: Option<String>,
+    app_version: Option<String>,
+    protocol: Option<String>,
+    workspaces: Vec<Value>,
+    agents: Vec<Value>,
+    live_runs: Vec<Value>,
+    pending_approval_count: usize,
+}
+
+fn to_node_info(record: &RemoteNodeRecord, runtime: Option<&RuntimeNodeState>) -> RemoteNodeInfo {
+    let status = runtime
+        .map(|r| r.status.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "disconnected".to_string());
+    let latency_ms = runtime.and_then(|r| r.latency_ms);
+    let last_error = if status == "error" {
+        runtime
+            .and_then(|r| r.last_error.clone())
+            .or_else(|| record.last_error.clone())
+    } else if status == "reconnecting" {
+        runtime.and_then(|r| r.last_error.clone())
+    } else {
+        None
+    };
+
+    RemoteNodeInfo {
+        id: record.id.clone(),
+        name: record.name.clone(),
+        base_url: record.base_url.clone(),
+        device_id: record.device_id.clone(),
+        host_name: record.host_name.clone(),
+        protocol: record.protocol.clone(),
+        app_version: record.app_version.clone(),
+        status,
+        latency_ms,
+        last_connected_at_unix_ms: record.last_connected_at_unix_ms,
+        last_error,
+        has_token: !record.device_token.trim().is_empty(),
+        auto_connect: record.auto_connect,
+        workspace_count: runtime.and_then(|r| r.workspace_count),
+        agent_count: runtime.and_then(|r| r.agent_count),
+        live_run_count: runtime.and_then(|r| r.live_run_count),
+        pending_approval_count: runtime.and_then(|r| r.pending_approval_count),
+        last_synced_at_unix_ms: record.last_synced_at_unix_ms,
+    }
+}
+
+fn spawn_background<F>(fut: F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(fut);
+    } else if crate::get_app_handle().is_some() {
+        tauri::async_runtime::spawn(fut);
+    }
+}
+
+async fn sleep_until_opt(deadline: Option<tokio::time::Instant>) {
+    if let Some(target) = deadline {
+        tokio::time::sleep_until(target).await;
+    } else {
+        std::future::pending::<()>().await;
+    }
+}
+
+fn is_refresh_push_event(event_name: &str) -> bool {
+    matches!(
+        event_name,
+        "thread.summary_updated"
+            | "thread.approval_required"
+            | "thread.finished"
+            | "campaign.updated"
+            | "approval.requested"
+            | "approval.resolved"
+            | "context.updated"
+    )
+}
+
+fn drain_rpc_queue_with_error(
+    rpc_rx: &mut mpsc::UnboundedReceiver<PendingRpcCommand>,
+    error_msg: &str,
+) {
+    while let Ok(cmd) = rpc_rx.try_recv() {
+        let _ = cmd.reply_tx.send(Err(error_msg.to_string()));
+    }
+}
+
+async fn run_persistent_session(
+    store: RemoteNodeStore,
+    node_id: String,
+    session_token: u64,
+    mut shutdown_rx: watch::Receiver<bool>,
+    mut rpc_rx: mpsc::UnboundedReceiver<PendingRpcCommand>,
+) {
+    let mut attempt: u32 = 0;
+    let mut needs_bootstrap_on_connect = false;
+
+    loop {
+        if *shutdown_rx.borrow() || !store.is_session_active(&node_id, session_token) {
+            break;
+        }
+        let Ok(record) = store.get_record(&node_id) else {
+            break;
+        };
+        if record.device_token.trim().is_empty() {
+            store.mark_error_for_session(
+                &node_id,
+                session_token,
+                "Remote node has no stored device token.",
+            );
+            break;
+        }
+
+        if attempt > 0 {
+            drain_rpc_queue_with_error(&mut rpc_rx, "Remote node is currently reconnecting.");
+            let Ok(client) = build_http_client() else {
+                store.mark_error_for_session(
+                    &node_id,
+                    session_token,
+                    "Failed creating HTTP client for remote node reconnect.",
+                );
+                break;
+            };
+            match probe_session_checked(&client, &record.base_url, &record.device_token).await {
+                Ok(_) => {}
+                Err(SessionProbeError::Unauthorized(msg)) => {
+                    store.mark_error_for_session(&node_id, session_token, &msg);
+                    break;
+                }
+                Err(SessionProbeError::Other(msg)) => {
+                    store.mark_reconnecting_for_session(&node_id, session_token, Some(msg));
+                    let delay = Duration::from_secs(reconnect_backoff_secs(attempt));
+                    attempt = attempt.saturating_add(1);
+                    if wait_backoff_or_shutdown(&mut shutdown_rx, &mut rpc_rx, delay).await {
+                        break;
+                    }
+                    continue;
+                }
+            }
+        }
+
+        let ws_request = match build_ws_request(&record.base_url, &record.device_token) {
+            Ok(req) => req,
+            Err(err) => {
+                store.mark_error_for_session(&node_id, session_token, &err);
+                break;
+            }
+        };
+
+        let connect_outcome = tokio::select! {
+            changed = shutdown_rx.changed() => {
+                let _ = changed;
+                break;
+            }
+            res = tokio::time::timeout(WS_CONNECT_TIMEOUT, tokio_tungstenite::connect_async(ws_request)) => res,
+        };
+
+        let ws_stream = match connect_outcome {
+            Ok(Ok((stream, _))) => stream,
+            Ok(Err(tokio_tungstenite::tungstenite::Error::Http(resp)))
+                if resp.status()
+                    == tokio_tungstenite::tungstenite::http::StatusCode::UNAUTHORIZED =>
+            {
+                store.mark_error_for_session(
+                    &node_id,
+                    session_token,
+                    "Remote node rejected device token (401 Unauthorized).",
+                );
+                break;
+            }
+            Ok(Err(err)) => {
+                needs_bootstrap_on_connect = true;
+                store.mark_reconnecting_for_session(
+                    &node_id,
+                    session_token,
+                    Some(format!("Remote WebSocket connection error: {err}")),
+                );
+                let delay = Duration::from_secs(reconnect_backoff_secs(attempt));
+                attempt = attempt.saturating_add(1);
+                if wait_backoff_or_shutdown(&mut shutdown_rx, &mut rpc_rx, delay).await {
+                    break;
+                }
+                continue;
+            }
+            Err(_) => {
+                needs_bootstrap_on_connect = true;
+                store.mark_reconnecting_for_session(
+                    &node_id,
+                    session_token,
+                    Some("Timed out connecting to remote node WebSocket.".to_string()),
+                );
+                let delay = Duration::from_secs(reconnect_backoff_secs(attempt));
+                attempt = attempt.saturating_add(1);
+                if wait_backoff_or_shutdown(&mut shutdown_rx, &mut rpc_rx, delay).await {
+                    break;
+                }
+                continue;
+            }
+        };
+
+        attempt = 0;
+        let (mut ws_tx, mut ws_rx) = ws_stream.split();
+
+        let mut hb_interval = tokio::time::interval(HEARTBEAT_INTERVAL);
+        hb_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        hb_interval.tick().await;
+
+        let mut hb_seq: u64 = 0;
+        let mut boot_seq: u64 = 0;
+        let mut rpc_seq: u64 = 0;
+        let mut pending_pings: HashMap<String, Instant> = HashMap::new();
+        let mut pending_rpcs: HashMap<String, oneshot::Sender<Result<Value, String>>> =
+            HashMap::new();
+        let mut bootstrap_in_flight: Option<String> = None;
+        let mut last_bootstrap_sent_at: Option<Instant> = None;
+        let mut pending_refresh_at: Option<tokio::time::Instant> = None;
+        let mut refresh_queued_after_bootstrap = false;
+
+        if needs_bootstrap_on_connect {
+            hb_seq = hb_seq.saturating_add(1);
+            let ping_id = format!("hb-{hb_seq}");
+            let ping_req = json!({
+                "type": "req",
+                "id": ping_id,
+                "method": "system.ping",
+                "params": {}
+            })
+            .to_string();
+            pending_pings.insert(ping_id, Instant::now());
+            if ws_tx.send(Message::Text(ping_req)).await.is_err() {
+                needs_bootstrap_on_connect = true;
+                let delay = Duration::from_secs(reconnect_backoff_secs(attempt));
+                attempt = attempt.saturating_add(1);
+                store.mark_reconnecting_for_session(&node_id, session_token, None);
+                if wait_backoff_or_shutdown(&mut shutdown_rx, &mut rpc_rx, delay).await {
+                    break;
+                }
+                continue;
+            }
+
+            boot_seq = boot_seq.saturating_add(1);
+            let boot_id = format!("boot-sync-{boot_seq}");
+            let boot_req = json!({
+                "type": "req",
+                "id": boot_id,
+                "method": "system.bootstrap",
+                "params": {}
+            })
+            .to_string();
+            bootstrap_in_flight = Some(boot_id);
+            last_bootstrap_sent_at = Some(Instant::now());
+            if ws_tx.send(Message::Text(boot_req)).await.is_err() {
+                needs_bootstrap_on_connect = true;
+                let delay = Duration::from_secs(reconnect_backoff_secs(attempt));
+                attempt = attempt.saturating_add(1);
+                store.mark_reconnecting_for_session(&node_id, session_token, None);
+                if wait_backoff_or_shutdown(&mut shutdown_rx, &mut rpc_rx, delay).await {
+                    break;
+                }
+                continue;
+            }
+        }
+
+        let mut disconnect_exit = false;
+        loop {
+            if *shutdown_rx.borrow() || !store.is_session_active(&node_id, session_token) {
+                let _ = ws_tx.close().await;
+                disconnect_exit = true;
+                break;
+            }
+
+            tokio::select! {
+                changed = shutdown_rx.changed() => {
+                    let _ = changed;
+                    let _ = ws_tx.close().await;
+                    disconnect_exit = true;
+                    break;
+                }
+                cmd_opt = rpc_rx.recv() => {
+                    let Some(cmd) = cmd_opt else {
+                        disconnect_exit = true;
+                        break;
+                    };
+                    rpc_seq = rpc_seq.saturating_add(1);
+                    let id = format!("rpc-{rpc_seq}");
+                    let req_frame = json!({
+                        "type": "req",
+                        "id": id,
+                        "method": cmd.method,
+                        "params": cmd.params,
+                    })
+                    .to_string();
+                    if let Err(err) = ws_tx.send(Message::Text(req_frame)).await {
+                        let msg = redact_secret(
+                            &format!("Failed sending {} over WebSocket: {err}", cmd.method),
+                            &record.device_token,
+                        );
+                        let _ = cmd.reply_tx.send(Err(msg));
+                        break;
+                    }
+                    pending_rpcs.retain(|_, tx| !tx.is_closed());
+                    pending_rpcs.insert(id, cmd.reply_tx);
+                }
+                _ = hb_interval.tick() => {
+                    hb_seq = hb_seq.saturating_add(1);
+                    let ping_id = format!("hb-{hb_seq}");
+                    let ping_req = json!({
+                        "type": "req",
+                        "id": ping_id,
+                        "method": "system.ping",
+                        "params": {}
+                    })
+                    .to_string();
+                    pending_pings.insert(ping_id, Instant::now());
+                    if ws_tx.send(Message::Text(ping_req)).await.is_err() {
+                        break;
+                    }
+                }
+                _ = sleep_until_opt(pending_refresh_at) => {
+                    pending_refresh_at = None;
+                    if bootstrap_in_flight.is_none() {
+                        refresh_queued_after_bootstrap = false;
+                        boot_seq = boot_seq.saturating_add(1);
+                        let boot_id = format!("boot-sync-{boot_seq}");
+                        let boot_req = json!({
+                            "type": "req",
+                            "id": boot_id,
+                            "method": "system.bootstrap",
+                            "params": {}
+                        })
+                        .to_string();
+                        bootstrap_in_flight = Some(boot_id);
+                        last_bootstrap_sent_at = Some(Instant::now());
+                        if ws_tx.send(Message::Text(boot_req)).await.is_err() {
+                            break;
+                        }
+                    } else {
+                        refresh_queued_after_bootstrap = true;
+                    }
+                }
+                frame_opt = ws_rx.next() => {
+                    let Some(frame_res) = frame_opt else {
+                        break;
+                    };
+                    let Ok(frame) = frame_res else {
+                        break;
+                    };
+                    match frame {
+                        Message::Text(txt) => {
+                            let Ok(val) = serde_json::from_str::<Value>(&txt) else {
+                                continue;
+                            };
+                            match val.get("type").and_then(Value::as_str) {
+                                Some("ping") => {
+                                    let ts = val.get("ts").cloned().unwrap_or_else(|| json!(now_unix_ms()));
+                                    let pong = json!({ "type": "pong", "ts": ts }).to_string();
+                                    if ws_tx.send(Message::Text(pong)).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Some("res") => {
+                                    let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+                                    let ok = val.get("ok").and_then(Value::as_bool) == Some(true);
+                                    if let Some(started) = pending_pings.remove(id) {
+                                        if ok {
+                                            let latency_ms = started.elapsed().as_millis() as u64;
+                                            store.update_session_latency(&node_id, session_token, latency_ms);
+                                        }
+                                    } else if bootstrap_in_flight.as_deref() == Some(id) {
+                                        bootstrap_in_flight = None;
+                                        if ok {
+                                            if let Some(result) = val.get("result") {
+                                                let workspace_count = result
+                                                    .get("workspaces")
+                                                    .and_then(Value::as_array)
+                                                    .map(|a| a.len())
+                                                    .unwrap_or(0);
+                                                let agent_count = result
+                                                    .get("agents")
+                                                    .and_then(Value::as_array)
+                                                    .map(|a| a.len())
+                                                    .unwrap_or(0);
+                                                let live_run_count = result
+                                                    .get("liveRuns")
+                                                    .and_then(Value::as_array)
+                                                    .map(|a| a.len())
+                                                    .unwrap_or(0);
+                                                let pending_approval_count = result
+                                                    .get("pendingApprovals")
+                                                    .and_then(Value::as_array)
+                                                    .map(|a| a.len())
+                                                    .unwrap_or(0);
+                                                store.apply_session_bootstrap(
+                                                    &node_id,
+                                                    session_token,
+                                                    opt_json_str(result, "hostName"),
+                                                    opt_json_str(result, "appVersion"),
+                                                    opt_json_str(result, "protocol"),
+                                                    workspace_count,
+                                                    agent_count,
+                                                    live_run_count,
+                                                    pending_approval_count,
+                                                );
+                                            }
+                                        }
+                                        if refresh_queued_after_bootstrap && pending_refresh_at.is_none() {
+                                            refresh_queued_after_bootstrap = false;
+                                            let target = last_bootstrap_sent_at
+                                                .map(|t| tokio::time::Instant::from_std(t + EVENT_REFRESH_DEBOUNCE))
+                                                .unwrap_or_else(tokio::time::Instant::now);
+                                            pending_refresh_at = Some(target);
+                                        }
+                                    } else if let Some(reply_tx) = pending_rpcs.remove(id) {
+                                        let outcome = if ok {
+                                            Ok(val.get("result").cloned().unwrap_or(Value::Null))
+                                        } else {
+                                            Err(redact_secret(
+                                                &extract_ws_rpc_error(&val, "Remote RPC failed"),
+                                                &record.device_token,
+                                            ))
+                                        };
+                                        let _ = reply_tx.send(outcome);
+                                    }
+                                }
+                                Some("event") => {
+                                    let event_name = val.get("event").and_then(Value::as_str).unwrap_or("");
+                                    let envelope = RemoteNodeEventEnvelope {
+                                        node_id: node_id.clone(),
+                                        event: event_name.to_string(),
+                                        seq: val.get("seq").and_then(Value::as_u64),
+                                        ts: val.get("ts").and_then(Value::as_u64),
+                                        payload: val.get("payload").cloned().unwrap_or(Value::Null),
+                                    };
+                                    crate::host_events::emit_gui_event("remote:node-event", &envelope);
+                                    if is_refresh_push_event(event_name) {
+                                        let cooldown_elapsed = last_bootstrap_sent_at
+                                            .is_none_or(|t| t.elapsed() >= EVENT_REFRESH_DEBOUNCE);
+                                        if bootstrap_in_flight.is_none() && cooldown_elapsed {
+                                            boot_seq = boot_seq.saturating_add(1);
+                                            let boot_id = format!("boot-sync-{boot_seq}");
+                                            let boot_req = json!({
+                                                "type": "req",
+                                                "id": boot_id,
+                                                "method": "system.bootstrap",
+                                                "params": {}
+                                            })
+                                            .to_string();
+                                            bootstrap_in_flight = Some(boot_id);
+                                            last_bootstrap_sent_at = Some(Instant::now());
+                                            pending_refresh_at = None;
+                                            if ws_tx.send(Message::Text(boot_req)).await.is_err() {
+                                                break;
+                                            }
+                                        } else if pending_refresh_at.is_none() {
+                                            let target = last_bootstrap_sent_at
+                                                .map(|t| tokio::time::Instant::from_std(t + EVENT_REFRESH_DEBOUNCE))
+                                                .unwrap_or_else(|| tokio::time::Instant::now() + EVENT_REFRESH_DEBOUNCE);
+                                            pending_refresh_at = Some(target);
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        Message::Ping(payload) => {
+                            if ws_tx.send(Message::Pong(payload)).await.is_err() {
+                                break;
+                            }
+                        }
+                        Message::Close(_) => {
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        for (_, reply_tx) in pending_rpcs.drain() {
+            let _ = reply_tx.send(Err(
+                "Remote node WebSocket disconnected before RPC completed.".to_string(),
+            ));
+        }
+
+        if disconnect_exit || *shutdown_rx.borrow() || !store.is_session_active(&node_id, session_token) {
+            break;
+        }
+        needs_bootstrap_on_connect = true;
+        let delay = Duration::from_secs(reconnect_backoff_secs(attempt));
+        attempt = attempt.saturating_add(1);
+        store.mark_reconnecting_for_session(&node_id, session_token, None);
+        if wait_backoff_or_shutdown(&mut shutdown_rx, &mut rpc_rx, delay).await {
+            break;
+        }
+    }
+
+    drain_rpc_queue_with_error(
+        &mut rpc_rx,
+        "Remote node WebSocket disconnected before RPC completed.",
+    );
+}
+
+async fn wait_backoff_or_shutdown(
+    shutdown_rx: &mut watch::Receiver<bool>,
+    rpc_rx: &mut mpsc::UnboundedReceiver<PendingRpcCommand>,
+    delay: Duration,
+) -> bool {
+    drain_rpc_queue_with_error(rpc_rx, "Remote node is currently reconnecting.");
+    if *shutdown_rx.borrow() {
+        return true;
+    }
+    let deadline = tokio::time::Instant::now() + delay;
+    loop {
+        tokio::select! {
+            changed = shutdown_rx.changed() => return changed.is_err() || *shutdown_rx.borrow(),
+            cmd_opt = rpc_rx.recv() => {
+                match cmd_opt {
+                    Some(cmd) => {
+                        let _ = cmd.reply_tx.send(Err(
+                            "Remote node is currently reconnecting.".to_string(),
+                        ));
+                    }
+                    None => return true,
+                }
+            }
+            _ = tokio::time::sleep_until(deadline) => return false,
+        }
+    }
+}
+
+trait IntoSyncSnapshot {
+    fn into_sync_snapshot(
+        self,
+    ) -> Result<crate::remote::config_sync::PortableConfigSnapshot, String>;
+}
+
+impl IntoSyncSnapshot for crate::remote::config_sync::PortableConfigSnapshot {
+    fn into_sync_snapshot(
+        self,
+    ) -> Result<crate::remote::config_sync::PortableConfigSnapshot, String> {
+        Ok(self)
+    }
+}
+
+impl IntoSyncSnapshot for Result<crate::remote::config_sync::PortableConfigSnapshot, String> {
+    fn into_sync_snapshot(
+        self,
+    ) -> Result<crate::remote::config_sync::PortableConfigSnapshot, String> {
+        self
+    }
+}
+
+trait IntoSyncApply {
+    fn into_sync_apply(self) -> Result<crate::remote::config_sync::ConfigSyncApplyResult, String>;
+}
+
+impl IntoSyncApply for crate::remote::config_sync::ConfigSyncApplyResult {
+    fn into_sync_apply(self) -> Result<crate::remote::config_sync::ConfigSyncApplyResult, String> {
+        Ok(self)
+    }
+}
+
+impl IntoSyncApply for Result<crate::remote::config_sync::ConfigSyncApplyResult, String> {
+    fn into_sync_apply(self) -> Result<crate::remote::config_sync::ConfigSyncApplyResult, String> {
+        self
+    }
+}
+
+fn parse_config_sync_counts(
+    val: &Value,
+) -> Result<crate::remote::config_sync::ConfigSyncCounts, String> {
+    let counts_val = val
+        .get("counts")
+        .ok_or_else(|| "config.apply result missing counts payload.".to_string())?;
+    serde_json::from_value(counts_val.clone())
+        .map_err(|e| format!("Invalid config sync counts payload: {e}"))
+}
+
+fn extract_usize(val: &Value, key: &str) -> usize {
+    val.get(key)
+        .and_then(Value::as_u64)
+        .and_then(|v| usize::try_from(v).ok())
+        .unwrap_or(0)
+}
+
+fn extract_string_vec(val: &Value, key: &str) -> Vec<String> {
+    val.get(key)
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+async fn call_remote_ws_rpc(
+    record: &RemoteNodeRecord,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    let ws_request = build_ws_request(&record.base_url, &record.device_token)
+        .map_err(|e| redact_secret(&e, &record.device_token))?;
+    let (ws_stream, _) = tokio::time::timeout(
+        WS_CONNECT_TIMEOUT,
+        tokio_tungstenite::connect_async(ws_request),
+    )
+    .await
+    .map_err(|_| "Timed out connecting to remote node WebSocket.".to_string())?
+    .map_err(|e| {
+        redact_secret(
+            &format!("Failed connecting to remote node WebSocket: {e}"),
+            &record.device_token,
+        )
+    })?;
+
+    let (mut ws_tx, mut ws_rx) = ws_stream.split();
+    let req_id = format!("rpc-{}", Uuid::new_v4());
+    let req_frame = json!({
+        "type": "req",
+        "id": req_id,
+        "method": method,
+        "params": params,
+    })
+    .to_string();
+
+    if let Err(e) = ws_tx.send(Message::Text(req_frame)).await {
+        let _ = ws_tx.close().await;
+        return Err(redact_secret(
+            &format!("Failed sending {method} over WebSocket: {e}"),
+            &record.device_token,
+        ));
+    }
+
+    let res = wait_ws_rpc_response(&mut ws_tx, &mut ws_rx, &req_id).await;
+    let _ = ws_tx.close().await;
+    let res = res.map_err(|e| redact_secret(&e, &record.device_token))?;
+    if res.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(redact_secret(
+            &extract_ws_rpc_error(&res, &format!("{method} failed")),
+            &record.device_token,
+        ));
+    }
+    Ok(res.get("result").cloned().unwrap_or(Value::Null))
+}
+
+fn validate_node_id(node_id: &str) -> Result<String, String> {
+    let trimmed = node_id.trim();
+    if trimmed.is_empty() {
+        return Err("nodeId is required.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_node_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 128 {
+        return Err("name must be between 1 and 128 characters.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn normalize_node_base_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Remote node URL is required.".to_string());
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err("Remote node URL must not contain whitespace.".to_string());
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    let (scheme, rest) = if lower.starts_with("https://") {
+        ("https", &trimmed["https://".len()..])
+    } else if lower.starts_with("http://") {
+        ("http", &trimmed["http://".len()..])
+    } else if lower.starts_with("wss://") {
+        ("https", &trimmed["wss://".len()..])
+    } else if lower.starts_with("ws://") {
+        ("http", &trimmed["ws://".len()..])
+    } else {
+        return Err("Remote node URL must use http://, https://, ws://, or wss://.".to_string());
+    };
+
+    if rest.contains('@') {
+        return Err("Remote node URL must not contain credentials or '@'.".to_string());
+    }
+    if rest.contains('?') || rest.contains('#') {
+        return Err("Remote node URL must not contain query strings or fragments.".to_string());
+    }
+
+    let authority_trimmed = rest.trim_end_matches('/');
+    if authority_trimmed.contains('/') {
+        return Err("Remote node URL must not include path segments.".to_string());
+    }
+    if authority_trimmed.is_empty() {
+        return Err("Remote node URL must include a host.".to_string());
+    }
+
+    let host_part = if authority_trimmed.starts_with('[') {
+        let Some(end_bracket) = authority_trimmed.find(']') else {
+            return Err("Remote node URL has an unclosed IPv6 host bracket.".to_string());
+        };
+        let inner = &authority_trimmed[1..end_bracket];
+        if inner.is_empty() {
+            return Err("Remote node URL must include a non-empty IPv6 host.".to_string());
+        }
+        let after = &authority_trimmed[end_bracket + 1..];
+        if !after.is_empty() {
+            let Some(port_str) = after.strip_prefix(':') else {
+                return Err("Remote node URL has an invalid authority after host.".to_string());
+            };
+            validate_port_str(port_str)?;
+        }
+        &authority_trimmed[..=end_bracket]
+    } else if let Some((host, port_str)) = authority_trimmed.split_once(':') {
+        if port_str.contains(':') {
+            return Err("IPv6 hosts in remote node URL must be wrapped in brackets.".to_string());
+        }
+        validate_port_str(port_str)?;
+        host
+    } else {
+        authority_trimmed
+    };
+
+    if host_part.is_empty() {
+        return Err("Remote node URL must include a non-empty host.".to_string());
+    }
+
+    Ok(format!("{scheme}://{authority_trimmed}"))
+}
+
+fn validate_port_str(port_str: &str) -> Result<u16, String> {
+    if port_str.is_empty() || !port_str.chars().all(|c| c.is_ascii_digit()) {
+        return Err("Remote node URL port must be numeric.".to_string());
+    }
+    let port = port_str
+        .parse::<u16>()
+        .map_err(|_| "Remote node URL port must be between 1 and 65535.".to_string())?;
+    if port == 0 {
+        return Err("Remote node URL port must be between 1 and 65535.".to_string());
+    }
+    Ok(port)
+}
+
+fn redact_secret(text: &str, secret: &str) -> String {
+    let trimmed = secret.trim();
+    if trimmed.is_empty() {
+        return text.to_string();
+    }
+    text.replace(trimmed, "[REDACTED]")
+}
+
+fn build_ws_request(
+    base_url: &str,
+    device_token: &str,
+) -> Result<tokio_tungstenite::tungstenite::http::Request<()>, String> {
+    let normalized = normalize_node_base_url(base_url)?;
+    let ws_base = if let Some(rest) = normalized.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = normalized.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else {
+        return Err("Unsupported normalized base URL scheme.".to_string());
+    };
+    let ws_url = format!("{ws_base}/ws");
+    let mut req = ws_url
+        .into_client_request()
+        .map_err(|e| format!("Failed building WebSocket request: {e}"))?;
+    let auth_value = HeaderValue::from_str(&format!("Bearer {}", device_token.trim()))
+        .map_err(|_| "Remote node device token contains invalid header characters.".to_string())?;
+    req.headers_mut().insert(AUTHORIZATION, auth_value);
+    Ok(req)
+}
+
+pub fn parse_pairing_uri(raw_uri: &str) -> Result<ParsedPairingUri, String> {
+    let trimmed = raw_uri.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("kite-remote://pair") {
+        return Err("Pairing URI must start with kite-remote://pair.".to_string());
+    }
+
+    let Some((_, query)) = trimmed.split_once('?') else {
+        return Err("Pairing URI is missing query parameters.".to_string());
+    };
+
+    let mut version: Option<String> = None;
+    let mut primary_host: Option<String> = None;
+    let mut port: u16 = DEFAULT_PAIRING_PORT;
+    let mut raw_hosts_param: Option<String> = None;
+    let mut code: Option<String> = None;
+    let mut secret: Option<String> = None;
+    let mut name: Option<String> = None;
+
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = percent_decode(k).trim().to_ascii_lowercase();
+        match key.as_str() {
+            "v" => version = Some(percent_decode(v).trim().to_string()),
+            "host" => {
+                let val = percent_decode(v).trim().to_string();
+                if !val.is_empty() {
+                    primary_host = Some(val);
+                }
+            }
+            "port" => {
+                let raw_port = percent_decode(v);
+                port = validate_port_str(raw_port.trim())?;
+            }
+            "hosts" => raw_hosts_param = Some(v.to_string()),
+            "code" => {
+                let val = percent_decode(v).trim().to_string();
+                if !val.is_empty() {
+                    code = Some(val);
+                }
+            }
+            "secret" => {
+                let val = percent_decode(v).trim().to_string();
+                if !val.is_empty() {
+                    secret = Some(val);
+                }
+            }
+            "name" => {
+                let val = percent_decode(v).trim().to_string();
+                if !val.is_empty() {
+                    name = Some(val);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(ver) = version.as_deref() {
+        if ver != "1" {
+            return Err(format!("Unsupported pairing URI version '{ver}'."));
+        }
+    }
+
+    let code = code.ok_or_else(|| "Pairing URI is missing 'code'.".to_string())?;
+    let secret = secret.ok_or_else(|| "Pairing URI is missing 'secret'.".to_string())?;
+
+    let mut candidate_urls = Vec::new();
+    let mut seen = HashSet::new();
+
+    if let Some(raw_hosts) = raw_hosts_param {
+        for entry_raw in raw_hosts.split(',') {
+            let entry = percent_decode(entry_raw).trim().to_string();
+            if let Ok(url) = pairing_entry_to_base_url(&entry, port) {
+                if seen.insert(url.clone()) {
+                    candidate_urls.push(url);
+                }
+            }
+        }
+    }
+
+    if let Some(host_entry) = primary_host {
+        if let Ok(url) = pairing_entry_to_base_url(&host_entry, port) {
+            if seen.insert(url.clone()) {
+                candidate_urls.push(url);
+            }
+        }
+    }
+
+    if candidate_urls.is_empty() {
+        return Err("Pairing URI did not include any valid host candidate.".to_string());
+    }
+
+    let base_url = candidate_urls
+        .iter()
+        .find(|u| u.starts_with("https://"))
+        .cloned()
+        .unwrap_or_else(|| candidate_urls[0].clone());
+
+    Ok(ParsedPairingUri {
+        base_url,
+        candidate_urls,
+        code,
+        secret,
+        name,
+    })
+}
+
+fn pairing_entry_to_base_url(entry: &str, port: u16) -> Result<String, String> {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() {
+        return Err("Empty host entry.".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("ws://")
+        || lower.starts_with("wss://")
+    {
+        return normalize_node_base_url(trimmed);
+    }
+    let host_part = if trimmed.contains(':') && !trimmed.starts_with('[') {
+        format!("[{trimmed}]")
+    } else {
+        trimmed.to_string()
+    };
+    normalize_node_base_url(&format!("http://{host_part}:{port}"))
+}
+
+fn build_http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(HTTP_TIMEOUT)
+        .build()
+        .map_err(|e| format!("Failed creating HTTP client: {e}"))
+}
+
+enum SessionProbeError {
+    Unauthorized(String),
+    Other(String),
+}
+
+impl SessionProbeError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Unauthorized(msg) | Self::Other(msg) => msg,
+        }
+    }
+}
+
+async fn probe_session(
+    client: &reqwest::Client,
+    base_url: &str,
+    device_token: &str,
+) -> Result<Option<String>, String> {
+    probe_session_checked(client, base_url, device_token)
+        .await
+        .map_err(SessionProbeError::into_message)
+}
+
+async fn probe_session_checked(
+    client: &reqwest::Client,
+    base_url: &str,
+    device_token: &str,
+) -> Result<Option<String>, SessionProbeError> {
+    let url = format!("{base_url}/api/v1/session");
+    let resp = client
+        .get(&url)
+        .bearer_auth(device_token.trim())
+        .send()
+        .await
+        .map_err(|e| {
+            SessionProbeError::Other(format!(
+                "Failed connecting to remote node session endpoint: {e}"
+            ))
+        })?;
+
+    let status = resp.status();
+    let body = resp.text().await.map_err(|e| {
+        SessionProbeError::Other(format!("Failed reading remote session response: {e}"))
+    })?;
+    if status == StatusCode::UNAUTHORIZED {
+        return Err(SessionProbeError::Unauthorized(
+            "Remote node rejected device token (401 Unauthorized).".to_string(),
+        ));
+    }
+    if !status.is_success() {
+        return Err(SessionProbeError::Other(format_http_error(
+            "Session verification failed",
+            status,
+            &body,
+        )));
+    }
+
+    let val: Value = serde_json::from_str(&body)
+        .map_err(|e| SessionProbeError::Other(format!("Invalid session response JSON: {e}")))?;
+    if val.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(SessionProbeError::Other(
+            "Remote session endpoint did not return ok=true.".to_string(),
+        ));
+    }
+    Ok(opt_json_str(&val, "deviceId"))
+}
+
+async fn probe_health(client: &reqwest::Client, base_url: &str) -> Result<HealthProbeInfo, String> {
+    let url = format!("{base_url}/api/v1/health");
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed connecting to remote node health endpoint: {e}"))?;
+
+    let status = resp.status();
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("Failed reading remote health response: {e}"))?;
+    if !status.is_success() {
+        return Err(format_http_error("Health check failed", status, &body));
+    }
+
+    let val: Value =
+        serde_json::from_str(&body).map_err(|e| format!("Invalid health response JSON: {e}"))?;
+    Ok(HealthProbeInfo {
+        host_name: opt_json_str(&val, "hostName"),
+        app_version: opt_json_str(&val, "appVersion"),
+        protocol: opt_json_str(&val, "protocol"),
+    })
+}
+
+async fn wait_ws_rpc_response<S, R>(
+    ws_tx: &mut S,
+    ws_rx: &mut R,
+    req_id: &str,
+) -> Result<Value, String>
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+    R: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
+    let deadline = tokio::time::Instant::now() + WS_RPC_TIMEOUT;
+    loop {
+        let next = tokio::time::timeout_at(deadline, ws_rx.next())
+            .await
+            .map_err(|_| format!("Timed out waiting for WebSocket RPC '{req_id}'."))?;
+        let Some(frame_res) = next else {
+            return Err("Remote WebSocket closed before RPC response arrived.".to_string());
+        };
+        let frame = frame_res.map_err(|e| format!("WebSocket read error: {e}"))?;
+        match frame {
+            Message::Text(txt) => {
+                let Ok(val) = serde_json::from_str::<Value>(&txt) else {
+                    continue;
+                };
+                match val.get("type").and_then(Value::as_str) {
+                    Some("res") if val.get("id").and_then(Value::as_str) == Some(req_id) => {
+                        return Ok(val);
+                    }
+                    Some("ping") => {
+                        let ts = val
+                            .get("ts")
+                            .cloned()
+                            .unwrap_or_else(|| json!(now_unix_ms()));
+                        let _ = ws_tx
+                            .send(Message::Text(
+                                json!({ "type": "pong", "ts": ts }).to_string(),
+                            ))
+                            .await;
+                    }
+                    _ => {}
+                }
+            }
+            Message::Ping(payload) => {
+                let _ = ws_tx.send(Message::Pong(payload)).await;
+            }
+            Message::Close(_) => {
+                return Err("Remote WebSocket closed by server.".to_string());
+            }
+            _ => {}
+        }
+    }
+}
+
+fn extract_ws_rpc_error(res: &Value, fallback: &str) -> String {
+    res.get("error")
+        .and_then(|e| e.get("message"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|msg| format!("{fallback}: {msg}"))
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+fn format_http_error(prefix: &str, status: StatusCode, body: &str) -> String {
+    if let Ok(val) = serde_json::from_str::<Value>(body) {
+        if let Some(msg) = opt_json_str(&val, "error") {
+            return format!("{prefix} ({}): {msg}", status.as_u16());
+        }
+    }
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        format!("{prefix} (HTTP {})", status.as_u16())
+    } else {
+        format!("{prefix} ({}): {trimmed}", status.as_u16())
+    }
+}
+
+fn opt_json_str(val: &Value, key: &str) -> Option<String> {
+    val.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn load_nodes_from_disk(path: &Path) -> RemoteNodesFile {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_nodes_snapshot(path: &Path, nodes: &[RemoteNodeRecord]) -> Result<(), String> {
+    let payload = RemoteNodesFile {
+        nodes: nodes.to_vec(),
+    };
+    save_nodes_to_disk(path, &payload)
+}
+
+fn write_secure_file(path: &Path, content: &str) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, content)
+    }
+}
+
+fn save_nodes_to_disk(path: &Path, file_data: &RemoteNodesFile) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed creating remote nodes directory: {e}"))?;
+    }
+    let json = serde_json::to_string_pretty(file_data)
+        .map_err(|e| format!("Failed serializing remote nodes: {e}"))?;
+    let tmp = path.with_extension("json.tmp");
+    write_secure_file(&tmp, &json)
+        .map_err(|e| format!("Failed writing temp remote nodes file: {e}"))?;
+    if std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        write_secure_file(path, &json)
+            .map_err(|e| format!("Failed writing remote nodes file: {e}"))?;
+    }
+    Ok(())
+}
+
+pub fn start_auto_connect_remote_nodes() {
+    default_store().start_auto_connect_sessions();
+}
+
+pub fn shutdown_remote_node_sessions() {
+    if let Some(store) = DEFAULT_STORE.get() {
+        store.shutdown_all_sessions();
+    }
+}
+
+#[tauri::command]
+pub async fn remote_node_list() -> Result<Vec<RemoteNodeInfo>, String> {
+    Ok(default_store().list_nodes())
+}
+
+#[tauri::command]
+pub async fn remote_node_add(
+    name: String,
+    base_url: String,
+    device_token: String,
+) -> Result<RemoteNodeInfo, String> {
+    default_store().add_node(name, base_url, device_token).await
+}
+
+#[tauri::command]
+pub async fn remote_node_pair(
+    name: Option<String>,
+    pairing_uri: Option<String>,
+    base_url: Option<String>,
+    code: Option<String>,
+    secret: Option<String>,
+) -> Result<RemoteNodeInfo, String> {
+    default_store()
+        .pair_node(name, pairing_uri, base_url, code, secret)
+        .await
+}
+
+#[tauri::command]
+pub async fn remote_node_connect(node_id: String) -> Result<RemoteNodeBootstrapResult, String> {
+    default_store().connect_node(node_id).await
+}
+
+#[tauri::command]
+pub async fn remote_node_disconnect(node_id: String) -> Result<RemoteNodeInfo, String> {
+    default_store().disconnect_node(node_id)
+}
+
+#[tauri::command]
+pub async fn remote_node_remove(node_id: String) -> Result<Vec<RemoteNodeInfo>, String> {
+    default_store().remove_node(node_id)
+}
+
+#[tauri::command]
+pub async fn remote_node_bootstrap(node_id: String) -> Result<RemoteNodeBootstrapResult, String> {
+    default_store().bootstrap_node(node_id).await
+}
+
+#[tauri::command]
+pub async fn remote_node_set_auto_connect(
+    node_id: String,
+    auto_connect: bool,
+) -> Result<RemoteNodeInfo, String> {
+    default_store().set_auto_connect(node_id, auto_connect)
+}
+
+#[tauri::command]
+pub async fn remote_node_sync_config(
+    node_id: String,
+    direction: String,
+    dry_run: Option<bool>,
+) -> Result<RemoteNodeConfigSyncResult, String> {
+    default_store()
+        .sync_node_config(node_id, direction, dry_run.unwrap_or(false))
+        .await
+}
+
+#[tauri::command]
+pub async fn remote_node_rpc(
+    node_id: String,
+    method: String,
+    params: Option<Value>,
+) -> Result<Value, String> {
+    default_store().call_node_rpc(node_id, method, params).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote::auth::AuthStore;
+    use crate::remote::events::RemoteEventBus;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+    use tokio_tungstenite::tungstenite::http::{Response as HttpResponse, StatusCode as WsStatus};
+
+    struct TempDirGuard(PathBuf);
+    impl TempDirGuard {
+        fn new() -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("kite-remote-client-test-{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            Self(dir)
+        }
+        fn nodes_path(&self) -> PathBuf {
+            self.0.join("remote-nodes.json")
+        }
+        fn gateway_path(&self) -> PathBuf {
+            self.0.join("remote-gateway.json")
+        }
+    }
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct MockServerState {
+        live_runs: AtomicUsize,
+        pending_approvals: AtomicUsize,
+        active_ws_clients: AtomicUsize,
+        total_ws_connections: AtomicUsize,
+        stored_snapshot: Mutex<Option<Value>>,
+        session_hit: Option<Arc<tokio::sync::Semaphore>>,
+        session_release: Option<Arc<tokio::sync::Semaphore>>,
+        rpc_hit: Option<Arc<tokio::sync::Semaphore>>,
+        hold_thread_list: std::sync::atomic::AtomicBool,
+    }
+
+    impl Default for MockServerState {
+        fn default() -> Self {
+            Self {
+                live_runs: AtomicUsize::new(1),
+                pending_approvals: AtomicUsize::new(1),
+                active_ws_clients: AtomicUsize::new(0),
+                total_ws_connections: AtomicUsize::new(0),
+                stored_snapshot: Mutex::new(None),
+                session_hit: None,
+                session_release: None,
+                rpc_hit: None,
+                hold_thread_list: std::sync::atomic::AtomicBool::new(false),
+            }
+        }
+    }
+
+    struct WsClientCountGuard(Arc<MockServerState>);
+    impl Drop for WsClientCountGuard {
+        fn drop(&mut self) {
+            self.0.active_ws_clients.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn normalize_node_base_url_valid_and_invalid_cases() {
+        assert_eq!(
+            normalize_node_base_url("http://127.0.0.1:17420/").unwrap(),
+            "http://127.0.0.1:17420"
+        );
+        assert_eq!(
+            normalize_node_base_url("https://node.tailnet.ts.net/").unwrap(),
+            "https://node.tailnet.ts.net"
+        );
+        assert_eq!(
+            normalize_node_base_url("wss://node.tailnet.ts.net///").unwrap(),
+            "https://node.tailnet.ts.net"
+        );
+        assert_eq!(
+            normalize_node_base_url("WS://192.168.1.50:17420/").unwrap(),
+            "http://192.168.1.50:17420"
+        );
+        assert_eq!(
+            normalize_node_base_url("http://[::1]:17420/").unwrap(),
+            "http://[::1]:17420"
+        );
+
+        assert!(normalize_node_base_url("").is_err());
+        assert!(normalize_node_base_url("   ").is_err());
+        assert!(normalize_node_base_url("file:///etc/passwd").is_err());
+        assert!(normalize_node_base_url("ftp://example.com").is_err());
+        assert!(normalize_node_base_url("http://").is_err());
+        assert!(normalize_node_base_url("http://user:pass@127.0.0.1:17420").is_err());
+        assert!(normalize_node_base_url("http://bad host:17420").is_err());
+        assert!(normalize_node_base_url("http://127.0.0.1:0").is_err());
+        assert!(normalize_node_base_url("http://127.0.0.1:17420/api/v1").is_err());
+        assert!(normalize_node_base_url("http://127.0.0.1:17420?foo=bar").is_err());
+    }
+
+    #[test]
+    fn parse_pairing_uri_with_lan_and_tailscale_https_candidates() {
+        let uri = "kite-remote://pair?v=1&host=192.168.1.42&port=17420&hosts=192.168.1.42,https%3A%2F%2Fvps-box.tailnet.ts.net,100.88.12.5&code=482910&secret=0123456789abcdef0123456789abcdef&name=VPS%20Node";
+        let parsed = parse_pairing_uri(uri).expect("parse pairing uri");
+        assert_eq!(parsed.base_url, "https://vps-box.tailnet.ts.net");
+        assert_eq!(
+            parsed.candidate_urls,
+            vec![
+                "http://192.168.1.42:17420".to_string(),
+                "https://vps-box.tailnet.ts.net".to_string(),
+                "http://100.88.12.5:17420".to_string(),
+            ]
+        );
+        assert_eq!(parsed.code, "482910");
+        assert_eq!(parsed.secret, "0123456789abcdef0123456789abcdef");
+        assert_eq!(parsed.name.as_deref(), Some("VPS Node"));
+
+        let lan_only = "kite-remote://pair?v=1&host=192.168.1.42&port=17420&hosts=192.168.1.42&code=111222&secret=abcdef0123456789abcdef0123456789";
+        let parsed_lan = parse_pairing_uri(lan_only).expect("parse lan pairing uri");
+        assert_eq!(parsed_lan.base_url, "http://192.168.1.42:17420");
+    }
+
+    #[test]
+    fn remote_node_info_redacts_device_token() {
+        let secret_token = "super-secret-device-token-9f8e7d6c5b4a";
+        let rec = RemoteNodeRecord {
+            id: "node-1".to_string(),
+            name: "Test Node".to_string(),
+            base_url: "https://node.example.ts.net".to_string(),
+            device_id: Some("dev-1".to_string()),
+            device_token: secret_token.to_string(),
+            host_name: Some("REMOTE-BOX".to_string()),
+            protocol: Some("kite-remote/v1".to_string()),
+            app_version: Some("0.1.123".to_string()),
+            last_connected_at_unix_ms: Some(1_700_000_000_000),
+            last_error: None,
+            auto_connect: true,
+            last_synced_at_unix_ms: Some(1_700_000_000_500),
+        };
+        let info = to_node_info(&rec, None);
+        assert!(info.has_token);
+        assert!(info.auto_connect);
+        assert_eq!(info.last_synced_at_unix_ms, Some(1_700_000_000_500));
+        let serialized = serde_json::to_string(&info).expect("serialize RemoteNodeInfo");
+        assert!(!serialized.contains(secret_token));
+        assert!(!serialized.contains("deviceToken"));
+        assert!(serialized.contains("\"hasToken\":true"));
+        assert!(serialized.contains("\"autoConnect\":true"));
+    }
+
+    #[test]
+    fn reconnect_backoff_secs_is_bounded_and_monotonic() {
+        let expected = [2, 4, 8, 15, 30, 60];
+        let mut prev = 0;
+        for (attempt, &val) in expected.iter().enumerate() {
+            let actual = reconnect_backoff_secs(attempt as u32);
+            assert_eq!(actual, val);
+            assert!(actual >= prev);
+            prev = actual;
+        }
+        assert_eq!(reconnect_backoff_secs(6), 60);
+        assert_eq!(reconnect_backoff_secs(99), 60);
+        assert_eq!(reconnect_backoff_secs(u32::MAX), 60);
+    }
+
+    #[test]
+    fn auto_connect_persists_across_store_reload() {
+        let dir = TempDirGuard::new();
+        let legacy_json = json!({
+            "nodes": [{
+                "id": "legacy-node-1",
+                "name": "Legacy VPS",
+                "baseUrl": "https://legacy.tailnet.ts.net",
+                "deviceId": "dev-legacy",
+                "deviceToken": "tok-legacy-123"
+            }]
+        });
+        std::fs::write(
+            dir.nodes_path(),
+            serde_json::to_string_pretty(&legacy_json).unwrap(),
+        )
+        .expect("write legacy nodes file");
+
+        let store = RemoteNodeStore::new(dir.nodes_path());
+        let initial = store.list_nodes();
+        assert_eq!(initial.len(), 1);
+        assert!(!initial[0].auto_connect);
+        assert_eq!(initial[0].last_synced_at_unix_ms, None);
+
+        let updated = store
+            .set_auto_connect("legacy-node-1".to_string(), true)
+            .expect("enable auto_connect");
+        assert!(updated.auto_connect);
+
+        let reloaded = RemoteNodeStore::new(dir.nodes_path());
+        let after = reloaded.list_nodes();
+        assert_eq!(after.len(), 1);
+        assert!(after[0].auto_connect);
+
+        let disabled = reloaded
+            .set_auto_connect("legacy-node-1".to_string(), false)
+            .expect("disable auto_connect");
+        assert!(!disabled.auto_connect);
+
+        let reloaded_again = RemoteNodeStore::new(dir.nodes_path());
+        assert!(!reloaded_again.list_nodes()[0].auto_connect);
+    }
+
+    async fn spawn_mock_remote_node(
+        auth: Arc<AuthStore>,
+        events: Arc<RemoteEventBus>,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        let state = Arc::new(MockServerState::default());
+        spawn_mock_remote_node_with_state(auth, events, state).await
+    }
+
+    async fn spawn_mock_remote_node_with_state(
+        auth: Arc<AuthStore>,
+        events: Arc<RemoteEventBus>,
+        state: Arc<MockServerState>,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock remote");
+        let addr = listener.local_addr().expect("mock addr");
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let auth_c = Arc::clone(&auth);
+                let events_c = Arc::clone(&events);
+                let state_c = Arc::clone(&state);
+                tokio::spawn(async move {
+                    handle_mock_connection(stream, auth_c, events_c, state_c).await;
+                });
+            }
+        });
+        (addr, handle)
+    }
+
+    async fn handle_mock_connection(
+        mut stream: TcpStream,
+        auth: Arc<AuthStore>,
+        events: Arc<RemoteEventBus>,
+        state: Arc<MockServerState>,
+    ) {
+        let mut peek_buf = vec![0u8; 8192];
+        let Ok(n) = stream.peek(&mut peek_buf).await else {
+            return;
+        };
+        let head = String::from_utf8_lossy(&peek_buf[..n]);
+        let first_line = head.lines().next().unwrap_or("");
+        let mut parts = first_line.split_whitespace();
+        let method = parts.next().unwrap_or("");
+        let target = parts.next().unwrap_or("/");
+        let path = target.split('?').next().unwrap_or("/");
+        let is_ws = head.lines().any(|l| {
+            l.split_once(':').is_some_and(|(k, v)| {
+                k.trim().eq_ignore_ascii_case("upgrade")
+                    && v.to_ascii_lowercase().contains("websocket")
+            })
+        });
+
+        if is_ws && path == "/ws" {
+            let auth_ws = Arc::clone(&auth);
+            let ws_res = tokio_tungstenite::accept_hdr_async(
+                stream,
+                move |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
+                    // Enforce Authorization: Bearer header (no ?token= query string leak).
+                    assert!(
+                        req.uri().query().is_none(),
+                        "WebSocket upgrade URI must not expose token in query string"
+                    );
+                    let token = req
+                        .headers()
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|raw| {
+                            let t = raw.trim();
+                            if t.len() > 7 && t[..7].eq_ignore_ascii_case("bearer ") {
+                                Some(t[7..].trim().to_string())
+                            } else {
+                                None
+                            }
+                        });
+                    if let Some(tok) = token {
+                        if auth_ws.verify_device_token(&tok).is_some() {
+                            return Ok(resp);
+                        }
+                    }
+                    let mut err = HttpResponse::new(Some("unauthorized".to_string()));
+                    *err.status_mut() = WsStatus::UNAUTHORIZED;
+                    Err(err)
+                },
+            )
+            .await;
+            let Ok(ws) = ws_res else {
+                return;
+            };
+            state.active_ws_clients.fetch_add(1, Ordering::SeqCst);
+            let _ws_guard = WsClientCountGuard(Arc::clone(&state));
+            let mut event_rx = events.subscribe_events();
+            state.total_ws_connections.fetch_add(1, Ordering::SeqCst);
+            let (mut tx, mut rx) = ws.split();
+            loop {
+                tokio::select! {
+                    ev = event_rx.recv() => {
+                        match ev {
+                            Ok(push_ev) => {
+                                if tx.send(Message::Text(push_ev.to_wire_json())).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(_) => break,
+                        }
+                    }
+                    msg_opt = rx.next() => {
+                        let Some(Ok(msg)) = msg_opt else {
+                            break;
+                        };
+                        match msg {
+                            Message::Text(txt) => {
+                                let Ok(val) = serde_json::from_str::<Value>(&txt) else {
+                                    continue;
+                                };
+                                let id = val.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                                let rpc_method = val.get("method").and_then(Value::as_str).unwrap_or("");
+                                let params = val.get("params").cloned().unwrap_or_else(|| json!({}));
+                                if rpc_method == "thread.list"
+                                    && state.hold_thread_list.load(Ordering::SeqCst)
+                                {
+                                    if let Some(hit) = &state.rpc_hit {
+                                        hit.add_permits(1);
+                                    }
+                                    continue;
+                                }
+                                let reply = match rpc_method {
+                                    "system.ping" => json!({
+                                        "type": "res",
+                                        "id": id,
+                                        "ok": true,
+                                        "result": { "ok": true, "serverTimeMs": 123456, "connectedClients": state.active_ws_clients.load(Ordering::SeqCst) }
+                                    }),
+                                    "workspace.list" => json!({
+                                        "type": "res",
+                                        "id": id,
+                                        "ok": true,
+                                        "result": {
+                                            "workspaces": [{"id": "ws-1", "name": "kite"}, {"id": "ws-2", "name": "api"}],
+                                            "paramsEcho": params
+                                        }
+                                    }),
+                                    "system.bootstrap" => {
+                                        let live_count = state.live_runs.load(Ordering::SeqCst);
+                                        let approval_count = state.pending_approvals.load(Ordering::SeqCst);
+                                        let live_runs: Vec<Value> = (0..live_count)
+                                            .map(|i| json!({ "threadId": format!("th-{i}"), "status": "running" }))
+                                            .collect();
+                                        let pending_approvals: Vec<Value> = (0..approval_count)
+                                            .map(|i| json!({ "threadId": format!("th-{i}"), "approval": {} }))
+                                            .collect();
+                                        json!({
+                                            "type": "res",
+                                            "id": id,
+                                            "ok": true,
+                                            "result": {
+                                                "protocol": "kite-remote/v1",
+                                                "hostName": "MOCK-VPS",
+                                                "appVersion": "0.1.123",
+                                                "workspaces": [{"id": "ws-1", "name": "kite"}, {"id": "ws-2", "name": "api"}],
+                                                "agents": [{"id": "ag-1", "name": "Sentinel"}],
+                                                "liveRuns": live_runs,
+                                                "pendingApprovals": pending_approvals
+                                            }
+                                        })
+                                    }
+                                    "config.snapshot" => {
+                                        let snap = state
+                                            .stored_snapshot
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .clone()
+                                            .unwrap_or_else(|| {
+                                                crate::remote::config_sync::export_portable_config_snapshot()
+                                                    .ok()
+                                                    .and_then(|s| serde_json::to_value(s).ok())
+                                                    .unwrap_or_else(|| {
+                                                        json!({
+                                                            "schemaVersion": 1,
+                                                            "exportedAtUnixMs": 1700000000000u64,
+                                                            "sourceHostName": "MOCK-VPS",
+                                                            "agents": [],
+                                                            "playbooks": [],
+                                                            "campaigns": [],
+                                                            "preferences": {}
+                                                        })
+                                                    })
+                                            });
+                                        json!({
+                                            "type": "res",
+                                            "id": id,
+                                            "ok": true,
+                                            "result": snap
+                                        })
+                                    }
+                                    "config.apply" => {
+                                        let dry_run = params.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
+                                        if !dry_run {
+                                            if let Some(snap) = params.get("snapshot").cloned() {
+                                                *state
+                                                    .stored_snapshot
+                                                    .lock()
+                                                    .unwrap_or_else(|e| e.into_inner()) = Some(snap);
+                                            }
+                                        }
+                                        json!({
+                                            "type": "res",
+                                            "id": id,
+                                            "ok": true,
+                                            "result": {
+                                                "applied": !dry_run,
+                                                "dryRun": dry_run,
+                                                "counts": {
+                                                    "agentsAdded": 1,
+                                                    "agentsUpdated": 0,
+                                                    "playbooksAdded": 0,
+                                                    "playbooksUpdated": 0,
+                                                    "campaignsAdded": 0,
+                                                    "campaignsUpdated": 0,
+                                                    "preferencesUpdated": 1
+                                                },
+                                                "skippedSensitiveCount": 0,
+                                                "warnings": []
+                                            }
+                                        })
+                                    }
+                                    _ => json!({
+                                        "type": "res",
+                                        "id": id,
+                                        "ok": false,
+                                        "error": { "code": "method_not_found", "message": "unknown" }
+                                    }),
+                                };
+                                if tx.send(Message::Text(reply.to_string())).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Message::Close(_) => break,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        // Plain HTTP request read
+        let mut req_buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let header_end;
+        loop {
+            let Ok(read_n) = stream.read(&mut chunk).await else {
+                return;
+            };
+            if read_n == 0 {
+                return;
+            }
+            req_buf.extend_from_slice(&chunk[..read_n]);
+            if let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                header_end = pos + 4;
+                break;
+            }
+        }
+        let header_str = String::from_utf8_lossy(&req_buf[..header_end]).into_owned();
+        let content_len: usize = header_str
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                if k.trim().eq_ignore_ascii_case("content-length") {
+                    v.trim().parse().ok()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0);
+        while req_buf.len() < header_end + content_len {
+            let Ok(read_n) = stream.read(&mut chunk).await else {
+                return;
+            };
+            if read_n == 0 {
+                break;
+            }
+            req_buf.extend_from_slice(&chunk[..read_n]);
+        }
+        let body = &req_buf[header_end..header_end + content_len.min(req_buf.len() - header_end)];
+
+        let auth_bearer = header_str.lines().find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            if k.trim().eq_ignore_ascii_case("authorization") {
+                v.trim()
+                    .strip_prefix("Bearer ")
+                    .or_else(|| v.trim().strip_prefix("bearer "))
+                    .map(str::trim)
+                    .map(str::to_string)
+            } else {
+                None
+            }
+        });
+
+        let (status_line, resp_json) = match (method, path) {
+            ("GET", "/api/v1/health") => (
+                "200 OK",
+                json!({
+                    "ok": true,
+                    "protocol": "kite-remote/v1",
+                    "appVersion": "0.1.123",
+                    "hostName": "MOCK-VPS",
+                    "pairingActive": auth.has_active_pairing(),
+                }),
+            ),
+            ("GET", "/api/v1/session") => {
+                if let Some(hit) = &state.session_hit {
+                    hit.add_permits(1);
+                }
+                if let Some(release) = &state.session_release {
+                    if let Ok(permit) = release.acquire().await {
+                        permit.forget();
+                    }
+                }
+                if let Some(dev) = auth_bearer
+                    .as_deref()
+                    .and_then(|t| auth.verify_device_token(t))
+                {
+                    ("200 OK", json!({ "ok": true, "deviceId": dev.id }))
+                } else {
+                    ("401 Unauthorized", json!({ "error": "unauthorized" }))
+                }
+            }
+            ("POST", "/api/v1/pair") => {
+                let parsed: Value = serde_json::from_slice(body).unwrap_or_default();
+                let code = parsed.get("code").and_then(Value::as_str).unwrap_or("");
+                let secret = parsed.get("secret").and_then(Value::as_str).unwrap_or("");
+                let device_name = parsed
+                    .get("deviceName")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let platform = parsed.get("platform").and_then(Value::as_str).unwrap_or("");
+                match auth.verify_and_consume_pairing(code, secret, device_name, platform) {
+                    Ok((dev, tok)) => (
+                        "200 OK",
+                        json!({
+                            "deviceId": dev.id,
+                            "deviceToken": tok,
+                            "hostName": "MOCK-VPS",
+                            "protocol": "kite-remote/v1",
+                            "wsPath": "/ws"
+                        }),
+                    ),
+                    Err(e) => ("401 Unauthorized", json!({ "error": format!("{e:?}") })),
+                }
+            }
+            _ => ("404 Not Found", json!({ "error": "not found" })),
+        };
+
+        let body_str = resp_json.to_string();
+        let raw_resp = format!(
+            "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body_str.len(),
+            body_str
+        );
+        let _ = stream.write_all(raw_resp.as_bytes()).await;
+    }
+
+    #[tokio::test]
+    async fn persistent_session_receives_push_event_and_cancels_cleanly_on_disconnect() {
+        let dir = TempDirGuard::new();
+        let auth = Arc::new(AuthStore::new(dir.gateway_path()));
+        let events = RemoteEventBus::new();
+        let state = Arc::new(MockServerState::default());
+        let (addr, server_task) = spawn_mock_remote_node_with_state(
+            Arc::clone(&auth),
+            Arc::clone(&events),
+            Arc::clone(&state),
+        )
+        .await;
+
+        let pairing = auth
+            .create_pairing(Some(addr.port()))
+            .expect("create pairing");
+        let (_dev, valid_token) = auth
+            .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Desktop", "web")
+            .expect("consume pairing");
+        let store = RemoteNodeStore::new(dir.nodes_path());
+        let node = store
+            .add_node(
+                "Persistent VPS".to_string(),
+                format!("http://{addr}"),
+                valid_token,
+            )
+            .await
+            .expect("add node");
+
+        let boot = store
+            .connect_node(node.id.clone())
+            .await
+            .expect("connect node");
+        assert_eq!(boot.node.status, "connected");
+        assert_eq!(boot.node.live_run_count, Some(1));
+        assert_eq!(boot.node.pending_approval_count, Some(1));
+
+        // Wait until background persistent WS session connects (connection #1 was probe_and_bootstrap)
+        let wait_ws = tokio::time::timeout(Duration::from_secs(3), async {
+            while state.total_ws_connections.load(Ordering::SeqCst) < 2 {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await;
+        assert!(wait_ws.is_ok(), "persistent WS session should connect");
+
+        // Update server-side counts and push an event frame
+        state.live_runs.store(2, Ordering::SeqCst);
+        state.pending_approvals.store(3, Ordering::SeqCst);
+        events.publish("thread.summary_updated", json!({ "threadId": "th-1" }));
+
+        let wait_updated = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let nodes = store.list_nodes();
+                if nodes[0].live_run_count == Some(2) && nodes[0].pending_approval_count == Some(3)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(
+            wait_updated.is_ok(),
+            "push event should refresh live node counters"
+        );
+
+        // Disconnecting cancels the persistent WS session cleanly
+        let disconnected = store.disconnect_node(node.id.clone()).expect("disconnect");
+        assert_eq!(disconnected.status, "disconnected");
+        assert_eq!(disconnected.live_run_count, None);
+        assert_eq!(disconnected.pending_approval_count, None);
+
+        let wait_closed = tokio::time::timeout(Duration::from_secs(3), async {
+            while state.active_ws_clients.load(Ordering::SeqCst) > 0 {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await;
+        assert!(
+            wait_closed.is_ok(),
+            "disconnect_node should cancel background WS task"
+        );
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn sync_node_config_push_pull_and_merge_round_trip() {
+        let dir = TempDirGuard::new();
+        let auth = Arc::new(AuthStore::new(dir.gateway_path()));
+        let events = RemoteEventBus::new();
+        let (addr, server_task) =
+            spawn_mock_remote_node(Arc::clone(&auth), Arc::clone(&events)).await;
+
+        let pairing = auth
+            .create_pairing(Some(addr.port()))
+            .expect("create pairing");
+        let (_dev, valid_token) = auth
+            .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Desktop", "web")
+            .expect("consume pairing");
+        let store = RemoteNodeStore::new(dir.nodes_path());
+        let node = store
+            .add_node(
+                "Sync VPS".to_string(),
+                format!("http://{addr}"),
+                valid_token,
+            )
+            .await
+            .expect("add node");
+
+        let invalid = store
+            .sync_node_config(node.id.clone(), "invalid".to_string(), false)
+            .await
+            .unwrap_err();
+        assert!(invalid.contains("Unsupported config sync direction"));
+
+        let push_res = store
+            .sync_node_config(node.id.clone(), "push".to_string(), false)
+            .await
+            .expect("push config");
+        assert_eq!(push_res.node_id, node.id);
+        assert_eq!(push_res.direction, "push");
+        assert!(!push_res.dry_run);
+        assert!(push_res.local_applied.is_none());
+        assert!(push_res.remote_applied.is_some());
+
+        let first_synced_at = store.list_nodes()[0]
+            .last_synced_at_unix_ms
+            .expect("last_synced_at_unix_ms persisted after push");
+
+        let pull_dry = store
+            .sync_node_config(node.id.clone(), "pull".to_string(), true)
+            .await
+            .expect("pull dry_run");
+        assert_eq!(pull_dry.direction, "pull");
+        assert!(pull_dry.dry_run);
+        assert!(pull_dry.local_applied.is_some());
+        assert!(pull_dry.remote_applied.is_none());
+        assert_eq!(
+            store.list_nodes()[0].last_synced_at_unix_ms,
+            Some(first_synced_at)
+        );
+
+        let merge_res = store
+            .sync_node_config(node.id.clone(), "merge".to_string(), false)
+            .await
+            .expect("merge config");
+        assert_eq!(merge_res.direction, "merge");
+        assert!(!merge_res.dry_run);
+        assert!(merge_res.local_applied.is_some());
+        assert!(merge_res.remote_applied.is_some());
+        assert!(store.list_nodes()[0]
+            .last_synced_at_unix_ms
+            .is_some_and(|ts| ts >= first_synced_at));
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn end_to_end_pair_connect_bootstrap_disconnect_remove() {
+        let dir = TempDirGuard::new();
+        let auth = Arc::new(AuthStore::new(dir.gateway_path()));
+        let events = RemoteEventBus::new();
+        let (addr, server_task) =
+            spawn_mock_remote_node(Arc::clone(&auth), Arc::clone(&events)).await;
+
+        let pairing = auth
+            .create_pairing(Some(addr.port()))
+            .expect("create pairing");
+        let base_url = format!("http://{addr}");
+
+        let store = RemoteNodeStore::new(dir.nodes_path());
+        assert!(store.list_nodes().is_empty());
+
+        let pairing_uri = format!(
+            "kite-remote://pair?v=1&host=127.0.0.1&port={}&hosts=127.0.0.1&code={}&secret={}&name=My%20VPS",
+            addr.port(),
+            pairing.code,
+            pairing.secret
+        );
+
+        let paired = store
+            .pair_node(None, Some(pairing_uri), None, None, None)
+            .await
+            .expect("pair node");
+        assert_eq!(paired.name, "My VPS");
+        assert_eq!(paired.base_url, base_url);
+        assert_eq!(paired.status, "disconnected");
+        assert!(paired.has_token);
+        assert_eq!(paired.host_name.as_deref(), Some("MOCK-VPS"));
+        assert_eq!(paired.protocol.as_deref(), Some("kite-remote/v1"));
+
+        // Verify persistence reloads cleanly without leaking token into DTO
+        let reloaded = RemoteNodeStore::new(dir.nodes_path());
+        let listed = reloaded.list_nodes();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, paired.id);
+        assert!(listed[0].has_token);
+
+        let boot = reloaded
+            .connect_node(paired.id.clone())
+            .await
+            .expect("connect and bootstrap");
+        assert_eq!(boot.node.status, "connected");
+        assert_eq!(boot.node.latency_ms, Some(boot.latency_ms));
+        assert_eq!(boot.host_name.as_deref(), Some("MOCK-VPS"));
+        assert_eq!(boot.app_version.as_deref(), Some("0.1.123"));
+        assert_eq!(boot.protocol.as_deref(), Some("kite-remote/v1"));
+        assert_eq!(boot.workspace_count, 2);
+        assert_eq!(boot.agent_count, 1);
+        assert_eq!(boot.live_run_count, 1);
+        assert_eq!(boot.pending_approval_count, 1);
+        assert_eq!(boot.workspaces.len(), 2);
+        assert_eq!(boot.agents.len(), 1);
+        assert_eq!(boot.live_runs.len(), 1);
+
+        let boot2 = reloaded
+            .bootstrap_node(paired.id.clone())
+            .await
+            .expect("bootstrap_node");
+        assert_eq!(boot2.workspace_count, 2);
+
+        let disconnected = reloaded
+            .disconnect_node(paired.id.clone())
+            .expect("disconnect");
+        assert_eq!(disconnected.status, "disconnected");
+        assert_eq!(disconnected.latency_ms, None);
+
+        // Revoking device on server causes connect to transition node to "error"
+        let dev_id = paired.device_id.clone().expect("device id");
+        assert!(auth.revoke_device(&dev_id).expect("revoke"));
+        let err = reloaded.connect_node(paired.id.clone()).await.unwrap_err();
+        assert!(err.contains("401"));
+        let after_err = reloaded.list_nodes();
+        assert_eq!(after_err[0].status, "error");
+        assert!(after_err[0].last_error.is_some());
+
+        let remaining = reloaded.remove_node(paired.id.clone()).expect("remove");
+        assert!(remaining.is_empty());
+
+        // Test remote_node_add with an invalid token fails before persisting
+        let add_err = reloaded
+            .add_node(
+                "Bad Node".to_string(),
+                base_url.clone(),
+                "invalid-token".to_string(),
+            )
+            .await
+            .unwrap_err();
+        assert!(add_err.contains("401"));
+        assert!(reloaded.list_nodes().is_empty());
+
+        // Test remote_node_add with a valid paired token succeeds
+        let pairing2 = auth
+            .create_pairing(Some(addr.port()))
+            .expect("create pairing 2");
+        let (_dev2, valid_token) = auth
+            .verify_and_consume_pairing(&pairing2.code, &pairing2.secret, "Desktop", "web")
+            .expect("consume pairing 2");
+        let added = reloaded
+            .add_node("Direct Token Node".to_string(), base_url, valid_token)
+            .await
+            .expect("add node");
+        assert_eq!(added.name, "Direct Token Node");
+        assert_eq!(added.host_name.as_deref(), Some("MOCK-VPS"));
+        assert!(added.has_token);
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn disconnect_and_remove_during_connect_do_not_resurrect_or_leak() {
+        let dir = TempDirGuard::new();
+        let auth = Arc::new(AuthStore::new(dir.gateway_path()));
+        let events = RemoteEventBus::new();
+        let session_hit = Arc::new(tokio::sync::Semaphore::new(0));
+        let session_release = Arc::new(tokio::sync::Semaphore::new(0));
+        let mock_state = Arc::new(MockServerState {
+            session_hit: Some(Arc::clone(&session_hit)),
+            session_release: Some(Arc::clone(&session_release)),
+            ..MockServerState::default()
+        });
+        let (addr, server_task) = spawn_mock_remote_node_with_state(
+            Arc::clone(&auth),
+            Arc::clone(&events),
+            Arc::clone(&mock_state),
+        )
+        .await;
+
+        let base_url = format!("http://{addr}");
+        let pairing = auth.create_pairing(Some(addr.port())).expect("pairing 1");
+        let (dev_a, tok_a) = auth
+            .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Desktop", "web")
+            .expect("consume 1");
+
+        let store = RemoteNodeStore::new(dir.nodes_path());
+        let node_a = store
+            .insert_record(RemoteNodeRecord {
+                id: "node-race-disconnect".to_string(),
+                name: "Race Disconnect".to_string(),
+                base_url: base_url.clone(),
+                device_id: Some(dev_a.id.clone()),
+                device_token: tok_a,
+                host_name: Some("MOCK-VPS".to_string()),
+                protocol: Some("kite-remote/v1".to_string()),
+                app_version: Some("0.1.123".to_string()),
+                last_connected_at_unix_ms: None,
+                last_error: None,
+                auto_connect: false,
+                last_synced_at_unix_ms: None,
+            })
+            .expect("insert node_a");
+
+        // Case 1: Disconnect while connect_node is mid-probe must cancel cleanly without spawning WS.
+        let store_c1 = store.clone();
+        let id_a = node_a.id.clone();
+        let connect_task = tokio::spawn(async move { store_c1.connect_node(id_a).await });
+
+        tokio::time::timeout(Duration::from_secs(3), session_hit.acquire())
+            .await
+            .expect("hit session endpoint")
+            .expect("semaphore open")
+            .forget();
+        assert_eq!(store.list_nodes()[0].status, "connecting");
+
+        let disc = store
+            .disconnect_node(node_a.id.clone())
+            .expect("disconnect during connect");
+        assert_eq!(disc.status, "disconnected");
+
+        session_release.add_permits(1);
+        let connect_res = tokio::time::timeout(Duration::from_secs(5), connect_task)
+            .await
+            .expect("connect finishes")
+            .expect("join ok");
+        assert!(connect_res.is_err(), "superseded connect must return Err");
+        assert_eq!(store.list_nodes()[0].status, "disconnected");
+        assert_eq!(mock_state.total_ws_connections.load(Ordering::SeqCst), 0);
+        assert_eq!(mock_state.active_ws_clients.load(Ordering::SeqCst), 0);
+        {
+            let guard = store.lock_state();
+            assert!(!guard.active_sessions.contains_key(&node_a.id));
+            assert!(!guard.active_rpc_senders.contains_key(&node_a.id));
+            assert!(!guard.active_session_tokens.contains_key(&node_a.id));
+        }
+
+        // Case 2: Remove while connect_node is mid-probe (even if probe fails with 401) must leave zero ghost runtime entries.
+        let store_c2 = store.clone();
+        let id_a2 = node_a.id.clone();
+        let connect_task_2 = tokio::spawn(async move { store_c2.connect_node(id_a2).await });
+
+        tokio::time::timeout(Duration::from_secs(3), session_hit.acquire())
+            .await
+            .expect("hit session endpoint 2")
+            .expect("semaphore open 2")
+            .forget();
+        assert!(auth.revoke_device(&dev_a.id).expect("revoke"));
+        let remaining = store
+            .remove_node(node_a.id.clone())
+            .expect("remove during connect");
+        assert!(remaining.is_empty());
+
+        session_release.add_permits(1);
+        let connect_res_2 = tokio::time::timeout(Duration::from_secs(5), connect_task_2)
+            .await
+            .expect("connect 2 finishes")
+            .expect("join 2 ok");
+        assert!(connect_res_2.is_err());
+        assert!(store.list_nodes().is_empty());
+        {
+            let guard = store.lock_state();
+            assert!(!guard.runtime.contains_key(&node_a.id));
+            assert!(!guard.active_sessions.contains_key(&node_a.id));
+            assert!(!guard.active_rpc_senders.contains_key(&node_a.id));
+            assert!(!guard.active_session_tokens.contains_key(&node_a.id));
+        }
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn remote_rpc_allowlist_and_param_validation() {
+        let allowed = [
+            "system.ping",
+            "system.bootstrap",
+            "workspace.list",
+            "workspace.branches",
+            "workspace.changes",
+            "workspace.file_diff",
+            "workspace.file_preview",
+            "thread.list",
+            "thread.load",
+            "thread.create",
+            "thread.send",
+            "thread.cancel",
+            "thread.configure",
+            "thread.approve",
+            "thread.respond_input",
+            "thread.mark_read",
+            "thread.subscribe",
+            "thread.unsubscribe",
+            "agent.list",
+            "agent.playbooks.list",
+            "agent.playbooks.run",
+            "agent.suggestions.list",
+            "agent.suggestions.accept",
+            "agent.suggestions.dismiss",
+            "agent.items.list",
+            "agent.items.answer",
+            "subagent.list",
+            "subagent.send",
+            "subagent.stop",
+            "swarm.state",
+            "swarm.post",
+            "swarm.kill",
+            "campaign.list",
+            "campaign.digest",
+            "campaign.start",
+            "campaign.pause",
+            "campaign.resume",
+            "campaign.proposal.approve",
+            "campaign.slice.accept",
+            "campaign.slice.reject",
+            "context.summary",
+            "roadmap.snapshot",
+            "project_memory.context",
+            "project_memory.search",
+            "provider.models",
+            "config.snapshot",
+            "config.apply",
+        ];
+        for method in allowed {
+            assert!(
+                is_allowed_remote_rpc_method(method),
+                "expected '{method}' to be allowed"
+            );
+        }
+
+        for disallowed in [
+            "",
+            "   ",
+            " system.ping ",
+            "shell.exec",
+            "system.shutdown",
+            "thread.delete",
+            "workspace.delete",
+            "unknown.method",
+        ] {
+            assert!(
+                !is_allowed_remote_rpc_method(disallowed),
+                "expected '{disallowed}' to be rejected"
+            );
+        }
+
+        let dir = TempDirGuard::new();
+        let store = RemoteNodeStore::new(dir.nodes_path());
+        store
+            .insert_record(RemoteNodeRecord {
+                id: "node-empty-tok".to_string(),
+                name: "No Token".to_string(),
+                base_url: "http://127.0.0.1:17420".to_string(),
+                device_id: None,
+                device_token: "   ".to_string(),
+                host_name: None,
+                protocol: None,
+                app_version: None,
+                last_connected_at_unix_ms: None,
+                last_error: None,
+                auto_connect: false,
+                last_synced_at_unix_ms: None,
+            })
+            .expect("insert node");
+
+        let err_id = store
+            .call_node_rpc("   ".to_string(), "system.ping".to_string(), None)
+            .await
+            .unwrap_err();
+        assert!(err_id.contains("nodeId"));
+
+        let err_method = store
+            .call_node_rpc("node-empty-tok".to_string(), "shell.exec".to_string(), None)
+            .await
+            .unwrap_err();
+        assert!(err_method.contains("not allowed"));
+
+        let err_empty_method = store
+            .call_node_rpc("node-empty-tok".to_string(), "   ".to_string(), None)
+            .await
+            .unwrap_err();
+        assert!(err_empty_method.contains("not allowed"));
+
+        for bad_param in [json!([1, 2]), json!("str"), json!(42), json!(true)] {
+            let err_param = store
+                .call_node_rpc(
+                    "node-empty-tok".to_string(),
+                    "workspace.list".to_string(),
+                    Some(bad_param),
+                )
+                .await
+                .unwrap_err();
+            assert!(err_param.contains("JSON object"));
+        }
+
+        let err_missing = store
+            .call_node_rpc("does-not-exist".to_string(), "workspace.list".to_string(), None)
+            .await
+            .unwrap_err();
+        assert!(err_missing.contains("not found"));
+
+        let err_tok = store
+            .call_node_rpc("node-empty-tok".to_string(), "workspace.list".to_string(), None)
+            .await
+            .unwrap_err();
+        assert!(err_tok.contains("no stored device token"));
+    }
+
+    #[tokio::test]
+    async fn remote_node_rpc_multiplexes_over_live_persistent_ws_and_cancels_on_disconnect() {
+        let dir = TempDirGuard::new();
+        let auth = Arc::new(AuthStore::new(dir.gateway_path()));
+        let events = RemoteEventBus::new();
+        let rpc_hit = Arc::new(tokio::sync::Semaphore::new(0));
+        let state = Arc::new(MockServerState {
+            rpc_hit: Some(Arc::clone(&rpc_hit)),
+            hold_thread_list: std::sync::atomic::AtomicBool::new(true),
+            ..MockServerState::default()
+        });
+        let (addr, server_task) = spawn_mock_remote_node_with_state(
+            Arc::clone(&auth),
+            Arc::clone(&events),
+            Arc::clone(&state),
+        )
+        .await;
+
+        let pairing = auth
+            .create_pairing(Some(addr.port()))
+            .expect("create pairing");
+        let (dev, valid_token) = auth
+            .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Desktop", "web")
+            .expect("consume pairing");
+        let store = RemoteNodeStore::new(dir.nodes_path());
+        let node = store
+            .add_node(
+                "RPC Multiplex VPS".to_string(),
+                format!("http://{addr}"),
+                valid_token.clone(),
+            )
+            .await
+            .expect("add node");
+
+        let boot = store
+            .connect_node(node.id.clone())
+            .await
+            .expect("connect node");
+        assert_eq!(boot.node.status, "connected");
+
+        // Wait until background persistent WS session is connected (#1 probe_and_bootstrap, #2 persistent).
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while state.total_ws_connections.load(Ordering::SeqCst) < 2 {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("persistent WS session connected");
+
+        let conns_before = state.total_ws_connections.load(Ordering::SeqCst);
+
+        let ws_res = store
+            .call_node_rpc(
+                node.id.clone(),
+                "workspace.list".to_string(),
+                Some(json!({ "includeStats": true })),
+            )
+            .await
+            .expect("workspace.list over live WS");
+        assert_eq!(
+            ws_res.get("workspaces").and_then(Value::as_array).map(|a| a.len()),
+            Some(2)
+        );
+        assert_eq!(
+            ws_res
+                .get("paramsEcho")
+                .and_then(|p| p.get("includeStats"))
+                .and_then(Value::as_bool),
+            Some(true)
+        );
+
+        let ping_res = store
+            .call_node_rpc(node.id.clone(), "  system.ping  ".to_string(), Some(Value::Null))
+            .await
+            .expect("system.ping over live WS");
+        assert_eq!(ping_res.get("ok").and_then(Value::as_bool), Some(true));
+
+        let unknown_err = store
+            .call_node_rpc(node.id.clone(), "agent.list".to_string(), None)
+            .await
+            .unwrap_err();
+        assert!(unknown_err.contains("unknown"));
+        assert!(!unknown_err.contains(&valid_token));
+
+        // All live RPCs reused the existing persistent WS without opening a second socket.
+        assert_eq!(state.total_ws_connections.load(Ordering::SeqCst), conns_before);
+
+        // Server-pushed event frames (including non-refresh streaming events) forward to host_events.
+        let headless_before = crate::host_events::headless_event_count();
+        events.publish("thread.delta", json!({ "threadId": "th-1", "delta": "hi" }));
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while crate::host_events::headless_event_count() <= headless_before {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("non-refresh push event forwarded via host_events");
+
+        // In-flight RPC is cancelled cleanly when disconnect_node is called.
+        let store_inflight = store.clone();
+        let node_id_inflight = node.id.clone();
+        let inflight_task = tokio::spawn(async move {
+            store_inflight
+                .call_node_rpc(node_id_inflight, "thread.list".to_string(), None)
+                .await
+        });
+
+        tokio::time::timeout(Duration::from_secs(3), rpc_hit.acquire())
+            .await
+            .expect("mock WS received held thread.list RPC")
+            .expect("semaphore open")
+            .forget();
+
+        let disconnected = store
+            .disconnect_node(node.id.clone())
+            .expect("disconnect node");
+        assert_eq!(disconnected.status, "disconnected");
+
+        let inflight_res = tokio::time::timeout(Duration::from_secs(3), inflight_task)
+            .await
+            .expect("in-flight RPC resolves promptly on disconnect")
+            .expect("join ok");
+        let inflight_err = inflight_res.unwrap_err();
+        assert!(
+            inflight_err.contains("disconnected"),
+            "unexpected disconnect error: {inflight_err}"
+        );
+        {
+            let guard = store.lock_state();
+            assert!(!guard.active_rpc_senders.contains_key(&node.id));
+        }
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while state.active_ws_clients.load(Ordering::SeqCst) > 0 {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("persistent WS closed after disconnect");
+
+        // When disconnected, call_node_rpc falls back cleanly to a 1-shot authenticated WS RPC.
+        let fallback_res = store
+            .call_node_rpc(node.id.clone(), "workspace.list".to_string(), None)
+            .await
+            .expect("1-shot fallback workspace.list when disconnected");
+        assert_eq!(
+            fallback_res
+                .get("workspaces")
+                .and_then(Value::as_array)
+                .map(|a| a.len()),
+            Some(2)
+        );
+        assert_eq!(
+            state.total_ws_connections.load(Ordering::SeqCst),
+            conns_before + 1
+        );
+
+        // Revoked token on 1-shot fallback returns redacted error.
+        assert!(auth.revoke_device(&dev.id).expect("revoke"));
+        let revoked_err = store
+            .call_node_rpc(node.id.clone(), "workspace.list".to_string(), None)
+            .await
+            .unwrap_err();
+        assert!(revoked_err.contains("401"));
+        assert!(!revoked_err.contains(&valid_token));
+
+        server_task.abort();
+    }
+}

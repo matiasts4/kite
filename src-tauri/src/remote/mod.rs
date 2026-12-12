@@ -1,4 +1,6 @@
 pub mod auth;
+pub mod client;
+pub mod config_sync;
 pub mod events;
 pub mod file_preview;
 pub mod mobile_update;
@@ -9,6 +11,13 @@ pub mod tailscale;
 pub mod voice;
 #[cfg(test)]
 pub mod tests;
+
+pub use client::{
+    remote_node_add, remote_node_bootstrap, remote_node_connect, remote_node_disconnect,
+    remote_node_list, remote_node_pair, remote_node_remove, remote_node_rpc,
+    remote_node_set_auto_connect, remote_node_sync_config, shutdown_remote_node_sessions,
+    start_auto_connect_remote_nodes,
+};
 
 use auth::{AuthStore, PairedDeviceInfo, PairingInfo};
 use events::RemoteEventBus;

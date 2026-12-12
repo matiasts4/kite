@@ -4,6 +4,8 @@ import userEvent from '@testing-library/user-event';
 import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import { SidebarFooter } from './SidebarFooter';
 
+const mockUseRemoteNodes = vi.fn();
+
 vi.mock('../../hooks/useAppUpdater', () => ({
   useAppUpdater: () => ({
     state: { status: 'idle' },
@@ -15,9 +17,31 @@ vi.mock('../../hooks/useAppUpdater', () => ({
   }),
 }));
 
+vi.mock('../../hooks/useRemoteNodes', () => ({
+  useRemoteNodes: () => mockUseRemoteNodes(),
+}));
+
+function makeEmptyRemoteNodesState() {
+  return {
+    nodes: [],
+    loading: false,
+    error: null,
+    busyNodeId: null,
+    busyAction: null,
+    lastSyncByNodeId: {},
+    refresh: vi.fn().mockResolvedValue(undefined),
+    connect: vi.fn().mockResolvedValue(null),
+    disconnect: vi.fn().mockResolvedValue(null),
+    remove: vi.fn().mockResolvedValue(undefined),
+    setAutoConnect: vi.fn().mockResolvedValue(null),
+    syncConfig: vi.fn().mockResolvedValue(null),
+  };
+}
+
 describe('SidebarFooter Component', () => {
   beforeEach(() => {
     resetAppLocaleForTests('en');
+    mockUseRemoteNodes.mockReturnValue(makeEmptyRemoteNodesState());
   });
 
   afterEach(() => {
@@ -314,5 +338,51 @@ describe('SidebarFooter Component', () => {
     });
 
     expect(screen.getByRole('button', { name: 'Settings' })).toBeInTheDocument();
+  });
+
+  it('renders RemoteNodePill above account-row when remote nodes exist and routes Manage Remote Nodes', async () => {
+    const user = userEvent.setup();
+    const onOpenSettings = vi.fn();
+    const onOpenRemoteSettings = vi.fn();
+    mockUseRemoteNodes.mockReturnValue({
+      ...makeEmptyRemoteNodesState(),
+      nodes: [
+        {
+          id: 'node-vps',
+          name: 'Remote VPS',
+          baseUrl: 'https://vps.tailnet.ts.net',
+          deviceId: 'dev-1',
+          hostName: 'vps',
+          protocol: 'kite-remote/v1',
+          appVersion: '0.1.123',
+          status: 'connected',
+          latencyMs: 22,
+          lastConnectedAtUnixMs: 1730000000000,
+          lastError: null,
+          hasToken: true,
+        },
+      ],
+    });
+
+    const { container } = render(
+      <SidebarFooter
+        accountName="Alex"
+        appearance="dark"
+        onOpenSettings={onOpenSettings}
+        onOpenRemoteSettings={onOpenRemoteSettings}
+        onToggleAppearance={vi.fn()}
+      />
+    );
+
+    const pill = screen.getByTestId('remote-node-pill');
+    const accountRow = container.querySelector('.account-row');
+    expect(pill).toHaveTextContent('Remote VPS');
+    expect(accountRow).not.toBeNull();
+    expect(pill.compareDocumentPosition(accountRow!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    await user.click(pill);
+    await user.click(screen.getByRole('button', { name: 'Manage Remote Nodes' }));
+    expect(onOpenRemoteSettings).toHaveBeenCalledTimes(1);
+    expect(onOpenSettings).not.toHaveBeenCalled();
   });
 });

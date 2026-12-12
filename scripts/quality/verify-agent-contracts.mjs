@@ -1272,6 +1272,7 @@ export function auditAgentContracts({
   tsSkills = [],
   tsTemplates = [],
   agentPresetsSource = null,
+  requireConsolidatedTeam = false,
 }) {
   const errors = [];
   const warnings = [];
@@ -1799,6 +1800,103 @@ export function auditAgentContracts({
     auditPresetsSource(agentPresetsSource, errors);
   }
 
+  // 7. S6 consolidated team contract
+  if (requireConsolidatedTeam) {
+    const requiredIds = [
+      'argos',
+      'git-steward',
+      'spec-keeper',
+      'verifier',
+      'product-owner',
+      'evolution-architect',
+    ];
+    for (const reqId of requiredIds) {
+      if (!rustTemplateMap.has(reqId)) {
+        errors.push({
+          code: 'consolidated-team-missing-template',
+          severity: 'error',
+          scope: 's6:consolidated-team',
+          id: reqId,
+          message: `Consolidated team template '${reqId}' is missing from AGENT_TEMPLATES.`,
+        });
+      }
+      if (!tsTemplateMap.has(reqId)) {
+        errors.push({
+          code: 'consolidated-team-missing-ts-template',
+          severity: 'error',
+          scope: 's6:consolidated-team',
+          id: reqId,
+          message: `Consolidated team template '${reqId}' is missing from TS FALLBACK_AGENT_TEMPLATES.`,
+        });
+      }
+    }
+
+    for (const retiredId of ['ship-guard', 'odd-architect', 'discovery-architect']) {
+      if (rustTemplateMap.has(retiredId) || tsTemplateMap.has(retiredId)) {
+        errors.push({
+          code: 'consolidated-team-retired-template-present',
+          severity: 'error',
+          scope: 's6:consolidated-team',
+          id: retiredId,
+          message: `Retired template '${retiredId}' must be consolidated into git-steward/spec-keeper instead of remaining in catalog.`,
+        });
+      }
+    }
+
+    const verifier = rustTemplateMap.get('verifier');
+    if (verifier && verifier.defaultModel !== 'gemini-4-neon') {
+      errors.push({
+        code: 'verifier-pinned-model-mismatch',
+        severity: 'error',
+        scope: 's6:consolidated-team',
+        id: 'verifier',
+        message: `Verifier template must pin default_model to 'gemini-4-neon' (got ${JSON.stringify(verifier.defaultModel ?? null)}).`,
+      });
+    }
+
+    const po = rustTemplateMap.get('product-owner');
+    if (po) {
+      if (po.proactivePosture !== 'on_demand') {
+        errors.push({
+          code: 'product-owner-must-be-reactive',
+          severity: 'error',
+          scope: 's6:consolidated-team',
+          id: 'product-owner',
+          message: `Product Owner must have proactive_posture 'on_demand' (got '${po.proactivePosture}').`,
+        });
+      }
+      if ((po.suggestedRoutines || []).some((r) => r.defaultEnabled)) {
+        errors.push({
+          code: 'product-owner-has-active-starter-routines',
+          severity: 'error',
+          scope: 's6:consolidated-team',
+          id: 'product-owner',
+          message: `Product Owner must not ship enabled overlapping starter routines.`,
+        });
+      }
+    }
+
+    const argos = rustTemplateMap.get('argos');
+    if (argos) {
+      const argosRoutineIds = new Set((argos.suggestedRoutines || []).map((r) => r.id));
+      for (const expectedRoutineId of [
+        'argos-heartbeat',
+        'argos-morning-brief',
+        'argos-evening-brief',
+      ]) {
+        if (!argosRoutineIds.has(expectedRoutineId)) {
+          errors.push({
+            code: 'argos-missing-consolidated-routine',
+            severity: 'error',
+            scope: 's6:consolidated-team',
+            id: `argos/${expectedRoutineId}`,
+            message: `Argos template is missing consolidated starter routine '${expectedRoutineId}'.`,
+          });
+        }
+      }
+    }
+  }
+
   return {
     ok: errors.length === 0,
     stats: {
@@ -1964,6 +2062,7 @@ export function verifyAgentContractsWorkspace(repoRoot = REPO_ROOT, options = {}
     tsSkills: tsCatalog.skills,
     tsTemplates: tsCatalog.templates,
     agentPresetsSource: tsPresetsSrc,
+    requireConsolidatedTeam: true,
   });
 
   if (rustSkills.length === 0) {

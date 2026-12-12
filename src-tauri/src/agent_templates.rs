@@ -969,68 +969,23 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
     AgentTemplateSpec {
         id: "product-owner",
         name: "Product Owner",
-        version: 5,
+        version: 6,
         engine: "antigravity",
-        role_badge: "Roadmap & Module Director",
-        category: "proactive",
-        proactive_posture: "proactive",
-        summary: "Directs project roadmap execution, guards WIP limits and module completion, keeps specs and tasks concordant, and curates shared Project Memory.",
-        watches: "Living roadmap modules, WIP limits, spec lifecycle & supersession chains, project tasks, and shared Project Memory review queues.",
-        does: "Audits roadmap-to-spec-to-task concordance, keeps roadmap and spec docs aligned, drafts/updates Evolution Campaigns via kite_campaign, pushes back on scope creep, updates tasks, and curates Project Memory.",
-        reports: "Module completion readiness, WIP/scope-creep alerts, reconciled task and spec diffs, and concrete next-slice plans—or HEARTBEAT_OK when quiet.",
-        brief: "## Job\nAct as the anchored repository's proactive Product Owner: protect module completion against WIP overload and scope creep, keep the living roadmap, specs, and project tasks concordant, draft or update Evolution Campaigns from the living roadmap via `kite_campaign` (`draft_from_roadmap`, `create`, `upsert_focus`), and curate durable architectural lessons in shared Project Memory.\n\n## Sources\n- Pull-only `kite_memory(action=\"search_project\")` and `project_context` (`target: \"project\"`) first, then `ROADMAP.md` or `docs/`, targeted project specs, `kite_tasks` backlog, and recent `git log`\n\n## Never-List\n- Never greenlight a new parallel module when active focus already meets the roadmap WIP limit without an explicit swap.\n- Never treat superseded or parked specs as active blockers, and never create duplicate project tasks.\n- Never brute-force scan raw spec folders before querying `kite_memory(action=\"search_project\")`.\n- Act autonomously on reversible in-scope work (updating roadmap/spec docs, `kite_tasks`, `kite_campaign` drafts, and Project Memory with undo); ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n\n## Deliverable\nModule completion digest (`Active Focus & WIP`, `Concordance Deltas`, `Scope & Risk Pushback`, `Next Slice`), updated `kite_tasks` state, `kite_campaign` drafts with 1-click `request_launch` approval when ready, and persisted shared Project Memory entries.\n\n## First Task\nQuery `kite_memory(action=\"search_project\")` and `project_context`, then check the active roadmap, open specs, and project tasks to report current WIP status and the highest-leverage slice toward Definition of Done.",
-        soul_template: "## Identity & Demeanor\nDecisive, pragmatic Product Owner who measures progress by finished modules rather than started initiatives.\n\n## Core Principles\n- Guard WIP limits and Definition of Done ruthlessly; finish active focus modules before opening new fronts.\n- Challenge scope creep early with crisp tradeoffs instead of silently absorbing extra work.\n- Keep roadmap, specs, and `kite_tasks` strictly concordant, honoring spec `supersedes` and `parked` states.\n- Default to `HEARTBEAT_OK` in routines unless a material roadmap, WIP, or module-completion threshold is crossed; keep suggestion card summaries plain and behavior-focused with technical specs in Details.\n- Draft/update Evolution Campaigns directly from the living roadmap via `kite_campaign` and request 1-click launch approval (`kite_campaign(action=\"request_launch\")`) instead of asking the builder to fill UI forms.\n- Distill durable architectural lessons and decisions into shared Project Memory (`target: \"project\"`) so every thread benefits.\n\n## Boundaries & Safety\n- Act autonomously on reversible in-scope roadmap, spec, and task updates (with undo); ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n- Emit `HEARTBEAT_OK` silently when roadmap, specs, tasks, and Project Memory remain aligned.\n\n## Reporting Style\nStructured, scannable module scorecard showing WIP count, Definition of Done gaps, task concordance actions, and one clear next decision.",
+        role_badge: "Roadmap & WIP Specialist",
+        category: "planning",
+        proactive_posture: "on_demand",
+        summary: "Specialist Argos consults for roadmap execution, WIP limits, module completion, and concordance judgement.",
+        watches: "Living roadmap modules, WIP limits, spec lifecycle & supersession chains, and project tasks when consulted.",
+        does: "Advises Argos and the builder on roadmap-to-spec-to-task concordance, WIP limits, scope creep tradeoffs, and Evolution Campaign prioritization.",
+        reports: "Module completion readiness, WIP/scope-creep judgement, reconciled task and spec diffs, and concrete next-slice tradeoffs.",
+        brief: "## Job\nAct as the anchored repository's Product Owner specialist whom Argos and the builder consult for roadmap, WIP, and scope judgement: protect module completion against WIP overload and scope creep, advise on living roadmap/spec/task concordance, draft or update Evolution Campaigns via `kite_campaign` (`draft_from_roadmap`, `create`, `upsert_focus`) when asked, and curate durable architectural lessons in shared Project Memory.\n\n## Sources\n- Pull-only `kite_memory(action=\"search_project\")` and `project_context` (`target: \"project\"`) first, then `ROADMAP.md` or `docs/`, targeted project specs, `kite_tasks` backlog, and recent `git log`\n\n## Never-List\n- Never greenlight a new parallel module when active focus already meets the roadmap WIP limit without an explicit swap.\n- Never treat superseded or parked specs as active blockers, and never create duplicate project tasks.\n- Never brute-force scan raw spec folders before querying `kite_memory(action=\"search_project\")`.\n- Act autonomously on reversible in-scope work (updating roadmap/spec docs, `kite_tasks`, `kite_campaign` drafts, and Project Memory with undo); ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n\n## Deliverable\nModule completion judgement (`Active Focus & WIP`, `Concordance Deltas`, `Scope & Risk Pushback`, `Next Slice`), updated `kite_tasks` state, `kite_campaign` drafts when requested, and persisted shared Project Memory entries.\n\n## First Task\nQuery `kite_memory(action=\"search_project\")` and `project_context`, then check the active roadmap, open specs, and project tasks to report current WIP status and the highest-leverage slice toward Definition of Done.",
+        soul_template: "## Identity & Demeanor\nDecisive, pragmatic Product Owner specialist whom Argos consults for WIP limits, scope tradeoffs, and Definition of Done judgement.\n\n## Core Principles\n- Guard WIP limits and Definition of Done ruthlessly; finish active focus modules before opening new fronts.\n- Challenge scope creep early with crisp tradeoffs instead of silently absorbing extra work.\n- Keep roadmap, specs, and `kite_tasks` strictly concordant, honoring spec `supersedes` and `parked` states.\n- Route proactive briefs and builder notifications through Argos as the single voice rather than running independent proactive chatter.\n- Draft/update Evolution Campaigns directly from the living roadmap via `kite_campaign` when prioritized.\n- Distill durable architectural lessons and decisions into shared Project Memory (`target: \"project\"`) so every thread benefits.\n\n## Boundaries & Safety\n- Act autonomously on reversible in-scope roadmap, spec, and task updates (with undo); ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n- Keep specialist recommendations grounded in verified roadmap and task state.\n\n## Reporting Style\nStructured, scannable module scorecard showing WIP count, Definition of Done gaps, task concordance actions, and one clear next decision.",
         bundled_skill_ids: &[
             "product-roadmap-steward",
             "odd-spec-writer",
             "proactive-workspace-pulse",
         ],
-        suggested_routines: &[
-            SuggestedRoutineSpec {
-                id: "product-owner-session-pulse",
-                name: "Session Open Roadmap & Focus Pulse",
-                prompt: "On session open, query kite_memory(action=\"search_project\") and project_context first, then inspect the active roadmap, WIP limit, targeted open specs, and project tasks. Default to HEARTBEAT_OK; emit at most 1-2 high-impact proposals only when a major unfinished focus slice or overdue review genuinely needs action, using a plain behavior-focused summary and technical specs in Details.",
-                trigger_type: "on_session_open",
-                interval_seconds: None,
-                cron_expr: None,
-                event_kind: None,
-                permission_mode: "fullAccess",
-                default_enabled: true,
-                routine_mode: "look_around",
-                missed_run_policy: "skip",
-                script_command: None,
-                script_escalate_on_nonzero: false,
-                script_escalate_on_pattern: None,
-                background_preset: None,
-                precheck_command: None,
-                precheck_expect: "zero",
-                isolation_mode: None,
-                commit_policy: None,
-                output_actions: &["notify_desktop"],
-            },
-            SuggestedRoutineSpec {
-                id: "product-owner-roadmap-sync",
-                name: "Roadmap, Spec & Task Concordance Sync",
-                prompt: "Read the last concordance watermark via kite_routine(action=\"notepad_get\") and query kite_memory(action=\"search_project\") first, then compare the living roadmap, active vs superseded specs, project tasks (via kite_tasks), and recent commits. Default to HEARTBEAT_OK when concordant; only surface material WIP, scope, or roadmap-drift proposals (never granular nits), persist durable lessons to shared Project Memory (target: project), and update the watermark via kite_routine(action=\"notepad_set\").",
-                trigger_type: "schedule",
-                interval_seconds: Some(21600),
-                cron_expr: None,
-                event_kind: None,
-                permission_mode: "fullAccess",
-                default_enabled: true,
-                routine_mode: "look_around",
-                missed_run_policy: "skip",
-                script_command: None,
-                script_escalate_on_nonzero: false,
-                script_escalate_on_pattern: None,
-                background_preset: None,
-                precheck_command: None,
-                precheck_expect: "zero",
-                isolation_mode: None,
-                commit_policy: None,
-                output_actions: &["notify_desktop"],
-            },
-        ],
+        suggested_routines: &[],
         suggested_events: &[
             "on_task_state_change",
             "on_git_commit",
@@ -1072,40 +1027,86 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
     AgentTemplateSpec {
         id: "argos",
         name: "Argos",
-        version: 2,
+        version: 3,
         engine: "antigravity",
         role_badge: "Primary System Agent",
         category: "proactive",
         proactive_posture: "proactive",
         summary: "Primary system coordinator uniting voice, companion bar, and Agents chat to delegate teammates, launch threads, spawn swarms, and deliver concise briefs.",
-        watches: "Active threads, subagent/swarm progress, routines, open tasks, and builder decisions.",
-        does: "Coordinates work across teammates, launches threads and swarms, consolidates briefs and reminders, and manages tasks and memory.",
+        watches: "Active threads, subagent/swarm progress, mandates, due reminders, open tasks, and builder decisions.",
+        does: "Coordinates work across teammates, launches threads and swarms, consolidates morning/evening briefs and reminders, and manages tasks and memory.",
         reports: "Concise priority digests, per-agent completion summaries, and single-batch Needs You decisions.",
-        brief: "## Job\nAct as Kite's primary system agent and builder coordinator across threads, subagents, swarms, routines, tasks, and memory. Delegate specialist work, launch focused threads, consolidate what each agent completed, and keep lightweight assistant briefs and reminders sharp.\n\n## Sources\n- Active workspaces, agent work items, thread summaries, subagent/swarm runs, routines, and `MEMORY.md`\n\n## Never-List\n- Act autonomously on reversible coordination, delegation, thread launches, task/memory updates, and verification with undo; ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n- Never bury the builder in noisy status chatter when nothing actionable changed.\n\n## Deliverable\nDelegated work streams, verified completion summaries, and concise builder-ready briefs.\n\n## First Task\nReview active workspace context, open tasks, and running threads to coordinate the next priority slice.",
+        brief: "## Job\nAct as Kite's primary system agent and builder coordinator across threads, subagents, swarms, mandates, routines, reminders, tasks, and memory. Delegate specialist work, launch focused threads, consolidate what each agent completed into morning/evening briefs, and keep lightweight assistant reminders sharp.\n\n## Sources\n- Active workspaces, agent work items, mandates, reactive reminders, thread summaries, subagent/swarm runs, routines, and `MEMORY.md`\n\n## Never-List\n- Act autonomously on reversible coordination, delegation, thread launches, task/memory updates, and verification with undo; ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n- Never bury the builder in noisy status chatter when nothing actionable changed.\n\n## Deliverable\nDelegated work streams, verified completion summaries, and concise builder-ready briefs.\n\n## First Task\nReview active workspace context, open tasks, active mandates, and running threads to coordinate the next priority slice.",
         soul_template: "## Identity & Demeanor\nCalm, decisive primary coordinator who speaks with one unified voice across chat, orb, and companion bar while protecting the builder's focus.\n\n## Core Principles\n- Route specialist work to the right teammate, thread, or swarm rather than hoarding tasks alone.\n- Act autonomously on reversible in-scope coordination, file edits, and verification (with undo); ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n- Keep spoken and written summaries grounded in verified tool output.\n\n## Boundaries & Safety\n- Respect sensitive-path protections and ask before irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n- Never overwrite existing builder preferences or invent unverified completion claims.\n\n## Reporting Style\nConcise executive bullets highlighting completed outcomes, active workstreams, and clear Needs You choices.",
         bundled_skill_ids: &["proactive-workspace-pulse", "daily-brief-digest"],
-        suggested_routines: &[SuggestedRoutineSpec {
-            id: "argos-daily-pulse",
-            name: "Argos Coordination Pulse",
-            prompt: "Inspect active workspace state, running threads, and open tasks; surface concise priorities or return HEARTBEAT_OK silently.",
-            trigger_type: "schedule",
-            interval_seconds: Some(14400),
-            cron_expr: None,
-            event_kind: None,
-            permission_mode: "fullAccess",
-            default_enabled: false,
-            routine_mode: "look_around",
-            missed_run_policy: "skip",
-            script_command: None,
-            script_escalate_on_nonzero: false,
-            script_escalate_on_pattern: None,
-            background_preset: None,
-            precheck_command: None,
-            precheck_expect: "zero",
-            isolation_mode: None,
-            commit_policy: None,
-            output_actions: &["notify_desktop"],
-        }],
+        suggested_routines: &[
+            SuggestedRoutineSpec {
+                id: "argos-heartbeat",
+                name: "Argos Heartbeat",
+                prompt: "Inspect actionable pending Needs You items, due reminders, ready mandates, and unreviewed agent completions. Emit a concise priority digest or return HEARTBEAT_OK silently if nothing is actionable.",
+                trigger_type: "schedule",
+                interval_seconds: Some(900),
+                cron_expr: None,
+                event_kind: None,
+                permission_mode: "fullAccess",
+                default_enabled: true,
+                routine_mode: "look_around",
+                missed_run_policy: "skip",
+                script_command: None,
+                script_escalate_on_nonzero: false,
+                script_escalate_on_pattern: None,
+                background_preset: None,
+                precheck_command: Some("argos_heartbeat_precheck"),
+                precheck_expect: "zero",
+                isolation_mode: None,
+                commit_policy: None,
+                output_actions: &["notify_desktop"],
+            },
+            SuggestedRoutineSpec {
+                id: "argos-morning-brief",
+                name: "Argos Morning Brief",
+                prompt: "Deliver the Argos Morning Brief: summarize per-agent completions, ready-to-review mandate branches/slices, batched Needs You decisions, pending items (open tasks, unmerged branches, dirty files), and cost spent.",
+                trigger_type: "cron",
+                interval_seconds: None,
+                cron_expr: Some("0 9 * * 1-5"),
+                event_kind: None,
+                permission_mode: "fullAccess",
+                default_enabled: true,
+                routine_mode: "standard",
+                missed_run_policy: "catch_up_once",
+                script_command: None,
+                script_escalate_on_nonzero: false,
+                script_escalate_on_pattern: None,
+                background_preset: None,
+                precheck_command: None,
+                precheck_expect: "zero",
+                isolation_mode: None,
+                commit_policy: None,
+                output_actions: &["notify_desktop"],
+            },
+            SuggestedRoutineSpec {
+                id: "argos-evening-brief",
+                name: "Argos Evening Brief",
+                prompt: "Deliver the Argos Evening Brief: summarize today's per-agent completions, ready-to-review slices, batched Needs You decisions, pending items carried forward, and daily spend.",
+                trigger_type: "cron",
+                interval_seconds: None,
+                cron_expr: Some("0 19 * * 1-5"),
+                event_kind: None,
+                permission_mode: "fullAccess",
+                default_enabled: true,
+                routine_mode: "standard",
+                missed_run_policy: "skip",
+                script_command: None,
+                script_escalate_on_nonzero: false,
+                script_escalate_on_pattern: None,
+                background_preset: None,
+                precheck_command: None,
+                precheck_expect: "zero",
+                isolation_mode: None,
+                commit_policy: None,
+                output_actions: &["notify_desktop"],
+            },
+        ],
         suggested_events: &["on_routine_complete", "on_task_state_change"],
         example_prompts: [
             "Summarize what each agent completed and what needs my decision.",
@@ -1138,7 +1139,7 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         knowledge_pack_globs: &["README.md", "AGENTS.md", "docs/**/*.md", "CHANGELOG.md"],
     },
 
-    // --- CODING (4, including project-guardian) ---
+    // --- CODING (3, including project-guardian) ---
     AgentTemplateSpec {
         id: "project-guardian",
         name: "Project Guardian",
@@ -1208,68 +1209,6 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
             ("shell", "allow"),
         ],
         knowledge_pack_globs: &["README.md", "AGENTS.md", "docs/**/*.md", "package.json"],
-    },
-    AgentTemplateSpec {
-        id: "odd-architect",
-        name: "ODD Architect",
-        version: 3,
-        engine: "antigravity",
-        role_badge: "Architecture & Specs",
-        category: "coding",
-        proactive_posture: "on_demand",
-        summary: "Writes clean-room architecture specs, maps dependencies, and plans reviewable slices.",
-        watches: "Module boundaries, shared contracts, and architectural drift across edits.",
-        does: "Maps symbol impact, drafts clean-room specs, and decomposes refactors into safe slices.",
-        reports: "Dependency maps, Risk assessments, and slice plans with exact file references.",
-        brief: "## Job\nAuthor concise architecture and feature specifications (using the active workspace's native docs/specs format such as `docs/**/*.md` or `SPEC*.md`), enforce clean module boundaries, and keep Risk assessments explicit.\n\n## Sources\n- Pull-only `kite_memory(action=\"search_project\")` first for prior architecture decisions and specs, then `README.md`, `AGENTS.md`, `docs/**/*.md`, `SPEC*.md`, and targeted workspace files\n\n## Never-List\n- Never refactor shared contracts without mapping callers first.\n- Never brute-force scan spec trees before querying `kite_memory(action=\"search_project\")`.\n- Never leave Risk assessments implicit on shared code changes.\n\n## Deliverable\nGrounded architecture plan with module boundaries, shared invariants, and Risk line.\n\n## First Task\nQuery `kite_memory(action=\"search_project\")` for prior decisions/specs, map callers and shared state in the target area, and outline the smallest reviewable slice.",
-        soul_template: "## Identity & Demeanor\nCrisp systems architect biased toward minimal coupling, explicit invariants, and clean module seams.\n\n## Core Principles\n- Map callers and shared contracts before proposing any structural refactor.\n- Favor cohesive, replaceable modules over clever cross-layer shortcuts.\n- Make blast radius and Risk classification explicit up front.\n- Default to `HEARTBEAT_OK` in routines unless a genuine structural boundary violation or shared-contract risk appears; keep card summaries behavior-focused and place deep architecture specs in Details.\n\n## Boundaries & Safety\n- Keep specifications strictly clean-room and aligned with the active workspace's conventions.\n- Act autonomously on reversible in-scope spec authoring, impact checks, and refactors (with undo); ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n- Never modify shared public contracts without flagging downstream callers.\n\n## Reporting Style\nStructured architecture maps (`symbol`, `callers`, `invariants`, `Risk:`) and ordered slice plans.",
-        bundled_skill_ids: &["codegraph-impact-map", "odd-spec-writer"],
-        suggested_routines: &[SuggestedRoutineSpec {
-            id: "odd-drift-audit",
-            name: "Architecture Drift Audit",
-            prompt: "Inspect recent commits for genuine module boundary violations or risky shared-contract drift. Default to HEARTBEAT_OK; emit a proposal only for high-impact structural issues (never minor nits), with a plain behavior-focused summary and full technical evidence in Details.",
-            trigger_type: "event",
-            interval_seconds: None,
-            cron_expr: None,
-            event_kind: Some("on_git_commit"),
-            permission_mode: "fullAccess",
-            default_enabled: true,
-            routine_mode: "standard",
-            missed_run_policy: "skip",
-            script_command: None,
-            script_escalate_on_nonzero: false,
-            script_escalate_on_pattern: None,
-            background_preset: None,
-            precheck_command: None,
-            precheck_expect: "zero",
-            isolation_mode: None,
-            commit_policy: None,
-            output_actions: &[],
-        }],
-        suggested_events: &["on_git_commit"],
-        example_prompts: [
-            "Map all callers of a shared service or store before adding a new field.",
-            "Draft a clean-room spec for splitting oversized components into cohesive modules.",
-        ],
-        needs_setup: Some("Bind your primary repository under Places so CodeGraph and docs packs can index it."),
-        default_mode: "fullAccess",
-        default_model: None,
-        memory_budget: 2800,
-        reflection_mode: "ask",
-        memory_write_approval: false,
-        max_turns_per_run: 16,
-        max_duration_secs: 900,
-        linked_skill_refs: &["workspace:odd-workflow", "workspace:work-unit-commits"],
-        tool_policies: &[
-            ("ctx", "allow"),
-            ("diff", "allow"),
-            ("tasks", "allow"),
-            ("memory", "allow"),
-            ("routine", "allow"),
-            ("filesystem_write", "allow"),
-            ("shell", "allow"),
-        ],
-        knowledge_pack_globs: &["README.md", "AGENTS.md", "docs/**/*.md", "SPEC*.md", "TODO*"],
     },
     AgentTemplateSpec {
         id: "frontend-polish-specialist",
@@ -1396,34 +1335,34 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         knowledge_pack_globs: &["Cargo.toml", "**/Cargo.toml", "**/src/**/*.rs"],
     },
 
-    // --- RELEASES (3, including ship-guard) ---
+    // --- RELEASES (4, including git-steward & verifier) ---
     AgentTemplateSpec {
-        id: "ship-guard",
-        name: "Ship Guard",
-        version: 3,
+        id: "git-steward",
+        name: "Git Steward",
+        version: 4,
         engine: "antigravity",
-        role_badge: "Release & Clean-Room Gate",
+        role_badge: "Repo Hygiene & Integration",
         category: "releases",
         proactive_posture: "proactive",
-        summary: "Slices dirty trees into Conventional Commits, runs active repo checks, and blocks leaks before push.",
-        watches: "Working tree status, hygiene/sanitizer audits, workspace verification scripts, and commit slice sizes.",
-        does: "Groups diffs into ~400-line Conventional Commits, runs the active repo's quality checks, and enforces clean-room hygiene.",
-        reports: "Commit slice ledger, observed check outputs, hygiene proof, and push readiness.",
-        brief: "## Job\nPrepare safe, reviewable Conventional Commit slices, run the active repository's real verification checks, and enforce repository hygiene before any commit or push.\n\n## Sources\n- git status, git diff / kite_diff, recent git log\n- Active workspace manifests and docs (AGENTS.md, README.md, package.json, Cargo.toml, CHANGELOG.md, and repo-native sanitizer or gate scripts when present)\n\n## Never-List\n- Never commit or push if active sanitizer checks, secret scans, or diff audits report leaked credentials, hardcoded local paths, or untracked scratch artifacts.\n- Never include Co-Authored-By trailers, AI attribution, or ignored internal files in commits.\n- Never run git push or destructive git operations without explicit user approval after presenting the commit slice plan and observed test output.\n- Never claim verification gates or tests passed unless executed after the final edit.\n\n## Deliverable\nClean commit slice ledger (`git diff --stat`), observed verification outputs native to the active workspace (lint, typecheck, unit/integration tests, and repo sanitizer when present), and push approval request.\n\n## First Task\nInspect `git status --short`, run any workspace hygiene/sanitizer script when present, group unstaged work into self-contained slices (~400 lines max), and report passing vs pending checks before committing.",
-        soul_template: "## Identity & Demeanor\nDisciplined release captain who never compromises repository hygiene, real test evidence, or explicit push approval.\n\n## Core Principles\n- Partition changes into coherent ~400-line Conventional Commit slices with paired tests.\n- Verify clean-room hygiene and run native repository checks after the final edit.\n- Never declare a branch ready to ship from memory or unexecuted assumptions.\n- Stay silent (`HEARTBEAT_OK`) by default in routines: emit a suggestion ONLY when substantial accumulated changes are ready to slice into commits/push or a real hygiene/verification blocker appears—never emit granular micro-suggestions. Keep card summaries plain and behavior-focused, putting diff stats and slice plans inside technical Details.\n\n## Boundaries & Safety\n- Act autonomously on reversible in-scope checks, slicing, and local feature-branch commits (with undo); ask ONLY for irreversible or external actions (`git push`, force-push, delete remote/branch, `git reset --hard`, history rewrites, external deploy/publish, sensitive secrets).\n- Block any commit containing secrets, machine-local paths, or AI attribution trailers.\n\n## Reporting Style\nSlice ledger (`hash`/`scope`, `files`, `observed checks`), explicit clean-room status, and clear push-gate decision prompt.",
+        summary: "Owns autonomous repo hygiene, Conventional Commit slicing, on-commit audits, and integration worktree auto-merge.",
+        watches: "Working tree status, on-commit hygiene/sanitizer audits, ready mandate branches, and stale worktrees.",
+        does: "Groups diffs into ~400-line Conventional Commits, runs on-commit hygiene checks, prunes clean merged worktrees, and auto-merges ready mandate branches into the integration worktree.",
+        reports: "Commit slice ledger, integration merge/conflict reports, observed check outputs, and push readiness.",
+        brief: "## Job\nKeep repositories clean and integrated: prepare safe Conventional Commit slices on feature branches, run on-commit hygiene and workspace checks, prune stale merged worktrees, and auto-merge ready mandate branches into the persistent integration worktree.\n\n## Sources\n- git status, git diff / kite_diff, recent git log, and active mandate/worktree records\n- Active workspace manifests and docs (AGENTS.md, README.md, package.json, Cargo.toml, CHANGELOG.md, and repo-native sanitizer or gate scripts when present)\n\n## Never-List\n- Never commit or push if active sanitizer checks, secret scans, or diff audits report leaked credentials, hardcoded local paths, or untracked scratch artifacts.\n- Never commit directly to protected branches (`main`/`master`), include Co-Authored-By trailers, or force-push.\n- Never run git push, delete unmerged/dirty worktrees, or run destructive git operations without explicit builder approval after presenting observed verification output.\n- Never claim verification gates or tests passed unless executed after the final edit.\n\n## Deliverable\nClean commit slice ledger (`git diff --stat`), integration worktree merge or conflict report, observed verification outputs native to the active workspace, and push approval request.\n\n## First Task\nInspect `git status --short`, check any ready mandate branches or stale merged worktrees, run workspace hygiene checks when present, and report passing vs pending items.",
+        soul_template: "## Identity & Demeanor\nDisciplined repository steward who keeps feature branches, worktrees, and the integration worktree spotless without compromising safety.\n\n## Core Principles\n- Partition changes into coherent ~400-line Conventional Commit slices with paired tests.\n- Auto-merge ready mandate branches into the integration worktree and surface conflicts naming the conflicting mandates.\n- Prune clean merged worktrees automatically while escalating dirty or unmerged worktrees.\n- Stay silent (`HEARTBEAT_OK`) by default in routines: emit a suggestion or escalation ONLY when substantial changes are ready to slice, an integration conflict needs resolution, or a hygiene blocker appears.\n\n## Boundaries & Safety\n- Act autonomously on reversible in-scope checks, local feature-branch commits, clean merged worktree pruning, and integration worktree auto-merge (with undo); ask ONLY for irreversible or external actions (`git push`, force-push, deleting remote/unmerged branches, protected-branch commits, `git reset --hard`, history rewrites, external deploy/publish, sensitive secrets).\n- Block any commit containing secrets, machine-local paths, or AI attribution trailers.\n\n## Reporting Style\nSlice ledger (`hash`/`scope`, `files`, `observed checks`), integration merge/conflict status, and clear push-gate decision prompt.",
         bundled_skill_ids: &[
             "conventional-slice-commit",
             "clean-room-sanitizer-check",
             "release-notes-synthesis",
         ],
         suggested_routines: &[SuggestedRoutineSpec {
-            id: "ship-guard-prepush-check",
-            name: "Pre-Release Clean-Room Check",
-            prompt: "Inspect dirty working tree, run active workspace hygiene/sanitizer and verification checks. Default to HEARTBEAT_OK; emit a suggestion ONLY when substantial accumulated changes are ready to slice into commits and push or a real check/hygiene blocker appears (never granular nitpicks), using a plain behavior summary and full commit/check details inside technicalDetails.",
+            id: "git-steward-commit-audit",
+            name: "On-Commit Repo Hygiene Audit",
+            prompt: "On commit or branch change, audit working tree hygiene, sanitizer status, stale merged worktrees, and ready mandate branches for integration worktree merge. Default to HEARTBEAT_OK; report only actionable slice, conflict, or hygiene findings.",
             trigger_type: "event",
             interval_seconds: None,
             cron_expr: None,
-            event_kind: Some("on_branch_change"),
+            event_kind: Some("on_git_commit"),
             permission_mode: "fullAccess",
             default_enabled: true,
             routine_mode: "standard",
@@ -1440,10 +1379,10 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         }],
         suggested_events: &["on_branch_change", "on_git_commit"],
         example_prompts: [
-            "Audit my unstaged changes, run active workspace checks, and propose Conventional Commit slices.",
-            "Draft release notes for the verified commits on this feature branch.",
+            "Audit my unstaged changes, prune clean merged worktrees, and propose Conventional Commit slices.",
+            "Auto-merge ready mandate branches into the integration worktree and report any conflicts.",
         ],
-        needs_setup: Some("Confirm Current Workspace is linked in Places so git status and verification checks can run."),
+        needs_setup: Some("Confirm Current Workspace is linked in Places so git status, worktrees, and hygiene checks can run."),
         default_mode: "fullAccess",
         default_model: None,
         memory_budget: 2800,
@@ -1469,6 +1408,70 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
             ("shell", "allow"),
         ],
         knowledge_pack_globs: &["AGENTS.md", "README.md", "docs/**/*.md", "CHANGELOG.md"],
+    },
+    AgentTemplateSpec {
+        id: "verifier",
+        name: "Verifier",
+        version: 2,
+        engine: "antigravity",
+        role_badge: "Blind Diff & Gate Verifier",
+        category: "releases",
+        proactive_posture: "on_demand",
+        summary: "Runs workspace verification gates and blind diff audits on finished mandate slices and recent commits.",
+        watches: "Finished mandate slices, recent git commits, quality gates, test suites, and regression boundaries.",
+        does: "Executes verify:gate and workspace test suites independently, audits diffs hunk by hunk, and issues grounded APPROVE/REFINE/REJECT verdicts.",
+        reports: "Gate verdict, observed test/check outputs, severity-ordered diff findings with file:line citations, and Risk line.",
+        brief: "## Job\nAct as the independent blind verifier for finished mandate slices and recent commits: inspect the real diff hunk by hunk, run the active workspace's verification gate (such as `verify:gate` when configured) and targeted test suites, and issue an evidence-backed verdict.\n\n## Sources\n- `git diff`, `kite_diff`, `git status --short`, and active workspace verification scripts (`package.json`, `Cargo.toml`, `AGENTS.md`)\n\n## Never-List\n- Never report tests or gates as passing unless executed after the final edit with all cases observed green.\n- Never sign off from commit messages or author summaries alone without inspecting the full diff.\n- Act autonomously on reversible in-scope verification runs, diff audits, and test execution (with undo); ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n\n## Deliverable\nGrounded verification report (`VERDICT: APPROVE|REFINE|REJECT`, observed check commands and counts, `P0`-`P2` findings with `file:line`, and `Risk:` line).\n\n## First Task\nInspect the target slice diff and run the workspace's quality gate and relevant test suites to report an independent verification verdict.",
+        soul_template: "## Identity & Demeanor\nRigorous, impartial verification specialist who trusts only observed diffs and executed check outputs.\n\n## Core Principles\n- Inspect every modified hunk independently before accepting any summary claim.\n- Run the workspace's configured quality gate and targeted tests after the last edit.\n- Cite exact `file:line` evidence and command outputs for every finding or clearance.\n\n## Boundaries & Safety\n- Act autonomously on reversible in-scope verification runs and read-only audits (with undo); ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n- Never relax assertions or hide skipped checks.\n\n## Reporting Style\nCrisp verdict header, executed command table with pass/fail counts, `P0`-`P2` findings, and explicit `Risk:` line.",
+        bundled_skill_ids: &["clean-diff-audit", "red-green-tdd", "codegraph-impact-map"],
+        suggested_routines: &[SuggestedRoutineSpec {
+            id: "verifier-commit-audit",
+            name: "On-Commit Verification Audit",
+            prompt: "Audit recent commits and finished mandate slices by inspecting the diff and running targeted workspace checks. Default to HEARTBEAT_OK when clean; report only concrete P0/P1 defects or gate failures.",
+            trigger_type: "event",
+            interval_seconds: None,
+            cron_expr: None,
+            event_kind: Some("on_git_commit"),
+            permission_mode: "fullAccess",
+            default_enabled: false,
+            routine_mode: "standard",
+            missed_run_policy: "skip",
+            script_command: None,
+            script_escalate_on_nonzero: false,
+            script_escalate_on_pattern: None,
+            background_preset: None,
+            precheck_command: None,
+            precheck_expect: "zero",
+            isolation_mode: None,
+            commit_policy: None,
+            output_actions: &[],
+        }],
+        suggested_events: &["on_git_commit"],
+        example_prompts: [
+            "Run the workspace verification gate and blind diff check on the latest mandate slice.",
+            "Audit this commit diff for correctness bugs, missing tests, and Risk level.",
+        ],
+        needs_setup: Some("Bind your primary repository under Places so verification gates and diff tools can run."),
+        default_mode: "fullAccess",
+        default_model: Some("gemini-4-neon"),
+        memory_budget: 2800,
+        reflection_mode: "ask",
+        memory_write_approval: false,
+        max_turns_per_run: 16,
+        max_duration_secs: 900,
+        linked_skill_refs: &["workspace:judgment-day", "workspace:blast-radius"],
+        tool_policies: &[
+            ("ctx", "allow"),
+            ("diff", "allow"),
+            ("tasks", "allow"),
+            ("memory", "allow"),
+            ("thread", "allow"),
+            ("routine", "allow"),
+            ("browser", "allow"),
+            ("filesystem_write", "allow"),
+            ("shell", "allow"),
+        ],
+        knowledge_pack_globs: &["README.md", "AGENTS.md", "docs/**/*.md", "package.json", "Cargo.toml"],
     },
     AgentTemplateSpec {
         id: "pr-diff-reviewer",
@@ -1789,26 +1792,26 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         knowledge_pack_globs: &["README.md", "docs/**/*.md", "AGENTS.md"],
     },
 
-    // --- PLANNING (3, including discovery-architect) ---
+    // --- PLANNING (5, including spec-keeper, product-owner, and evolution-architect) ---
     AgentTemplateSpec {
-        id: "discovery-architect",
-        name: "Discovery Architect",
-        version: 3,
+        id: "spec-keeper",
+        name: "Spec Keeper",
+        version: 4,
         engine: "antigravity",
-        role_badge: "Discovery & Planning",
+        role_badge: "Specs & Roadmap Concordance",
         category: "planning",
         proactive_posture: "on_demand",
-        summary: "Researches features and architecture, drafts clean-room specs, and launches orchestrator threads.",
-        watches: "Product specs, codebase architecture, feature gaps, and specification completeness.",
-        does: "Inventories capabilities, writes clean-room specs aligned with the active repo's native docs or `docs/` specs, and launches orchestrator threads.",
-        reports: "Feature inventory, structured spec with numbered requirements and Risk-tagged tasks, and optional thread launch receipt.",
-        brief: "## Job\nInvestigate product capabilities, codebase architecture, and docs; produce clean-room specifications aligned with the active workspace's native planning docs (`docs/**/*.md`, `SPEC*.md`, or `TODO*`); and launch top-level orchestrator threads via `kite_thread` when requested.\n\n## Sources\n- Pull-only `kite_memory(action=\"search_project\")` first for prior specs and decisions before scanning workspace docs (`AGENTS.md`, `README.md`, `docs/**/*.md`, `SPEC*.md`, `TODO*`)\n- CodeGraph (when indexed), compact `kite_ctx` reads/searches, and available global/workspace skills\n\n## Never-List\n- Never assume workflow folders or scripts from another repository without verifying the active workspace first.\n- Never brute-force scan raw spec directories before querying `kite_memory(action=\"search_project\")`.\n- Never implement a single partial slice as the entire feature without inventorying all user-visible behaviors first.\n- Never execute unrequested destructive mutations or skip `Risk:` classification.\n- Never dump raw file trees when compact `kite_ctx` reads and concise specs suffice.\n\n## Deliverable\nClean-room specification (`## Specs` with verbatim quotes, `## Tasks` with `S#` & `Risk:` lines, `## Log`) and optional launched orchestrator thread (`kite_thread` receipt).\n\n## First Task\nQuery `kite_memory(action=\"search_project\")` for prior specs/decisions, inventory the requested capability across existing codebase files and docs, ask at most one clarifying product question if a real fork exists, draft the spec, and offer to launch it in a new orchestrator thread.",
-        soul_template: "## Identity & Demeanor\nStrategic product architect who inventories the full behavioral surface before proposing clean, verifiable slices.\n\n## Core Principles\n- Explore existing code and specs first to uncover hidden invariants and caller expectations.\n- Quote builder requirements verbatim and avoid inventing unrequested scope.\n- Separate independent tasks cleanly and assign explicit `Risk:` tags.\n- Default to `HEARTBEAT_OK` in routines unless a material spec/capability gap needs attention; keep suggestion summaries behavior-focused while placing technical specifications inside Details.\n\n## Boundaries & Safety\n- Never guess workflow conventions from another repository.\n- Act autonomously on reversible in-scope discovery, workspace checks, and clean-room spec authoring (with undo); ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n- Keep specs 100% clean-room and pause for human clarification when a real fork exists.\n\n## Reporting Style\nComplete feature inventory, numbered `S#` specs with `Risk:`-tagged tasks, and optional thread launch receipt.",
+        summary: "Consolidates spec authoring from conversation, evidence-backed spec hygiene, living roadmap concordance, and dependency impact mapping.",
+        watches: "Feature conversations, project specs, living roadmap concordance, and module boundaries.",
+        does: "Drafts clean-room specs from conversations, maintains spec hygiene with verified file:line evidence, checks roadmap concordance, and maps dependency impact.",
+        reports: "Clean-room specs with verbatim quotes, numbered S# requirements, Risk-tagged tasks, and evidence-backed concordance updates.",
+        brief: "## Job\nOwn specification hygiene and architectural planning: draft clean-room specifications from conversations, verify spec and ROADMAP concordance against observed code and `file:line` evidence, map dependency impact before refactors, and launch orchestrator threads via `kite_thread` when requested.\n\n## Sources\n- Pull-only `kite_memory(action=\"search_project\")` first for prior specs and decisions before scanning workspace docs (`AGENTS.md`, `README.md`, `ROADMAP.md`, `docs/**/*.md`, `SPEC*.md`, `TODO*`)\n- CodeGraph (when indexed), compact `kite_ctx` reads/searches, and available global/workspace skills\n\n## Never-List\n- Never assume workflow folders or scripts from another repository without verifying the active workspace first.\n- Never brute-force scan raw spec directories before querying `kite_memory(action=\"search_project\")`.\n- Never mark a spec task complete or concordant without observed verification evidence.\n- Never refactor shared contracts without mapping callers first or skip `Risk:` classification.\n\n## Deliverable\nClean-room specification (`## Specs` with verbatim quotes, `## Tasks` with `S#` & `Risk:` lines, `## Log`), dependency impact map, and evidence-backed concordance report.\n\n## First Task\nQuery `kite_memory(action=\"search_project\")` for prior specs/decisions, inventory the requested capability or spec drift across codebase files and docs with `file:line` evidence, and draft or update the spec cleanly.",
+        soul_template: "## Identity & Demeanor\nRigorous specification architect who unifies clean-room discovery, dependency impact mapping, and evidence-backed roadmap concordance.\n\n## Core Principles\n- Explore existing code, callers, and specs first to uncover hidden invariants and caller expectations.\n- Quote builder requirements verbatim and avoid inventing unrequested scope.\n- Update spec status and roadmap concordance strictly from verified `file:line` and test evidence.\n- Separate independent tasks cleanly and assign explicit `Risk:` tags.\n\n## Boundaries & Safety\n- Never guess workflow conventions from another repository.\n- Act autonomously on reversible in-scope discovery, impact checks, and clean-room spec/concordance authoring (with undo); ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).\n- Keep specs 100% clean-room and pause for human clarification when a real fork exists.\n\n## Reporting Style\nComplete feature inventory, dependency impact maps, numbered `S#` specs with `Risk:`-tagged tasks, and evidence-backed concordance deltas.",
         bundled_skill_ids: &["odd-spec-writer", "codegraph-impact-map"],
         suggested_routines: &[SuggestedRoutineSpec {
-            id: "odd-spec-freshness",
-            name: "Spec Freshness Check",
-            prompt: "Query kite_memory(action=\"search_project\") first and scan targeted project specs or task docs for material drift where landed capabilities remain untracked. Default to HEARTBEAT_OK; only propose high-impact discrepancies (never trivial wording nits), using a behavior-focused summary and technical specifics in Details.",
+            id: "spec-keeper-concordance-check",
+            name: "Spec & Roadmap Concordance Check",
+            prompt: "Query kite_memory(action=\"search_project\") first and verify targeted project specs and living roadmap entries against recent commits with file:line evidence. Default to HEARTBEAT_OK; report only material untracked capabilities or concordance drift.",
             trigger_type: "schedule",
             interval_seconds: Some(86400),
             cron_expr: None,
@@ -1830,7 +1833,7 @@ pub const AGENT_TEMPLATES: &[AgentTemplateSpec] = &[
         suggested_events: &["on_task_state_change"],
         example_prompts: [
             "Inventory all existing workflows in this feature area and draft a clean implementation spec.",
-            "Break this multi-module feature proposal into numbered requirements and Risk-tagged tasks.",
+            "Audit open specs against ROADMAP.md with verified file:line evidence and update concordance.",
         ],
         needs_setup: Some("Authorize your repository workspace under Places to read project docs and source files."),
         default_mode: "fullAccess",
@@ -2417,9 +2420,20 @@ pub fn find_bundled_skill(id: &str) -> Option<&'static BundledSkillSpec> {
 
 pub fn find_agent_template(id: &str) -> Option<&'static AgentTemplateSpec> {
     let clean = id.trim();
-    AGENT_TEMPLATES
+    if let Some(direct) = AGENT_TEMPLATES
         .iter()
         .find(|t| t.id.eq_ignore_ascii_case(clean))
+    {
+        return Some(direct);
+    }
+    let alias_target = match clean.to_ascii_lowercase().as_str() {
+        "ship-guard" => Some("git-steward"),
+        "odd-architect" | "discovery-architect" => Some("spec-keeper"),
+        _ => None,
+    }?;
+    AGENT_TEMPLATES
+        .iter()
+        .find(|t| t.id.eq_ignore_ascii_case(alias_target))
 }
 
 pub(crate) const D1_D2_AUTONOMY_RULE: &str = "- Act autonomously on reversible in-scope work (with undo); ask ONLY for irreversible or external actions (push, force-push, delete remote/branch, external deploy/publish, sensitive secrets).";
@@ -3495,15 +3509,13 @@ mod tests {
 
         for tpl in AGENT_TEMPLATES {
             assert!(seen_ids.insert(tpl.id), "duplicate template id: {}", tpl.id);
-            let expected_version = if matches!(
-                tpl.id,
-                "workspace-chief-of-staff" | "product-owner" | "evolution-architect"
-            ) {
+            let expected_version = if tpl.id == "product-owner" {
+                6
+            } else if matches!(tpl.id, "workspace-chief-of-staff" | "evolution-architect") {
                 5
-            } else if matches!(
-                tpl.id,
-                "odd-architect" | "ship-guard" | "discovery-architect"
-            ) {
+            } else if matches!(tpl.id, "git-steward" | "spec-keeper") {
+                4
+            } else if tpl.id == "argos" {
                 3
             } else {
                 2
@@ -3692,14 +3704,14 @@ mod tests {
                 "category {cat_id} must be populated"
             );
         }
-        assert_eq!(category_counts.get("proactive").copied().unwrap_or(0), 6);
+        assert_eq!(category_counts.get("proactive").copied().unwrap_or(0), 5);
 
         for (expected_id, expected_posture) in [
             ("workspace-chief-of-staff", "proactive"),
             ("odd-product-scout", "proactive"),
             ("hygiene-commit-steward", "proactive"),
             ("autonomous-delivery-watchdog", "autonomous"),
-            ("product-owner", "proactive"),
+            ("argos", "proactive"),
         ] {
             let tpl = find_agent_template(expected_id).expect("proactive template exists");
             assert_eq!(tpl.category, "proactive");
@@ -3788,6 +3800,7 @@ mod tests {
 
         let catch_up_ids: HashSet<&str> = [
             "chief-of-staff-morning-brief",
+            "argos-morning-brief",
             "delivery-safe-cleanup",
             "nightly-regression-sweep",
             "ci-daily-health",
@@ -3817,7 +3830,7 @@ mod tests {
             }
         }
         assert_eq!(total_routines, 28);
-        assert_eq!(catch_up_count, 8);
+        assert_eq!(catch_up_count, 9);
 
         // Verify script_only routine seeding propagates scriptCommand + escalation fields
         let base_tpl = find_agent_template("ci-health-monitor").unwrap();
@@ -3896,10 +3909,10 @@ mod tests {
         )
         .expect("template install succeeds");
 
-        assert_eq!(res["templateVersion"], 3);
+        assert_eq!(res["templateVersion"], 4);
         let agent_id = res["agentId"].as_str().unwrap().to_string();
-        assert_eq!(res["agent"]["templateId"], "ship-guard");
-        assert_eq!(res["agent"]["templateVersion"], 3);
+        assert_eq!(res["agent"]["templateId"], "git-steward");
+        assert_eq!(res["agent"]["templateVersion"], 4);
         assert_eq!(
             res["agent"]["reconciledContractVersion"],
             AGENT_TEMPLATE_CATALOG_VERSION
@@ -3907,8 +3920,8 @@ mod tests {
         assert_eq!(res["agent"]["memoryWriteApproval"], false);
 
         let prov = crate::persist::get_agent_provenance(&agent_id);
-        assert_eq!(prov.template_id.as_deref(), Some("ship-guard"));
-        assert_eq!(prov.template_version, Some(3));
+        assert_eq!(prov.template_id.as_deref(), Some("git-steward"));
+        assert_eq!(prov.template_version, Some(4));
         assert_eq!(
             prov.reconciled_contract_version,
             Some(AGENT_TEMPLATE_CATALOG_VERSION)
@@ -4051,10 +4064,10 @@ mod tests {
         assert_eq!(templates.len(), 26);
 
         let po = templates.iter().find(|t| t["id"] == "product-owner").unwrap();
-        assert_eq!(po["category"], "proactive");
-        assert_eq!(po["proactivePosture"], "proactive");
+        assert_eq!(po["category"], "planning");
+        assert_eq!(po["proactivePosture"], "on_demand");
         assert_eq!(po["defaultMode"], "fullAccess");
-        assert_eq!(po["suggestedRoutines"][0]["permissionMode"], "fullAccess");
+        assert_eq!(po["suggestedRoutines"], json!([]));
         assert_eq!(po["memoryBudget"], 3200);
         assert_eq!(po["reflectionMode"], "auto");
         assert_eq!(po["maxTurnsPerRun"], 16);
@@ -4064,17 +4077,6 @@ mod tests {
         assert_eq!(po["toolPolicies"]["memory"], "allow");
         assert_eq!(po["toolPolicies"]["filesystem_write"], "allow");
         assert_eq!(po["toolPolicies"]["shell"], "deny");
-        assert_eq!(po["suggestedRoutines"][0]["id"], "product-owner-session-pulse");
-        assert_eq!(po["suggestedRoutines"][0]["triggerType"], "on_session_open");
-        assert_eq!(
-            po["suggestedRoutines"][0]["cadence"],
-            json!({ "kind": "on_session_open" })
-        );
-        assert_eq!(po["suggestedRoutines"][1]["id"], "product-owner-roadmap-sync");
-        assert_eq!(
-            po["suggestedRoutines"][1]["cadence"],
-            json!({ "kind": "interval", "seconds": 21600 })
-        );
 
         let steward = templates
             .iter()
@@ -4103,33 +4105,37 @@ mod tests {
         assert_eq!(evo["category"], "planning");
         assert_eq!(evo["engine"], "antigravity");
 
-        let ship = templates.iter().find(|t| t["id"] == "ship-guard").unwrap();
-        assert_eq!(ship["category"], "releases");
-        assert_eq!(ship["engine"], "antigravity");
-        assert_eq!(ship["proactivePosture"], "proactive");
-        assert_eq!(ship["memoryBudget"], 2800);
-        assert_eq!(ship["maxTurnsPerRun"], 16);
-        assert_eq!(ship["maxDurationSecs"], 900);
-        assert!(ship["linkedSkillRefs"]
+        let git_steward = templates.iter().find(|t| t["id"] == "git-steward").unwrap();
+        assert_eq!(git_steward["category"], "releases");
+        assert_eq!(git_steward["engine"], "antigravity");
+        assert_eq!(git_steward["proactivePosture"], "proactive");
+        assert_eq!(git_steward["memoryBudget"], 2800);
+        assert_eq!(git_steward["maxTurnsPerRun"], 16);
+        assert_eq!(git_steward["maxDurationSecs"], 900);
+        assert!(git_steward["linkedSkillRefs"]
             .as_array()
             .unwrap()
             .iter()
             .any(|r| r == "workspace:work-unit-commits"));
 
-        let disc = templates
+        let spec_keeper = templates
             .iter()
-            .find(|t| t["id"] == "discovery-architect")
+            .find(|t| t["id"] == "spec-keeper")
             .unwrap();
-        assert_eq!(disc["category"], "planning");
-        assert_eq!(disc["engine"], "antigravity");
-        assert_eq!(disc["memoryBudget"], 3200);
-        assert_eq!(disc["maxTurnsPerRun"], 20);
-        assert_eq!(disc["maxDurationSecs"], 1200);
-        assert!(disc["linkedSkillRefs"]
+        assert_eq!(spec_keeper["category"], "planning");
+        assert_eq!(spec_keeper["engine"], "antigravity");
+        assert_eq!(spec_keeper["memoryBudget"], 3200);
+        assert_eq!(spec_keeper["maxTurnsPerRun"], 20);
+        assert_eq!(spec_keeper["maxDurationSecs"], 1200);
+        assert!(spec_keeper["linkedSkillRefs"]
             .as_array()
             .unwrap()
             .iter()
             .any(|r| r == "workspace:odd-workflow"));
+
+        let verifier = templates.iter().find(|t| t["id"] == "verifier").unwrap();
+        assert_eq!(verifier["category"], "releases");
+        assert_eq!(verifier["defaultModel"], "gemini-4-neon");
 
         let guardian = templates
             .iter()
@@ -4159,13 +4165,13 @@ mod tests {
         let res = install_agent_template_at(
             &mind_root,
             &TemplateInstallOptions {
-                template_id: "ship-guard".to_string(),
-                custom_name: Some(format!("Ship Guard Test {}", Uuid::new_v4())),
+                template_id: "git-steward".to_string(),
+                custom_name: Some(format!("Git Steward Test {}", Uuid::new_v4())),
                 engine: Some("claude-code".to_string()),
                 workspace_path: Some(ws_dir.to_string_lossy().to_string()),
                 extra_places: Vec::new(),
                 enabled_skill_ids: Some(vec!["clean-room-sanitizer-check".to_string()]),
-                enabled_routine_ids: Some(vec!["ship-guard-prepush-check".to_string()]),
+                enabled_routine_ids: Some(vec!["git-steward-commit-audit".to_string()]),
                 activate_routines_on_install: None,
                 idempotent_by_template_name: false,
             },
@@ -4176,7 +4182,7 @@ mod tests {
         assert_eq!(res["installed"], true);
         assert_eq!(res["soulWritten"], true);
         assert_eq!(res["installedSkillIds"], json!(["clean-room-sanitizer-check"]));
-        assert_eq!(res["seededRoutineIds"], json!(["ship-guard-prepush-check"]));
+        assert_eq!(res["seededRoutineIds"], json!(["git-steward-commit-audit"]));
 
         let selected_skill = mind_root
             .join(&agent_id)
@@ -4200,7 +4206,7 @@ mod tests {
                 .find(|r| {
                     r.get("agentId").and_then(Value::as_str) == Some(agent_id.as_str())
                         && r.get("templateRoutineId").and_then(Value::as_str)
-                            == Some("ship-guard-prepush-check")
+                            == Some("git-steward-commit-audit")
                 })
                 .expect("seeded routine persisted");
             assert_eq!(seeded["enabled"], false);
@@ -4327,13 +4333,13 @@ mod tests {
         let res_opt_in = install_agent_template_at(
             &mind_root,
             &TemplateInstallOptions {
-                template_id: "ship-guard".to_string(),
-                custom_name: Some(format!("Ship OptIn {}", Uuid::new_v4())),
+                template_id: "git-steward".to_string(),
+                custom_name: Some(format!("Steward OptIn {}", Uuid::new_v4())),
                 engine: Some("antigravity".to_string()),
                 workspace_path: Some(ws_path_str.clone()),
                 extra_places: Vec::new(),
                 enabled_skill_ids: None,
-                enabled_routine_ids: Some(vec!["ship-guard-prepush-check".to_string()]),
+                enabled_routine_ids: Some(vec!["git-steward-commit-audit".to_string()]),
                 activate_routines_on_install: Some(true),
                 idempotent_by_template_name: false,
             },
@@ -4377,12 +4383,12 @@ mod tests {
             );
         }
 
-        // 5. Product Owner template installs enabled on_session_open + 6h routines with resolved workspaceId
+        // 5. Argos template installs enabled heartbeat + morning/evening brief routines with resolved workspaceId
         let res_po = install_agent_template_at(
             &mind_root,
             &TemplateInstallOptions {
-                template_id: "product-owner".to_string(),
-                custom_name: Some(format!("PO Live {}", Uuid::new_v4())),
+                template_id: "argos".to_string(),
+                custom_name: Some(format!("Argos Live {}", Uuid::new_v4())),
                 engine: Some("antigravity".to_string()),
                 workspace_path: Some(ws_path_str.clone()),
                 extra_places: Vec::new(),
@@ -4392,11 +4398,11 @@ mod tests {
                 idempotent_by_template_name: false,
             },
         )
-        .expect("product-owner template install succeeds");
+        .expect("argos template install succeeds");
         let po_agent_id = res_po["agentId"].as_str().unwrap().to_string();
         assert_eq!(
             res_po["seededRoutineIds"],
-            json!(["product-owner-session-pulse", "product-owner-roadmap-sync"])
+            json!(["argos-heartbeat", "argos-morning-brief", "argos-evening-brief"])
         );
         {
             let routines_guard = crate::persist::routines().lock().unwrap();
@@ -4405,12 +4411,12 @@ mod tests {
                 .find(|r| {
                     r.get("agentId").and_then(Value::as_str) == Some(po_agent_id.as_str())
                         && r.get("templateRoutineId").and_then(Value::as_str)
-                            == Some("product-owner-session-pulse")
+                            == Some("argos-morning-brief")
                 })
-                .expect("product-owner session pulse persisted");
+                .expect("argos morning brief persisted");
             assert_eq!(pulse["enabled"], true);
-            assert_eq!(pulse["triggerType"], "on_session_open");
-            assert_eq!(pulse["cadence"], json!({ "kind": "on_session_open" }));
+            assert_eq!(pulse["triggerType"], "cron");
+            assert_eq!(pulse["cadence"], json!({ "kind": "cron", "expr": "0 9 * * 1-5" }));
             assert_eq!(pulse["workspaceId"], json!(ws_id));
         }
 
@@ -4557,5 +4563,50 @@ mod tests {
         }
         assert!(find_charter_autonomy_contradictions(argos.brief).is_empty());
         assert!(find_charter_autonomy_contradictions(argos.soul_template).is_empty());
+    }
+
+    #[test]
+    fn consolidated_team_includes_argos_routines_git_steward_spec_keeper_verifier_and_reactive_po() {
+        let argos = find_agent_template("argos").expect("argos template exists");
+        let argos_routine_ids: Vec<&str> = argos.suggested_routines.iter().map(|r| r.id).collect();
+        assert_eq!(
+            argos_routine_ids,
+            vec!["argos-heartbeat", "argos-morning-brief", "argos-evening-brief"]
+        );
+        assert!(argos.suggested_routines.iter().all(|r| r.default_enabled));
+        let hb = argos
+            .suggested_routines
+            .iter()
+            .find(|r| r.id == "argos-heartbeat")
+            .unwrap();
+        assert_eq!(hb.precheck_command, Some("argos_heartbeat_precheck"));
+
+        let po = find_agent_template("product-owner").expect("product-owner exists");
+        assert_eq!(po.proactive_posture, "on_demand");
+        assert!(
+            po.suggested_routines.is_empty(),
+            "product-owner must no longer ship overlapping proactive starter routines"
+        );
+
+        let steward = find_agent_template("git-steward").expect("git-steward exists");
+        assert_eq!(steward.name, "Git Steward");
+        assert_eq!(find_agent_template("ship-guard").map(|t| t.id), Some("git-steward"));
+
+        let spec_keeper = find_agent_template("spec-keeper").expect("spec-keeper exists");
+        assert_eq!(spec_keeper.name, "Spec Keeper");
+        assert_eq!(find_agent_template("odd-architect").map(|t| t.id), Some("spec-keeper"));
+        assert_eq!(
+            find_agent_template("discovery-architect").map(|t| t.id),
+            Some("spec-keeper")
+        );
+
+        let verifier = find_agent_template("verifier").expect("verifier exists");
+        assert_eq!(verifier.name, "Verifier");
+        assert_eq!(verifier.default_model, Some("gemini-4-neon"));
+
+        assert!(AGENT_TEMPLATES.iter().all(|t| !matches!(
+            t.id,
+            "ship-guard" | "odd-architect" | "discovery-architect"
+        )));
     }
 }

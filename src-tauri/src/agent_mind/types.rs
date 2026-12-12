@@ -12,6 +12,8 @@ pub const SKILL_DESCRIPTION_LIMIT: usize = 256;
 pub const SKILL_INDEX_DESC_MAX_CHARS: usize = 80;
 pub const MAX_INLINE_SKILL_CHARS: usize = 1_500;
 pub const MAX_SKILLS: usize = 200;
+pub const MANDATES_PROMPT_MAX_CHARS: usize = 1_200;
+pub const REMINDERS_PROMPT_MAX_CHARS: usize = 900;
 pub const PROMPT_CACHE_BOUNDARY: &str = "<!-- KITE_PROMPT_CACHE_BOUNDARY -->";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +37,10 @@ pub struct PromptFootprint {
     pub guardrails_chars: usize,
     pub project_memory_chars: usize,
     pub indexed_project_records: usize,
+    #[serde(default)]
+    pub mandates_chars: usize,
+    #[serde(default)]
+    pub reminders_chars: usize,
     pub skill_count: usize,
     pub inlined_skill_count: usize,
     pub volatile_findings: usize,

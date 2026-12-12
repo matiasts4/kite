@@ -35,7 +35,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const AGENT_CONTRACT_VERSION: u32 = 6;
+pub const AGENT_CONTRACT_VERSION: u32 = 7;
 pub const APP_STATE_RECONCILED_CONTRACT_KEY: &str = "last_reconciled_contract_version";
 pub const APP_STATE_RECONCILED_APP_VERSION_KEY: &str = "last_reconciled_app_version";
 
@@ -531,6 +531,582 @@ fn inspect_charter_autonomy_contradictions(
     }
 }
 
+fn is_archived_merged_agent_dir(dir: &Path) -> bool {
+    dir.join(".archived.json").is_file()
+}
+
+fn normalize_routine_match_title(raw: &str) -> String {
+    raw.replace(['\u{2014}', '\u{2013}'], "-")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+fn is_overlapping_legacy_routine(r: &Value) -> bool {
+    let tpl_rid = r
+        .get("templateRoutineId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if matches!(
+        tpl_rid.to_ascii_lowercase().as_str(),
+        "product-owner-session-pulse" | "product-owner-roadmap-sync" | "argos-daily-pulse"
+    ) {
+        return true;
+    }
+    let name = r.get("name").and_then(Value::as_str).unwrap_or("");
+    matches!(
+        normalize_routine_match_title(name).as_str(),
+        "discovery spec & gap pulse"
+            | "campaign charter & slice scout"
+            | "session open roadmap & focus pulse"
+            | "roadmap, spec & task concordance sync"
+            | "ship guard - proactive look-around"
+            | "argos coordination pulse"
+    )
+}
+
+fn merge_unique_lines_into_file(
+    dst_path: &Path,
+    src_path: &Path,
+    section_heading: &str,
+) -> Result<bool, String> {
+    let Ok(src_raw) = fs::read_to_string(src_path) else {
+        return Ok(false);
+    };
+    if src_raw.trim().is_empty() {
+        return Ok(false);
+    }
+    let dst_raw = fs::read_to_string(dst_path).unwrap_or_default();
+    if dst_raw.trim().is_empty() {
+        if let Some(parent) = dst_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("Failed creating agent dir: {e}"))?;
+        }
+        fs::write(dst_path, &src_raw)
+            .map_err(|e| format!("Failed writing {}: {e}", dst_path.display()))?;
+        return Ok(true);
+    }
+
+    let mut existing: HashSet<String> = dst_raw
+        .lines()
+        .map(|l| l.trim().to_ascii_lowercase())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let mut additions: Vec<String> = Vec::new();
+    for line in src_raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let key = trimmed.to_ascii_lowercase();
+        if existing.insert(key) {
+            additions.push(trimmed.to_string());
+        }
+    }
+    if additions.is_empty() {
+        return Ok(false);
+    }
+
+    let mut next = dst_raw.trim_end().to_string();
+    next.push_str("\n\n");
+    next.push_str(section_heading);
+    next.push('\n');
+    next.push_str(&additions.join("\n"));
+    next.push('\n');
+    fs::write(dst_path, next)
+        .map_err(|e| format!("Failed updating {}: {e}", dst_path.display()))?;
+    Ok(true)
+}
+
+fn merge_agent_mind_into_primary(
+    mind_root: &Path,
+    primary_id: &str,
+    secondary_id: &str,
+    secondary_name: &str,
+) -> Result<(), String> {
+    let primary_dir = mind_root.join(primary_id);
+    let secondary_dir = mind_root.join(secondary_id);
+    fs::create_dir_all(&primary_dir)
+        .map_err(|e| format!("Failed creating Spec Keeper directory: {e}"))?;
+
+    let mem_heading = format!("## Merged Memory from {secondary_name}");
+    let mem_md_changed = merge_unique_lines_into_file(
+        &primary_dir.join("MEMORY.md"),
+        &secondary_dir.join("MEMORY.md"),
+        &mem_heading,
+    )?;
+    let mem_txt_changed = merge_unique_lines_into_file(
+        &primary_dir.join("memory.txt"),
+        &secondary_dir.join("memory.txt"),
+        &mem_heading,
+    )?;
+    if mem_md_changed || mem_txt_changed {
+        let _ = crate::agent_mind::home::sync_memory_files_at(mind_root, primary_id);
+    }
+
+    let soul_heading = format!("## Merged Notes from {secondary_name}");
+    let _ = merge_unique_lines_into_file(
+        &primary_dir.join("SOUL.md"),
+        &secondary_dir.join("SOUL.md"),
+        &soul_heading,
+    )?;
+
+    if secondary_dir.is_dir() {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let marker = json!({
+            "mergedInto": primary_id,
+            "archivedAtUnixMs": now_ms,
+        });
+        let _ = fs::write(
+            secondary_dir.join(".archived.json"),
+            serde_json::to_string_pretty(&marker).unwrap_or_else(|_| "{}".to_string()),
+        );
+    }
+    Ok(())
+}
+
+fn agent_matches_legacy_role(agent: &AgentProfile, role_id: &str, legacy_names: &[&str]) -> bool {
+    let prov = get_agent_provenance(&agent.id);
+    if prov
+        .template_id
+        .as_deref()
+        .is_some_and(|id| id.eq_ignore_ascii_case(role_id))
+    {
+        return true;
+    }
+    if prov.template_id.is_none() {
+        return legacy_names
+            .iter()
+            .any(|n| agent.name.trim().eq_ignore_ascii_case(n));
+    }
+    false
+}
+
+fn reconcile_s6_team_and_routines_at(
+    app_data_dir: &Path,
+    mind_root: &Path,
+    opts: &ReconcileOptions,
+    target_agent_id: Option<&str>,
+    report: &mut ReconcileReport,
+) -> Result<(), String> {
+    let snapshot: Vec<AgentProfile> = {
+        let guard = crate::persist::agents()
+            .lock()
+            .map_err(|e| format!("Failed to lock agents store: {e}"))?;
+        guard.clone()
+    };
+
+    // 1) Migrate ship-guard -> git-steward (preserving memory, SOUL, and threads)
+    for agent in &snapshot {
+        if target_agent_id.is_some_and(|tid| tid != agent.id) {
+            continue;
+        }
+        if !agent_matches_legacy_role(agent, "ship-guard", &["Ship Guard"]) {
+            continue;
+        }
+        let rename_to_steward = agent.name.trim().eq_ignore_ascii_case("Ship Guard");
+        report.actions.push(ReconcileActionItem {
+            agent_id: agent.id.clone(),
+            agent_name: agent.name.clone(),
+            lane: "auto_applied".to_string(),
+            target_kind: "config".to_string(),
+            target_id: "templateMigration".to_string(),
+            summary: "Migrated Ship Guard -> Git Steward (memory, SOUL, and threads preserved)"
+                .to_string(),
+        });
+        report.auto_applied_count += 1;
+        if !opts.dry_run {
+            ensure_pre_reconcile_backup(app_data_dir, mind_root, opts, &mut report.backup_path)?;
+            let mut prov = get_agent_provenance(&agent.id);
+            prov.template_id = Some("git-steward".to_string());
+            if let Some(tpl) = find_agent_template("git-steward") {
+                prov.template_version = Some(tpl.version);
+            }
+            set_agent_provenance(&agent.id, &prov)?;
+            if rename_to_steward {
+                {
+                    let mut list = crate::persist::agents()
+                        .lock()
+                        .map_err(|e| format!("Failed to lock agents store: {e}"))?;
+                    if let Some(rec) = list.iter_mut().find(|a| a.id == agent.id) {
+                        rec.name = "Git Steward".to_string();
+                    }
+                }
+                crate::persist::persist();
+            }
+        }
+    }
+
+    // 2) Merge odd-architect + discovery-architect -> spec-keeper
+    let spec_candidates: Vec<AgentProfile> = snapshot
+        .iter()
+        .filter(|a| {
+            agent_matches_legacy_role(a, "spec-keeper", &["Spec Keeper"])
+                || agent_matches_legacy_role(a, "discovery-architect", &["Discovery Architect"])
+                || agent_matches_legacy_role(a, "odd-architect", &["ODD Architect"])
+        })
+        .cloned()
+        .collect();
+
+    if spec_candidates.len() == 1 {
+        let single = &spec_candidates[0];
+        if target_agent_id.is_none_or(|tid| tid == single.id) {
+            let prov = get_agent_provenance(&single.id);
+            if prov.template_id.as_deref() != Some("spec-keeper") {
+                let rename_to_keeper = single.name.trim().eq_ignore_ascii_case("Discovery Architect")
+                    || single.name.trim().eq_ignore_ascii_case("ODD Architect");
+                report.actions.push(ReconcileActionItem {
+                    agent_id: single.id.clone(),
+                    agent_name: single.name.clone(),
+                    lane: "auto_applied".to_string(),
+                    target_kind: "config".to_string(),
+                    target_id: "templateMigration".to_string(),
+                    summary: format!(
+                        "Migrated `{}` -> Spec Keeper (memory, SOUL, and threads preserved)",
+                        single.name
+                    ),
+                });
+                report.auto_applied_count += 1;
+                if !opts.dry_run {
+                    ensure_pre_reconcile_backup(
+                        app_data_dir,
+                        mind_root,
+                        opts,
+                        &mut report.backup_path,
+                    )?;
+                    let mut next_prov = prov;
+                    next_prov.template_id = Some("spec-keeper".to_string());
+                    if let Some(tpl) = find_agent_template("spec-keeper") {
+                        next_prov.template_version = Some(tpl.version);
+                    }
+                    set_agent_provenance(&single.id, &next_prov)?;
+                    if rename_to_keeper {
+                        {
+                            let mut list = crate::persist::agents()
+                                .lock()
+                                .map_err(|e| format!("Failed to lock agents store: {e}"))?;
+                            if let Some(rec) = list.iter_mut().find(|a| a.id == single.id) {
+                                rec.name = "Spec Keeper".to_string();
+                            }
+                        }
+                        crate::persist::persist();
+                    }
+                }
+            }
+        }
+    } else if spec_candidates.len() > 1 && target_agent_id.is_none() {
+        let primary = spec_candidates
+            .iter()
+            .find(|a| agent_matches_legacy_role(a, "spec-keeper", &["Spec Keeper"]))
+            .or_else(|| {
+                spec_candidates.iter().find(|a| {
+                    agent_matches_legacy_role(a, "discovery-architect", &["Discovery Architect"])
+                })
+            })
+            .unwrap_or(&spec_candidates[0])
+            .clone();
+
+        let primary_prov = get_agent_provenance(&primary.id);
+        let rename_primary = primary.name.trim().eq_ignore_ascii_case("Discovery Architect")
+            || primary.name.trim().eq_ignore_ascii_case("ODD Architect");
+        if primary_prov.template_id.as_deref() != Some("spec-keeper") || rename_primary {
+            report.actions.push(ReconcileActionItem {
+                agent_id: primary.id.clone(),
+                agent_name: primary.name.clone(),
+                lane: "auto_applied".to_string(),
+                target_kind: "config".to_string(),
+                target_id: "templateMigration".to_string(),
+                summary: "Consolidated primary architect profile -> Spec Keeper".to_string(),
+            });
+            report.auto_applied_count += 1;
+            if !opts.dry_run {
+                ensure_pre_reconcile_backup(
+                    app_data_dir,
+                    mind_root,
+                    opts,
+                    &mut report.backup_path,
+                )?;
+                let mut next_prov = primary_prov;
+                next_prov.template_id = Some("spec-keeper".to_string());
+                if let Some(tpl) = find_agent_template("spec-keeper") {
+                    next_prov.template_version = Some(tpl.version);
+                }
+                set_agent_provenance(&primary.id, &next_prov)?;
+                if rename_primary {
+                    let mut list = crate::persist::agents()
+                        .lock()
+                        .map_err(|e| format!("Failed to lock agents store: {e}"))?;
+                    if let Some(rec) = list.iter_mut().find(|a| a.id == primary.id) {
+                        rec.name = "Spec Keeper".to_string();
+                    }
+                }
+            }
+        }
+
+        for secondary in &spec_candidates {
+            if secondary.id == primary.id {
+                continue;
+            }
+            report.actions.push(ReconcileActionItem {
+                agent_id: secondary.id.clone(),
+                agent_name: secondary.name.clone(),
+                lane: "auto_applied".to_string(),
+                target_kind: "config".to_string(),
+                target_id: "templateMerge".to_string(),
+                summary: format!(
+                    "Merged `{}` into Spec Keeper (memory, SOUL, and threads preserved; duplicate archived)",
+                    secondary.name
+                ),
+            });
+            report.auto_applied_count += 1;
+            if !opts.dry_run {
+                ensure_pre_reconcile_backup(
+                    app_data_dir,
+                    mind_root,
+                    opts,
+                    &mut report.backup_path,
+                )?;
+                merge_agent_mind_into_primary(
+                    mind_root,
+                    &primary.id,
+                    &secondary.id,
+                    &secondary.name,
+                )?;
+                {
+                    let mut tlist = crate::persist::threads()
+                        .lock()
+                        .map_err(|e| format!("Failed to lock threads store: {e}"))?;
+                    for thread in tlist.iter_mut() {
+                        let Some(obj) = thread.as_object_mut() else {
+                            continue;
+                        };
+                        if obj.get("profileId").and_then(Value::as_str) == Some(secondary.id.as_str())
+                        {
+                            obj.insert("profileId".to_string(), json!(primary.id));
+                        }
+                        if obj.get("agentId").and_then(Value::as_str) == Some(secondary.id.as_str())
+                        {
+                            obj.insert("agentId".to_string(), json!(primary.id));
+                        }
+                    }
+                }
+                {
+                    let mut rlist = crate::persist::routines()
+                        .lock()
+                        .map_err(|e| format!("Failed to lock routines store: {e}"))?;
+                    for r in rlist.iter_mut() {
+                        let Some(obj) = r.as_object_mut() else {
+                            continue;
+                        };
+                        if obj.get("agentId").and_then(Value::as_str) == Some(secondary.id.as_str())
+                        {
+                            if !is_overlapping_legacy_routine(&Value::Object(obj.clone())) {
+                                obj.insert("agentId".to_string(), json!(primary.id));
+                            } else {
+                                obj.insert("enabled".to_string(), json!(false));
+                                obj.insert("nextRunAtUnixMs".to_string(), Value::Null);
+                            }
+                        }
+                    }
+                }
+                {
+                    let mut alist = crate::persist::agents()
+                        .lock()
+                        .map_err(|e| format!("Failed to lock agents store: {e}"))?;
+                    alist.retain(|a| a.id != secondary.id);
+                }
+                crate::persist::persist();
+            }
+        }
+    }
+
+    // 3) Convert Product Owner -> reactive specialist (on_demand)
+    for agent in &snapshot {
+        if target_agent_id.is_some_and(|tid| tid != agent.id) {
+            continue;
+        }
+        if !agent_matches_legacy_role(agent, "product-owner", &["Product Owner"]) {
+            continue;
+        }
+        if agent.effective_proactive_posture() != "on_demand" {
+            report.actions.push(ReconcileActionItem {
+                agent_id: agent.id.clone(),
+                agent_name: agent.name.clone(),
+                lane: "auto_applied".to_string(),
+                target_kind: "config".to_string(),
+                target_id: "proactivePosture".to_string(),
+                summary: "Converted Product Owner to reactive specialist (on_demand)".to_string(),
+            });
+            report.auto_applied_count += 1;
+            if !opts.dry_run {
+                ensure_pre_reconcile_backup(
+                    app_data_dir,
+                    mind_root,
+                    opts,
+                    &mut report.backup_path,
+                )?;
+                {
+                    let mut list = crate::persist::agents()
+                        .lock()
+                        .map_err(|e| format!("Failed to lock agents store: {e}"))?;
+                    if let Some(rec) = list.iter_mut().find(|a| a.id == agent.id) {
+                        rec.proactive_posture = Some("on_demand".to_string());
+                    }
+                }
+                crate::persist::persist();
+            }
+        }
+    }
+
+    // 4) Disable (DO NOT DELETE) overlapping legacy routines
+    let routines_to_disable: Vec<(String, String, String)> = {
+        let guard = crate::persist::routines()
+            .lock()
+            .map_err(|e| format!("Failed to lock routines store: {e}"))?;
+        guard
+            .iter()
+            .filter_map(|r| {
+                let aid = r.get("agentId").and_then(Value::as_str).unwrap_or("");
+                if target_agent_id.is_some_and(|tid| tid != aid) {
+                    return None;
+                }
+                if r.get("enabled").and_then(Value::as_bool) == Some(false) {
+                    return None;
+                }
+                if !is_overlapping_legacy_routine(r) {
+                    return None;
+                }
+                let rid = r.get("id").and_then(Value::as_str)?.to_string();
+                let rname = r
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Legacy Routine")
+                    .to_string();
+                Some((rid, rname, aid.to_string()))
+            })
+            .collect()
+    };
+    if !routines_to_disable.is_empty() {
+        for (rid, rname, aid) in &routines_to_disable {
+            report.actions.push(ReconcileActionItem {
+                agent_id: aid.clone(),
+                agent_name: rname.clone(),
+                lane: "auto_applied".to_string(),
+                target_kind: "routine".to_string(),
+                target_id: rid.clone(),
+                summary: format!(
+                    "Disabled overlapping legacy routine `{rname}` (preserved for manual re-enable)"
+                ),
+            });
+            report.auto_applied_count += 1;
+        }
+        if !opts.dry_run {
+            ensure_pre_reconcile_backup(app_data_dir, mind_root, opts, &mut report.backup_path)?;
+            {
+                let mut guard = crate::persist::routines()
+                    .lock()
+                    .map_err(|e| format!("Failed to lock routines store: {e}"))?;
+                for (rid, _, _) in &routines_to_disable {
+                    if let Some(obj) = guard
+                        .iter_mut()
+                        .find(|r| r.get("id").and_then(Value::as_str) == Some(rid.as_str()))
+                        .and_then(Value::as_object_mut)
+                    {
+                        obj.insert("enabled".to_string(), json!(false));
+                        obj.insert("nextRunAtUnixMs".to_string(), Value::Null);
+                        obj.insert(
+                            "disabledReason".to_string(),
+                            json!("consolidated_into_argos_s6"),
+                        );
+                    }
+                }
+            }
+            crate::persist::persist();
+        }
+    }
+
+    // 5) Seed Argos consolidated routines (heartbeat + morning/evening briefs) if absent
+    if target_agent_id.is_none_or(|tid| tid == crate::agents::ARGOS_PRIMARY_AGENT_ID) {
+        if let Some(argos_tpl) = find_agent_template("argos") {
+            let argos_agent = {
+                let guard = crate::persist::agents()
+                    .lock()
+                    .map_err(|e| format!("Failed to lock agents store: {e}"))?;
+                guard
+                    .iter()
+                    .find(|a| a.id == crate::agents::ARGOS_PRIMARY_AGENT_ID)
+                    .cloned()
+            };
+            if let Some(argos_profile) = argos_agent {
+                let existing_argos_routines: Vec<Value> = {
+                    let guard = crate::persist::routines()
+                        .lock()
+                        .map_err(|e| format!("Failed to lock routines store: {e}"))?;
+                    guard
+                        .iter()
+                        .filter(|r| {
+                            r.get("agentId").and_then(Value::as_str)
+                                == Some(crate::agents::ARGOS_PRIMARY_AGENT_ID)
+                        })
+                        .cloned()
+                        .collect()
+                };
+                let missing_ids: Vec<String> = argos_tpl
+                    .suggested_routines
+                    .iter()
+                    .filter(|spec| {
+                        !existing_argos_routines.iter().any(|r| {
+                            r.get("templateRoutineId")
+                                .and_then(Value::as_str)
+                                .is_some_and(|id| id.eq_ignore_ascii_case(spec.id))
+                                || r.get("name")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|n| n.eq_ignore_ascii_case(spec.name))
+                        })
+                    })
+                    .map(|spec| spec.id.to_string())
+                    .collect();
+
+                if !missing_ids.is_empty() {
+                    for sid in &missing_ids {
+                        report.actions.push(ReconcileActionItem {
+                            agent_id: crate::agents::ARGOS_PRIMARY_AGENT_ID.to_string(),
+                            agent_name: argos_profile.name.clone(),
+                            lane: "auto_applied".to_string(),
+                            target_kind: "routine".to_string(),
+                            target_id: sid.clone(),
+                            summary: format!("Seeded consolidated Argos routine `{sid}`"),
+                        });
+                        report.auto_applied_count += 1;
+                    }
+                    if !opts.dry_run {
+                        ensure_pre_reconcile_backup(
+                            app_data_dir,
+                            mind_root,
+                            opts,
+                            &mut report.backup_path,
+                        )?;
+                        let default_ws = resolve_agent_default_workspace_id(None, &argos_profile);
+                        let _ = crate::agent_templates::seed_template_routines(
+                            crate::agents::ARGOS_PRIMARY_AGENT_ID,
+                            default_ws.as_deref(),
+                            argos_tpl,
+                            &missing_ids,
+                            Some(true),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
 pub fn reconcile_agents_at(
     app_data_dir: &Path,
     mind_root: &Path,
@@ -550,16 +1126,6 @@ pub fn reconcile_agents_at(
         let _ = crate::agents::ensure_argos_primary_agent_at(mind_root);
     }
 
-    let agents_snapshot: Vec<AgentProfile> = {
-        let guard = crate::persist::agents()
-            .lock()
-            .map_err(|e| format!("Failed to lock agents store: {e}"))?;
-        guard.clone()
-    };
-
-    let active_agent_ids: HashSet<String> =
-        agents_snapshot.iter().map(|a| a.id.clone()).collect();
-
     let mut report = ReconcileReport {
         contract_version: AGENT_CONTRACT_VERSION,
         app_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -574,6 +1140,24 @@ pub fn reconcile_agents_at(
         actions: Vec::new(),
         doctor_findings: Vec::new(),
     };
+
+    reconcile_s6_team_and_routines_at(
+        app_data_dir,
+        mind_root,
+        &opts,
+        target_agent_id.as_deref(),
+        &mut report,
+    )?;
+
+    let agents_snapshot: Vec<AgentProfile> = {
+        let guard = crate::persist::agents()
+            .lock()
+            .map_err(|e| format!("Failed to lock agents store: {e}"))?;
+        guard.clone()
+    };
+
+    let active_agent_ids: HashSet<String> =
+        agents_snapshot.iter().map(|a| a.id.clone()).collect();
 
     for mut agent in agents_snapshot {
         if let Some(ref filter_id) = target_agent_id {
@@ -2137,6 +2721,7 @@ pub fn reconcile_agents_at(
                 } else if !name.starts_with('_')
                     && !name.starts_with('.')
                     && !active_agent_ids.contains(&name)
+                    && !is_archived_merged_agent_dir(&path)
                 {
                     report.orphans_found += 1;
                     report.doctor_findings.push(DoctorFinding {
@@ -2858,8 +3443,38 @@ mod tests {
         let custom_soul = "# Soul & Operating Posture\n\nMy custom Product Owner persona.\n";
         fs::write(agent_dir.join("SOUL.md"), custom_soul).unwrap();
 
-        // 4) Legacy template routine missing missedRunPolicy and with legacy :::suggestion prompt
+        // 4) Legacy template routine missing missedRunPolicy and with legacy :::suggestion prompt + legacy PO overlapping routine
+        let cos_id = Uuid::new_v4().to_string();
+        {
+            let mut alist = agents().lock().unwrap();
+            alist.push(AgentProfile {
+                id: cos_id.clone(),
+                name: "Workspace Chief of Staff".to_string(),
+                engine: "antigravity".to_string(),
+                purpose: "Chief".to_string(),
+                brief: find_agent_template("workspace-chief-of-staff").unwrap().brief.to_string(),
+                avatar: None,
+                created_at_unix_ms: 1_700_000_000_001,
+                pinned: false,
+                order: 11,
+                memory_budget: Some(3200),
+                reflection_mode: Some("auto".to_string()),
+                allow_agent_scheduling: Some(true),
+                allow_agent_messaging: Some(true),
+                default_mode: Some("fullAccess".to_string()),
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec![ws_name.clone()],
+                disabled_plugin_ids: vec![],
+                proactive_posture: Some("proactive".to_string()),
+            });
+        }
+        let cos_dir = mind_root.join(&cos_id);
+        fs::create_dir_all(&cos_dir).unwrap();
+
         let po_routine_id = Uuid::new_v4().to_string();
+        let cos_routine_id = Uuid::new_v4().to_string();
         let orphan_routine_id = Uuid::new_v4().to_string();
         let missing_agent_id = Uuid::new_v4().to_string();
         {
@@ -2874,6 +3489,19 @@ mod tests {
                 "triggerType": "on_session_open",
                 "routineMode": "look_around",
                 "author": "template",
+                "enabled": true
+            }));
+            rlist.push(json!({
+                "id": cos_routine_id,
+                "agentId": cos_id,
+                "templateRoutineId": "chief-of-staff-look-around",
+                "name": "Workspace Pulse & Blocker Scout",
+                "prompt": "Old prompt with :::suggestion legacy syntax",
+                "cadence": { "kind": "interval", "seconds": 3600 },
+                "triggerType": "schedule",
+                "routineMode": "look_around",
+                "author": "template",
+                "workspaceId": ws_id,
                 "enabled": true
             }));
             rlist.push(json!({
@@ -3032,9 +3660,10 @@ mod tests {
 
         // 6) Customized SOUL.md, locked skill, routine prompt diff, and Doctor config fixes staged
         let pending = list_pending_writes_at(&mind_root, &po_id, Some("pending")).unwrap();
+        let cos_pending = list_pending_writes_at(&mind_root, &cos_id, Some("pending")).unwrap();
         assert!(pending.iter().any(|p| p.target_kind == "soul" && p.origin == "template_upgrade"));
         assert!(pending.iter().any(|p| p.target_kind == "skill" && p.target_id == "odd-spec-writer" && p.origin == "template_upgrade"));
-        assert!(pending.iter().any(|p| p.target_kind == "routine" && p.target_id == po_routine_id && p.origin == "template_upgrade"));
+        assert!(cos_pending.iter().any(|p| p.target_kind == "routine" && p.target_id == cos_routine_id && p.origin == "template_upgrade"));
         assert!(pending.iter().any(|p| p.target_kind == "config" && p.target_id == "knowledgePacks" && p.origin == "agent_doctor"));
         assert_eq!(post_cfg.tool_policies.get("filesystem_write").map(String::as_str), Some("allow"));
         assert_eq!(post_cfg.tool_policies.get("shell").map(String::as_str), Some("deny"));
@@ -3047,14 +3676,16 @@ mod tests {
         assert!(compiled_agents.contains("kite_skill"));
         let updated_prov = get_agent_provenance(&po_id);
         assert_eq!(updated_prov.template_id.as_deref(), Some("product-owner"));
-        assert_eq!(updated_prov.template_version, Some(5));
+        assert_eq!(updated_prov.template_version, Some(6));
         assert_eq!(updated_prov.reconciled_contract_version, Some(AGENT_CONTRACT_VERSION));
 
-        // 8) Routine missedRunPolicy backfilled
+        // 8) Overlapping PO routine disabled (not deleted), active Chief of Staff routine backfilled
         {
             let rlist = routines().lock().unwrap();
             let po_r = rlist.iter().find(|r| r["id"] == po_routine_id).unwrap();
-            assert_eq!(po_r["missedRunPolicy"], json!("skip"));
+            assert_eq!(po_r["enabled"], json!(false));
+            let cos_r = rlist.iter().find(|r| r["id"] == cos_routine_id).unwrap();
+            assert_eq!(cos_r["missedRunPolicy"], json!("skip"));
             assert!(!rlist.iter().any(|r| r["id"] == orphan_routine_id));
         }
 
@@ -3129,8 +3760,8 @@ mod tests {
         );
 
         cleanup_test_state(
-            &[po_id],
-            &[po_routine_id, orphan_routine_id],
+            &[po_id, cos_id],
+            &[po_routine_id, cos_routine_id, orphan_routine_id],
             Some(&ws_id),
             &[&base],
         );
@@ -3606,7 +4237,7 @@ mod tests {
 
     #[test]
     fn agent_contract_v5_and_tool_prune_doctor_rules_dry_run_and_apply() {
-        assert_eq!(AGENT_CONTRACT_VERSION, 6);
+        assert_eq!(AGENT_CONTRACT_VERSION, 7);
 
         let temp_root = std::env::temp_dir().join(format!("kite-doctor-s9-{}", Uuid::new_v4()));
         let ws_root = temp_root.join("repo");
@@ -3751,7 +4382,7 @@ mod tests {
 
     #[test]
     fn autonomy_mode_contradiction_doctor_flags_fx_clamp_and_readonly_commit_routine() {
-        assert_eq!(AGENT_CONTRACT_VERSION, 6);
+        assert_eq!(AGENT_CONTRACT_VERSION, 7);
 
         let suffix = Uuid::new_v4().simple().to_string();
         let temp_root = std::env::temp_dir().join(format!("kite-doctor-autonomy-{suffix}"));
@@ -4217,6 +4848,310 @@ mod tests {
         assert_eq!(fs::read_to_string(argos_dir.join("MEMORY.md")).unwrap(), custom_mem);
 
         *agents().lock().unwrap() = prev_agents;
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn reconcile_s6_migrates_ship_guard_merges_architects_updates_po_disables_legacy_routines_and_seeds_argos() {
+        let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        crate::persist::initial_state();
+        assert_eq!(AGENT_CONTRACT_VERSION, 7);
+
+        let suffix = Uuid::new_v4().simple().to_string();
+        let temp_root = std::env::temp_dir().join(format!("kite-reconcile-s6-{suffix}"));
+        let app_data_dir = temp_root.join("appdata");
+        let mind_root = app_data_dir.join("agents");
+        fs::create_dir_all(&mind_root).unwrap();
+
+        let prev_agents = agents().lock().unwrap().clone();
+        let prev_routines = routines().lock().unwrap().clone();
+        let prev_threads = crate::persist::threads().lock().unwrap().clone();
+
+        let ship_id = Uuid::new_v4().to_string();
+        let disc_id = Uuid::new_v4().to_string();
+        let odd_id = Uuid::new_v4().to_string();
+        let po_id = Uuid::new_v4().to_string();
+
+        {
+            let mut alist = agents().lock().unwrap();
+            alist.retain(|a| !crate::agents::is_argos_primary_agent_id(&a.id));
+            alist.push(AgentProfile {
+                id: ship_id.clone(),
+                name: "Ship Guard".to_string(),
+                engine: "antigravity".to_string(),
+                purpose: "Legacy Ship Guard".to_string(),
+                brief: "Legacy Ship Guard".to_string(),
+                avatar: None,
+                created_at_unix_ms: 100,
+                pinned: false,
+                order: 2,
+                memory_budget: Some(2800),
+                reflection_mode: Some("ask".to_string()),
+                allow_agent_scheduling: Some(true),
+                allow_agent_messaging: Some(true),
+                default_mode: Some("fullAccess".to_string()),
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec![],
+                disabled_plugin_ids: vec![],
+                proactive_posture: Some("proactive".to_string()),
+            });
+            alist.push(AgentProfile {
+                id: disc_id.clone(),
+                name: "Discovery Architect".to_string(),
+                engine: "antigravity".to_string(),
+                purpose: "Legacy Discovery".to_string(),
+                brief: "Legacy Discovery".to_string(),
+                avatar: None,
+                created_at_unix_ms: 101,
+                pinned: false,
+                order: 3,
+                memory_budget: Some(3200),
+                reflection_mode: Some("ask".to_string()),
+                allow_agent_scheduling: Some(true),
+                allow_agent_messaging: Some(true),
+                default_mode: Some("fullAccess".to_string()),
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec![],
+                disabled_plugin_ids: vec![],
+                proactive_posture: Some("on_demand".to_string()),
+            });
+            alist.push(AgentProfile {
+                id: odd_id.clone(),
+                name: "ODD Architect".to_string(),
+                engine: "antigravity".to_string(),
+                purpose: "Legacy ODD".to_string(),
+                brief: "Legacy ODD".to_string(),
+                avatar: None,
+                created_at_unix_ms: 102,
+                pinned: false,
+                order: 4,
+                memory_budget: Some(2800),
+                reflection_mode: Some("ask".to_string()),
+                allow_agent_scheduling: Some(true),
+                allow_agent_messaging: Some(true),
+                default_mode: Some("fullAccess".to_string()),
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec![],
+                disabled_plugin_ids: vec![],
+                proactive_posture: Some("on_demand".to_string()),
+            });
+            alist.push(AgentProfile {
+                id: po_id.clone(),
+                name: "Product Owner".to_string(),
+                engine: "antigravity".to_string(),
+                purpose: "Legacy PO".to_string(),
+                brief: "Legacy PO".to_string(),
+                avatar: None,
+                created_at_unix_ms: 103,
+                pinned: false,
+                order: 5,
+                memory_budget: Some(3200),
+                reflection_mode: Some("auto".to_string()),
+                allow_agent_scheduling: Some(true),
+                allow_agent_messaging: Some(true),
+                default_mode: Some("fullAccess".to_string()),
+                default_plan: None,
+                default_model: None,
+                default_provider_options: vec![],
+                place_display_names: vec![],
+                disabled_plugin_ids: vec![],
+                proactive_posture: Some("proactive".to_string()),
+            });
+        }
+        set_agent_provenance(
+            &ship_id,
+            &AgentProvenance {
+                template_id: Some("ship-guard".to_string()),
+                template_version: Some(3),
+                reconciled_contract_version: Some(6),
+            },
+        )
+        .unwrap();
+        set_agent_provenance(
+            &disc_id,
+            &AgentProvenance {
+                template_id: Some("discovery-architect".to_string()),
+                template_version: Some(3),
+                reconciled_contract_version: Some(6),
+            },
+        )
+        .unwrap();
+        set_agent_provenance(
+            &odd_id,
+            &AgentProvenance {
+                template_id: Some("odd-architect".to_string()),
+                template_version: Some(3),
+                reconciled_contract_version: Some(6),
+            },
+        )
+        .unwrap();
+        set_agent_provenance(
+            &po_id,
+            &AgentProvenance {
+                template_id: Some("product-owner".to_string()),
+                template_version: Some(5),
+                reconciled_contract_version: Some(6),
+            },
+        )
+        .unwrap();
+
+        for (aid, soul, mem) in [
+            (
+                &ship_id,
+                "# Soul & Operating Posture\n\nCustom Ship Guard soul rule.\n",
+                "# Memory\n- Ship Guard custom memory line.\n",
+            ),
+            (
+                &disc_id,
+                "# Soul & Operating Posture\n\nCustom Discovery soul preference.\n",
+                "# Memory\n- Discovery custom memory line.\n",
+            ),
+            (
+                &odd_id,
+                "# Soul & Operating Posture\n\nCustom ODD boundary note.\n",
+                "# Memory\n- ODD unique memory line.\n",
+            ),
+            (
+                &po_id,
+                "# Soul & Operating Posture\n\nCustom PO judgement note.\n",
+                "# Memory\n- PO custom memory line.\n",
+            ),
+        ] {
+            let dir = mind_root.join(aid);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("SOUL.md"), soul).unwrap();
+            fs::write(dir.join("MEMORY.md"), mem).unwrap();
+            fs::write(dir.join("memory.txt"), mem).unwrap();
+        }
+
+        let odd_thread_id = format!("t-odd-{suffix}");
+        crate::persist::threads().lock().unwrap().push(json!({
+            "id": odd_thread_id,
+            "profileId": odd_id,
+            "title": "Legacy ODD thread"
+        }));
+
+        let legacy_routine_ids = [
+            format!("rt-disc-{suffix}"),
+            format!("rt-camp-{suffix}"),
+            format!("rt-po-open-{suffix}"),
+            format!("rt-po-sync-{suffix}"),
+            format!("rt-ship-look-{suffix}"),
+        ];
+        {
+            let mut rlist = routines().lock().unwrap();
+            rlist.retain(|r| r.get("agentId").and_then(Value::as_str) != Some(crate::agents::ARGOS_PRIMARY_AGENT_ID));
+            for (rid, aid, name) in [
+                (&legacy_routine_ids[0], &disc_id, "Discovery Spec & Gap Pulse"),
+                (&legacy_routine_ids[1], &disc_id, "Campaign Charter & Slice Scout"),
+                (&legacy_routine_ids[2], &po_id, "Session Open Roadmap & Focus Pulse"),
+                (&legacy_routine_ids[3], &po_id, "Roadmap, Spec & Task Concordance Sync"),
+                (&legacy_routine_ids[4], &ship_id, "Ship Guard — Proactive Look-Around"),
+            ] {
+                rlist.push(json!({
+                    "id": rid,
+                    "agentId": aid,
+                    "name": name,
+                    "prompt": "Legacy prompt",
+                    "cadence": { "kind": "interval", "seconds": 3600 },
+                    "enabled": true
+                }));
+            }
+        }
+
+        let report = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: None,
+                cleanup_orphans: true,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .expect("S6 reconcile succeeds");
+        assert!(report.auto_applied_count >= 1);
+
+        // 1) Ship Guard -> Git Steward preserving memory & SOUL
+        let alist = agents().lock().unwrap().clone();
+        let steward = alist.iter().find(|a| a.id == ship_id).expect("git steward kept id");
+        assert_eq!(steward.name, "Git Steward");
+        assert_eq!(get_agent_provenance(&ship_id).template_id.as_deref(), Some("git-steward"));
+        assert!(fs::read_to_string(mind_root.join(&ship_id).join("SOUL.md")).unwrap().contains("Custom Ship Guard soul rule."));
+        assert!(fs::read_to_string(mind_root.join(&ship_id).join("MEMORY.md")).unwrap().contains("Ship Guard custom memory line."));
+
+        // 2) Discovery + ODD -> Spec Keeper preserving ALL unique memory/SOUL lines & keeping threads intact & archiving duplicate without deleting memory
+        let spec_keeper = alist.iter().find(|a| a.id == disc_id).expect("spec keeper primary kept");
+        assert_eq!(spec_keeper.name, "Spec Keeper");
+        assert_eq!(get_agent_provenance(&disc_id).template_id.as_deref(), Some("spec-keeper"));
+        assert!(alist.iter().all(|a| a.id != odd_id), "merged duplicate removed from active roster");
+        let merged_mem = fs::read_to_string(mind_root.join(&disc_id).join("MEMORY.md")).unwrap();
+        assert!(merged_mem.contains("Discovery custom memory line."));
+        assert!(merged_mem.contains("ODD unique memory line."));
+        let merged_soul = fs::read_to_string(mind_root.join(&disc_id).join("SOUL.md")).unwrap();
+        assert!(merged_soul.contains("Custom Discovery soul preference."));
+        assert!(merged_soul.contains("Custom ODD boundary note."));
+        assert!(mind_root.join(&odd_id).join("MEMORY.md").is_file(), "archived duplicate memory must NOT be deleted even with cleanup_orphans=true");
+        let odd_thread = crate::persist::threads()
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == odd_thread_id)
+            .cloned()
+            .expect("legacy ODD thread preserved");
+        assert_eq!(odd_thread["profileId"], json!(disc_id));
+
+        // 3) Product Owner -> reactive/on_demand specialist preserving memory & SOUL
+        let po = alist.iter().find(|a| a.id == po_id).expect("PO kept");
+        assert_eq!(po.effective_proactive_posture(), "on_demand");
+        assert!(fs::read_to_string(mind_root.join(&po_id).join("SOUL.md")).unwrap().contains("Custom PO judgement note."));
+        assert!(fs::read_to_string(mind_root.join(&po_id).join("MEMORY.md")).unwrap().contains("PO custom memory line."));
+
+        // 4) Overlapping legacy routines DISABLED (not deleted!)
+        let rlist = routines().lock().unwrap().clone();
+        for rid in &legacy_routine_ids {
+            let rec = rlist.iter().find(|r| r["id"] == *rid).expect("legacy routine must NOT be deleted");
+            assert_eq!(rec["enabled"], json!(false), "legacy routine {rid} must be disabled");
+        }
+
+        // 5) Argos consolidated routines seeded
+        let argos_tpl_rids: Vec<String> = rlist
+            .iter()
+            .filter(|r| r["agentId"] == crate::agents::ARGOS_PRIMARY_AGENT_ID)
+            .filter_map(|r| r["templateRoutineId"].as_str().map(str::to_string))
+            .collect();
+        for expected in ["argos-heartbeat", "argos-morning-brief", "argos-evening-brief"] {
+            assert!(argos_tpl_rids.iter().any(|id| id == expected), "missing Argos routine {expected}");
+        }
+
+        // 6) Idempotent re-run does not duplicate Argos routines or re-apply migrations
+        let rerun = reconcile_agents_at(
+            &app_data_dir,
+            &mind_root,
+            ReconcileOptions {
+                dry_run: false,
+                agent_id: None,
+                cleanup_orphans: false,
+                fix_doctor_issues: true,
+                create_backup: false,
+            },
+        )
+        .expect("S6 idempotent rerun succeeds");
+        assert_eq!(rerun.auto_applied_count, 0);
+
+        *agents().lock().unwrap() = prev_agents;
+        *routines().lock().unwrap() = prev_routines;
+        *crate::persist::threads().lock().unwrap() = prev_threads;
+        for aid in [&ship_id, &disc_id, &odd_id, &po_id] {
+            let _ = set_agent_provenance(aid, &AgentProvenance::default());
+        }
         let _ = fs::remove_dir_all(&temp_root);
     }
 }

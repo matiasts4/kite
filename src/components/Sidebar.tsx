@@ -197,7 +197,9 @@ const SidebarInner: React.FC<
   selectedWorkspaceId,
   onSelectWorkspace,
   selectedAgentId,
+  selectedAgentThreadId = null,
   onSelectAgent,
+  onSelectAgentThread,
   selectedThreadId,
   onSelectThread,
   onNewAgent,
@@ -612,6 +614,15 @@ const SidebarInner: React.FC<
               title: string;
               status: string;
               threadId?: string | null;
+              attention?: string | null;
+              unread?: boolean;
+              pendingApproval?: boolean;
+              pendingUserInput?: boolean;
+              routineId?: string | null;
+              provider?: string | null;
+              createdAtUnixMs?: number | null;
+              updatedAtUnixMs?: number | null;
+              latestActivity?: string | null;
               worktree?: string | null;
             }>;
             atUnixMs?: number | null;
@@ -1504,6 +1515,11 @@ const SidebarInner: React.FC<
                           agents={agents}
                           createdAgents={createdAgents}
                           selectedAgentId={selectedAgentId}
+                          selectedAgentThreadId={
+                            effectiveThreadSurface === 'agent' && !routinesOpen && !marketplaceOpen
+                              ? selectedAgentThreadId
+                              : null
+                          }
                           isAgentSurfaceActive={
                             effectiveThreadSurface === 'agent' &&
                             !routinesOpen &&
@@ -1514,6 +1530,7 @@ const SidebarInner: React.FC<
                             activeAgentNav !== 'hub'
                           }
                           onSelectAgent={onSelectAgent}
+                          onSelectAgentThread={onSelectAgentThread}
                           onNewAgent={openNewAgent}
                           onNewAgentChat={onNewAgentChat}
                           onTogglePinAgent={onTogglePinAgent}

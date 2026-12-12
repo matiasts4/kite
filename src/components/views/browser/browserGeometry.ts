@@ -102,8 +102,15 @@ function readSafeChromeInsets(): { safeTop: number; safeLeft: number } {
     titlebar ? Math.ceil(titlebar.getBoundingClientRect().bottom) : TITLEBAR_MIN_TOP
   );
 
-  const sidebar = document.querySelector<HTMLElement>('.sidebar');
-  const sidebarRect = sidebar ? sidebar.getBoundingClientRect() : null;
+  const isDockFullscreen = document.querySelector('.app-browser-sidebar--fullscreen') !== null;
+  const sidebar = isDockFullscreen ? null : document.querySelector<HTMLElement>('.sidebar');
+  let sidebarVisible = false;
+  if (sidebar) {
+    const style = window.getComputedStyle(sidebar);
+    sidebarVisible =
+      style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
+  }
+  const sidebarRect = sidebarVisible && sidebar ? sidebar.getBoundingClientRect() : null;
   const safeLeft =
     sidebarRect !== null && sidebarRect.width > 0 && sidebarRect.right > 0
       ? Math.ceil(sidebarRect.right)

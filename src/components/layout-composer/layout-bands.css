@@ -1,0 +1,594 @@
+/* ==========================================================================
+   Kite Code — Live Band Surfaces (Board, Mission, Zen, Threads, Plans, IDE)
+   100% semantic design tokens, zero hardcoded hex colors.
+   ========================================================================== */
+
+/* --- 1. Agent Board Top Band (`board`) --- */
+.lsc-board {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: color-mix(in srgb, var(--sidebar-fill, var(--pane)) 94%, var(--bg));
+  padding: 8px 12px 10px;
+  gap: 8px;
+}
+
+.lsc-board__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex: 0 0 auto;
+  min-height: var(--vl-control-md, 32px);
+}
+
+.lsc-board__identity,
+.lsc-board__actions,
+.lsc-board__ws-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.lsc-board__emblem {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm, 26px);
+  border-radius: var(--vl-radius-sm, 6px);
+  background: var(--accent-tint, color-mix(in srgb, var(--accent) 16%, transparent));
+  color: var(--accent);
+}
+
+.lsc-board__title {
+  font-size: var(--text-body, 13px);
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.lsc-board__columns {
+  flex: 1 1 0%;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.lsc-board[data-columns='3'] .lsc-board__columns {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.lsc-board__col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--block-stroke);
+  border-radius: var(--card-radius, 12px);
+  background: color-mix(in srgb, var(--pane) 76%, transparent);
+  overflow: hidden;
+}
+
+.lsc-board__col-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--separator);
+  flex: 0 0 auto;
+}
+
+.lsc-board__col-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.lsc-board__col--danger .lsc-board__col-dot {
+  background: var(--warning, var(--danger));
+}
+
+.lsc-board__col--accent .lsc-board__col-dot {
+  background: var(--accent);
+}
+
+.lsc-board__col--ok .lsc-board__col-dot {
+  background: var(--success);
+}
+
+.lsc-board__col-title {
+  font-size: var(--text-caption, 11.5px);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.lsc-board__col-count {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  background: var(--chip-fill);
+  color: var(--text-secondary);
+  font-size: var(--text-micro, 10.5px);
+  font-variant-numeric: tabular-nums;
+}
+
+.lsc-board__col-list {
+  flex: 1 1 0%;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+}
+
+.lsc-board__empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 14px 8px;
+  font-size: var(--text-caption, 11.5px);
+  color: var(--text-faint);
+}
+
+.lsc-board__card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border: 1px solid var(--block-stroke);
+  border-left-width: 3px;
+  border-radius: var(--control-radius, 8px);
+  background: var(--pane);
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.lsc-board__card--danger {
+  border-left-color: var(--warning, var(--danger));
+}
+
+.lsc-board__card--accent {
+  border-left-color: var(--accent);
+}
+
+.lsc-board__card--ok {
+  border-left-color: var(--success);
+}
+
+.lsc-board__card--neutral {
+  border-left-color: var(--text-faint);
+}
+
+.lsc-board__card:hover {
+  background: var(--hover-fill);
+}
+
+.lsc-board__card--active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--pane));
+}
+
+.lsc-board__card-top,
+.lsc-board__card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.lsc-board__card-ws {
+  font-size: var(--text-micro, 10.5px);
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lsc-board__card-age {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: var(--text-micro, 10.5px);
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.lsc-board__card-title {
+  font-size: var(--text-row, 12px);
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lsc-board__card-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-micro, 10.5px);
+  color: var(--text-secondary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lsc-board__card-status {
+  font-size: var(--text-micro, 10.5px);
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.lsc-board__ask-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.lsc-micro-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm, 26px);
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid var(--block-stroke);
+  background: transparent;
+  cursor: pointer;
+}
+
+.lsc-micro-btn--ok {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 45%, var(--block-stroke));
+}
+
+.lsc-micro-btn--danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--block-stroke));
+}
+
+/* --- 2. Mission Control Header & Distributed Array (`mission`) --- */
+.lsc-mission-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--shell-seam, var(--separator));
+  background: color-mix(in srgb, var(--pane) 92%, var(--bg));
+  font-family: var(--font-mono);
+}
+
+.lsc-mission-head__clock-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.lsc-mission-head__eyebrow {
+  font-size: var(--text-micro, 10px);
+  letter-spacing: 0.1em;
+  color: var(--text-faint);
+}
+
+.lsc-mission-head__clock {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.lsc-mission-head__divider {
+  width: 1px;
+  height: 36px;
+  background: var(--separator);
+  flex: 0 0 auto;
+}
+
+.lsc-mission-head__brand {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.lsc-mission-head__title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lsc-mission-head__icon {
+  color: var(--accent);
+}
+
+.lsc-mission-head__title {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--text-primary);
+}
+
+.lsc-mission-head__live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  background: var(--accent-tint, color-mix(in srgb, var(--accent) 16%, transparent));
+  color: var(--accent);
+  font-size: var(--text-micro, 10px);
+  font-weight: 700;
+}
+
+.lsc-mission-head__live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.lsc-mission-head__sub {
+  font-size: var(--text-micro, 10.5px);
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
+}
+
+.lsc-mission-head__stats {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.lsc-mission-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  padding: 4px 10px;
+  border: 1px solid var(--block-stroke);
+  border-radius: var(--vl-radius-sm, 6px);
+  background: color-mix(in srgb, var(--surface, var(--pane)) 85%, transparent);
+  min-width: 72px;
+}
+
+.lsc-mission-stat--danger {
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--block-stroke));
+  background: var(--danger-tint, color-mix(in srgb, var(--danger) 14%, transparent));
+}
+
+.lsc-mission-stat--accent .lsc-mission-stat__value {
+  color: var(--accent);
+}
+
+.lsc-mission-stat--danger .lsc-mission-stat__value {
+  color: var(--danger);
+}
+
+.lsc-mission-stat--ok .lsc-mission-stat__value {
+  color: var(--success);
+}
+
+.lsc-mission-stat__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-micro, 9.5px);
+  letter-spacing: 0.08em;
+  color: var(--text-faint);
+}
+
+.lsc-mission-stat__value {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.lsc-mission-array {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 6px 12px 10px;
+  gap: 6px;
+  background: color-mix(in srgb, var(--sidebar-fill, var(--pane)) 94%, var(--bg));
+  font-family: var(--font-mono);
+}
+
+.lsc-mission-array__rail {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--text-micro, 10.5px);
+  letter-spacing: 0.06em;
+  flex: 0 0 auto;
+}
+
+.lsc-mission-array__label {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.lsc-mission-array__meta {
+  color: var(--text-faint);
+}
+
+.lsc-mission-array__grid {
+  flex: 1 1 0%;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.lsc-mission-array--compact .lsc-mission-array__grid {
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+}
+
+.lsc-mission-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  text-align: left;
+  border: 1px solid var(--block-stroke);
+  border-radius: var(--vl-radius-sm, 6px);
+  background: var(--pane);
+  cursor: pointer;
+  min-width: 0;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.lsc-mission-tile:hover {
+  border-color: var(--accent);
+  background: var(--hover-fill);
+}
+
+.lsc-mission-tile--needs-you {
+  border-color: color-mix(in srgb, var(--danger) 65%, var(--block-stroke));
+  background: color-mix(in srgb, var(--danger) 10%, var(--pane));
+}
+
+.lsc-mission-tile--working {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--block-stroke));
+}
+
+.lsc-mission-tile--done {
+  border-color: color-mix(in srgb, var(--success) 50%, var(--block-stroke));
+}
+
+.lsc-mission-tile__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.lsc-mission-tile__agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-micro, 10px);
+  font-weight: 700;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lsc-mission-tile__idx {
+  font-size: var(--text-micro, 10px);
+  color: var(--text-faint);
+}
+
+.lsc-mission-tile__context {
+  font-size: var(--text-caption, 11px);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lsc-mission-tile__status {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
+}
+
+.lsc-mission-tile--needs-you .lsc-mission-tile__status {
+  color: var(--danger);
+}
+
+.lsc-mission-tile--working .lsc-mission-tile__status {
+  color: var(--accent);
+}
+
+.lsc-mission-tile--done .lsc-mission-tile__status {
+  color: var(--success);
+}
+
+.lsc-mission-tile__bar {
+  height: 3px;
+  width: 100%;
+  border-radius: 9999px;
+  background: var(--chip-fill);
+  overflow: hidden;
+  margin-top: auto;
+}
+
+.lsc-mission-tile__bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 9999px;
+  background: var(--text-faint);
+}
+
+.lsc-mission-tile--needs-you .lsc-mission-tile__bar-fill {
+  background: var(--danger);
+}
+
+.lsc-mission-tile--working .lsc-mission-tile__bar-fill {
+  background: var(--accent);
+  animation: lsc-pulse-bar 1.8s ease-in-out infinite;
+}
+
+.lsc-mission-tile--done .lsc-mission-tile__bar-fill {
+  background: var(--success);
+}
+
+.lsc-mission-tile__bar-fill--full {
+  width: 100%;
+}
+
+.lsc-mission-tile__bar-fill--mid {
+  width: 52%;
+}
+
+.lsc-mission-tile__bar-fill--low {
+  width: 16%;
+}
+
+@keyframes lsc-pulse-bar {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lsc-mission-tile--working .lsc-mission-tile__bar-fill {
+    animation: none;
+  }
+}
+
+@media (max-width: 1020px) {
+  .lsc-board__ws-chips {
+    display: none;
+  }
+
+  .lsc-mission-array__grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

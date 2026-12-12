@@ -3,11 +3,15 @@ import {
   BOTTOM_DRAWER_VISIBILITIES,
   CANONICAL_DOCK_PANEL_LIST,
   CHAT_COMPOSER_VARIANTS,
+  LAYOUT_BOTTOM_BANDS,
   LAYOUT_REGION_DIRECTIONS,
   LAYOUT_REGION_ROLES,
+  LAYOUT_TOP_BANDS,
+  LAYOUT_WORKSPACE_COMPANIONS,
   QUOTAS_VISUALIZER_VARIANTS,
   READING_MEASURES,
   REGION_VISIBILITIES,
+  SHELL_COMPOSITION_BOUNDS,
   SIDEBAR_MODES,
   SIDEBAR_VARIANTS,
   STAGE_ARRANGEMENTS,
@@ -27,6 +31,7 @@ import {
   type TemplateBottomDrawerConfig,
   type TemplateLayoutProportions,
   type TemplateLayoutRegionsTree,
+  type TemplateShellComposition,
   type TemplateSlotsConfig,
 } from './surfaceSlotTypes';
 
@@ -194,6 +199,7 @@ export interface TemplateLayoutConfig {
   statusBar?: StatusBarMode;
   proportions?: TemplateLayoutProportions;
   recommendedMods?: string[];
+  shellComposition?: TemplateShellComposition;
   regions?: TemplateLayoutRegionsTree;
   defaultDockPanels: string[];
 }
@@ -446,6 +452,31 @@ export const KITE_TEMPLATE_JSON_SCHEMA = {
           maxItems: 8,
           uniqueItems: true,
           items: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{0,62}$' },
+        },
+        shellComposition: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            topBand: { type: 'string', enum: [...LAYOUT_TOP_BANDS] },
+            topBandHeightPx: {
+              type: 'integer',
+              minimum: SHELL_COMPOSITION_BOUNDS.topBandHeightPx.min,
+              maximum: SHELL_COMPOSITION_BOUNDS.topBandHeightPx.max,
+            },
+            bottomBand: { type: 'string', enum: [...LAYOUT_BOTTOM_BANDS] },
+            bottomBandHeightPx: {
+              type: 'integer',
+              minimum: SHELL_COMPOSITION_BOUNDS.bottomBandHeightPx.min,
+              maximum: SHELL_COMPOSITION_BOUNDS.bottomBandHeightPx.max,
+            },
+            workspaceCompanion: { type: 'string', enum: [...LAYOUT_WORKSPACE_COMPANIONS] },
+            companionRatioPct: {
+              type: 'integer',
+              minimum: SHELL_COMPOSITION_BOUNDS.companionRatioPct.min,
+              maximum: SHELL_COMPOSITION_BOUNDS.companionRatioPct.max,
+            },
+            frameWorkspace: { type: 'boolean' },
+          },
         },
         regions: {
           type: 'object',

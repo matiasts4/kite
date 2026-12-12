@@ -2013,6 +2013,7 @@ pub fn apply_known_turn_pipeline(thread_id: &str, run_id: &str, assistant_id: &s
             }
             ProviderTurnEvent::UsageUpdated { usage } => {
                 if let Ok(value) = serde_json::to_value(&usage) {
+                    crate::usage_ledger::capture_live_run_usage(run_id, &value);
                     set_thread_field(thread_id, "usage", value);
                 }
             }

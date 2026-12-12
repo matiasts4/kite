@@ -76,6 +76,12 @@ const BOTTOM_MODE_KEYS: Record<DerivedWireframeGeometry['bottomDrawerVisibility'
 type TranslatorFn = (key: SettingsCustomizationMessageKey, params?: MessageParams) => string;
 
 function getStageLabel(geo: DerivedWireframeGeometry, t: TranslatorFn): string {
+  if (geo.topBand === 'agent-board') return 'Agent Board + Live Workspace';
+  if (geo.topBand === 'mission-header') return 'Mission Feeds + Agent Array';
+  if (geo.topBand === 'zen-bar') return 'Zen Focus + Agent Dots';
+  if (geo.topBand === 'plans-strip') return 'Plans Strip + Live Workspace';
+  if (geo.workspaceCompanion === 'code-editor-top') return 'Code Viewer + Live Workspace';
+  if (geo.workspaceCompanion === 'review-diff-left') return 'Diff Split + Live Thread';
   if (geo.stagePreset === 'agent-board') return t('stageLabelAgentBoard');
   if (geo.stagePreset === 'review-studio') return t('stageLabelReviewStudio');
   if (geo.stageArrangement === 'command-center') return t('stageLabelCommandCenter');
@@ -139,7 +145,9 @@ export const GalleryLayoutPreviewStage: React.FC<GalleryLayoutPreviewStageProps>
   const previewImageSha256 =
     item.previewImageSha256 ?? item.catalogEntry?.previewImageSha256 ?? null;
   const initialPreviewMode: PreviewWorkMode =
-    item.id === 'code-cockpit' && Boolean(previewImages?.code) ? 'code' : 'thread';
+    (item.id === 'workbench' || item.id === 'code-cockpit') && Boolean(previewImages?.code)
+      ? 'code'
+      : 'thread';
 
   const [previewMode, setPreviewMode] = useState<PreviewWorkMode>(initialPreviewMode);
   const [userViewMode, setUserViewMode] = useState<LayoutPreviewViewMode | null>(null);

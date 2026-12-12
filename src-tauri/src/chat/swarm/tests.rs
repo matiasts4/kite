@@ -3335,5 +3335,100 @@ fn swarm_status_surfaces_loop_alert_badge_for_aborted_workers() {
     );
 }
 
+#[test]
+fn swarm_worker_inherits_campaign_id_and_coordinator_agent_access_mode() {
+    let coord_id = format!("swarm-camp-coord-{}", uuid::Uuid::new_v4().simple());
+    let agent_id = format!("swarm-camp-agent-{}", uuid::Uuid::new_v4().simple());
+    let repo_dir = std::env::temp_dir().join(format!(
+        "kite-swarm-camp-inherit-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    let cwd_str = repo_dir.to_string_lossy().to_string();
+
+    {
+        let mut agents = crate::persist::agents().lock().unwrap();
+        agents.push(crate::persist::AgentProfile {
+            id: agent_id.clone(),
+            name: "Evolution Architect".to_string(),
+            engine: "antigravity".to_string(),
+            purpose: "Evolve".to_string(),
+            brief: "Evolve".to_string(),
+            avatar: None,
+            created_at_unix_ms: 1_700_000_000_000,
+            pinned: false,
+            order: 0,
+            memory_budget: None,
+            reflection_mode: None,
+            allow_agent_scheduling: None,
+            allow_agent_messaging: None,
+            default_mode: Some("fullAccess".to_string()),
+            default_plan: Some(false),
+            default_model: Some("gemini-4-neon".to_string()),
+            default_provider_options: vec![json!({ "id": "effort", "value": "high" })],
+            place_display_names: Vec::new(),
+            disabled_plugin_ids: Vec::new(),
+            proactive_posture: None,
+        });
+    }
+
+    {
+        let mut all = threads().lock().unwrap();
+        all.push(json!({
+            "id": coord_id,
+            "profileId": agent_id,
+            "campaignId": "camp-cede9b62",
+            "provider": "antigravity",
+            "model": "gemini-4-neon",
+            "mode": "fullAccess",
+            "modeSource": "inherited",
+            "workspaceId": "ws-camp",
+            "workingDirectory": cwd_str,
+        }));
+    }
+
+    let noop_launcher = |_cid: &str, _prompt: &str| -> Result<(), String> { Ok(()) };
+    let coord_addr = format!("thread:{coord_id}");
+    execute_swarm_action(
+        &SwarmCommand::Add {
+            name: "hunter-1".into(),
+            provider: None,
+            model: None,
+            effort: None,
+            workspace: Some("inherit".into()),
+            channels: Vec::new(),
+            fork: None,
+            role: Some("hunter".into()),
+            override_stack: true,
+            count: None,
+            tasks: Vec::new(),
+            system_role: None,
+            brief: "Implement slice".into(),
+        },
+        &coord_addr,
+        Some(&cwd_str),
+        Some(&noop_launcher),
+    )
+    .unwrap();
+
+    let (state, _) = load_swarm_state(&coord_id, Some(&cwd_str));
+    let worker_cid = state.members[0].child_thread_id.clone().unwrap();
+    let child = {
+        let all = threads().lock().unwrap();
+        all.iter().find(|t| t["id"] == worker_cid).unwrap().clone()
+    };
+    assert_eq!(child["campaignId"].as_str(), Some("camp-cede9b62"));
+    assert_eq!(child["mode"].as_str(), Some("fullAccess"));
+    assert_eq!(child["modeSource"].as_str(), Some("inherited"));
+
+    crate::chat::threads::remove_thread(&worker_cid);
+    crate::chat::threads::remove_thread(&coord_id);
+    crate::persist::agents()
+        .lock()
+        .unwrap()
+        .retain(|a| a.id != agent_id);
+    let _ = std::fs::remove_dir_all(&repo_dir);
+}
+
 
 

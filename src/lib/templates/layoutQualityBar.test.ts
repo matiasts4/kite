@@ -81,49 +81,50 @@ function loadAllLayoutManifests(): LayoutManifestLike[] {
 }
 
 describe('Layout & Mods Quality Bar', () => {
-  it('passes assertDistinctLayoutCatalog for all 9 shipped layouts and enforces >= 3 axis distance between code-cockpit and ide-workbench', () => {
+  it('passes assertDistinctLayoutCatalog for all 7 rebuilt live-workspace layouts and verifies zero workspace-hiding stages', () => {
     const manifests = loadAllLayoutManifests();
-    expect(manifests).toHaveLength(9);
+    expect(manifests).toHaveLength(7);
 
     const { entries, pairs } = assertDistinctLayoutCatalog(manifests);
-    expect(entries.length).toBe(10); // 9 packs + default
+    expect(entries.length).toBe(8); // 7 packs + default
     expect(pairs.length).toBeGreaterThan(0);
 
+    const expectedIds = ['board', 'mission', 'plans', 'review', 'threads', 'workbench', 'zen'];
+    expect(manifests.map((m) => m.id).sort()).toEqual(expectedIds);
+
+    for (const manifest of manifests) {
+      // Every rebuilt layout keeps the live workspace mounted (`stagePreset: 'default'`)
+      expect(manifest.layout?.stagePreset).toBe('default');
+      expect(manifest.layout?.shellComposition).toBeDefined();
+    }
+
     const byId = new Map(manifests.map((m) => [m.id, m]));
-    const cockpitSig = computeLayoutStructuralSignature(byId.get('code-cockpit'));
-    const ideSig = computeLayoutStructuralSignature(byId.get('ide-workbench'));
-    const swarmSig = computeLayoutStructuralSignature(byId.get('swarm-deck'));
+    const boardSig = computeLayoutStructuralSignature(byId.get('board'));
+    const missionSig = computeLayoutStructuralSignature(byId.get('mission'));
+    const workbenchSig = computeLayoutStructuralSignature(byId.get('workbench'));
+    const reviewSig = computeLayoutStructuralSignature(byId.get('review'));
 
-    const cockpitVsIde = computeStructuralDistance(cockpitSig, ideSig);
-    expect(cockpitVsIde.distance).toBeGreaterThanOrEqual(3);
-    expect(cockpitVsIde.differingAxes).toEqual(
-      expect.arrayContaining(['sidebarMode', 'sideDockMode', 'bottomDrawerVisibility'])
-    );
-
-    const cockpitVsSwarm = computeStructuralDistance(cockpitSig, swarmSig);
-    expect(cockpitVsSwarm.distance).toBeGreaterThanOrEqual(2);
-    expect(cockpitVsSwarm.differingAxes).toEqual(
-      expect.arrayContaining(['sidebarMode', 'bottomDrawerVisibility'])
-    );
+    expect(computeStructuralDistance(boardSig, missionSig).distance).toBeGreaterThanOrEqual(2);
+    expect(computeStructuralDistance(workbenchSig, reviewSig).distance).toBeGreaterThanOrEqual(3);
   });
 
   it('rejects a synthetic cosmetic-only theme/color clone in assertDistinctLayoutCatalog', () => {
     const manifests = loadAllLayoutManifests();
-    const agentKanban = manifests.find((m) => m.id === 'agent-kanban');
-    expect(agentKanban).toBeDefined();
+    const board = manifests.find((m) => m.id === 'board');
+    expect(board).toBeDefined();
 
     const cosmeticClone = {
-      ...agentKanban,
-      id: 'agent-kanban-purple',
+      ...board,
+      id: 'board-purple',
       name: 'Agent Board Purple',
       themeDefaults: {
-        ...agentKanban?.themeDefaults,
+        ...board?.themeDefaults,
         accent: '#a855f7',
       },
     };
 
     expect(() => assertDistinctLayoutCatalog([...manifests, cosmeticClone])).toThrow(
-      /agent-kanban <-> agent-kanban-purple/
+      /board <-> board-purple/
     );
 
     const singleAxisClone = {
@@ -146,7 +147,7 @@ describe('Layout & Mods Quality Bar', () => {
     );
   });
 
-  it('normalizes themeDefaults across all 9 shipped packs and removes agent-kanban readingMeasure proxy patch', () => {
+  it('normalizes themeDefaults across all 7 shipped packs', () => {
     const manifests = loadAllLayoutManifests();
     const legacyKeys = ['translucent', 'opacity', 'blur', 'contrast'];
     const canonicalKeys = ['surfaceTranslucent', 'surfaceOpacity', 'surfaceBlur', 'surfaceContrast'];
@@ -159,13 +160,6 @@ describe('Layout & Mods Quality Bar', () => {
       for (const canonical of canonicalKeys) {
         expect(manifest.themeDefaults).toHaveProperty(canonical);
       }
-    }
-
-    const agentKanban = manifests.find((m) => m.id === 'agent-kanban');
-    const columnsOption = agentKanban?.options?.find((opt) => opt.id === 'columns');
-    expect(columnsOption).toBeDefined();
-    for (const choice of columnsOption?.choices ?? []) {
-      expect(choice.patch).toEqual({});
     }
   });
 

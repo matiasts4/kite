@@ -3,6 +3,7 @@ use crate::agent_campaigns::{
     TasteRejection,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path};
@@ -440,12 +441,17 @@ pub struct OddCorpusSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CandidateProposal {
+    #[serde(default)]
     pub title: String,
+    #[serde(default)]
     pub focus_id: String,
     #[serde(default)]
     pub problem_evidence: Vec<String>,
+    #[serde(default)]
     pub proposed_change: String,
+    #[serde(default)]
     pub expected_user_value: String,
+    #[serde(default)]
     pub verification_plan: String,
     #[serde(default = "default_tier")]
     pub tier: String,
@@ -752,7 +758,7 @@ pub fn build_scout_prompt(
         1. Prioritize inspecting files in Scope Paths read-only (or full workspace when Scope Paths is empty).\n\
         2. Either select ONE high-value, testable improvement/feature within this Focus OR set \"focusSolid\": true if the Focus already meets its goal.\n\
         3. Write all user-facing proposal fields (`title`, `proposedChange`, `expectedUserValue`, and summary explanations) in {}, while keeping code identifiers, file paths, and clean-room technical terms accurate.\n\
-        4. Reply ONLY with valid JSON matching:\n\
+        4. Reply ONLY with a single valid raw JSON object (no prose outside the JSON, no triple-backtick fences inside string values, keep `codeSnippets` concise <= 40 lines) matching:\n\
         {{\"title\":\"...\",\"focusId\":\"{}\",\"problemEvidence\":[\"path:line - fact\"],\"proposedChange\":\"...\",\"expectedUserValue\":\"...\",\"verificationPlan\":\"...\",\"tier\":\"tier1|tier2|tier3\",\"nonGoals\":[\"...\"],\"focusSolid\":false,\"codeSnippets\":\"relevant path:line excerpts\"}}",
         campaign.name,
         focus.title,
@@ -804,7 +810,9 @@ pub fn build_scout_revise_prompt(
         - Non-Goals: {:?}\n\n\
         Judge Blocking Objections to Address:\n{:?}\n\n\
         Required Guards to Incorporate:\n{:?}\n\n\
-        Revise the proposal to directly resolve every objection and incorporate the required guards (or narrow scope/non-goals). Write all user-facing revised fields (`title`, `proposedChange`, `expectedUserValue`, and summary explanations) in {}, while keeping code identifiers, file paths, and clean-room technical terms accurate. Reply ONLY with valid JSON matching CandidateProposal.",
+        Revise the proposal to directly resolve every objection and incorporate the required guards (or narrow scope/non-goals). Write all user-facing revised fields (`title`, `proposedChange`, `expectedUserValue`, and summary explanations) in {}, while keeping code identifiers, file paths, and clean-room technical terms accurate.\n\
+        Reply ONLY with a single valid raw JSON object (no prose outside the JSON, no triple-backtick fences inside string values, keep `codeSnippets` concise <= 40 lines) matching:\n\
+        {{\"title\":\"...\",\"focusId\":\"{}\",\"problemEvidence\":[\"path:line - fact\"],\"proposedChange\":\"...\",\"expectedUserValue\":\"...\",\"verificationPlan\":\"...\",\"tier\":\"tier1|tier2|tier3\",\"nonGoals\":[\"...\"],\"focusSolid\":false,\"codeSnippets\":\"relevant path:line excerpts\"}}",
         campaign.name,
         focus.title,
         focus.id,
@@ -820,7 +828,8 @@ pub fn build_scout_revise_prompt(
         previous.non_goals,
         objections,
         required_guards,
-        builder_lang
+        builder_lang,
+        focus.id
     )
 }
 
@@ -938,7 +947,7 @@ pub fn build_judge_prompt(
         - Non-Goals: {:?}\n\n\
         Cited Code Snippets:\n{}\n\n\
         Write `rationale`, `blockingObjections`, and `requiredGuards` in {} (keep cited paths, symbols, and JSON keys exact), while enforcing clean-room rules.\n\
-        Reply ONLY with valid JSON matching:\n\
+        Reply ONLY with a single valid raw JSON object (no prose outside the JSON, no triple-backtick fences inside string values) matching:\n\
         {{\"verdict\":\"APPROVE|REVISE|REJECT\",\"confidence\":0.0,\"rationale\":\"concise evidence-backed reasoning\",\"blockingObjections\":[\"...\"],\"requiredGuards\":[\"...\"]}}",
         persona,
         focus.title,
@@ -992,13 +1001,351 @@ pub fn build_judge_a_prompt(
     )
 }
 
+/// Removes trailing commas immediately before `}` or `]` outside JSON string literals.
+fn strip_trailing_commas(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let chars: Vec<(usize, char)> = input.char_indices().collect();
+    let mut in_string = false;
+    let mut escape = false;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i].1;
+        if in_string {
+            out.push(ch);
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            out.push(ch);
+            i += 1;
+            continue;
+        }
+        if ch == ',' {
+            let mut j = i + 1;
+            while j < chars.len() && chars[j].1.is_whitespace() {
+                j += 1;
+            }
+            if j < chars.len() && matches!(chars[j].1, '}' | ']') {
+                i += 1;
+                continue;
+            }
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out
+}
+
+fn parse_json_candidate(candidate: &str) -> Option<(String, Value)> {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+        return Some((trimmed.to_string(), val));
+    }
+    let cleaned = strip_trailing_commas(trimmed);
+    if cleaned != trimmed {
+        if let Ok(val) = serde_json::from_str::<Value>(&cleaned) {
+            return Some((cleaned, val));
+        }
+    }
+    None
+}
+
+/// Scans a balanced `{ ... }` JSON object starting at `start_idx`, respecting JSON
+/// string literals and backslash escapes so embedded braces or code fences inside
+/// string values never truncate the object.
+fn scan_balanced_object_from(raw: &str, start_idx: usize) -> Option<&str> {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escape = false;
+    for (rel_idx, ch) in raw[start_idx..].char_indices() {
+        if in_string {
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(&raw[start_idx..start_idx + rel_idx + 1]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn collect_valid_json_objects(raw: &str) -> Vec<(String, Map<String, Value>)> {
+    let mut found = Vec::new();
+    let mut skip_until = 0usize;
+    for (idx, ch) in raw.char_indices() {
+        if ch != '{' || idx < skip_until {
+            continue;
+        }
+        let Some(slice) = scan_balanced_object_from(raw, idx) else {
+            continue;
+        };
+        if let Some((clean_text, Value::Object(map))) = parse_json_candidate(slice) {
+            skip_until = idx + slice.len();
+            found.push((clean_text, map));
+        }
+    }
+    found
+}
+
+fn normalize_key_name(key: &str) -> String {
+    key.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+pub(crate) fn json_get_field<'a>(map: &'a Map<String, Value>, names: &[&str]) -> Option<&'a Value> {
+    for name in names {
+        if let Some(val) = map.get(*name) {
+            return Some(val);
+        }
+    }
+    let normalized_targets: Vec<String> = names.iter().map(|n| normalize_key_name(n)).collect();
+    for (k, v) in map {
+        let nk = normalize_key_name(k);
+        if normalized_targets.iter().any(|t| t == &nk) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+pub(crate) fn json_has_any_field(map: &Map<String, Value>, names: &[&str]) -> bool {
+    json_get_field(map, names).is_some()
+}
+
+fn format_json_item_as_string(val: &Value) -> Option<String> {
+    match val {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        Value::Object(obj) => {
+            let loc = json_get_non_empty_string(obj, &["path", "file", "location", "source", "ref"]);
+            let line = json_get_field(obj, &["line", "lines"]).and_then(|v| match v {
+                Value::Number(n) => Some(n.to_string()),
+                Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+                _ => None,
+            });
+            let detail = json_get_non_empty_string(
+                obj,
+                &[
+                    "fact",
+                    "detail",
+                    "issue",
+                    "finding",
+                    "reason",
+                    "message",
+                    "description",
+                    "text",
+                    "summary",
+                    "guard",
+                    "objection",
+                ],
+            );
+            match (loc, line, detail) {
+                (Some(p), Some(l), Some(d)) => Some(format!("{p}:{l} - {d}")),
+                (Some(p), None, Some(d)) => Some(format!("{p} - {d}")),
+                (Some(p), Some(l), None) => Some(format!("{p}:{l}")),
+                (None, _, Some(d)) => Some(d),
+                (Some(p), None, None) => Some(p),
+                _ => serde_json::to_string(obj).ok(),
+            }
+        }
+        Value::Array(arr) => {
+            let parts: Vec<String> = arr.iter().filter_map(format_json_item_as_string).collect();
+            (!parts.is_empty()).then(|| parts.join("; "))
+        }
+        Value::Null => None,
+    }
+}
+
+pub(crate) fn json_get_string(map: &Map<String, Value>, names: &[&str]) -> Option<String> {
+    match json_get_field(map, names)? {
+        Value::String(s) => Some(s.clone()),
+        Value::Array(arr) => {
+            let parts: Vec<String> = arr.iter().filter_map(format_json_item_as_string).collect();
+            (!parts.is_empty()).then(|| parts.join("\n"))
+        }
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        Value::Object(_) | Value::Null => None,
+    }
+}
+
+pub(crate) fn json_get_non_empty_string(map: &Map<String, Value>, names: &[&str]) -> Option<String> {
+    json_get_string(map, names)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+pub(crate) fn json_get_string_list(map: &Map<String, Value>, names: &[&str]) -> Vec<String> {
+    match json_get_field(map, names) {
+        Some(Value::Array(arr)) => arr.iter().filter_map(format_json_item_as_string).collect(),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Vec::new()
+            } else {
+                vec![trimmed.to_string()]
+            }
+        }
+        Some(other) => format_json_item_as_string(other).into_iter().collect(),
+        None => Vec::new(),
+    }
+}
+
+pub(crate) fn json_get_bool(map: &Map<String, Value>, names: &[&str], default: bool) -> bool {
+    match json_get_field(map, names) {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" => true,
+            "false" | "0" | "no" => false,
+            _ => default,
+        },
+        Some(Value::Number(n)) => n.as_i64().map(|v| v != 0).unwrap_or(default),
+        _ => default,
+    }
+}
+
+pub(crate) fn json_get_f64(map: &Map<String, Value>, names: &[&str]) -> Option<f64> {
+    match json_get_field(map, names) {
+        Some(Value::Number(n)) => n.as_f64(),
+        Some(Value::String(s)) => s.trim().trim_end_matches('%').trim().parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
+pub(crate) fn diagnostic_preview(raw: &str) -> String {
+    let single_line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out: String = single_line.chars().take(180).collect();
+    if single_line.chars().count() > 180 {
+        out.push_str("...");
+    }
+    out
+}
+
+fn score_json_object(map: &Map<String, Value>, expected_keys: &[&str]) -> usize {
+    expected_keys
+        .iter()
+        .filter(|k| json_get_field(map, &[k]).is_some())
+        .count()
+}
+
+fn unwrap_single_object_wrapper(
+    map: Map<String, Value>,
+    expected_keys: &[&str],
+) -> Map<String, Value> {
+    if score_json_object(&map, expected_keys) == 0 && map.len() == 1 {
+        if let Some((_, Value::Object(inner))) = map.iter().next() {
+            if score_json_object(inner, expected_keys) > 0 {
+                return inner.clone();
+            }
+        }
+    }
+    map
+}
+
+/// Extracts and parses the best matching JSON object from `raw` using string-aware
+/// balanced scanning and schema-key scoring (tie-breaking toward the last object).
+pub(crate) fn parse_json_object_matching(
+    raw: &str,
+    expected_keys: &[&str],
+) -> Result<Map<String, Value>, String> {
+    let trimmed = raw.trim().trim_start_matches('\u{feff}').trim();
+    if trimmed.is_empty() {
+        return Err("Response was empty.".to_string());
+    }
+    if let Some((_, Value::Object(map))) = parse_json_candidate(trimmed) {
+        return Ok(unwrap_single_object_wrapper(map, expected_keys));
+    }
+
+    let candidates = collect_valid_json_objects(trimmed);
+    if !candidates.is_empty() {
+        let mut best_idx = candidates.len() - 1;
+        let mut best_score = 0usize;
+        for (idx, (_, map)) in candidates.iter().enumerate() {
+            let direct = score_json_object(map, expected_keys);
+            let score = if direct == 0 && map.len() == 1 {
+                map.values()
+                    .next()
+                    .and_then(Value::as_object)
+                    .map(|inner| score_json_object(inner, expected_keys))
+                    .unwrap_or(0)
+            } else {
+                direct
+            };
+            if score >= best_score {
+                best_score = score;
+                best_idx = idx;
+            }
+        }
+        let chosen = candidates.into_iter().nth(best_idx).unwrap().1;
+        return Ok(unwrap_single_object_wrapper(chosen, expected_keys));
+    }
+
+    let fallback = extract_json_payload(trimmed);
+    match serde_json::from_str::<Value>(&fallback) {
+        Ok(Value::Object(map)) => Ok(map),
+        Ok(_) => Err(format!(
+            "Expected a JSON object, got another JSON type (preview: {:?}).",
+            diagnostic_preview(trimmed)
+        )),
+        Err(e) => Err(format!(
+            "{e} (preview: {:?})",
+            diagnostic_preview(trimmed)
+        )),
+    }
+}
+
 pub fn extract_json_payload(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Some(start) = trimmed.find("```") {
-        let rest = &trimmed[start + 3..];
-        let body_start = rest.find('\n').map(|i| i + 1).unwrap_or(0);
-        let body = &rest[body_start..];
-        if let Some(end) = body.find("```") {
+    let trimmed = raw.trim().trim_start_matches('\u{feff}').trim();
+    if let Some((clean, Value::Object(_))) = parse_json_candidate(trimmed) {
+        return clean;
+    }
+    let objects = collect_valid_json_objects(trimmed);
+    if !objects.is_empty() {
+        let mut best_idx = objects.len() - 1;
+        let mut best_keys = 0usize;
+        for (idx, (_, map)) in objects.iter().enumerate() {
+            if map.len() >= best_keys {
+                best_keys = map.len();
+                best_idx = idx;
+            }
+        }
+        return objects.into_iter().nth(best_idx).unwrap().0;
+    }
+    if let Some(start) = trimmed.rfind("```json") {
+        let rest = &trimmed[start + 7..];
+        let body = rest.trim_start_matches(|c| c == '\r' || c == '\n');
+        if let Some(end) = body.rfind("```") {
             return body[..end].trim().to_string();
         }
     }
@@ -1010,53 +1357,160 @@ pub fn extract_json_payload(raw: &str) -> String {
     trimmed.to_string()
 }
 
-pub fn parse_candidate_proposal(raw: &str, default_focus_id: &str) -> Result<CandidateProposal, String> {
-    let json_text = extract_json_payload(raw);
-    let mut parsed: CandidateProposal = serde_json::from_str(&json_text)
-        .map_err(|e| format!("Failed to parse Scout candidate proposal JSON: {e}"))?;
-    if parsed.focus_id.trim().is_empty() {
-        parsed.focus_id = default_focus_id.to_string();
+fn normalize_tier(raw: Option<String>) -> String {
+    let Some(val) = raw else {
+        return default_tier();
+    };
+    let clean = val
+        .trim()
+        .to_ascii_lowercase()
+        .replace([' ', '_', '-'], "");
+    match clean.as_str() {
+        "" => default_tier(),
+        "tier1" | "1" | "micro" => "tier1".to_string(),
+        "tier2" | "2" | "scoped" => "tier2".to_string(),
+        "tier3" | "3" | "large" => "tier3".to_string(),
+        _ => val.trim().to_ascii_lowercase(),
     }
-    if !parsed.focus_solid && parsed.title.trim().is_empty() {
-        return Err("Scout proposal returned empty title while focusSolid=false.".to_string());
-    }
-    Ok(parsed)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawJudgeJson {
-    verdict: String,
-    #[serde(default = "default_conf")]
-    confidence: f64,
-    #[serde(default)]
-    rationale: String,
-    #[serde(default)]
-    blocking_objections: Vec<String>,
-    #[serde(default)]
-    required_guards: Vec<String>,
+pub fn parse_candidate_proposal(raw: &str, default_focus_id: &str) -> Result<CandidateProposal, String> {
+    let map = parse_json_object_matching(
+        raw,
+        &[
+            "title",
+            "focusId",
+            "problemEvidence",
+            "proposedChange",
+            "expectedUserValue",
+            "verificationPlan",
+            "tier",
+            "nonGoals",
+            "focusSolid",
+            "codeSnippets",
+        ],
+    )
+    .map_err(|e| format!("Failed to parse Scout candidate proposal JSON: {e}"))?;
+
+    if !json_has_any_field(
+        &map,
+        &[
+            "title",
+            "proposedChange",
+            "focusSolid",
+            "problemEvidence",
+            "expectedUserValue",
+            "verificationPlan",
+        ],
+    ) {
+        return Err(format!(
+            "Failed to parse Scout candidate proposal JSON: object is missing CandidateProposal fields (preview: {:?}).",
+            diagnostic_preview(raw)
+        ));
+    }
+
+    let title = json_get_string(&map, &["title"]).unwrap_or_default().trim().to_string();
+    let focus_id = json_get_non_empty_string(&map, &["focusId", "focus_id"])
+        .unwrap_or_else(|| default_focus_id.to_string());
+    let problem_evidence = json_get_string_list(&map, &["problemEvidence", "problem_evidence"]);
+    let proposed_change = json_get_string(&map, &["proposedChange", "proposed_change"])
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let expected_user_value = json_get_string(&map, &["expectedUserValue", "expected_user_value"])
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let verification_plan = json_get_string(&map, &["verificationPlan", "verification_plan"])
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let tier = normalize_tier(json_get_non_empty_string(&map, &["tier"]));
+    let non_goals = json_get_string_list(&map, &["nonGoals", "non_goals"]);
+    let focus_solid = json_get_bool(&map, &["focusSolid", "focus_solid"], false);
+    let code_snippets = json_get_string(&map, &["codeSnippets", "code_snippets"]).unwrap_or_default();
+
+    if !focus_solid && title.trim().is_empty() {
+        return Err("Scout proposal returned empty title while focusSolid=false.".to_string());
+    }
+
+    Ok(CandidateProposal {
+        title,
+        focus_id,
+        problem_evidence,
+        proposed_change,
+        expected_user_value,
+        verification_plan,
+        tier,
+        non_goals,
+        focus_solid,
+        code_snippets,
+    })
 }
 
 fn default_conf() -> f64 {
     0.7
 }
 
+fn normalize_judge_verdict(raw: &str) -> Option<&'static str> {
+    let norm = raw
+        .trim()
+        .to_ascii_uppercase()
+        .replace(['-', ' '], "_");
+    match norm.as_str() {
+        "APPROVE" | "APPROVED" | "PASS" | "PASSED" | "ACCEPT" | "ACCEPTED" => Some("APPROVE"),
+        "REVISE" | "REVISED" | "REVISION" | "NEEDS_REVISION" | "NEEDS_REVISE" | "CHANGES_REQUESTED" => {
+            Some("REVISE")
+        }
+        "REJECT" | "REJECTED" | "FAIL" | "FAILED" | "DENY" | "DENIED" => Some("REJECT"),
+        _ => None,
+    }
+}
+
 pub fn parse_judge_verdict(role: &str, raw_output: &str) -> Result<DebateJudgeVerdict, String> {
-    let json_text = extract_json_payload(raw_output);
-    let parsed: RawJudgeJson = serde_json::from_str(&json_text)
-        .map_err(|e| format!("Failed to parse {role} judge verdict JSON: {e}"))?;
-    let norm = parsed.verdict.trim().to_ascii_uppercase();
-    let verdict = match norm.as_str() {
-        "APPROVE" | "REVISE" | "REJECT" => norm,
-        other => return Err(format!("Invalid verdict '{other}' from {role} judge.")),
+    let map = parse_json_object_matching(
+        raw_output,
+        &[
+            "verdict",
+            "confidence",
+            "rationale",
+            "blockingObjections",
+            "requiredGuards",
+        ],
+    )
+    .map_err(|e| format!("Failed to parse {role} judge verdict JSON: {e}"))?;
+
+    let raw_verdict = json_get_non_empty_string(&map, &["verdict"]).ok_or_else(|| {
+        format!(
+            "Failed to parse {role} judge verdict JSON: missing field `verdict` (preview: {:?}).",
+            diagnostic_preview(raw_output)
+        )
+    })?;
+    let Some(verdict) = normalize_judge_verdict(&raw_verdict) else {
+        return Err(format!("Invalid verdict '{}' from {role} judge.", raw_verdict.trim().to_ascii_uppercase()));
     };
+
+    let raw_conf = json_get_f64(&map, &["confidence"]).unwrap_or_else(default_conf);
+    let normalized_conf = if raw_conf > 1.0 && raw_conf <= 100.0 {
+        raw_conf / 100.0
+    } else {
+        raw_conf
+    };
+    let rationale = json_get_string(&map, &["rationale"])
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let blocking_objections =
+        json_get_string_list(&map, &["blockingObjections", "blocking_objections"]);
+    let required_guards = json_get_string_list(&map, &["requiredGuards", "required_guards"]);
+
     Ok(DebateJudgeVerdict {
         judge_role: role.to_string(),
-        verdict,
-        confidence: parsed.confidence.clamp(0.0, 1.0),
-        rationale: parsed.rationale.trim().to_string(),
-        blocking_objections: parsed.blocking_objections,
-        required_guards: parsed.required_guards,
+        verdict: verdict.to_string(),
+        confidence: normalized_conf.clamp(0.0, 1.0),
+        rationale,
+        blocking_objections,
+        required_guards,
     })
 }
 

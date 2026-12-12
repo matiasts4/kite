@@ -1,0 +1,109 @@
+{
+  "schemaVersion": 2,
+  "id": "mission",
+  "name": "Mission Control",
+  "version": "3.0.0",
+  "description": "Ventana táctica de operaciones: reloj T+ y telemetría arriba, feed vivo de tu agente o swarm en el centro y matriz de agentes debajo.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "tags": ["mission", "telemetry", "swarm", "live-workspace", "operations"],
+  "preview": {
+    "wireframe": {
+      "sidebarPosition": "left",
+      "dockPosition": "right",
+      "surfaceStyle": "flush-ide",
+      "stagePreset": "default",
+      "stageArrangement": "single",
+      "readingMeasure": "fluid",
+      "statusBar": "hidden",
+      "sidebarVariant": "compact-rail",
+      "sidebarMode": "hidden",
+      "sideDockSplit": false,
+      "bottomDrawerVisibility": "closed",
+      "topBand": "mission-header",
+      "bottomBand": "mission-array",
+      "workspaceCompanion": "none",
+      "frameWorkspace": true,
+      "recommendedMods": ["swarm-mini-tree", "session-radar"],
+      "accent": "#34d399",
+      "surface": "#060d0a",
+      "ink": "#e6f5ec",
+      "muted": "#0e1d15",
+      "palette": ["#060d0a", "#0e1d15", "#34d399", "#e6f5ec"],
+      "badge": "Mission"
+    },
+    "swatches": ["#060d0a", "#0e1d15", "#34d399", "#6ee7b7", "#e6f5ec"]
+  },
+  "shapes": {
+    "radiusPreset": "sharp",
+    "borderProfile": "crisp"
+  },
+  "density": "compact",
+  "surfaceStyle": {
+    "chrome": "flush-ide",
+    "tabStrip": "underline"
+  },
+  "iconProfile": "bold-geometric",
+  "layout": {
+    "stagePreset": "default",
+    "stageArrangement": "single",
+    "readingMeasure": "fluid",
+    "sidebarPosition": "left",
+    "sidebarVariant": "compact-rail",
+    "sidebarMode": "hidden",
+    "sidebarVisibility": "hidden",
+    "dockPosition": "right",
+    "dockVisibility": "hidden",
+    "sideDockSplit": false,
+    "bottomDrawer": {
+      "visibility": "closed"
+    },
+    "statusBar": "hidden",
+    "proportions": {
+      "sidebarWidthPx": 204,
+      "dockRatioPct": 32
+    },
+    "shellComposition": {
+      "topBand": "mission-header",
+      "topBandHeightPx": 74,
+      "bottomBand": "mission-array",
+      "bottomBandHeightPx": 176,
+      "workspaceCompanion": "none",
+      "frameWorkspace": true
+    },
+    "recommendedMods": ["swarm-mini-tree", "session-radar"],
+    "defaultDockPanels": ["agents", "diffs", "show"]
+  },
+  "options": [
+    {
+      "id": "feeds",
+      "label": "Feeds centrales",
+      "kind": "choice",
+      "defaultValue": "single",
+      "choices": [
+        { "value": "single", "label": "Feed único", "patch": { "stageArrangement": "single" } },
+        { "value": "split", "label": "Dual Feed (Swarm)", "patch": { "stageArrangement": "split-pair" } }
+      ]
+    },
+    {
+      "id": "array-density",
+      "label": "Matriz inferior",
+      "kind": "choice",
+      "defaultValue": "cards",
+      "choices": [
+        { "value": "cards", "label": "Tarjetas", "patch": {} },
+        { "value": "compact", "label": "Compacta", "patch": {} }
+      ]
+    }
+  ],
+  "themeDefaults": {
+    "appearanceMode": "dark",
+    "darkThemeId": "kite-dark",
+    "backdropPreset": "none",
+    "accent": "#34d399",
+    "surfaceTranslucent": false,
+    "surfaceOpacity": 94,
+    "surfaceBlur": 0,
+    "surfaceContrast": 68
+  }
+}

@@ -1,0 +1,473 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { PanelRight } from 'lucide-react';
+import {
+  resetLayoutResizeOverrides,
+  setLayoutResizeOverride,
+} from '../../lib/templates/layoutPreferences';
+import { useEffectiveLayoutStructure } from '../../lib/templates/useSurfaceSlot';
+import { AgentBoardBand } from './AgentBoardBand';
+import { IdeStatusBand } from './IdeStatusBand';
+import { MissionArrayBand } from './MissionArrayBand';
+import { MissionHeaderBand } from './MissionHeaderBand';
+import { PlansStripBand } from './PlansStripBand';
+import { ReviewDiffCompanion } from './ReviewDiffCompanion';
+import { SpecPreviewCompanion } from './SpecPreviewCompanion';
+import { ThreadsHeaderBand } from './ThreadsHeaderBand';
+import { WorkbenchEditorCompanion } from './WorkbenchEditorCompanion';
+import { ZenBarBand } from './ZenBarBand';
+import { ZenDotsBand } from './ZenDotsBand';
+import type { LayoutBandBaseProps } from './layoutComposerTypes';
+import './layout-composer.css';
+import './layout-bands.css';
+import './layout-bands-focus-plans.css';
+import './layout-companions.css';
+
+export interface LayoutShellComposerProps extends LayoutBandBaseProps {
+  activeLayoutId: string;
+  /** Suppresses layout bands when full-stage overlays (Marketplace, Routines, Campaigns, Remote) are active. */
+  suppressed?: boolean;
+  rightDockOpen?: boolean;
+  onToggleRightDock?: () => void;
+  children: React.ReactNode;
+}
+
+type DragAxis = 'top-band' | 'bottom-band' | 'companion-vertical' | 'companion-horizontal';
+
+export const LayoutShellComposer: React.FC<LayoutShellComposerProps> = ({
+  activeLayoutId,
+  suppressed = false,
+  rightDockOpen = false,
+  onToggleRightDock,
+  workspaces,
+  threads,
+  agents,
+  selectedWorkspaceId,
+  selectedThreadId,
+  workMode,
+  onSelectThread,
+  onSelectWorkspace,
+  onNewChat,
+  children,
+}) => {
+  const layout = useEffectiveLayoutStructure();
+  const comp = layout.shellComposition;
+
+  const topBand = comp?.topBand && comp.topBand !== 'none' ? comp.topBand : null;
+  const bottomBand = comp?.bottomBand && comp.bottomBand !== 'none' ? comp.bottomBand : null;
+  const workspaceCompanion =
+    comp?.workspaceCompanion && comp.workspaceCompanion !== 'none'
+      ? comp.workspaceCompanion
+      : null;
+  const frameWorkspace = Boolean(comp?.frameWorkspace);
+
+  const isComposed =
+    !suppressed &&
+    activeLayoutId !== 'default' &&
+    Boolean(topBand || bottomBand || workspaceCompanion || frameWorkspace);
+
+  const [editorCollapsed, setEditorCollapsed] = useState(false);
+  const [specHidden, setSpecHidden] = useState(false);
+  const [dragging, setDragging] = useState<DragAxis | null>(null);
+  const [liveTopPx, setLiveTopPx] = useState<number | null>(null);
+  const [liveBottomPx, setLiveBottomPx] = useState<number | null>(null);
+  const [liveCompanionPct, setLiveCompanionPct] = useState<number | null>(null);
+
+  const middleRef = useRef<HTMLDivElement | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    setEditorCollapsed(false);
+    setSpecHidden(false);
+    setLiveTopPx(null);
+    setLiveBottomPx(null);
+    setLiveCompanionPct(null);
+  }, [activeLayoutId]);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+    };
+  }, []);
+
+  const seededTopPx = comp?.topBandHeightPx ?? 240;
+  const effectiveTopPx = liveTopPx ?? layout.resizeOverrides.topBandHeightPx ?? seededTopPx;
+  const isTopResizable = topBand === 'agent-board' || topBand === 'plans-strip';
+
+  const seededBottomPx = comp?.bottomBandHeightPx ?? 168;
+  const effectiveBottomPx =
+    liveBottomPx ?? layout.resizeOverrides.bottomBandHeightPx ?? seededBottomPx;
+  const isBottomResizable = bottomBand === 'mission-array';
+
+  const seededCompanionPct = comp?.companionRatioPct ?? 48;
+  const effectiveCompanionPct =
+    liveCompanionPct ?? layout.resizeOverrides.companionRatioPct ?? seededCompanionPct;
+
+  const activeWorkspace = useMemo(
+    () => workspaces.find((ws) => ws.id === selectedWorkspaceId) ?? workspaces[0] ?? null,
+    [workspaces, selectedWorkspaceId]
+  );
+  const activeThread = useMemo(
+    () => threads.find((t) => t.id === selectedThreadId) ?? null,
+    [threads, selectedThreadId]
+  );
+
+  const startDrag = useCallback(
+    (axis: DragAxis, startEvent: React.PointerEvent) => {
+      startEvent.preventDefault();
+      dragCleanupRef.current?.();
+      setDragging(axis);
+
+      const startY = startEvent.clientY;
+      const startX = startEvent.clientX;
+      const startTop = effectiveTopPx;
+      const startBottom = effectiveBottomPx;
+      const startPct = effectiveCompanionPct;
+      const middleRect = middleRef.current?.getBoundingClientRect();
+
+      let latestVal: number | null = null;
+
+      const onMove = (ev: PointerEvent) => {
+        if (axis === 'top-band') {
+          const next = Math.min(440, Math.max(150, Math.round(startTop + (ev.clientY - startY))));
+          latestVal = next;
+          setLiveTopPx(next);
+        } else if (axis === 'bottom-band') {
+          const next = Math.min(
+            340,
+            Math.max(116, Math.round(startBottom - (ev.clientY - startY)))
+          );
+          latestVal = next;
+          setLiveBottomPx(next);
+        } else if (axis === 'companion-vertical' && middleRect && middleRect.height > 0) {
+          const deltaPct = ((ev.clientY - startY) / middleRect.height) * 100;
+          const next = Math.min(66, Math.max(26, Math.round(startPct + deltaPct)));
+          latestVal = next;
+          setLiveCompanionPct(next);
+        } else if (axis === 'companion-horizontal' && middleRect && middleRect.width > 0) {
+          const direction = workspaceCompanion === 'spec-preview-right' ? -1 : 1;
+          const deltaPct = (((ev.clientX - startX) * direction) / middleRect.width) * 100;
+          const next = Math.min(66, Math.max(28, Math.round(startPct + deltaPct)));
+          latestVal = next;
+          setLiveCompanionPct(next);
+        }
+      };
+
+      const cleanup = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        dragCleanupRef.current = null;
+      };
+
+      const onUp = () => {
+        cleanup();
+        setDragging(null);
+        if (latestVal !== null) {
+          if (axis === 'top-band') {
+            setLayoutResizeOverride(activeLayoutId, { topBandHeightPx: latestVal });
+          } else if (axis === 'bottom-band') {
+            setLayoutResizeOverride(activeLayoutId, { bottomBandHeightPx: latestVal });
+          } else {
+            setLayoutResizeOverride(activeLayoutId, { companionRatioPct: latestVal });
+          }
+        }
+        setLiveTopPx(null);
+        setLiveBottomPx(null);
+        setLiveCompanionPct(null);
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+      dragCleanupRef.current = cleanup;
+    },
+    [
+      activeLayoutId,
+      effectiveBottomPx,
+      effectiveCompanionPct,
+      effectiveTopPx,
+      workspaceCompanion,
+    ]
+  );
+
+  const bandProps: LayoutBandBaseProps = {
+    workspaces,
+    threads,
+    agents,
+    selectedWorkspaceId,
+    selectedThreadId,
+    workMode,
+    onSelectThread,
+    onSelectWorkspace,
+    onNewChat,
+  };
+
+  const renderTopBand = () => {
+    switch (topBand) {
+      case 'agent-board':
+        return <AgentBoardBand {...bandProps} />;
+      case 'mission-header':
+        return <MissionHeaderBand {...bandProps} />;
+      case 'zen-bar':
+        return <ZenBarBand {...bandProps} />;
+      case 'threads-header':
+        return (
+          <ThreadsHeaderBand
+            {...bandProps}
+            onToggleRightDock={onToggleRightDock}
+            rightDockOpen={rightDockOpen}
+          />
+        );
+      case 'plans-strip':
+        return <PlansStripBand {...bandProps} />;
+      default:
+        return null;
+    }
+  };
+
+  const renderBottomBand = () => {
+    switch (bottomBand) {
+      case 'mission-array':
+        return <MissionArrayBand {...bandProps} />;
+      case 'zen-dots':
+        return <ZenDotsBand {...bandProps} />;
+      case 'ide-status-strip':
+        return <IdeStatusBand {...bandProps} />;
+      default:
+        return null;
+    }
+  };
+
+  const showLiveRail =
+    isComposed &&
+    frameWorkspace &&
+    topBand !== 'threads-header' &&
+    topBand !== 'zen-bar';
+
+  const liveRailPrefix =
+    topBand === 'mission-header'
+      ? '01 / LIVE COMMAND FEED'
+      : workMode === 'code'
+        ? 'LIVE TERMINAL'
+        : 'LIVE WORKSPACE';
+
+  const activeCompanion =
+    workspaceCompanion === 'spec-preview-right' && specHidden ? null : workspaceCompanion;
+
+  const isHorizontalCompanion =
+    activeCompanion === 'review-diff-left' || activeCompanion === 'spec-preview-right';
+  const isVerticalCompanion = activeCompanion === 'code-editor-top';
+
+  const middleStyle = useMemo<React.CSSProperties | undefined>(() => {
+    if (!isComposed || !activeCompanion) return undefined;
+    return {
+      '--lsc-companion-pct': `${effectiveCompanionPct}%`,
+    } as React.CSSProperties;
+  }, [isComposed, activeCompanion, effectiveCompanionPct]);
+
+  return (
+    <div
+      className={isComposed ? 'lsc-root lsc-root--active' : 'lsc-root lsc-root--passthrough'}
+      data-composed={isComposed ? 'true' : undefined}
+      data-layout-composer-id={isComposed ? activeLayoutId : undefined}
+      data-testid={isComposed ? 'layout-shell-composer' : undefined}
+    >
+      {isComposed && topBand && (
+        <>
+          <div
+            className={`lsc-slot-top lsc-slot-top--${topBand}`}
+            style={isTopResizable ? { height: `${effectiveTopPx}px` } : undefined}
+          >
+            {renderTopBand()}
+          </div>
+          {isTopResizable && (
+            <div
+              aria-label="Resize top band"
+              aria-orientation="horizontal"
+              className="lsc-grip lsc-grip--ns"
+              data-dragging={dragging === 'top-band' ? 'true' : undefined}
+              onDoubleClick={() => resetLayoutResizeOverrides(activeLayoutId, 'topBandHeightPx')}
+              onPointerDown={(e) => startDrag('top-band', e)}
+              role="separator"
+              tabIndex={0}
+            />
+          )}
+        </>
+      )}
+
+      <div
+        ref={middleRef}
+        className={
+          isComposed
+            ? `lsc-middle${
+                isHorizontalCompanion
+                  ? activeCompanion === 'review-diff-left'
+                    ? ' lsc-middle--split-left'
+                    : ' lsc-middle--split-right'
+                  : isVerticalCompanion
+                    ? editorCollapsed
+                      ? ' lsc-middle--split-top-collapsed'
+                      : ' lsc-middle--split-top'
+                    : ''
+              }`
+            : 'lsc-middle lsc-middle--passthrough'
+        }
+        style={middleStyle}
+      >
+        {isComposed && activeCompanion === 'code-editor-top' && (
+          <>
+            <div className="lsc-companion lsc-companion--top">
+              <WorkbenchEditorCompanion
+                collapsed={editorCollapsed}
+                onToggleCollapse={() => setEditorCollapsed((prev) => !prev)}
+                workspaceId={selectedWorkspaceId}
+                workspaceName={activeWorkspace?.displayName}
+              />
+            </div>
+            {!editorCollapsed && (
+              <div
+                aria-label="Resize code viewer"
+                aria-orientation="horizontal"
+                className="lsc-grip lsc-grip--ns"
+                data-dragging={dragging === 'companion-vertical' ? 'true' : undefined}
+                onDoubleClick={() =>
+                  resetLayoutResizeOverrides(activeLayoutId, 'companionRatioPct')
+                }
+                onPointerDown={(e) => startDrag('companion-vertical', e)}
+                role="separator"
+                tabIndex={0}
+              />
+            )}
+          </>
+        )}
+
+        {isComposed && activeCompanion === 'review-diff-left' && (
+          <>
+            <div className="lsc-companion lsc-companion--left">
+              <ReviewDiffCompanion
+                workspaceId={selectedWorkspaceId}
+                workspaceName={activeWorkspace?.displayName}
+              />
+            </div>
+            <div
+              aria-label="Resize diff review split"
+              aria-orientation="vertical"
+              className="lsc-grip lsc-grip--ew"
+              data-dragging={dragging === 'companion-horizontal' ? 'true' : undefined}
+              onDoubleClick={() =>
+                resetLayoutResizeOverrides(activeLayoutId, 'companionRatioPct')
+              }
+              onPointerDown={(e) => startDrag('companion-horizontal', e)}
+              role="separator"
+              tabIndex={0}
+            />
+          </>
+        )}
+
+        {/* Always-mounted live workspace slot: children (<AppMainStage />) never remounts */}
+        <div
+          className={
+            isComposed
+              ? `lsc-workspace-slot${frameWorkspace ? ' lsc-workspace-slot--framed' : ''}`
+              : 'lsc-workspace-slot lsc-workspace-slot--passthrough'
+          }
+          data-testid={isComposed ? 'layout-live-workspace-slot' : undefined}
+        >
+          {showLiveRail && (
+            <div className="lsc-workspace-rail" data-testid="layout-live-workspace-rail">
+              <div className="lsc-workspace-rail__left">
+                <span className="lsc-workspace-rail__badge">{liveRailPrefix}</span>
+                <span className="lsc-workspace-rail__path">
+                  {activeWorkspace?.displayName || 'Workspace'}
+                  {activeThread?.title ? ` / ${activeThread.title}` : ''}
+                </span>
+              </div>
+              <div className="lsc-workspace-rail__right">
+                {workspaceCompanion === 'spec-preview-right' && specHidden && (
+                  <button
+                    className="lsc-action-btn"
+                    onClick={() => setSpecHidden(false)}
+                    type="button"
+                  >
+                    Show Spec
+                  </button>
+                )}
+                {onToggleRightDock && (
+                  <button
+                    aria-pressed={rightDockOpen}
+                    className="lsc-icon-btn"
+                    onClick={onToggleRightDock}
+                    title={rightDockOpen ? 'Hide side tools' : 'Open side tools'}
+                    type="button"
+                  >
+                    <PanelRight size={13} />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          <div className={isComposed ? 'lsc-workspace-slot__body' : 'lsc-workspace-slot__passthrough'}>
+            {children}
+          </div>
+        </div>
+
+        {isComposed && activeCompanion === 'spec-preview-right' && (
+          <>
+            <div
+              aria-label="Resize spec preview"
+              aria-orientation="vertical"
+              className="lsc-grip lsc-grip--ew"
+              data-dragging={dragging === 'companion-horizontal' ? 'true' : undefined}
+              onDoubleClick={() =>
+                resetLayoutResizeOverrides(activeLayoutId, 'companionRatioPct')
+              }
+              onPointerDown={(e) => startDrag('companion-horizontal', e)}
+              role="separator"
+              tabIndex={0}
+            />
+            <div className="lsc-companion lsc-companion--right">
+              <SpecPreviewCompanion
+                onCollapse={() => setSpecHidden(true)}
+                workspaceId={selectedWorkspaceId}
+              />
+            </div>
+          </>
+        )}
+      </div>
+
+      {isComposed && bottomBand && (
+        <>
+          {isBottomResizable && (
+            <div
+              aria-label="Resize bottom band"
+              aria-orientation="horizontal"
+              className="lsc-grip lsc-grip--ns"
+              data-dragging={dragging === 'bottom-band' ? 'true' : undefined}
+              onDoubleClick={() =>
+                resetLayoutResizeOverrides(activeLayoutId, 'bottomBandHeightPx')
+              }
+              onPointerDown={(e) => startDrag('bottom-band', e)}
+              role="separator"
+              tabIndex={0}
+            />
+          )}
+          <div
+            className={`lsc-slot-bottom lsc-slot-bottom--${bottomBand}`}
+            style={isBottomResizable ? { height: `${effectiveBottomPx}px` } : undefined}
+          >
+            {renderBottomBand()}
+          </div>
+        </>
+      )}
+
+      {dragging && (
+        <div
+          aria-hidden="true"
+          className={`lsc-drag-overlay lsc-drag-overlay--${
+            dragging === 'companion-horizontal' ? 'ew' : 'ns'
+          }`}
+        />
+      )}
+    </div>
+  );
+};

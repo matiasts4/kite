@@ -83,6 +83,13 @@ pub(crate) fn apply_pushed_channel_frame_locked(
     session_id: &str,
     frame: Frame,
 ) -> Option<(String, u64, bool, Option<i64>)> {
+    if let Some(existing) = routes.sessions.get(session_id) {
+        if let Some(active_ch) = existing.channel_id {
+            if active_ch != frame.channel_id {
+                return None;
+            }
+        }
+    }
     let slot = routes
         .sessions
         .entry(session_id.to_string())
@@ -443,6 +450,49 @@ pub fn send_core_daemon_rpc(method: &str, params: Option<Value>) -> Result<Value
     }
 }
 
+pub(crate) fn register_client_session_channel_locked(
+    r: &mut ClientRoutes,
+    session_id: &str,
+    channel_id: Option<u32>,
+    root_pid: u32,
+) -> Vec<(String, u64, bool, Option<i64>)> {
+    let mut pending_activities = Vec::new();
+    let prev_channel = {
+        let slot = r.sessions.entry(session_id.to_string()).or_default();
+        if root_pid > 0 {
+            slot.root_pid = root_pid;
+        }
+        let prev = slot.channel_id;
+        if let Some(ch) = channel_id {
+            if prev != Some(ch) {
+                // Drop any cached frame from the superseded channel so a reattaching
+                // canvas cannot consume a stale delta produced before reattach.
+                slot.latest_snapshot_bin = None;
+            }
+            slot.channel_id = Some(ch);
+        }
+        prev
+    };
+    if let Some(ch) = channel_id {
+        if let Some(old_ch) = prev_channel {
+            if old_ch != ch {
+                r.channels.remove(&old_ch);
+                r.early_frames.remove(&old_ch);
+            }
+        }
+        r.channels.retain(|&id, sid| id == ch || sid != session_id);
+        r.channels.insert(ch, session_id.to_string());
+        if let Some(early) = r.early_frames.remove(&ch) {
+            for frame in early {
+                if let Some(act) = apply_pushed_channel_frame_locked(r, session_id, frame) {
+                    pending_activities.push(act);
+                }
+            }
+        }
+    }
+    pending_activities
+}
+
 /// Registers a session's `channel_id` and `root_pid` in `CoreConnection` after
 /// `session.create` or `session.attach_rpc`, draining any `early_frames` that
 /// arrived before the RPC return path finished.
@@ -457,28 +507,12 @@ pub fn register_client_session_channel(
     let Ok(conn) = CoreConnection::get() else {
         return;
     };
-    let mut pending_activities = Vec::new();
-    if let Ok(mut r) = conn.routes.lock() {
-        let slot = r
-            .sessions
-            .entry(session_id.to_string())
-            .or_default();
-        if root_pid > 0 {
-            slot.root_pid = root_pid;
-        }
-        if let Some(ch) = channel_id {
-            slot.channel_id = Some(ch);
-            r.channels.insert(ch, session_id.to_string());
-            if let Some(early) = r.early_frames.remove(&ch) {
-                for frame in early {
-                    if let Some(act) = apply_pushed_channel_frame_locked(&mut r, session_id, frame)
-                    {
-                        pending_activities.push(act);
-                    }
-                }
-            }
-        }
-    }
+    let pending_activities = conn
+        .routes
+        .lock()
+        .ok()
+        .map(|mut r| register_client_session_channel_locked(&mut r, session_id, channel_id, root_pid))
+        .unwrap_or_default();
     for (sid, seq, exited, exit_code) in pending_activities {
         crate::terminal::emit_terminal_activity_from_core(&sid, seq, exited, exit_code);
     }
@@ -584,13 +618,35 @@ pub fn send_client_session_credit(
     conn.send_frame(encode_credit_frame(ch, amount))
 }
 
+pub(crate) fn take_cached_snapshot_bin_for_seq_locked(
+    routes: &mut ClientRoutes,
+    session_id: &str,
+    since_seq: Option<u64>,
+) -> Option<Vec<u8>> {
+    let bytes = routes.sessions.get_mut(session_id)?.latest_snapshot_bin.take()?;
+    if since_seq.unwrap_or(0) == 0 && !crate::vt_engine::snapshot_bin_is_full(&bytes) {
+        return None;
+    }
+    Some(bytes)
+}
+
 /// Takes the latest pushed `SNAPSHOT_BIN` payload from `ClientSessionSlot` in O(1)
 /// without Base64 or JSON round-trips.
 pub fn take_client_cached_snapshot_bin(session_id: &str) -> Option<Vec<u8>> {
+    take_client_cached_snapshot_bin_for_seq(session_id, Some(1))
+}
+
+/// Takes the latest pushed `SNAPSHOT_BIN` payload when compatible with `since_seq`.
+/// Full-resync polls (`since_seq` is `None` or `Some(0)`) discard stale cached deltas
+/// so callers request a real full frame instead of bouncing through a resync loop.
+pub fn take_client_cached_snapshot_bin_for_seq(
+    session_id: &str,
+    since_seq: Option<u64>,
+) -> Option<Vec<u8>> {
     let guard = core_connection_slot().lock().ok()?;
     let conn = guard.as_ref()?;
     let mut r = conn.routes.lock().ok()?;
-    r.sessions.get_mut(session_id)?.latest_snapshot_bin.take()
+    take_cached_snapshot_bin_for_seq_locked(&mut r, session_id, since_seq)
 }
 
 /// Returns the latest cached facts for an active session (`cwd`, `title`, `activeEngine`, `providerSessionId`).
@@ -781,8 +837,7 @@ pub async fn replenish_terminal_credit(
     let mut woken = false;
     if is_external_daemon_owner() {
         woken = send_client_session_credit(key.as_deref(), channel_id, amount);
-    }
-    if let Some(key) = key.as_deref() {
+    } else if let Some(key) = key.as_deref() {
         let was_exhausted = grant_session_snapshot_credit(key, amount);
         if was_exhausted {
             // Coalesced wake: one activity event releases the whole dirty tail (S2).

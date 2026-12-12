@@ -47,10 +47,15 @@ html:root[data-shell-dock-pos='bottom'] .workspace-shell > .sidebar,
 }
 
 html:root[data-layout-template]:not([data-layout-template='default']) .workspace-shell > .main-pane,
+html:root[data-layout-template]:not([data-layout-template='default']) .workspace-shell > .lsc-root--active,
 html:root[data-shell-sidebar-pos='right'] .workspace-shell > .main-pane,
+html:root[data-shell-sidebar-pos='right'] .workspace-shell > .lsc-root--active,
 html:root[data-shell-dock-pos='bottom'] .workspace-shell > .main-pane,
+html:root[data-shell-dock-pos='bottom'] .workspace-shell > .lsc-root--active,
 .workspace-shell.workspace-shell--has-bottom-drawer > .main-pane,
-.workspace-shell:has(> .bottom-drawer-host) > .main-pane {
+.workspace-shell.workspace-shell--has-bottom-drawer > .lsc-root--active,
+.workspace-shell:has(> .bottom-drawer-host) > .main-pane,
+.workspace-shell:has(> .bottom-drawer-host) > .lsc-root--active {
   grid-area: main-stage;
   width: 100%;
   height: 100%;

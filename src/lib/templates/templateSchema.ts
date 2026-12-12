@@ -68,6 +68,7 @@ import {
 } from './templateTypes';
 import {
   validateBottomDrawer,
+  validateShellComposition,
   validateTemplateOptions,
 } from './templateOptionValidation';
 
@@ -130,6 +131,7 @@ const LAYOUT_KEYS = new Set([
   'statusBar',
   'proportions',
   'recommendedMods',
+  'shellComposition',
   'regions',
   'defaultDockPanels',
 ]);
@@ -537,6 +539,12 @@ function validateLayout(
     errors
   );
 
+  const shellComposition = validateShellComposition(
+    raw.shellComposition,
+    'layout.shellComposition',
+    errors
+  );
+
   let statusBar: StatusBarMode | undefined;
   if (raw.statusBar !== undefined) {
     if (!isEnumValue(raw.statusBar, STATUS_BAR_MODES)) {
@@ -720,6 +728,9 @@ function validateLayout(
     ...(statusBar !== undefined ? { statusBar } : {}),
     ...(proportions !== undefined ? { proportions } : {}),
     ...(recommendedMods !== undefined ? { recommendedMods } : {}),
+    ...(shellComposition !== undefined && Object.keys(shellComposition).length > 0
+      ? { shellComposition }
+      : {}),
     ...(regions !== undefined ? { regions } : {}),
     defaultDockPanels: panels,
   };

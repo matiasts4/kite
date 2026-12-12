@@ -41,6 +41,8 @@ export interface AppModalsProps {
 
   isUsageModalOpen: boolean;
   onCloseUsageModal: () => void;
+  onOpenUsageThread?: (threadId: string) => void;
+  onOpenUsageAgent?: (agentId: string) => void;
 
   isWhatsNewOpen: boolean;
   onCloseWhatsNew: () => void;
@@ -73,6 +75,8 @@ export const AppModals: React.FC<AppModalsProps> = ({
 
   isUsageModalOpen,
   onCloseUsageModal,
+  onOpenUsageThread,
+  onOpenUsageAgent,
 
   isWhatsNewOpen,
   onCloseWhatsNew,
@@ -166,6 +170,8 @@ export const AppModals: React.FC<AppModalsProps> = ({
           <UsageDashboardModal
             isOpen={isUsageModalOpen}
             onClose={onCloseUsageModal}
+            onOpenThread={onOpenUsageThread}
+            onOpenAgent={onOpenUsageAgent}
           />
         </Suspense>
       )}

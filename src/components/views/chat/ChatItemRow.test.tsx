@@ -20,6 +20,7 @@ import {
 import { SubagentGroupRow } from './SubagentActivityCard';
 import type { ChatItem } from '../../../types';
 import { OPEN_RIGHT_DOCK_FILE_EVENT, type FilePreviewRequest } from '../../../lib/filePreviewNav';
+import * as learningGovernance from '../../../lib/ipc/learningGovernance';
 import { encodeCitation } from './citationChip';
 
 function mockItem(partial: Partial<ChatItem> & { id: string; kind: ChatItem['kind']; text: string }): ChatItem {
@@ -73,9 +74,10 @@ describe('ChatItemRow Actions and Protocol Filtering', () => {
     fireEvent.click(editBtn);
     expect(onEdit).not.toHaveBeenCalled();
     expect(screen.getByRole('dialog', { name: 'Edit from here' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Restore files too' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Rewind and keep file changes' }));
     expect(onEdit).toHaveBeenCalledWith('Explica cómo funciona la arquitectura de agentes');
-    expect(screen.getByRole('button', { name: 'Restore files too' })).toBeDisabled();
+    expect(screen.queryByRole('dialog', { name: 'Edit from here' })).not.toBeInTheDocument();
 
     fireEvent.click(copyBtn);
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith('Explica cómo funciona la arquitectura de agentes');
@@ -150,16 +152,24 @@ describe('ChatItemRow Actions and Protocol Filtering', () => {
     const bubbleBlock =
       chatCoreCss.match(/\.chat-user-row\.chat-user-row--bubble:not\(\.subagent-brief-card\)\s*\{[^}]*\}/)?.[0] ?? '';
     expect(bubbleBlock).toContain('overflow: visible;');
+    expect(chatCoreCss).toContain('.chat-user-row > div:not(.chat-turn__actions)');
+    expect(chatCoreCss).not.toMatch(/\.chat-user-row > div,/);
+    expect(chatCoreCss).toMatch(/\.chat-transcript__column:not\(\.subagent-inspector__transcript-column\)\s*\{[\s\S]*?padding-bottom:\s*var\(--space-7\);/);
 
     expect(mdActionsCss).toMatch(/\.chat-turn--user\s*>\s*\.chat-turn__actions\s*\{[^}]*top:\s*calc\(100%\s*\+/);
     const actionsBlock = mdActionsCss.match(/\.chat-turn__actions\s*\{[^}]*\}/)?.[0] ?? '';
     expect(actionsBlock).toContain('var(--menu-plate');
     expect(actionsBlock).toContain('backdrop-filter: var(--glass-overlay-blur');
+    expect(actionsBlock).toContain('width: max-content;');
+    expect(actionsBlock).toContain('flex-wrap: wrap;');
 
     const rewindBlock = mdActionsCss.match(/\.chat-rewind\s*\{[^}]*\}/)?.[0] ?? '';
     expect(rewindBlock).toContain('position: absolute;');
     expect(rewindBlock).toContain('flex-direction: column;');
+    expect(rewindBlock).toContain('width: max-content;');
     expect(rewindBlock).toContain('var(--menu-plate');
+    expect(mdActionsCss).toMatch(/\.chat-transcript\s+\.chat-turn__actions\s*\{[^}]*100cqw/);
+    expect(mdActionsCss).toMatch(/\.chat-transcript\s+\.chat-rewind\s*\{[^}]*100cqw/);
   });
 
   it('cleans leaked protocol JSON from assistant messages', () => {
@@ -1297,7 +1307,9 @@ describe('ChatItemRow smooth streaming reveal', () => {
     expect(chatMdCss).toMatch(/\.md-body img[\s\S]*?max-width:\s*100%;\s*height:\s*auto;/);
     expect(chatMdCss).toMatch(/\.md-table-wrap\s*\{[\s\S]*?box-sizing:\s*border-box;/);
     expect(chatMdCss).toMatch(/\.md-body :is\(ul, ol, blockquote\) \.md-table-wrap\s*\{[\s\S]*?max-width:\s*100%;/);
-    expect(chatMdCss).toMatch(/\.chat-rewind\s*\{[\s\S]*?min-width:\s*min\(224px,\s*100%\);[\s\S]*?max-width:\s*100%;/);
+    expect(chatMdCss).toMatch(/\.chat-rewind\s*\{[\s\S]*?width:\s*max-content;[\s\S]*?min-width:\s*min\(224px,\s*calc\(100vw - 32px\)\);[\s\S]*?max-width:\s*min\(360px,\s*calc\(100vw - 32px\)\);/);
+    expect(chatMdCss).toMatch(/\.chat-transcript\s+\.chat-rewind\s*\{[\s\S]*?max-width:\s*min\(360px,\s*calc\(100cqw - var\(--md-table-inset,\s*48px\)\)\);/);
+    expect(chatMdCss).toMatch(/\.chat-rewind\s*>\s*button\s*\{[\s\S]*?min-width:\s*0;[\s\S]*?white-space:\s*normal;/);
 
     expect(chatWorkCss).toMatch(/\.chat-collapsible\s*\{[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\);[\s\S]*?min-width:\s*0;/);
     expect(chatWorkCss).toMatch(/\.chat-collapsible__inner\s*\{[\s\S]*?min-width:\s*0;\s*max-width:\s*100%;/);
@@ -1572,42 +1584,62 @@ describe('ChatItemRow smooth streaming reveal', () => {
     expect(offerRows).toHaveLength(1);
   });
 
-  it('switches ChatItemRow and ChatWorkGroup UI labels live between English and Spanish', () => {
-    render(
-      <div>
-        <ChatItemRow
-          item={mockItem({ id: 'u-i18n', kind: 'user', text: 'Hello' })}
-          onEditUserMessage={vi.fn()}
-        />
-        <ChatWorkGroup
-          items={[
-            mockItem({
-              id: 'c-i18n',
-              kind: 'command',
-              command: 'git status',
-              title: 'git status',
-              text: '',
-              status: 'completed',
-              durationSeconds: 2.5,
-            }),
-          ]}
-        />
-      </div>,
-    );
+  it('switches ChatItemRow and ChatWorkGroup UI labels live between English and Spanish', async () => {
+    const pinSpy = vi.spyOn(learningGovernance, 'pinThreadItem').mockResolvedValue({ pinned: true } as any);
+    try {
+      render(
+        <div>
+          <ChatItemRow
+            threadId="t-i18n"
+            item={mockItem({ id: 'u-i18n', kind: 'user', text: 'continua' })}
+            onEditUserMessage={vi.fn()}
+          />
+          <ChatWorkGroup
+            items={[
+              mockItem({
+                id: 'c-i18n',
+                kind: 'command',
+                command: 'git status',
+                title: 'git status',
+                text: '',
+                status: 'completed',
+                durationSeconds: 2.5,
+              }),
+            ]}
+          />
+        </div>,
+      );
 
-    expect(screen.getByText('Copy')).toBeInTheDocument();
-    expect(screen.getByText('Edit from here')).toBeInTheDocument();
-    expect(screen.getByText('Ran 1 command')).toBeInTheDocument();
-    expect(screen.getByText('Worked for 2.5s')).toBeInTheDocument();
+      expect(screen.getByText('Copy')).toBeInTheDocument();
+      const pinBtn = screen.getByRole('button', { name: 'Pin message' });
+      expect(pinBtn).toHaveTextContent('Pin');
+      expect(pinBtn.getAttribute('style')).toBeNull();
+      expect(screen.getByText('Edit from here')).toBeInTheDocument();
+      expect(screen.getByText('Ran 1 command')).toBeInTheDocument();
+      expect(screen.getByText('Worked for 2.5s')).toBeInTheDocument();
 
-    act(() => {
-      setAppLocale('es');
-    });
+      fireEvent.click(pinBtn);
+      await waitFor(() => {
+        expect(pinSpy).toHaveBeenCalledWith('t-i18n', 'u-i18n', true);
+      });
+      expect(screen.getByRole('button', { name: 'Unpin message' })).toHaveTextContent('Pinned');
+      const badge = screen.getByTestId('chat-item-pinned-badge');
+      expect(badge).toHaveTextContent('Pinned to context');
+      expect(badge.getAttribute('style')).toBeNull();
 
-    expect(screen.getByText('Copiar')).toBeInTheDocument();
-    expect(screen.getByText('Editar desde aquí')).toBeInTheDocument();
-    expect(screen.getByText('Ejecutó 1 comando')).toBeInTheDocument();
-    expect(screen.getByText('Trabajó durante 2.5s')).toBeInTheDocument();
+      act(() => {
+        setAppLocale('es');
+      });
+
+      expect(screen.getByText('Copiar')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Desfijar mensaje' })).toHaveTextContent('Fijado');
+      expect(screen.getByTestId('chat-item-pinned-badge')).toHaveTextContent('Fijado en el contexto');
+      expect(screen.getByText('Editar desde aquí')).toBeInTheDocument();
+      expect(screen.getByText('Ejecutó 1 comando')).toBeInTheDocument();
+      expect(screen.getByText('Trabajó durante 2.5s')).toBeInTheDocument();
+    } finally {
+      pinSpy.mockRestore();
+    }
   });
 
   it('renders structured workItemAnswer as a localized synthetic event chip without user bubble or edit/rewind controls', () => {

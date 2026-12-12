@@ -213,6 +213,7 @@ fn publish_synced_quota_effects(
     for (prov, status) in fresh_statuses {
         crate::account_switcher::record_active_quota_snapshot_for_provider(prov, status);
         crate::account_switcher::auto_switch::on_fresh_quota_status(prov, status);
+        crate::usage_ledger::on_fresh_quota_status(prov, status);
     }
     if let Some(serialized) = armed_snapshot_to_persist {
         crate::persist::app_state_set(EXHAUSTED_ALERTS_STATE_KEY, &serialized);

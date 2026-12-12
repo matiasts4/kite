@@ -1801,3 +1801,529 @@ fn multi_pass_refinement_quota_pause_mid_refinement_preserves_checkpoint() {
     assert_eq!(slices[0].refinement_history.len(), 1);
     assert!(slices[0].needs_you_item_id.is_none());
 }
+
+#[test]
+fn extract_json_payload_handles_embedded_fences_prose_braces_trailing_commas_and_large_payload() {
+    use super::debate::{build_scout_revise_prompt, extract_json_payload};
+
+    // 1. Bare JSON with triple-backtick code fences inside string values
+    let bare_with_fences = r#"{
+      "title": "Harden preview cache",
+      "focusId": "f1",
+      "problemEvidence": ["src/a.rs:10 - missing hash check"],
+      "proposedChange": "Wrap check:\n```rust\nfn check() { let x = { 1 }; }\n```",
+      "expectedUserValue": "No stale previews",
+      "verificationPlan": "cargo test",
+      "tier": "tier1",
+      "nonGoals": [],
+      "focusSolid": false,
+      "codeSnippets": "```rs\nlet a = 1;\n```"
+    }"#;
+    let parsed_bare = parse_candidate_proposal(bare_with_fences, "f1").unwrap();
+    assert_eq!(parsed_bare.title, "Harden preview cache");
+    assert!(parsed_bare.proposed_change.contains("```rust"));
+
+    // 2. Outer ```json fence with inner ```ts fence inside a string value
+    let fenced_with_inner_fence = concat!(
+        "Here is my analysis of src/{a,b}.rs and {\"note\":\"ignore\"}:\n\n",
+        "```rust\nfn unrelated() { println!(\"hi\"); }\n```\n\n",
+        "```json\n",
+        "{\n",
+        "  \"title\": \"Guard epoch race\",\n",
+        "  \"focusId\": \"f1\",\n",
+        "  \"problemEvidence\": [\"src/hook.ts:90 - missing epoch\"],\n",
+        "  \"proposedChange\": \"Use ```ts\\nconst ok = { a: 1 };\\n```\",\n",
+        "  \"expectedUserValue\": \"Fresh cache after refresh\",\n",
+        "  \"verificationPlan\": \"vitest\",\n",
+        "  \"tier\": \"tier2\",\n",
+        "  \"nonGoals\": [\"No CSS changes\",],\n",
+        "  \"focusSolid\": false,\n",
+        "}\n",
+        "```\n",
+        "Done! {trailing}"
+    );
+    let parsed_fenced = parse_candidate_proposal(fenced_with_inner_fence, "f1").unwrap();
+    assert_eq!(parsed_fenced.title, "Guard epoch race");
+    assert_eq!(parsed_fenced.non_goals, vec!["No CSS changes".to_string()]);
+    assert!(extract_json_payload(fenced_with_inner_fence).contains("Guard epoch race"));
+
+    // 3. Large >14KB payload containing JSX `{true}` inside strings
+    let padding = "x".repeat(14_000);
+    let large_json = serde_json::json!({
+        "title": "Large proposal with JSX",
+        "focusId": "f1",
+        "problemEvidence": [
+            format!("src/Card.tsx:123 - <WireframePreview imageFailed={{true}} /> {padding}")
+        ],
+        "proposedChange": "Pass enabled: !imageFailed",
+        "expectedUserValue": "Avoid duplicate IPC calls",
+        "verificationPlan": "vitest",
+        "tier": "tier2",
+        "nonGoals": [],
+        "focusSolid": false
+    })
+    .to_string();
+    assert!(large_json.len() > 14_000);
+    let parsed_large = parse_candidate_proposal(&large_json, "f1").unwrap();
+    assert_eq!(parsed_large.title, "Large proposal with JSX");
+
+    // 4. Scout revise prompt explicitly includes the JSON schema keys
+    let focus = make_focus("f1", "Gallery", 1, 1);
+    let camp = make_campaign(vec![focus.clone()]);
+    let revise_prompt = build_scout_revise_prompt(
+        &camp,
+        &focus,
+        &parsed_bare,
+        &["Narrow scope".to_string()],
+        &["Keep TitleBar untouched".to_string()],
+    );
+    assert!(revise_prompt.contains("\"focusId\":\"f1\""));
+    assert!(revise_prompt.contains("\"problemEvidence\""));
+    assert!(revise_prompt.contains("\"proposedChange\""));
+    assert!(revise_prompt.contains("\"focusSolid\""));
+}
+
+#[test]
+fn stage_parsers_normalize_snake_case_nulls_objects_floats_and_verdict_synonyms() {
+    use super::runner::{parse_build_outcome, parse_verify_response};
+
+    // focusSolid=true with omitted/null fields
+    let solid = parse_candidate_proposal(
+        r#"{"focus_solid": true, "title": null, "proposed_change": null}"#,
+        "focus-1",
+    )
+    .unwrap();
+    assert!(solid.focus_solid);
+    assert_eq!(solid.focus_id, "focus-1");
+
+    // snake_case proposal with object problem_evidence, array code_snippets, and tier alias
+    let snake_prop = parse_candidate_proposal(
+        r#"{
+            "title": "Validate remote SHA-256",
+            "focus_id": null,
+            "problem_evidence": [
+                {"path": "preview_images.rs", "line": 396, "fact": "skips expected_sha256"}
+            ],
+            "proposed_change": "Check sha256_hex(&bytes) before writing cache.",
+            "expected_user_value": "Prevents cache poisoning",
+            "verification_plan": "cargo test -p kite-templates",
+            "tier": "Tier 1",
+            "non_goals": "Do not change IPC signature",
+            "focus_solid": "false",
+            "code_snippets": ["line 1", "line 2"]
+        }"#,
+        "focus-default",
+    )
+    .unwrap();
+    assert_eq!(snake_prop.focus_id, "focus-default");
+    assert_eq!(snake_prop.tier, "tier1");
+    assert_eq!(
+        snake_prop.problem_evidence,
+        vec!["preview_images.rs:396 - skips expected_sha256".to_string()]
+    );
+    assert_eq!(snake_prop.non_goals, vec!["Do not change IPC signature".to_string()]);
+    assert_eq!(snake_prop.code_snippets, "line 1\nline 2");
+
+    // Wrapped single-key object {"proposal": {...}} unwraps cleanly
+    let wrapped_prop = parse_candidate_proposal(
+        r#"{"proposal": {"title": "Wrapped fix", "proposedChange": "Check cache"}}"#,
+        "focus-wrap",
+    )
+    .unwrap();
+    assert_eq!(wrapped_prop.title, "Wrapped fix");
+    assert_eq!(wrapped_prop.focus_id, "focus-wrap");
+
+    // Judge verdict normalization: synonyms, percentage confidence, snake_case, nulls
+    let judge_approve = parse_judge_verdict(
+        "product_value",
+        r#"{"verdict": "approved", "confidence": 94, "rationale": "Solid fix", "blocking_objections": null, "required_guards": "Add test"}"#,
+    )
+    .unwrap();
+    assert_eq!(judge_approve.verdict, "APPROVE");
+    assert!((judge_approve.confidence - 0.94).abs() < 1e-6);
+    assert_eq!(judge_approve.required_guards, vec!["Add test".to_string()]);
+
+    let judge_revise = parse_judge_verdict(
+        "skeptic_blast_radius",
+        r#"{"verdict": "NEEDS_REVISION", "confidence": "0.85", "rationale": null, "blocking_objections": [{"issue": "Missing edge case"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(judge_revise.verdict, "REVISE");
+    assert!((judge_revise.confidence - 0.85).abs() < 1e-6);
+    assert_eq!(judge_revise.blocking_objections, vec!["Missing edge case".to_string()]);
+
+    assert!(parse_judge_verdict("product_value", r#"{"verdict": "MAYBE"}"#).is_err());
+
+    // BuildOutcome normalization
+    let build = parse_build_outcome(
+        r#"{"odd_path": "odd/tasks/foo.md", "commit_sha": "abc123", "summary": null, "needs_you_question": ""}"#,
+    )
+    .unwrap();
+    assert_eq!(build.odd_path.as_deref(), Some("odd/tasks/foo.md"));
+    assert_eq!(build.commit_sha.as_deref(), Some("abc123"));
+    assert_eq!(build.summary, "");
+    assert!(build.needs_you_question.is_none());
+
+    // VerifyResponse normalization (float qualityScore, verdict synonyms, missing artifact label/kind)
+    let verify = parse_verify_response(
+        r#"Checked everything!
+        ```json
+        {
+          "gate_verdict": "passed",
+          "verifier_verdict": "needs_refinement",
+          "quality_score": 88.6,
+          "refinement_findings": [{"file": "a.rs", "issue": "add boundary test"}],
+          "test_summary": "12/12 passed",
+          "failure_reason": "",
+          "artifacts": [
+            {"path": ".kite/campaigns/c/slices/s/evidence/after-1366x840.png", "phase": "after"},
+            {"path": ".kite/campaigns/c/slices/s/evidence/demo.webm"}
+          ]
+        }
+        ```"#,
+    )
+    .unwrap();
+    assert_eq!(verify.gate_verdict, "PASS");
+    assert_eq!(verify.verifier_verdict.as_deref(), Some("REFINE"));
+    assert_eq!(verify.quality_score, Some(89));
+    assert_eq!(verify.refinement_findings, vec!["a.rs - add boundary test".to_string()]);
+    assert!(verify.failure_reason.is_none());
+    assert_eq!(verify.artifacts.len(), 2);
+    assert_eq!(verify.artifacts[0].kind, "png");
+    assert_eq!(verify.artifacts[0].label, "after-1366x840.png");
+    assert_eq!(verify.artifacts[1].kind, "video");
+}
+
+#[test]
+fn parse_with_single_repair_recovers_once_and_skips_when_already_valid() {
+    use super::runner::parse_with_single_repair;
+
+    let mut repair_calls = 0usize;
+    let ok_direct = parse_with_single_repair(
+        r#"{"verdict":"APPROVE","confidence":0.9,"rationale":"ok"}"#,
+        |raw| parse_judge_verdict("product_value", raw),
+        |_err| {
+            repair_calls += 1;
+            Ok(String::new())
+        },
+    )
+    .unwrap();
+    assert_eq!(ok_direct.verdict, "APPROVE");
+    assert_eq!(repair_calls, 0);
+
+    let mut observed_err = String::new();
+    let recovered = parse_with_single_repair(
+        "I reviewed the proposal and think it looks solid overall.",
+        |raw| parse_judge_verdict("product_value", raw),
+        |err| {
+            repair_calls += 1;
+            observed_err = err.to_string();
+            Ok(r#"{"verdict":"APPROVE","confidence":0.91,"rationale":"Repaired JSON"}"#.to_string())
+        },
+    )
+    .unwrap();
+    assert_eq!(repair_calls, 1);
+    assert!(observed_err.contains("Failed to parse product_value judge verdict JSON"));
+    assert_eq!(recovered.verdict, "APPROVE");
+    assert_eq!(recovered.rationale, "Repaired JSON");
+
+    let failed = parse_with_single_repair(
+        "still prose",
+        |raw| parse_judge_verdict("product_value", raw),
+        |_err| Ok("still broken prose".to_string()),
+    )
+    .unwrap_err();
+    assert!(failed.contains("after 1 JSON format repair attempt"));
+}
+
+#[test]
+fn campaign_loop_clears_stale_pause_reason_after_scout_recovery() {
+    let mut store = InMemoryCampaignStore::new();
+    let mut camp = make_campaign(vec![make_focus("f1", "Gallery Integrity", 1, 1)]);
+    camp.debate_mode = "skip".to_string();
+    store.save_campaign(&camp).unwrap();
+
+    let exec = MockExecutor::new();
+    for _ in 0..4 {
+        exec.quotas.lock().unwrap().push_back(Some(make_quota_status(
+            vec![QuotaWindow {
+                name: "Weekly Limit".to_string(),
+                usage_percent: 10.0,
+                remaining_fraction: 0.90,
+                resets_at: Some("2026-12-19T00:00:00Z".to_string()),
+                time_until_reset_ms: Some(100_000),
+                is_exhausted: false,
+            }],
+            90.0,
+        )));
+    }
+    exec.scouts
+        .lock()
+        .unwrap()
+        .push_back(Err("Failed to parse Scout candidate proposal JSON: key must be a string".to_string()));
+    exec.scouts
+        .lock()
+        .unwrap()
+        .push_back(Ok(sample_proposal("f1", "Recovered Gallery Proposal")));
+    exec.builds.lock().unwrap().push_back(Ok(BuildOutcome {
+        odd_path: Some("odd/tasks/gallery.md".to_string()),
+        commit_sha: Some("sha-recovered".to_string()),
+        diff_stat: Some("1 file changed".to_string()),
+        summary: "Implemented".to_string(),
+        needs_you_question: None,
+    }));
+    exec.verifies.lock().unwrap().push_back(Ok(VerifyOutcome {
+        evidence: EvidenceBundle {
+            odd_path: Some("odd/tasks/gallery.md".to_string()),
+            branch_name: None,
+            commit_sha: Some("sha-recovered".to_string()),
+            diff_stat: Some("1 file changed".to_string()),
+            gate_verdict: "PASS".to_string(),
+            tier: "tier2".to_string(),
+            verifier_verdict: Some("APPROVE".to_string()),
+            test_summary: Some("All green".to_string()),
+            artifacts: vec![],
+        },
+        failure_reason: None,
+        non_blocking_note: None,
+        quality_score: Some(95),
+        refinement_findings: vec![],
+    }));
+
+    let cancel = AtomicBool::new(false);
+    run_campaign_loop_with_store(&camp.id, &cancel, &exec, &mut store).unwrap();
+
+    let final_camp = store.get_campaign(&camp.id).unwrap().unwrap();
+    assert_eq!(final_camp.status, "completed");
+    assert_eq!(final_camp.consecutive_failures, 0);
+    assert!(
+        final_camp.pause_reason.is_none(),
+        "stale pause_reason should be cleared after recovery, got {:?}",
+        final_camp.pause_reason
+    );
+    let slices = store.list_slices(&camp.id).unwrap();
+    assert_eq!(slices.len(), 1);
+    assert_eq!(slices[0].status, "ready_for_review");
+}
+
+#[test]
+fn resolve_worktree_sanitizer_path_falls_back_to_main_repo_root() {
+    use super::runner::resolve_worktree_sanitizer_path;
+
+    let tmp_repo = std::env::temp_dir().join(format!(
+        "kite-campaign-sanitizer-repo-{}",
+        Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&tmp_repo).unwrap();
+    let run_git = |args: &[&str]| {
+        let out = crate::hidden_exec::hidden_command("git")
+            .arg("-C")
+            .arg(&tmp_repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(&["init"]);
+    run_git(&["config", "user.email", "test@kite.local"]);
+    run_git(&["config", "user.name", "Kite Test"]);
+    fs::write(tmp_repo.join(".gitignore"), ".kite/\n").unwrap();
+    fs::write(tmp_repo.join("README.md"), "# Test\n").unwrap();
+    run_git(&["add", ".gitignore", "README.md"]);
+    run_git(&["commit", "-m", "chore: init"]);
+
+    let sanitizer = tmp_repo
+        .join(".kite")
+        .join("sanitizer")
+        .join("audit-references.mjs");
+    fs::create_dir_all(sanitizer.parent().unwrap()).unwrap();
+    fs::write(&sanitizer, "console.log('clean');\n").unwrap();
+
+    let wt = crate::chat::subagents::provision_campaign_worktree(
+        &tmp_repo,
+        "auto/evolve-sanitizer-check",
+        "slice-san1",
+    )
+    .unwrap();
+    assert!(
+        !wt.join(".kite")
+            .join("sanitizer")
+            .join("audit-references.mjs")
+            .exists(),
+        "gitignored sanitizer should not exist inside worktree"
+    );
+
+    let resolved = resolve_worktree_sanitizer_path(&wt)
+        .expect("should resolve sanitizer from main repo common root");
+    assert_eq!(
+        fs::canonicalize(&resolved).unwrap(),
+        fs::canonicalize(&sanitizer).unwrap()
+    );
+
+    let _ = crate::chat::subagents::remove_campaign_worktree(&tmp_repo, &wt, true);
+    let _ = fs::remove_dir_all(&tmp_repo);
+}
+
+#[test]
+fn campaign_stage_thread_inherits_full_access_model_and_effort_and_isolates_global_defaults() {
+    use super::runner::{
+        find_latest_user_agent_thread_defaults, resolve_campaign_stage_config, LiveStageExecutor,
+    };
+    use crate::persist::AgentProfile;
+    use crate::subagent_settings::{DefaultDelegation, SubagentSettings};
+
+    let make_agent = |id: &str, mode: Option<&str>, model: Option<&str>, opts: Vec<Value>| AgentProfile {
+        id: id.to_string(),
+        name: "Evolution Architect".to_string(),
+        engine: "antigravity".to_string(),
+        purpose: "Evolve".to_string(),
+        brief: "Evolve".to_string(),
+        avatar: None,
+        created_at_unix_ms: 1,
+        pinned: false,
+        order: 0,
+        memory_budget: None,
+        reflection_mode: None,
+        allow_agent_scheduling: None,
+        allow_agent_messaging: None,
+        default_mode: mode.map(str::to_string),
+        default_plan: Some(false),
+        default_model: model.map(str::to_string),
+        default_provider_options: opts,
+        place_display_names: Vec::new(),
+        disabled_plugin_ids: Vec::new(),
+        proactive_posture: None,
+    };
+
+    // 1. Legacy `{ provider, effort }` option from Agent Settings UI is normalized & honored.
+    let ag_legacy = make_agent(
+        "ag-camp-legacy",
+        Some("fullAccess"),
+        Some("gemini-4-neon"),
+        vec![json!({ "provider": "antigravity", "effort": "high" })],
+    );
+    let cfg_legacy = resolve_campaign_stage_config(
+        Some(&ag_legacy),
+        &SubagentSettings::default(),
+        None,
+        None,
+    );
+    assert_eq!(cfg_legacy.provider, "antigravity");
+    assert_eq!(cfg_legacy.mode, "fullAccess");
+    assert_eq!(cfg_legacy.model.as_deref(), Some("gemini-4-neon"));
+    assert_eq!(cfg_legacy.effort.as_deref(), Some("high"));
+    assert_eq!(
+        cfg_legacy.provider_options,
+        vec![json!({ "id": "effort", "value": "high" })]
+    );
+
+    // 2. Unset agent mode/model/effort falls back to SubagentSettings global access mode & default_orchestrator.
+    let ag_auto = make_agent("ag-camp-auto", None, None, Vec::new());
+    let settings_orch = SubagentSettings {
+        default_access_mode: Some("fullAccess".to_string()),
+        default_orchestrator: Some(DefaultDelegation {
+            provider: "antigravity".to_string(),
+            model: "gemini-4-argon".to_string(),
+            effort: Some("xhigh".to_string()),
+        }),
+        ..SubagentSettings::default()
+    };
+    let cfg_orch = resolve_campaign_stage_config(Some(&ag_auto), &settings_orch, None, None);
+    assert_eq!(cfg_orch.mode, "fullAccess");
+    assert_eq!(cfg_orch.model.as_deref(), Some("gemini-4-argon"));
+    assert_eq!(cfg_orch.effort.as_deref(), Some("xhigh"));
+
+    // 3. Latest non-internal user thread for the agent provides effort fallback while ignoring sideChat/campaign threads.
+    let sample_threads = vec![
+        json!({
+            "id": "t-user-chat",
+            "profileId": "ag-camp-chat",
+            "provider": "antigravity",
+            "model": "gemini-4-neon",
+            "effort": "high",
+            "updatedAtUnixMs": 100
+        }),
+        json!({
+            "id": "t-review-noise",
+            "profileId": "ag-camp-chat",
+            "provider": "antigravity",
+            "model": "gemini-4-hydrogen",
+            "effort": "low",
+            "sideChat": true,
+            "ephemeral": true,
+            "updatedAtUnixMs": 999
+        }),
+    ];
+    let (recent_m, recent_e) =
+        find_latest_user_agent_thread_defaults(&sample_threads, "ag-camp-chat", "antigravity");
+    assert_eq!(recent_m.as_deref(), Some("gemini-4-neon"));
+    assert_eq!(recent_e.as_deref(), Some("high"));
+
+    // 4. End-to-end LiveStageExecutor::create_stage_thread never forces readOnly on Scout/Judge/Verifier
+    //    and never poisons global last_model / last_effort.
+    let agent_id = format!("evo-cfg-{}", uuid::Uuid::new_v4().simple());
+    {
+        let mut agents = crate::persist::agents().lock().unwrap();
+        agents.push(make_agent(
+            &agent_id,
+            Some("fullAccess"),
+            Some("gemini-4-neon"),
+            vec![json!({ "provider": "antigravity", "effort": "high" })],
+        ));
+    }
+    let prev_global_model = crate::persist::last_model().lock().unwrap().clone();
+    let prev_global_effort = crate::persist::last_effort().lock().unwrap().clone();
+    *crate::persist::last_model().lock().unwrap() = Some("claude-opus-4-6".to_string());
+    *crate::persist::last_effort().lock().unwrap() = Some("xhigh".to_string());
+
+    let mut camp = make_campaign(vec![make_focus("f1", "Gallery", 1, 1)]);
+    camp.agent_id = agent_id.clone();
+    let exec = LiveStageExecutor::default();
+    let scout_tid = exec
+        .create_stage_thread(&camp, "scout", "Campaign Scout: Test", None, true)
+        .expect("stage thread created");
+    let verify_tid = exec
+        .create_stage_thread(&camp, "verify_and_evidence", "Campaign Verifier: Test", None, true)
+        .expect("verifier thread created");
+
+    {
+        let all = crate::persist::threads().lock().unwrap();
+        for tid in [&scout_tid, &verify_tid] {
+            let t = all
+                .iter()
+                .find(|row| row.get("id").and_then(Value::as_str) == Some(tid.as_str()))
+                .expect("created campaign stage thread");
+            assert_eq!(t["mode"].as_str(), Some("fullAccess"), "stage thread must not force readOnly");
+            assert_eq!(t["modeSource"].as_str(), Some("inherited"));
+            assert_eq!(t["model"].as_str(), Some("gemini-4-neon"));
+            assert_eq!(t["effort"].as_str(), Some("high"));
+            assert_eq!(t["campaignId"].as_str(), Some(camp.id.as_str()));
+            assert_eq!(t["titleOrigin"].as_str(), Some("campaign"));
+        }
+    }
+
+    assert_eq!(
+        crate::persist::last_model().lock().unwrap().as_deref(),
+        Some("claude-opus-4-6"),
+        "campaign stage thread must not overwrite global last_model"
+    );
+    assert_eq!(
+        crate::persist::last_effort().lock().unwrap().as_deref(),
+        Some("xhigh"),
+        "campaign stage thread must not overwrite global last_effort"
+    );
+
+    *crate::persist::last_model().lock().unwrap() = prev_global_model;
+    *crate::persist::last_effort().lock().unwrap() = prev_global_effort;
+    crate::chat::threads::remove_thread(&scout_tid);
+    crate::chat::threads::remove_thread(&verify_tid);
+    crate::persist::agents()
+        .lock()
+        .unwrap()
+        .retain(|a| a.id != agent_id);
+}

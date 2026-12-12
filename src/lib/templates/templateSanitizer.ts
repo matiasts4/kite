@@ -50,6 +50,7 @@ import {
 } from './templateTypes';
 import {
   sanitizeBottomDrawer,
+  sanitizeShellComposition,
   sanitizeTemplateOptions,
 } from './templateOptionValidation';
 
@@ -393,6 +394,7 @@ export function sanitizeTemplateManifest(
   }
 
   const sanitizedBottomDrawer = sanitizeBottomDrawer(rawLayout.bottomDrawer, allowedPanels);
+  const sanitizedShellComposition = sanitizeShellComposition(rawLayout.shellComposition);
   const sanitizedOptions = sanitizeTemplateOptions(input.options, allowedPanels);
   const schemaVersion: TemplateSchemaVersion =
     typeof input.schemaVersion === 'number' &&
@@ -504,6 +506,7 @@ export function sanitizeTemplateManifest(
       ...(sanitizedRecommendedMods && sanitizedRecommendedMods.length > 0
         ? { recommendedMods: sanitizedRecommendedMods }
         : {}),
+      ...(sanitizedShellComposition ? { shellComposition: sanitizedShellComposition } : {}),
       ...(sanitizedRegions ? { regions: sanitizedRegions } : {}),
       defaultDockPanels:
         sanitizedPanels.length > 0

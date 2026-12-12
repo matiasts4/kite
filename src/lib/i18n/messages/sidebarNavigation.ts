@@ -222,6 +222,11 @@ export const sidebarNavigationMessages = defineMessages({
     manageAgentsHiddenSingular: 'Manage agents · {count} hidden',
     manageAgentsHiddenPlural: 'Manage agents · {count} hidden',
     allAgentsCount: 'All agents ({count})',
+    expandConversationsAria: 'Expand conversations for {name}',
+    collapseConversationsAria: 'Collapse conversations for {name}',
+    showAgentConversations: 'Show active conversations',
+    hideAgentConversations: 'Hide conversations',
+    agentConversationsFor: 'Active conversations for {name}',
 
     // FilesExplorerBand
     refreshExplorer: 'Refresh explorer',
@@ -590,6 +595,11 @@ export const sidebarNavigationMessages = defineMessages({
     manageAgentsHiddenSingular: 'Administrar agentes · {count} oculto',
     manageAgentsHiddenPlural: 'Administrar agentes · {count} ocultos',
     allAgentsCount: 'Todos los agentes ({count})',
+    expandConversationsAria: 'Expandir conversaciones de {name}',
+    collapseConversationsAria: 'Contraer conversaciones de {name}',
+    showAgentConversations: 'Mostrar conversaciones activas',
+    hideAgentConversations: 'Ocultar conversaciones',
+    agentConversationsFor: 'Conversaciones activas de {name}',
 
     // FilesExplorerBand
     refreshExplorer: 'Actualizar explorador',

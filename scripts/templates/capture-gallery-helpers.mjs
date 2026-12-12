@@ -339,15 +339,40 @@ function buildSeededAppState(workspaceDir) {
         status: 'running',
         isSettled: false,
         updatedAtUnixMs: nowTs - 12_000,
+        subagentRuns: [
+          {
+            subagentId: 'ag-worker-metrics',
+            childThreadId: 'sub-thread-router',
+            typeName: 'worker',
+            role: 'Metrics Stream Worker',
+            swarmMemberName: 'metrics-worker',
+            provider: 'claude',
+            model: 'Sonnet 4.5',
+            workspaceMode: 'share',
+            branchName: 'feat/quota-rollout',
+            status: 'running',
+            stepCount: 3,
+            latestActivity: 'Wiring histogram buckets into src/metrics.ts',
+            prompt: 'Stream sliding window histogram buckets into src/metrics.ts.',
+            startedAtUnixMs: nowTs - 48_000,
+            updatedAtUnixMs: nowTs - 1_200,
+          },
+        ],
       }),
       makeThread('thread-quota-burst-review', 'Soft burst 10% & Retry-After diff', 4_000, [
         { id: 'u-prev-4', kind: 'user', text: 'Prepare final diff review for soft burst window and metrics telemetry.', createdAtUnixMs: baseTs + 4_000 },
         { id: 'a-prev-4', kind: 'assistant', text: 'Changes in src/quota.ts and src/router.ts are ready for diff inspection.', createdAtUnixMs: baseTs + 14_000 },
-      ]),
+      ], {
+        unread: true,
+        isSettled: false,
+      }),
       makeThread('thread-router-review', 'Review Retry-After header patch', 2_000, [
         { id: 'u-prev-3', kind: 'user', text: 'Check src/router.ts for header formatting consistency.', createdAtUnixMs: baseTs + 2_000 },
         { id: 'a-prev-3', kind: 'assistant', text: 'Headers emit integer seconds per RFC 9110 and preserve remaining allowance metadata on 200 responses.', createdAtUnixMs: baseTs + 12_000 },
-      ]),
+      ], {
+        unread: true,
+        isSettled: false,
+      }),
       makeThread('sub-thread-router', 'Router Patch Worker', 15_000, [
         { id: 'u-sub-1', kind: 'user', text: 'Harden Retry-After headers in src/router.ts', createdAtUnixMs: nowTs - 70_000 },
       ], { parentThreadId: SEEDED_THREAD_ID, status: 'running', isSettled: false, updatedAtUnixMs: nowTs - 1_000 }),

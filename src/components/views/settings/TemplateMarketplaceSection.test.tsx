@@ -1052,7 +1052,7 @@ describe('TemplateMarketplaceSection (Unified Layouts & Mods Gallery)', () => {
     expect(banner).toHaveTextContent(/Editorial Atelier/i);
     expect(banner).toHaveTextContent(/Obsidian Grid/i);
     expect(screen.getByTestId('legacy-v1-badge-atelier-editorial')).toHaveTextContent('Legacy v1');
-    expect(screen.getByTestId('legacy-v1-hint-obsidian-grid')).toHaveTextContent(/IDE Workbench/i);
+    expect(screen.getByTestId('legacy-v1-hint-obsidian-grid')).toHaveTextContent(/Code Workbench/i);
 
     await user.click(screen.getByTestId('cleanup-legacy-v1-btn'));
 

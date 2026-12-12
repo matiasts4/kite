@@ -89,3 +89,7 @@ Does not change protected zones (`src/components/TitleBar.tsx` mode switcher).
   > "Vamos con la opción A. Eh bueno, continuamos con eso."
 - **L3 (2026-12-12)**:
   > "la parte de vps se ve mal" (screenshot showed unstyled `RemoteNodePill` popover because `src/index.css` does not load `@tailwind utilities`; all Remote Nodes UI migrated to dedicated semantic CSS backed by `visual-language.css` tokens, and VPS workspace registration corrected from `kite.db` to `kite.sqlite`).
+- **L4 (2026-12-12 — Remote architecture audit follow-up)**:
+  > "Me gustaría dejar planteado las cosas que comentas, como ODDs o en bueno, básicamente actualización de la de las de los ODS que hicimos, para luego proceder con estos."
+  - Audit findings on this surface: `sync_node_config` has no timestamps, no conflict detection, and no exposed `replace` mode, and does not cover skills, rules, or MCP configs (still mirrored out of band by a gitignored script). The client fails RPCs immediately while reconnecting (`client.rs:1372-1379`), and the desktop allowlist (`client.rs:36-87`) omits server methods such as `routine.*`, `preview.*`, `system.estop.*`, `thread.queue`, and `thread.steer`.
+  - Routed to follow-up specs: allowlist registry → `remote-nodes-hardening-and-parity.md` S5; config sync v2 and offline outbox → `remote-always-on-agent-host.md` S5 and S8. T7 (post-merge Tier 3 visual gate) remains open and unchanged.

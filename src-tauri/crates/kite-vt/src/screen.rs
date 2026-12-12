@@ -272,6 +272,15 @@ impl TerminalVtEngine {
         self.dirty = true;
     }
 
+    /// Forces the next snapshot diff to emit a full screen frame with an advanced `seq`,
+    /// used by forced resize / visibility refresh commands even when dimensions match.
+    pub fn mark_dirty(&mut self) {
+        self.client_rows.clear();
+        self.render_held = false;
+        self.hold_started_at = None;
+        self.dirty = true;
+    }
+
     pub fn scroll_viewport(&mut self, delta_lines: i32) {
         if self.parser.screen().alternate_screen() {
             return;

@@ -5,8 +5,12 @@ import {
 import { getActiveTemplateState } from './templateRuntime';
 import {
   BOTTOM_DRAWER_VISIBILITIES,
+  LAYOUT_BOTTOM_BANDS,
+  LAYOUT_TOP_BANDS,
+  LAYOUT_WORKSPACE_COMPANIONS,
   READING_MEASURES,
   REGION_VISIBILITIES,
+  SHELL_COMPOSITION_BOUNDS,
   SIDEBAR_MODES,
   SIDEBAR_VARIANTS,
   STAGE_ARRANGEMENTS,
@@ -24,6 +28,7 @@ import {
   type StatusBarMode,
   type TemplateBottomDrawerConfig,
   type TemplateLayoutPatch,
+  type TemplateShellComposition,
 } from './surfaceSlotTypes';
 import {
   normalizeDockPanelId,
@@ -103,6 +108,63 @@ function mergeBottomDrawer(
           ),
         }
       : {}),
+  };
+}
+
+function clampCompositionInt(value: unknown, min: number, max: number): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+function normalizeShellComposition(
+  raw?: TemplateShellComposition
+): TemplateShellComposition | undefined {
+  if (!raw) return undefined;
+  const topBand = isAllowedValue(raw.topBand, LAYOUT_TOP_BANDS) ? raw.topBand : undefined;
+  const topBandHeightPx = clampCompositionInt(
+    raw.topBandHeightPx,
+    SHELL_COMPOSITION_BOUNDS.topBandHeightPx.min,
+    SHELL_COMPOSITION_BOUNDS.topBandHeightPx.max
+  );
+  const bottomBand = isAllowedValue(raw.bottomBand, LAYOUT_BOTTOM_BANDS)
+    ? raw.bottomBand
+    : undefined;
+  const bottomBandHeightPx = clampCompositionInt(
+    raw.bottomBandHeightPx,
+    SHELL_COMPOSITION_BOUNDS.bottomBandHeightPx.min,
+    SHELL_COMPOSITION_BOUNDS.bottomBandHeightPx.max
+  );
+  const workspaceCompanion = isAllowedValue(raw.workspaceCompanion, LAYOUT_WORKSPACE_COMPANIONS)
+    ? raw.workspaceCompanion
+    : undefined;
+  const companionRatioPct = clampCompositionInt(
+    raw.companionRatioPct,
+    SHELL_COMPOSITION_BOUNDS.companionRatioPct.min,
+    SHELL_COMPOSITION_BOUNDS.companionRatioPct.max
+  );
+  const frameWorkspace = typeof raw.frameWorkspace === 'boolean' ? raw.frameWorkspace : undefined;
+
+  const result: TemplateShellComposition = {
+    ...(topBand !== undefined ? { topBand } : {}),
+    ...(topBandHeightPx !== undefined ? { topBandHeightPx } : {}),
+    ...(bottomBand !== undefined ? { bottomBand } : {}),
+    ...(bottomBandHeightPx !== undefined ? { bottomBandHeightPx } : {}),
+    ...(workspaceCompanion !== undefined ? { workspaceCompanion } : {}),
+    ...(companionRatioPct !== undefined ? { companionRatioPct } : {}),
+    ...(frameWorkspace !== undefined ? { frameWorkspace } : {}),
+  };
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
+function mergeShellComposition(
+  base?: TemplateShellComposition,
+  patch?: TemplateShellComposition
+): TemplateShellComposition | undefined {
+  const cleanPatch = normalizeShellComposition(patch);
+  if (!cleanPatch) return base;
+  return {
+    ...(base ?? {}),
+    ...cleanPatch,
   };
 }
 
@@ -201,6 +263,8 @@ export function resolveEffectiveLayoutStructure(
     ? targetManifest.layout.statusBar
     : 'hidden';
 
+  let shellComposition = normalizeShellComposition(targetManifest?.layout?.shellComposition);
+
   const activeOptions = resolveLayoutOptionValues(targetManifest);
 
   if (
@@ -241,6 +305,9 @@ export function resolveEffectiveLayoutStructure(
       }
       if (isAllowedValue(patch.statusBar, STATUS_BAR_MODES)) {
         statusBar = patch.statusBar;
+      }
+      if (patch.shellComposition) {
+        shellComposition = mergeShellComposition(shellComposition, patch.shellComposition);
       }
     }
   }
@@ -288,6 +355,7 @@ export function resolveEffectiveLayoutStructure(
     recommendedMods,
     activeOptions,
     resizeOverrides,
+    ...(shellComposition ? { shellComposition } : {}),
     ...(targetManifest?.layout?.regions ? { regions: targetManifest.layout.regions } : {}),
   };
 }
@@ -362,6 +430,31 @@ export function syncShellAndSlotAttributes(manifest?: KiteTemplateManifest): voi
     targets,
     'data-shell-dock-visibility',
     !isDefault && layout.dockVisibility !== 'visible' ? layout.dockVisibility : null
+  );
+  syncDomAttribute(
+    targets,
+    'data-shell-top-band',
+    !isDefault && layout.shellComposition?.topBand && layout.shellComposition.topBand !== 'none'
+      ? layout.shellComposition.topBand
+      : null
+  );
+  syncDomAttribute(
+    targets,
+    'data-shell-bottom-band',
+    !isDefault &&
+      layout.shellComposition?.bottomBand &&
+      layout.shellComposition.bottomBand !== 'none'
+      ? layout.shellComposition.bottomBand
+      : null
+  );
+  syncDomAttribute(
+    targets,
+    'data-shell-workspace-companion',
+    !isDefault &&
+      layout.shellComposition?.workspaceCompanion &&
+      layout.shellComposition.workspaceCompanion !== 'none'
+      ? layout.shellComposition.workspaceCompanion
+      : null
   );
 
   // Actively clear any legacy per-area component slot attributes

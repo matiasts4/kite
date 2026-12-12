@@ -241,11 +241,43 @@ export async function run(ctx) {
     throw new Error(`Expected Thread mode button aria-pressed="true", got ${JSON.stringify(pressed)}`);
   }
 
-  // 2. Wait for Sidebar and fixed Agents team band, then select an agent inside unified Thread mode.
+  // 2. Wait for Sidebar and fixed Agents team band, verify fixed ordering + removed inline Pin button + collapsed agent conversations toggle.
   const sidebar = page.locator('[data-testid="sidebar"]');
   await sidebar.waitFor({ state: 'visible', timeout: 15_000 });
   const agentsBand = page.locator('[data-testid="sidebar-agents-band"]');
   await agentsBand.waitFor({ state: 'visible', timeout: 15_000 });
+
+  const inlinePinBtnCount = await agentsBand
+    .locator(
+      '.sidebar-agent-row__actions button[aria-label*="Pin"], .sidebar-agent-row__actions button[aria-label*="Unpin"], .sidebar-agent-row__actions button[aria-label*="Fijar"], .sidebar-agent-row__actions button[aria-label*="Desfijar"]',
+    )
+    .count();
+  if (inlinePinBtnCount !== 0) {
+    throw new Error(`Expected inline Pin/Unpin row button to be removed from SidebarAgentsBand, found ${inlinePinBtnCount}`);
+  }
+
+  const initialAgentNames = await agentsBand.locator('.sidebar-agent-row__name').allTextContents();
+  const orionExpandBtn = agentsBand.getByRole('button', { name: 'Expand conversations for Orion' });
+  await orionExpandBtn.waitFor({ state: 'visible', timeout: 10_000 });
+  if ((await orionExpandBtn.getAttribute('aria-expanded')) !== 'false') {
+    throw new Error('Expected Orion conversations toggle to start collapsed');
+  }
+  await assertVisibleAndClickableRect(orionExpandBtn, 'Orion sidebar conversations toggle');
+  await orionExpandBtn.click();
+
+  const orionChildrenGroup = agentsBand.getByRole('group', { name: 'Active conversations for Orion' });
+  await orionChildrenGroup.waitFor({ state: 'visible', timeout: 5_000 });
+  await orionChildrenGroup.getByText('Security Audit Findings').waitFor({ state: 'visible', timeout: 5_000 });
+  if ((await orionChildrenGroup.getByText('Memory Schema Review').count()) !== 0) {
+    throw new Error('Did not expect settled read conversation Memory Schema Review in active/unread dropdown');
+  }
+  await assertNoHorizontalOverflow(page, 'Sidebar Orion expanded conversations (1366x840)', [
+    '[data-testid="sidebar-agents-band"]',
+    '.sidebar-agent-children',
+  ]);
+  const orionCollapseBtn = agentsBand.getByRole('button', { name: 'Collapse conversations for Orion' });
+  await orionCollapseBtn.click();
+  await orionChildrenGroup.waitFor({ state: 'hidden', timeout: 5_000 });
 
   const firstAgentRow = agentsBand.locator('.sidebar-agent-row__select').first();
   if (await firstAgentRow.isVisible().catch(() => false)) {
@@ -312,6 +344,13 @@ export async function run(ctx) {
     );
     await liveRunningTriggerDot.waitFor({ state: 'visible', timeout: 10_000 });
 
+    const liveAgentNames = await agentsBand.locator('.sidebar-agent-row__name').allTextContents();
+    if (JSON.stringify(liveAgentNames) !== JSON.stringify(initialAgentNames)) {
+      throw new Error(
+        `Expected SidebarAgentsBand agent order to stay fixed while running. Before=${JSON.stringify(initialAgentNames)}, After=${JSON.stringify(liveAgentNames)}`,
+      );
+    }
+
     await switcherTrigger.click();
     const switcherPopover = page.locator('[data-testid="agent-chat-switcher-popover"]');
     await switcherPopover.waitFor({ state: 'visible', timeout: 5_000 });
@@ -364,6 +403,23 @@ export async function run(ctx) {
       },
       null,
       { timeout: 15_000 },
+    );
+
+    // Click unread conversation directly from the collapsible Orion tree and verify switch + unread clear.
+    const expandAgainBtn = agentsBand.getByRole('button', { name: 'Expand conversations for Orion' });
+    await expandAgainBtn.click();
+    const unreadChildRow = agentsBand
+      .getByRole('group', { name: 'Active conversations for Orion' })
+      .getByRole('button', { name: /Security Audit Findings/i });
+    await unreadChildRow.waitFor({ state: 'visible', timeout: 5_000 });
+    await unreadChildRow.click();
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('[data-testid="agent-chat-switcher-trigger"]');
+        return Boolean(el && (el.textContent || '').includes('Security Audit Findings'));
+      },
+      null,
+      { timeout: 10_000 },
     );
   }
 

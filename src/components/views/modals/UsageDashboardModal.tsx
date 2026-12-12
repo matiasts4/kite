@@ -1,334 +1,202 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { invokeCommand } from '../../../lib/ipc';
+import { BarChart3, Bot, MessagesSquare, RefreshCw, Share2, X } from 'lucide-react';
+import {
+  getQuotaConsumptionReport,
+  saveUsageShareCard,
+  type QuotaConsumptionReport,
+  type UsageOriginFilter,
+  type UsagePeriod,
+} from '../../../lib/ipc/usage';
+import { subscriptionQuotaManager } from '../../../lib/quota/quotaManager';
+import type { ProviderQuotaStatus } from '../../../lib/quota/types';
 import { usePresence } from '../../../motion/usePresence';
 import { motionSurfaceClass } from '../../../motion/surface';
+import { SelectMenu, type SelectMenuRow } from '../../ui/SelectMenu';
+import { Icon } from '../../ui/Icon';
 import { useMessages } from '../../../lib/i18n';
 import { ticketsPromptsWorkspacesMessages } from '../../../lib/i18n/messages/ticketsPromptsWorkspaces';
+import { UsageOverviewTab } from './usage/UsageOverviewTab';
+import { UsageAgentsTab } from './usage/UsageAgentsTab';
+import { UsageThreadsTab } from './usage/UsageThreadsTab';
+import { providerDisplayLabel } from './usage/usageFormat';
 import './usageDashboard.css';
 
 export interface UsageDashboardModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onOpenThread?: (threadId: string) => void;
+  onOpenAgent?: (agentId: string) => void;
 }
 
-interface UsageDay {
-  day: string;
-  total: number;
-}
+type UsageTabId = 'overview' | 'agents' | 'threads';
+const USAGE_TAB_ORDER: readonly UsageTabId[] = ['overview', 'agents', 'threads'];
 
-interface UsageWindow {
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheWrite: number;
-  reasoning: number;
-  total: number;
-}
-
-interface AgentUsageEntry {
-  engine: string;
-  today: UsageWindow;
-  last7Days: UsageWindow;
-  last30Days: UsageWindow;
-  allTime: UsageWindow;
-  firstDay: string | null;
-  activeDays: number;
-  days: UsageDay[];
-}
-
-interface AgentUsageSnapshot {
-  generatedAtMs: number;
-  refreshIncomplete: boolean;
-  scannedFiles: number;
-  agents: AgentUsageEntry[];
-}
-
-const ENGINES = ['claude-code', 'codex', 'grok', 'open-code', 'gemini', 'droid', 'cursor'] as const;
-
-const ENGINE_LABELS: Record<string, string> = {
-  'claude-code': 'Claude Code',
-  codex: 'Codex',
-  grok: 'Grok Build',
-  'open-code': 'OpenCode',
-  gemini: 'Gemini',
-  droid: 'Droid',
-  cursor: 'Cursor',
-};
-
-// Compact token label
-function compactTokenLabel(val: number): string {
-  const n = Math.max(0, val);
-  const units: [number, string][] = [
-    [1, ''],
-    [1e3, 'k'],
-    [1e6, 'M'],
-    [1e9, 'B'],
-  ];
-  let r = 0;
-  while (r + 1 < units.length && n >= units[r + 1][0]) {
-    r += 1;
-  }
-  for (;;) {
-    const [t, unit] = units[r] ?? [1, ''];
-    const a = n / t;
-    const o = t === 1 || a >= 100 ? Math.round(a) : Math.round(a * 10) / 10;
-    if (o >= 1e3 && r + 1 < units.length) {
-      r += 1;
-      continue;
-    }
-    return `${o}${unit}`;
-  }
-}
-
-function formatDateKey(d: Date): string {
-  const m = `${d.getMonth() + 1}`.padStart(2, '0');
-  const day = `${d.getDate()}`.padStart(2, '0');
-  return `${d.getFullYear()}-${m}-${day}`;
-}
-
-function getPastDate(daysAgo: number): Date {
-  const d = new Date();
-  d.setDate(d.getDate() - daysAgo);
-  return d;
-}
-
-function usageIntensity(val: number, max: number): number {
-  if (val <= 0 || max <= 0) return 0;
-  const ratio = val / max;
-  if (ratio > 0.75) return 4;
-  if (ratio > 0.45) return 3;
-  if (ratio > 0.2) return 2;
-  return 1;
-}
-
-// Brand Logo component
-const EngineLogo: React.FC<{ engine: string; size?: number }> = ({ engine, size = 18 }) => {
-  switch (engine) {
-    case 'claude-code':
-      return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <circle cx="12" cy="12" r="10" fill="#d97757" />
-          <path d="M8 15.5l4-7 4 7m-6.5-2.5h5" stroke="#ffffff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      );
-    case 'codex':
-      return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <circle cx="12" cy="12" r="10" fill="#3b82f6" />
-          <path d="M7 10l5-3 5 3v4l-5 3-5-3v-4z" stroke="#ffffff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      );
-    case 'grok':
-      return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <circle cx="12" cy="12" r="10" fill="#52525b" />
-          <path d="M8 8l8 8m0-8l-8 8" stroke="#ffffff" strokeWidth="2.2" strokeLinecap="round" />
-        </svg>
-      );
-    case 'open-code':
-      return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <circle cx="12" cy="12" r="10" fill="#06b6d4" />
-          <path d="M9 8l-3 4 3 4m6-8l3 4-3 4" stroke="#ffffff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      );
-    case 'gemini':
-      return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <circle cx="12" cy="12" r="10" fill="#8b5cf6" />
-          <path d="M12 5c0 3.866 3.134 7 7 7-3.866 0-7 3.134-7 7 0-3.866-3.134-7-7-7 3.866 0 7-3.134 7-7z" fill="#ffffff" />
-        </svg>
-      );
-    case 'droid':
-      return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <circle cx="12" cy="12" r="10" fill="#e88d42" />
-          <path d="M7 13a5 5 0 0 1 10 0v2H7v-2zm2-2l-1.5-2m6.5 2l1.5-2" stroke="#ffffff" strokeWidth="1.8" strokeLinecap="round" />
-        </svg>
-      );
-    case 'cursor':
-      return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <circle cx="12" cy="12" r="10" fill="#94a3b8" />
-          <polygon points="7 6 7 17 11 13 16 13 7 6" fill="#ffffff" />
-        </svg>
-      );
-    default:
-      return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <circle cx="12" cy="12" r="10" fill="#3b82f6" />
-          <circle cx="12" cy="12" r="4" fill="#ffffff" />
-        </svg>
-      );
-  }
-};
-
-export const UsageDashboardModal: React.FC<UsageDashboardModalProps> = ({ isOpen, onClose }) => {
-  const { locale, t } = useMessages(ticketsPromptsWorkspacesMessages);
+export const UsageDashboardModal: React.FC<UsageDashboardModalProps> = ({
+  isOpen,
+  onClose,
+  onOpenThread,
+  onOpenAgent,
+}) => {
+  const { t } = useMessages(ticketsPromptsWorkspacesMessages);
   const layerPresence = usePresence(isOpen);
-  const [snapshot, setSnapshot] = useState<AgentUsageSnapshot | null>(null);
+
+  const [activeTab, setActiveTab] = useState<UsageTabId>('overview');
+  const [period, setPeriod] = useState<UsagePeriod>('30d');
+  const [origin, setOrigin] = useState<UsageOriginFilter>('all');
+  const [provider, setProvider] = useState<string>('all');
+
+  const [report, setReport] = useState<QuotaConsumptionReport | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
-  const [scanning, setScanning] = useState<boolean>(false);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [shareOpen, setShareOpen] = useState<boolean>(false);
   const shareBtnRef = useRef<HTMLButtonElement | null>(null);
 
-  const fetchSnapshot = useCallback(async () => {
-    try {
-      setLoading(true);
-      const res = await invokeCommand<AgentUsageSnapshot>('agent_usage_snapshot');
-      if (res) {
-        setSnapshot(res);
-      }
-    } catch (err) {
-      console.warn('[UsageDashboardModal] Error fetching snapshot:', err);
-    } finally {
-      setLoading(false);
-    }
+  const [liveQuotas, setLiveQuotas] = useState<Record<string, ProviderQuotaStatus>>(() =>
+    typeof subscriptionQuotaManager?.getAllQuotas === 'function'
+      ? subscriptionQuotaManager.getAllQuotas()
+      : {}
+  );
+
+  useEffect(() => {
+    if (typeof subscriptionQuotaManager?.subscribe !== 'function') return;
+    return subscriptionQuotaManager.subscribe((next) => {
+      setLiveQuotas(next);
+    });
   }, []);
 
-  const handleRescan = useCallback(async () => {
-    try {
-      setScanning(true);
-      setStatusMessage(t('usageRescanningStatus'));
-      const res = await invokeCommand<AgentUsageSnapshot>('agent_usage_snapshot');
-      if (res) {
-        setSnapshot(res);
+  const fetchReport = useCallback(
+    async (opts?: { manualRefresh?: boolean }) => {
+      const isManual = Boolean(opts?.manualRefresh);
+      try {
+        setErrorMsg(null);
+        if (isManual) {
+          setRefreshing(true);
+          setStatusMessage(t('usageRescanningStatus'));
+        } else {
+          setLoading(true);
+        }
+        const res = await getQuotaConsumptionReport({ period, provider, origin });
+        if (res) {
+          setReport(res);
+        }
+        if (isManual) {
+          setStatusMessage(t('usageRescanComplete'));
+          window.setTimeout(() => setStatusMessage(null), 3000);
+        }
+      } catch (err) {
+        console.warn('[UsageDashboardModal] Failed to load consumption report:', err);
+        setErrorMsg(t('usageLoadError'));
+        if (isManual) {
+          setStatusMessage(t('usageRescanFailed'));
+          window.setTimeout(() => setStatusMessage(null), 3000);
+        }
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
       }
-      setStatusMessage(t('usageRescanComplete'));
-      setTimeout(() => setStatusMessage(null), 3000);
-    } catch (err) {
-      console.warn('[UsageDashboardModal] Error rescanning:', err);
-      setStatusMessage(t('usageRescanFailed'));
-      setTimeout(() => setStatusMessage(null), 3000);
-    } finally {
-      setScanning(false);
-    }
-  }, [t]);
-
-  const handleSaveCard = async (period: 'today' | 'week') => {
-    setShareOpen(false);
-    try {
-      setStatusMessage(t('usageSavingCard'));
-      await invokeCommand('agent_usage_save_card', { period });
-      setStatusMessage(
-        t('usageCardSaved', {
-          period: period === 'today' ? t('usagePeriodToday') : t('usagePeriodWeek'),
-        })
-      );
-      setTimeout(() => setStatusMessage(null), 3500);
-    } catch {
-      setStatusMessage(t('usageCardSaveFailed'));
-      setTimeout(() => setStatusMessage(null), 3000);
-    }
-  };
+    },
+    [origin, period, provider, t]
+  );
 
   useEffect(() => {
     if (isOpen) {
-      fetchSnapshot();
+      void fetchReport();
     }
-  }, [isOpen, fetchSnapshot]);
+  }, [isOpen, fetchReport]);
 
-  // Handle ESC key
   useEffect(() => {
     if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (shareOpen) {
+          setShareOpen(false);
+        } else {
+          onClose();
+        }
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, shareOpen]);
 
-  // Calculations
-  const agents = useMemo(() => snapshot?.agents || [], [snapshot]);
+  const handleSaveCard = async (cardPeriod: 'today' | 'week') => {
+    setShareOpen(false);
+    try {
+      setStatusMessage(t('usageSavingCard'));
+      await saveUsageShareCard(cardPeriod);
+      setStatusMessage(
+        t('usageCardSaved', {
+          period: cardPeriod === 'today' ? t('usagePeriodToday') : t('usagePeriodWeek'),
+        })
+      );
+      window.setTimeout(() => setStatusMessage(null), 3500);
+    } catch (err) {
+      console.warn('[UsageDashboardModal] Failed to save share card:', err);
+      setStatusMessage(t('usageCardSaveFailed'));
+      window.setTimeout(() => setStatusMessage(null), 3000);
+    }
+  };
 
-  const lifetimeTotal = useMemo(() => {
-    return agents.reduce((sum, a) => sum + (a.allTime?.total || 0), 0);
-  }, [agents]);
+  const providerRows = useMemo<SelectMenuRow[]>(() => {
+    const base: SelectMenuRow[] = [
+      {
+        id: 'all',
+        title: t('usageProviderAll'),
+        selected: provider === 'all',
+      },
+    ];
+    const providers = new Set<string>(report?.availableProviders ?? []);
+    if (provider !== 'all') providers.add(provider);
+    for (const p of Array.from(providers).sort()) {
+      base.push({
+        id: p,
+        title: providerDisplayLabel(p),
+        engine: p,
+        selected: provider === p,
+      });
+    }
+    return base;
+  }, [provider, report?.availableProviders, t]);
 
-  const todayTotal = useMemo(() => {
-    return agents.reduce((sum, a) => sum + (a.today?.total || 0), 0);
-  }, [agents]);
+  const handleJumpThread = useCallback(
+    (threadId: string) => {
+      onClose();
+      onOpenThread?.(threadId);
+    },
+    [onClose, onOpenThread]
+  );
 
-  const mergedDaysMap = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const a of agents) {
-      for (const d of a.days || []) {
-        map.set(d.day, (map.get(d.day) ?? 0) + d.total);
+  const handleJumpAgent = useCallback(
+    (agentId: string) => {
+      onClose();
+      onOpenAgent?.(agentId);
+    },
+    [onClose, onOpenAgent]
+  );
+
+  const handleTabKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLButtonElement>, currentIdx: number) => {
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setActiveTab(USAGE_TAB_ORDER[(currentIdx + 1) % USAGE_TAB_ORDER.length]);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setActiveTab(
+          USAGE_TAB_ORDER[(currentIdx - 1 + USAGE_TAB_ORDER.length) % USAGE_TAB_ORDER.length]
+        );
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        setActiveTab(USAGE_TAB_ORDER[0]);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        setActiveTab(USAGE_TAB_ORDER[USAGE_TAB_ORDER.length - 1]);
       }
-    }
-    return map;
-  }, [agents]);
-
-  const bestDay = useMemo(() => {
-    let best: { day: string; total: number } | null = null;
-    for (const [day, total] of mergedDaysMap.entries()) {
-      if (!best || total > best.total || (total === best.total && day < best.day)) {
-        best = { day, total };
-      }
-    }
-    return best;
-  }, [mergedDaysMap]);
-
-  const activeDaysCount = useMemo(() => mergedDaysMap.size, [mergedDaysMap]);
-
-  const firstDay = useMemo(() => {
-    const list = agents
-      .map((a) => a.firstDay)
-      .filter((d): d is string => Boolean(d))
-      .sort();
-    return list[0] ?? null;
-  }, [agents]);
-
-  // 26 Weeks Heatmap
-  const maxDayVal = useMemo(() => {
-    return Math.max(0, ...Array.from(mergedDaysMap.values()));
-  }, [mergedDaysMap]);
-
-  const heatmapCols = useMemo(() => {
-    const offset = 175 + new Date().getDay();
-    return Array.from({ length: 26 }, (_, colIdx) =>
-      Array.from({ length: 7 }, (_, rowIdx) => {
-        const daysAgo = offset - (colIdx * 7 + rowIdx);
-        if (daysAgo < 0) return null;
-        const dStr = formatDateKey(getPastDate(daysAgo));
-        return {
-          day: dStr,
-          total: mergedDaysMap.get(dStr) ?? 0,
-        };
-      })
-    );
-  }, [mergedDaysMap]);
-
-  // 30 Days Bar Chart
-  const days30 = useMemo(() => {
-    const engineDaysMap = new Map<string, Map<string, number>>();
-    for (const a of agents) {
-      engineDaysMap.set(a.engine, new Map((a.days || []).map((d) => [d.day, d.total])));
-    }
-
-    const res = Array.from({ length: 30 }, (_, idx) => {
-      const dStr = formatDateKey(getPastDate(29 - idx));
-      const segments = ENGINES.map((eng) => ({
-        engine: eng,
-        total: engineDaysMap.get(eng)?.get(dStr) ?? 0,
-      })).filter((s) => s.total > 0);
-      const total = segments.reduce((sum, s) => sum + s.total, 0);
-      return { day: dStr, segments, total };
-    });
-
-    return res;
-  }, [agents]);
-
-  const peak30Days = useMemo(() => {
-    return Math.max(1, ...days30.map((d) => d.total));
-  }, [days30]);
-
-  // By Agent
-  const maxAgentTotal = useMemo(() => {
-    return Math.max(1, lifetimeTotal);
-  }, [lifetimeTotal]);
+    },
+    []
+  );
 
   if (!layerPresence.mounted) return null;
 
@@ -345,6 +213,7 @@ export const UsageDashboardModal: React.FC<UsageDashboardModalProps> = ({ isOpen
         aria-describedby="usage-dash-desc"
         aria-labelledby="usage-dash-title"
         className={`ui-sheet usage-dash${modalMotion ? ` ${modalMotion}` : ''}`}
+        data-testid="usage-dashboard-modal"
         onClick={(e) => e.stopPropagation()}
         open
       >
@@ -364,117 +233,194 @@ export const UsageDashboardModal: React.FC<UsageDashboardModalProps> = ({ isOpen
             className="usage-dash__logo"
             src="/assets/kite-symbol.png"
             onError={(e) => {
-              (e.currentTarget as HTMLImageElement).style.display = 'none';
+              (e.currentTarget as HTMLImageElement).classList.add('usage-dash__logo--hidden');
             }}
           />
 
           <div className="usage-dash__actions">
-            {scanning && (
-              <span className="usage-dash__scanning" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                <svg
-                  className="animate-spin"
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.5"
-                  aria-hidden="true"
-                >
-                  <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
-                </svg>
-                {t('usageScanningShort')}
+            {refreshing && (
+              <span className="usage-dash__scanning">
+                <Icon icon={RefreshCw} size={12} className="animate-spin" />
+                <span>{t('usageScanningShort')}</span>
               </span>
             )}
 
-            <button
-              aria-expanded={shareOpen}
-              aria-haspopup="menu"
-              className={`usage-dash__share${shareOpen ? ' usage-dash__share--open' : ''}`}
-              disabled={loading}
-              onClick={() => setShareOpen((v) => !v)}
-              ref={shareBtnRef}
-              title={t('usageShareTitle')}
-              type="button"
-            >
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                <path d="M12 2v13" />
-                <path d="m16 6-4-4-4 4" />
-                <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" />
-              </svg>
-              {t('usageShareBtn')}
-            </button>
-
-            {shareOpen && (
-              <div
-                style={{
-                  position: 'absolute',
-                  top: '40px',
-                  right: '80px',
-                  background: 'var(--glass-overlay-bg, var(--pane, #1e1e1f))',
-                  WebkitBackdropFilter: 'none',
-                  backdropFilter: 'none',
-                  border: '1px solid var(--glass-border, var(--block-stroke, rgba(255,255,255,0.1)))',
-                  borderRadius: 'var(--radius-chip, 6px)',
-                  padding: '4px',
-                  boxShadow: 'var(--glass-shadow, 0 8px 24px rgba(0,0,0,0.5))',
-                  zIndex: 20,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '2px',
-                  minWidth: '160px',
-                }}
+            <div className="usage-dash__share-wrap">
+              <button
+                aria-expanded={shareOpen}
+                aria-haspopup="menu"
+                className={`usage-dash__share${shareOpen ? ' usage-dash__share--open' : ''}`}
+                disabled={loading}
+                onClick={() => setShareOpen((v) => !v)}
+                ref={shareBtnRef}
+                title={t('usageShareTitle')}
+                type="button"
               >
-                <button
-                  type="button"
-                  onClick={() => handleSaveCard('today')}
-                  className="settings-rail__row"
-                  style={{ height: '28px', fontSize: '12px' }}
-                >
-                  {t('usageSaveTodayCard')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSaveCard('week')}
-                  className="settings-rail__row"
-                  style={{ height: '28px', fontSize: '12px' }}
-                >
-                  {t('usageSaveWeekCard')}
-                </button>
-              </div>
-            )}
+                <Icon icon={Share2} size={12} />
+                <span>{t('usageShareBtn')}</span>
+              </button>
+
+              {shareOpen && (
+                <div className="usage-dash__share-menu" role="menu">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void handleSaveCard('today')}
+                    className="usage-dash__share-item"
+                  >
+                    {t('usageSaveTodayCard')}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void handleSaveCard('week')}
+                    className="usage-dash__share-item"
+                  >
+                    {t('usageSaveWeekCard')}
+                  </button>
+                </div>
+              )}
+            </div>
 
             <button
-              className="settings-rail__back"
-              disabled={scanning || loading}
-              onClick={handleRescan}
+              className="usage-dash__icon-btn"
+              disabled={refreshing || loading}
+              onClick={() => void fetchReport({ manualRefresh: true })}
               title={t('usageRescanTitle')}
               aria-label={t('usageRescanTitle')}
               type="button"
-              style={{ padding: '0 8px' }}
             >
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
-                <path d="M21 3v5h-5" />
-              </svg>
+              <Icon icon={RefreshCw} size={13} className={refreshing ? 'animate-spin' : ''} />
             </button>
 
             <button
-              className="settings-rail__back"
+              className="usage-dash__icon-btn"
               onClick={onClose}
               title={t('commonClose')}
               aria-label={t('commonClose')}
               type="button"
-              style={{ padding: '0 8px' }}
             >
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                <path d="M18 6 6 18" />
-                <path d="m6 6 12 12" />
-              </svg>
+              <Icon icon={X} size={13} />
             </button>
           </div>
 
           <div aria-hidden="true" className="usage-dash__rule" />
+
+          {/* Unified Filter & Tab Navigation Bar */}
+          <div className="usage-dash__toolbar">
+            <div className="usage-dash__tabs" role="tablist" aria-label={t('usageTabsAria')}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'overview'}
+                data-testid="usage-tab-btn-overview"
+                className={`usage-dash__tab-btn${activeTab === 'overview' ? ' usage-dash__tab-btn--active' : ''}`}
+                onClick={() => setActiveTab('overview')}
+                onKeyDown={(e) => handleTabKeyDown(e, 0)}
+              >
+                <Icon icon={BarChart3} size={13} />
+                <span>{t('usageTabOverview')}</span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'agents'}
+                data-testid="usage-tab-btn-agents"
+                className={`usage-dash__tab-btn${activeTab === 'agents' ? ' usage-dash__tab-btn--active' : ''}`}
+                onClick={() => setActiveTab('agents')}
+                onKeyDown={(e) => handleTabKeyDown(e, 1)}
+              >
+                <Icon icon={Bot} size={13} />
+                <span>{t('usageTabAgents')}</span>
+                {report && report.agents.length > 0 && (
+                  <span className="usage-dash__tab-count">{report.agents.length}</span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'threads'}
+                data-testid="usage-tab-btn-threads"
+                className={`usage-dash__tab-btn${activeTab === 'threads' ? ' usage-dash__tab-btn--active' : ''}`}
+                onClick={() => setActiveTab('threads')}
+                onKeyDown={(e) => handleTabKeyDown(e, 2)}
+              >
+                <Icon icon={MessagesSquare} size={13} />
+                <span>{t('usageTabThreads')}</span>
+                {report && report.threads.length > 0 && (
+                  <span className="usage-dash__tab-count">{report.threads.length}</span>
+                )}
+              </button>
+            </div>
+
+            <div className="usage-dash__filters">
+              <div
+                className="usage-dash__seg-toggle"
+                role="group"
+                aria-label={t('usagePeriodFilterAria')}
+              >
+                {(
+                  [
+                    ['today', t('usagePeriodToday')],
+                    ['7d', t('usagePeriod7d')],
+                    ['30d', t('usagePeriod30d')],
+                    ['all', t('usagePeriodAll')],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    data-testid={`usage-period-${key}`}
+                    className={`usage-dash__seg-btn${period === key ? ' usage-dash__seg-btn--active' : ''}`}
+                    onClick={() => setPeriod(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div
+                className="usage-dash__seg-toggle"
+                role="group"
+                aria-label={t('usageOriginFilterAria')}
+              >
+                {(
+                  [
+                    ['all', t('usageOriginAll')],
+                    ['autonomous', t('usageOriginAutonomous')],
+                    ['manual', t('usageOriginManual')],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    data-testid={`usage-origin-${key}`}
+                    className={`usage-dash__seg-btn${origin === key ? ' usage-dash__seg-btn--active' : ''}`}
+                    onClick={() => setOrigin(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="usage-dash__provider-select">
+                <SelectMenu
+                  label={t('usageProviderFilterLabel')}
+                  value={provider}
+                  rows={providerRows}
+                  onSelect={(next) => setProvider(next)}
+                  variant="toolbar"
+                  triggerLabel={
+                    provider === 'all' ? t('usageProviderAll') : providerDisplayLabel(provider)
+                  }
+                  triggerEngine={provider === 'all' ? undefined : provider}
+                  minWidth={170}
+                />
+              </div>
+            </div>
+          </div>
 
           <div className="usage-dash__main">
             {statusMessage && (
@@ -483,183 +429,50 @@ export const UsageDashboardModal: React.FC<UsageDashboardModalProps> = ({ isOpen
               </p>
             )}
 
-            {loading && !snapshot ? (
-              <p className="usage-dash__status" role="status">
-                <svg className="animate-spin" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true" style={{ marginRight: '6px' }}>
-                  <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
-                </svg>
-                {t('usageLoadingFirstScan')}
+            {errorMsg && (
+              <p className="usage-dash__error" role="alert">
+                {errorMsg}
               </p>
-            ) : (
+            )}
+
+            {loading && !report ? (
+              <p className="usage-dash__status" role="status">
+                <Icon icon={RefreshCw} size={13} className="animate-spin" />
+                <span>{t('usageLoadingFirstScan')}</span>
+              </p>
+            ) : report ? (
               <div className="usage-dash__scroll scroll-quiet">
-                {snapshot?.refreshIncomplete && (
-                  <p className="usage-dash__partial" role="status">
-                    {t('usagePartialRefresh', {
-                      count: snapshot.scannedFiles.toLocaleString(locale === 'es' ? 'es' : 'en-US'),
-                    })}
-                  </p>
+                {activeTab === 'overview' && (
+                  <UsageOverviewTab
+                    report={report}
+                    period={period}
+                    liveQuotas={liveQuotas}
+                    onSelectProviderFilter={(p) => setProvider(provider === p ? 'all' : p)}
+                  />
                 )}
 
-                {/* Metric Summary Tiles */}
-                <div className="usage-dash__tiles">
-                  <div className="usage-dash__tile">
-                    <span className="usage-dash__tile-label">{t('usageTileLifetime')}</span>
-                    <span className="usage-dash__tile-value">{compactTokenLabel(lifetimeTotal)}</span>
-                    <span className="usage-dash__tile-detail">
-                      {firstDay ? t('usageSinceDate', { date: firstDay }) : t('usageNoUsageYet')}
-                    </span>
-                  </div>
+                {activeTab === 'agents' && (
+                  <UsageAgentsTab
+                    agents={report.agents}
+                    onOpenAgent={onOpenAgent ? handleJumpAgent : undefined}
+                  />
+                )}
 
-                  <div className="usage-dash__tile">
-                    <span className="usage-dash__tile-label">{t('usageTileToday')}</span>
-                    <span className="usage-dash__tile-value">{compactTokenLabel(todayTotal)}</span>
-                    <span className="usage-dash__tile-detail">{t('usageAllAgents')}</span>
-                  </div>
+                {activeTab === 'threads' && (
+                  <UsageThreadsTab
+                    threads={report.threads}
+                    onOpenThread={onOpenThread ? handleJumpThread : undefined}
+                  />
+                )}
 
-                  <div className="usage-dash__tile">
-                    <span className="usage-dash__tile-label">{t('usageTileBestDay')}</span>
-                    <span className="usage-dash__tile-value">{compactTokenLabel(bestDay?.total ?? 0)}</span>
-                    <span className="usage-dash__tile-detail">{bestDay?.day ?? '—'}</span>
-                  </div>
-
-                  <div className="usage-dash__tile">
-                    <span className="usage-dash__tile-label">{t('usageTileActiveDays')}</span>
-                    <span className="usage-dash__tile-value">{activeDaysCount}</span>
-                    <span className="usage-dash__tile-detail">{t('usageWithAnyUsage')}</span>
-                  </div>
-                </div>
-
-                {/* 26 Weeks Daily Activity Heatmap */}
-                <section className="usage-dash__card">
-                  <h2>
-                    {t('usageDailyActivity')} <span>{t('usageLast26Weeks')}</span>
-                  </h2>
-                  <div className="usage-dash__heatmap-wrap">
-                    <div className="usage-dash__heatmap" role="img" aria-label={t('usageHeatmapAria')}>
-                      {heatmapCols.map((col, colIdx) => (
-                        <div key={colIdx} className="usage-dash__heat-col">
-                          {col.map((cell, rowIdx) =>
-                            cell === null ? (
-                              <i key={rowIdx} className="usage-dash__heat-cell usage-dash__heat-cell--void" />
-                            ) : (
-                              <i
-                                key={cell.day}
-                                className={`usage-dash__heat-cell usage-dash__heat-cell--${usageIntensity(
-                                  cell.total,
-                                  maxDayVal
-                                )}`}
-                                title={t('usageDayTokensTitle', {
-                                  day: cell.day,
-                                  tokens: compactTokenLabel(cell.total),
-                                })}
-                              />
-                            )
-                          )}
-                        </div>
-                      ))}
-                    </div>
-
-                    <div aria-hidden="true" className="usage-dash__heat-legend">
-                      {t('usageLegendLess')}
-                      {[0, 1, 2, 3, 4].map((lvl) => (
-                        <i key={lvl} className={`usage-dash__heat-cell usage-dash__heat-cell--${lvl}`} />
-                      ))}
-                      {t('usageLegendMore')}
-                    </div>
-                  </div>
-                </section>
-
-                {/* 30 Days Bar Chart */}
-                <section className="usage-dash__card">
-                  <h2>
-                    {t('usageLast30Days')} <span>{t('usageTokensPerDayByAgent')}</span>
-                  </h2>
-                  <div className="usage-dash__chart-wrap">
-                    <div className="usage-dash__chart" role="img" aria-label={t('usageChartAria')}>
-                      {days30.map((d) => (
-                        <div
-                          key={d.day}
-                          className="usage-dash__bar"
-                          title={t('usageDayTokensTitle', {
-                            day: d.day,
-                            tokens: compactTokenLabel(d.total),
-                          })}
-                        >
-                          {d.segments.map((seg) => (
-                            <i
-                              key={seg.engine}
-                              className={`usage-dash__bar-seg usage-dash__seg--${seg.engine}`}
-                              style={{ height: `${(seg.total / peak30Days) * 100}%` }}
-                            />
-                          ))}
-                        </div>
-                      ))}
-                    </div>
-
-                    <div className="usage-dash__chart-meta">
-                      <span>{days30[0]?.day}</span>
-                      <span className="usage-dash__chart-max">
-                        {t('usagePeakLabel', { value: compactTokenLabel(peak30Days) })}
-                      </span>
-                      <span>{days30[days30.length - 1]?.day}</span>
-                    </div>
-
-                    <div className="usage-dash__legend">
-                      {ENGINES.map((eng) => (
-                        <span key={eng} className="usage-dash__legend-item">
-                          <i className={`usage-dash__legend-dot usage-dash__seg--${eng}`} />
-                          {ENGINE_LABELS[eng]}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                </section>
-
-                {/* Breakdown By Agent All Time */}
-                <section className="usage-dash__card">
-                  <h2>
-                    {t('usageByAgent')} <span>{t('usageAllTime')}</span>
-                  </h2>
-                  <ul className="usage-dash__agents">
-                    {ENGINES.map((eng) => {
-                      const agent = agents.find((a) => a.engine === eng);
-                      const allTime = agent?.allTime;
-                      const total = allTime?.total ?? 0;
-                      const pct = maxAgentTotal > 0 ? (total / maxAgentTotal) * 100 : 0;
-                      const cacheTotal = (allTime?.cacheRead ?? 0) + (allTime?.cacheWrite ?? 0);
-
-                      return (
-                        <li key={eng} className="usage-dash__agent">
-                          <EngineLogo engine={eng} size={18} />
-                          <div className="usage-dash__agent-body">
-                            <div className="usage-dash__agent-head">
-                              <span className="usage-dash__agent-name">{ENGINE_LABELS[eng]}</span>
-                              <span className="usage-dash__agent-total">{compactTokenLabel(total)}</span>
-                            </div>
-
-                            <div className="usage-dash__agent-track">
-                              <i
-                                className={`usage-dash__agent-fill usage-dash__seg--${eng}`}
-                                style={{ width: `${pct}%` }}
-                              />
-                            </div>
-
-                            <span className="usage-dash__agent-breakdown">
-                              {t('usageAgentBreakdown', {
-                                input: compactTokenLabel(allTime?.input ?? 0),
-                                output: compactTokenLabel(allTime?.output ?? 0),
-                                cache: compactTokenLabel(cacheTotal),
-                                days: agent?.activeDays ?? 0,
-                              })}
-                            </span>
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </section>
+                <footer className="usage-dash__footnote">
+                  {t('usageFootnoteExact', {
+                    exact: report.summary.exactTurnCount,
+                    estimated: report.summary.estimatedTurnCount,
+                  })}
+                </footer>
               </div>
-            )}
+            ) : null}
           </div>
         </form>
       </dialog>

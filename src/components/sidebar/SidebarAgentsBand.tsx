@@ -8,6 +8,11 @@ import {
 } from '../../lib/sidebarAgentPrefs';
 import { useMessages } from '../../lib/i18n/react';
 import { sidebarNavigationMessages } from '../../lib/i18n/messages/sidebarNavigation';
+import {
+  humanizeActivityText,
+  plainPreviewLine,
+} from '../views/chat/subagentRunHelpers';
+import { BrandLogo } from '../ui/BrandLogo';
 import { AgentAvatar } from '../AgentAvatar';
 import { AgentStatusIndicator } from '../ui/AgentStatusIndicator';
 import { RosterRowDecoratorBadges } from '../mods/RosterRowDecoratorBadges';
@@ -20,19 +25,21 @@ import {
   subscribeAgentAvailabilityUpdates,
 } from './agentRailHelpers';
 import {
-  PinIcon,
+  MessageSquareIcon,
   PlusIcon,
   SlidersHorizontalIcon,
 } from './sidebarIcons';
 import {
   engineDisplayNames,
   type AgentRailActivity,
+  type AgentRailChildRun,
   type ContextMenuState,
   type SidebarProps,
 } from './types';
 import './sidebar-agents-band.css';
 
 export const MAX_COLLAPSED_SIDEBAR_AGENTS = 3;
+export const DEFAULT_VISIBLE_AGENT_CONVERSATIONS = 3;
 
 export interface SelectVisibleSidebarAgentsParams {
   agents: AgentProfile[];
@@ -53,14 +60,6 @@ export interface SelectVisibleSidebarAgentsResult {
   totalCount: number;
 }
 
-function agentAttentionScore(act?: AgentRailActivity): number {
-  if (!act) return 0;
-  if ((act.runningCount ?? 0) > 0) return 3;
-  if (act.needsYou || (act.needsYouCount ?? 0) > 0) return 2;
-  if ((act.unreadCount ?? 0) > 0) return 1;
-  return 0;
-}
-
 function matchesAgentSearch(agent: AgentProfile, query: string): boolean {
   if (!query) return true;
   const engineLabel = (engineDisplayNames[agent.engine] || agent.engine || '').toLowerCase();
@@ -74,10 +73,10 @@ function matchesAgentSearch(agent: AgentProfile, query: string): boolean {
 
 export function selectVisibleSidebarAgents({
   agents,
-  agentActivity = {},
+  agentActivity: _agentActivity = {},
   searchQuery = '',
-  selectedAgentId = null,
-  isAgentSurfaceActive = false,
+  selectedAgentId: _selectedAgentId = null,
+  isAgentSurfaceActive: _isAgentSurfaceActive = false,
   expanded = false,
   visibilityMode = 'auto',
   hiddenAgentIds,
@@ -94,22 +93,12 @@ export function selectVisibleSidebarAgents({
     ? nonHiddenAll.filter((agent) => matchesAgentSearch(agent, normalizedQuery))
     : nonHiddenAll;
 
+  // Keep agents in a strictly stable position without jumping on activity, pin, or timestamp changes.
   const sorted = [...filtered].sort((a, b) => {
-    const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
-    if (pinDiff !== 0) return pinDiff;
-
-    const actA = agentActivity[a.id];
-    const actB = agentActivity[b.id];
-    const attentionDiff = agentAttentionScore(actB) - agentAttentionScore(actA);
-    if (attentionDiff !== 0) return attentionDiff;
-
-    const timeDiff = (actB?.atUnixMs ?? 0) - (actA?.atUnixMs ?? 0);
-    if (timeDiff !== 0) return timeDiff;
-
     const orderDiff = (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER);
     if (orderDiff !== 0) return orderDiff;
 
-    return (b.createdAtUnixMs ?? 0) - (a.createdAtUnixMs ?? 0);
+    return (a.createdAtUnixMs ?? 0) - (b.createdAtUnixMs ?? 0);
   });
 
   const totalCount = sorted.length;
@@ -136,16 +125,6 @@ export function selectVisibleSidebarAgents({
   }
 
   const visibleAgents = sorted.slice(0, MAX_COLLAPSED_SIDEBAR_AGENTS);
-  if (
-    isAgentSurfaceActive &&
-    selectedAgentId &&
-    !visibleAgents.some((agent) => agent.id === selectedAgentId)
-  ) {
-    const selectedAgent = sorted.find((agent) => agent.id === selectedAgentId);
-    if (selectedAgent) {
-      visibleAgents[MAX_COLLAPSED_SIDEBAR_AGENTS - 1] = selectedAgent;
-    }
-  }
 
   return {
     visibleAgents,
@@ -160,8 +139,10 @@ export interface SidebarAgentsBandProps {
   agents: AgentProfile[];
   createdAgents?: AgentProfile[];
   selectedAgentId: string | null;
+  selectedAgentThreadId?: string | null;
   isAgentSurfaceActive?: boolean;
   onSelectAgent: (id: string) => void;
+  onSelectAgentThread?: (agentId: string, threadId: string) => void;
   onNewAgent: () => void;
   onNewAgentChat?: (agentId: string) => void;
   onOpenAgentSettings?: (agentId: string) => void;
@@ -192,8 +173,10 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
   agents,
   createdAgents = [],
   selectedAgentId,
+  selectedAgentThreadId = null,
   isAgentSurfaceActive = false,
   onSelectAgent,
+  onSelectAgentThread,
   onNewAgent,
   onNewAgentChat,
   onOpenAgentSettings,
@@ -221,6 +204,8 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
 }) => {
   const [bandExpanded, setBandExpanded] = useState(true);
   const [listExpanded, setListExpanded] = useState(false);
+  const [expandedConversations, setExpandedConversations] = useState<Set<string>>(() => new Set());
+  const [showAllConversations, setShowAllConversations] = useState<Record<string, boolean>>({});
   const { t, locale } = useMessages(sidebarNavigationMessages);
   const { visibilityMode, hiddenSet } = useSidebarAgentPrefs();
 
@@ -302,6 +287,48 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
       if (target?.pinned) {
         onTogglePinAgent?.(agentId, false);
       }
+    }
+  };
+
+  const toggleAgentConversations = (agentId: string) => {
+    setExpandedConversations((prev) => {
+      const next = new Set(prev);
+      if (next.has(agentId)) next.delete(agentId);
+      else next.add(agentId);
+      return next;
+    });
+  };
+
+  const resolveConversationAttention = (
+    run: AgentRailChildRun,
+  ): 'approval' | 'input' | 'running' | 'waiting' | 'unread' => {
+    const rawAttention = (run.attention ?? '').trim().toLowerCase();
+    if (run.pendingApproval || rawAttention === 'approval') return 'approval';
+    if (run.pendingUserInput || rawAttention === 'input') return 'input';
+    const rawStatus = (run.status ?? '').trim().toLowerCase();
+    if (rawStatus === 'running' || rawStatus === 'working' || rawAttention === 'running') {
+      return 'running';
+    }
+    if (rawStatus === 'waiting' || rawStatus === 'blocked' || rawAttention === 'waiting') {
+      return 'waiting';
+    }
+    return 'unread';
+  };
+
+  const getConversationStatusLabel = (
+    kind: 'approval' | 'input' | 'running' | 'waiting' | 'unread',
+  ): string => {
+    switch (kind) {
+      case 'approval':
+        return t('childAttentionApproval');
+      case 'input':
+        return t('childAttentionInput');
+      case 'running':
+        return t('childAttentionRunning');
+      case 'waiting':
+        return t('runStatusWaiting');
+      case 'unread':
+        return t('newReply');
     }
   };
 
@@ -425,108 +452,102 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
                 const isSelected = isAgentSurfaceActive && selectedAgentId === agent.id;
                 const isMenuOpen = contextMenuTargetId === agent.id;
                 const engineLabel = engineDisplayNames[agent.engine] || agent.engine;
+                const childRuns = act?.childRuns ?? [];
+                const conversationsExpanded =
+                  childRuns.length > 0 && expandedConversations.has(agent.id);
+                const hasConversationOverflow =
+                  childRuns.length > DEFAULT_VISIBLE_AGENT_CONVERSATIONS;
+                const showAllAgentConversations = Boolean(showAllConversations[agent.id]);
+                const visibleConversations =
+                  hasConversationOverflow && !showAllAgentConversations
+                    ? childRuns.slice(0, DEFAULT_VISIBLE_AGENT_CONVERSATIONS)
+                    : childRuns;
+                const hiddenConversationsCount =
+                  childRuns.length - visibleConversations.length;
 
                 return (
-                  <div
-                    key={agent.id}
-                    className={`sidebar-agent-row${
-                      isSelected ? ' sidebar-agent-row--selected' : ''
-                    }${!isInstalled ? ' sidebar-agent-row--unavailable' : ''}${
-                      isMenuOpen ? ' sidebar-agent-row--menu-open' : ''
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      className="sidebar-agent-row__select"
-                      aria-current={isSelected ? 'page' : undefined}
-                      onClick={() => onSelectAgent(agent.id)}
-                      onContextMenu={(e) => handleRowContextMenu(agent, e)}
-                      title={
-                        !isInstalled
-                          ? t('agentEngineNotInstalledTitle', { name: agent.name, engine: engineLabel })
-                          : `${agent.name} · ${engineLabel}`
-                      }
+                  <div key={agent.id} className="sidebar-agent-item">
+                    <div
+                      className={`sidebar-agent-row${
+                        isSelected ? ' sidebar-agent-row--selected' : ''
+                      }${!isInstalled ? ' sidebar-agent-row--unavailable' : ''}${
+                        isMenuOpen ? ' sidebar-agent-row--menu-open' : ''
+                      }`}
                     >
-                      <AgentAvatar
-                        id={agent.id}
-                        choice={agent.avatar}
-                        size={26}
-                        state={runningCount > 0 ? 'running' : needsYou ? 'needsYou' : 'idle'}
-                      />
-                      <span className="sidebar-agent-row__name">{agent.name}</span>
-                      {runningCount > 0 ? (
-                        <span className="sidebar-agent-row__status" title={t('runningCountLabel', { count: runningCount })}>
-                          <AgentStatusIndicator status="running" size={13} />
-                          <span className="sidebar-agent-row__count">{runningCount}</span>
-                        </span>
-                      ) : hasUnreadReply ? (
-                        <i
-                          aria-hidden="true"
-                          data-testid="agent-row-unread-dot"
-                          className="sidebar-agent-row__unread-dot"
-                          title={
-                            unreadCount === 1
-                              ? t('newReply')
-                              : t('unreadReplyPlural', { count: unreadCount })
-                          }
-                        />
-                      ) : usageLimited ? (
-                        <span
-                          className="sidebar-agent-row__paused"
-                          title={act?.usageLimitReason || t('usageLimitReached')}
-                        >
-                          {t('paused')}
-                        </span>
-                      ) : !isInstalled ? (
-                        <span className="sidebar-agent-row__missing">{t('missing')}</span>
-                      ) : null}
-                    </button>
-
-                    <RosterRowDecoratorBadges
-                      slot="agent-row.badge"
-                      entityId={agent.id}
-                      mode="chat"
-                    />
-
-                    {needsYou && (
                       <button
                         type="button"
-                        data-testid="agent-row-needs-you"
-                        className="sidebar-agent-row__needs-you"
-                        aria-label={t('needsYouAgentAria', { name: agent.name })}
-                        title={t('openItemsNeedingInput')}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onSelectAgent(agent.id);
-                          onOpenNeedsYou?.();
-                        }}
+                        className="sidebar-agent-row__select"
+                        aria-current={isSelected ? 'page' : undefined}
+                        onClick={() => onSelectAgent(agent.id)}
+                        onContextMenu={(e) => handleRowContextMenu(agent, e)}
+                        title={
+                          !isInstalled
+                            ? t('agentEngineNotInstalledTitle', { name: agent.name, engine: engineLabel })
+                            : `${agent.name} · ${engineLabel}`
+                        }
                       >
-                        {needsYouCount > 1
-                          ? t('needsYouCountBadge', { count: needsYouCount })
-                          : t('statusNeedsYou')}
-                      </button>
-                    )}
-
-                    {(onTogglePinAgent || onOpenAgentSettings) && (
-                      <span className="sidebar-agent-row__actions">
-                        {onTogglePinAgent && (
-                          <button
-                            type="button"
-                            aria-label={
-                              agent.pinned
-                                ? t('unpinAgentAria', { name: agent.name })
-                                : t('pinAgentAria', { name: agent.name })
+                        <AgentAvatar
+                          id={agent.id}
+                          choice={agent.avatar}
+                          size={26}
+                          state={runningCount > 0 ? 'running' : needsYou ? 'needsYou' : 'idle'}
+                        />
+                        <span className="sidebar-agent-row__name">{agent.name}</span>
+                        {runningCount > 0 ? (
+                          <span className="sidebar-agent-row__status" title={t('runningCountLabel', { count: runningCount })}>
+                            <AgentStatusIndicator status="running" size={13} />
+                            <span className="sidebar-agent-row__count">{runningCount}</span>
+                          </span>
+                        ) : hasUnreadReply ? (
+                          <i
+                            aria-hidden="true"
+                            data-testid="agent-row-unread-dot"
+                            className="sidebar-agent-row__unread-dot"
+                            title={
+                              unreadCount === 1
+                                ? t('newReply')
+                                : t('unreadReplyPlural', { count: unreadCount })
                             }
-                            title={agent.pinned ? t('unpinAgentTitle') : t('pinAgentTitle')}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onTogglePinAgent(agent.id, !agent.pinned);
-                            }}
+                          />
+                        ) : usageLimited ? (
+                          <span
+                            className="sidebar-agent-row__paused"
+                            title={act?.usageLimitReason || t('usageLimitReached')}
                           >
-                            <PinIcon size={13} filled={agent.pinned} />
-                          </button>
-                        )}
-                        {onOpenAgentSettings && (
+                            {t('paused')}
+                          </span>
+                        ) : !isInstalled ? (
+                          <span className="sidebar-agent-row__missing">{t('missing')}</span>
+                        ) : null}
+                      </button>
+
+                      <RosterRowDecoratorBadges
+                        slot="agent-row.badge"
+                        entityId={agent.id}
+                        mode="chat"
+                      />
+
+                      {needsYou && (
+                        <button
+                          type="button"
+                          data-testid="agent-row-needs-you"
+                          className="sidebar-agent-row__needs-you"
+                          aria-label={t('needsYouAgentAria', { name: agent.name })}
+                          title={t('openItemsNeedingInput')}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectAgent(agent.id);
+                            onOpenNeedsYou?.();
+                          }}
+                        >
+                          {needsYouCount > 1
+                            ? t('needsYouCountBadge', { count: needsYouCount })
+                            : t('statusNeedsYou')}
+                        </button>
+                      )}
+
+                      {onOpenAgentSettings && (
+                        <span className="sidebar-agent-row__actions">
                           <button
                             type="button"
                             aria-label={t('settingsForAgentAria', { name: agent.name })}
@@ -538,8 +559,138 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
                           >
                             <SlidersHorizontalIcon size={13} />
                           </button>
+                        </span>
+                      )}
+
+                      {childRuns.length > 0 && (
+                        <button
+                          type="button"
+                          className={`sidebar-agent-row__children-toggle${
+                            runningCount > 0 ? ' sidebar-agent-row__children-toggle--running' : ''
+                          }`}
+                          aria-expanded={conversationsExpanded}
+                          aria-label={
+                            conversationsExpanded
+                              ? t('collapseConversationsAria', { name: agent.name })
+                              : t('expandConversationsAria', { name: agent.name })
+                          }
+                          title={
+                            conversationsExpanded
+                              ? t('hideAgentConversations')
+                              : t('showAgentConversations')
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleAgentConversations(agent.id);
+                          }}
+                        >
+                          {runningCount > 0 ? (
+                            <AgentStatusIndicator status="running" size={11} />
+                          ) : (
+                            <MessageSquareIcon size={10} />
+                          )}
+                          <span className="sidebar-agent-row__children-count">{childRuns.length}</span>
+                          <ChevronRight
+                            size={10}
+                            aria-hidden="true"
+                            className={`sidebar-agent-row__children-chevron${
+                              conversationsExpanded ? ' sidebar-agent-row__children-chevron--open' : ''
+                            }`}
+                          />
+                        </button>
+                      )}
+                    </div>
+
+                    {conversationsExpanded && (
+                      <div
+                        className="sidebar-agent-children"
+                        role="group"
+                        aria-label={t('agentConversationsFor', { name: agent.name })}
+                      >
+                        {visibleConversations.map((run) => {
+                          const targetThreadId = (run.threadId ?? run.id).trim();
+                          const kind = resolveConversationAttention(run);
+                          const statusLabel = getConversationStatusLabel(kind);
+                          const activityPreview = run.latestActivity
+                            ? plainPreviewLine(humanizeActivityText(run.latestActivity))
+                            : '';
+                          const showActivity = Boolean(
+                            activityPreview &&
+                              activityPreview.toLowerCase() !== (run.title ?? '').trim().toLowerCase(),
+                          );
+                          const isSelectedThread =
+                            isSelected &&
+                            Boolean(selectedAgentThreadId) &&
+                            selectedAgentThreadId === targetThreadId;
+
+                          return (
+                            <button
+                              key={run.id}
+                              type="button"
+                              aria-current={isSelectedThread ? 'page' : undefined}
+                              aria-label={`${run.title}, ${statusLabel}`}
+                              title={showActivity ? `${run.title} · ${activityPreview}` : run.title}
+                              className={`sidebar-agent-child-row sidebar-agent-child-row--${kind}${
+                                showActivity ? ' sidebar-agent-child-row--with-activity' : ''
+                              }${isSelectedThread ? ' sidebar-agent-child-row--selected' : ''}`}
+                              onClick={() => {
+                                if (targetThreadId && onSelectAgentThread) {
+                                  onSelectAgentThread(agent.id, targetThreadId);
+                                } else {
+                                  onSelectAgent(agent.id);
+                                }
+                              }}
+                            >
+                              {kind === 'running' ? (
+                                <AgentStatusIndicator status="running" size={11} />
+                              ) : (
+                                <i
+                                  aria-hidden="true"
+                                  className={`sidebar-agent-child-row__dot sidebar-agent-child-row__dot--${
+                                    kind === 'unread' ? 'unread' : 'waiting'
+                                  }`}
+                                />
+                              )}
+                              <BrandLogo
+                                engine={run.provider || agent.engine}
+                                size={11}
+                                className="sidebar-agent-child-row__logo"
+                              />
+                              <span className="sidebar-agent-child-row__copy">
+                                <span className="sidebar-agent-child-row__title">{run.title}</span>
+                                {showActivity && (
+                                  <span className="sidebar-agent-child-row__activity">
+                                    {activityPreview}
+                                  </span>
+                                )}
+                              </span>
+                              <span
+                                className={`sidebar-agent-child-row__status sidebar-agent-child-row__status--${kind}`}
+                              >
+                                {statusLabel}
+                              </span>
+                            </button>
+                          );
+                        })}
+
+                        {hasConversationOverflow && (
+                          <button
+                            type="button"
+                            className="sidebar-agent-children__more"
+                            aria-expanded={showAllAgentConversations}
+                            onClick={() =>
+                              setShowAllConversations((prev) => ({
+                                ...prev,
+                                [agent.id]: !prev[agent.id],
+                              }))
+                            }
+                          >
+                            {showAllAgentConversations
+                              ? t('showLess')
+                              : t('moreCount', { count: hiddenConversationsCount })}
+                          </button>
                         )}
-                      </span>
+                      </div>
                     )}
                   </div>
                 );

@@ -361,6 +361,11 @@ pub fn snapshot_bin_seq(bytes: &[u8]) -> Option<u64> {
     Some(u64::from_le_bytes(arr))
 }
 
+/// Returns true when a `SNAPSHOT_BIN` payload header has the full-frame bit (`0x01`) set.
+pub fn snapshot_bin_is_full(bytes: &[u8]) -> bool {
+    bytes.len() >= SNAPSHOT_BIN_HEADER_LEN && (bytes[17] & 0x01) != 0
+}
+
 /// Serializes a `RenderSnapshot` into the packed `SNAPSHOT_BIN` binary wire format:
 /// - 32-byte little-endian header (`cursor_flags` bit 1 = blink)
 /// - 4-byte dirty row descriptors (`[u16 row_idx][u16 cell_count]`, `cell_count`

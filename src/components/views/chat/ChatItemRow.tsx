@@ -4,7 +4,7 @@ import { Pin } from 'lucide-react';
 import { useReduceMotion } from '../../../motion/standard/context';
 import { pinThreadItem } from '../../../lib/ipc/learningGovernance';
 import { prefersReducedMotion } from '../../../motion/contract';
-import { tweens } from '../../../motion/standard/tokens';
+import { springs, tweens } from '../../../motion/standard/tokens';
 import {
   AlertCircleIcon,
   FileCodeIcon,
@@ -376,7 +376,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
           ? err.message
           : typeof err === 'string' && err.trim()
             ? err
-            : 'Could not update pinned status.';
+            : t('pinStatusUpdateError');
       console.warn('[ChatItemRow] pinThreadItem failed:', err);
       setPinError(msg);
     } finally {
@@ -409,6 +409,38 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
     cleanAssistantText,
     item.kind === 'assistant' && Boolean(item.streaming) && !reduceMotion,
     { animateInitial: Boolean(enter) },
+  );
+
+  const pinActionButton =
+    threadId && item.id ? (
+      <button
+        type="button"
+        className="chat-turn__action-btn"
+        aria-pressed={isPinned}
+        aria-label={isPinned ? t('unpinMessageAria') : t('pinMessageAria')}
+        title={isPinned ? t('pinnedMessageTitle') : t('pinMessageTitle')}
+        disabled={pinBusy}
+        onClick={() => void handleTogglePin()}
+      >
+        <Pin size={12} aria-hidden="true" />
+        <span>{isPinned ? t('pinnedMessage') : t('pinMessage')}</span>
+      </button>
+    ) : null;
+
+  const pinStatusFooter = (
+    <>
+      {isPinned ? (
+        <span data-testid="chat-item-pinned-badge" className="chat-turn__pinned-badge">
+          <Pin size={10} aria-hidden="true" />
+          <span>{t('pinnedToContextBadge')}</span>
+        </span>
+      ) : null}
+      {pinError ? (
+        <p role="alert" className="chat-turn__pin-error">
+          {pinError}
+        </p>
+      ) : null}
+    </>
   );
 
   // User row: no "You" or timestamp header
@@ -459,9 +491,9 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
         className={`chat-turn chat-turn--user chat-user-row chat-user-row--bubble ${folded ? 'chat-user-row--folded' : ''}`}
         data-message-id={item.id}
         data-turn-user-id={item.id}
-        initial={enter ? { opacity: 0, y: 4 } : false}
+        initial={enter && !reduceMotion ? { opacity: 1, y: 12 } : false}
         animate={{ opacity: 1, y: 0 }}
-        transition={tweens.reveal}
+        transition={reduceMotion ? tweens.instant : springs.selection}
       >
         <div
           ref={actionsRef}
@@ -481,25 +513,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
             {copiedUser ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
             <span>{copiedUser ? t('copied') : t('copy')}</span>
           </button>
-          {threadId && item.id ? (
-            <button
-              type="button"
-              className="chat-turn__action-btn"
-              aria-pressed={isPinned}
-              aria-label={isPinned ? 'Unpin message' : 'Pin message'}
-              title={isPinned ? 'Pinned to context' : 'Pin message to keep across compaction'}
-              disabled={pinBusy}
-              style={
-                isPinned
-                  ? { color: 'var(--accent)', background: 'var(--selected-fill)' }
-                  : undefined
-              }
-              onClick={() => void handleTogglePin()}
-            >
-              <Pin size={12} aria-hidden="true" />
-              <span>{isPinned ? 'Pinned' : 'Pin'}</span>
-            </button>
-          ) : null}
+          {pinActionButton}
           {onEditUserMessage && (
             <button
               type="button"
@@ -534,8 +548,12 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  setRestoreError(null);
                   onEditUserMessage(cleanUserTextForActions);
-                  if (!onRewindTranscript) return;
+                  if (!onRewindTranscript) {
+                    setRewindOpen(false);
+                    return;
+                  }
                   void Promise.resolve(onRewindTranscript(item.id))
                     .then(() => {
                       setRewindOpen(false);
@@ -661,34 +679,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
             {folded ? t('showMore') : t('showLess')}
           </button>
         )}
-        {isPinned ? (
-          <span
-            data-testid="chat-item-pinned-badge"
-            className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5"
-            style={{
-              borderRadius: 'var(--vl-radius-sm)',
-              background: 'var(--chip-fill)',
-              color: 'var(--accent)',
-              fontSize: 'var(--text-badge, 10px)',
-              fontWeight: 'var(--weight-semibold, 600)',
-            }}
-          >
-            <Pin size={10} aria-hidden="true" />
-            <span>Pinned to context</span>
-          </span>
-        ) : null}
-        {pinError ? (
-          <p
-            role="alert"
-            className="mt-1 mb-0"
-            style={{
-              fontSize: 'var(--text-caption, 12px)',
-              color: 'var(--danger-ink, var(--status-failed))',
-            }}
-          >
-            {pinError}
-          </p>
-        ) : null}
+        {pinStatusFooter}
       </motion.article>
     );
   }
@@ -751,56 +742,11 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
               {copiedAssistant ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
               <span>{copiedAssistant ? t('copied') : t('copy')}</span>
             </button>
-            {threadId && item.id ? (
-              <button
-                type="button"
-                className="chat-turn__action-btn"
-                aria-pressed={isPinned}
-                aria-label={isPinned ? 'Unpin message' : 'Pin message'}
-                title={isPinned ? 'Pinned to context' : 'Pin message to keep across compaction'}
-                disabled={pinBusy}
-                style={
-                  isPinned
-                    ? { color: 'var(--accent)', background: 'var(--selected-fill)' }
-                    : undefined
-                }
-                onClick={() => void handleTogglePin()}
-              >
-                <Pin size={12} aria-hidden="true" />
-                <span>{isPinned ? 'Pinned' : 'Pin'}</span>
-              </button>
-            ) : null}
+            {pinActionButton}
           </div>
         )}
         <MarkdownMessage text={displayedAssistantText} workspaceId={(item as any).workspaceId || null} />
-        {isPinned ? (
-          <span
-            data-testid="chat-item-pinned-badge"
-            className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5"
-            style={{
-              borderRadius: 'var(--vl-radius-sm)',
-              background: 'var(--chip-fill)',
-              color: 'var(--accent)',
-              fontSize: 'var(--text-badge, 10px)',
-              fontWeight: 'var(--weight-semibold, 600)',
-            }}
-          >
-            <Pin size={10} aria-hidden="true" />
-            <span>Pinned to context</span>
-          </span>
-        ) : null}
-        {pinError ? (
-          <p
-            role="alert"
-            className="mt-1 mb-0"
-            style={{
-              fontSize: 'var(--text-caption, 12px)',
-              color: 'var(--danger-ink, var(--status-failed))',
-            }}
-          >
-            {pinError}
-          </p>
-        ) : null}
+        {pinStatusFooter}
         </div>
       </motion.div>
     );

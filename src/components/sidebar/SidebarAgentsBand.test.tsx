@@ -46,18 +46,18 @@ describe('SidebarAgentsBand', () => {
     window.localStorage.removeItem(SIDEBAR_HIDDEN_AGENTS_STORAGE_KEY);
   });
 
-  it('caps collapsed visibility to 3 agents by priority and toggles overflow cleanly', () => {
+  it('caps collapsed visibility to 3 agents in fixed order without reordering by pin or activity', () => {
     const agents = Array.from({ length: 10 }, (_, idx) =>
       makeAgent({
         id: `a-${idx + 1}`,
         name: `Agent ${idx + 1}`,
         order: idx,
-        pinned: idx === 7, // Agent 8 is pinned -> priority 1
+        pinned: idx === 7, // Agent 8 is pinned -> still stays at position 8
       }),
     );
 
     const onSelectAgent = vi.fn();
-    render(
+    const { rerender } = render(
       <SidebarAgentsBand
         agents={agents}
         selectedAgentId={null}
@@ -65,8 +65,8 @@ describe('SidebarAgentsBand', () => {
         onSelectAgent={onSelectAgent}
         onNewAgent={vi.fn()}
         agentActivity={{
-          'a-5': { runningCount: 1, needsYou: false, atUnixMs: 5000 }, // priority 2
-          'a-3': { runningCount: 0, needsYou: true, needsYouCount: 2, atUnixMs: 4000 }, // priority 2
+          'a-5': { runningCount: 1, needsYou: false, atUnixMs: 5000 },
+          'a-3': { runningCount: 0, needsYou: true, needsYouCount: 2, atUnixMs: 4000 },
         }}
       />,
     );
@@ -74,23 +74,48 @@ describe('SidebarAgentsBand', () => {
     expect(MAX_COLLAPSED_SIDEBAR_AGENTS).toBe(3);
     const rows = document.querySelectorAll('.sidebar-agent-row');
     expect(rows).toHaveLength(3);
-    expect(screen.getByText('Agent 8')).toBeInTheDocument();
-    expect(screen.getByText('Agent 5')).toBeInTheDocument();
-    expect(screen.getByText('Agent 3')).toBeInTheDocument();
-    expect(screen.queryByText('Agent 1')).not.toBeInTheDocument();
+    expect(Array.from(rows).map((row) => row.querySelector('.sidebar-agent-row__name')?.textContent)).toEqual([
+      'Agent 1',
+      'Agent 2',
+      'Agent 3',
+    ]);
+    expect(screen.queryByText('Agent 8')).not.toBeInTheDocument();
 
     const moreBtn = screen.getByRole('button', { name: /\+7 more/i });
     fireEvent.click(moreBtn);
 
-    expect(document.querySelectorAll('.sidebar-agent-row')).toHaveLength(10);
-    expect(screen.getByText('Agent 1')).toBeInTheDocument();
+    const expandedRows = document.querySelectorAll('.sidebar-agent-row');
+    expect(expandedRows).toHaveLength(10);
+    expect(
+      Array.from(expandedRows).map((row) => row.querySelector('.sidebar-agent-row__name')?.textContent),
+    ).toEqual(Array.from({ length: 10 }, (_, i) => `Agent ${i + 1}`));
+
+    // Subsequent activity spikes must never move agents around
+    rerender(
+      <SidebarAgentsBand
+        agents={agents}
+        selectedAgentId="a-6"
+        isAgentSurfaceActive={true}
+        onSelectAgent={onSelectAgent}
+        onNewAgent={vi.fn()}
+        agentActivity={{
+          'a-9': { runningCount: 2, needsYou: false, atUnixMs: 99_000 },
+          'a-5': { runningCount: 0, unreadCount: 1, atUnixMs: 88_000 },
+        }}
+      />,
+    );
+
+    const rowsAfterUpdate = document.querySelectorAll('.sidebar-agent-row');
+    expect(
+      Array.from(rowsAfterUpdate).map((row) => row.querySelector('.sidebar-agent-row__name')?.textContent),
+    ).toEqual(Array.from({ length: 10 }, (_, i) => `Agent ${i + 1}`));
 
     const lessBtn = screen.getByRole('button', { name: /Show less/i });
     fireEvent.click(lessBtn);
     expect(document.querySelectorAll('.sidebar-agent-row')).toHaveLength(3);
   });
 
-  it('auto-reveals a hidden selected agent when agent surface is active and supports search', () => {
+  it('keeps collapsed order fixed when an off-slice agent is selected and supports search', () => {
     const agents = Array.from({ length: 6 }, (_, idx) =>
       makeAgent({
         id: `a-${idx + 1}`,
@@ -108,8 +133,7 @@ describe('SidebarAgentsBand', () => {
       searchQuery: '',
     });
 
-    expect(result.visibleAgents).toHaveLength(3);
-    expect(result.visibleAgents.map((a) => a.id)).toContain('a-6');
+    expect(result.visibleAgents.map((a) => a.id)).toEqual(['a-1', 'a-2', 'a-3']);
     expect(result.hiddenCount).toBe(3);
 
     const { rerender } = render(
@@ -123,17 +147,14 @@ describe('SidebarAgentsBand', () => {
       />,
     );
 
-    expect(screen.getByText('Security Reviewer')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Security Reviewer/i })).toHaveAttribute('aria-current', 'page');
-    const avatarSvg = document.querySelector('.sidebar-agent-row__select svg');
-    expect(avatarSvg).toHaveAttribute('width', '26');
-    expect(avatarSvg).toHaveAttribute('height', '26');
+    expect(screen.getByText('Specialist 1')).toBeInTheDocument();
+    expect(screen.queryByText('Security Reviewer')).not.toBeInTheDocument();
 
     rerender(
       <SidebarAgentsBand
         agents={agents}
         selectedAgentId="a-6"
-        isAgentSurfaceActive={false}
+        isAgentSurfaceActive={true}
         onSelectAgent={vi.fn()}
         onNewAgent={vi.fn()}
         searchQuery="codex"
@@ -142,7 +163,10 @@ describe('SidebarAgentsBand', () => {
 
     expect(document.querySelectorAll('.sidebar-agent-row')).toHaveLength(1);
     expect(screen.getByText('Security Reviewer')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Security Reviewer/i })).not.toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('button', { name: /Security Reviewer/i })).toHaveAttribute('aria-current', 'page');
+    const avatarSvg = document.querySelector('.sidebar-agent-row__select svg');
+    expect(avatarSvg).toHaveAttribute('width', '26');
+    expect(avatarSvg).toHaveAttribute('height', '26');
   });
 
   it('routes agent selection, new agent creation, and needs-you shortcut without rendering Group Rooms in the upper Agents band', () => {
@@ -511,11 +535,12 @@ describe('SidebarAgentsBand', () => {
     expect(screen.queryByRole('button', { name: /Release Ops/i })).toBeNull();
   });
 
-  it('keeps Needs you badge clickable alongside Pin/Settings actions without CSS hover suppression', () => {
+  it('omits inline Pin/Unpin row button while keeping Needs you, Settings, and context-menu Pin', () => {
     const onSelectAgent = vi.fn();
     const onOpenNeedsYou = vi.fn();
     const onTogglePinAgent = vi.fn();
     const onOpenAgentSettings = vi.fn();
+    const onOpenMenu = vi.fn();
 
     render(
       <SidebarAgentsBand
@@ -527,6 +552,7 @@ describe('SidebarAgentsBand', () => {
         onOpenNeedsYou={onOpenNeedsYou}
         onTogglePinAgent={onTogglePinAgent}
         onOpenAgentSettings={onOpenAgentSettings}
+        onOpenMenu={onOpenMenu}
         agentActivity={{
           'a-1': { runningCount: 0, needsYou: true, needsYouCount: 1, atUnixMs: 2000 },
         }}
@@ -534,18 +560,88 @@ describe('SidebarAgentsBand', () => {
     );
 
     const needsYouBtn = screen.getByTestId('agent-row-needs-you');
-    const pinBtn = screen.getByRole('button', { name: 'Pin Ship Guard' });
+    expect(screen.queryByRole('button', { name: 'Pin Ship Guard' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Unpin Ship Guard' })).toBeNull();
     const settingsBtn = screen.getByRole('button', { name: 'Settings for Ship Guard' });
 
     fireEvent.click(needsYouBtn);
     expect(onSelectAgent).toHaveBeenCalledTimes(1);
     expect(onOpenNeedsYou).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(pinBtn);
-    expect(onTogglePinAgent).toHaveBeenCalledWith('a-1', true);
-
     fireEvent.click(settingsBtn);
     expect(onOpenAgentSettings).toHaveBeenCalledWith('a-1');
     expect(onSelectAgent).toHaveBeenCalledTimes(1);
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Ship Guard' }));
+    const menuArg = onOpenMenu.mock.calls[0]?.[0];
+    const pinItem = menuArg.sections.flat().find((item: { id: string }) => item.id === 'pin-agent');
+    expect(pinItem?.title).toBe('Pin Agent');
+    pinItem.action();
+    expect(onTogglePinAgent).toHaveBeenCalledWith('a-1', true);
+  });
+
+  it('renders collapsed-by-default conversation toggles under agents, caps visible rows at 3 with +N more, and selects agent thread on click', () => {
+    const onSelectAgent = vi.fn();
+    const onSelectAgentThread = vi.fn();
+
+    render(
+      <SidebarAgentsBand
+        agents={[makeAgent({ id: 'a-1', name: 'Ship Guard', pinned: true })]}
+        selectedAgentId="a-1"
+        selectedAgentThreadId="thr-2"
+        isAgentSurfaceActive={true}
+        onSelectAgent={onSelectAgent}
+        onSelectAgentThread={onSelectAgentThread}
+        onNewAgent={vi.fn()}
+        agentActivity={{
+          'a-1': {
+            runningCount: 2,
+            needsYou: true,
+            unreadCount: 2,
+            childRuns: [
+              { id: 'thr-1', threadId: 'thr-1', title: 'Approve deploy key', status: 'waiting', attention: 'approval', pendingApproval: true },
+              { id: 'thr-2', threadId: 'thr-2', title: 'Audit API schema', status: 'running', attention: 'running', latestActivity: 'Reading schema.rs' },
+              { id: 'thr-3', threadId: 'thr-3', title: 'Check release tags', status: 'running', attention: 'running' },
+              { id: 'thr-4', threadId: 'thr-4', title: 'Routine: Nightly summary', status: 'unread', attention: 'unread', unread: true, routineId: 'rt-1' },
+              { id: 'thr-5', threadId: 'thr-5', title: 'Draft notes reply', status: 'unread', attention: 'unread', unread: true },
+            ],
+          },
+        }}
+      />,
+    );
+
+    const toggleBtn = screen.getByRole('button', { name: 'Expand conversations for Ship Guard' });
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(toggleBtn).toHaveTextContent('5');
+    expect(screen.queryByText('Approve deploy key')).toBeNull();
+
+    fireEvent.click(toggleBtn);
+    expect(onSelectAgent).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Collapse conversations for Ship Guard' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+
+    expect(screen.getByText('Approve deploy key')).toBeInTheDocument();
+    expect(screen.getByText('Audit API schema')).toBeInTheDocument();
+    expect(screen.getByText('Reading schema.rs')).toBeInTheDocument();
+    expect(screen.getByText('Check release tags')).toBeInTheDocument();
+    expect(screen.queryByText('Routine: Nightly summary')).toBeNull();
+
+    const activeRow = screen.getByRole('button', { name: /Audit API schema/i });
+    expect(activeRow).toHaveAttribute('aria-current', 'page');
+
+    fireEvent.click(screen.getByRole('button', { name: '+2 more' }));
+    expect(screen.getByText('Routine: Nightly summary')).toBeInTheDocument();
+    expect(screen.getByText('Draft notes reply')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Routine: Nightly summary/i }));
+    expect(onSelectAgentThread).toHaveBeenCalledWith('a-1', 'thr-4');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show less' }));
+    expect(screen.queryByText('Draft notes reply')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse conversations for Ship Guard' }));
+    expect(screen.queryByText('Approve deploy key')).toBeNull();
   });
 });

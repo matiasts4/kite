@@ -6,8 +6,11 @@ import {
   type ChatComposerVariant,
   type GalleryPreviewImagesMap,
   type KiteTemplateManifest,
+  type LayoutBottomBand,
   type LayoutRegionDirection,
   type LayoutRegionRole,
+  type LayoutTopBand,
+  type LayoutWorkspaceCompanion,
   type QuotasVisualizerVariant,
   type ReadingMeasure,
   type RegionVisibility,
@@ -52,6 +55,10 @@ export interface TemplateWireframeDto {
   sideDockSplit?: boolean | null;
   bottomDrawerVisibility?: BottomDrawerVisibility | null;
   dockRatioPct?: number | null;
+  topBand?: LayoutTopBand | null;
+  bottomBand?: LayoutBottomBand | null;
+  workspaceCompanion?: LayoutWorkspaceCompanion | null;
+  frameWorkspace?: boolean | null;
   recommendedMods?: string[];
   accent?: string | null;
   surface?: string | null;
@@ -120,6 +127,16 @@ export interface BackendTemplateBottomDrawerDto {
   defaultPanels?: string[] | null;
 }
 
+export interface BackendTemplateShellCompositionDto {
+  topBand?: LayoutTopBand | null;
+  topBandHeightPx?: number | null;
+  bottomBand?: LayoutBottomBand | null;
+  bottomBandHeightPx?: number | null;
+  workspaceCompanion?: LayoutWorkspaceCompanion | null;
+  companionRatioPct?: number | null;
+  frameWorkspace?: boolean | null;
+}
+
 export interface BackendTemplateLayoutPatchDto {
   sidebarMode?: SidebarMode | null;
   sidebarVisibility?: RegionVisibility | null;
@@ -129,6 +146,7 @@ export interface BackendTemplateLayoutPatchDto {
   bottomDrawer?: BackendTemplateBottomDrawerDto | null;
   dockVisibility?: RegionVisibility | null;
   statusBar?: StatusBarMode | null;
+  shellComposition?: BackendTemplateShellCompositionDto | null;
 }
 
 export interface BackendTemplateOptionChoiceDto {
@@ -206,6 +224,7 @@ export interface BackendTemplateManifestDto {
       bottomDockHeightPx?: number | null;
     } | null;
     recommendedMods?: string[] | null;
+    shellComposition?: BackendTemplateShellCompositionDto | null;
     regions?: {
       direction: LayoutRegionDirection;
       regions: Array<{
@@ -289,11 +308,32 @@ function normalizeBackendBottomDrawer(
   };
 }
 
+function normalizeBackendShellComposition(
+  raw?: BackendTemplateShellCompositionDto | null
+): Record<string, unknown> | undefined {
+  if (!raw) return undefined;
+  const out: Record<string, unknown> = {
+    ...(raw.topBand != null ? { topBand: raw.topBand } : {}),
+    ...(typeof raw.topBandHeightPx === 'number' ? { topBandHeightPx: raw.topBandHeightPx } : {}),
+    ...(raw.bottomBand != null ? { bottomBand: raw.bottomBand } : {}),
+    ...(typeof raw.bottomBandHeightPx === 'number'
+      ? { bottomBandHeightPx: raw.bottomBandHeightPx }
+      : {}),
+    ...(raw.workspaceCompanion != null ? { workspaceCompanion: raw.workspaceCompanion } : {}),
+    ...(typeof raw.companionRatioPct === 'number'
+      ? { companionRatioPct: raw.companionRatioPct }
+      : {}),
+    ...(typeof raw.frameWorkspace === 'boolean' ? { frameWorkspace: raw.frameWorkspace } : {}),
+  };
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function normalizeBackendLayoutPatch(
   raw?: BackendTemplateLayoutPatchDto | null
 ): Record<string, unknown> | undefined {
   if (!raw) return undefined;
   const bottomDrawer = normalizeBackendBottomDrawer(raw.bottomDrawer);
+  const shellComposition = normalizeBackendShellComposition(raw.shellComposition);
   return {
     ...(raw.sidebarMode != null ? { sidebarMode: raw.sidebarMode } : {}),
     ...(raw.sidebarVisibility != null ? { sidebarVisibility: raw.sidebarVisibility } : {}),
@@ -303,6 +343,7 @@ function normalizeBackendLayoutPatch(
     ...(bottomDrawer !== undefined ? { bottomDrawer } : {}),
     ...(raw.dockVisibility != null ? { dockVisibility: raw.dockVisibility } : {}),
     ...(raw.statusBar != null ? { statusBar: raw.statusBar } : {}),
+    ...(shellComposition !== undefined ? { shellComposition } : {}),
   };
 }
 
@@ -494,6 +535,7 @@ export function normalizeBackendTemplateManifest(
     : undefined;
 
   const bottomDrawer = normalizeBackendBottomDrawer(raw.layout?.bottomDrawer);
+  const shellComposition = normalizeBackendShellComposition(raw.layout?.shellComposition);
   const options = normalizeBackendOptions(raw.options);
   const tags = Array.isArray(raw.tags) && raw.tags.length > 0 ? raw.tags : undefined;
 
@@ -563,6 +605,7 @@ export function normalizeBackendTemplateManifest(
       ...(raw.layout?.statusBar != null ? { statusBar: raw.layout.statusBar } : {}),
       ...(hasProportions ? { proportions } : {}),
       ...(recommendedMods !== undefined ? { recommendedMods } : {}),
+      ...(shellComposition !== undefined ? { shellComposition } : {}),
       ...(regions !== undefined ? { regions } : {}),
       defaultDockPanels: Array.isArray(raw.layout?.defaultDockPanels)
         ? raw.layout.defaultDockPanels

@@ -149,7 +149,7 @@ async function readNativeGeometry(page, surfaceId) {
   }, surfaceId);
 }
 
-async function assertNativeHwndMatchesAnchor(page, surfaceId, label) {
+async function assertNativeHwndMatchesAnchor(page, surfaceId, label, tolerancePx = 4) {
   const deadline = Date.now() + 8_000;
   let lastSnapshot = null;
   while (Date.now() < deadline) {
@@ -157,7 +157,7 @@ async function assertNativeHwndMatchesAnchor(page, surfaceId, label) {
       page.locator('.browser-runtime__anchor').boundingBox(),
       readNativeGeometry(page, surfaceId),
     ]);
-    lastSnapshot = { anchor, geom };
+    lastSnapshot = { anchor, geom, tolerancePx };
     if (!geom) return; // Non-Windows environments do not expose Win32 child HWND metrics.
     if (
       anchor &&
@@ -169,17 +169,17 @@ async function assertNativeHwndMatchesAnchor(page, surfaceId, label) {
       geom.controllerTop === 0 &&
       geom.controllerWidth > 50 &&
       geom.controllerHeight > 50 &&
-      Math.abs(geom.hwndX - anchor.x) <= 4 &&
-      Math.abs(geom.hwndY - anchor.y) <= 4 &&
-      Math.abs(geom.hwndWidth - anchor.width) <= 4 &&
-      Math.abs(geom.hwndHeight - anchor.height) <= 4
+      Math.abs(geom.hwndX - anchor.x) <= tolerancePx &&
+      Math.abs(geom.hwndY - anchor.y) <= tolerancePx &&
+      Math.abs(geom.hwndWidth - anchor.width) <= tolerancePx &&
+      Math.abs(geom.hwndHeight - anchor.height) <= tolerancePx
     ) {
       return;
     }
     await page.waitForTimeout(120);
   }
   throw new Error(
-    `Expected Win32 child HWND to match browser anchor onscreen (${label}), got: ${JSON.stringify(lastSnapshot)}`,
+    `Expected Win32 child HWND to match browser anchor onscreen (${label}, tol=${tolerancePx}px), got: ${JSON.stringify(lastSnapshot)}`,
   );
 }
 
@@ -203,6 +203,7 @@ export async function run(ctx) {
   const { page, artifactsDir, pageErrors } = ctx;
   const target = await startLocalTargetServer();
   let openedSurfaceId = null;
+  const extraSurfaceIds = new Set();
 
   try {
     await assertNativeTauriShell(page);
@@ -420,6 +421,11 @@ export async function run(ctx) {
         const cursor = sr ? sr.getElementById("kite-cursor") : null;
         const cursorTag = sr ? sr.getElementById("kite-cursor-tag") : null;
         const hint = sr ? sr.getElementById("kite-lock-hint") : null;
+        const styleEl = sr ? sr.querySelector("style") : null;
+        const rules = styleEl && styleEl.sheet ? Array.from(styleEl.sheet.cssRules) : [];
+        const kfRule = rules.find((r) => r.name === "kiteAuraPulse");
+        const auraKf = kfRule ? kfRule.cssText : "";
+        const stopPillStyle = stopPill ? getComputedStyle(stopPill) : null;
         const inc = document.getElementById("inc-btn");
         const r = inc ? inc.getBoundingClientRect() : null;
         const hit = r ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
@@ -437,7 +443,10 @@ export async function run(ctx) {
           hasCursorTag: Boolean(cursorTag),
           hitElementId: hit ? hit.id : "",
           hintOpacity: hint ? hint.style.opacity : "",
-          counterAfterBlockedClick: document.getElementById("count")?.textContent || ""
+          counterAfterBlockedClick: document.getElementById("count")?.textContent || "",
+          auraUsesOpacity: auraKf.includes("opacity"),
+          auraAnimatesBoxShadow: auraKf.includes("box-shadow"),
+          stopPillBackdropFilter: stopPillStyle ? (stopPillStyle.backdropFilter || stopPillStyle.webkitBackdropFilter || "none") : ""
         });
       })()`,
     });
@@ -457,6 +466,12 @@ export async function run(ctx) {
       overlayMeta?.counterAfterBlockedClick !== '2'
     ) {
       throw new Error(`Expected Shadow-DOM aura, lock shield, floating Stop pill & tag-free cursor, got: ${JSON.stringify(overlayMeta || overlayEvalRes)}`);
+    }
+    if (!overlayMeta.auraUsesOpacity || overlayMeta.auraAnimatesBoxShadow) {
+      throw new Error(`Expected compositor-only @keyframes kiteAuraPulse (opacity only, zero box-shadow), got: ${JSON.stringify(overlayMeta)}`);
+    }
+    if (overlayMeta.stopPillBackdropFilter && overlayMeta.stopPillBackdropFilter !== 'none') {
+      throw new Error(`Expected #kite-stop-pill to omit backdrop-filter blur, got: ${overlayMeta.stopPillBackdropFilter}`);
     }
 
     // Agent CDP click still passes through shield & immediately re-locks afterward;
@@ -654,7 +669,7 @@ export async function run(ctx) {
     if (gripBox) {
       await page.mouse.move(gripBox.x + gripBox.width / 2, gripBox.y + 120);
       await page.mouse.down();
-      await page.mouse.move(gripBox.x - 60, gripBox.y + 120, { steps: 6 });
+      await page.mouse.move(gripBox.x - 90, gripBox.y + 120, { steps: 8 });
       await page.mouse.up();
       await page.waitForTimeout(160);
     }
@@ -674,9 +689,139 @@ export async function run(ctx) {
       return Boolean(match && match.visible === true);
     }, openedSurfaceId);
     if (!postResizeVisible) {
-      throw new Error('Expected native browser surface to remain visible=true after splitter resize drag');
+      throw new Error('Expected native browser surface to remain visible=true after splitter expand drag');
     }
-    await assertNativeHwndMatchesAnchor(page, openedSurfaceId, 'after splitter drag resize + passthrough release');
+    await assertNativeHwndMatchesAnchor(page, openedSurfaceId, 'after splitter expand resize + passthrough release', 2);
+
+    // Shrink back via splitter drag and verify pixel-locked Win32 HWND alignment (S5).
+    const gripBoxAfterExpand = await grip.boundingBox();
+    if (gripBoxAfterExpand) {
+      await page.mouse.move(gripBoxAfterExpand.x + gripBoxAfterExpand.width / 2, gripBoxAfterExpand.y + 120);
+      await page.mouse.down();
+      await page.mouse.move(gripBoxAfterExpand.x + 80, gripBoxAfterExpand.y + 120, { steps: 8 });
+      await page.mouse.up();
+      await page.waitForTimeout(160);
+    }
+    const anchorAfterShrink = await page.locator('.browser-runtime__anchor').boundingBox();
+    if (anchorAfterResize && anchorAfterShrink && anchorAfterShrink.width >= anchorAfterResize.width - 20) {
+      throw new Error(
+        `Expected splitter shrink drag to narrow browser anchor (>20px), before=${JSON.stringify(anchorAfterResize)} after=${JSON.stringify(anchorAfterShrink)}`,
+      );
+    }
+    await assertNativeHwndMatchesAnchor(page, openedSurfaceId, 'after splitter shrink resize', 2);
+
+    // Toggle RightDock Fullscreen ON and OFF and verify immediate pixel-locked HWND sync (S5).
+    const fullscreenBtn = page
+      .locator('[data-testid="app-browser-sidebar"] button.side-panel-header__action[aria-pressed]:not([data-testid="side-dock-split-toggle"])')
+      .first();
+    await assertVisibleAndClickableRect(fullscreenBtn, 'RightDock Fullscreen toggle button');
+    await fullscreenBtn.click();
+    await page.waitForTimeout(180);
+    const anchorFullscreen = await page.locator('.browser-runtime__anchor').boundingBox();
+    if (anchorAfterShrink && anchorFullscreen && anchorFullscreen.width <= anchorAfterShrink.width + 200) {
+      throw new Error(
+        `Expected RightDock fullscreen to widen browser anchor (>200px), before=${JSON.stringify(anchorAfterShrink)} fullscreen=${JSON.stringify(anchorFullscreen)}`,
+      );
+    }
+    await assertNativeHwndMatchesAnchor(page, openedSurfaceId, 'in RightDock fullscreen', 2);
+    await fullscreenBtn.click();
+    await page.waitForTimeout(180);
+    const anchorAfterFullscreenRestore = await page.locator('.browser-runtime__anchor').boundingBox();
+    if (anchorFullscreen && anchorAfterFullscreenRestore && anchorAfterFullscreenRestore.width >= anchorFullscreen.width - 200) {
+      throw new Error(
+        `Expected RightDock fullscreen exit to restore browser anchor width, fullscreen=${JSON.stringify(anchorFullscreen)} restored=${JSON.stringify(anchorAfterFullscreenRestore)}`,
+      );
+    }
+    await assertNativeHwndMatchesAnchor(page, openedSurfaceId, 'after RightDock fullscreen restore', 2);
+
+    // 6c. Verify S1 & S2 background/hidden agent tab wake, full manipulation, non-blank screenshot,
+    //     zero focus hijacking of the visible tab, and hard live-agent LRU tab cap (<= 4).
+    const bgOpenRes = await invokeBrowserAgent(page, {
+      action: 'open',
+      url: `${target.url}?bg=1`,
+      background: true,
+      waitUntil: 'load',
+      includeSnapshot: true,
+      mode: 'auto',
+      threadId: 'e2e-bg-worker-1',
+      sessionId: 'e2e-bg-sess-1',
+    });
+    if (!bgOpenRes?.ok || !bgOpenRes?.surfaceId || bgOpenRes.surfaceId === openedSurfaceId) {
+      throw new Error(`Expected distinct background agent surface, got: ${JSON.stringify(bgOpenRes)}`);
+    }
+    extraSurfaceIds.add(bgOpenRes.surfaceId);
+    if (!bgOpenRes?.snapshot?.ok || !String(bgOpenRes.snapshot.snapshot || '').includes('Increment Counter')) {
+      throw new Error(`Expected hidden background tab snapshot to work identically, got: ${JSON.stringify(bgOpenRes?.snapshot)}`);
+    }
+    const bgActRes = await invokeBrowserAgent(page, {
+      action: 'batch',
+      surfaceId: bgOpenRes.surfaceId,
+      sessionId: 'e2e-bg-sess-1',
+      steps: [
+        { op: 'click', selector: '#inc-btn' },
+        { op: 'assert_text', text: 'Counter value: 1' },
+      ],
+    });
+    if (!bgActRes?.ok) {
+      throw new Error(`Expected full CDP batch interaction on hidden background tab, got: ${JSON.stringify(bgActRes)}`);
+    }
+    const bgShotRes = await invokeBrowserAgent(page, {
+      action: 'screenshot',
+      surfaceId: bgOpenRes.surfaceId,
+      sessionId: 'e2e-bg-sess-1',
+      format: 'png',
+      dedup: false,
+    });
+    if (!bgShotRes?.ok || typeof bgShotRes.dataBase64 !== 'string' || bgShotRes.dataBase64.length < 1500) {
+      throw new Error(
+        `Expected non-blank screenshot from hidden background tab via OffscreenCaptureVisibilityGuard, got len=${bgShotRes?.dataBase64?.length ?? 0}`,
+      );
+    }
+    await page.waitForTimeout(150);
+    const bgPostGeom = await readNativeGeometry(page, bgOpenRes.surfaceId);
+    if (bgPostGeom && bgPostGeom.hwndX > -5000) {
+      throw new Error(`Expected hidden background tab to stay parked offscreen, got: ${JSON.stringify(bgPostGeom)}`);
+    }
+    if (bgPostGeom && bgPostGeom.controllerVisible === true && bgPostGeom.hwndVisible === true) {
+      throw new Error(`Expected hidden background tab to re-hide after screenshot wake, got: ${JSON.stringify(bgPostGeom)}`);
+    }
+    await assertNativeHwndMatchesAnchor(page, openedSurfaceId, 'visible tab un-hijacked after hidden background tab actions', 2);
+
+    // Verify LRU live-agent tab cap (MAX_LIVE_AGENT_SURFACES = 4) when opening >4 background agent tabs.
+    for (let i = 1; i <= 4; i += 1) {
+      const capOpen = await invokeBrowserAgent(page, {
+        action: 'open',
+        url: `${target.url}?cap=${i}`,
+        background: true,
+        waitUntil: 'none',
+        includeSnapshot: false,
+        threadId: `e2e-bg-cap-${i}`,
+        sessionId: `e2e-bg-cap-sess-${i}`,
+      });
+      if (!capOpen?.ok || !capOpen?.surfaceId) {
+        throw new Error(`Expected background cap tab #${i} open ok=true, got: ${JSON.stringify(capOpen)}`);
+      }
+      extraSurfaceIds.add(capOpen.surfaceId);
+    }
+    const postCapSurfaces = await page.evaluate(async () => {
+      const res = await window.__TAURI_INTERNALS__.invoke('list_browser_surfaces', {
+        request: { supportedSchemaVersion: 1 },
+      });
+      return Array.isArray(res?.surfaces) ? res.surfaces : [];
+    });
+    const liveAgentCount = postCapSurfaces.filter((s) => s.ownerKind === 'agent').length;
+    if (liveAgentCount > 4) {
+      throw new Error(`Expected hard live-agent cap <= 4 via LRU eviction, got ${liveAgentCount}: ${JSON.stringify(postCapSurfaces.map((s) => ({ id: s.surfaceId, ownerKind: s.ownerKind, visible: s.visible })))}`);
+    }
+    for (const sid of Array.from(extraSurfaceIds)) {
+      await invokeBrowserAgent(page, {
+        action: 'close',
+        surfaceId: sid,
+        sessionId: 'e2e-browser-sess',
+      }).catch(() => undefined);
+      extraSurfaceIds.delete(sid);
+    }
+    await assertNativeHwndMatchesAnchor(page, openedSurfaceId, 'visible tab intact after closing capped background tabs', 2);
 
     const overflowBtn = page.locator('[data-testid="browser-overflow-btn"]');
     await assertVisibleAndClickableRect(overflowBtn, 'Browser overflow menu button');
@@ -876,9 +1021,10 @@ export async function run(ctx) {
     await settingsDialog.waitFor({ state: 'hidden', timeout: 5_000 });
     await assertNativeHwndMatchesAnchor(page, openedSurfaceId, 'restored after Settings modal close');
 
-    // 8. Verify compact 960x680 geometry with zero overflow or clipped controls.
+    // 8. Verify compact 960x680 geometry with zero overflow or clipped controls and synced HWND.
     await page.setViewportSize({ width: 960, height: 680 });
     await page.waitForTimeout(250);
+    await assertNativeHwndMatchesAnchor(page, openedSurfaceId, 'after compact 960x680 window resize', 4);
     await assertNoHorizontalOverflow(page, 'BrowserView compact 960x680');
     await captureArtifactScreenshot(page, artifactsDir, '07-browser-compact-960x680');
 
@@ -932,6 +1078,13 @@ export async function run(ctx) {
       throw new Error(`Uncaught page errors during browser-agent E2E:\n${pageErrors.join('\n')}`);
     }
   } finally {
+    for (const sid of Array.from(extraSurfaceIds)) {
+      await invokeBrowserAgent(page, {
+        action: 'close',
+        surfaceId: sid,
+        sessionId: 'e2e-browser-sess',
+      }).catch(() => undefined);
+    }
     if (openedSurfaceId) {
       await invokeBrowserAgent(page, {
         action: 'close',

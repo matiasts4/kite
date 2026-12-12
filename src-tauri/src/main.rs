@@ -52,6 +52,7 @@ pub mod local_tasks;
 pub mod local_autopilot;
 pub mod git;
 pub mod misc;
+pub mod usage_ledger;
 pub mod tickets;
 pub mod quota;
 pub mod updater;
@@ -140,6 +141,7 @@ use updater::*;
 use window::*;
 use workspaces::*;
 use core_daemon::*;
+use usage_ledger::quota_consumption_report;
 
 #[cfg(windows)]
 fn register_windows_shutdown_handler() {
@@ -755,6 +757,7 @@ fn main() {
             agent_resume_preferences_set,
             agent_usage_save_card,
             agent_usage_snapshot,
+            quota_consumption_report,
             app_window_close,
             app_window_is_maximized,
             app_window_minimize,

@@ -290,6 +290,79 @@ pub(crate) fn resolve_workspace_dir(workspace_id: Option<&str>) -> Option<PathBu
     direct.is_dir().then_some(direct)
 }
 
+fn extract_turn_failure_detail(thread: &Value) -> Option<String> {
+    if let Some(msg) = thread
+        .pointer("/turnFailure/message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(msg.to_string());
+    }
+
+    let items = thread.get("items").and_then(Value::as_array)?;
+    let mut latest_notice: Option<String> = None;
+    for item in items.iter().rev() {
+        let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
+        if kind == "user" {
+            break;
+        }
+        let text = item
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if kind == "error" {
+            if let Some(t) = text {
+                return Some(t.to_string());
+            }
+        } else if kind == "notice" && latest_notice.is_none() {
+            if let Some(t) = text {
+                latest_notice = Some(t.to_string());
+            }
+        }
+    }
+    latest_notice
+}
+
+fn load_settled_thread_snapshot(thread_id: &str) -> Result<Option<Value>, String> {
+    let mem_thread = {
+        let all = crate::persist::threads()
+            .lock()
+            .map_err(|_| "threads lock poisoned".to_string())?;
+        all.iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))
+            .cloned()
+    };
+    let mem_is_stub = mem_thread
+        .as_ref()
+        .is_some_and(|t| t.get("_stub").and_then(Value::as_bool).unwrap_or(false));
+    if mem_thread.is_some() && !mem_is_stub && !crate::persist::is_daemon_process() {
+        return Ok(mem_thread);
+    }
+    let db_thread = crate::persist::find_thread_direct(thread_id);
+    match (mem_thread.filter(|_| !mem_is_stub), db_thread) {
+        (Some(mem), Some(db)) => {
+            let mem_ts = mem
+                .get("updatedAtUnixMs")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let db_ts = db
+                .get("updatedAtUnixMs")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            if mem_ts >= db_ts {
+                Ok(Some(mem))
+            } else {
+                Ok(Some(db))
+            }
+        }
+        (Some(mem), None) => Ok(Some(mem)),
+        (None, Some(db)) => Ok(Some(db)),
+        (None, None) => Ok(None),
+    }
+}
+
 pub fn await_turn_settlement(
     thread_id: &str,
     run_id: &str,
@@ -297,7 +370,7 @@ pub fn await_turn_settlement(
 ) -> Result<String, String> {
     let deadline = Instant::now() + timeout;
     let mut timed_out = false;
-    {
+    let live_assistant_text = {
         let mut live = crate::chat::runtime::live_turns()
             .lock()
             .map_err(|_| "live_turns lock poisoned".to_string())?;
@@ -327,7 +400,11 @@ pub fn await_turn_settlement(
                 break;
             }
         }
-    }
+        live.runs
+            .get(run_id)
+            .map(|r| r.assistant_text.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
 
     if timed_out {
         crate::chat::cancel_turn(thread_id);
@@ -337,24 +414,15 @@ pub fn await_turn_settlement(
         ));
     }
 
-    let (status, failure_msg) = {
-        let all = crate::persist::threads()
-            .lock()
-            .map_err(|_| "threads lock poisoned".to_string())?;
-        let thread = all
-            .iter()
-            .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id));
-        let status = thread
-            .and_then(|t| t.get("status").and_then(Value::as_str))
-            .unwrap_or("idle")
-            .to_string();
-        let failure_msg = thread
-            .and_then(|t| t.pointer("/turnFailure/message").and_then(Value::as_str))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        (status, failure_msg)
-    };
+    let settled_thread = load_settled_thread_snapshot(thread_id)?;
+    let status = settled_thread
+        .as_ref()
+        .and_then(|t| t.get("status").and_then(Value::as_str))
+        .unwrap_or("idle")
+        .to_string();
+    let failure_msg = settled_thread
+        .as_ref()
+        .and_then(extract_turn_failure_detail);
 
     if status == "waiting" {
         return Err(format!(
@@ -363,6 +431,11 @@ pub fn await_turn_settlement(
     }
 
     let mut output = crate::chat::subagents::extract_final_assistant_text(thread_id);
+    if output.trim().is_empty() {
+        if let Some(live_text) = live_assistant_text {
+            output = live_text;
+        }
+    }
     if output.trim().is_empty() {
         output = crate::dispatch_wire::protocol::thread_tail(thread_id);
     }
@@ -409,11 +482,19 @@ pub fn default_stage_runner(
         .map(ToString::to_string)
         .ok_or_else(|| format!("Failed to create thread for stage '{}'.", stage.title))?;
 
-    let mut patch = json!({ "provider": provider });
+    let mut patch = json!({
+        "provider": provider,
+        "modeSource": "inherited",
+        "preserveGlobalDefaults": true,
+    });
     if let Some(ref ag) = agent {
-        if let Some(mode) = ag.default_mode.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            patch["mode"] = json!(mode);
-        }
+        let resolved_mode = ag
+            .default_mode
+            .as_deref()
+            .and_then(crate::subagent_settings::normalize_access_mode)
+            .map(str::to_string)
+            .unwrap_or_else(crate::subagent_settings::global_default_access_mode);
+        patch["mode"] = json!(resolved_mode);
         if let Some(plan) = ag.default_plan {
             patch["plan"] = json!(plan);
         }
@@ -421,18 +502,18 @@ pub fn default_stage_runner(
             patch["model"] = json!(model);
         }
         if !ag.default_provider_options.is_empty() {
-            patch["providerOptions"] = json!(ag.default_provider_options);
-            if let Some(effort) = ag
-                .default_provider_options
-                .iter()
-                .find(|o| o.get("id").and_then(Value::as_str) == Some("effort"))
-                .and_then(|o| o.get("value").and_then(Value::as_str))
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            let sanitized = crate::chat::models::sanitize_options(&ag.default_provider_options);
+            if !sanitized.is_empty() {
+                patch["providerOptions"] = json!(sanitized);
+            }
+            if let Some(effort) =
+                crate::chat::models::extract_effort_from_provider_options(&ag.default_provider_options)
             {
                 patch["effort"] = json!(effort);
             }
         }
+    } else {
+        patch["mode"] = json!(crate::subagent_settings::global_default_access_mode());
     }
     let _ = crate::chat::configure_thread(&thread_id, &patch);
 
@@ -1355,5 +1436,110 @@ mod tests {
         let err = await_turn_settlement(&err_tid, &err_run, Duration::from_secs(5))
             .expect_err("error turn must fail stage");
         assert!(err.contains("CLI failed"), "got: {err}");
+    }
+
+    #[test]
+    fn await_turn_settlement_preserves_large_json_output_without_12k_truncation() {
+        let tid = crate::chat::create_thread(None, "Campaign Scout Large JSON", "antigravity", None)["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let run_id = crate::chat::start_turn(&tid, None, "Scout prompt", Vec::new(), None)["runId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let big_payload = serde_json::json!({
+            "title": "Large Scout JSON > 12KB",
+            "focusId": "f1",
+            "problemEvidence": [
+                format!("src/Card.tsx:123 - <WireframePreview imageFailed={{true}} /> {}", "a".repeat(14_000))
+            ],
+            "proposedChange": "Fix race",
+            "expectedUserValue": "Stable previews",
+            "verificationPlan": "vitest",
+            "tier": "tier2",
+            "nonGoals": [],
+            "focusSolid": false
+        })
+        .to_string();
+        assert!(big_payload.len() > 14_000);
+
+        let rid_clone = run_id.clone();
+        let expected_clone = big_payload.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            {
+                let mut live = crate::chat::runtime::live_turns().lock().unwrap();
+                if let Some(r) = live.runs.get_mut(&rid_clone) {
+                    r.assistant_text = expected_clone;
+                }
+            }
+            crate::chat::runtime::finish_run(&rid_clone, true, false, "");
+        });
+
+        let output = await_turn_settlement(&tid, &run_id, Duration::from_secs(5))
+            .expect("large JSON turn should settle cleanly");
+        assert_eq!(output.len(), big_payload.len());
+        let parsed = crate::agent_campaigns::debate::parse_candidate_proposal(&output, "f1")
+            .expect("full untruncated >14KB JSON must parse cleanly");
+        assert_eq!(parsed.title, "Large Scout JSON > 12KB");
+    }
+
+    #[test]
+    fn await_turn_settlement_prefers_watchdog_notice_over_progress_text_on_error() {
+        let tid = crate::chat::create_thread(None, "Campaign Build Watchdog", "antigravity", None)["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let run_id = crate::chat::start_turn(&tid, None, "Build prompt", Vec::new(), None)["runId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let tid_clone = tid.clone();
+        let rid_clone = run_id.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            {
+                let mut live = crate::chat::runtime::live_turns().lock().unwrap();
+                if let Some(r) = live.runs.get_mut(&rid_clone) {
+                    r.assistant_text = "Waiting for cargo test...\n\nWaiting for verify:gate:fast...".to_string();
+                }
+            }
+            {
+                let mut all = crate::persist::threads().lock().unwrap();
+                if let Some(t) = all
+                    .iter_mut()
+                    .find(|t| t.get("id").and_then(Value::as_str) == Some(tid_clone.as_str()))
+                {
+                    if let Some(arr) = t.get_mut("items").and_then(Value::as_array_mut) {
+                        arr.push(serde_json::json!({
+                            "id": "n_watchdog_test",
+                            "kind": "notice",
+                            "text": "Autonomous agent run exceeded maxDurationSecs (1800s) and was stopped.",
+                            "streaming": false
+                        }));
+                    }
+                }
+            }
+            crate::chat::runtime::finish_run(
+                &rid_clone,
+                false,
+                false,
+                "Autonomous agent run exceeded maximum duration of 1800s.",
+            );
+        });
+
+        let err = await_turn_settlement(&tid, &run_id, Duration::from_secs(5))
+            .expect_err("watchdog-stopped build turn must return error");
+        assert!(
+            err.contains("maxDurationSecs (1800s)"),
+            "expected watchdog timeout notice instead of assistant progress text, got: {err}"
+        );
+        assert!(
+            !err.contains("Waiting for cargo test"),
+            "progress text must not mask the timeout reason, got: {err}"
+        );
     }
 }

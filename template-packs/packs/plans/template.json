@@ -1,0 +1,125 @@
+{
+  "schemaVersion": 2,
+  "id": "plans",
+  "name": "Plans & Execution",
+  "version": "3.0.0",
+  "description": "Planificación y ejecución en una ventana: tablero compacto de specs y tareas arriba, tu hilo vivo abajo a la izquierda y la spec en vivo a la derecha.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "tags": ["plans", "specs", "tasks", "odd", "live-workspace"],
+  "preview": {
+    "wireframe": {
+      "sidebarPosition": "left",
+      "dockPosition": "right",
+      "surfaceStyle": "editorial-minimal",
+      "stagePreset": "default",
+      "stageArrangement": "single",
+      "readingMeasure": "fluid",
+      "statusBar": "hidden",
+      "sidebarVariant": "full",
+      "sidebarMode": "hidden",
+      "sideDockSplit": false,
+      "bottomDrawerVisibility": "closed",
+      "topBand": "plans-strip",
+      "bottomBand": "none",
+      "workspaceCompanion": "spec-preview-right",
+      "frameWorkspace": true,
+      "recommendedMods": ["git-worktree-pulse", "quality-gate-pulse"],
+      "accent": "#e07a5f",
+      "surface": "#12100e",
+      "ink": "#f5efe6",
+      "muted": "#1d1916",
+      "palette": ["#12100e", "#1d1916", "#e07a5f", "#f5efe6"],
+      "badge": "Plans"
+    },
+    "swatches": ["#12100e", "#1d1916", "#e07a5f", "#f2cc8f", "#f5efe6"]
+  },
+  "shapes": {
+    "radiusPreset": "soft",
+    "borderProfile": "hairline"
+  },
+  "density": "balanced",
+  "surfaceStyle": {
+    "chrome": "editorial-minimal",
+    "tabStrip": "segmented"
+  },
+  "iconProfile": "thin-editorial",
+  "layout": {
+    "stagePreset": "default",
+    "stageArrangement": "single",
+    "readingMeasure": "fluid",
+    "sidebarPosition": "left",
+    "sidebarVariant": "full",
+    "sidebarMode": "hidden",
+    "sidebarVisibility": "hidden",
+    "dockPosition": "right",
+    "dockVisibility": "hidden",
+    "sideDockSplit": false,
+    "bottomDrawer": {
+      "visibility": "closed"
+    },
+    "statusBar": "hidden",
+    "proportions": {
+      "sidebarWidthPx": 244,
+      "dockRatioPct": 34
+    },
+    "shellComposition": {
+      "topBand": "plans-strip",
+      "topBandHeightPx": 236,
+      "bottomBand": "none",
+      "workspaceCompanion": "spec-preview-right",
+      "companionRatioPct": 38,
+      "frameWorkspace": true
+    },
+    "recommendedMods": ["git-worktree-pulse", "quality-gate-pulse"],
+    "defaultDockPanels": ["files", "diffs", "tasks"]
+  },
+  "options": [
+    {
+      "id": "spec-pane",
+      "label": "Vista de Spec",
+      "kind": "choice",
+      "defaultValue": "spec-preview-right",
+      "choices": [
+        {
+          "value": "spec-preview-right",
+          "label": "Workspace + Spec",
+          "patch": { "shellComposition": { "workspaceCompanion": "spec-preview-right" } }
+        },
+        {
+          "value": "none",
+          "label": "Solo Workspace",
+          "patch": { "shellComposition": { "workspaceCompanion": "none" } }
+        }
+      ]
+    },
+    {
+      "id": "sidebar-mode",
+      "label": "Barra lateral",
+      "kind": "choice",
+      "defaultValue": "hidden",
+      "choices": [
+        {
+          "value": "hidden",
+          "label": "Oculta",
+          "patch": { "sidebarMode": "hidden", "sidebarVisibility": "hidden" }
+        },
+        {
+          "value": "workspace-tree",
+          "label": "Workspaces",
+          "patch": { "sidebarMode": "workspace-tree", "sidebarVisibility": "visible" }
+        }
+      ]
+    }
+  ],
+  "themeDefaults": {
+    "appearanceMode": "dark",
+    "darkThemeId": "ember-editorial",
+    "backdropPreset": "none",
+    "accent": "#e07a5f",
+    "surfaceTranslucent": false,
+    "surfaceOpacity": 94,
+    "surfaceBlur": 0,
+    "surfaceContrast": 56
+  }
+}

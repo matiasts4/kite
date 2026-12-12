@@ -293,6 +293,7 @@ export const SubscriptionQuotaPopover: React.FC<SubscriptionQuotaPopoverProps> =
           <button
             type="button"
             className="tp-btn tp-btn--sm tp-btn--secondary"
+            data-testid="quota-popover-usage-btn"
             onClick={() => {
               onClose();
               onOpenTokenUsage();

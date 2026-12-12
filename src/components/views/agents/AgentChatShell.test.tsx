@@ -2271,4 +2271,99 @@ describe('Option A AgentChatSwitcher & Unified Header (S2)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'crm-conecta' }));
     expect(onUpdateConfig).toHaveBeenCalledWith({ workspaceId: 'ws-crm' });
   });
+
+  it('keeps incoming agent transcript and user bubble at opacity 1 on frame 0 of draft-to-conversation transition', () => {
+    const prevMotion = document.documentElement.dataset.motion;
+    document.documentElement.dataset.motion = 'full';
+    try {
+      const baseProps = {
+        agentId: 'agent-1',
+        agentName: 'Builder',
+        engineLabel: 'Claude',
+        workspaceId: 'ws-1',
+        workspaceName: 'Workspace',
+        workspaces: [{ id: 'ws-1', name: 'Workspace' }],
+        tabs: [],
+        selectedId: null,
+        running: false,
+        prompt: 'Keep agent prompt visible',
+        attachments: [],
+        totalTokens: 0,
+        dynamicModels: [],
+        onNew: vi.fn(),
+        onSelect: vi.fn(),
+        onRename: vi.fn(),
+        onArchive: vi.fn(),
+        onChangePrompt: vi.fn(),
+        onSend: vi.fn(),
+        onStop: vi.fn(),
+        onPickAttachments: vi.fn(),
+        onStageFiles: vi.fn(),
+        onStagePaths: vi.fn(),
+        onRemoveAttachment: vi.fn(),
+        onUpdateConfig: vi.fn(),
+      };
+
+      const { container, rerender } = render(
+        createElement(
+          MotionProvider,
+          null,
+          createElement(AgentChatSurface, {
+            ...baseProps,
+            activeThread: null,
+            isDraft: true,
+          })
+        )
+      );
+
+      const optimisticDraft: ExtendedChatThread = {
+        ...createAgentThread('draft-agent-1', 'New Agent Chat'),
+        status: 'running',
+        items: [
+          {
+            id: 'u-agent-instant-1',
+            kind: 'user',
+            text: 'Keep agent prompt visible',
+            title: null,
+            detail: null,
+            status: 'completed',
+            streaming: false,
+            exitCode: null,
+            createdAtUnixMs: 1,
+            attachments: [],
+          },
+        ],
+      };
+
+      rerender(
+        createElement(
+          MotionProvider,
+          null,
+          createElement(AgentChatSurface, {
+            ...baseProps,
+            activeThread: optimisticDraft,
+            selectedId: optimisticDraft.id,
+            isDraft: false,
+            running: true,
+            prompt: '',
+          })
+        )
+      );
+
+      const transcript = container.querySelector('.chat-transcript') as HTMLElement | null;
+      const userBubble = container.querySelector('[data-turn-user-id="u-agent-instant-1"]') as HTMLElement | null;
+      const exitingHero = container.querySelector('.chat-draft-hero') as HTMLElement | null;
+
+      expect(transcript).not.toBeNull();
+      expect(userBubble).not.toBeNull();
+      expect(transcript?.style.opacity).not.toBe('0');
+      expect(userBubble?.style.opacity).not.toBe('0');
+      if (exitingHero) {
+        expect(exitingHero.style.pointerEvents).toBe('none');
+      }
+    } finally {
+      if (prevMotion === undefined) delete document.documentElement.dataset.motion;
+      else document.documentElement.dataset.motion = prevMotion;
+    }
+  });
 });

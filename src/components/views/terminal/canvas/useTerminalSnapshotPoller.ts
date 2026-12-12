@@ -429,7 +429,17 @@ export function useTerminalSnapshotPoller(options: UseTerminalSnapshotPollerOpti
             const payload = classifyBinaryPollPayload(binRes);
             if (payload.kind === 'data') {
               inFlight = false;
-              if (!active) return;
+              if (!active) {
+                // Return the consumed snapshot credit even when unmounting mid-flight
+                // so a subsequent remount/reattach never inherits a drained balance.
+                void invokeCommand('replenish_terminal_credit', {
+                  sessionId,
+                  amount: 1,
+                }).catch((err) => {
+                  console.warn('[TerminalSnapshotPoller] Failed to replenish credit on unmount:', err);
+                });
+                return;
+              }
               const previousGrid = packedGridRef.current;
               const seqOk = readBinarySnapshotSeq(payload.bytes) >= lastSeqRef.current;
               const decoded = decodeBinarySnapshotIntoGrid(
@@ -529,7 +539,9 @@ export function useTerminalSnapshotPoller(options: UseTerminalSnapshotPollerOpti
         }
         if (res?.kind === 'snapshot') {
           applySnapshot(res.snapshot);
-          void invokeCommand('replenish_terminal_credit', { amount: 1 }).catch(() => {});
+          void invokeCommand('replenish_terminal_credit', { sessionId, amount: 1 }).catch((err) => {
+            console.warn('[TerminalSnapshotPoller] Failed to replenish JSON snapshot credit:', err);
+          });
         }
         if (shouldScheduleFollowUp(pendingWake) && liveRef.current) {
           void pull(pendingFull, pendingFull);

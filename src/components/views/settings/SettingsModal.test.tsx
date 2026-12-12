@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { resetAppLocaleForTests } from '../../../lib/i18n';
@@ -34,6 +34,12 @@ const DICTATION_COMMANDS = new Set([
 ]);
 
 describe('SettingsModal / SettingsView as Modal', () => {
+  // The lazy Voice tab chunk pulls a heavy dependency graph whose cold Vite transform can
+  // exceed the per-assertion timeout. Warm the module once so assertions measure UI behavior.
+  beforeAll(async () => {
+    await import('./VoiceTab');
+  }, 60_000);
+
   beforeEach(() => {
     localStorage.clear();
     resetAppLocaleForTests('es');

@@ -54,6 +54,7 @@ import {
   type ConnectionCandidate,
 } from './connectionBinding';
 import { ComposerSurface } from './composer/ComposerSurface';
+import { ComposerContextStripMotion } from './DraftTransitionMotion';
 import { ComposerCommandMenu } from './ComposerCommandMenu';
 import {
   buildCommandMenuItems,
@@ -1813,48 +1814,28 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       </ComposerSurface.Main>
       </div>
 
-      {/* Tier 2: Recessed Lower Context Strip (draft-only; collapses smoothly once chat starts) */}
-      <AnimatePresence initial={false}>
-        {!hasStarted && (
-          <motion.div
-            key="composer-context-strip"
-            className="kite-composer-context-strip-wrap"
-            initial={reduceMotion ? false : { opacity: 0, height: 0, y: -6 }}
-            animate={{
-              opacity: 1,
-              height: 'auto',
-              y: 0,
-              transition: reduceMotion ? tweens.instant : tweens.disclosure,
-            }}
-            exit={
-              reduceMotion
-                ? { opacity: 0, height: 0, transition: tweens.instant }
-                : {
-                    opacity: 0,
-                    height: 0,
-                    y: -8,
-                    transition: {
-                      height: { duration: 0.26, ease: eases.out },
-                      y: { duration: 0.22, ease: eases.out },
-                      opacity: { duration: 0.16, ease: eases.leave },
-                    },
-                  }
-            }
-            style={{ overflow: 'hidden' }}
-          >
-            <ComposerContextStrip
-              currentBranch={threadBranch || 'main'}
-              branches={branches}
-              currentWorkspaceId={threadWorkspaceId}
-              currentWorkspace={threadWorkspaceName || t('localWorkspaceShort')}
-              workspaces={workspaces}
-              onSelectBranch={onSwitchBranch}
-              onCreateBranch={onCreateBranch}
-              onSelectWorkspace={onSelectWorkspace}
-            />
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* Tier 2: Recessed Lower Context Strip (draft-only; pops out cleanly once chat starts) */}
+      <div className="kite-composer-context-strip-anchor">
+        <AnimatePresence initial={false} mode="popLayout">
+          {!hasStarted && (
+            <ComposerContextStripMotion
+              key="composer-context-strip"
+              reduceMotion={reduceMotion}
+            >
+              <ComposerContextStrip
+                currentBranch={threadBranch || 'main'}
+                branches={branches}
+                currentWorkspaceId={threadWorkspaceId}
+                currentWorkspace={threadWorkspaceName || t('localWorkspaceShort')}
+                workspaces={workspaces}
+                onSelectBranch={onSwitchBranch}
+                onCreateBranch={onCreateBranch}
+                onSelectWorkspace={onSelectWorkspace}
+              />
+            </ComposerContextStripMotion>
+          )}
+        </AnimatePresence>
+      </div>
     </div>
   );
 };

@@ -1,0 +1,108 @@
+{
+  "schemaVersion": 2,
+  "id": "zen",
+  "name": "Zen Focus",
+  "version": "3.0.0",
+  "description": "Un solo agente a la vez, centrado y sin distracciones: barra mínima superior con salto rápido a bloqueados y tira inferior de puntos para cambiar de hilo.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "tags": ["zen", "focus", "minimal", "single-agent", "live-workspace"],
+  "preview": {
+    "wireframe": {
+      "sidebarPosition": "left",
+      "dockPosition": "right",
+      "surfaceStyle": "editorial-minimal",
+      "stagePreset": "default",
+      "stageArrangement": "single",
+      "readingMeasure": "focused",
+      "statusBar": "hidden",
+      "sidebarVariant": "compact-rail",
+      "sidebarMode": "hidden",
+      "sideDockSplit": false,
+      "bottomDrawerVisibility": "closed",
+      "topBand": "zen-bar",
+      "bottomBand": "zen-dots",
+      "workspaceCompanion": "none",
+      "frameWorkspace": true,
+      "recommendedMods": ["focus-timer", "context-cost-meter"],
+      "accent": "#a78bfa",
+      "surface": "#0e1018",
+      "ink": "#f3f4f6",
+      "muted": "#171a26",
+      "palette": ["#0e1018", "#171a26", "#a78bfa", "#f3f4f6"],
+      "badge": "Zen"
+    },
+    "swatches": ["#0e1018", "#171a26", "#a78bfa", "#c4b5fd", "#f3f4f6"]
+  },
+  "shapes": {
+    "radiusPreset": "soft",
+    "borderProfile": "hairline"
+  },
+  "density": "balanced",
+  "surfaceStyle": {
+    "chrome": "editorial-minimal",
+    "tabStrip": "pills"
+  },
+  "iconProfile": "rounded",
+  "layout": {
+    "stagePreset": "default",
+    "stageArrangement": "single",
+    "readingMeasure": "focused",
+    "sidebarPosition": "left",
+    "sidebarVariant": "compact-rail",
+    "sidebarMode": "hidden",
+    "sidebarVisibility": "hidden",
+    "dockPosition": "right",
+    "dockVisibility": "hidden",
+    "sideDockSplit": false,
+    "bottomDrawer": {
+      "visibility": "closed"
+    },
+    "statusBar": "hidden",
+    "proportions": {
+      "sidebarWidthPx": 200
+    },
+    "shellComposition": {
+      "topBand": "zen-bar",
+      "topBandHeightPx": 42,
+      "bottomBand": "zen-dots",
+      "bottomBandHeightPx": 40,
+      "workspaceCompanion": "none",
+      "frameWorkspace": true
+    },
+    "recommendedMods": ["focus-timer", "context-cost-meter"],
+    "defaultDockPanels": ["agents", "diffs", "files"]
+  },
+  "options": [
+    {
+      "id": "reading-measure",
+      "label": "Columna de lectura",
+      "kind": "choice",
+      "defaultValue": "focused",
+      "choices": [
+        { "value": "focused", "label": "Centrada", "patch": { "readingMeasure": "focused" } },
+        { "value": "fluid", "label": "Completa", "patch": { "readingMeasure": "fluid" } }
+      ]
+    },
+    {
+      "id": "stage-view",
+      "label": "Vista central",
+      "kind": "choice",
+      "defaultValue": "single",
+      "choices": [
+        { "value": "single", "label": "Un agente", "patch": { "stageArrangement": "single" } },
+        { "value": "split-pair", "label": "Par dividido", "patch": { "stageArrangement": "split-pair" } }
+      ]
+    }
+  ],
+  "themeDefaults": {
+    "appearanceMode": "dark",
+    "darkThemeId": "nord",
+    "backdropPreset": "none",
+    "accent": "#a78bfa",
+    "surfaceTranslucent": false,
+    "surfaceOpacity": 94,
+    "surfaceBlur": 0,
+    "surfaceContrast": 56
+  }
+}

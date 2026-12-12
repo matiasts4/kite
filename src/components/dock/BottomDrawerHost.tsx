@@ -16,6 +16,7 @@ import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { Icon } from '../ui/Icon';
 import { CloseGlyph, PlusGlyph } from '../dockIcons';
 import { releaseTerminal } from '../views/terminal/terminalSessionRegistry';
+import { setTerminalDividerDragging } from '../../lib/terminalViewport';
 import {
   createTerminalDockTab,
   resolveLocalizedTabDef,
@@ -279,14 +280,24 @@ const BottomDrawerHostInner: React.FC<BottomDrawerHostProps> = ({
     setBottomDrawerHeight(scopeKeyRef.current, seedHeightPx);
   }, [seedHeightPx]);
 
+  const activeDragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    return () => {
+      activeDragCleanupRef.current?.();
+    };
+  }, []);
+
   const onGripDown = useCallback((event: React.PointerEvent<HTMLElement>) => {
     if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
+    activeDragCleanupRef.current?.();
     const gripEl = event.currentTarget;
     try { gripEl.setPointerCapture?.(event.pointerId); } catch { /* synthetic */ }
     const startY = event.clientY;
     const startHeight = heightRef.current;
+    let finished = false;
+    setTerminalDividerDragging(true);
     setDragging(true);
     setDraggingHeight(startHeight);
     const onMove = (ev: PointerEvent) => {
@@ -295,17 +306,26 @@ const BottomDrawerHostInner: React.FC<BottomDrawerHostProps> = ({
       heightRef.current = next;
     };
     const onUp = () => {
+      if (finished) return;
+      finished = true;
+      if (activeDragCleanupRef.current === onUp) {
+        activeDragCleanupRef.current = null;
+      }
       setDragging(false);
       setDraggingHeight(null);
+      setTerminalDividerDragging(false);
       try { if (gripEl.hasPointerCapture?.(event.pointerId)) gripEl.releasePointerCapture(event.pointerId); } catch { /* synthetic */ }
       commitHeight(heightRef.current);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('blur', onUp);
     };
+    activeDragCleanupRef.current = onUp;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
+    window.addEventListener('blur', onUp);
   }, [commitHeight]);
 
   const onGripKeyDown = useCallback((event: React.KeyboardEvent<HTMLElement>) => {

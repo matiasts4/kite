@@ -340,6 +340,7 @@ html[data-surface-glass='true'] body.kite-app ._row_33zx5_181._selected_33zx5_21
   flex-direction: column;
   flex: none;
   align-items: center;
+  transition: none;
 }
 
 ._surface_85ff1_11 .chat-thread-layout--draft .chat-thread-layout__composer,

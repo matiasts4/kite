@@ -273,6 +273,36 @@ button.triage-inbox__section-header:hover { background: var(--hover-fill); color
   cursor: pointer;
 }
 .triage-inbox__snooze-opt:hover { background: var(--hover-fill); color: var(--text-primary); border-color: var(--vl-stroke-strong); }
+.triage-inbox__undo-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 8px 6px;
+  padding: 4px 8px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--block-stroke);
+  background: var(--surface-elevated, var(--pane));
+  font-size: var(--text-caption, 11.5px);
+}
+.triage-inbox__undo-label {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.triage-inbox__undo-btn {
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border: 1px solid var(--block-stroke);
+  border-radius: var(--vl-radius-sm, 6px);
+  background: var(--accent-tint, color-mix(in srgb, var(--accent) 16%, transparent));
+  color: var(--text-primary);
+  font-size: var(--text-caption, 11.5px);
+  font-weight: 600;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
 
 /* --- 4. SidebarFooter Stage Home Return Pill --- */
 .sidebar-footer__stage-home-pill {

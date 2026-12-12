@@ -1029,12 +1029,10 @@ export function useChatSession({
         // Rebind active voice session & per-thread dock scope before updating React state so
         // SingleThreadPane and RightDock never observe a transient draft->real mismatch frame.
         voiceSessionStore.rebindThread(draftId, realId);
-        if (!agentId) {
-          rebindDockScopeState(
-            resolveDockScopeKey('chat', draftId),
-            resolveDockScopeKey('chat', realId)
-          );
-        }
+        rebindDockScopeState(
+          resolveDockScopeKey('chat', draftId),
+          resolveDockScopeKey('chat', realId)
+        );
         window.dispatchEvent(
           new CustomEvent('kite:thread-materialized', { detail: { draftId, realId } })
         );
@@ -1167,7 +1165,8 @@ export function useChatSession({
       overridePrompt?: string,
       overrideThread?: ExtendedChatThread,
       planAction?: PlanActionPayload,
-      overrideAttachments?: ChatAttachment[]
+      overrideAttachments?: ChatAttachment[],
+      sendOptions?: { preseededUserItem?: ChatItem }
     ): Promise<boolean> => {
       if (!isEphemeralDraftId(threadId)) {
         const dispatched = await rawHandleSendPrompt(
@@ -1175,7 +1174,8 @@ export function useChatSession({
           overridePrompt,
           overrideThread,
           planAction,
-          overrideAttachments
+          overrideAttachments,
+          sendOptions
         );
         if (dispatched) {
           emitSessionThreadTouched(threadId);
@@ -2168,12 +2168,14 @@ export function useChatSession({
 
   const handleStartThreadFromHome = async (promptText: string) => {
     const requestSeq = ++switchRequestSeqRef.current;
-    const request = draftThreadRequest(draftConfig, agentId);
     const draftKey = agentId ? `draft-${agentId}` : 'draft';
     const draftAttachments = attachmentsMapRef.current[draftKey] || [];
-    if (draftAttachments.length > 0) {
-      writeAttachments(draftKey, []);
+    const trimmedPrompt = promptText.trim();
+    if ((!trimmedPrompt && draftAttachments.length === 0) || trimmedPrompt.length > 120_000) {
+      return;
     }
+
+    const request = draftThreadRequest(draftConfig, agentId);
     const activeFocusedWsId =
       focusedThreadIdRef.current && threadsMapRef.current[focusedThreadIdRef.current]
         ? (threadsMapRef.current[focusedThreadIdRef.current].workspaceId ?? null)
@@ -2182,6 +2184,88 @@ export function useChatSession({
       draftConfig.workspaceId !== undefined
         ? draftConfig.workspaceId
         : activeFocusedWsId ?? (embedded || agentId ? workspaceId : null);
+
+    const prevPrompt = promptMapRef.current[draftKey];
+    const prevSplitTree = splitTreeRef.current;
+    const prevFocusedLeafId = focusedLeafIdRef.current;
+    const prevGridIds = gridThreadIdsRef.current;
+    const prevFocusedThreadId = focusedThreadIdRef.current;
+
+    // Commit an optimistic running draft on frame 0 in the same batch that clears
+    // the composer so the user prompt never disappears into an empty composer box.
+    const optimisticDraftBase = buildEphemeralDraftThread({
+      agentId,
+      workspaceId: homeWorkspaceId ?? null,
+      draftConfig: {
+        ...draftConfig,
+        workspaceId: homeWorkspaceId ?? null,
+      },
+    });
+    const optimisticId = optimisticDraftBase.id;
+    const { userItem } = buildOptimisticUserTurnPayload(
+      trimmedPrompt,
+      optimisticDraftBase.provider,
+      draftAttachments
+    );
+    const optimisticThread = threadWithResolvedBinding({
+      ...optimisticDraftBase,
+      items: [userItem],
+      status: 'running',
+    });
+    const optimisticLeaf = createThreadLeaf(optimisticId, agentId ? optimisticId : undefined);
+
+    if (draftKey in promptMapRef.current) {
+      setPromptMap((prev) => {
+        if (!(draftKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[draftKey];
+        return next;
+      });
+    }
+    if (draftAttachments.length > 0) {
+      writeAttachments(draftKey, []);
+    }
+    threadsMapRef.current = {
+      ...threadsMapRef.current,
+      [optimisticId]: optimisticThread,
+    };
+    setThreadsMap((prev) => {
+      touchHydratedLru(optimisticId);
+      const updated = { ...prev, [optimisticId]: optimisticThread };
+      return evictExcessHydratedThreads(
+        updated,
+        getProtectedThreadIds(optimisticId),
+        hydratedLruRef.current,
+        MAX_HYDRATED_THREADS_IN_MEMORY
+      );
+    });
+    setIsRunning((prev) => ({ ...prev, [optimisticId]: true }));
+    if (!prevFocusedThreadId) {
+      rebindDockScopeState('thread:none', resolveDockScopeKey('chat', optimisticId));
+    }
+    gridThreadIdsRef.current = [optimisticId];
+    focusedThreadIdRef.current = optimisticId;
+    commitSplitState(optimisticLeaf, optimisticLeaf.id, { clearMaximize: true, persist: false });
+    setIsLoadingInitial(false);
+
+    const dropOptimisticDraft = () => {
+      const nextMapRef = { ...threadsMapRef.current };
+      delete nextMapRef[optimisticId];
+      threadsMapRef.current = nextMapRef;
+      setThreadsMap((prev) => {
+        if (!(optimisticId in prev)) return prev;
+        const next = { ...prev };
+        delete next[optimisticId];
+        return next;
+      });
+      setIsRunning((prev) => {
+        if (!(optimisticId in prev)) return prev;
+        const next = { ...prev };
+        delete next[optimisticId];
+        return next;
+      });
+    };
+
     try {
       const thread = agentId
         ? await invokeCommand<ExtendedChatThread>('create_agent_chat', {
@@ -2193,14 +2277,46 @@ export function useChatSession({
             workspaceId: homeWorkspaceId,
           });
 
-      if (!isMountedRef.current || switchRequestSeqRef.current !== requestSeq) return;
+      if (!isMountedRef.current) return;
+      if (switchRequestSeqRef.current !== requestSeq) {
+        dropOptimisticDraft();
+        return;
+      }
+
       const tid = thread.id;
-      const boundThread = threadWithResolvedBinding(thread);
+      const boundThread = threadWithResolvedBinding({
+        ...thread,
+        ...(draftConfig.effort !== undefined && thread.effort === undefined
+          ? { effort: draftConfig.effort }
+          : {}),
+        ...(draftConfig.orchestrator !== undefined && thread.orchestrator === undefined
+          ? { orchestrator: draftConfig.orchestrator }
+          : {}),
+        ...(draftConfig.agent && !(thread as { agent?: string | null }).agent
+          ? { agent: draftConfig.agent }
+          : {}),
+        ...(!thread.items || thread.items.length === 0 ? { items: [userItem] } : {}),
+        ...(thread.status !== 'running' ? { status: 'running' as const } : {}),
+      });
       const summaryThread = toThreadSummary(boundThread);
+      voiceSessionStore.rebindThread(optimisticId, tid);
+      rebindDockScopeState(
+        resolveDockScopeKey('chat', optimisticId),
+        resolveDockScopeKey('chat', tid)
+      );
+      window.dispatchEvent(
+        new CustomEvent('kite:thread-materialized', { detail: { draftId: optimisticId, realId: tid } })
+      );
       holdThreadSelection(tid);
+
+      const nextMapRef = { ...threadsMapRef.current };
+      delete nextMapRef[optimisticId];
+      nextMapRef[tid] = boundThread;
+      threadsMapRef.current = nextMapRef;
+
       setThreadsMap((prev) => {
         touchHydratedLru(tid);
-        const { [tid]: _reordered, ...rest } = prev;
+        const { [optimisticId]: _droppedOptimistic, [tid]: _reordered, ...rest } = prev;
         const updated = { ...rest, [tid]: boundThread };
         return evictExcessHydratedThreads(
           updated,
@@ -2209,12 +2325,22 @@ export function useChatSession({
           MAX_HYDRATED_THREADS_IN_MEMORY
         );
       });
+      setIsRunning((prev) => {
+        const next = { ...prev };
+        delete next[optimisticId];
+        next[tid] = true;
+        return next;
+      });
       emitSessionThreadTouched(tid);
       setKnownThreadsList((prev) => [summaryThread, ...prev.filter((t) => t.id !== tid)]);
-      const singleLeaf = createThreadLeaf(tid, agentId ? tid : undefined);
-      gridThreadIdsRef.current = [tid];
+      const nextTree = replaceLeafThread(
+        splitTreeRef.current ?? optimisticLeaf,
+        optimisticLeaf.id,
+        tid
+      );
+      gridThreadIdsRef.current = getThreadIdsInTree(nextTree);
       focusedThreadIdRef.current = tid;
-      commitSplitState(singleLeaf, singleLeaf.id, { clearMaximize: true, persist: false });
+      commitSplitState(nextTree, optimisticLeaf.id, { clearMaximize: true, persist: false });
       setIsLoadingInitial(false);
       if (agentId) {
         writeLastSelectedAgentThread(agentId, tid);
@@ -2226,18 +2352,34 @@ export function useChatSession({
           new CustomEvent('kite:select-thread', { detail: { threadId: tid, agentId, mode: 'agent' } })
         );
       } else {
-        void persistGrid(singleLeaf, singleLeaf.id);
+        void persistGrid(nextTree, optimisticLeaf.id);
         window.dispatchEvent(
           new CustomEvent('kite:select-thread', { detail: { threadId: tid, mode: 'chat' } })
         );
       }
       notifyThreadsChanged();
 
-      setTimeout(() => {
-        void handleSendPrompt(tid, promptText, boundThread, undefined, draftAttachments);
-      }, 30);
+      await handleSendPrompt(tid, promptText, boundThread, undefined, draftAttachments, {
+        preseededUserItem: userItem,
+      });
     } catch (err) {
       console.error('[ChatView] Failed to start thread from Chat Home:', err);
+      if (!isMountedRef.current) return;
+      dropOptimisticDraft();
+      if (switchRequestSeqRef.current === requestSeq) {
+        gridThreadIdsRef.current = prevGridIds;
+        focusedThreadIdRef.current = prevFocusedThreadId;
+        commitSplitState(prevSplitTree, prevFocusedLeafId, {
+          clearMaximize: false,
+          persist: false,
+        });
+        if (prevPrompt !== undefined) {
+          setPromptMap((prev) => ({ ...prev, [draftKey]: prevPrompt }));
+        }
+        if (draftAttachments.length > 0) {
+          writeAttachments(draftKey, draftAttachments);
+        }
+      }
     }
   };
 

@@ -58,6 +58,7 @@ import {
   useDockScopeState,
 } from './components/dock/dockScopeStore';
 import { BottomDrawerHost } from './components/dock/BottomDrawerHost';
+import { LayoutShellComposer } from './components/layout-composer/LayoutShellComposer';
 import { hideAllBrowserSurfaces } from './components/views/browser/browserSurfaceRegistry';
 import { useNotifications } from './lib/notifications/useNotifications';
 import { startTerminalNotificationBridge } from './lib/notifications/terminalNotificationBridge';
@@ -65,7 +66,10 @@ import { Toaster } from './lib/toast';
 import { requestNewThread, resolveHeldThreadSelection } from './lib/newThreadRequest';
 import { isEphemeralDraftId } from './lib/ephemeralDraft';
 import './lib/sessionThreadActivity';
-import { readLastSelectedAgentThread } from './components/views/chat/hooks/useChatGridPersistence';
+import {
+  readLastSelectedAgentThread,
+  writeLastSelectedAgentThread,
+} from './components/views/chat/hooks/useChatGridPersistence';
 import { getPlatform } from './lib/shortcuts/shortcutsRegistry';
 import type { Workspace, AgentProfile, BootstrapResponse, ProviderSlashCommand } from './types';
 import type { AgentViewMode } from './components/views/AgentsView';
@@ -1589,6 +1593,24 @@ export const App: React.FC = () => {
     [setSelectedAgentId, setThreadSurface, setWorkMode],
   );
 
+  const handleSelectAgentThread = useCallback(
+    (agentId: string, threadId: string) => {
+      writeLastSelectedAgentThread(agentId, threadId);
+      setSelectedAgentThreadId(threadId);
+      setSelectedAgentId(agentId);
+      setAgentEditorOpen(false);
+      setAgentViewMode('chats');
+      setThreadSurface('agent');
+      setWorkMode('chat');
+      setRoutinesOpen(false);
+      setCampaignsOpen(false);
+      setMarketplaceOpen(false);
+      setRemoteWorkspaceTarget(null);
+      markThreadReadIfNeeded(threadId);
+    },
+    [setSelectedAgentId, setThreadSurface, setWorkMode, markThreadReadIfNeeded],
+  );
+
   const handleSelectThread = useCallback(
     (id: string) => {
       setSelectedThreadId(id);
@@ -2427,9 +2449,14 @@ export const App: React.FC = () => {
               handleSelectWorkspace(id);
             }}
             selectedAgentId={selectedAgentId}
+            selectedAgentThreadId={selectedAgentThreadId}
             onSelectAgent={(id) => {
               closeWorkspaceStage();
               handleSelectAgent(id);
+            }}
+            onSelectAgentThread={(agentId, threadId) => {
+              closeWorkspaceStage();
+              handleSelectAgentThread(agentId, threadId);
             }}
             selectedThreadId={selectedThreadId}
             onSelectThread={(id) => {
@@ -2521,60 +2548,87 @@ export const App: React.FC = () => {
             onOpenFile={handleOpenModFile}
           />
 
-          {/* Center stage. Agent, Code, and Thread stay mounted so a terminal is hidden, not killed, when the mode changes. */}
-          <ErrorBoundary name="WorkspaceStage">
-            <AppMainStage
-              workMode={workMode}
-              setWorkMode={setWorkMode}
-              threadSurface={threadSurface}
-              loading={loading}
-              error={error}
-              workspaces={workspaces}
-              agents={agents}
-              setAgents={setAgents}
-              selectedWorkspaceId={selectedWorkspaceId}
-              setSelectedWorkspaceId={setSelectedWorkspaceId}
-              selectedAgentId={selectedAgentId}
-              setSelectedAgentId={setSelectedAgentId}
-              selectedAgentThreadId={selectedAgentThreadId}
-              setSelectedAgentThreadId={setSelectedAgentThreadId}
-              selectedThreadId={selectedThreadId}
-              setSelectedThreadId={setSelectedThreadId}
-              agentEditorOpen={agentEditorOpen}
-              setAgentEditorOpen={setAgentEditorOpen}
-              agentViewMode={agentViewMode}
-              setAgentViewMode={setAgentViewMode}
-              agentHubTab={agentHubTab}
-              setAgentHubTab={setAgentHubTab}
-              onTogglePinAgent={sidebarHandlers.handleTogglePinAgent}
-              onDeleteAgent={sidebarHandlers.handleDeleteAgent}
-              routinesOpen={routinesOpen}
-              setRoutinesOpen={setRoutinesOpen}
-              campaignsOpen={campaignsOpen}
-              setCampaignsOpen={setCampaignsOpen}
-              initialCampaignId={selectedCampaignId}
-              marketplaceOpen={marketplaceOpen}
-              setMarketplaceOpen={setMarketplaceOpen}
-              remoteWorkspaceTarget={remoteWorkspaceTarget}
-              onSelectRemoteWorkspaceNode={handleSelectRemoteWorkspaceNode}
-              onCloseRemoteWorkspace={handleCloseRemoteWorkspace}
-              onCampaignDigestCountChange={setCampaignsReadyCount}
-              setSettingsOpen={setSettingsOpen}
-              hasOpenedChat={hasOpenedChat}
-              loadBootstrap={loadBootstrap}
-              loadThreads={loadThreads}
-              handleAddWorkspace={sidebarHandlers.handleAddWorkspace}
-              handleCodeSessions={handleCodeSessions}
-              requestedCodeTabId={requestedCodeTabId}
-              setRequestedCodeTabId={setRequestedCodeTabId}
-              newSessionRequest={newSessionRequest}
-              activeWorkspaceStage={activeWorkspaceStage}
-              threads={threads}
-              onOpenWorkspaceStage={setActiveWorkspaceStage}
-              onCloseWorkspaceStage={closeWorkspaceStage}
-              onMarkThreadRead={markThreadReadIfNeeded}
-            />
-          </ErrorBoundary>
+          {/* Center stage wrapped in LayoutShellComposer (100% display:contents passthrough on default). */}
+          <LayoutShellComposer
+            activeLayoutId={effectiveLayoutManifest.id}
+            suppressed={
+              routinesOpen ||
+              campaignsOpen ||
+              marketplaceOpen ||
+              Boolean(remoteWorkspaceTarget?.nodeId)
+            }
+            rightDockOpen={rightDockVisible}
+            onToggleRightDock={() => setRightDockVisible((prev) => !prev)}
+            workspaces={workspaces}
+            threads={threads}
+            agents={agents}
+            selectedWorkspaceId={selectedWorkspaceId}
+            selectedThreadId={selectedThreadId}
+            workMode={workMode}
+            onSelectThread={(id) => {
+              closeWorkspaceStage();
+              handleSelectThread(id);
+            }}
+            onSelectWorkspace={(id) => {
+              closeWorkspaceStage();
+              handleSelectWorkspace(id);
+            }}
+            onNewChat={handleNewGlobalChat}
+          >
+            <ErrorBoundary name="WorkspaceStage">
+              <AppMainStage
+                workMode={workMode}
+                setWorkMode={setWorkMode}
+                threadSurface={threadSurface}
+                loading={loading}
+                error={error}
+                workspaces={workspaces}
+                agents={agents}
+                setAgents={setAgents}
+                selectedWorkspaceId={selectedWorkspaceId}
+                setSelectedWorkspaceId={setSelectedWorkspaceId}
+                selectedAgentId={selectedAgentId}
+                setSelectedAgentId={setSelectedAgentId}
+                selectedAgentThreadId={selectedAgentThreadId}
+                setSelectedAgentThreadId={setSelectedAgentThreadId}
+                selectedThreadId={selectedThreadId}
+                setSelectedThreadId={setSelectedThreadId}
+                agentEditorOpen={agentEditorOpen}
+                setAgentEditorOpen={setAgentEditorOpen}
+                agentViewMode={agentViewMode}
+                setAgentViewMode={setAgentViewMode}
+                agentHubTab={agentHubTab}
+                setAgentHubTab={setAgentHubTab}
+                onTogglePinAgent={sidebarHandlers.handleTogglePinAgent}
+                onDeleteAgent={sidebarHandlers.handleDeleteAgent}
+                routinesOpen={routinesOpen}
+                setRoutinesOpen={setRoutinesOpen}
+                campaignsOpen={campaignsOpen}
+                setCampaignsOpen={setCampaignsOpen}
+                initialCampaignId={selectedCampaignId}
+                marketplaceOpen={marketplaceOpen}
+                setMarketplaceOpen={setMarketplaceOpen}
+                remoteWorkspaceTarget={remoteWorkspaceTarget}
+                onSelectRemoteWorkspaceNode={handleSelectRemoteWorkspaceNode}
+                onCloseRemoteWorkspace={handleCloseRemoteWorkspace}
+                onCampaignDigestCountChange={setCampaignsReadyCount}
+                setSettingsOpen={setSettingsOpen}
+                hasOpenedChat={hasOpenedChat}
+                loadBootstrap={loadBootstrap}
+                loadThreads={loadThreads}
+                handleAddWorkspace={sidebarHandlers.handleAddWorkspace}
+                handleCodeSessions={handleCodeSessions}
+                requestedCodeTabId={requestedCodeTabId}
+                setRequestedCodeTabId={setRequestedCodeTabId}
+                newSessionRequest={newSessionRequest}
+                activeWorkspaceStage={activeWorkspaceStage}
+                threads={threads}
+                onOpenWorkspaceStage={setActiveWorkspaceStage}
+                onCloseWorkspaceStage={closeWorkspaceStage}
+                onMarkThreadRead={markThreadReadIfNeeded}
+              />
+            </ErrorBoundary>
+          </LayoutShellComposer>
 
           {/* Resizable Bottom Drawer (5-Region Grid bottom-drawer area) */}
           <ErrorBoundary name="BottomDrawerHost">
@@ -2656,6 +2710,20 @@ export const App: React.FC = () => {
           platform={appPlatform}
           isUsageModalOpen={isUsageModalOpen}
           onCloseUsageModal={() => setIsUsageModalOpen(false)}
+          onOpenUsageThread={(threadId) => {
+            setSettingsOpen(false);
+            handleSelectThread(threadId);
+          }}
+          onOpenUsageAgent={(agentId) => {
+            setSelectedAgentId(agentId);
+            setThreadSurface('agent');
+            setWorkMode('agent');
+            setSettingsOpen(false);
+            setRoutinesOpen(false);
+            setCampaignsOpen(false);
+            setMarketplaceOpen(false);
+            setRemoteWorkspaceTarget(null);
+          }}
           isWhatsNewOpen={isWhatsNewOpen}
           onCloseWhatsNew={() => setIsWhatsNewOpen(false)}
           isArchivedChatsOpen={isArchivedChatsOpen}

@@ -670,9 +670,38 @@ pub fn extract_final_assistant_text(thread_id: &str) -> String {
             .unwrap_or_default()
     };
     if crate::persist::is_daemon_process() {
-        return crate::persist::find_thread_direct(thread_id)
-            .map(|t| extract_text(&t))
-            .unwrap_or_default();
+        let in_mem = threads().lock().ok().and_then(|all_threads| {
+            all_threads
+                .iter()
+                .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))
+                .filter(|t| !crate::persist::is_thread_stub(t))
+                .map(|t| {
+                    (
+                        t.get("updatedAtUnixMs").and_then(Value::as_i64).unwrap_or(0),
+                        extract_text(t),
+                    )
+                })
+        });
+        let from_db = crate::persist::find_thread_direct(thread_id).map(|t| {
+            (
+                t.get("updatedAtUnixMs").and_then(Value::as_i64).unwrap_or(0),
+                extract_text(&t),
+            )
+        });
+        return match (in_mem, from_db) {
+            (Some((mem_ts, mem_text)), Some((db_ts, db_text))) => {
+                if !mem_text.is_empty() && (mem_ts >= db_ts || db_text.is_empty()) {
+                    mem_text
+                } else if !db_text.is_empty() {
+                    db_text
+                } else {
+                    mem_text
+                }
+            }
+            (Some((_, mem_text)), None) => mem_text,
+            (None, Some((_, db_text))) => db_text,
+            (None, None) => String::new(),
+        };
     }
     crate::persist::hydrate_thread(thread_id);
     let Ok(all_threads) = threads().lock() else {

@@ -136,6 +136,7 @@ export interface TerminalSurfaceHandle {
   clear: () => void;
   fit: () => void;
   focus: () => void;
+  resync: () => void;
 }
 
 export interface SelectionPoint {

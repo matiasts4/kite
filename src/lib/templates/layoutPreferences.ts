@@ -19,6 +19,9 @@ export const LAYOUT_RESIZE_OVERRIDE_BOUNDS = {
   sidebarWidthPx: { min: 52, max: 520 },
   sideDockWidthPx: { min: 220, max: 960 },
   bottomDrawerHeightPx: { min: 120, max: 560 },
+  topBandHeightPx: { min: 140, max: 460 },
+  bottomBandHeightPx: { min: 110, max: 360 },
+  companionRatioPct: { min: 26, max: 68 },
 } as const;
 
 export type LayoutPreferencesChangedDetail =
@@ -218,10 +221,16 @@ function sanitizeResizeEntry(entry: unknown): LayoutResizeOverrides {
     'bottomDrawerHeightPx',
     entry.bottomDrawerHeightPx
   );
+  const topBandHeightPx = clampResizeNumber('topBandHeightPx', entry.topBandHeightPx);
+  const bottomBandHeightPx = clampResizeNumber('bottomBandHeightPx', entry.bottomBandHeightPx);
+  const companionRatioPct = clampResizeNumber('companionRatioPct', entry.companionRatioPct);
   return {
     ...(sidebarWidthPx !== undefined ? { sidebarWidthPx } : {}),
     ...(sideDockWidthPx !== undefined ? { sideDockWidthPx } : {}),
     ...(bottomDrawerHeightPx !== undefined ? { bottomDrawerHeightPx } : {}),
+    ...(topBandHeightPx !== undefined ? { topBandHeightPx } : {}),
+    ...(bottomBandHeightPx !== undefined ? { bottomBandHeightPx } : {}),
+    ...(companionRatioPct !== undefined ? { companionRatioPct } : {}),
   };
 }
 
@@ -258,6 +267,9 @@ export function setLayoutResizeOverride(
     'sidebarWidthPx',
     'sideDockWidthPx',
     'bottomDrawerHeightPx',
+    'topBandHeightPx',
+    'bottomBandHeightPx',
+    'companionRatioPct',
   ];
 
   for (const key of keys) {

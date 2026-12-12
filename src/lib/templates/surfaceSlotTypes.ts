@@ -91,6 +91,48 @@ export type TemplateOptionKind = (typeof TEMPLATE_OPTION_KINDS)[number];
 export type TemplateOptionValue = boolean | string;
 export type LayoutOptionValues = Record<string, TemplateOptionValue>;
 
+export const LAYOUT_TOP_BANDS = [
+  'none',
+  'agent-board',
+  'mission-header',
+  'zen-bar',
+  'plans-strip',
+  'threads-header',
+] as const;
+export type LayoutTopBand = (typeof LAYOUT_TOP_BANDS)[number];
+
+export const LAYOUT_BOTTOM_BANDS = [
+  'none',
+  'mission-array',
+  'zen-dots',
+  'ide-status-strip',
+] as const;
+export type LayoutBottomBand = (typeof LAYOUT_BOTTOM_BANDS)[number];
+
+export const LAYOUT_WORKSPACE_COMPANIONS = [
+  'none',
+  'code-editor-top',
+  'review-diff-left',
+  'spec-preview-right',
+] as const;
+export type LayoutWorkspaceCompanion = (typeof LAYOUT_WORKSPACE_COMPANIONS)[number];
+
+export const SHELL_COMPOSITION_BOUNDS = {
+  topBandHeightPx: { min: 36, max: 420 },
+  bottomBandHeightPx: { min: 26, max: 320 },
+  companionRatioPct: { min: 28, max: 65 },
+} as const;
+
+export interface TemplateShellComposition {
+  topBand?: LayoutTopBand;
+  topBandHeightPx?: number;
+  bottomBand?: LayoutBottomBand;
+  bottomBandHeightPx?: number;
+  workspaceCompanion?: LayoutWorkspaceCompanion;
+  companionRatioPct?: number;
+  frameWorkspace?: boolean;
+}
+
 export interface TemplateBottomDrawerConfig {
   visibility: BottomDrawerVisibility;
   heightPx?: number;
@@ -106,6 +148,7 @@ export interface TemplateLayoutPatch {
   bottomDrawer?: TemplateBottomDrawerConfig;
   dockVisibility?: RegionVisibility;
   statusBar?: StatusBarMode;
+  shellComposition?: TemplateShellComposition;
 }
 
 export interface KiteTemplateOptionChoice {
@@ -128,6 +171,9 @@ export interface LayoutResizeOverrides {
   sidebarWidthPx?: number;
   sideDockWidthPx?: number;
   bottomDrawerHeightPx?: number;
+  topBandHeightPx?: number;
+  bottomBandHeightPx?: number;
+  companionRatioPct?: number;
 }
 
 export type LayoutResizeOverridePatch = Partial<
@@ -195,5 +241,6 @@ export interface EffectiveLayoutStructure extends EffectiveShellLayout {
   recommendedMods: string[];
   activeOptions: LayoutOptionValues;
   resizeOverrides: LayoutResizeOverrides;
+  shellComposition?: TemplateShellComposition;
   regions?: TemplateLayoutRegionsTree;
 }

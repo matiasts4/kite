@@ -342,15 +342,16 @@ describe('normalizeBackendTemplateManifest', () => {
     });
   });
 
-  it('normalizes, applies, exercises functional options, and cleanly unloads all six v2 structural layout packs', () => {
+  it('normalizes, applies, exercises functional options, and cleanly unloads all seven v3 live-workspace layout packs', () => {
     const packsDir = path.resolve('template-packs', 'packs');
     const expectedIds = [
-      'focus-studio',
-      'threads-inbox',
-      'mission-control',
-      'plans-workspace',
-      'code-cockpit',
-      'swarm-deck',
+      'board',
+      'mission',
+      'threads',
+      'zen',
+      'workbench',
+      'review',
+      'plans',
     ] as const;
 
     resetLayoutPreferencesForTests();
@@ -369,11 +370,17 @@ describe('normalizeBackendTemplateManifest', () => {
       expect(manifest, `pack ${id} should validate cleanly`).not.toBeNull();
       expect(manifest?.schemaVersion, `pack ${id} should use schemaVersion 2`).toBe(2);
       expect(manifest?.options?.length, `pack ${id} should expose 2 functional options`).toBe(2);
+      expect(manifest?.layout?.stagePreset, `pack ${id} must preserve the live workspace stage`).toBe(
+        'default'
+      );
+      expect(manifest?.layout?.shellComposition, `pack ${id} must declare shellComposition`).toBeDefined();
       applyTemplateToDocument(manifest!);
 
       const effective = resolveEffectiveLayoutStructure();
       expect(document.documentElement.getAttribute('data-layout-template')).toBe(id);
-      expect(document.documentElement.getAttribute('data-shell-statusbar')).toBe('visible');
+      expect(document.documentElement.getAttribute('data-shell-statusbar')).toBe(
+        effective.statusBar === 'visible' ? 'visible' : null
+      );
       expect(document.documentElement.getAttribute('data-shell-sidebar-mode')).toBe(
         effective.sidebarMode
       );
@@ -388,6 +395,17 @@ describe('normalizeBackendTemplateManifest', () => {
       );
       expect(document.documentElement.getAttribute('data-shell-side-dock-split')).toBe(
         String(effective.sideDockSplit)
+      );
+      const comp = effective.shellComposition;
+      expect(comp).toBeDefined();
+      expect(document.documentElement.getAttribute('data-shell-top-band')).toBe(
+        comp && comp.topBand !== 'none' ? comp.topBand : null
+      );
+      expect(document.documentElement.getAttribute('data-shell-bottom-band')).toBe(
+        comp && comp.bottomBand !== 'none' ? comp.bottomBand : null
+      );
+      expect(document.documentElement.getAttribute('data-shell-workspace-companion')).toBe(
+        comp && comp.workspaceCompanion !== 'none' ? comp.workspaceCompanion : null
       );
       expect(document.documentElement.style.getPropertyValue('--accent')).toBe(
         manifest!.themeDefaults?.accent
@@ -407,7 +425,7 @@ describe('normalizeBackendTemplateManifest', () => {
       }
     }
 
-    // Reverting to default clears all non-default overrides and v2 attributes cleanly.
+    // Reverting to default clears all non-default overrides and v2/v3 attributes cleanly.
     applyTemplateToDocument(DEFAULT_KITE_TEMPLATE);
     expect(document.documentElement.getAttribute('data-layout-template')).toBe('default');
     expect(document.documentElement.style.getPropertyValue('--accent')).toBe('');
@@ -422,6 +440,9 @@ describe('normalizeBackendTemplateManifest', () => {
     expect(document.documentElement.hasAttribute('data-shell-reading-measure')).toBe(false);
     expect(document.documentElement.hasAttribute('data-shell-bottom-drawer')).toBe(false);
     expect(document.documentElement.hasAttribute('data-shell-side-dock-split')).toBe(false);
+    expect(document.documentElement.hasAttribute('data-shell-top-band')).toBe(false);
+    expect(document.documentElement.hasAttribute('data-shell-bottom-band')).toBe(false);
+    expect(document.documentElement.hasAttribute('data-shell-workspace-companion')).toBe(false);
     expect(document.documentElement.getAttribute('data-tpl-surface-glass')).toBeNull();
     resetLayoutPreferencesForTests();
   });

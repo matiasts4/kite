@@ -1,0 +1,119 @@
+{
+  "schemaVersion": 2,
+  "id": "board",
+  "name": "Agent Board",
+  "version": "3.0.0",
+  "description": "Tablero Kanban vivo de 4 columnas arriba (Needs you, Working, Done, Idle) con tu conversación o terminal activo siempre visible abajo.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "tags": ["board", "kanban", "triage", "live-workspace", "agents"],
+  "preview": {
+    "wireframe": {
+      "sidebarPosition": "left",
+      "dockPosition": "right",
+      "surfaceStyle": "islands",
+      "stagePreset": "default",
+      "stageArrangement": "single",
+      "readingMeasure": "fluid",
+      "statusBar": "hidden",
+      "sidebarVariant": "compact-rail",
+      "sidebarMode": "hidden",
+      "sideDockSplit": false,
+      "bottomDrawerVisibility": "closed",
+      "topBand": "agent-board",
+      "bottomBand": "none",
+      "workspaceCompanion": "none",
+      "frameWorkspace": true,
+      "recommendedMods": ["approvals-triage", "agent-trail"],
+      "accent": "#818cf8",
+      "surface": "#0b1120",
+      "ink": "#e2e8f0",
+      "muted": "#162033",
+      "palette": ["#0b1120", "#162033", "#818cf8", "#e2e8f0"],
+      "badge": "Board"
+    },
+    "swatches": ["#0b1120", "#162033", "#818cf8", "#38bdf8", "#e2e8f0"]
+  },
+  "shapes": {
+    "radiusPreset": "default",
+    "borderProfile": "elevated"
+  },
+  "density": "compact",
+  "surfaceStyle": {
+    "chrome": "islands",
+    "tabStrip": "pills"
+  },
+  "iconProfile": "bold-geometric",
+  "layout": {
+    "stagePreset": "default",
+    "stageArrangement": "single",
+    "readingMeasure": "fluid",
+    "sidebarPosition": "left",
+    "sidebarVariant": "compact-rail",
+    "sidebarMode": "hidden",
+    "sidebarVisibility": "hidden",
+    "dockPosition": "right",
+    "dockVisibility": "hidden",
+    "sideDockSplit": false,
+    "bottomDrawer": {
+      "visibility": "closed",
+      "heightPx": 210,
+      "defaultPanels": ["terminal"]
+    },
+    "statusBar": "hidden",
+    "proportions": {
+      "sidebarWidthPx": 220,
+      "dockRatioPct": 34,
+      "bottomDockHeightPx": 210
+    },
+    "shellComposition": {
+      "topBand": "agent-board",
+      "topBandHeightPx": 272,
+      "bottomBand": "none",
+      "workspaceCompanion": "none",
+      "frameWorkspace": true
+    },
+    "recommendedMods": ["approvals-triage", "agent-trail"],
+    "defaultDockPanels": ["diffs", "files", "show"]
+  },
+  "options": [
+    {
+      "id": "columns",
+      "label": "Columnas del tablero",
+      "kind": "choice",
+      "defaultValue": "4-col",
+      "choices": [
+        { "value": "4-col", "label": "4 columnas", "patch": {} },
+        { "value": "3-col", "label": "3 columnas", "patch": {} }
+      ]
+    },
+    {
+      "id": "sidebar-mode",
+      "label": "Barra lateral",
+      "kind": "choice",
+      "defaultValue": "hidden",
+      "choices": [
+        {
+          "value": "hidden",
+          "label": "Oculta",
+          "patch": { "sidebarMode": "hidden", "sidebarVisibility": "hidden" }
+        },
+        {
+          "value": "icon-rail",
+          "label": "Icon Rail",
+          "patch": { "sidebarMode": "icon-rail", "sidebarVisibility": "visible" }
+        }
+      ]
+    }
+  ],
+  "themeDefaults": {
+    "appearanceMode": "dark",
+    "darkThemeId": "tokyo-night",
+    "backdropPreset": "none",
+    "accent": "#818cf8",
+    "surfaceTranslucent": false,
+    "surfaceOpacity": 94,
+    "surfaceBlur": 0,
+    "surfaceContrast": 64
+  }
+}

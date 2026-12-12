@@ -2871,4 +2871,148 @@ describe('useChatSession split view', () => {
       expect(result.current.draftConfig.workspaceId).toBe('ws-kite');
     });
   });
+
+  it('commits optimistic user item on frame 0 in handleStartThreadFromHome and rolls back prompt & attachments on failure', async () => {
+    let resolveCreate!: (thread: unknown) => void;
+    let rejectCreate!: (err: Error) => void;
+    let failNextCreate = false;
+    const materializedEvents: Array<{ draftId: string; realId: string }> = [];
+    const onMaterialized = (ev: Event) => {
+      materializedEvents.push((ev as CustomEvent<{ draftId: string; realId: string }>).detail);
+    };
+    window.addEventListener('kite:thread-materialized', onMaterialized);
+
+    vi.mocked(invokeCommand).mockImplementation(async (cmd, args) => {
+      const params = (args ?? {}) as Record<string, unknown>;
+      if (cmd === 'list_agent_chat_summaries') return { summaries: [] };
+      if (cmd === 'list_live_chat_runs') return [];
+      if (cmd === 'list_chat_provider_models') return { models: [] };
+      if (cmd === 'list_provider_agents') return { agents: [] };
+      if (cmd === 'create_agent_chat') {
+        return new Promise((resolve, reject) => {
+          resolveCreate = resolve;
+          rejectCreate = reject;
+          if (failNextCreate) {
+            // Leave pending for manual rejection inside the test
+          }
+        });
+      }
+      if (cmd === 'start_agent_chat_turn') {
+        return {
+          schemaVersion: 1,
+          runId: 'run-agent-home-1',
+          thread: {
+            id: 'agent-real-home-1',
+            title: 'Agent Chat',
+            provider: 'antigravity',
+            mode: 'acceptEdits',
+            profileId: 'agent-home',
+            status: 'running',
+            items: [{ id: params.userItemId, kind: 'user', text: String(params.prompt ?? '') }],
+          },
+        };
+      }
+      return null;
+    });
+
+    const agents = [
+      { id: 'agent-home', name: 'Home Agent', engine: 'antigravity', defaultMode: 'acceptEdits', workspaceId: 'ws-kite' },
+    ];
+    const { result } = renderHook(() =>
+      useChatSession({
+        agentId: 'agent-home',
+        agentEngine: 'antigravity',
+        agents,
+        workspaceId: 'ws-kite',
+        ownsNewThreadRequests: true,
+      })
+    );
+
+    await waitFor(() => {
+      expect(result.current.isLoadingInitial).toBe(false);
+    });
+
+    const draftKey = 'draft-agent-home';
+    const att = { resourceId: 'res-1', displayName: 'spec.md', isDirectory: false, byteSize: 42 };
+    act(() => {
+      result.current.setPromptMap((prev) => ({ ...prev, [draftKey]: 'Ship without flash' }));
+      result.current.writeAttachments(draftKey, [att as any]);
+    });
+
+    let startPromise!: Promise<void>;
+    act(() => {
+      startPromise = result.current.handleStartThreadFromHome('Ship without flash');
+    });
+
+    // Frame 0 while create_agent_chat IPC is still pending:
+    const optimisticId = result.current.focusedThreadId;
+    expect(optimisticId?.startsWith('draft-')).toBe(true);
+    expect(result.current.promptMap[draftKey] ?? '').toBe('');
+    expect(result.current.attachmentsMap[draftKey] ?? []).toEqual([]);
+    expect(result.current.isRunning[optimisticId!]).toBe(true);
+    const optimisticThread = result.current.threadsMap[optimisticId!];
+    expect(optimisticThread?.status).toBe('running');
+    expect(optimisticThread?.items).toHaveLength(1);
+    expect(optimisticThread?.items?.[0]).toMatchObject({
+      kind: 'user',
+      text: 'Ship without flash',
+      attachments: [att],
+    });
+    const seededItemId = optimisticThread!.items![0]!.id;
+
+    await act(async () => {
+      resolveCreate({
+        id: 'agent-real-home-1',
+        title: 'New Agent Chat',
+        provider: 'antigravity',
+        mode: 'acceptEdits',
+        profileId: 'agent-home',
+        status: 'idle',
+        workspaceId: 'ws-kite',
+        items: [],
+      });
+      await startPromise;
+    });
+
+    expect(materializedEvents).toEqual([{ draftId: optimisticId, realId: 'agent-real-home-1' }]);
+    expect(result.current.focusedThreadId).toBe('agent-real-home-1');
+    expect(result.current.threadsMap[optimisticId!]).toBeUndefined();
+    expect(result.current.threadsMap['agent-real-home-1']?.items?.[0]?.id).toBe(seededItemId);
+
+    // Failure rollback path restores prompt & attachments if create_agent_chat rejects
+    failNextCreate = true;
+    const { result: rollbackResult } = renderHook(() =>
+      useChatSession({
+        agentId: 'agent-home',
+        agentEngine: 'antigravity',
+        agents,
+        workspaceId: 'ws-kite',
+        ownsNewThreadRequests: true,
+      })
+    );
+    await waitFor(() => {
+      expect(rollbackResult.current.isLoadingInitial).toBe(false);
+    });
+    act(() => {
+      rollbackResult.current.setPromptMap((prev) => ({ ...prev, [draftKey]: 'Preserve me on error' }));
+      rollbackResult.current.writeAttachments(draftKey, [att as any]);
+    });
+    let failedPromise!: Promise<void>;
+    act(() => {
+      failedPromise = rollbackResult.current.handleStartThreadFromHome('Preserve me on error');
+    });
+    const failedOptimisticId = rollbackResult.current.focusedThreadId;
+    expect(failedOptimisticId?.startsWith('draft-')).toBe(true);
+
+    await act(async () => {
+      rejectCreate(new Error('IPC unavailable'));
+      await failedPromise;
+    });
+
+    expect(rollbackResult.current.focusedThreadId).toBeNull();
+    expect(rollbackResult.current.threadsMap[failedOptimisticId!]).toBeUndefined();
+    expect(rollbackResult.current.promptMap[draftKey]).toBe('Preserve me on error');
+    expect(rollbackResult.current.attachmentsMap[draftKey]).toEqual([att]);
+    window.removeEventListener('kite:thread-materialized', onMaterialized);
+  });
 });

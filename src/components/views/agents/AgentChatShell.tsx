@@ -26,6 +26,7 @@ import { TurnActivityStatus } from '../chat/TurnActivityStatus';
 import { BackgroundTasksPill } from '../chat/BackgroundTasksPill';
 import { QueuedRunsControl, type QueuedRunRow } from '../chat/QueuedRunsControl';
 import { ChatComposer } from '../chat/ChatComposer';
+import { DraftHeroMotion, useEnteredFromDraft } from '../chat/DraftTransitionMotion';
 import { ConsultativeDraftCard } from '../chat/ConsultativeDraftCard';
 import { AgentReflectionCard } from '../chat/AgentReflectionCard';
 import { AgentOfferCard, parseAgentOfferBlocks } from './AgentOfferCard';
@@ -217,6 +218,7 @@ export interface AgentChatSurfaceProps {
 
 interface AgentTranscriptMotionProps {
   reducedMotion: boolean;
+  skipInitialFade?: boolean;
   transcriptRef: React.RefObject<HTMLDivElement>;
   onScroll: React.UIEventHandler<HTMLDivElement>;
   children: React.ReactNode;
@@ -224,6 +226,7 @@ interface AgentTranscriptMotionProps {
 
 const AgentTranscriptMotion: React.FC<AgentTranscriptMotionProps> = ({
   reducedMotion,
+  skipInitialFade = false,
   transcriptRef,
   onScroll,
   children,
@@ -267,7 +270,13 @@ const AgentTranscriptMotion: React.FC<AgentTranscriptMotionProps> = ({
               pointerEvents: 'none',
             }
       }
-      initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: shift.handoff }}
+      initial={
+        skipInitialFade
+          ? false
+          : reducedMotion
+            ? { opacity: 0 }
+            : { opacity: 0, y: shift.handoff }
+      }
       animate={{
         opacity: 1,
         y: 0,
@@ -1189,6 +1198,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
     latestThreadReceipt,
   ]);
   const effectiveIsDraft = isDraft && timelineItems.length === 0 && voiceTurns.length === 0 && !liveVoiceTurn;
+  const enteredFromDraft = useEnteredFromDraft(effectiveIsDraft);
   const [detectedInspectorVisible, setDetectedInspectorVisible] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const widthOk = window.innerWidth >= 1120;
@@ -1753,6 +1763,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                 <AgentTranscriptMotion
                   key={transcriptMotionKey}
                   reducedMotion={reducedMotion}
+                  skipInitialFade={enteredFromDraft}
                   transcriptRef={transcriptRef}
                   onScroll={handleTranscriptScroll}
                 >
@@ -1808,16 +1819,9 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
 
           <AnimatePresence initial={false} mode="popLayout">
             {effectiveIsDraft ? (
-              <motion.div
+              <DraftHeroMotion
                 key="agent-draft-hero"
-                initial={reducedMotion ? false : { opacity: 0, y: shift.handoff }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={
-                  reducedMotion
-                    ? { opacity: 0, transition: tweens.instant }
-                    : { opacity: 0, y: -10, scale: 0.98, transition: tweens.swap }
-                }
-                transition={reducedMotion ? tweens.instant : tweens.fade}
+                reducedMotion={reducedMotion}
                 className={`chat-draft-hero agent-chat-hero${
                   isVoiceActiveOnAgent ? ' chat-draft-hero--voice' : ''
                 } scroll-quiet`}
@@ -1868,7 +1872,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                     <p>{t('draftHeroSubtitle', { name: agentName })}</p>
                   </>
                 )}
-              </motion.div>
+              </DraftHeroMotion>
             ) : null}
           </AnimatePresence>
 

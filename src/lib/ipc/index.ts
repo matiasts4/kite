@@ -22,3 +22,4 @@ export * from './workspaceMods';
 export * from './voiceContext';
 export * from './backgroundTasks';
 export * from './learningGovernance';
+export * from './usage';

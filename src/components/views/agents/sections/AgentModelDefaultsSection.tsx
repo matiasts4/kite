@@ -14,6 +14,56 @@ import type { AgentSettingsDraft } from '../AgentSettingsTab';
 
 export const AUTOMATIC_MODEL_ID = 'automatic';
 
+export function readEffortFromProviderOptions(options?: unknown[] | null): string | null {
+  if (!Array.isArray(options)) return null;
+  for (const entry of options) {
+    if (entry && typeof entry === 'object') {
+      const rec = entry as Record<string, unknown>;
+      if (typeof rec.id === 'string' && rec.id.trim().toLowerCase() === 'effort' && typeof rec.value === 'string') {
+        const val = rec.value.trim();
+        if (val) return val;
+      }
+    }
+  }
+  for (const entry of options) {
+    if (entry && typeof entry === 'object') {
+      const rec = entry as Record<string, unknown>;
+      if (typeof rec.effort === 'string') {
+        const val = rec.effort.trim();
+        if (val) return val;
+      }
+    }
+  }
+  return null;
+}
+
+export function writeEffortIntoProviderOptions(
+  options: unknown[] | null | undefined,
+  effortId: string | null
+): unknown[] {
+  const cleaned = Array.isArray(options)
+    ? options
+        .map((entry) => {
+          if (!entry || typeof entry !== 'object') return entry;
+          const rec = entry as Record<string, unknown>;
+          if (typeof rec.id === 'string' && rec.id.trim().toLowerCase() === 'effort') {
+            return null;
+          }
+          if ('effort' in rec) {
+            const { effort: _removed, provider: _legacyProvider, ...rest } = rec;
+            return Object.keys(rest).length > 0 ? rest : null;
+          }
+          return entry;
+        })
+        .filter((entry) => entry !== null && entry !== undefined)
+    : [];
+  const nextEffort = effortId?.trim() || null;
+  if (nextEffort) {
+    cleaned.push({ id: 'effort', value: nextEffort });
+  }
+  return cleaned;
+}
+
 export interface AgentModelDefaultsSectionProps {
   settingsDraft: AgentSettingsDraft;
   setSettingsDraft: React.Dispatch<React.SetStateAction<AgentSettingsDraft>>;
@@ -180,24 +230,15 @@ export const AgentModelDefaultsSection: React.FC<AgentModelDefaultsSectionProps>
                     setSettingsDraft((prev: any) => {
                       const currentEffort =
                         prev.defaultEffort ||
-                        prev.defaultProviderOptions?.find((o: any) => o?.effort)?.effort ||
-                        null;
+                        readEffortFromProviderOptions(prev.defaultProviderOptions);
                       const reconciledEffort =
                         nextModelId === null || nextModelMeta
                           ? reconcileEffortForModel(nextModelMeta, currentEffort)
                           : currentEffort;
-                      const opts = Array.isArray(prev.defaultProviderOptions)
-                        ? prev.defaultProviderOptions
-                            .map((o: any) => {
-                              if (!o || !('effort' in o)) return o;
-                              if (reconciledEffort) {
-                                return { ...o, effort: reconciledEffort };
-                              }
-                              const { effort: _removed, ...rest } = o;
-                              return Object.keys(rest).length > 0 ? rest : null;
-                            })
-                            .filter(Boolean)
-                        : [];
+                      const opts = writeEffortIntoProviderOptions(
+                        prev.defaultProviderOptions,
+                        reconciledEffort
+                      );
                       return {
                         ...prev,
                         defaultModel: nextModelId,
@@ -226,26 +267,19 @@ export const AgentModelDefaultsSection: React.FC<AgentModelDefaultsSectionProps>
                     choices={resolveEffortChoicesForModel(selectedLiveModel)?.choices}
                     value={
                       settingsDraft.defaultEffort ||
-                      settingsDraft.defaultProviderOptions?.find((o: any) => o.effort)?.effort ||
+                      readEffortFromProviderOptions(settingsDraft.defaultProviderOptions) ||
                       resolveEffortChoicesForModel(selectedLiveModel)?.defaultEffort ||
                       'medium'
                     }
                     onSelect={(effortId) => {
-                      setSettingsDraft((prev: any) => {
-                        const opts = Array.isArray(prev.defaultProviderOptions) ? [...prev.defaultProviderOptions] : [];
-                        const provider = prev.engine === 'codex' ? 'openai' : prev.engine === 'claude-code' ? 'anthropic' : prev.engine;
-                        const existingIdx = opts.findIndex((o: any) => o.provider === provider || o.effort);
-                        if (existingIdx !== -1) {
-                          opts[existingIdx] = { ...opts[existingIdx], effort: effortId };
-                        } else {
-                          opts.push({ provider, effort: effortId });
-                        }
-                        return {
-                          ...prev,
-                          defaultEffort: effortId,
-                          defaultProviderOptions: opts,
-                        };
-                      });
+                      setSettingsDraft((prev: any) => ({
+                        ...prev,
+                        defaultEffort: effortId,
+                        defaultProviderOptions: writeEffortIntoProviderOptions(
+                          prev.defaultProviderOptions,
+                          effortId
+                        ),
+                      }));
                       setSettingsDirty(true);
                     }}
                   />

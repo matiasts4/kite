@@ -274,6 +274,12 @@
 }
 
 /* 6. Recessed Lower Context Strip (Flush beneath main composer without overlapping translucent bottom) */
+.kite-composer-context-strip-anchor {
+  position: relative;
+  z-index: 5;
+  width: 100%;
+}
+
 .kite-composer-context-strip-wrap {
   position: relative;
   z-index: 5;

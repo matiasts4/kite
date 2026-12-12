@@ -1,0 +1,112 @@
+{
+  "schemaVersion": 2,
+  "id": "threads",
+  "name": "Threads Inbox",
+  "version": "3.0.0",
+  "description": "Bandeja de triaje calma con Needs you, Snooze, Settle y Undo a la izquierda, hilo despejado al centro y revisión de Diffs/Files bajo demanda.",
+  "author": "Kite Code",
+  "minKiteVersion": "0.1.0",
+  "tags": ["threads", "inbox", "triage", "calm", "live-workspace"],
+  "preview": {
+    "wireframe": {
+      "sidebarPosition": "left",
+      "dockPosition": "right",
+      "surfaceStyle": "islands",
+      "stagePreset": "default",
+      "stageArrangement": "single",
+      "readingMeasure": "fluid",
+      "statusBar": "hidden",
+      "sidebarVariant": "full",
+      "sidebarMode": "triage-inbox",
+      "sideDockSplit": false,
+      "bottomDrawerVisibility": "closed",
+      "dockRatioPct": 42,
+      "topBand": "threads-header",
+      "bottomBand": "none",
+      "workspaceCompanion": "none",
+      "frameWorkspace": true,
+      "recommendedMods": ["approvals-triage", "git-worktree-pulse"],
+      "accent": "#60a5fa",
+      "surface": "#0b0d12",
+      "ink": "#f3f4f6",
+      "muted": "#141821",
+      "palette": ["#0b0d12", "#141821", "#60a5fa", "#f3f4f6"],
+      "badge": "Inbox"
+    },
+    "swatches": ["#0b0d12", "#141821", "#60a5fa", "#93c5fd", "#f3f4f6"]
+  },
+  "shapes": {
+    "radiusPreset": "default",
+    "borderProfile": "hairline"
+  },
+  "density": "balanced",
+  "surfaceStyle": {
+    "chrome": "islands",
+    "tabStrip": "pills"
+  },
+  "iconProfile": "lucide-default",
+  "layout": {
+    "stagePreset": "default",
+    "stageArrangement": "single",
+    "readingMeasure": "fluid",
+    "sidebarPosition": "left",
+    "sidebarVariant": "full",
+    "sidebarMode": "triage-inbox",
+    "sidebarVisibility": "visible",
+    "dockPosition": "right",
+    "dockVisibility": "hidden",
+    "sideDockSplit": false,
+    "bottomDrawer": {
+      "visibility": "closed",
+      "heightPx": 220,
+      "defaultPanels": ["terminal", "odd-tracker"]
+    },
+    "statusBar": "hidden",
+    "proportions": {
+      "sidebarWidthPx": 284,
+      "dockRatioPct": 42,
+      "bottomDockHeightPx": 220
+    },
+    "shellComposition": {
+      "topBand": "threads-header",
+      "topBandHeightPx": 40,
+      "bottomBand": "none",
+      "workspaceCompanion": "none",
+      "frameWorkspace": true
+    },
+    "recommendedMods": ["approvals-triage", "git-worktree-pulse"],
+    "defaultDockPanels": ["diffs", "files", "agents"]
+  },
+  "options": [
+    {
+      "id": "review-panel",
+      "label": "Panel de revisión",
+      "kind": "choice",
+      "defaultValue": "on-demand",
+      "choices": [
+        { "value": "on-demand", "label": "Bajo demanda", "patch": { "dockVisibility": "hidden" } },
+        { "value": "open", "label": "Abierto", "patch": { "dockVisibility": "visible" } }
+      ]
+    },
+    {
+      "id": "sidebar-mode",
+      "label": "Barra lateral",
+      "kind": "choice",
+      "defaultValue": "triage-inbox",
+      "choices": [
+        { "value": "triage-inbox", "label": "Triage Inbox", "patch": { "sidebarMode": "triage-inbox" } },
+        { "value": "workspace-tree", "label": "Workspaces", "patch": { "sidebarMode": "workspace-tree" } }
+      ]
+    }
+  ],
+  "themeDefaults": {
+    "appearanceMode": "dark",
+    "darkThemeId": "kite-dark",
+    "backdropPreset": "none",
+    "accent": "#60a5fa",
+    "surfaceTranslucent": false,
+    "surfaceOpacity": 94,
+    "surfaceBlur": 0,
+    "surfaceContrast": 58
+  }
+}

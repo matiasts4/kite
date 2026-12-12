@@ -49,9 +49,25 @@ export function useTerminalPtyResize({
 }: UseTerminalPtyResizeOptions) {
   const startupNudgeArmedRef = useRef(false);
   const startupNudgeTimerRef = useRef<number | null>(null);
+  const postResizeResyncTimerRef = useRef<number | null>(null);
+  const queuedForceRef = useRef(false);
 
   const flushPtyResizeRef = useRef<() => void>(() => {});
   const sendPtyResizeRef = useRef<(cols: number, rows: number, force?: boolean) => void>(() => {});
+
+  const schedulePostResizeSettle = useCallback(() => {
+    if (postResizeResyncTimerRef.current !== null) {
+      window.clearTimeout(postResizeResyncTimerRef.current);
+    }
+    // External daemon resizes travel as async frames; confirm a fresh snapshot
+    // once the daemon PTY resize has landed so the resized grid never stays stale.
+    postResizeResyncTimerRef.current = window.setTimeout(() => {
+      postResizeResyncTimerRef.current = null;
+      if (isTerminalDividerDragging() || resizeInFlightRef.current) return;
+      scheduleRender();
+      resumePoll();
+    }, 90);
+  }, [resizeInFlightRef, resumePoll, scheduleRender]);
 
   flushPtyResizeRef.current = () => {
     const decision = finishPtyResize({
@@ -60,6 +76,8 @@ export function useTerminalPtyResize({
       appliedRows: appliedPtyRowsRef.current,
       queued: queuedPtyRef.current,
     });
+    const sendForce = queuedForceRef.current;
+    queuedForceRef.current = false;
     queuedPtyRef.current = decision.gate.queued;
     appliedPtyColsRef.current = decision.gate.appliedCols;
     appliedPtyRowsRef.current = decision.gate.appliedRows;
@@ -67,6 +85,7 @@ export function useTerminalPtyResize({
     if (!decision.send) {
       resizeInFlightRef.current = false;
       resumePoll();
+      schedulePostResizeSettle();
       return;
     }
     resizeInFlightRef.current = true;
@@ -75,8 +94,11 @@ export function useTerminalPtyResize({
       sessionId,
       columns: decision.send.cols,
       rows: decision.send.rows,
+      ...(sendForce ? { force: true } : {}),
     })
-      .catch(() => {})
+      .catch((err) => {
+        console.warn('[useTerminalPtyResize] Queued resize_terminal failed:', err);
+      })
       .finally(() => {
         flushPtyResizeRef.current();
       });
@@ -104,6 +126,9 @@ export function useTerminalPtyResize({
       rows,
       force,
     );
+    if (decision.gate.queued && force) {
+      queuedForceRef.current = true;
+    }
     queuedPtyRef.current = decision.gate.queued;
     appliedPtyColsRef.current = decision.gate.appliedCols;
     appliedPtyRowsRef.current = decision.gate.appliedRows;
@@ -114,8 +139,11 @@ export function useTerminalPtyResize({
       sessionId,
       columns: decision.send.cols,
       rows: decision.send.rows,
+      ...(force ? { force: true } : {}),
     })
-      .catch(() => {})
+      .catch((err) => {
+        console.warn('[useTerminalPtyResize] resize_terminal failed:', err);
+      })
       .finally(() => {
         flushPtyResizeRef.current();
       });
@@ -259,6 +287,14 @@ export function useTerminalPtyResize({
       window.removeEventListener('resize', handleWindowResize);
       window.removeEventListener('kite:layout-resized', handleLayoutResize);
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      if (startupNudgeTimerRef.current !== null) {
+        window.clearTimeout(startupNudgeTimerRef.current);
+        startupNudgeTimerRef.current = null;
+      }
+      if (postResizeResyncTimerRef.current !== null) {
+        window.clearTimeout(postResizeResyncTimerRef.current);
+        postResizeResyncTimerRef.current = null;
+      }
     };
   }, [prefs, scheduleRender, syncGridAndResizePty, containerRef, cachedRectRef, cellWidthRef, cellHeightRef, baselineOffsetRef, gridColsRef, gridRowsRef]);
 

@@ -29,23 +29,26 @@ A Layout pack is eligible for the Kite Code catalog only when it satisfies all f
 
 | Dimension | Requirement | How It Is Verified |
 | :--- | :--- | :--- |
-| **1. Structural Signature Distance** | Every Layout pair (and every Layout vs. `default`) must differ on **at least 2 of the 7 canonical structural axes** unless one introduces a catalog-unique non-default `stagePreset` or `sidebarMode`. | `assertDistinctLayoutCatalog()` in `scripts/templates/layout-quality-checks.mjs` (enforced by `build-template-catalog.mjs`). |
-| **2. Navigation & Chrome Identity** | `sidebarMode`, `dockPosition`, `sideDockSplit`, `bottomDrawer.visibility`, and `surfaceStyle.chrome` must serve a distinct developer workflow (e.g., files-first IDE, split-dock code cockpit, triage inbox, or focused reading canvas). | Manifest audit + `template-packs/packs/*/template.json` schema checks (`surfaceTranslucent`, `surfaceOpacity`, `surfaceBlur`, `surfaceContrast`). |
-| **3. Responsive Resilience (`1366x840` & `960x680`)** | Zero horizontal overflow, zero clipped primary actions, and readable dock/drawer proportions at both `1366x840` (desktop) and `960x680` (compact) viewports. | Desktop CDP E2E (`npm run verify:desktop:e2e`) and visual inspection at both viewport sizes. |
+| **1. Structural Signature Distance & Always-Live Workspace** | Every Layout pair (and every Layout vs. `default`) must differ on **at least 2 of the 10 canonical structural axes** (or introduce a catalog-unique non-default band/companion/sidebar mode), and every Layout must keep the live active workspace (`ChatView` or `CodeWorkspace`) visible in place (`stagePreset: 'default'`). | `assertDistinctLayoutCatalog()` in `scripts/templates/layout-quality-checks.mjs` (enforced by `build-template-catalog.mjs`) + `layoutQualityBar.test.ts`. |
+| **2. Navigation & Chrome Identity** | `shellComposition` (`topBand`, `bottomBand`, `workspaceCompanion`, `frameWorkspace`), `sidebarMode`, `dockVisibility`, and `surfaceStyle.chrome` must serve a distinct developer workflow without duplicating panels across regions. | Manifest audit + `template-packs/packs/*/template.json` schema checks (`surfaceTranslucent`, `surfaceOpacity`, `surfaceBlur`, `surfaceContrast`). |
+| **3. Responsive Resilience (`1366x840` & `960x680`)** | Zero horizontal overflow, zero clipped primary actions, and readable live workspace + band proportions at both `1366x840` (desktop) and `960x680` (compact) viewports. | Desktop CDP E2E (`npm run verify:desktop:e2e`) and visual inspection at both viewport sizes. |
 | **4. Live Preview & Wireframe Fidelity** | `preview.wireframe` must match `layout.*` properties 1:1, and every Layout + `default` must ship a verified `.webp` preview with a 64-hex `previewImageSha256`. | `build-template-catalog.mjs` (`assertPreviewCoverage`) + `verify-template-bundle.mjs --check-offline-sync`. |
 | **5. Clean Teardown & Reversibility** | Activating `default` or uninstalling an active Layout must restore baseline shell attributes, CSS variables, and slot visibility with zero leftover overrides. | `templateRuntime.test.ts` + `templateSanitizer.test.ts` Vitest suites. |
 
-### Canonical 7-Axis Structural Signature
+### Canonical 10-Axis Structural Signature
 
 | Axis | Source in `template.json` | Canonical Values |
 | :--- | :--- | :--- |
-| `stagePreset` | `layout.stagePreset` | `'default'`, `'agent-board'`, `'command-center'`, `'plans-board'`, `'review-studio'` |
-| `stageArrangement` | `layout.stageArrangement` | `'single'`, `'split-pair'`, `'command-center'`, `'plans-board'` |
+| `stagePreset` | `layout.stagePreset` | `'default'` (required for always-live layouts) |
+| `stageArrangement` | `layout.stageArrangement` | `'single'`, `'split-pair'` |
 | `sidebarMode` | `layout.sidebarMode` | `'workspace-tree'`, `'files-first'`, `'icon-rail'`, `'triage-inbox'`, `'hidden'` |
 | `sidebarPosition` | `layout.sidebarPosition` | `'left'`, `'right'` |
 | `sideDockMode` | Derived from `dockPosition`, `dockVisibility`, `sideDockSplit`, `proportions.dockRatioPct` | `'hidden'`, `'single'`, `'wide'` (`>= 36%`), `'split'` (`sideDockSplit: true`) |
 | `bottomDrawerVisibility` | `layout.bottomDrawer.visibility` | `'closed'`, `'peek-strip'`, `'open'` |
 | `readingMeasure` | `layout.readingMeasure` | `'fluid'`, `'focused'` |
+| `topBand` | `layout.shellComposition.topBand` | `'none'`, `'agent-board'`, `'mission-header'`, `'zen-bar'`, `'plans-strip'`, `'threads-header'` |
+| `bottomBand` | `layout.shellComposition.bottomBand` | `'none'`, `'mission-array'`, `'zen-dots'`, `'ide-status-strip'` |
+| `workspaceCompanion` | `layout.shellComposition.workspaceCompanion` | `'none'`, `'code-editor-top'`, `'review-diff-left'`, `'spec-preview-right'` |
 
 ---
 

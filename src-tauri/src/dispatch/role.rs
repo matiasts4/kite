@@ -438,14 +438,9 @@ fn agent_profile_to_resolved(profile: &crate::persist::AgentProfile) -> Resolved
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let effort = profile
-        .default_provider_options
-        .iter()
-        .find(|opt| opt.get("id").and_then(serde_json::Value::as_str) == Some("effort"))
-        .and_then(|opt| opt.get("value").and_then(serde_json::Value::as_str))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    let effort = crate::chat::models::extract_effort_from_provider_options(
+        &profile.default_provider_options,
+    );
     ResolvedAgentProfileRole {
         agent_id: profile.id.clone(),
         display_name: profile.name.clone(),

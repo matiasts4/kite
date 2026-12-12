@@ -138,13 +138,20 @@ describe('Visual Language & Settings CSS contracts', () => {
     expect(settingsCss).toMatch(/\.ui-segmented__item\s*\{[^}]*height:\s*var\(--vl-control-sm,\s*26px\)/);
   });
 
-  it('positions chat-thread-layout for AnimatePresence popLayout and removes tail flex-grow transition', () => {
+  it('positions chat-thread-layout for AnimatePresence popLayout and disables legacy chunks.css tail/composer transitions', () => {
     const chatCoreCss = fs.readFileSync(
       path.resolve('src/components/views/chat/styles/chat-core.css'),
+      'utf8'
+    );
+    const agentSurfaceCss = fs.readFileSync(
+      path.resolve('src/components/views/agents/agent-surface.css'),
       'utf8'
     );
     expect(chatCoreCss).toMatch(/\.chat-thread-layout\{[^}]*position:relative/);
     expect(chatCoreCss).not.toContain('.chat-thread-layout__tail{transition:flex-grow');
     expect(chatCoreCss).toContain('.chat-thread-layout > .chat-thread-layout__composer--thread');
+    expect(chatCoreCss).toMatch(/\.chat-thread-layout__tail[\s\S]*transition:\s*none;/);
+    expect(chatCoreCss).toMatch(/\.chat-thread-layout__composer[\s\S]*transition:\s*none;/);
+    expect(agentSurfaceCss).toMatch(/\.chat-thread-layout__composer\s*\{[^}]*transition:\s*none;/);
   });
 });

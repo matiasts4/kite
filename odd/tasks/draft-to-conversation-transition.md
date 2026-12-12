@@ -1,0 +1,46 @@
+# Seamless Draft-to-Conversation Prompt Handoff & Transition
+
+Objective: Eliminate the blank-composer gap and competing CSS/Motion layout transitions when submitting the first prompt from a draft hero surface in both Thread mode and Agent Chat mode.
+Branch: feat/linux-port-and-remote-nodes. Test runner: `npx tsc --noEmit`, `npx vitest run`, `npm run verify:gate`.
+Agent Impact: none — UI/session draft-to-conversation handoff only; no MCP, agent_mind, policy, routine, ESTOP, or bundled skill changes.
+Does not change protected zones (`TitleBar.tsx` mode switcher).
+
+## Specs
+
+- **S1 — Zero blank-composer gap on first prompt submit across Agent Chat and Thread**:
+  - Verbatim:
+    > "Actualmente tengo un error al momento de enviar prompt en la aplicación de criterio. En cuanto envío el prompt, como que desaparece, hace como una animación media rara. Luego reaparece y se pasa al modo conversación claramente, pero no me gusta para nada eso que como que desaparezca completamente el prompt. Es como si apenas aprieto enter. Desaparece el prompt, queda como la cajita en completamente vacía. Y luego ya hace la animación de que desaparece la cajita. De modelo, selecciono modelo, donde uno se escribe. Y bueno, luego aparece el prompt arriba, pero me gustaría mejorar esa parte realmente."
+  - Behavior:
+    - Calling `onSendInitial` / `handleStartThreadFromHome` (`src/components/views/ChatView.tsx`, `src/components/views/chat/useChatSession.ts`) no longer clears `promptMap[draftKey]` before a thread exists or waits for `create_agent_chat`/`create_general_chat` + `setTimeout(..., 30)`. Instead, it commits an optimistic ephemeral draft containing the seeded `user` item (`status: 'running'`) on frame 0 in the same state batch that clears the composer draft, rebinds/dispatches `kite:thread-materialized` cleanly once the persisted ID resolves, and rolls back prompt + attachments cleanly if thread creation fails.
+    - When `isDraft` transitions from `true` to `false` in `SingleThreadPane.tsx` and `AgentChatShell.tsx`, the incoming transcript container mounts immediately at full visibility (`opacity: 1`) rather than fading in from `opacity: 0` after the textarea clears, and new user message bubbles (`ChatItemRow.tsx`) enter at full `opacity: 1` with a subtle upward settle (`y: 12 -> 0`) so the submitted prompt never disappears from view.
+  - Checks: Vitest coverage in `src/components/views/chat/useChatSession.test.tsx`, `src/components/views/chat/useChatSession.agentIsolation.test.tsx`, `src/components/views/chat/SingleThreadPane.test.tsx`, `src/components/views/agents/AgentChatShell.test.tsx`, and `src/components/views/chat/ChatItemRow.test.tsx`.
+
+- **S2 — Single-owner draft-to-conversation layout choreography**:
+  - Verbatim:
+    > "hace como una animación media rara... Es como si apenas aprieto enter. Desaparece el prompt, queda como la cajita en completamente vacía. Y luego ya hace la animación de que desaparece la cajita."
+  - Behavior:
+    - Neutralize legacy `src/chunks.css` `flex-grow` and `padding` CSS transitions on `.chat-thread-layout__tail` and `.chat-thread-layout__composer` inside `src/components/views/chat/styles/chat-core.css` (and `src/components/views/agents/agent-surface.css`) using `transition: none` so flex layout resolves in one frame without jumping the composer upward or fighting Framer Motion `layout="position"`.
+    - Make exiting draft hero layers non-interactive (`pointer-events: none`, `inert`, `zIndex: 0`) during `AnimatePresence mode="popLayout"` exit, and pop the draft-only `ComposerContextStrip` out of flow inside a relative anchor (`ChatComposer.tsx`) on conversation start so the composer region reaches its final height on frame 1 and glides smoothly to the bottom in one pass.
+  - Checks: `src/visual-language.test.ts`, `src/components/views/chat/ChatComposer.test.tsx`, `src/components/views/chat/SingleThreadPane.test.tsx`, and `src/components/views/agents/AgentChatShell.test.tsx`.
+
+- **S3 — Tier 3 Quality Gate, Desktop CDP E2E & Independent Visual Verification**:
+  - Behavior: Tier 3 `npm run verify:gate -- --tier large --files ... --spec thread-streaming` (IPC, Design, Sanitizer, `npx tsc --noEmit`, full `chat`/`agents`/`routines`/`visual-language` Vitest suites, Desktop CDP E2E `thread-streaming` with frame-0 draft continuity probe + `1366x840` / `960x680` geometry checks, plus `--sabotage=overlay` validation) and Independent Read-Only Visual Verifier pass cleanly. Also aligns `THREAD-STREAM-01` `Settled` ordering expectation with `resolveThreadCompletedTimestamp` (newest-completed first).
+  - Checks: `verify:gate` `report.json` (`test-results/quality-gate/2026-12-12T12-49-56-560Z/report.json`) verdict `PASS`, sanitizer exit code `0`, `THREAD-STREAM-01` (`1/1 passed`, `--sabotage=overlay` caught), Independent Verifier (`thread:a67e87aa-0dd1-463a-9691-8a3ea308a56e`) `APPROVE`.
+
+## Tasks
+
+- [x] **T1** (`S1`, `S2`, Risk: `none`, route: `inline`): Add RED regression tests for frame-0 optimistic `handleStartThreadFromHome` (with failure rollback), zero-opacity-gap transcript/user-bubble entry on draft->conversation, and CSS transition override / `ComposerContextStrip` clean exit.
+- [x] **T2** (`S1`, Risk: `item 3, item 4 (shared draft handoff contract and async create/send ordering)`, route: `inline`): Update `src/components/views/ChatView.tsx` and `src/components/views/chat/useChatSession.ts` so `handleStartThreadFromHome` commits an optimistic running draft on frame 0, materializes cleanly without `setTimeout(..., 30)`, emits `kite:thread-materialized`, and rolls back on IPC failure.
+- [x] **T3** (`S1`, `S2`, Risk: `item 3 (shared chat/agent draft-to-conversation motion contract)`, route: `inline`): Extract `src/components/views/chat/DraftTransitionMotion.tsx` (`useEnteredFromDraft`, `DraftHeroMotion`, `ComposerContextStripMotion`) and update `SingleThreadPane.tsx`, `AgentChatShell.tsx`, `ChatItemRow.tsx`, `ChatComposer.tsx`, `composer.css`, `chat-core.css`, and `agent-surface.css` for seamless frame-0 prompt continuity and single-owner layout motion.
+- [x] **T4** (`S1`, `S2`, Risk: `none`, route: `inline`): Run focused Vitest suites (`10` files, `227` tests passed including `useChatSession`, `useChatSession.agentIsolation`, `SingleThreadPane`, `AgentChatShell`, `ChatComposer`, `ChatItemRow`, `visual-language`, `RightDock`, `AgentsView`, `AgentProactiveBriefing`), `npx tsc --noEmit`, and blast-radius verification for `Risk: item 3, item 4`.
+- [x] **T5** (`S3`, Risk: `none`, route: `delegated verifier`): Run Tier 3 `npm run verify:gate -- --tier large --files ... --spec thread-streaming` (`VERDICT: PASS`), validate `THREAD-STREAM-01` + `--sabotage=overlay` (with frame-0 continuity probe and `1366x840` / `960x680` screenshots), pass Independent Read-Only Visual Verifier (`APPROVE`), run `node .kite/sanitizer/audit-references.mjs --check`, and close ODD.
+
+## Log
+
+- **L1 (2026-12-12)**:
+  > "Actualmente tengo un error al momento de enviar prompt en la aplicación de criterio. En cuanto envío el prompt, como que desaparece, hace como una animación media rara. Luego reaparece y se pasa al modo conversación claramente, pero no me gusta para nada eso que como que desaparezca completamente el prompt. Es como si apenas aprieto enter. Desaparece el prompt, queda como la cajita en completamente vacía. Y luego ya hace la animación de que desaparece la cajita. De modelo, selecciono modelo, donde uno se escribe. Y bueno, luego aparece el prompt arriba, pero me gustaría mejorar esa parte realmente."
+  - Approved Tier 3 Proposer Slice covering frame-0 optimistic handoff in Agent Chat (`ChatView.tsx`, `useChatSession.ts`), immediate full-opacity prompt handoff into the top user bubble (`SingleThreadPane.tsx`, `AgentChatShell.tsx`, `ChatItemRow.tsx`), and single-owner layout motion (`chat-core.css`, `agent-surface.css`, `ChatComposer.tsx`).
+- **L2 (2026-12-12)**:
+  - Implemented `DraftTransitionMotion.tsx`, `useChatSession.ts` optimistic running draft + rollback, `ChatView.tsx` non-clearing handoff, `ChatItemRow.tsx` opacity-1 entry (`y: 12 -> 0` with `springs.selection`), `ChatComposer.tsx` `popLayout` context strip anchor, and `chat-core.css` / `agent-surface.css` `transition: none` flex overrides.
+  - Added live frame-0 Draft-to-Conversation Continuity Probe, `1366x840` / `960x680` viewport geometry assertions, and updated `Settled` ordering (`resolveThreadCompletedTimestamp`) in `scripts/e2e/specs/thread-streaming.e2e.mjs`.
+  - Verified: 10 targeted Vitest suites (`227/227` passed), Tier 3 `verify:gate --tier large --files ... --spec thread-streaming` (`VERDICT: PASS`, `report.json` at `test-results/quality-gate/2026-12-12T12-49-56-560Z/report.json`), `THREAD-STREAM-01` `--sabotage=overlay` (`[SABOTAGE CAUGHT]`), and Independent Verifier (`thread:a67e87aa-0dd1-463a-9691-8a3ea308a56e`) `VERDICT: APPROVE` across all 7 PNGs (`consoleErrors=0`, `pageErrors=0`). Note: workspace-wide `ui-layout` and `agents-routines` E2E specs had pre-existing external blockers unrelated to this change (debug `canto-update-card` overlaying lower sidebar in `ui-layout`, and concurrent `SidebarAgentsBand` / `AgentsEnvironmentHub.tsx` WIP in `agents-routines`).

@@ -514,341 +514,172 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
   "schemaVersion": 1,
   "templates": [
     {
-      "id": "agent-kanban",
+      "id": "board",
       "name": "Agent Board",
-      "version": "1.0.0",
-      "description": "Tablero Kanban de agentes en tiempo real con rail de iconos compacto, dock derecho al 34% para diffs, agentes y Show, y barra de estado.",
+      "version": "3.0.0",
+      "description": "Tablero Kanban vivo de 4 columnas arriba (Needs you, Working, Done, Idle) con tu conversación o terminal activo siempre visible abajo.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
       "tags": [
-        "kanban",
-        "agents",
-        "triage",
         "board",
-        "icon-rail"
+        "kanban",
+        "triage",
+        "live-workspace",
+        "agents"
       ],
       "packKind": "manifest",
-      "downloadUrl": "https://templates.kitecode.dev/v1/packs/agent-kanban.json",
-      "downloadSizeBytes": 4245,
-      "sha256": "236d3a348771ae2a3ccdc2e6d269c974dd88268a07b96694aafc29803a3fa43b",
-      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/agent-kanban.webp",
+      "downloadUrl": "https://templates.kitecode.dev/v1/packs/board.json",
+      "downloadSizeBytes": 3935,
+      "sha256": "5a70f505af651dcff9edecd36833995d3cfbe4915a2dbb19ffe1f0a465002b09",
+      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/board.webp",
       "previewImages": {
-        "default": "https://templates.kitecode.dev/v1/previews/layouts/agent-kanban.webp"
+        "default": "https://templates.kitecode.dev/v1/previews/layouts/board.webp"
       },
-      "previewImageSha256": "3771702460a8367cc3d670f8cd2c9992cb78639d47f0af8fa8e24dac299c0682",
+      "previewImageSha256": "af2629657049b6c04fb20a72e9c1eeebc10b5c673cd71f684846b8d1b66464d9",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
         "surfaceStyle": "islands",
-        "stagePreset": "agent-board",
+        "stagePreset": "default",
         "stageArrangement": "single",
         "readingMeasure": "fluid",
-        "statusBar": "visible",
+        "statusBar": "hidden",
         "sidebarVariant": "compact-rail",
-        "sidebarMode": "icon-rail",
+        "sidebarMode": "hidden",
         "sideDockSplit": false,
         "bottomDrawerVisibility": "closed",
-        "dockRatioPct": 34,
+        "topBand": "agent-board",
+        "bottomBand": "none",
+        "workspaceCompanion": "none",
+        "frameWorkspace": true,
         "recommendedMods": [
           "approvals-triage",
-          "agent-trail",
-          "session-radar"
+          "agent-trail"
         ],
-        "accent": "#38bdf8",
+        "accent": "#818cf8",
         "surface": "#0b1120",
         "ink": "#e2e8f0",
         "muted": "#162033",
         "palette": [
           "#0b1120",
           "#162033",
-          "#38bdf8",
+          "#818cf8",
           "#e2e8f0"
         ],
-        "badge": "Board"
+        "badge": "Board",
+        "dockRatioPct": 34
       },
       "swatches": [
         "#0b1120",
         "#162033",
-        "#38bdf8",
         "#818cf8",
+        "#38bdf8",
         "#e2e8f0"
       ]
     },
     {
-      "id": "code-cockpit",
-      "name": "Code Cockpit",
-      "version": "1.0.0",
-      "description": "Cabina para modo Code con lista de proyectos de 208 px, vista dividida en paralelo, dock derecho dividido al 38% y tira inferior de diffs y tareas.",
+      "id": "mission",
+      "name": "Mission Control",
+      "version": "3.0.0",
+      "description": "Ventana táctica de operaciones: reloj T+ y telemetría arriba, feed vivo de tu agente o swarm en el centro y matriz de agentes debajo.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
       "tags": [
-        "code",
-        "cockpit",
-        "split-pair",
-        "browser",
-        "bottom-drawer"
+        "mission",
+        "telemetry",
+        "swarm",
+        "live-workspace",
+        "operations"
       ],
       "packKind": "manifest",
-      "downloadUrl": "https://templates.kitecode.dev/v1/packs/code-cockpit.json",
-      "downloadSizeBytes": 4510,
-      "sha256": "d17a91d242462dc1f2eea18396dcb34d30ef54394a2f9629531c64bc7a0ab5fa",
-      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/code-cockpit.webp",
+      "downloadUrl": "https://templates.kitecode.dev/v1/packs/mission.json",
+      "downloadSizeBytes": 3833,
+      "sha256": "15503b643100c4c9bf79b5128f335ab7cf612886bf483ce36f4fe0fad5e38dc3",
+      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/mission.webp",
       "previewImages": {
-        "default": "https://templates.kitecode.dev/v1/previews/layouts/code-cockpit.webp",
-        "code": "https://templates.kitecode.dev/v1/previews/layouts/code-cockpit--code.webp"
+        "default": "https://templates.kitecode.dev/v1/previews/layouts/mission.webp"
       },
-      "previewImageSha256": "9e7b1890928acfd9a0af3ea16525738da5185e2969aafde1fb67bd9d44c479f1",
+      "previewImageSha256": "7903ae4c00c09591b291830e877e5ec1df003094eae439dd282796ff693af1d6",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
         "surfaceStyle": "flush-ide",
-        "stagePreset": "default",
-        "stageArrangement": "split-pair",
-        "readingMeasure": "fluid",
-        "statusBar": "visible",
-        "sidebarVariant": "compact-rail",
-        "sidebarMode": "workspace-tree",
-        "sideDockSplit": true,
-        "bottomDrawerVisibility": "peek-strip",
-        "dockRatioPct": 38,
-        "recommendedMods": [
-          "local-ports-watcher",
-          "git-worktree-pulse"
-        ],
-        "accent": "#2dd4bf",
-        "surface": "#0b1117",
-        "ink": "#e6edf3",
-        "muted": "#161f29",
-        "palette": [
-          "#0b1117",
-          "#161f29",
-          "#2dd4bf",
-          "#e6edf3"
-        ],
-        "badge": "Code"
-      },
-      "swatches": [
-        "#0b1117",
-        "#161f29",
-        "#2dd4bf",
-        "#5eead4",
-        "#e6edf3"
-      ]
-    },
-    {
-      "id": "focus-studio",
-      "name": "Focus Studio",
-      "version": "2.0.0",
-      "description": "Lienzo de enfoque con rail de iconos de 52 px, lectura centrada de 780 px, tira inferior desplegable y barra de estado compacta.",
-      "author": "Kite Code",
-      "minKiteVersion": "0.1.0",
-      "tags": [
-        "focus",
-        "minimal",
-        "editorial",
-        "icon-rail",
-        "peek-strip"
-      ],
-      "packKind": "manifest",
-      "downloadUrl": "https://templates.kitecode.dev/v1/packs/focus-studio.json",
-      "downloadSizeBytes": 4174,
-      "sha256": "d2515fb566cf0140484d2f033057e6bcd9ca1ac6fbb48b3360b7af9096d30d7d",
-      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/focus-studio.webp",
-      "previewImages": {
-        "default": "https://templates.kitecode.dev/v1/previews/layouts/focus-studio.webp"
-      },
-      "previewImageSha256": "7f4b78ffc54bc8969e4ce783508bab9ff4c9489c4d35c7df7e770c4f9728de84",
-      "wireframe": {
-        "sidebarPosition": "left",
-        "dockPosition": "bottom",
-        "surfaceStyle": "editorial-minimal",
         "stagePreset": "default",
         "stageArrangement": "single",
-        "readingMeasure": "focused",
-        "statusBar": "visible",
-        "sidebarVariant": "compact-rail",
-        "sidebarMode": "icon-rail",
-        "sideDockSplit": false,
-        "bottomDrawerVisibility": "peek-strip",
-        "recommendedMods": [
-          "context-cost-meter",
-          "focus-timer"
-        ],
-        "accent": "#a855f7",
-        "surface": "#0e0b16",
-        "ink": "#f5f3ff",
-        "muted": "#181326",
-        "palette": [
-          "#0e0b16",
-          "#181326",
-          "#a855f7",
-          "#f5f3ff"
-        ],
-        "badge": "Focus"
-      },
-      "swatches": [
-        "#0e0b16",
-        "#181326",
-        "#a855f7",
-        "#c084fc",
-        "#f5f3ff"
-      ]
-    },
-    {
-      "id": "ide-workbench",
-      "name": "IDE Workbench",
-      "version": "1.0.0",
-      "description": "Espacio IDE completo con explorador de archivos primero de 256 px, vista dividida en paralelo, drawer inferior abierto y dock derecho al 28%.",
-      "author": "Kite Code",
-      "minKiteVersion": "0.1.0",
-      "tags": [
-        "ide",
-        "files-first",
-        "split-pair",
-        "terminal",
-        "workbench"
-      ],
-      "packKind": "manifest",
-      "downloadUrl": "https://templates.kitecode.dev/v1/packs/ide-workbench.json",
-      "downloadSizeBytes": 4569,
-      "sha256": "42876faa62d10bda01340878ade46440b973301a3d05a7847784b717eb4f2f0c",
-      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/ide-workbench.webp",
-      "previewImages": {
-        "default": "https://templates.kitecode.dev/v1/previews/layouts/ide-workbench.webp"
-      },
-      "previewImageSha256": "10b9e694b447d39afeb4501eea1bf44f753247296e4f50def961db19ad0c1557",
-      "wireframe": {
-        "sidebarPosition": "left",
-        "dockPosition": "right",
-        "surfaceStyle": "flush-ide",
-        "stagePreset": "default",
-        "stageArrangement": "split-pair",
         "readingMeasure": "fluid",
-        "statusBar": "visible",
-        "sidebarVariant": "full",
-        "sidebarMode": "files-first",
+        "statusBar": "hidden",
+        "sidebarVariant": "compact-rail",
+        "sidebarMode": "hidden",
         "sideDockSplit": false,
-        "bottomDrawerVisibility": "open",
-        "dockRatioPct": 28,
+        "bottomDrawerVisibility": "closed",
+        "topBand": "mission-header",
+        "bottomBand": "mission-array",
+        "workspaceCompanion": "none",
+        "frameWorkspace": true,
         "recommendedMods": [
-          "scripts-runner",
-          "git-timeline",
-          "local-ports-watcher"
+          "swarm-mini-tree",
+          "session-radar"
         ],
         "accent": "#34d399",
-        "surface": "#0b1412",
-        "ink": "#ecfdf5",
-        "muted": "#142420",
+        "surface": "#060d0a",
+        "ink": "#e6f5ec",
+        "muted": "#0e1d15",
         "palette": [
-          "#0b1412",
-          "#142420",
+          "#060d0a",
+          "#0e1d15",
           "#34d399",
-          "#ecfdf5"
+          "#e6f5ec"
         ],
-        "badge": "IDE"
+        "badge": "Mission",
+        "dockRatioPct": 32
       },
       "swatches": [
-        "#0b1412",
-        "#142420",
+        "#060d0a",
+        "#0e1d15",
         "#34d399",
         "#6ee7b7",
-        "#ecfdf5"
+        "#e6f5ec"
       ]
     },
     {
-      "id": "mission-control",
-      "name": "Mission Control",
-      "version": "2.0.0",
-      "description": "Centro de mando para orquestación multiagente con vista Command Center, dock derecho dividido al 32% y barra de estado activa.",
-      "author": "Kite Code",
-      "minKiteVersion": "0.1.0",
-      "tags": [
-        "command-center",
-        "orchestration",
-        "telemetry",
-        "split-dock"
-      ],
-      "packKind": "manifest",
-      "downloadUrl": "https://templates.kitecode.dev/v1/packs/mission-control.json",
-      "downloadSizeBytes": 4191,
-      "sha256": "f74ec5e8aaf881759f1ca4da1dc7ae81b79ddf9d08860e453f0cf9276f8bd19c",
-      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/mission-control.webp",
-      "previewImages": {
-        "default": "https://templates.kitecode.dev/v1/previews/layouts/mission-control.webp"
-      },
-      "previewImageSha256": "04118a4bc40e15e48b3c65d2995ecc83748abba1cd6ce239185609e9a7ec5c7b",
-      "wireframe": {
-        "sidebarPosition": "left",
-        "dockPosition": "right",
-        "surfaceStyle": "flush-ide",
-        "stagePreset": "command-center",
-        "stageArrangement": "command-center",
-        "readingMeasure": "fluid",
-        "statusBar": "visible",
-        "sidebarVariant": "compact-rail",
-        "sidebarMode": "workspace-tree",
-        "sideDockSplit": true,
-        "bottomDrawerVisibility": "closed",
-        "dockRatioPct": 32,
-        "recommendedMods": [
-          "approvals-triage",
-          "swarm-mini-tree"
-        ],
-        "accent": "#38bdf8",
-        "surface": "#090d14",
-        "ink": "#f1f5f9",
-        "muted": "#111927",
-        "palette": [
-          "#090d14",
-          "#111927",
-          "#38bdf8",
-          "#f1f5f9"
-        ],
-        "badge": "Command"
-      },
-      "swatches": [
-        "#090d14",
-        "#111927",
-        "#38bdf8",
-        "#22d3ee",
-        "#f1f5f9"
-      ]
-    },
-    {
-      "id": "plans-workspace",
-      "name": "Plans & Board",
-      "version": "2.0.0",
-      "description": "Espacio orientado a planificación con tablero de specs y tareas, vista maestro-detalle en drawer inferior y barra de estado.",
+      "id": "plans",
+      "name": "Plans & Execution",
+      "version": "3.0.0",
+      "description": "Planificación y ejecución en una ventana: tablero compacto de specs y tareas arriba, tu hilo vivo abajo a la izquierda y la spec en vivo a la derecha.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
       "tags": [
         "plans",
-        "board",
-        "bottom-drawer",
         "specs",
-        "master-detail"
+        "tasks",
+        "odd",
+        "live-workspace"
       ],
       "packKind": "manifest",
-      "downloadUrl": "https://templates.kitecode.dev/v1/packs/plans-workspace.json",
-      "downloadSizeBytes": 4186,
-      "sha256": "1c8a7e1ea7e9dd44f247abc508900e80d654503e8c07d94f3771db7d41fd9fca",
-      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/plans-workspace.webp",
+      "downloadUrl": "https://templates.kitecode.dev/v1/packs/plans.json",
+      "downloadSizeBytes": 4191,
+      "sha256": "ac263f1c0acd6a88f4c7b831ea852968654612aa67421c87c2c368359d3d0151",
+      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/plans.webp",
       "previewImages": {
-        "default": "https://templates.kitecode.dev/v1/previews/layouts/plans-workspace.webp"
+        "default": "https://templates.kitecode.dev/v1/previews/layouts/plans.webp"
       },
-      "previewImageSha256": "d3a0e0442fdbb756b9fc780e65f683b9291adc00249a6411b402701bcb48f870",
+      "previewImageSha256": "a063e5051f4529467e63bff4bbff69a8678765f3ede1bc00941a79d3c370cbaa",
       "wireframe": {
         "sidebarPosition": "left",
-        "dockPosition": "bottom",
+        "dockPosition": "right",
         "surfaceStyle": "editorial-minimal",
-        "stagePreset": "plans-board",
-        "stageArrangement": "plans-board",
-        "readingMeasure": "focused",
-        "statusBar": "visible",
+        "stagePreset": "default",
+        "stageArrangement": "single",
+        "readingMeasure": "fluid",
+        "statusBar": "hidden",
         "sidebarVariant": "full",
-        "sidebarMode": "workspace-tree",
+        "sidebarMode": "hidden",
         "sideDockSplit": false,
-        "bottomDrawerVisibility": "open",
+        "bottomDrawerVisibility": "closed",
+        "topBand": "plans-strip",
+        "bottomBand": "none",
+        "workspaceCompanion": "spec-preview-right",
+        "frameWorkspace": true,
         "recommendedMods": [
           "git-worktree-pulse",
           "quality-gate-pulse"
@@ -863,7 +694,8 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
           "#e07a5f",
           "#f5efe6"
         ],
-        "badge": "Plans"
+        "badge": "Plans",
+        "dockRatioPct": 34
       },
       "swatches": [
         "#12100e",
@@ -874,149 +706,93 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       ]
     },
     {
-      "id": "review-studio",
-      "name": "Review Studio",
-      "version": "1.0.0",
-      "description": "Estudio de revisión centrado en diffs con bandeja de triaje, dock derecho al 34% para agentes, Show y archivos, y tira inferior desplegable.",
+      "id": "review",
+      "name": "Review Split",
+      "version": "3.0.0",
+      "description": "Revisión lado a lado sin esconder tu conversación: lista de cambios y diff amplio a la izquierda con tu agente vivo a la derecha para pedir ajustes al instante.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
       "tags": [
         "review",
         "diffs",
-        "triage",
-        "studio",
-        "show"
+        "split",
+        "code-review",
+        "live-workspace"
       ],
       "packKind": "manifest",
-      "downloadUrl": "https://templates.kitecode.dev/v1/packs/review-studio.json",
-      "downloadSizeBytes": 4434,
-      "sha256": "67fd784cf18356391f4b0c2e6a5a44a81af568bbcc241035c1a190040fb0086e",
-      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/review-studio.webp",
+      "downloadUrl": "https://templates.kitecode.dev/v1/packs/review.json",
+      "downloadSizeBytes": 3994,
+      "sha256": "5698f5e1af4cf3dfc9afdea1dbdaf67122c07988e8ac4f8d468b4da7f6c991ee",
+      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/review.webp",
       "previewImages": {
-        "default": "https://templates.kitecode.dev/v1/previews/layouts/review-studio.webp"
+        "default": "https://templates.kitecode.dev/v1/previews/layouts/review.webp"
       },
-      "previewImageSha256": "cfa489bb3ed3d7ae941397ad6751ef6ac843493f95fe5d5d900a7ff68db25c2a",
+      "previewImageSha256": "d80990b5e4ff83b343775154bf71fbffdc16e2124091dccc7ee2a91c414b1d84",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
-        "surfaceStyle": "editorial-minimal",
-        "stagePreset": "review-studio",
+        "surfaceStyle": "flush-ide",
+        "stagePreset": "default",
         "stageArrangement": "single",
         "readingMeasure": "fluid",
-        "statusBar": "visible",
+        "statusBar": "hidden",
         "sidebarVariant": "full",
-        "sidebarMode": "triage-inbox",
+        "sidebarMode": "hidden",
         "sideDockSplit": false,
-        "bottomDrawerVisibility": "peek-strip",
-        "dockRatioPct": 34,
+        "bottomDrawerVisibility": "closed",
+        "topBand": "none",
+        "bottomBand": "none",
+        "workspaceCompanion": "review-diff-left",
+        "frameWorkspace": false,
         "recommendedMods": [
           "git-timeline",
           "quality-gate-pulse",
           "prompt-deck"
         ],
         "accent": "#f59e0b",
-        "surface": "#14110b",
+        "surface": "#12100d",
         "ink": "#fef3c7",
-        "muted": "#211b12",
+        "muted": "#1f1a14",
         "palette": [
-          "#14110b",
-          "#211b12",
+          "#12100d",
+          "#1f1a14",
           "#f59e0b",
           "#fef3c7"
         ],
-        "badge": "Studio"
+        "badge": "Review",
+        "dockRatioPct": 34
       },
       "swatches": [
-        "#14110b",
-        "#211b12",
+        "#12100d",
+        "#1f1a14",
         "#f59e0b",
         "#fbbf24",
         "#fef3c7"
       ]
     },
     {
-      "id": "swarm-deck",
-      "name": "Swarm Deck",
-      "version": "1.0.0",
-      "description": "Cubierta multiagente con rail de iconos de 52 px, hilo coordinador y worker en paralelo, dock derecho dividido al 32% y barra de estado.",
-      "author": "Kite Code",
-      "minKiteVersion": "0.1.0",
-      "tags": [
-        "swarm",
-        "multi-agent",
-        "split-pair",
-        "icon-rail",
-        "split-dock"
-      ],
-      "packKind": "manifest",
-      "downloadUrl": "https://templates.kitecode.dev/v1/packs/swarm-deck.json",
-      "downloadSizeBytes": 3990,
-      "sha256": "1bce8ae8a03007425d98aa62f2ec16f62cf074db510413bbd2845794110f99ed",
-      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/swarm-deck.webp",
-      "previewImages": {
-        "default": "https://templates.kitecode.dev/v1/previews/layouts/swarm-deck.webp"
-      },
-      "previewImageSha256": "81e30b3a1259df7b02499a15dca5083d3b34812664282e425f2fdb7d68a0928d",
-      "wireframe": {
-        "sidebarPosition": "left",
-        "dockPosition": "right",
-        "surfaceStyle": "islands",
-        "stagePreset": "default",
-        "stageArrangement": "split-pair",
-        "readingMeasure": "fluid",
-        "statusBar": "visible",
-        "sidebarVariant": "compact-rail",
-        "sidebarMode": "icon-rail",
-        "sideDockSplit": true,
-        "bottomDrawerVisibility": "closed",
-        "dockRatioPct": 32,
-        "recommendedMods": [
-          "swarm-mini-tree",
-          "approvals-triage"
-        ],
-        "accent": "#fbbf24",
-        "surface": "#100f14",
-        "ink": "#f5f4f8",
-        "muted": "#1b1922",
-        "palette": [
-          "#100f14",
-          "#1b1922",
-          "#fbbf24",
-          "#f5f4f8"
-        ],
-        "badge": "Swarm"
-      },
-      "swatches": [
-        "#100f14",
-        "#1b1922",
-        "#fbbf24",
-        "#fcd34d",
-        "#f5f4f8"
-      ]
-    },
-    {
-      "id": "threads-inbox",
-      "name": "Threads & Review",
-      "version": "2.0.0",
-      "description": "Flujo de revisión con bandeja de triaje por prioridad, dock derecho amplio al 40% para diffs y tira inferior desplegable.",
+      "id": "threads",
+      "name": "Threads Inbox",
+      "version": "3.0.0",
+      "description": "Bandeja de triaje calma con Needs you, Snooze, Settle y Undo a la izquierda, hilo despejado al centro y revisión de Diffs/Files bajo demanda.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
       "tags": [
         "threads",
+        "inbox",
         "triage",
-        "review",
-        "diffs",
-        "wide-dock"
+        "calm",
+        "live-workspace"
       ],
       "packKind": "manifest",
-      "downloadUrl": "https://templates.kitecode.dev/v1/packs/threads-inbox.json",
-      "downloadSizeBytes": 4372,
-      "sha256": "946a20a664b8ae8530bf458b5d31a99f19ba3374562f66c801d969cc50f54579",
-      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/threads-inbox.webp",
+      "downloadUrl": "https://templates.kitecode.dev/v1/packs/threads.json",
+      "downloadSizeBytes": 4073,
+      "sha256": "51737530bec1614d9b3c218a0fb5319e39eb23dbdbcd30d0401185a371a0392e",
+      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/threads.webp",
       "previewImages": {
-        "default": "https://templates.kitecode.dev/v1/previews/layouts/threads-inbox.webp"
+        "default": "https://templates.kitecode.dev/v1/previews/layouts/threads.webp"
       },
-      "previewImageSha256": "51a7df3f6442aeec773a7d859c247db5bee4baf7fdadf357d98c7f863269ead1",
+      "previewImageSha256": "4013952903f3c2e52fcaa8ac92a25b06d07b8dc0554539b1beadbbb2b6b0bd74",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -1024,33 +800,166 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
         "stagePreset": "default",
         "stageArrangement": "single",
         "readingMeasure": "fluid",
-        "statusBar": "visible",
+        "statusBar": "hidden",
         "sidebarVariant": "full",
         "sidebarMode": "triage-inbox",
         "sideDockSplit": false,
-        "bottomDrawerVisibility": "peek-strip",
-        "dockRatioPct": 40,
+        "bottomDrawerVisibility": "closed",
+        "dockRatioPct": 42,
+        "topBand": "threads-header",
+        "bottomBand": "none",
+        "workspaceCompanion": "none",
+        "frameWorkspace": true,
         "recommendedMods": [
           "approvals-triage",
           "git-worktree-pulse"
         ],
-        "accent": "#5c8fff",
+        "accent": "#60a5fa",
         "surface": "#0b0d12",
         "ink": "#f3f4f6",
         "muted": "#141821",
         "palette": [
           "#0b0d12",
           "#141821",
-          "#5c8fff",
+          "#60a5fa",
           "#f3f4f6"
         ],
-        "badge": "Review"
+        "badge": "Inbox"
       },
       "swatches": [
         "#0b0d12",
         "#141821",
-        "#5c8fff",
         "#60a5fa",
+        "#93c5fd",
+        "#f3f4f6"
+      ]
+    },
+    {
+      "id": "workbench",
+      "name": "Code Workbench",
+      "version": "3.0.0",
+      "description": "Entorno IDE limpio: explorador de archivos a la izquierda, visor interactivo de código y diffs arriba, tu agente o terminal vivo debajo y barra IDE.",
+      "author": "Kite Code",
+      "minKiteVersion": "0.1.0",
+      "tags": [
+        "workbench",
+        "ide",
+        "files-first",
+        "code",
+        "live-workspace"
+      ],
+      "packKind": "manifest",
+      "downloadUrl": "https://templates.kitecode.dev/v1/packs/workbench.json",
+      "downloadSizeBytes": 4353,
+      "sha256": "a0e469630acb58adde343dfaef09e960f81a24464ca80bad061c35052edfa223",
+      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/workbench.webp",
+      "previewImages": {
+        "default": "https://templates.kitecode.dev/v1/previews/layouts/workbench.webp",
+        "code": "https://templates.kitecode.dev/v1/previews/layouts/workbench--code.webp"
+      },
+      "previewImageSha256": "db233fc43f651e88dd63e9eae4f2e82ccf6075ae62f21f98f02e52826cf70024",
+      "wireframe": {
+        "sidebarPosition": "left",
+        "dockPosition": "right",
+        "surfaceStyle": "flush-ide",
+        "stagePreset": "default",
+        "stageArrangement": "single",
+        "readingMeasure": "fluid",
+        "statusBar": "hidden",
+        "sidebarVariant": "full",
+        "sidebarMode": "files-first",
+        "sideDockSplit": false,
+        "bottomDrawerVisibility": "closed",
+        "topBand": "none",
+        "bottomBand": "ide-status-strip",
+        "workspaceCompanion": "code-editor-top",
+        "frameWorkspace": false,
+        "recommendedMods": [
+          "scripts-runner",
+          "git-timeline",
+          "local-ports-watcher"
+        ],
+        "accent": "#2dd4bf",
+        "surface": "#0b1416",
+        "ink": "#e6f4f1",
+        "muted": "#132226",
+        "palette": [
+          "#0b1416",
+          "#132226",
+          "#2dd4bf",
+          "#e6f4f1"
+        ],
+        "badge": "IDE",
+        "dockRatioPct": 32
+      },
+      "swatches": [
+        "#0b1416",
+        "#132226",
+        "#2dd4bf",
+        "#5eead4",
+        "#e6f4f1"
+      ]
+    },
+    {
+      "id": "zen",
+      "name": "Zen Focus",
+      "version": "3.0.0",
+      "description": "Un solo agente a la vez, centrado y sin distracciones: barra mínima superior con salto rápido a bloqueados y tira inferior de puntos para cambiar de hilo.",
+      "author": "Kite Code",
+      "minKiteVersion": "0.1.0",
+      "tags": [
+        "zen",
+        "focus",
+        "minimal",
+        "single-agent",
+        "live-workspace"
+      ],
+      "packKind": "manifest",
+      "downloadUrl": "https://templates.kitecode.dev/v1/packs/zen.json",
+      "downloadSizeBytes": 3895,
+      "sha256": "cbe55d7fa03b545345519de0449966f29667d1ac8b8b57206665c17d1469a7fb",
+      "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/zen.webp",
+      "previewImages": {
+        "default": "https://templates.kitecode.dev/v1/previews/layouts/zen.webp"
+      },
+      "previewImageSha256": "ff50862a2b027d6c2d38591776c9f3db88cd6c7ffe427ce95edbacbec2da73e3",
+      "wireframe": {
+        "sidebarPosition": "left",
+        "dockPosition": "right",
+        "surfaceStyle": "editorial-minimal",
+        "stagePreset": "default",
+        "stageArrangement": "single",
+        "readingMeasure": "focused",
+        "statusBar": "hidden",
+        "sidebarVariant": "compact-rail",
+        "sidebarMode": "hidden",
+        "sideDockSplit": false,
+        "bottomDrawerVisibility": "closed",
+        "topBand": "zen-bar",
+        "bottomBand": "zen-dots",
+        "workspaceCompanion": "none",
+        "frameWorkspace": true,
+        "recommendedMods": [
+          "focus-timer",
+          "context-cost-meter"
+        ],
+        "accent": "#a78bfa",
+        "surface": "#0e1018",
+        "ink": "#f3f4f6",
+        "muted": "#171a26",
+        "palette": [
+          "#0e1018",
+          "#171a26",
+          "#a78bfa",
+          "#f3f4f6"
+        ],
+        "badge": "Zen"
+      },
+      "swatches": [
+        "#0e1018",
+        "#171a26",
+        "#a78bfa",
+        "#c4b5fd",
         "#f3f4f6"
       ]
     }

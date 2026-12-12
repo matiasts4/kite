@@ -606,4 +606,137 @@ describe('TerminalCanvasSurface', () => {
       vi.useRealTimers();
     }
   });
+
+  it('observes ancestor aria-hidden added after mount and recovers live presentation on return', async () => {
+    (invokeCommand as any).mockResolvedValue({ kind: 'unchanged', seq: 0 });
+
+    const { rerender } = render(
+      <div data-testid="late-aria-wrapper">
+        <TerminalCanvasSurface sessionId="late-aria-1" />
+      </div>
+    );
+
+    await waitFor(() => {
+      expect(invokeCommand).toHaveBeenCalledWith('set_terminal_presentation', {
+        sessionId: 'late-aria-1',
+        live: true,
+      });
+    });
+
+    vi.mocked(invokeCommand).mockClear();
+
+    // Attribute did not exist at mount time (matches RightDock <aside aria-hidden={isClosing || undefined}> and keep-alive slots).
+    rerender(
+      <div data-testid="late-aria-wrapper" aria-hidden="true">
+        <TerminalCanvasSurface sessionId="late-aria-1" />
+      </div>
+    );
+
+    await waitFor(() => {
+      expect(invokeCommand).toHaveBeenCalledWith('set_terminal_presentation', {
+        sessionId: 'late-aria-1',
+        live: false,
+      });
+    });
+
+    vi.mocked(invokeCommand).mockClear();
+
+    rerender(
+      <div data-testid="late-aria-wrapper">
+        <TerminalCanvasSurface sessionId="late-aria-1" />
+      </div>
+    );
+
+    await waitFor(() => {
+      expect(invokeCommand).toHaveBeenCalledWith('set_terminal_presentation', {
+        sessionId: 'late-aria-1',
+        live: true,
+      });
+      expect(invokeCommand).toHaveBeenCalledWith('replenish_terminal_credit', {
+        sessionId: 'late-aria-1',
+        amount: 1,
+      });
+    });
+  });
+
+  it('replenishes binary credit when unmounting mid-flight and passes sessionId on JSON fallback credit', async () => {
+    let resolveBin!: (value: Uint8Array) => void;
+    const binPromise = new Promise<Uint8Array>((resolve) => {
+      resolveBin = resolve;
+    });
+
+    (invokeCommand as any).mockImplementation((cmd: string) => {
+      if (cmd === 'poll_terminal_snapshot_bin') return binPromise;
+      return Promise.resolve(null);
+    });
+
+    const { unmount } = render(<TerminalCanvasSurface sessionId="unmount-credit-1" />);
+    await waitFor(() => {
+      expect(invokeCommand).toHaveBeenCalledWith('poll_terminal_snapshot_bin', {
+        sessionId: 'unmount-credit-1',
+        sinceSeq: 0,
+      });
+    });
+
+    unmount();
+
+    const fullHeader = new Uint8Array(32);
+    fullHeader[0] = 1;
+    fullHeader[17] = 0x01;
+    await act(async () => {
+      resolveBin(fullHeader);
+      await Promise.resolve();
+    });
+
+    expect(invokeCommand).toHaveBeenCalledWith('replenish_terminal_credit', {
+      sessionId: 'unmount-credit-1',
+      amount: 1,
+    });
+
+    // JSON fallback must also include sessionId in replenish_terminal_credit.
+    vi.mocked(invokeCommand).mockClear();
+    (invokeCommand as any).mockImplementation((cmd: string) => {
+      if (cmd === 'poll_terminal_snapshot_bin') return Promise.resolve(null);
+      if (cmd === 'poll_terminal_snapshot') {
+        return Promise.resolve({
+          kind: 'snapshot',
+          snapshot: {
+            seq: 1,
+            cols: 80,
+            rows: 24,
+            alternateScreen: false,
+            cursor: { visible: true, col: 0, row: 0, shape: 'bar' },
+            dirtyRows: [],
+            full: true,
+          },
+        });
+      }
+      return Promise.resolve(null);
+    });
+
+    render(<TerminalCanvasSurface sessionId="json-credit-1" />);
+    await waitFor(() => {
+      expect(invokeCommand).toHaveBeenCalledWith('replenish_terminal_credit', {
+        sessionId: 'json-credit-1',
+        amount: 1,
+      });
+    });
+  });
+
+  it('does not steal focus on mount when isFocused is false', () => {
+    (invokeCommand as any).mockResolvedValue({ kind: 'unchanged', seq: 0 });
+    const { container } = render(
+      <div>
+        <input data-testid="other-focus-input" />
+        <TerminalCanvasSurface sessionId="bg-focus-1" isFocused={false} />
+      </div>
+    );
+    const other = container.querySelector('[data-testid="other-focus-input"]') as HTMLInputElement;
+    other.focus();
+    expect(document.activeElement).toBe(other);
+
+    // Remounting a hidden terminal with a new sessionId must not steal focus.
+    render(<TerminalCanvasSurface sessionId="bg-focus-2" isFocused={false} />);
+    expect(document.activeElement).toBe(other);
+  });
 });

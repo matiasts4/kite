@@ -816,6 +816,11 @@ fn is_rejected_llm_placeholder(title: &str) -> bool {
         return true;
     }
     let normalized = title.trim().to_lowercase();
+    if (normalized.starts_with('{') || normalized.starts_with('['))
+        && (normalized.contains("\":") || normalized.contains(':'))
+    {
+        return true;
+    }
     matches!(
         normalized.as_str(),
         "untitled"
@@ -833,6 +838,7 @@ fn is_rejected_llm_placeholder(title: &str) -> bool {
             | "null"
             | "title"
             | "keep"
+            | "json"
     )
 }
 
@@ -2173,6 +2179,7 @@ pub(crate) fn is_background_title_excluded_thread(thread: &Value) -> bool {
     }
     [
         "routineId",
+        "campaignId",
         "parentThreadId",
         "swarmParentThreadId",
         "swarmId",
@@ -2426,7 +2433,7 @@ pub(crate) fn classify_title_job(thread: &Value) -> Option<TitleJob> {
         .get("titleOrigin")
         .and_then(Value::as_str)
         .unwrap_or("");
-    if matches!(origin, "user" | "routine") {
+    if matches!(origin, "user" | "routine" | "campaign") {
         return None;
     }
 
@@ -3853,5 +3860,33 @@ mod tests {
         });
         assert_eq!(classify_title_job(&routine_thread), None);
         assert!(is_background_title_excluded_thread(&routine_thread));
+
+        assert_eq!(sanitize_llm_title("json"), None);
+        assert_eq!(
+            sanitize_llm_title("{\"verdict\":\"APPROVE\",\"confidence\":0.98}"),
+            None
+        );
+        let mut campaign_thread = json!({
+            "id": "t-campaign-test",
+            "campaignId": "camp-1234",
+            "campaignStage": "blind_debate",
+            "title": "Blind Judge (skeptic_blast_radius): Validate SHA-256",
+            "titleOrigin": "campaign",
+            "items": [
+                chat_item("u1", "user", "Reply ONLY with valid JSON", false),
+                chat_item("a1", "assistant", "{\"verdict\":\"APPROVE\"}", false)
+            ]
+        });
+        assert_eq!(classify_title_job(&campaign_thread), None);
+        assert!(is_background_title_excluded_thread(&campaign_thread));
+        assert!(!crate::chat::threads::apply_derived_title_if_needed(
+            &mut campaign_thread,
+            "generated",
+            true
+        ));
+        assert_eq!(
+            campaign_thread["title"],
+            json!("Blind Judge (skeptic_blast_radius): Validate SHA-256")
+        );
     }
 }

@@ -408,18 +408,6 @@ pub fn sanitize_options(options: &[Value]) -> Vec<Value> {
     out
 }
 
-pub fn extract_effort_from_provider_options(options: &[Value]) -> Option<String> {
-    sanitize_options(options).into_iter().find_map(|opt| {
-        if opt.get("id").and_then(Value::as_str) == Some("effort") {
-            opt.get("value")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        } else {
-            None
-        }
-    })
-}
-
 pub fn validate_provider_connection_with_status(
     canon: &str,
     binary_present: bool,

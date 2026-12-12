@@ -19,6 +19,34 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.127',
+    tag: 'v0.1.127',
+    date: 'Dec 12, 2026',
+    title: 'Unified Autonomy Resolver, Per-Workspace Auto-Commit Opt-In & Git Steward S1',
+    items: [
+      {
+        kind: 'added',
+        description: 'Unified effective-autonomy resolver (autonomy.rs) enforcing strict priority ordering across chat pipeline, agent tool policies, subagent inheritance, agent mind writes, and routine settlement, plus approval gate diagnostics counters.',
+      },
+      {
+        kind: 'added',
+        description: 'Per-workspace opt-in for automatic routine local commit and merge on non-protected feature branches (default OFF for every repository, configurable per workspace in Settings -> Subagents without hardcoding projects).',
+      },
+      {
+        kind: 'added',
+        description: 'Hard Git Steward S1 safety guards in code (git.rs) enforcing protected branch blocking (main/master), fail-closed non-human origin/actor checks, pre-staging hygiene and clean-room sanitizer pre-flight, and agent force/destructive push blocking.',
+      },
+      {
+        kind: 'added',
+        description: '"Why did it ask?" deciding-layer reason strip and explicit provider clamp notice badge on ChatApprovalCard and approval work items with full EN/ES parity and WCAG AA contrast.',
+      },
+      {
+        kind: 'fixed',
+        description: 'Aligned fullAccess prompt compilation with runtime tool policy enforcement, fixed stale inherited thread modes and 3-hop subagent mode inheritance, enforced ESTOP on auto-applied low-risk memory writes with undo audit, and bumped AGENT_CONTRACT_VERSION to 6 with autonomy_mode_contradiction Doctor checks.',
+      },
+    ],
+  },
+  {
     version: '0.1.126',
     tag: 'v0.1.126',
     date: 'Dec 12, 2026',

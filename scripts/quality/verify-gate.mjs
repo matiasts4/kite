@@ -156,10 +156,10 @@ export function planGateExecution(config, changedFiles, options = {}) {
   const changedSrcFiles = normalizedFiles.filter(
     (f) => f.startsWith('src/') && /\.(ts|tsx|js|jsx|css)$/i.test(f),
   );
+  // `--spec` scopes E2E specs (Tier 2 scoped visual) and must NOT disable `vitest related --run`.
   const canUseVitestRelated =
     !options.all &&
     profileName !== 'full' &&
-    explicitSpecs.length === 0 &&
     changedSrcFiles.length > 0 &&
     changedSrcFiles.join(' ').length <= 6000;
   const vitestRelatedFiles = canUseVitestRelated ? changedSrcFiles : [];
@@ -611,6 +611,34 @@ function buildDesignCommand(opts) {
   return parts.join(' ');
 }
 
+function resolveSanitizerScriptPath(repoRoot) {
+  const localPath = path.join(repoRoot, '.kite', 'sanitizer', 'audit-references.mjs');
+  if (fs.existsSync(localPath)) return localPath;
+  // Linked git worktrees store `.git` as a pointer file (`gitdir: <main>/.git/worktrees/<name>`).
+  try {
+    const dotGit = path.join(repoRoot, '.git');
+    if (fs.existsSync(dotGit) && fs.statSync(dotGit).isFile()) {
+      const raw = fs.readFileSync(dotGit, 'utf8').trim();
+      const match = raw.match(/^gitdir:\s*(.+)$/i);
+      if (match && match[1]) {
+        const gitDir = path.resolve(repoRoot, match[1].trim());
+        const commondirFile = path.join(gitDir, 'commondir');
+        const commonDir = fs.existsSync(commondirFile)
+          ? path.resolve(gitDir, fs.readFileSync(commondirFile, 'utf8').trim())
+          : gitDir;
+        if (path.basename(commonDir) === '.git') {
+          const mainRoot = path.dirname(commonDir);
+          const sharedPath = path.join(mainRoot, '.kite', 'sanitizer', 'audit-references.mjs');
+          if (fs.existsSync(sharedPath)) return sharedPath;
+        }
+      }
+    }
+  } catch {
+    // Best-effort worktree fallback
+  }
+  return null;
+}
+
 function buildAgentContractsCommand(opts) {
   const parts = ['node', 'scripts/quality/verify-agent-contracts.mjs', '--diff'];
   if (opts.files.length > 0) parts.push('--files', opts.files.join(','));
@@ -657,11 +685,17 @@ function runCli() {
         });
       }
     } else if (stageId === 'sanitizer') {
-      const sanitizerPath = path.join(REPO_ROOT, '.kite', 'sanitizer', 'audit-references.mjs');
+      const sanitizerPath = resolveSanitizerScriptPath(REPO_ROOT);
+      const localSanitizer = path.join(REPO_ROOT, '.kite', 'sanitizer', 'audit-references.mjs');
+      const sanitizerCmd = sanitizerPath
+        ? (sanitizerPath === localSanitizer
+            ? config.gate.sanitizerCommand
+            : `node "${sanitizerPath}" --check`)
+        : null;
       stageCommands.push({
         id: 'sanitizer',
-        command: fs.existsSync(sanitizerPath) ? config.gate.sanitizerCommand : null,
-        skipReason: fs.existsSync(sanitizerPath) ? null : 'Local .kite/sanitizer not present in this environment',
+        command: sanitizerCmd,
+        skipReason: sanitizerCmd ? null : 'Local .kite/sanitizer not present in this environment',
       });
     } else if (stageId === 'quality-tests') {
       if (plan.shouldRunQualityTests) {

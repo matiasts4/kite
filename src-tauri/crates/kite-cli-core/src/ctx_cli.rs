@@ -2,7 +2,6 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use kite_ctx::{
     analyze_local_transcripts, analyze_transcript_files, apply_agent_setup, audit_host_prompts,
@@ -344,7 +343,39 @@ fn cmd_exec(args: &[String]) -> i32 {
         }
     }
 
-    let output = match spawn_child_command(program, &command_args[1..]) {
+    let joined_cmd = command_args.join(" ");
+    let heavy_lock = kite_ctx::acquire_workspace_heavy_check_lock(
+        &cwd,
+        &joined_cmd,
+        std::time::Duration::from_secs(180),
+    );
+    if let Some(ref guard) = heavy_lock {
+        if guard.waited_ms() >= 2_000 {
+            eprintln!(
+                "[kite-ctx exec] waited {:.1}s for workspace heavy-check lock",
+                guard.waited_ms() as f64 / 1000.0
+            );
+            let _ = std::io::stderr().flush();
+        }
+    }
+
+    let prev_lock_env = std::env::var_os("KITE_CTX_HEAVY_LOCK_PATH");
+    if let Some(lock_path) = heavy_lock.as_ref().and_then(|g| g.lock_path()) {
+        std::env::set_var("KITE_CTX_HEAVY_LOCK_PATH", lock_path);
+    }
+
+    let output = spawn_child_command_with_heartbeat(program, &command_args[1..], &cwd);
+
+    if heavy_lock.as_ref().and_then(|g| g.lock_path()).is_some() {
+        if let Some(prev) = prev_lock_env {
+            std::env::set_var("KITE_CTX_HEAVY_LOCK_PATH", prev);
+        } else {
+            std::env::remove_var("KITE_CTX_HEAVY_LOCK_PATH");
+        }
+    }
+    drop(heavy_lock);
+
+    let output = match output {
         Ok(out) => out,
         Err(err) => {
             eprintln!("Failed to run `{program}`: {err}");
@@ -352,7 +383,7 @@ fn cmd_exec(args: &[String]) -> i32 {
         }
     };
 
-    let exit_code = output.status.code().unwrap_or(1);
+    let exit_code = output.code;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
 
@@ -399,35 +430,96 @@ fn cmd_exec(args: &[String]) -> i32 {
     exit_code
 }
 
-#[cfg(windows)]
-fn ctx_exec_creation_flags() -> u32 {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    CREATE_NO_WINDOW
+struct ExecChildOutput {
+    code: i32,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
 }
 
-fn configure_hidden_window(_cmd: &mut Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        _cmd.creation_flags(ctx_exec_creation_flags());
-    }
-}
+const EXEC_HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(25);
 
-fn spawn_child_command(
+fn spawn_hidden_streaming_child(
     program: &str,
     rest: &[String],
-) -> std::io::Result<std::process::Output> {
-    let mut primary = Command::new(program);
-    configure_hidden_window(&mut primary);
-    match primary.args(rest).output() {
-        Ok(out) => Ok(out),
+    cwd: &Path,
+) -> std::io::Result<kite_exec::HiddenChild> {
+    let arg_refs: Vec<&str> = rest.iter().map(String::as_str).collect();
+    match kite_exec::spawn_streaming(Path::new(program), &arg_refs, Some(cwd)) {
+        Ok(child) => Ok(child),
         Err(err) if cfg!(windows) && err.kind() == std::io::ErrorKind::NotFound => {
-            let mut fallback = Command::new("cmd");
-            configure_hidden_window(&mut fallback);
-            fallback.arg("/C").arg(program).args(rest).output()
+            let mut cmd_args: Vec<&str> = Vec::with_capacity(rest.len() + 2);
+            cmd_args.push("/C");
+            cmd_args.push(program);
+            cmd_args.extend(rest.iter().map(String::as_str));
+            kite_exec::spawn_streaming(Path::new("cmd"), &cmd_args, Some(cwd))
         }
         Err(err) => Err(err),
     }
+}
+
+/// Runs a child command inside a `kite-exec` Windows Job Object (`KILL_ON_JOB_CLOSE`) so
+/// canceling `kite ctx exec` terminates the entire `cargo.exe`/`rustc.exe`/`node.exe` process
+/// tree with zero orphan lock holders, while emitting periodic stderr heartbeats during long
+/// silent compiles so agents never mistake live builds for hangs.
+fn spawn_child_command_with_heartbeat(
+    program: &str,
+    rest: &[String],
+    cwd: &Path,
+) -> std::io::Result<ExecChildOutput> {
+    let mut child = spawn_hidden_streaming_child(program, rest, cwd)?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    // Drop stdin immediately so child commands never block waiting for EOF on stdin.
+    drop(child.stdin.take());
+
+    let started = std::time::Instant::now();
+    let label = if let Some(first_arg) = rest.first() {
+        format!("{program} {first_arg}")
+    } else {
+        program.to_string()
+    };
+
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let (stdout_res, stderr_res, wait_res) = std::thread::scope(|s| {
+        let out_handle = s.spawn(move || -> Vec<u8> {
+            let mut buf = Vec::new();
+            if let Some(mut reader) = stdout_pipe {
+                let _ = reader.read_to_end(&mut buf);
+            }
+            buf
+        });
+        let err_handle = s.spawn(move || -> Vec<u8> {
+            let mut buf = Vec::new();
+            if let Some(mut reader) = stderr_pipe {
+                let _ = reader.read_to_end(&mut buf);
+            }
+            buf
+        });
+        let hb_label = label.clone();
+        let hb_handle = s.spawn(move || {
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                done_rx.recv_timeout(EXEC_HEARTBEAT_INTERVAL)
+            {
+                let secs = started.elapsed().as_secs();
+                eprintln!("[kite-ctx exec] still running ({hb_label}, {secs}s)...");
+                let _ = std::io::stderr().flush();
+            }
+        });
+
+        let wait_res = child.wait();
+        let _ = done_tx.send(());
+        let _ = hb_handle.join();
+        let stdout = out_handle.join().unwrap_or_default();
+        let stderr = err_handle.join().unwrap_or_default();
+        (stdout, stderr, wait_res)
+    });
+
+    let code = wait_res.unwrap_or(1);
+    Ok(ExecChildOutput {
+        code,
+        stdout: stdout_res,
+        stderr: stderr_res,
+    })
 }
 
 fn parse_content_kind(raw: &str) -> Result<ContentKind, String> {
@@ -3705,19 +3797,15 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn ctx_exec_spawn_uses_create_no_window_without_detached_process() {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        let flags = ctx_exec_creation_flags();
-        assert_ne!(flags & CREATE_NO_WINDOW, 0);
-        assert_eq!(flags & DETACHED_PROCESS, 0);
-
-        let out = spawn_child_command(
+    fn ctx_exec_spawn_uses_hidden_job_object_without_console_popup() {
+        let dir = TestDir::new("ctx_exec_hidden_spawn");
+        let out = spawn_child_command_with_heartbeat(
             "cmd",
             &["/C".to_string(), "echo ctx-hidden-ok".to_string()],
+            dir.path(),
         )
         .expect("ctx exec child should run");
-        assert!(out.status.success());
+        assert_eq!(out.code, 0);
         assert!(String::from_utf8_lossy(&out.stdout).contains("ctx-hidden-ok"));
     }
 
@@ -3965,5 +4053,22 @@ mod tests {
         } else {
             std::env::remove_var(kite_ctx::ENV_DB_PATH);
         }
+    }
+
+    #[test]
+    fn spawn_child_command_with_heartbeat_captures_stdout_via_job_object_exec() {
+        let dir = TestDir::new("ctx_exec_job_heartbeat");
+        #[cfg(windows)]
+        let (prog, args) = (
+            "cmd",
+            vec!["/C".to_string(), "echo".to_string(), "kite-job-ok".to_string()],
+        );
+        #[cfg(not(windows))]
+        let (prog, args) = ("echo", vec!["kite-job-ok".to_string()]);
+
+        let out = spawn_child_command_with_heartbeat(prog, &args, dir.path()).unwrap();
+        assert_eq!(out.code, 0);
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("kite-job-ok"), "unexpected stdout: {text:?}");
     }
 }

@@ -2680,9 +2680,21 @@ async fn handle_config_sync(method: &str, params: Value) -> Result<Value, RpcErr
                 .get("dryRun")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let resolutions: std::collections::HashMap<
+                String,
+                crate::remote::config_sync::ConflictResolution,
+            > = match params.get("resolutions") {
+                None | Some(Value::Null) => std::collections::HashMap::new(),
+                Some(raw) => serde_json::from_value(raw.clone()).map_err(|e| {
+                    RpcError::invalid_params(format!("Invalid conflict resolutions map: {e}"))
+                })?,
+            };
             let result = blocking(move || {
-                crate::remote::config_sync::apply_portable_config_snapshot(
-                    &snapshot, &mode_norm, dry_run,
+                crate::remote::config_sync::apply_portable_config_snapshot_with_resolutions(
+                    &snapshot,
+                    &mode_norm,
+                    dry_run,
+                    &resolutions,
                 )
             })
             .await?

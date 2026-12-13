@@ -23,7 +23,8 @@ use crate::subagent_settings::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub const PORTABLE_CONFIG_SCHEMA_VERSION: u32 = 1;
@@ -37,22 +38,98 @@ pub struct ConfigSyncCounts {
     pub playbooks_updated: usize,
     pub campaigns_added: usize,
     pub campaigns_updated: usize,
+    #[serde(default)]
+    pub routines_added: usize,
+    #[serde(default)]
+    pub routines_updated: usize,
+    #[serde(default)]
+    pub skills_added: usize,
+    #[serde(default)]
+    pub skills_updated: usize,
+    #[serde(default)]
+    pub rules_added: usize,
+    #[serde(default)]
+    pub rules_updated: usize,
+    #[serde(default)]
+    pub mcp_servers_added: usize,
+    #[serde(default)]
+    pub mcp_servers_updated: usize,
     pub preferences_updated: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigSyncDriftItem {
+    pub key: String,
+    pub category: String,
+    pub id: String,
+    pub label: String,
+    pub status: String,
+    pub local_checksum: Option<String>,
+    pub remote_checksum: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigSyncConflict {
+    pub key: String,
+    pub category: String,
+    pub id: String,
+    pub label: String,
+    pub local_checksum: String,
+    pub remote_checksum: String,
+    pub local_version: Value,
+    pub remote_version: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigSyncDriftSummary {
+    pub total_differs: usize,
+    pub summary_text: String,
+    pub category_summary_text: String,
+    #[serde(default)]
+    pub by_category: HashMap<String, usize>,
+    #[serde(default)]
+    pub items: Vec<ConfigSyncDriftItem>,
+    #[serde(default)]
+    pub conflicts: Vec<ConfigSyncConflict>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictResolution {
+    KeepLocal,
+    UseRemote,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PortableConfigSnapshot {
     pub schema_version: u32,
     pub exported_at_unix_ms: u64,
     pub source_host_name: String,
+    #[serde(default)]
     pub agents: Vec<Value>,
+    #[serde(default)]
     pub playbooks: Vec<Value>,
+    #[serde(default)]
     pub campaigns: Vec<Value>,
+    #[serde(default)]
+    pub routines: Vec<Value>,
+    #[serde(default)]
+    pub skills: Vec<Value>,
+    #[serde(default)]
+    pub rules: Vec<Value>,
+    #[serde(default)]
+    pub mcp_servers: Vec<Value>,
+    #[serde(default)]
+    pub item_checksums: HashMap<String, String>,
+    #[serde(default)]
     pub preferences: Value,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigSyncApplyResult {
     pub applied: bool,
@@ -60,6 +137,12 @@ pub struct ConfigSyncApplyResult {
     pub counts: ConfigSyncCounts,
     pub skipped_sensitive_count: usize,
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub drift: ConfigSyncDriftSummary,
+    #[serde(default)]
+    pub conflicts: Vec<ConfigSyncConflict>,
+    #[serde(default)]
+    pub conflicts_skipped: usize,
 }
 
 const SENSITIVE_KEY_EXACT: &[&str] = &[
@@ -91,6 +174,25 @@ const SENSITIVE_KEY_EXACT: &[&str] = &[
     "client_secret",
     "apisecret",
     "api_secret",
+    "authorization",
+    "proxy_authorization",
+    "x_api_key",
+    "bearer",
+    "cookie",
+    "set_cookie",
+    "ssh_key",
+    "gpg_key",
+    "signing_key",
+    "encryption_key",
+    "master_key",
+    "personal_access_token",
+    "bot_token",
+    "webhook_secret",
+    "service_account",
+    "connection_string",
+    "dsn",
+    "database_url",
+    "redis_url",
 ];
 
 const LOCAL_PATH_KEYS: &[&str] = &[
@@ -324,6 +426,102 @@ fn redact_inline_key_value_tokens(raw: &str) -> String {
     out
 }
 
+fn is_sensitive_env_or_header_key(key: &str) -> bool {
+    if is_sensitive_or_local_key(key) {
+        return true;
+    }
+    let normalized = key.trim().to_ascii_lowercase().replace('-', "_");
+    normalized.ends_with("_key")
+        || normalized.ends_with("_auth")
+        || normalized.ends_with("_jwt")
+        || normalized.ends_with("_cookie")
+        || normalized.ends_with("_cert")
+        || normalized.ends_with("_pem")
+        || normalized.starts_with("aws_secret")
+        || normalized.starts_with("github_token")
+        || normalized.starts_with("openai_")
+        || normalized.starts_with("anthropic_")
+        || normalized.starts_with("gemini_")
+        || normalized.starts_with("google_api")
+        || normalized.starts_with("stripe_")
+        || normalized.starts_with("slack_")
+}
+
+fn redact_known_secret_prefixes(raw: &str) -> String {
+    const PREFIXES: &[&str] = &[
+        "github_pat_",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "xoxb-",
+        "xoxp-",
+        "xoxa-",
+        "AIza",
+        "AKIA",
+        "ASIA",
+        "sk-ant-",
+        "sk-proj-",
+        "sk-live-",
+        "sk-test-",
+    ];
+    let mut out = raw.to_string();
+    // Redact PEM blocks
+    if let Some(start) = out.find("-----BEGIN ") {
+        if let Some(end_rel) = out[start..].find("-----END ") {
+            let end_line = out[start + end_rel..]
+                .find('\n')
+                .map(|o| start + end_rel + o)
+                .unwrap_or(out.len());
+            out.replace_range(start..end_line, "[REDACTED_PEM]");
+        } else {
+            out.replace_range(start.., "[REDACTED_PEM]");
+        }
+    }
+    // Redact Bearer / Basic auth headers inline
+    for scheme in ["Bearer ", "bearer ", "Basic ", "basic "] {
+        while let Some(pos) = out.find(scheme) {
+            let val_start = pos + scheme.len();
+            if out[val_start..].starts_with("[REDACTED]") {
+                break;
+            }
+            let mut val_end = val_start;
+            for ch in out[val_start..].chars() {
+                if is_inline_value_stop_char(ch) {
+                    break;
+                }
+                val_end += ch.len_utf8();
+            }
+            if val_end > val_start {
+                out.replace_range(val_start..val_end, "[REDACTED]");
+            } else {
+                break;
+            }
+        }
+    }
+    // Redact well-known provider token prefixes
+    for prefix in PREFIXES {
+        let mut search_from = 0usize;
+        while let Some(rel) = out[search_from..].find(prefix) {
+            let pos = search_from + rel;
+            let mut end = pos + prefix.len();
+            for ch in out[end..].chars() {
+                if is_inline_value_stop_char(ch) {
+                    break;
+                }
+                end += ch.len_utf8();
+            }
+            if end > pos + prefix.len() {
+                out.replace_range(pos..end, "[REDACTED]");
+                search_from = pos + "[REDACTED]".len();
+            } else {
+                search_from = end;
+            }
+        }
+    }
+    out
+}
+
 fn scrub_inline_string(raw: &str, skipped_sensitive_count: &mut usize) -> Option<String> {
     if is_machine_local_path(raw) {
         *skipped_sensitive_count += 1;
@@ -332,10 +530,42 @@ fn scrub_inline_string(raw: &str, skipped_sensitive_count: &mut usize) -> Option
     let pass1 = strip_bundle_secrets_and_paths(raw);
     let pass2 = redact_unc_and_root_paths(&pass1);
     let pass3 = redact_inline_key_value_tokens(&pass2);
-    if pass3 != raw {
+    let pass4 = redact_known_secret_prefixes(&pass3);
+    if pass4 != raw {
         *skipped_sensitive_count += 1;
     }
-    Some(pass3)
+    Some(pass4)
+}
+
+/// Scrubs an MCP server definition, stripping sensitive env vars, auth headers, inline secrets,
+/// and machine-local paths while preserving portable transport/command/args/url fields.
+pub fn scrub_mcp_server_value(val: &Value, skipped_sensitive_count: &mut usize) -> Value {
+    let mut scrubbed = scrub_portable_value(val, skipped_sensitive_count);
+    if let Some(obj) = scrubbed.as_object_mut() {
+        for map_key in ["env", "headers"] {
+            if let Some(inner) = obj.get_mut(map_key).and_then(Value::as_object_mut) {
+                let to_remove: Vec<String> = inner
+                    .iter()
+                    .filter_map(|(k, v)| {
+                        let key_secret = is_sensitive_env_or_header_key(k);
+                        let val_redacted = v
+                            .as_str()
+                            .is_some_and(|s| s.contains("[REDACTED]"));
+                        if key_secret || val_redacted {
+                            Some(k.clone())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                for k in to_remove {
+                    inner.remove(&k);
+                    *skipped_sensitive_count += 1;
+                }
+            }
+        }
+    }
+    scrubbed
 }
 
 /// Recursively strips sensitive keys, credentials, and machine-local filesystem paths
@@ -457,9 +687,381 @@ fn export_agent_entry(agent: &AgentProfile, mind_root: &Path) -> Result<Value, S
     Ok(scrub_portable_value(&val, &mut ignored))
 }
 
+const VOLATILE_CHECKSUM_KEYS: &[&str] = &[
+    "updatedAtUnixMs",
+    "updated_at_unix_ms",
+    "createdAtUnixMs",
+    "created_at_unix_ms",
+    "lastRunAtUnixMs",
+    "last_run_at_unix_ms",
+    "nextRunAtUnixMs",
+    "next_run_at_unix_ms",
+    "exportedAtUnixMs",
+    "exported_at_unix_ms",
+    "activeRunId",
+    "active_run_id",
+    "lastError",
+    "last_error",
+    "lastStatus",
+    "last_status",
+];
+
+fn canonicalize_value_for_checksum(val: &Value) -> Value {
+    match val {
+        Value::Object(map) => {
+            let mut sorted: BTreeMap<String, Value> = BTreeMap::new();
+            for (k, v) in map {
+                if VOLATILE_CHECKSUM_KEYS.contains(&k.as_str()) {
+                    continue;
+                }
+                sorted.insert(k.clone(), canonicalize_value_for_checksum(v));
+            }
+            let mut out = Map::with_capacity(sorted.len());
+            for (k, v) in sorted {
+                out.insert(k, v);
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(canonicalize_value_for_checksum)
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// Computes a deterministic SHA-256 hex digest for a single portable config item after
+/// canonicalizing key order and ignoring volatile runtime/timestamp metadata.
+pub fn compute_item_checksum(value: &Value) -> String {
+    let canonical = canonicalize_value_for_checksum(value);
+    let serialized = serde_json::to_string(&canonical).unwrap_or_default();
+    let mut hasher = Sha256::new();
+    hasher.update(serialized.as_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+fn extract_portable_item_id(category: &str, item: &Value) -> Option<String> {
+    let obj = item.as_object()?;
+    let keys: &[&str] = match category {
+        "skill" => &["id", "slug", "name"],
+        "rule" => &["id", "slug", "name"],
+        "mcp" => &["id", "name"],
+        _ => &["id", "name"],
+    };
+    opt_non_empty_str(obj, keys)
+}
+
+fn extract_portable_item_label(item: &Value, fallback_id: &str) -> String {
+    item.as_object()
+        .and_then(|obj| opt_non_empty_str(obj, &["name", "title", "slug", "id"]))
+        .unwrap_or_else(|| fallback_id.to_string())
+}
+
+fn scrub_category_item(category: &str, item: &Value, skipped: &mut usize) -> Value {
+    if category == "mcp" {
+        scrub_mcp_server_value(item, skipped)
+    } else {
+        scrub_portable_value(item, skipped)
+    }
+}
+
+fn snapshot_category_slices<'a>(
+    snapshot: &'a PortableConfigSnapshot,
+) -> [(&'static str, &'static str, &'static str, &'a [Value]); 7] {
+    [
+        ("agent", "agents", "agent", &snapshot.agents),
+        ("routine", "routines", "routine", &snapshot.routines),
+        ("skill", "skills", "skill", &snapshot.skills),
+        ("rule", "rules", "rule", &snapshot.rules),
+        ("mcp", "mcpServers", "MCP server", &snapshot.mcp_servers),
+        ("playbook", "playbooks", "playbook", &snapshot.playbooks),
+        ("campaign", "campaigns", "campaign", &snapshot.campaigns),
+    ]
+}
+
+/// Computes canonical per-item content checksums (`"<category>:<id>" -> sha256`) across all
+/// portable categories in a snapshot after scrubbing secrets and local paths.
+pub fn compute_snapshot_checksums(snapshot: &PortableConfigSnapshot) -> HashMap<String, String> {
+    let mut checksums = HashMap::new();
+    let mut ignored = 0usize;
+    for (category, _, _, items) in snapshot_category_slices(snapshot) {
+        for item in items {
+            let scrubbed = scrub_category_item(category, item, &mut ignored);
+            if let Some(id) = extract_portable_item_id(category, &scrubbed) {
+                let key = format!("{category}:{id}");
+                checksums.insert(key, compute_item_checksum(&scrubbed));
+            }
+        }
+    }
+    checksums
+}
+
+fn format_items_differ_summary(total: usize) -> String {
+    if total == 1 {
+        "1 item differs".to_string()
+    } else {
+        format!("{total} items differ")
+    }
+}
+
+fn format_category_drift_summary(by_category: &HashMap<String, usize>) -> String {
+    let ordered: [(&str, &str, &str); 7] = [
+        ("agents", "agent", "agents"),
+        ("routines", "routine", "routines"),
+        ("skills", "skill", "skills"),
+        ("rules", "rule", "rules"),
+        ("mcpServers", "MCP server", "MCP servers"),
+        ("playbooks", "playbook", "playbooks"),
+        ("campaigns", "campaign", "campaigns"),
+    ];
+    let mut parts = Vec::new();
+    let mut total = 0usize;
+    for (plural_key, singular, plural) in ordered {
+        let count = by_category.get(plural_key).copied().unwrap_or(0);
+        if count > 0 {
+            total += count;
+            if count == 1 {
+                parts.push(format!("1 {singular}"));
+            } else {
+                parts.push(format!("{count} {plural}"));
+            }
+        }
+    }
+    if total == 0 {
+        return "In sync".to_string();
+    }
+    if parts.len() == 1 && total == 1 {
+        format!("{} differs", parts[0])
+    } else {
+        format!("{} differ", parts.join(", "))
+    }
+}
+
+/// Compares a local and remote `PortableConfigSnapshot` using per-item scrubbed content
+/// checksums across agents, routines, skills, rules, MCP servers, playbooks, and campaigns.
+///
+/// When both sides define the same item with differing checksums:
+/// - If `baseline_checksums` proves only one side diverged, the item is marked `"modified"`.
+/// - Otherwise (both sides diverged or no shared baseline is available), the item is marked
+///   `"conflict"` and both scrubbed versions are surfaced in `conflicts` for an explicit choice.
+pub fn compute_config_drift(
+    local: &PortableConfigSnapshot,
+    remote: &PortableConfigSnapshot,
+    baseline_checksums: Option<&HashMap<String, String>>,
+) -> ConfigSyncDriftSummary {
+    let mut by_category: HashMap<String, usize> = HashMap::new();
+    let mut items: Vec<ConfigSyncDriftItem> = Vec::new();
+    let mut conflicts: Vec<ConfigSyncConflict> = Vec::new();
+    let mut ignored = 0usize;
+
+    let local_cats = snapshot_category_slices(local);
+    let remote_cats = snapshot_category_slices(remote);
+
+    for ((category, plural_key, _, local_slice), (_, _, _, remote_slice)) in
+        local_cats.into_iter().zip(remote_cats.into_iter())
+    {
+        let mut local_map: BTreeMap<String, (Value, String, String)> = BTreeMap::new();
+        for item in local_slice {
+            let scrubbed = scrub_category_item(category, item, &mut ignored);
+            if let Some(id) = extract_portable_item_id(category, &scrubbed) {
+                let label = extract_portable_item_label(&scrubbed, &id);
+                let cs = compute_item_checksum(&scrubbed);
+                local_map.insert(id, (scrubbed, label, cs));
+            }
+        }
+
+        let mut remote_map: BTreeMap<String, (Value, String, String)> = BTreeMap::new();
+        for item in remote_slice {
+            let scrubbed = scrub_category_item(category, item, &mut ignored);
+            if let Some(id) = extract_portable_item_id(category, &scrubbed) {
+                let label = extract_portable_item_label(&scrubbed, &id);
+                let cs = compute_item_checksum(&scrubbed);
+                remote_map.insert(id, (scrubbed, label, cs));
+            }
+        }
+
+        let mut all_ids: Vec<String> = local_map
+            .keys()
+            .chain(remote_map.keys())
+            .cloned()
+            .collect();
+        all_ids.sort();
+        all_ids.dedup();
+
+        let mut cat_diff = 0usize;
+        for id in all_ids {
+            let key = format!("{category}:{id}");
+            match (local_map.get(&id), remote_map.get(&id)) {
+                (None, Some((_, r_label, r_cs))) => {
+                    cat_diff += 1;
+                    items.push(ConfigSyncDriftItem {
+                        key,
+                        category: category.to_string(),
+                        id,
+                        label: r_label.clone(),
+                        status: "added".to_string(),
+                        local_checksum: None,
+                        remote_checksum: Some(r_cs.clone()),
+                    });
+                }
+                (Some((_, l_label, l_cs)), None) => {
+                    cat_diff += 1;
+                    items.push(ConfigSyncDriftItem {
+                        key,
+                        category: category.to_string(),
+                        id,
+                        label: l_label.clone(),
+                        status: "removed".to_string(),
+                        local_checksum: Some(l_cs.clone()),
+                        remote_checksum: None,
+                    });
+                }
+                (Some((l_val, l_label, l_cs)), Some((r_val, r_label, r_cs))) => {
+                    if l_cs == r_cs {
+                        continue;
+                    }
+                    cat_diff += 1;
+                    let base = baseline_checksums.and_then(|m| m.get(&key));
+                    let is_one_sided =
+                        base.is_some_and(|b| b == l_cs || b == r_cs);
+                    let label = if !r_label.is_empty() {
+                        r_label.clone()
+                    } else {
+                        l_label.clone()
+                    };
+                    if is_one_sided {
+                        items.push(ConfigSyncDriftItem {
+                            key,
+                            category: category.to_string(),
+                            id,
+                            label,
+                            status: "modified".to_string(),
+                            local_checksum: Some(l_cs.clone()),
+                            remote_checksum: Some(r_cs.clone()),
+                        });
+                    } else {
+                        items.push(ConfigSyncDriftItem {
+                            key: key.clone(),
+                            category: category.to_string(),
+                            id: id.clone(),
+                            label: label.clone(),
+                            status: "conflict".to_string(),
+                            local_checksum: Some(l_cs.clone()),
+                            remote_checksum: Some(r_cs.clone()),
+                        });
+                        conflicts.push(ConfigSyncConflict {
+                            key,
+                            category: category.to_string(),
+                            id,
+                            label,
+                            local_checksum: l_cs.clone(),
+                            remote_checksum: r_cs.clone(),
+                            local_version: l_val.clone(),
+                            remote_version: r_val.clone(),
+                        });
+                    }
+                }
+                (None, None) => {}
+            }
+        }
+
+        if cat_diff > 0 {
+            by_category.insert(plural_key.to_string(), cat_diff);
+        }
+    }
+
+    let total_differs = items.len();
+    let summary_text = format_items_differ_summary(total_differs);
+    let category_summary_text = format_category_drift_summary(&by_category);
+
+    ConfigSyncDriftSummary {
+        total_differs,
+        summary_text,
+        category_summary_text,
+        by_category,
+        items,
+        conflicts,
+    }
+}
+
+fn portable_store_path(filename: &str) -> PathBuf {
+    app_data_dir().join(filename)
+}
+
+fn load_portable_json_array(filename: &str) -> Vec<Value> {
+    let path = portable_store_path(filename);
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<Value>>(&raw).unwrap_or_default()
+}
+
+fn save_portable_json_array(filename: &str, items: &[Value]) -> Result<(), String> {
+    let path = portable_store_path(filename);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed creating portable config dir: {e}"))?;
+    }
+    let serialized = serde_json::to_string_pretty(items)
+        .map_err(|e| format!("Failed serializing {filename}: {e}"))?;
+    std::fs::write(&path, serialized)
+        .map_err(|e| format!("Failed writing {filename}: {e}"))
+}
+
+fn sanitize_routine_for_export(raw: &Value, skipped: &mut usize) -> Value {
+    let mut scrubbed = scrub_portable_value(raw, skipped);
+    if let Some(obj) = scrubbed.as_object_mut() {
+        for runtime_key in ["activeRunId", "lastRunAtUnixMs", "nextRunAtUnixMs", "lastError"] {
+            obj.remove(runtime_key);
+        }
+    }
+    scrubbed
+}
+
+fn export_portable_routines(skipped: &mut usize) -> Vec<Value> {
+    let raw_list = crate::persist::routines()
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    raw_list
+        .iter()
+        .map(|r| sanitize_routine_for_export(r, skipped))
+        .collect()
+}
+
+fn export_portable_skills(skipped: &mut usize) -> Vec<Value> {
+    load_portable_json_array("portable-skills.json")
+        .into_iter()
+        .map(|v| scrub_portable_value(&v, skipped))
+        .collect()
+}
+
+fn export_portable_rules(skipped: &mut usize) -> Vec<Value> {
+    load_portable_json_array("portable-rules.json")
+        .into_iter()
+        .map(|v| scrub_portable_value(&v, skipped))
+        .collect()
+}
+
+fn export_portable_mcp_servers(skipped: &mut usize) -> Vec<Value> {
+    load_portable_json_array("portable-mcp-servers.json")
+        .into_iter()
+        .map(|v| scrub_mcp_server_value(&v, skipped))
+        .collect()
+}
+
 /// Exports a strictly portable configuration snapshot containing Agents (with SOULs and
-/// autonomy policies), Playbooks, Evolution Campaigns, and portable preferences while
-/// stripping all credentials and machine-local filesystem paths.
+/// autonomy policies), Playbooks, Evolution Campaigns, Routines, Skills, Rules, MCP server
+/// definitions, per-item content checksums, and portable preferences while stripping all
+/// credentials and machine-local filesystem paths.
 pub fn export_portable_config_snapshot() -> Result<PortableConfigSnapshot, String> {
     let mind_root = agents_root();
     let app_dir = app_data_dir();
@@ -492,6 +1094,11 @@ pub fn export_portable_config_snapshot() -> Result<PortableConfigSnapshot, Strin
         campaigns.push(scrub_portable_value(&val, &mut skipped));
     }
 
+    let routines = export_portable_routines(&mut skipped);
+    let skills = export_portable_skills(&mut skipped);
+    let rules = export_portable_rules(&mut skipped);
+    let mcp_servers = export_portable_mcp_servers(&mut skipped);
+
     let subagent_settings = load_portable_subagent_settings();
     let prefs_raw = json!({
         "locale": current_app_locale(),
@@ -499,15 +1106,22 @@ pub fn export_portable_config_snapshot() -> Result<PortableConfigSnapshot, Strin
     });
     let preferences = scrub_portable_value(&prefs_raw, &mut skipped);
 
-    Ok(PortableConfigSnapshot {
+    let mut snap = PortableConfigSnapshot {
         schema_version: PORTABLE_CONFIG_SCHEMA_VERSION,
         exported_at_unix_ms: u64::try_from(now_unix_ms()).unwrap_or(0),
         source_host_name: host_name(),
         agents,
         playbooks,
         campaigns,
+        routines,
+        skills,
+        rules,
+        mcp_servers,
+        item_checksums: HashMap::new(),
         preferences,
-    })
+    };
+    snap.item_checksums = compute_snapshot_checksums(&snap);
+    Ok(snap)
 }
 
 fn opt_non_empty_str(obj: &Map<String, Value>, keys: &[&str]) -> Option<String> {
@@ -1188,12 +1802,193 @@ fn apply_preferences_section(
     }
 }
 
+fn should_keep_local(
+    resolutions: &HashMap<String, ConflictResolution>,
+    category: &str,
+    id: &str,
+) -> bool {
+    let key = format!("{category}:{id}");
+    matches!(resolutions.get(&key), Some(ConflictResolution::KeepLocal))
+}
+
+fn apply_routines_section(
+    incoming_routines: &[Value],
+    replace_mode: bool,
+    dry_run: bool,
+    resolutions: &HashMap<String, ConflictResolution>,
+    counts: &mut ConfigSyncCounts,
+    skipped_sensitive_count: &mut usize,
+    conflicts_skipped: &mut usize,
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
+    let existing = crate::persist::routines()
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let existing_map: HashMap<String, Value> = existing
+        .iter()
+        .filter_map(|r| {
+            let id = extract_portable_item_id("routine", r)?;
+            Some((id, r.clone()))
+        })
+        .collect();
+    let mut next_list: Vec<Value> = if replace_mode {
+        Vec::new()
+    } else {
+        existing.clone()
+    };
+    let mut seen_ids = HashSet::new();
+
+    for raw in incoming_routines {
+        let mut scrubbed = sanitize_routine_for_export(raw, skipped_sensitive_count);
+        let Some(id) = extract_portable_item_id("routine", &scrubbed) else {
+            warnings.push("Skipped routine missing id in portable config snapshot.".into());
+            continue;
+        };
+        if !seen_ids.insert(id.clone()) {
+            warnings.push(format!(
+                "Skipped duplicate routine id '{id}' in portable config snapshot."
+            ));
+            continue;
+        }
+        if let Some(prev) = existing_map.get(&id) {
+            if should_keep_local(resolutions, "routine", &id) {
+                *conflicts_skipped += 1;
+                if replace_mode && !next_list.iter().any(|r| extract_portable_item_id("routine", r).as_deref() == Some(id.as_str())) {
+                    next_list.push(prev.clone());
+                }
+                continue;
+            }
+            if let Some(obj) = scrubbed.as_object_mut() {
+                // Preserve local enabled state and local workspace binding when updating.
+                if let Some(prev_enabled) = prev.get("enabled") {
+                    obj.insert("enabled".to_string(), prev_enabled.clone());
+                }
+                if let Some(prev_ws) = prev.get("workspaceId") {
+                    obj.entry("workspaceId".to_string())
+                        .or_insert_with(|| prev_ws.clone());
+                }
+            }
+            counts.routines_updated += 1;
+            if let Some(pos) = next_list
+                .iter()
+                .position(|r| extract_portable_item_id("routine", r).as_deref() == Some(id.as_str()))
+            {
+                next_list[pos] = scrubbed;
+            } else {
+                next_list.push(scrubbed);
+            }
+        } else {
+            // Never auto-enable newly imported routines on a target host without review.
+            if let Some(obj) = scrubbed.as_object_mut() {
+                obj.insert("enabled".to_string(), Value::Bool(false));
+            }
+            counts.routines_added += 1;
+            next_list.push(scrubbed);
+        }
+    }
+
+    if !dry_run && (!incoming_routines.is_empty() || replace_mode) {
+        if let Ok(mut guard) = crate::persist::routines().lock() {
+            *guard = next_list;
+        }
+        crate::persist::persist();
+    }
+    Ok(())
+}
+
+fn apply_portable_collection_section(
+    filename: &str,
+    category: &str,
+    incoming: &[Value],
+    replace_mode: bool,
+    dry_run: bool,
+    resolutions: &HashMap<String, ConflictResolution>,
+    added_counter: &mut usize,
+    updated_counter: &mut usize,
+    skipped_sensitive_count: &mut usize,
+    conflicts_skipped: &mut usize,
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
+    let existing = load_portable_json_array(filename);
+    let existing_map: HashMap<String, Value> = existing
+        .iter()
+        .filter_map(|item| {
+            let id = extract_portable_item_id(category, item)?;
+            Some((id, item.clone()))
+        })
+        .collect();
+    let mut next_list: Vec<Value> = if replace_mode {
+        Vec::new()
+    } else {
+        existing.clone()
+    };
+    let mut seen_ids = HashSet::new();
+
+    for raw in incoming {
+        let scrubbed = scrub_category_item(category, raw, skipped_sensitive_count);
+        let Some(id) = extract_portable_item_id(category, &scrubbed) else {
+            warnings.push(format!(
+                "Skipped {category} entry missing id/name in portable config snapshot."
+            ));
+            continue;
+        };
+        if !seen_ids.insert(id.clone()) {
+            warnings.push(format!(
+                "Skipped duplicate {category} id '{id}' in portable config snapshot."
+            ));
+            continue;
+        }
+        if let Some(prev) = existing_map.get(&id) {
+            if should_keep_local(resolutions, category, &id) {
+                *conflicts_skipped += 1;
+                if replace_mode
+                    && !next_list
+                        .iter()
+                        .any(|i| extract_portable_item_id(category, i).as_deref() == Some(id.as_str()))
+                {
+                    next_list.push(prev.clone());
+                }
+                continue;
+            }
+            *updated_counter += 1;
+            if let Some(pos) = next_list
+                .iter()
+                .position(|i| extract_portable_item_id(category, i).as_deref() == Some(id.as_str()))
+            {
+                next_list[pos] = scrubbed;
+            } else {
+                next_list.push(scrubbed);
+            }
+        } else {
+            *added_counter += 1;
+            next_list.push(scrubbed);
+        }
+    }
+
+    if !dry_run && (!incoming.is_empty() || replace_mode) {
+        save_portable_json_array(filename, &next_list)?;
+    }
+    Ok(())
+}
+
 /// Validates, defensively scrubs, and applies (or dry-run previews) a portable config
 /// snapshot onto the local node in `"merge"` or `"replace"` mode.
 pub fn apply_portable_config_snapshot(
     snapshot: &PortableConfigSnapshot,
     mode: &str,
     dry_run: bool,
+) -> Result<ConfigSyncApplyResult, String> {
+    apply_portable_config_snapshot_with_resolutions(snapshot, mode, dry_run, &HashMap::new())
+}
+
+/// Same as [`apply_portable_config_snapshot`] with explicit per-item conflict resolutions
+/// (`"<category>:<id>"` -> `KeepLocal | UseRemote`) and pre-apply checksum drift detection.
+pub fn apply_portable_config_snapshot_with_resolutions(
+    snapshot: &PortableConfigSnapshot,
+    mode: &str,
+    dry_run: bool,
+    resolutions: &HashMap<String, ConflictResolution>,
 ) -> Result<ConfigSyncApplyResult, String> {
     if snapshot.schema_version != PORTABLE_CONFIG_SCHEMA_VERSION {
         return Err(format!(
@@ -1209,12 +2004,58 @@ pub fn apply_portable_config_snapshot(
     }
     let replace_mode = mode_norm == "replace";
 
+    let local_before = export_portable_config_snapshot().unwrap_or_default();
+    let drift = compute_config_drift(&local_before, snapshot, None);
+    let conflicts = drift.conflicts.clone();
+
     let mut counts = ConfigSyncCounts::default();
     let mut skipped_sensitive_count = 0usize;
+    let mut conflicts_skipped = 0usize;
     let mut warnings = Vec::new();
 
+    // Filter out KeepLocal resolved agents/playbooks/campaigns before applying those sections.
+    let filtered_agents: Vec<Value> = snapshot
+        .agents
+        .iter()
+        .filter(|item| {
+            let keep = extract_portable_item_id("agent", item)
+                .is_some_and(|id| should_keep_local(resolutions, "agent", &id));
+            if keep {
+                conflicts_skipped += 1;
+            }
+            !keep
+        })
+        .cloned()
+        .collect();
+    let filtered_playbooks: Vec<Value> = snapshot
+        .playbooks
+        .iter()
+        .filter(|item| {
+            let keep = extract_portable_item_id("playbook", item)
+                .is_some_and(|id| should_keep_local(resolutions, "playbook", &id));
+            if keep {
+                conflicts_skipped += 1;
+            }
+            !keep
+        })
+        .cloned()
+        .collect();
+    let filtered_campaigns: Vec<Value> = snapshot
+        .campaigns
+        .iter()
+        .filter(|item| {
+            let keep = extract_portable_item_id("campaign", item)
+                .is_some_and(|id| should_keep_local(resolutions, "campaign", &id));
+            if keep {
+                conflicts_skipped += 1;
+            }
+            !keep
+        })
+        .cloned()
+        .collect();
+
     apply_agents_section(
-        &snapshot.agents,
+        &filtered_agents,
         replace_mode,
         dry_run,
         &mut counts,
@@ -1222,7 +2063,7 @@ pub fn apply_portable_config_snapshot(
         &mut warnings,
     )?;
     apply_playbooks_section(
-        &snapshot.playbooks,
+        &filtered_playbooks,
         replace_mode,
         dry_run,
         &mut counts,
@@ -1230,11 +2071,60 @@ pub fn apply_portable_config_snapshot(
         &mut warnings,
     )?;
     apply_campaigns_section(
-        &snapshot.campaigns,
+        &filtered_campaigns,
         replace_mode,
         dry_run,
         &mut counts,
         &mut skipped_sensitive_count,
+        &mut warnings,
+    )?;
+    apply_routines_section(
+        &snapshot.routines,
+        replace_mode,
+        dry_run,
+        resolutions,
+        &mut counts,
+        &mut skipped_sensitive_count,
+        &mut conflicts_skipped,
+        &mut warnings,
+    )?;
+    apply_portable_collection_section(
+        "portable-skills.json",
+        "skill",
+        &snapshot.skills,
+        replace_mode,
+        dry_run,
+        resolutions,
+        &mut counts.skills_added,
+        &mut counts.skills_updated,
+        &mut skipped_sensitive_count,
+        &mut conflicts_skipped,
+        &mut warnings,
+    )?;
+    apply_portable_collection_section(
+        "portable-rules.json",
+        "rule",
+        &snapshot.rules,
+        replace_mode,
+        dry_run,
+        resolutions,
+        &mut counts.rules_added,
+        &mut counts.rules_updated,
+        &mut skipped_sensitive_count,
+        &mut conflicts_skipped,
+        &mut warnings,
+    )?;
+    apply_portable_collection_section(
+        "portable-mcp-servers.json",
+        "mcp",
+        &snapshot.mcp_servers,
+        replace_mode,
+        dry_run,
+        resolutions,
+        &mut counts.mcp_servers_added,
+        &mut counts.mcp_servers_updated,
+        &mut skipped_sensitive_count,
+        &mut conflicts_skipped,
         &mut warnings,
     )?;
     apply_preferences_section(
@@ -1251,6 +2141,9 @@ pub fn apply_portable_config_snapshot(
         counts,
         skipped_sensitive_count,
         warnings,
+        drift,
+        conflicts,
+        conflicts_skipped,
     })
 }
 
@@ -1358,10 +2251,8 @@ mod tests {
             schema_version: 2,
             exported_at_unix_ms: 1,
             source_host_name: "host-a".into(),
-            agents: vec![],
-            playbooks: vec![],
-            campaigns: vec![],
             preferences: json!({}),
+            ..Default::default()
         };
         let bad_ver = apply_portable_config_snapshot(&snap, "merge", true).unwrap_err();
         assert!(bad_ver.contains("schemaVersion"));
@@ -1512,6 +2403,7 @@ mod tests {
                 "locale": target_locale,
                 "token": "should-be-scrubbed"
             }),
+            ..Default::default()
         };
 
         // 1. Dry-run must compute exact counts without mutating state
@@ -1586,5 +2478,302 @@ mod tests {
 
         // Ensure cleanup runs cleanly while holding lock
         drop(cleanup);
+    }
+
+    #[test]
+    fn s5_per_item_checksums_are_deterministic_and_ignore_volatile_metadata() {
+        let item_a = json!({
+            "id": "skill-1",
+            "name": "Deploy Check",
+            "content": "Always run smoke tests",
+            "updatedAtUnixMs": 1000,
+            "nested": { "b": 2, "a": 1 }
+        });
+        let item_b = json!({
+            "nested": { "a": 1, "b": 2 },
+            "content": "Always run smoke tests",
+            "name": "Deploy Check",
+            "id": "skill-1",
+            "updatedAtUnixMs": 999999
+        });
+        let item_c = json!({
+            "id": "skill-1",
+            "name": "Deploy Check",
+            "content": "Run smoke tests and verify health endpoint",
+            "nested": { "a": 1, "b": 2 }
+        });
+
+        let cs_a = compute_item_checksum(&item_a);
+        let cs_b = compute_item_checksum(&item_b);
+        let cs_c = compute_item_checksum(&item_c);
+
+        assert_eq!(cs_a.len(), 64, "expected SHA-256 hex digest");
+        assert_eq!(cs_a, cs_b, "key order and volatile timestamps must not alter checksum");
+        assert_ne!(cs_a, cs_c, "content edit must produce a distinct checksum");
+    }
+
+    #[test]
+    fn s5_drift_detection_conflict_surfacing_and_secret_exclusion_across_all_categories() {
+        let local = PortableConfigSnapshot {
+            schema_version: 1,
+            exported_at_unix_ms: 100,
+            source_host_name: "desktop".into(),
+            agents: vec![json!({
+                "id": "ag-1",
+                "name": "Architect",
+                "engine": "codex",
+                "purpose": "Local purpose"
+            })],
+            routines: vec![json!({
+                "id": "rt-1",
+                "name": "Nightly Audit",
+                "prompt": "Local prompt",
+                "enabled": true
+            })],
+            skills: vec![
+                json!({ "id": "skill-1", "name": "Skill One", "content": "Same content" }),
+                json!({ "id": "skill-2", "name": "Skill Two", "content": "Local v1" }),
+            ],
+            rules: vec![json!({
+                "id": "rl-1",
+                "name": "No Force Push",
+                "content": "Never force push main"
+            })],
+            mcp_servers: vec![json!({
+                "id": "mcp-github",
+                "name": "GitHub",
+                "command": "npx",
+                "args": ["-y", "@modelcontextprotocol/server-github"],
+                "env": {
+                    "NODE_ENV": "production",
+                    "GITHUB_TOKEN": "ghp_local_secret_12345"
+                },
+                "headers": {
+                    "Authorization": "Bearer local-secret-token"
+                }
+            })],
+            ..Default::default()
+        };
+
+        let remote = PortableConfigSnapshot {
+            schema_version: 1,
+            exported_at_unix_ms: 200,
+            source_host_name: "vps-node".into(),
+            agents: vec![json!({
+                "id": "ag-1",
+                "name": "Architect",
+                "engine": "codex",
+                "purpose": "Local purpose"
+            })],
+            routines: vec![json!({
+                "id": "rt-1",
+                "name": "Nightly Audit",
+                "prompt": "Remote prompt updated",
+                "enabled": true
+            })],
+            skills: vec![
+                json!({ "id": "skill-1", "name": "Skill One", "content": "Same content" }),
+                json!({ "id": "skill-2", "name": "Skill Two", "content": "Remote v2 with ghp_remote_leak_999" }),
+                json!({ "id": "skill-3", "name": "Skill Three", "content": "Brand new remote skill" }),
+            ],
+            rules: vec![json!({
+                "id": "rl-1",
+                "name": "No Force Push",
+                "content": "Never force push main"
+            })],
+            mcp_servers: vec![
+                json!({
+                    "id": "mcp-github",
+                    "name": "GitHub",
+                    "command": "npx",
+                    "args": ["-y", "@modelcontextprotocol/server-github"],
+                    "env": {
+                        "NODE_ENV": "production",
+                        "GITHUB_TOKEN": "ghp_different_node_secret_99999"
+                    },
+                    "headers": {
+                        "Authorization": "Bearer different-node-token"
+                    }
+                }),
+                json!({
+                    "id": "mcp-linear",
+                    "name": "Linear",
+                    "url": "https://mcp.linear.app/sse",
+                    "env": {
+                        "LINEAR_API_KEY": "lin_api_secret_xyz",
+                        "LOG_LEVEL": "info"
+                    }
+                }),
+            ],
+            ..Default::default()
+        };
+
+        // 1. Secret-only differences in mcp-github must NOT register as drift!
+        let drift = compute_config_drift(&local, &remote, None);
+        assert_eq!(drift.total_differs, 4, "expected 4 differing items (rt-1, skill-2, skill-3, mcp-linear)");
+        assert_eq!(drift.summary_text, "4 items differ");
+        assert!(drift.category_summary_text.contains("2 skills"));
+        assert!(drift.category_summary_text.contains("1 routine"));
+        assert!(drift.category_summary_text.contains("1 MCP server"));
+        assert!(
+            !drift.items.iter().any(|i| i.key == "mcp:mcp-github"),
+            "identical MCP server differing only by excluded secrets must be in sync"
+        );
+
+        // 2. Both conflicting items (rt-1 and skill-2) must surface BOTH versions scrubbed of secrets
+        assert_eq!(drift.conflicts.len(), 2);
+        let sk2_conflict = drift
+            .conflicts
+            .iter()
+            .find(|c| c.key == "skill:skill-2")
+            .expect("skill:skill-2 conflict surfaced");
+        assert_eq!(sk2_conflict.local_version["content"], "Local v1");
+        assert!(
+            !sk2_conflict.remote_version.to_string().contains("ghp_remote_leak_999"),
+            "conflict payload must scrub inline secrets"
+        );
+        assert_ne!(sk2_conflict.local_checksum, sk2_conflict.remote_checksum);
+
+        // 3. Three-way baseline proves one-sided edit is 'modified' (not a conflict)
+        let baseline = compute_snapshot_checksums(&local);
+        let three_way = compute_config_drift(&local, &remote, Some(&baseline));
+        assert_eq!(three_way.total_differs, 4);
+        assert_eq!(three_way.conflicts.len(), 0, "only remote changed vs baseline");
+        let sk2_item = three_way
+            .items
+            .iter()
+            .find(|i| i.key == "skill:skill-2")
+            .unwrap();
+        assert_eq!(sk2_item.status, "modified");
+
+        // 4. MCP secret scrubbing removes sensitive env/headers while keeping non-secret env
+        let mut skipped = 0usize;
+        let scrubbed_mcp = scrub_mcp_server_value(&remote.mcp_servers[1], &mut skipped);
+        assert!(skipped >= 1);
+        assert_eq!(scrubbed_mcp["env"]["LOG_LEVEL"], "info");
+        assert!(scrubbed_mcp["env"].get("LINEAR_API_KEY").is_none());
+        assert!(!scrubbed_mcp.to_string().contains("lin_api_secret_xyz"));
+    }
+
+    #[test]
+    fn s5_apply_with_conflict_resolution_and_portable_stores() {
+        let _guard = test_sync_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let rid = format!("rt-s5-{}", Uuid::new_v4().simple());
+        let sk_keep = format!("skill-keep-{}", Uuid::new_v4().simple());
+        let sk_take = format!("skill-take-{}", Uuid::new_v4().simple());
+        let rl_id = format!("rl-s5-{}", Uuid::new_v4().simple());
+        let mcp_id = format!("mcp-s5-{}", Uuid::new_v4().simple());
+
+        // Seed existing local skill and rule
+        let prev_skills = load_portable_json_array("portable-skills.json");
+        let prev_rules = load_portable_json_array("portable-rules.json");
+        let prev_mcps = load_portable_json_array("portable-mcp-servers.json");
+        let prev_routines = crate::persist::routines()
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+
+        let mut seeded_skills = prev_skills.clone();
+        seeded_skills.push(json!({ "id": sk_keep, "name": "Keep Me", "content": "LOCAL_CANONICAL" }));
+        seeded_skills.push(json!({ "id": sk_take, "name": "Take Remote", "content": "LOCAL_OLD" }));
+        save_portable_json_array("portable-skills.json", &seeded_skills).unwrap();
+
+        let snapshot = PortableConfigSnapshot {
+            schema_version: 1,
+            exported_at_unix_ms: 500,
+            source_host_name: "vps".into(),
+            routines: vec![json!({
+                "id": rid,
+                "name": "VPS Health Sweep",
+                "prompt": "Check logs",
+                "enabled": true,
+                "apiKey": "sk-routine-secret"
+            })],
+            skills: vec![
+                json!({ "id": sk_keep, "name": "Keep Me", "content": "REMOTE_OVERWRITE" }),
+                json!({ "id": sk_take, "name": "Take Remote", "content": "REMOTE_NEW" }),
+            ],
+            rules: vec![json!({
+                "id": rl_id,
+                "name": "Strict Diff",
+                "content": "Keep diffs small; never embed Bearer tok_secret_123"
+            })],
+            mcp_servers: vec![json!({
+                "id": mcp_id,
+                "name": "Context7",
+                "command": "npx",
+                "args": ["-y", "@upstash/context7-mcp"],
+                "env": {
+                    "OPENAI_API_KEY": "sk-live-mcp-secret",
+                    "MCP_MODE": "readonly"
+                }
+            })],
+            ..Default::default()
+        };
+
+        let mut resolutions = HashMap::new();
+        resolutions.insert(format!("skill:{sk_keep}"), ConflictResolution::KeepLocal);
+        resolutions.insert(format!("skill:{sk_take}"), ConflictResolution::UseRemote);
+
+        let applied =
+            apply_portable_config_snapshot_with_resolutions(&snapshot, "merge", false, &resolutions)
+                .expect("apply v2 snapshot");
+
+        assert!(applied.applied);
+        assert_eq!(applied.counts.routines_added, 1);
+        assert_eq!(applied.counts.skills_updated, 1);
+        assert_eq!(applied.counts.rules_added, 1);
+        assert_eq!(applied.counts.mcp_servers_added, 1);
+        assert_eq!(applied.conflicts_skipped, 1);
+        assert!(applied.conflicts.iter().any(|c| c.key == format!("skill:{sk_keep}")));
+        assert!(applied.skipped_sensitive_count >= 3);
+
+        // Verify KeepLocal preserved local skill while UseRemote applied remote skill
+        let after_skills = load_portable_json_array("portable-skills.json");
+        let kept = after_skills
+            .iter()
+            .find(|s| s["id"] == sk_keep)
+            .expect("kept skill present");
+        assert_eq!(kept["content"], "LOCAL_CANONICAL");
+        let taken = after_skills
+            .iter()
+            .find(|s| s["id"] == sk_take)
+            .expect("taken skill present");
+        assert_eq!(taken["content"], "REMOTE_NEW");
+
+        // Verify imported routine forced enabled=false and stripped apiKey
+        let after_routines = crate::persist::routines().lock().unwrap().clone();
+        let imported_rt = after_routines
+            .iter()
+            .find(|r| r["id"] == rid)
+            .expect("routine imported");
+        assert_eq!(imported_rt["enabled"], false);
+        assert!(!imported_rt.to_string().contains("sk-routine-secret"));
+
+        // Verify imported rule scrubbed Bearer token and imported MCP stripped OPENAI_API_KEY
+        let after_rules = load_portable_json_array("portable-rules.json");
+        let imported_rl = after_rules.iter().find(|r| r["id"] == rl_id).unwrap();
+        assert!(!imported_rl.to_string().contains("tok_secret_123"));
+
+        let after_mcps = load_portable_json_array("portable-mcp-servers.json");
+        let imported_mcp = after_mcps.iter().find(|m| m["id"] == mcp_id).unwrap();
+        assert_eq!(imported_mcp["env"]["MCP_MODE"], "readonly");
+        assert!(imported_mcp["env"].get("OPENAI_API_KEY").is_none());
+
+        // Exported snapshot includes per-item checksums across all new categories
+        let exported = export_portable_config_snapshot().unwrap();
+        assert!(exported.item_checksums.contains_key(&format!("routine:{rid}")));
+        assert!(exported.item_checksums.contains_key(&format!("skill:{sk_keep}")));
+        assert!(exported.item_checksums.contains_key(&format!("rule:{rl_id}")));
+        assert!(exported.item_checksums.contains_key(&format!("mcp:{mcp_id}")));
+
+        // Restore original portable stores and routines cleanly
+        let _ = save_portable_json_array("portable-skills.json", &prev_skills);
+        let _ = save_portable_json_array("portable-rules.json", &prev_rules);
+        let _ = save_portable_json_array("portable-mcp-servers.json", &prev_mcps);
+        if let Ok(mut guard) = crate::persist::routines().lock() {
+            *guard = prev_routines;
+        }
+        crate::persist::persist();
     }
 }

@@ -198,7 +198,7 @@ struct HealthProbeInfo {
 
 static DEFAULT_STORE: OnceLock<Arc<RemoteNodeStore>> = OnceLock::new();
 
-fn default_store() -> &'static Arc<RemoteNodeStore> {
+pub(crate) fn default_store() -> &'static Arc<RemoteNodeStore> {
     DEFAULT_STORE.get_or_init(|| Arc::new(RemoteNodeStore::new(RemoteNodeStore::default_path())))
 }
 
@@ -991,6 +991,17 @@ impl RemoteNodeStore {
         method: String,
         params: Option<Value>,
     ) -> Result<Value, String> {
+        self.call_node_rpc_with_timeout(node_id, method, params, LIVE_RPC_TIMEOUT)
+            .await
+    }
+
+    pub async fn call_node_rpc_with_timeout(
+        &self,
+        node_id: String,
+        method: String,
+        params: Option<Value>,
+        timeout: Duration,
+    ) -> Result<Value, String> {
         let target_id = validate_node_id(&node_id)?;
         let trimmed_method = method.trim();
         if !is_allowed_remote_rpc_method(trimmed_method) {
@@ -1026,7 +1037,7 @@ impl RemoteNodeStore {
             };
             match rpc_tx.send(cmd) {
                 Ok(()) => {
-                    return match tokio::time::timeout(LIVE_RPC_TIMEOUT, reply_rx).await {
+                    return match tokio::time::timeout(timeout, reply_rx).await {
                         Ok(Ok(res)) => res.map_err(|e| redact_secret(&e, &record.device_token)),
                         Ok(Err(_)) => Err(
                             "Remote node WebSocket disconnected before RPC completed.".to_string(),
@@ -1037,12 +1048,18 @@ impl RemoteNodeStore {
                     };
                 }
                 Err(mpsc::error::SendError(cmd)) => {
-                    return call_remote_ws_rpc(&record, &cmd.method, cmd.params).await;
+                    return call_remote_ws_rpc_with_timeout(
+                        &record,
+                        &cmd.method,
+                        cmd.params,
+                        timeout,
+                    )
+                    .await;
                 }
             }
         }
 
-        call_remote_ws_rpc(&record, trimmed_method, normalized_params).await
+        call_remote_ws_rpc_with_timeout(&record, trimmed_method, normalized_params, timeout).await
     }
 
     fn mark_error(&self, node_id: &str, error_msg: &str) -> Result<(), String> {
@@ -2057,6 +2074,15 @@ async fn call_remote_ws_rpc(
     method: &str,
     params: Value,
 ) -> Result<Value, String> {
+    call_remote_ws_rpc_with_timeout(record, method, params, WS_RPC_TIMEOUT).await
+}
+
+async fn call_remote_ws_rpc_with_timeout(
+    record: &RemoteNodeRecord,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<Value, String> {
     let ws_request = build_ws_request(&record.base_url, &record.device_token)
         .map_err(|e| redact_secret(&e, &record.device_token))?;
     let (ws_stream, _) = tokio::time::timeout(
@@ -2090,7 +2116,7 @@ async fn call_remote_ws_rpc(
         ));
     }
 
-    let res = wait_ws_rpc_response(&mut ws_tx, &mut ws_rx, &req_id).await;
+    let res = wait_ws_rpc_response_with_timeout(&mut ws_tx, &mut ws_rx, &req_id, timeout).await;
     let _ = ws_tx.close().await;
     let res = res.map_err(|e| redact_secret(&e, &record.device_token))?;
     if res.get("ok").and_then(Value::as_bool) != Some(true) {
@@ -2471,7 +2497,20 @@ where
     S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
     R: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
 {
-    let deadline = tokio::time::Instant::now() + WS_RPC_TIMEOUT;
+    wait_ws_rpc_response_with_timeout(ws_tx, ws_rx, req_id, WS_RPC_TIMEOUT).await
+}
+
+async fn wait_ws_rpc_response_with_timeout<S, R>(
+    ws_tx: &mut S,
+    ws_rx: &mut R,
+    req_id: &str,
+    timeout: Duration,
+) -> Result<Value, String>
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+    R: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
+    let deadline = tokio::time::Instant::now() + timeout;
     loop {
         let next = tokio::time::timeout_at(deadline, ws_rx.next())
             .await

@@ -586,6 +586,7 @@ where
             mut effort,
             mut workspace,
             cwd,
+            host,
             override_stack,
             name,
             explicit_name,
@@ -715,6 +716,7 @@ where
                 effort,
                 workspace,
                 cwd,
+                host,
                 override_stack,
                 name,
                 explicit_name,
@@ -2396,6 +2398,7 @@ fn execute_agent_command_inner(
                 effort: None,
                 workspace: Some("inherit".to_string()),
                 cwd: None,
+                host: None,
                 override_stack: true,
                 name: None,
                 explicit_name: false,
@@ -2891,21 +2894,35 @@ fn execute_argv_dispatch(request: &Value, id: &str, argv: &[String]) -> Value {
             }
         }
         Ok(command) => {
-            let settings = crate::subagent_settings::get_subagent_settings();
-            let command = resolve_command_with_subagent_settings(request, &command, &settings);
-            let online = service()
-                .lock()
-                .map(|g| online_flag(&g))
-                .unwrap_or(false);
-            if online {
-                if let Err(detail) =
-                    validate_live_command_models_with_settings(request, &command, &settings)
-                {
-                    let (code, receipt) =
-                        cli::render_detailed_error(id, "dispatch", DispatchError::BadArgs, &detail);
-                    return json!({ "exit": code, "receipt": receipt });
+            let is_remote_run = matches!(
+                &command,
+                cli::Command::Run { host: Some(h), .. }
+                    if !h.trim().is_empty() && !h.trim().eq_ignore_ascii_case("local")
+            );
+            let command = if is_remote_run {
+                command
+            } else {
+                let settings = crate::subagent_settings::get_subagent_settings();
+                let resolved = resolve_command_with_subagent_settings(request, &command, &settings);
+                let online = service()
+                    .lock()
+                    .map(|g| online_flag(&g))
+                    .unwrap_or(false);
+                if online {
+                    if let Err(detail) =
+                        validate_live_command_models_with_settings(request, &resolved, &settings)
+                    {
+                        let (code, receipt) = cli::render_detailed_error(
+                            id,
+                            "dispatch",
+                            DispatchError::BadArgs,
+                            &detail,
+                        );
+                        return json!({ "exit": code, "receipt": receipt });
+                    }
                 }
-            }
+                resolved
+            };
             let response = match command {
                 cli::Command::Swarm(ref swarm_cmd) => execute_swarm_command(request, id, swarm_cmd),
                 _ => execute_command(request, &command, id),
@@ -3096,6 +3113,494 @@ pub fn execute_swarm_command(
     receipt
 }
 
+pub(crate) fn execute_remote_subagent_run_local(
+    request: &Value,
+    command: &cli::Command,
+    id: &str,
+) -> Result<Receipt, String> {
+    let settings = crate::subagent_settings::get_subagent_settings();
+    let resolved = resolve_command_with_subagent_settings(request, command, &settings);
+    let online = service()
+        .lock()
+        .map(|g| online_flag(&g))
+        .unwrap_or(false);
+    if online {
+        validate_live_command_models_with_settings(request, &resolved, &settings)?;
+    }
+    Ok(execute_command(request, &resolved, id))
+}
+
+fn run_async_bounded<F: std::future::Future>(fut: F) -> F::Output {
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        tokio::task::block_in_place(|| handle.block_on(fut))
+    } else if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        rt.block_on(fut)
+    } else {
+        tauri::async_runtime::block_on(fut)
+    }
+}
+
+fn extract_remote_thread_text(thread_val: &Value) -> String {
+    let items = thread_val
+        .get("items")
+        .and_then(Value::as_array)
+        .or_else(|| {
+            thread_val
+                .get("thread")
+                .and_then(|t| t.get("items"))
+                .and_then(Value::as_array)
+        });
+    let Some(items) = items else {
+        return String::new();
+    };
+    for item in items.iter().rev() {
+        let role = item
+            .get("role")
+            .or_else(|| item.get("kind"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if role.eq_ignore_ascii_case("assistant") || role.eq_ignore_ascii_case("agent_message") {
+            if let Some(txt) = item
+                .get("text")
+                .or_else(|| item.get("content"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return txt.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn try_execute_remote_host_command(
+    request: &Value,
+    command: &cli::Command,
+    id: &str,
+) -> Option<Receipt> {
+    use crate::dispatch::execution_host::{
+        format_remote_thread_address, parse_remote_thread_address,
+        parse_workspace_candidates_from_rpc, read_local_git_branch, read_local_git_remote_url,
+        resolve_node_id_by_name_or_id, resolve_remote_workspace_match, LiveRemoteTransport,
+        RemoteNodeHost, RemoteNodeSummary, RemoteRpcTransport, RemoteSubagentRunRequest,
+        DEFAULT_REMOTE_RPC_TIMEOUT, MAX_REMOTE_WAIT_TOTAL_MS,
+    };
+
+    match command {
+        cli::Command::Run {
+            host: Some(raw_host),
+            cwd,
+            provider,
+            model,
+            effort,
+            workspace,
+            override_stack,
+            role,
+            task,
+            tasks,
+            count,
+            wait,
+            timeout_ms,
+            ..
+        } if !raw_host.trim().is_empty() && !raw_host.trim().eq_ignore_ascii_case("local") => {
+            let store = crate::remote::client::default_store();
+            let summaries: Vec<RemoteNodeSummary> = store
+                .list_nodes()
+                .into_iter()
+                .map(|n| RemoteNodeSummary {
+                    id: n.id,
+                    name: n.name,
+                    status: n.status,
+                })
+                .collect();
+            let node_id = match resolve_node_id_by_name_or_id(raw_host, &summaries) {
+                Ok(nid) => nid,
+                Err(msg) => {
+                    let mut r = Receipt::new(
+                        id,
+                        "run",
+                        crate::dispatch::ReceiptStatus::Rejected,
+                        "",
+                        false,
+                        None,
+                        Some("remote_host_not_found".into()),
+                    );
+                    r.text = Some(msg);
+                    return Some(r);
+                }
+            };
+
+            let local_ws_dir = cwd
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| resolve_request_workspace_path(request));
+            let Some(local_dir) = local_ws_dir else {
+                let mut r = Receipt::new(
+                    id,
+                    "run",
+                    crate::dispatch::ReceiptStatus::Rejected,
+                    "",
+                    false,
+                    None,
+                    Some("missing_local_workspace".into()),
+                );
+                r.text = Some(
+                    "Unable to determine local workspace directory for cross-host Git remote resolution."
+                        .into(),
+                );
+                return Some(r);
+            };
+
+            let Some(local_remote_url) = read_local_git_remote_url(&local_dir) else {
+                let mut r = Receipt::new(
+                    id,
+                    "run",
+                    crate::dispatch::ReceiptStatus::Rejected,
+                    "",
+                    false,
+                    None,
+                    Some("missing_git_remote".into()),
+                );
+                r.text = Some(
+                    "Local workspace has no configured Git remote URL; cannot match remote workspace without leaking local paths."
+                        .into(),
+                );
+                return Some(r);
+            };
+            let local_branch = read_local_git_branch(&local_dir);
+
+            let transport = std::sync::Arc::new(LiveRemoteTransport);
+            let run_req = RemoteSubagentRunRequest {
+                workspace_id: String::new(),
+                task: task.clone(),
+                tasks: tasks.clone(),
+                n: *count,
+                role: role.clone(),
+                provider: provider.clone(),
+                model: model.clone(),
+                effort: effort.clone(),
+                workspace: workspace.clone(),
+                override_stack: *override_stack,
+                wait: false,
+                timeout_ms: *timeout_ms,
+            };
+            let should_wait = *wait;
+            let total_wait_ms = timeout_ms.unwrap_or(120_000).clamp(500, MAX_REMOTE_WAIT_TOTAL_MS);
+
+            let outcome = run_async_bounded(async move {
+                let ws_list = transport
+                    .call_rpc(&node_id, "workspace.list", json!({}), DEFAULT_REMOTE_RPC_TIMEOUT)
+                    .await
+                    .map_err(|e| ("remote_rpc_failed", e))?;
+                let candidates = parse_workspace_candidates_from_rpc(&ws_list);
+                let matched = resolve_remote_workspace_match(
+                    &local_remote_url,
+                    local_branch.as_deref(),
+                    &candidates,
+                )
+                .map_err(|e| ("remote_workspace_unmatched", e.to_string()))?;
+
+                let host = RemoteNodeHost::new(node_id.clone(), matched.workspace_id.clone(), transport);
+                let mut req = run_req;
+                req.workspace_id = matched.workspace_id.clone();
+                let started = host
+                    .run_subagent(&req)
+                    .await
+                    .map_err(|e| ("remote_subagent_run_failed", e))?;
+
+                let mut remote_tids: Vec<String> = started
+                    .get("addresses")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(|a| a.strip_prefix("thread:").unwrap_or(a).to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if remote_tids.is_empty() {
+                    if let Some(tid) = started
+                        .get("threadId")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        remote_tids.push(tid.to_string());
+                    }
+                }
+                let remote_addrs: Vec<String> = remote_tids
+                    .iter()
+                    .map(|tid| format_remote_thread_address(&node_id, tid))
+                    .collect();
+                let primary_addr = remote_addrs.first().cloned().unwrap_or_default();
+
+                if should_wait && !remote_tids.is_empty() {
+                    let waited = host
+                        .wait_subagent(&remote_tids, total_wait_ms)
+                        .await
+                        .map_err(|e| ("remote_subagent_wait_failed", e))?;
+                    let settled = waited
+                        .get("settled")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let reply_text = waited
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let (status, error) = if settled {
+                        (crate::dispatch::ReceiptStatus::Settled, None)
+                    } else {
+                        (
+                            crate::dispatch::ReceiptStatus::Failed,
+                            Some(DispatchError::Timeout.code().into()),
+                        )
+                    };
+                    let mut receipt = Receipt::new(
+                        id,
+                        "run",
+                        status,
+                        &primary_addr,
+                        true,
+                        Some(if settled { "done" } else { "working" }.into()),
+                        error,
+                    );
+                    let id_lines = remote_addrs
+                        .iter()
+                        .map(|a| format!("[subagent_id: {a}] [host: {node_id}]"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    receipt.text = Some(if reply_text.is_empty() {
+                        id_lines
+                    } else {
+                        format!("{reply_text}\n\n{id_lines}")
+                    });
+                    return Ok(receipt);
+                }
+
+                let mut receipt = Receipt::new(
+                    id,
+                    "run",
+                    crate::dispatch::ReceiptStatus::Submitted,
+                    &primary_addr,
+                    true,
+                    Some("working".into()),
+                    None,
+                );
+                receipt.text = Some(
+                    remote_addrs
+                        .iter()
+                        .map(|a| format!("[subagent_id: {a}] [host: {node_id}]"))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                );
+                Ok(receipt)
+            });
+
+            Some(match outcome {
+                Ok(receipt) => receipt,
+                Err((code, msg)) => {
+                    let mut r = Receipt::new(
+                        id,
+                        "run",
+                        crate::dispatch::ReceiptStatus::Rejected,
+                        "",
+                        false,
+                        None,
+                        Some(code.into()),
+                    );
+                    r.text = Some(msg);
+                    r
+                }
+            })
+        }
+        cli::Command::Wait {
+            address: Some(addr),
+            timeout_ms,
+            ..
+        } => {
+            let (node_id, tid) = parse_remote_thread_address(addr)?;
+            let transport = std::sync::Arc::new(LiveRemoteTransport);
+            let host = RemoteNodeHost::new(node_id.clone(), String::new(), transport);
+            let res = run_async_bounded(host.wait_subagent(&[tid.clone()], *timeout_ms));
+            Some(match res {
+                Ok(val) => {
+                    let settled = val.get("settled").and_then(Value::as_bool).unwrap_or(false);
+                    let state = val.get("state").and_then(Value::as_str).unwrap_or("done");
+                    let text = val.get("text").and_then(Value::as_str).unwrap_or("");
+                    let (status, error) = if settled {
+                        (crate::dispatch::ReceiptStatus::Settled, None)
+                    } else {
+                        (
+                            crate::dispatch::ReceiptStatus::Failed,
+                            Some(DispatchError::Timeout.code().into()),
+                        )
+                    };
+                    let mut r = Receipt::new(
+                        id,
+                        "wait",
+                        status,
+                        addr,
+                        false,
+                        Some(state.into()),
+                        error,
+                    );
+                    r.text = Some(format!("{text}\n\n[subagent_id: {addr}] [host: {node_id}]"));
+                    r
+                }
+                Err(msg) => {
+                    let mut r = Receipt::new(
+                        id,
+                        "wait",
+                        crate::dispatch::ReceiptStatus::Failed,
+                        addr,
+                        false,
+                        None,
+                        Some("remote_subagent_wait_failed".into()),
+                    );
+                    r.text = Some(msg);
+                    r
+                }
+            })
+        }
+        cli::Command::Send {
+            address,
+            body,
+            wait,
+            timeout_ms,
+            ..
+        } => {
+            let (node_id, tid) = parse_remote_thread_address(address)?;
+            let message = body.as_deref().unwrap_or("").trim().to_string();
+            let transport = std::sync::Arc::new(LiveRemoteTransport);
+            let host = RemoteNodeHost::new(node_id.clone(), String::new(), transport);
+            let should_wait = *wait;
+            let total_wait_ms = timeout_ms.unwrap_or(120_000);
+            let res = run_async_bounded(async move {
+                host.send_subagent(&tid, &message).await?;
+                if should_wait {
+                    host.wait_subagent(&[tid], total_wait_ms).await
+                } else {
+                    Ok(json!({ "settled": false, "state": "working", "text": "" }))
+                }
+            });
+            Some(match res {
+                Ok(val) => {
+                    let settled = val.get("settled").and_then(Value::as_bool).unwrap_or(false);
+                    let (status, error) = if should_wait && settled {
+                        (crate::dispatch::ReceiptStatus::Settled, None)
+                    } else if should_wait {
+                        (
+                            crate::dispatch::ReceiptStatus::Failed,
+                            Some(DispatchError::Timeout.code().into()),
+                        )
+                    } else {
+                        (crate::dispatch::ReceiptStatus::Submitted, None)
+                    };
+                    let mut r = Receipt::new(
+                        id,
+                        "send",
+                        status,
+                        address,
+                        true,
+                        Some(if settled { "done" } else { "working" }.into()),
+                        error,
+                    );
+                    if let Some(txt) = val.get("text").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        r.text = Some(txt.to_string());
+                    }
+                    r
+                }
+                Err(msg) => {
+                    let mut r = Receipt::new(
+                        id,
+                        "send",
+                        crate::dispatch::ReceiptStatus::Failed,
+                        address,
+                        false,
+                        None,
+                        Some("remote_subagent_send_failed".into()),
+                    );
+                    r.text = Some(msg);
+                    r
+                }
+            })
+        }
+        cli::Command::Read { address, .. } => {
+            let (node_id, tid) = parse_remote_thread_address(address)?;
+            let transport = std::sync::Arc::new(LiveRemoteTransport);
+            let host = RemoteNodeHost::new(node_id, String::new(), transport);
+            let res = run_async_bounded(host.read_subagent(&tid));
+            Some(match res {
+                Ok(val) => {
+                    let mut r = Receipt::new(
+                        id,
+                        "read",
+                        crate::dispatch::ReceiptStatus::Settled,
+                        address,
+                        false,
+                        None,
+                        None,
+                    );
+                    r.text = Some(extract_remote_thread_text(&val));
+                    r
+                }
+                Err(msg) => {
+                    let mut r = Receipt::new(
+                        id,
+                        "read",
+                        crate::dispatch::ReceiptStatus::Failed,
+                        address,
+                        false,
+                        None,
+                        Some("remote_subagent_read_failed".into()),
+                    );
+                    r.text = Some(msg);
+                    r
+                }
+            })
+        }
+        cli::Command::Kill { address } | cli::Command::Interrupt { address } => {
+            let (node_id, tid) = parse_remote_thread_address(address)?;
+            let transport = std::sync::Arc::new(LiveRemoteTransport);
+            let host = RemoteNodeHost::new(node_id, String::new(), transport);
+            let res = run_async_bounded(host.stop_subagent(&tid));
+            Some(match res {
+                Ok(_) => Receipt::new(
+                    id,
+                    "stop",
+                    crate::dispatch::ReceiptStatus::Settled,
+                    address,
+                    true,
+                    Some("canceled".into()),
+                    None,
+                ),
+                Err(msg) => {
+                    let mut r = Receipt::new(
+                        id,
+                        "stop",
+                        crate::dispatch::ReceiptStatus::Failed,
+                        address,
+                        false,
+                        None,
+                        Some("remote_subagent_stop_failed".into()),
+                    );
+                    r.text = Some(msg);
+                    r
+                }
+            })
+        }
+        _ => None,
+    }
+}
+
 pub fn execute_command(request: &Value, command: &cli::Command, id: &str) -> Receipt {
     execute_command_inner(request, command, id, true)
 }
@@ -3107,6 +3612,31 @@ fn execute_command_inner(
     record_agent_audit: bool,
 ) -> Receipt {
     let started = std::time::Instant::now();
+    // Route remote-host commands BEFORE acquiring `service().lock()` so zero sync locks
+    // are ever held across remote network RPC awaits.
+    if let Some(remote_receipt) = try_execute_remote_host_command(request, command, id) {
+        if record_agent_audit && !remote_receipt.replayed {
+            if let Some(aid) = resolve_audit_agent_id(request) {
+                let tool_name = dispatch_command_tool_name(command, &remote_receipt.op);
+                let verdict = if remote_receipt.status == crate::dispatch::ReceiptStatus::Rejected {
+                    "denied"
+                } else {
+                    "allowed"
+                };
+                crate::agents::record_agent_audit_event(
+                    &aid,
+                    request_thread_id(request),
+                    &tool_name,
+                    "subagents",
+                    verdict,
+                    remote_receipt.error.as_deref(),
+                    started.elapsed().as_millis() as i64,
+                    None,
+                );
+            }
+        }
+        return remote_receipt;
+    }
     let mut guard = match service().lock() {
         Ok(guard) => guard,
         Err(poison) => poison.into_inner(),

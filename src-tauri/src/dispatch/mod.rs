@@ -7,6 +7,7 @@ pub mod cli;
 #[path = "cli_wire.rs"]
 pub mod cli_wire;
 pub mod envelope;
+pub mod execution_host;
 pub mod files;
 pub mod keys;
 pub mod mcp_hub;

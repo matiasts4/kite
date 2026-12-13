@@ -220,6 +220,12 @@ pub fn dispatch_run(request: Option<Value>) -> Value {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string),
+        host: request
+            .get("host")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
         override_stack: request
             .get("overrideStack")
             .and_then(Value::as_bool)

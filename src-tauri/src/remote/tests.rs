@@ -5661,6 +5661,8 @@ fn s5_rpc_method_registry_has_no_unclassified_methods() {
         "agent.pending_writes.list",
         "workspace.git_fetch",
         "workspace.git_pull",
+        "subagent.run",
+        "subagent.wait",
         "campaign.save",
         "campaign.draft_from_roadmap",
         "campaign.upsert_focus",
@@ -5853,6 +5855,171 @@ async fn s9_workspace_git_fetch_pull_and_system_node_update() {
     assert_eq!(up_to_date["ok"], true);
     assert_eq!(up_to_date["updated"], false);
     assert_eq!(up_to_date["pullStatus"], "up_to_date");
+
+    // Clean up registered test workspace.
+    crate::persist::workspaces()
+        .lock()
+        .unwrap()
+        .retain(|w| w.id != ws_id);
+}
+
+#[tokio::test]
+async fn s2_s3_subagent_run_wait_and_workspace_list_git_metadata_contract() {
+    let _estop_guard = crate::estop::EstopTestGuard::acquire();
+    let _ = crate::estop::resume_estop_inner();
+
+    let dir = TempDirGuard::new();
+    let repo_dir = dir.0.join("repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    let run = |cwd: &std::path::Path, args: &[&str]| {
+        let out = crate::git::run_git(cwd, args).expect("git exec");
+        assert!(out.status.success(), "git {:?} failed", args);
+    };
+    run(&repo_dir, &["init", "-b", "feat/host-bridge"]);
+    run(&repo_dir, &["config", "user.email", "test@kite.local"]);
+    run(&repo_dir, &["config", "user.name", "Kite Test"]);
+    std::fs::write(repo_dir.join("README.md"), "hello\n").unwrap();
+    run(&repo_dir, &["add", "."]);
+    run(&repo_dir, &["commit", "-m", "init"]);
+    run(
+        &repo_dir,
+        &["remote", "add", "origin", "https://user:secret@github.com/Acme/Kite.git"],
+    );
+
+    let ws_id = format!("ws-host-bridge-{}", uuid::Uuid::new_v4().simple());
+    let _ = crate::persist::remember_workspace(
+        crate::persist::Workspace {
+            id: ws_id.clone(),
+            display_name: "Host Bridge Repo".to_string(),
+            created_at_unix_ms: 1,
+            last_opened_at_unix_ms: 1,
+            pinned: false,
+            available: true,
+        },
+        repo_dir.clone(),
+    );
+
+    let auth = Arc::new(AuthStore::new(dir.config_path()));
+    let admin_dev_id = pair_full_scope_test_device(&auth, "Host Bridge Admin");
+    let pairing_obs = auth.create_pairing(Some(DEFAULT_REMOTE_PORT)).unwrap();
+    let (obs_dev, _obs_tok) = auth
+        .verify_and_consume_pairing_with_scopes(
+            &pairing_obs.code,
+            &pairing_obs.secret,
+            "Host Bridge Observer",
+            "web",
+            Some(vec!["observe".to_string()]),
+        )
+        .unwrap();
+    let events = RemoteEventBus::new();
+
+    let admin_ctx = super::rpc::RpcContext {
+        auth: Arc::clone(&auth),
+        events: Arc::clone(&events),
+        subscribed_threads: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        device_id: admin_dev_id,
+        preview_sessions: Arc::new(super::preview_proxy::PreviewSessionStore::new()),
+    };
+    let obs_ctx = super::rpc::RpcContext {
+        auth,
+        events,
+        subscribed_threads: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        device_id: obs_dev.id,
+        preview_sessions: Arc::new(super::preview_proxy::PreviewSessionStore::new()),
+    };
+
+    // 1. workspace.list exposes credential-stripped gitRemoteUrl + gitBranch with zero local path leakage.
+    let ws_list = super::rpc::dispatch_method(&obs_ctx, "workspace.list", json!({}))
+        .await
+        .expect("workspace.list");
+    let entry = ws_list["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["id"] == ws_id)
+        .expect("registered workspace present");
+    assert_eq!(entry["gitRemoteUrl"], json!("github.com/Acme/Kite"));
+    assert_eq!(entry["gitBranch"], json!("feat/host-bridge"));
+    assert!(entry.get("path").is_none(), "workspace.list must not leak raw filesystem paths");
+
+    // 2. Scope enforcement: Observe cannot call subagent.run (Steer), but can call subagent.wait (Observe).
+    let obs_run_err = super::rpc::dispatch_method(
+        &obs_ctx,
+        "subagent.run",
+        json!({ "workspaceId": ws_id, "task": "hello" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(obs_run_err.code, "forbidden");
+
+    let wait_missing = super::rpc::dispatch_method(
+        &obs_ctx,
+        "subagent.wait",
+        json!({ "threadId": "nonexistent-thread-id", "timeoutMs": 500 }),
+    )
+    .await
+    .expect("subagent.wait should succeed with Observe scope");
+    assert_eq!(wait_missing["settled"], json!(true));
+    assert_eq!(wait_missing["state"], json!("not_found"));
+
+    // 3. subagent.wait settles immediately for a done thread and extracts final assistant text.
+    let done_tid = format!("th-done-{}", uuid::Uuid::new_v4().simple());
+    {
+        let mut threads = crate::persist::threads().lock().unwrap();
+        threads.push(json!({
+            "id": done_tid,
+            "workspaceId": ws_id,
+            "status": "done",
+            "items": [
+                { "id": "m1", "kind": "user", "text": "check status" },
+                { "id": "m2", "kind": "assistant", "text": "Remote check green" }
+            ]
+        }));
+    }
+    let wait_done = super::rpc::dispatch_method(
+        &admin_ctx,
+        "subagent.wait",
+        json!({ "threadId": done_tid, "timeoutMs": 1000 }),
+    )
+    .await
+    .expect("subagent.wait on done thread");
+    assert_eq!(wait_done["settled"], json!(true));
+    assert_eq!(wait_done["state"], json!("done"));
+    assert_eq!(wait_done["text"], json!("Remote check green"));
+    crate::persist::threads()
+        .lock()
+        .unwrap()
+        .retain(|t| t.get("id").and_then(Value::as_str) != Some(done_tid.as_str()));
+
+    // 4. subagent.run rejects unregistered path, missing task, and active ESTOP.
+    let unreg_err = super::rpc::dispatch_method(
+        &admin_ctx,
+        "subagent.run",
+        json!({ "workspaceId": repo_dir.to_string_lossy().to_string(), "task": "hello" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(unreg_err.code, "not_a_repository");
+
+    let empty_task_err = super::rpc::dispatch_method(
+        &admin_ctx,
+        "subagent.run",
+        json!({ "workspaceId": ws_id }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(empty_task_err.code, "invalid_params");
+
+    let _ = crate::estop::activate_estop_inner(Some("test halt".into()), Some("test".into()));
+    let estop_err = super::rpc::dispatch_method(
+        &admin_ctx,
+        "subagent.run",
+        json!({ "workspaceId": ws_id, "task": "hello" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(estop_err.code, "estop_active");
+    let _ = crate::estop::resume_estop_inner();
 
     // Clean up registered test workspace.
     crate::persist::workspaces()

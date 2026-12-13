@@ -47,6 +47,7 @@ const QUOTA_HOLD_DEFAULT_MS: i64 = 15 * MS_PER_MINUTE;
 const SCRIPT_ONLY_TIMEOUT_SECS: u64 = 60;
 const MAX_SCRIPT_OUTPUT_BYTES: usize = 65_536;
 const MAX_ESCALATE_PATTERN_CHARS: usize = 1024;
+pub const ROUTINE_CIRCUIT_BREAKER_THRESHOLD: u64 = 3;
 
 type RoutineResult<T> = Result<T, RoutineCommandError>;
 
@@ -1665,6 +1666,7 @@ pub struct ArgosHeartbeatPrecheckSignals {
     pub ready_mandates: usize,
     pub due_reminders: usize,
     pub unreviewed_completions: usize,
+    pub fingerprint: String,
 }
 
 impl ArgosHeartbeatPrecheckSignals {
@@ -1680,8 +1682,9 @@ impl ArgosHeartbeatPrecheckSignals {
     }
 }
 
-pub fn evaluate_argos_heartbeat_signals(
+pub fn evaluate_argos_heartbeat_signals_with_watermark(
     signals: &ArgosHeartbeatPrecheckSignals,
+    prev_fingerprint: Option<&str>,
 ) -> Result<Option<String>, (i32, String)> {
     if !signals.is_actionable() {
         return Err((
@@ -1689,7 +1692,22 @@ pub fn evaluate_argos_heartbeat_signals(
             "Argos heartbeat silent: nothing actionable (0 tokens used)".to_string(),
         ));
     }
-    Ok(None)
+    if !signals.fingerprint.is_empty()
+        && prev_fingerprint.is_some_and(|prev| !prev.is_empty() && prev == signals.fingerprint)
+    {
+        return Err((
+            0,
+            "Argos heartbeat skipped: pending items watermark unchanged (0 tokens used)"
+                .to_string(),
+        ));
+    }
+    Ok((!signals.fingerprint.is_empty()).then(|| signals.fingerprint.clone()))
+}
+
+pub fn evaluate_argos_heartbeat_signals(
+    signals: &ArgosHeartbeatPrecheckSignals,
+) -> Result<Option<String>, (i32, String)> {
+    evaluate_argos_heartbeat_signals_with_watermark(signals, None)
 }
 
 pub fn collect_argos_heartbeat_signals_at(
@@ -1699,6 +1717,7 @@ pub fn collect_argos_heartbeat_signals_at(
     last_run_at_unix_ms: i64,
 ) -> ArgosHeartbeatPrecheckSignals {
     let mut signals = ArgosHeartbeatPrecheckSignals::default();
+    let mut fp_tokens: Vec<String> = Vec::new();
 
     // 1. Collect agent IDs from mind_root subdirectories and active persist::agents()
     let mut agent_ids: HashSet<String> = HashSet::new();
@@ -1729,8 +1748,16 @@ pub fn collect_argos_heartbeat_signals_at(
                 && item.snooze_until_unix_ms.is_none_or(|until| until <= now_unix_ms)
             {
                 signals.needs_you_items += 1;
+                fp_tokens.push(format!(
+                    "ny:{}:{}:{}",
+                    aid, item.id, item.updated_at_unix_ms
+                ));
             } else if item.status == "done" && item.updated_at_unix_ms > last_run_at_unix_ms {
                 signals.unreviewed_completions += 1;
+                fp_tokens.push(format!(
+                    "done:{}:{}:{}",
+                    aid, item.id, item.updated_at_unix_ms
+                ));
             }
         }
     }
@@ -1744,22 +1771,69 @@ pub fn collect_argos_heartbeat_signals_at(
                     Some(crate::mandates::MandateStatus::Ready),
                 ) {
                     signals.ready_mandates = ready.len();
+                    for m in ready {
+                        fp_tokens.push(format!("mandate:{}:{}", m.id, m.updated_at_unix_ms));
+                    }
                 }
             }
         }
         if let Ok(reminders) = crate::background_tasks::list_reminders_at(db_path, None, None) {
-            signals.due_reminders = reminders
-                .into_iter()
-                .filter(|r| {
-                    (r.status == "pending"
-                        && r.due_at_unix_ms.is_some_and(|due| due <= now_unix_ms))
-                        || (r.status == "triggered" && r.updated_at_unix_ms > last_run_at_unix_ms)
-                })
-                .count();
+            for r in reminders {
+                let is_due = (r.status == "pending"
+                    && r.due_at_unix_ms.is_some_and(|due| due <= now_unix_ms))
+                    || (r.status == "triggered" && r.updated_at_unix_ms > last_run_at_unix_ms);
+                if is_due {
+                    signals.due_reminders += 1;
+                    fp_tokens.push(format!("rem:{}:{}", r.id, r.updated_at_unix_ms));
+                }
+            }
         }
     }
 
+    if !fp_tokens.is_empty() {
+        fp_tokens.sort();
+        signals.fingerprint =
+            crate::agent_mind::utils::sha256_hex(fp_tokens.join("\n").as_bytes());
+    }
+
     signals
+}
+
+pub(crate) fn compute_pending_items_watermark_at(
+    mind_root: &Path,
+    agent_id: &str,
+    cwd: Option<&Path>,
+) -> String {
+    let mut tokens: Vec<String> = Vec::new();
+    let items_store = crate::agent_items::load_items_store_at(mind_root, agent_id);
+    for item in items_store.items {
+        if matches!(item.status.as_str(), "needs_you" | "open" | "in_progress") {
+            tokens.push(format!(
+                "item:{}:{}:{}",
+                item.status, item.id, item.updated_at_unix_ms
+            ));
+        }
+    }
+    let sug_store = crate::agent_suggestions::load_suggestions_store_at(mind_root, agent_id);
+    for sug in sug_store.suggestions {
+        if sug.status == "pending" {
+            let ts = sug.updated_at_unix_ms.unwrap_or(sug.created_at_unix_ms);
+            tokens.push(format!("sug:{}:{}", sug.id, ts));
+        }
+    }
+    if let Some(dir) = cwd {
+        if let Ok(head) = read_git_head_sha(dir) {
+            tokens.push(format!("head:{head}"));
+        }
+        if let Ok(mut dirty) = crate::routines_safety::collect_repo_uncommitted_files(dir) {
+            dirty.sort();
+            for path in dirty {
+                tokens.push(format!("dirty:{path}"));
+            }
+        }
+    }
+    tokens.sort();
+    crate::agent_mind::utils::sha256_hex(tokens.join("\n").as_bytes())
 }
 
 fn evaluate_routine_precheck(
@@ -1787,7 +1861,10 @@ fn evaluate_routine_precheck(
             now_ms(),
             last_run_ms,
         );
-        return Ok(evaluate_argos_heartbeat_signals(&signals));
+        let prev_fp = routine
+            .get("lastPrecheckFingerprint")
+            .and_then(Value::as_str);
+        return Ok(evaluate_argos_heartbeat_signals_with_watermark(&signals, prev_fp));
     }
 
     if preset == Some("commit_safety")
@@ -1841,6 +1918,22 @@ fn evaluate_routine_precheck(
             Ok(()) => Ok(Ok(None)),
             Err(err) => Ok(Err(err)),
         };
+    }
+
+    if effective_routine_mode(routine) == "look_around" {
+        let mind_root = crate::agent_mind::agents_root();
+        let fp = compute_pending_items_watermark_at(&mind_root, agent_id, cwd.as_deref());
+        let prev_fp = routine
+            .get("lastPrecheckFingerprint")
+            .and_then(Value::as_str);
+        if prev_fp.is_some_and(|prev| !prev.is_empty() && prev == fp) {
+            return Ok(Err((
+                0,
+                "Precheck skipped: pending items and workspace watermark unchanged (0 tokens used)"
+                    .to_string(),
+            )));
+        }
+        return Ok(Ok(Some(fp)));
     }
 
     Ok(Ok(None))
@@ -2255,13 +2348,28 @@ fn archive_quiet_routine_thread(thread_id: &str, now: i64) {
             .iter_mut()
             .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))
         {
+            thread["archived"] = json!(true);
             thread["archivedAtUnixMs"] = json!(now);
+            thread["ephemeral"] = json!(true);
             crate::chat::threads::touch(thread);
             updated = true;
         }
     }
     if updated {
         persist();
+        crate::host_events::emit_gui_and_remote_event(
+            "kite:threads-changed",
+            "thread.archived",
+            &json!({
+                "threadId": thread_id,
+                "archived": true,
+                "archivedAtUnixMs": now,
+                "quietRoutine": true,
+            }),
+        );
+        if let Some(summary) = crate::remote::events::thread_summary_snapshot(thread_id) {
+            crate::remote::publish_remote_event("thread.summary_updated", summary);
+        }
     }
 }
 
@@ -2349,6 +2457,7 @@ fn launch_routine_chat_turn(
             {
                 t["routineId"] = json!(routine_id);
                 t["titleOrigin"] = json!("routine");
+                t["ephemeral"] = json!(true);
                 if let Some(wt) = worktree_path {
                     let wt_str = wt.to_string_lossy().to_string();
                     t["workspaceMode"] = json!("branch");
@@ -2395,6 +2504,75 @@ fn launch_routine_chat_turn(
     Ok((thread_id, run_id))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RoutineCircuitBreakerResult {
+    pub consecutive_failures: u64,
+    pub tripped: bool,
+}
+
+pub(crate) fn apply_routine_circuit_breaker_in_record(
+    record: &mut Value,
+    succeeded: bool,
+    threshold: u64,
+) -> RoutineCircuitBreakerResult {
+    if succeeded {
+        record["consecutiveFailures"] = json!(0);
+        if record.get("pausedReason").and_then(Value::as_str) == Some("circuit_breaker") {
+            record["pausedReason"] = Value::Null;
+        }
+        return RoutineCircuitBreakerResult {
+            consecutive_failures: 0,
+            tripped: false,
+        };
+    }
+    let next = record
+        .get("consecutiveFailures")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .saturating_add(1);
+    record["consecutiveFailures"] = json!(next);
+    let tripped = threshold > 0 && next >= threshold;
+    if tripped {
+        record["enabled"] = json!(false);
+        record["nextRunAtUnixMs"] = Value::Null;
+        record["pausedReason"] = json!("circuit_breaker");
+    }
+    RoutineCircuitBreakerResult {
+        consecutive_failures: next,
+        tripped,
+    }
+}
+
+pub(crate) fn record_routine_circuit_breaker_needs_you_at(
+    mind_root: &Path,
+    agent_id: &str,
+    routine_id: &str,
+    routine_name: &str,
+    consecutive_failures: u64,
+    last_error: &str,
+) -> Option<String> {
+    let err_preview: String = last_error.trim().chars().take(400).collect();
+    let payload = json!({
+        "agentId": agent_id,
+        "title": format!("Routine '{routine_name}' paused after {consecutive_failures} consecutive failures"),
+        "description": format!(
+            "Circuit breaker paused routine '{routine_name}' ({routine_id}) after {consecutive_failures} consecutive failures.\n\nLast error: {err_preview}"
+        ),
+        "status": "needs_you",
+        "kind": "decision",
+        "source": "routine_circuit_breaker",
+        "linkedRoutineId": routine_id,
+        "question": format!("Routine '{routine_name}' failed {consecutive_failures} times in a row and was paused. How would you like to proceed?"),
+        "options": [
+            { "id": "resume", "label": "Inspect & Re-enable", "description": "Review the error and re-enable the routine." },
+            { "id": "keep_paused", "label": "Keep Paused", "description": "Leave the routine paused until fixed." }
+        ]
+    });
+    crate::agent_items::create_agent_work_item_at(mind_root, &payload)
+        .ok()
+        .and_then(|v| v.pointer("/item/id").and_then(Value::as_str).map(str::to_string))
+}
+
 fn update_routine_run_metadata(
     agent_id: &str,
     routine_id: &str,
@@ -2402,6 +2580,7 @@ fn update_routine_run_metadata(
     pending_approval_item_id: Option<&str>,
     last_error: Option<&str>,
 ) {
+    let mut tripped_info: Option<(String, u64)> = None;
     let updated = {
         let mut list = routines().lock().unwrap();
         if let Some(item) = list
@@ -2417,6 +2596,27 @@ fn update_routine_run_metadata(
                 Some(err) if !err.trim().is_empty() => json!(err),
                 _ => Value::Null,
             };
+            if matches!(last_run_status, "succeeded" | "quiet") {
+                apply_routine_circuit_breaker_in_record(
+                    item,
+                    true,
+                    ROUTINE_CIRCUIT_BREAKER_THRESHOLD,
+                );
+            } else if last_run_status == "failed" {
+                let cb = apply_routine_circuit_breaker_in_record(
+                    item,
+                    false,
+                    ROUTINE_CIRCUIT_BREAKER_THRESHOLD,
+                );
+                if cb.tripped {
+                    let rname = item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Routine")
+                        .to_string();
+                    tripped_info = Some((rname, cb.consecutive_failures));
+                }
+            }
             true
         } else {
             false
@@ -2424,6 +2624,16 @@ fn update_routine_run_metadata(
     };
     if updated {
         persist();
+    }
+    if let Some((rname, failures)) = tripped_info {
+        let _ = record_routine_circuit_breaker_needs_you_at(
+            &crate::agent_mind::agents_root(),
+            agent_id,
+            routine_id,
+            &rname,
+            failures,
+            last_error.unwrap_or("Routine run failed"),
+        );
     }
 }
 
@@ -2930,6 +3140,7 @@ where
         });
         let quota_hit = is_quota_or_rate_limit_error(&err_msg)
             || is_quota_or_rate_limit_error(assistant_text);
+        let mut tripped_info: Option<(String, u64)> = None;
         {
             let mut list = routines().lock().unwrap();
             if let Some(item) = list
@@ -2941,9 +3152,27 @@ where
                 if quota_hit {
                     item["quotaHoldUntilMs"] = json!(now.saturating_add(QUOTA_HOLD_DEFAULT_MS));
                 }
+                let cb = apply_routine_circuit_breaker_in_record(
+                    item,
+                    false,
+                    ROUTINE_CIRCUIT_BREAKER_THRESHOLD,
+                );
+                if cb.tripped {
+                    tripped_info = Some((name.to_string(), cb.consecutive_failures));
+                }
             }
         }
         persist();
+        if let Some((rname, failures)) = tripped_info {
+            let _ = record_routine_circuit_breaker_needs_you_at(
+                &crate::agent_mind::agents_root(),
+                agent_id,
+                routine_id,
+                &rname,
+                failures,
+                &err_msg,
+            );
+        }
         false
     }
 }
@@ -3193,9 +3422,15 @@ where
     );
     match verdict {
         crate::routines_safety::RoutineSafetyVerdict::CleanNoChanges => {
+            let is_worktree_run = wt.is_some();
             if let Some(wt_ctx) = wt.as_ref() {
                 cleanup_routine_worktree_ctx(wt_ctx, false);
             }
+            let effective_text = if is_worktree_run {
+                "HEARTBEAT_OK"
+            } else {
+                assistant_text
+            };
             let settled_clean = finalize_routine_turn_outcome_with(
                 agent_id,
                 routine_id,
@@ -3206,7 +3441,7 @@ where
                 cur_started_at,
                 cur_attempt,
                 true,
-                assistant_text,
+                effective_text,
                 None,
                 pending_precheck_fp,
                 &mut record_run,
@@ -3214,7 +3449,7 @@ where
                 &mut dispatch,
             );
             if settled_clean {
-                let status = if is_heartbeat_ok(assistant_text) {
+                let status = if is_heartbeat_ok(effective_text) {
                     "quiet"
                 } else {
                     "succeeded"
@@ -3421,14 +3656,30 @@ where
 
             let now = now_ms();
             let (cleaned, suggestion_count) = extract_clean_routine_summary_and_count(assistant_text);
+            let check_outcome = if commit_sha.is_some() {
+                "committed_in_worktree"
+            } else {
+                "staged_for_review"
+            };
             let summary_text = if !cleaned.is_empty() {
-                cleaned.chars().take(2000).collect::<String>()
+                let mut base = cleaned.chars().take(1800).collect::<String>();
+                if let Some(wt_ctx) = wt.as_ref() {
+                    if !base.contains(&wt_ctx.worktree_branch) {
+                        base.push_str(&format!(
+                            "\n[worktreeBranch: {} | changedFiles: {} | outcome: {}]",
+                            wt_ctx.worktree_branch,
+                            changed_files.len(),
+                            check_outcome
+                        ));
+                    }
+                }
+                base
             } else if suggestion_count > 0 {
                 let plural = if suggestion_count == 1 { "" } else { "s" };
                 format!("{suggestion_count} proposal{plural} ready to review.")
             } else if let Some(wt_ctx) = wt.as_ref() {
                 format!(
-                    "Routine '{name}' completed with {} safe change(s) on {}.\n{}",
+                    "Routine '{name}' completed with {} safe change(s) on {} ({check_outcome}).\n{}",
                     changed_files.len(),
                     wt_ctx.worktree_branch,
                     diff_stat
@@ -9089,5 +9340,179 @@ mod tests {
         assert_eq!(triggered[0].id, created.id);
         assert_eq!(triggered[0].triggered_at_unix_ms, Some(due_ms));
         assert_eq!(triggered[0].delivered_tier.as_deref(), Some("digest"));
+    }
+
+    #[test]
+    fn watermarked_precheck_skips_unchanged_pending_items_and_retriggers_on_update() {
+        let temp = std::env::temp_dir().join(format!("kite-wm-precheck-{}", Uuid::new_v4()));
+        let mind_root = temp.join("agents");
+        let db_path = temp.join("kite.sqlite");
+        std::fs::create_dir_all(&mind_root).unwrap();
+
+        let aid = Uuid::new_v4().to_string();
+        let created = crate::agent_items::create_agent_work_item_at(
+            &mind_root,
+            &json!({
+                "agentId": aid,
+                "title": "Approve release tag",
+                "status": "needs_you",
+                "question": "Push tag v0.1.129?"
+            }),
+        )
+        .unwrap();
+        let item_id = created["item"]["id"].as_str().unwrap().to_string();
+
+        let s1 = collect_argos_heartbeat_signals_at(&mind_root, &db_path, i64::MAX / 2, 0);
+        let fp1 = evaluate_argos_heartbeat_signals_with_watermark(&s1, None)
+            .expect("first tick with new item must trigger")
+            .expect("fingerprint must be populated");
+
+        // Second tick with unchanged pending items must skip at 0 tokens.
+        let s2 = collect_argos_heartbeat_signals_at(&mind_root, &db_path, i64::MAX / 2, 0);
+        let skipped = evaluate_argos_heartbeat_signals_with_watermark(&s2, Some(&fp1))
+            .expect_err("unchanged watermark must skip at 0 tokens");
+        assert_eq!(skipped.0, 0);
+        assert!(skipped.1.contains("watermark unchanged"));
+
+        // Updating the item changes updatedAt and must produce a new fingerprint.
+        let _ = crate::agent_items::update_agent_work_item_at(
+            &mind_root,
+            &json!({
+                "agentId": aid,
+                "id": item_id,
+                "title": "Approve release tag (updated)"
+            }),
+        )
+        .unwrap();
+        let s3 = collect_argos_heartbeat_signals_at(&mind_root, &db_path, i64::MAX / 2, 0);
+        let fp3 = evaluate_argos_heartbeat_signals_with_watermark(&s3, Some(&fp1))
+            .expect("updated pending item must re-trigger")
+            .expect("new fingerprint must be populated");
+        assert_ne!(fp1, fp3);
+
+        // Per-agent look_around pending-items watermark must also stay deterministic.
+        let wm_a = compute_pending_items_watermark_at(&mind_root, &aid, None);
+        let wm_b = compute_pending_items_watermark_at(&mind_root, &aid, None);
+        assert_eq!(wm_a, wm_b);
+
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn archive_quiet_routine_thread_marks_archived_ephemeral_and_emits_host_event() {
+        let tid = format!("th-quiet-routine-{}", Uuid::new_v4().simple());
+        {
+            let mut threads = crate::persist::threads().lock().unwrap();
+            threads.push(json!({
+                "id": tid,
+                "title": "Routine: Heartbeat",
+                "routineId": "rt-hb-1",
+                "archived": false,
+                "ephemeral": false,
+            }));
+        }
+
+        let before_events = crate::host_events::headless_event_count();
+        archive_quiet_routine_thread(&tid, 1_800_000_000_123);
+        let after_events = crate::host_events::headless_event_count();
+        assert!(
+            after_events > before_events,
+            "archiving quiet routine thread must emit host_events refresh"
+        );
+
+        {
+            let mut threads = crate::persist::threads().lock().unwrap();
+            let stored = threads
+                .iter()
+                .find(|t| t.get("id").and_then(Value::as_str) == Some(tid.as_str()))
+                .expect("archived thread present");
+            assert_eq!(stored["archived"], json!(true));
+            assert_eq!(stored["archivedAtUnixMs"], json!(1_800_000_000_123_i64));
+            assert_eq!(stored["ephemeral"], json!(true));
+            threads.retain(|t| t.get("id").and_then(Value::as_str) != Some(tid.as_str()));
+        }
+    }
+
+    #[test]
+    fn routine_circuit_breaker_trips_at_three_failures_and_records_needs_you() {
+        let temp = std::env::temp_dir().join(format!("kite-cb-{}", Uuid::new_v4()));
+        let mind_root = temp.join("agents");
+        std::fs::create_dir_all(&mind_root).unwrap();
+
+        let aid = Uuid::new_v4().to_string();
+        let rid = format!("rt-cb-{}", Uuid::new_v4().simple());
+        let mut record = json!({
+            "id": rid,
+            "agentId": aid,
+            "name": "Nightly Hygiene",
+            "enabled": true,
+            "nextRunAtUnixMs": 1_800_000_000_000_i64,
+        });
+
+        let r1 = apply_routine_circuit_breaker_in_record(
+            &mut record,
+            false,
+            ROUTINE_CIRCUIT_BREAKER_THRESHOLD,
+        );
+        assert_eq!(r1.consecutive_failures, 1);
+        assert!(!r1.tripped);
+        assert_eq!(record["enabled"], json!(true));
+
+        let r2 = apply_routine_circuit_breaker_in_record(
+            &mut record,
+            false,
+            ROUTINE_CIRCUIT_BREAKER_THRESHOLD,
+        );
+        assert_eq!(r2.consecutive_failures, 2);
+        assert!(!r2.tripped);
+
+        // Success resets consecutive failures counter.
+        let ok_res = apply_routine_circuit_breaker_in_record(
+            &mut record,
+            true,
+            ROUTINE_CIRCUIT_BREAKER_THRESHOLD,
+        );
+        assert_eq!(ok_res.consecutive_failures, 0);
+        assert!(!ok_res.tripped);
+
+        // Three consecutive failures trip the circuit breaker and pause the routine.
+        for _ in 0..2 {
+            let step = apply_routine_circuit_breaker_in_record(
+                &mut record,
+                false,
+                ROUTINE_CIRCUIT_BREAKER_THRESHOLD,
+            );
+            assert!(!step.tripped);
+        }
+        let tripped = apply_routine_circuit_breaker_in_record(
+            &mut record,
+            false,
+            ROUTINE_CIRCUIT_BREAKER_THRESHOLD,
+        );
+        assert_eq!(tripped.consecutive_failures, 3);
+        assert!(tripped.tripped);
+        assert_eq!(record["enabled"], json!(false));
+        assert_eq!(record["pausedReason"], json!("circuit_breaker"));
+        assert!(record["nextRunAtUnixMs"].is_null());
+
+        let item_id = record_routine_circuit_breaker_needs_you_at(
+            &mind_root,
+            &aid,
+            &rid,
+            "Nightly Hygiene",
+            tripped.consecutive_failures,
+            "Command timed out",
+        )
+        .expect("circuit breaker must create Needs You item");
+        let store = crate::agent_items::load_items_store_at(&mind_root, &aid);
+        let item = store
+            .items
+            .iter()
+            .find(|i| i.id == item_id)
+            .expect("Needs You item persisted");
+        assert_eq!(item.status, "needs_you");
+        assert_eq!(item.linked_routine_id.as_deref(), Some(rid.as_str()));
+
+        let _ = std::fs::remove_dir_all(&temp);
     }
 }

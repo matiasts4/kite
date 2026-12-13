@@ -2120,7 +2120,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
         );
         assert!(proactive_t0.contains("## Proactive Initiative Contract"));
         assert!(proactive_t0.contains("**Active Posture**: `proactive`"));
-        assert!(proactive_t0.contains("asking before side effects"));
+        assert!(proactive_t0.contains("Proactive Act-First Boundary (`fullAccess`)"));
+        assert!(proactive_t0.contains("ACT directly on reversible in-scope improvements"));
+        assert!(!proactive_t0.contains("asking before side effects"));
+        assert!(!proactive_t0.contains("file edits, commits, or multi-step mutations require explicit builder approval"));
         assert!(proactive_t0.contains("HEARTBEAT_OK"));
         assert!(proactive_t0.contains(":::suggestion"));
         assert!(proactive_t0.contains("kite_agent_suggest"));
@@ -2176,7 +2179,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
         );
         assert!(autonomous_t0.contains("## Proactive Initiative Contract"));
         assert!(autonomous_t0.contains("**Active Posture**: `autonomous`"));
-        assert!(autonomous_t0.contains("Execute pre-approved bounded workflows"));
+        assert!(autonomous_t0.contains("Autonomous Act-First Boundary (`fullAccess`)"));
+        assert!(autonomous_t0.contains("Execute reversible in-scope improvements"));
+        assert!(!autonomous_t0.contains("Execute pre-approved bounded workflows"));
         assert!(autonomous_t0.contains("HEARTBEAT_OK"));
         assert!(autonomous_t0.contains(":::suggestion"));
         assert!(autonomous_t0.contains("needs_you"));
@@ -2193,6 +2198,26 @@ use std::time::{SystemTime, UNIX_EPOCH};
             assert!(
                 !proactive_t0.contains(forbidden) && !autonomous_t0.contains(forbidden),
                 "compiled prompt must remain repo-agnostic and omit '{forbidden}'"
+            );
+        }
+
+        // Verify non-fullAccess modes preserve read-only proposal wording while fullAccess is act-first.
+        for non_full in ["readOnly", "default", "acceptEdits"] {
+            let proactive_ro =
+                crate::agent_mind::memory::render_proactive_initiative_contract("proactive", non_full);
+            assert!(
+                proactive_ro.contains("asking before side effects"),
+                "proactive under {non_full} must keep proposal wording"
+            );
+            assert!(
+                proactive_ro.contains("file edits, commits, or multi-step mutations require explicit builder approval"),
+                "proactive under {non_full} must keep approval boundary"
+            );
+            let autonomous_ro =
+                crate::agent_mind::memory::render_proactive_initiative_contract("autonomous", non_full);
+            assert!(
+                autonomous_ro.contains("Execute pre-approved bounded workflows"),
+                "autonomous under {non_full} must keep non-fullAccess boundary"
             );
         }
     }

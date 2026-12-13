@@ -455,6 +455,9 @@ export const agentShellHubMessages = defineMessages({
     groupModalSaving: 'Saving...',
     groupModalSaveRoom: 'Save Room',
     groupModalCreateRoom: 'Create Room',
+    triageInboxLabel: 'Triage Inbox',
+    openTriageInboxAria: 'Open unified triage and decisions inbox',
+    openTriageInboxTitle: 'Review completed branches, pending decisions, and automations across all agents',
   },
   es: {
     // Shared / General
@@ -915,5 +918,8 @@ export const agentShellHubMessages = defineMessages({
     groupModalSaving: 'Guardando…',
     groupModalSaveRoom: 'Guardar sala',
     groupModalCreateRoom: 'Crear sala',
+    triageInboxLabel: 'Bandeja de Triaje',
+    openTriageInboxAria: 'Abrir bandeja unificada de triaje y decisiones',
+    openTriageInboxTitle: 'Revisar ramas completadas, decisiones pendientes y automatizaciones de todos los agentes',
   },
 });

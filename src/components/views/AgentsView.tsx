@@ -88,6 +88,9 @@ const AgentGroupCreateModal = lazy(() =>
 const AgentsEnvironmentHub = lazy(() =>
   import('./agents/AgentsEnvironmentHub').then((m) => ({ default: m.AgentsEnvironmentHub })),
 );
+const AgentTriageInbox = lazy(() =>
+  import('./agents/AgentTriageInbox').then((m) => ({ default: m.AgentTriageInbox })),
+);
 import type { AgentsHubTab } from './agents/AgentsEnvironmentHub';
 import type { CustomizeTemplatePayload } from './agents/AgentTemplatesGallery';
 import {
@@ -241,6 +244,7 @@ function mergeAgentUpdateIntoFullProfile(
 
 export type AgentViewMode =
   | 'chats'
+  | 'triage'
   | 'settings'
   | 'memory'
   | 'skills'
@@ -1429,6 +1433,28 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
     );
   }
 
+  if (viewMode === 'triage') {
+    return (
+      <Suspense fallback={<AgentPaneLoadingFallback />}>
+        <AgentTriageInbox
+          agents={agents}
+          onBackToChats={() => setViewMode('chats')}
+          onOpenThread={(agentId, threadId) => {
+            if (agentId && agentId !== selectedAgentId) {
+              onSelectAgent(agentId);
+            }
+            setViewMode('chats');
+            window.dispatchEvent(
+              new CustomEvent('kite:select-thread', {
+                detail: { threadId, agentId, mode: 'agent' },
+              }),
+            );
+          }}
+        />
+      </Suspense>
+    );
+  }
+
   if (loading && agents.length === 0) {
     return (
       <section className="pane agent-pane">
@@ -1628,6 +1654,17 @@ const AgentsViewInner: React.FC<AgentsViewProps> = ({
                   </button>
                 </>
               )}
+
+              <button
+                type="button"
+                className="agent-header-btn"
+                aria-label={t('openTriageInboxAria')}
+                title={t('openTriageInboxTitle')}
+                onClick={() => handleSelectTab('triage')}
+              >
+                <Inbox size={13} aria-hidden="true" />
+                <span>{t('triageInboxLabel')}</span>
+              </button>
 
               <button
                 type="button"

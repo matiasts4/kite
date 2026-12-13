@@ -563,19 +563,19 @@ pub fn build_look_around_instruction_suffix_with_workspace_at(
     let pending_count = count_pending(&store);
     let dismissed_count = store.dismissed_titles.len();
     let lines = vec![
-        "[Look-Around Mode (Read-Only)]".to_string(),
-        "Perform a read-only inspection of the repository, recent changes, tests, or open work without modifying files or running destructive commands.".to_string(),
+        "[Act-First Look-Around & Worktree Inspection]".to_string(),
+        "Inspect the repository, recent changes, tests, or open work. Prefer worktree-staged execution (isolated git worktree) for concrete, reversible in-scope improvements within budget instead of emitting passive suggestion cards.".to_string(),
         "SILENCE BY DEFAULT: Returning HEARTBEAT_OK with ZERO suggestions is the expected outcome of most runs. Only propose an item when a concrete, high-impact improvement aligned with your role clearly crosses the action bar—never emit granular nitpicks, style tweaks, micro-refactors, or insignificant churn.".to_string(),
         format!(
             "Budget & hygiene: emit at most {MAX_SUGGESTIONS_PER_EXTRACTION} high-signal proposals per run and respect the {MAX_PENDING_SUGGESTIONS_PER_AGENT}-item active inbox cap ({pending_count} pending, {dismissed_count} dismissed server-side; low-impact items, semantically equivalent dismissed variants, and proposals beyond the cap are rejected automatically). Call `kite_agent_suggest(action=\"list\")` first and use `update`/`resolve`/`delete` (never `dismiss`) to keep proposals accurate."
         ),
         "For workspace ODD tasks or past architecture decisions, query `kite_memory(action=\"search_project\", query=\"...\")` on demand instead of assuming unverified context.".to_string(),
-        "Presentation rule (2 layers): keep `title` and `summary` simplified and behavior-focused (1–2 plain-language sentences describing what improves for the builder, with NO raw file paths, symbol names, or low-level code internals). Place deep technical evidence, affected modules/files, and constraints in `technicalDetails` (and the executable technical specification in `ask`), which appear only when the builder opens Details.".to_string(),
-        "For each high-impact improvement that truly clears the bar, emit a `:::suggestion` block or call `kite_agent_suggest(action=\"create\")`:".to_string(),
+        "Presentation rule (2 layers): keep `title` and `summary` concise and outcome-focused (1-2 clear sentences naming the affected module/area when helpful—never vague path-stripped prose). Place concrete file paths, symbol names, observed command/test evidence, and constraints in `technicalDetails` and `ask`.".to_string(),
+        "For each macro or advisory improvement that truly clears the bar, emit a `:::suggestion` block or call `kite_agent_suggest(action=\"create\")`:".to_string(),
         ":::suggestion".to_string(),
-        "{\"title\": \"Short outcome-focused title\", \"summary\": \"Plain-language behavior improvement for the builder (no file paths or code jargon)\", \"technicalDetails\": \"Concrete technical evidence, affected modules, and constraints\", \"ask\": \"Detailed technical specification / prompt to execute if accepted\", \"impact\": \"high\", \"link\": \"optional/path/or/url\"}".to_string(),
+        "{\"title\": \"Short outcome-focused title\", \"summary\": \"Clear outcome-focused summary naming the affected area\", \"technicalDetails\": \"Concrete file paths, symbol names, observed evidence, and constraints\", \"ask\": \"Detailed technical specification / prompt to execute if accepted\", \"impact\": \"high\", \"link\": \"optional/path/or/url\"}".to_string(),
         ":::".to_string(),
-        format!("Write all user-facing fields (`title`, `summary`, `why`, `ask`) in {builder_lang} (keep file paths, symbol names, and technical identifiers exact inside `technicalDetails` and `ask`)."),
+        format!("Write all user-facing fields (`title`, `summary`, `why`, `ask`) in {builder_lang} (keep file paths, symbol names, and technical identifiers exact in `technicalDetails`, `ask`, and `summary` when clarifying scope)."),
         "If nothing high-impact and genuinely worth the builder's attention is found, respond solely with HEARTBEAT_OK.".to_string(),
     ];
     if let Some(dir) = workspace_dir {
@@ -1619,7 +1619,10 @@ Here are findings:
         );
 
         let suffix = build_look_around_instruction_suffix_at(&root, &agent_id);
-        assert!(suffix.contains("[Look-Around Mode (Read-Only)]"));
+        assert!(suffix.contains("[Act-First Look-Around & Worktree Inspection]"));
+        assert!(suffix.contains("Prefer worktree-staged execution"));
+        assert!(suffix.contains("Concrete file paths, symbol names"));
+        assert!(!suffix.contains("with NO raw file paths"));
         assert!(suffix.contains("1 pending, 1 dismissed server-side"));
         assert!(!suffix.contains("Remove stale feature flag"));
         let dup_res = create_agent_suggestion_at(

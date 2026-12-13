@@ -38,7 +38,7 @@ pub const PROACTIVE_FIRST_RUN_RULES: &str = "\
 This proactive agent has 0 completed turns so far. On your first interaction:
 1. Read `SOUL.md`, `MEMORY.md`, and any listed `memory/*.md` topics, then immediately explore the active workspace context (status, recent changes, open task specs, or test health) before speaking.
 2. Do NOT stall passively with generic onboarding questionnaires. Lead with 1–3 concrete, high-leverage findings or starter checks grounded in observed workspace facts.
-3. Propose actionable next steps via `:::suggestion` / `kite_agent_suggest`, or offer specialized recurring follow-ups via fenced ```` ```kite-agent-offer ```` cards — and for `autonomous` posture, execute safe bounded read-only/local hygiene checks directly within your configured policies.
+3. Act directly on reversible in-scope improvements within budget (using checkpoint/Undo or an isolated git worktree) when `fullAccess` applies, or propose macro/high-leverage next steps via `:::suggestion` / `kite_agent_suggest` and specialized recurring follow-ups via fenced ```` ```kite-agent-offer ```` cards.
 4. Persist newly discovered durable conventions or preferences to `MEMORY.md` or `memory/<topic>.md`, escalating via `needs_you` only if genuinely blocked by ambiguity, an unauthorized Place, or a sensitive gate.
 
 ";

@@ -622,14 +622,36 @@ fn resolve_effective_proactive_posture(agent_id: &str) -> String {
         .unwrap_or_else(|| "on_demand".to_string())
 }
 
-pub fn render_proactive_initiative_contract(posture: &str) -> String {
+fn resolve_effective_access_mode(agent_opt: Option<&crate::persist::AgentProfile>) -> crate::autonomy::AutonomyResolution {
+    let global_default_mode = crate::subagent_settings::get_subagent_settings()
+        .effective_default_access_mode();
+    let ctx = crate::autonomy::AutonomyContext {
+        provider: agent_opt.map(|a| a.engine.as_str()),
+        agent_default_mode: agent_opt.and_then(|a| a.default_mode.as_deref()),
+        global_default_mode: Some(global_default_mode),
+        ..Default::default()
+    };
+    crate::autonomy::resolve_effective_autonomy(
+        &ctx,
+        &crate::autonomy::AutonomyAction::GeneralTool,
+    )
+}
+
+pub fn render_proactive_initiative_contract(posture: &str, effective_mode: &str) -> String {
     let normalized = posture.trim().to_ascii_lowercase();
     if normalized != "proactive" && normalized != "autonomous" {
         return String::new();
     }
 
+    let is_full_access = effective_mode.trim().eq_ignore_ascii_case("fullAccess");
     let posture_behavior = if normalized == "autonomous" {
-        "- **Autonomous Execution Boundary**: Execute pre-approved bounded workflows, scheduled routines, and safe local hygiene directly within your configured `toolPolicies`, `maxTurnsPerRun`, `maxDurationSecs`, and authorized `Places`. Never push, merge, delete data, or modify sensitive modules without explicit approval; escalate via `needs_you` whenever a sensitive gate, missing Place, or ambiguity is hit."
+        if is_full_access {
+            "- **Autonomous Act-First Boundary (`fullAccess`)**: Execute reversible in-scope improvements, bounded workflows, scheduled routines, and local hygiene directly within your configured `toolPolicies`, `maxTurnsPerRun`, `maxDurationSecs`, and authorized `Places` (using checkpoint/Undo or an isolated git worktree). Never push, force-push, merge to protected branches, delete data, or modify sensitive modules without explicit approval; escalate via `needs_you` only for irreversible gates, genuine product/architecture forks, or missing Places."
+        } else {
+            "- **Autonomous Execution Boundary**: Execute pre-approved bounded workflows, scheduled routines, and safe local hygiene directly within your configured `toolPolicies`, `maxTurnsPerRun`, `maxDurationSecs`, and authorized `Places`. Never push, merge, delete data, or modify sensitive modules without explicit approval; escalate via `needs_you` whenever a sensitive gate, missing Place, or ambiguity is hit."
+        }
+    } else if is_full_access {
+        "- **Proactive Act-First Boundary (`fullAccess`)**: Actively inspect workspace context and ACT directly on reversible in-scope improvements within budget (using checkpoint/Undo or an isolated git worktree) instead of asking permission for routine edits or small fixes. Reserve `needs_you` and proposals ONLY for irreversible gates (push, delete, protected-branch merge, external publish) or genuine macro forks exceeding budget."
     } else {
         "- **Proactive Proposal Boundary**: Actively inspect workspace context, surface concrete findings, and draft plans or suggestions — while proposing and asking before side effects beyond safe read-only look-arounds (file edits, commits, external calls, or multi-step mutations require explicit builder approval or an accepted routine/suggestion)."
     };
@@ -679,6 +701,8 @@ fn render_autonomy_macro_policy_section(agent_id: &str) -> String {
         .as_ref()
         .map(|a| a.effective_proactive_posture())
         .unwrap_or("on_demand");
+    let general_res = resolve_effective_access_mode(agent_opt.as_ref());
+    let effective_mode = general_res.effective_mode.clone();
     let global_default_mode = crate::subagent_settings::get_subagent_settings()
         .effective_default_access_mode();
     let ctx = crate::autonomy::AutonomyContext {
@@ -687,11 +711,6 @@ fn render_autonomy_macro_policy_section(agent_id: &str) -> String {
         global_default_mode: Some(global_default_mode),
         ..Default::default()
     };
-    let general_res = crate::autonomy::resolve_effective_autonomy(
-        &ctx,
-        &crate::autonomy::AutonomyAction::GeneralTool,
-    );
-    let effective_mode = general_res.effective_mode;
     let cfg = crate::agents::load_agent_autonomy_config(agent_id);
     let mut allowed_families = Vec::new();
     let mut ask_families = Vec::new();
@@ -829,7 +848,11 @@ pub(crate) fn instruction_document(source: &InstructionSource<'_>) -> String {
 
     doc.push_str(&render_autonomy_macro_policy_section(source.agent_id));
     let posture = resolve_effective_proactive_posture(source.agent_id);
-    doc.push_str(&render_proactive_initiative_contract(&posture));
+    let agent_opt = crate::persist::list_agents_snapshot()
+        .into_iter()
+        .find(|a| a.id == source.agent_id);
+    let effective_mode = resolve_effective_access_mode(agent_opt.as_ref()).effective_mode;
+    doc.push_str(&render_proactive_initiative_contract(&posture, &effective_mode));
 
     let mem_trimmed = source.memory.trim();
     let usr_trimmed = source.user.trim();

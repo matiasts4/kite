@@ -364,6 +364,19 @@ pub fn accept_agent_trust_promotion(
     Ok(transition)
 }
 
+/// Dismisses a pending trust promotion for `agent_id` while keeping its current trust level.
+pub fn decline_agent_trust_promotion(agent_id: &str) -> Result<(), String> {
+    let aid = agent_id.trim();
+    if aid.is_empty() {
+        return Err("agent_id is required".to_string());
+    }
+    let mut cfg = load_agent_autonomy_config(aid);
+    let mut state = cfg.trust_ladder.clone().unwrap_or_default();
+    crate::autonomy_guard::decline_pending_trust_promotion(&mut state);
+    cfg.trust_ladder = Some(state);
+    save_agent_autonomy_config(aid, &cfg)
+}
+
 pub(crate) fn sync_autonomy_knowledge_packs_to_mind(
     mind_root: &Path,
     agent_id: &str,

@@ -466,16 +466,25 @@ fn redact_known_secret_prefixes(raw: &str) -> String {
         "sk-test-",
     ];
     let mut out = raw.to_string();
-    // Redact PEM blocks
-    if let Some(start) = out.find("-----BEGIN ") {
+    // Redact all PEM blocks (bounded loop so multi-PEM strings leave zero leaks)
+    let mut pem_search_from = 0usize;
+    let mut pem_iters = 0usize;
+    while pem_iters < 64 {
+        let Some(rel_start) = out[pem_search_from..].find("-----BEGIN ") else {
+            break;
+        };
+        pem_iters += 1;
+        let start = pem_search_from + rel_start;
         if let Some(end_rel) = out[start..].find("-----END ") {
             let end_line = out[start + end_rel..]
                 .find('\n')
                 .map(|o| start + end_rel + o)
                 .unwrap_or(out.len());
             out.replace_range(start..end_line, "[REDACTED_PEM]");
+            pem_search_from = start + "[REDACTED_PEM]".len();
         } else {
             out.replace_range(start.., "[REDACTED_PEM]");
+            break;
         }
     }
     // Redact Bearer / Basic auth headers inline
@@ -1471,8 +1480,10 @@ fn apply_agents_section(
     incoming_agents: &[Value],
     replace_mode: bool,
     dry_run: bool,
+    resolutions: &HashMap<String, ConflictResolution>,
     counts: &mut ConfigSyncCounts,
     skipped_sensitive_count: &mut usize,
+    conflicts_skipped: &mut usize,
     warnings: &mut Vec<String>,
 ) -> Result<(), String> {
     let existing_list = list_agents_snapshot();
@@ -1489,6 +1500,17 @@ fn apply_agents_section(
     let mut seen_ids = HashSet::new();
 
     for raw in incoming_agents {
+        if let Some(id) = extract_portable_item_id("agent", raw) {
+            if should_keep_local(resolutions, "agent", &id) {
+                *conflicts_skipped += 1;
+                if replace_mode && seen_ids.insert(id.clone()) {
+                    if let Some(existing_profile) = existing_map.get(&id) {
+                        next_list.push(existing_profile.clone());
+                    }
+                }
+                continue;
+            }
+        }
         let scrubbed = scrub_portable_value(raw, skipped_sensitive_count);
         let Some(obj) = scrubbed.as_object() else {
             warnings.push("Skipped non-object agent entry in portable config snapshot.".into());
@@ -1590,18 +1612,35 @@ fn apply_playbooks_section(
     incoming_playbooks: &[Value],
     replace_mode: bool,
     dry_run: bool,
+    resolutions: &HashMap<String, ConflictResolution>,
     counts: &mut ConfigSyncCounts,
     skipped_sensitive_count: &mut usize,
+    conflicts_skipped: &mut usize,
     warnings: &mut Vec<String>,
 ) -> Result<(), String> {
     let dir = app_data_dir();
     let existing = load_playbooks_at(&dir);
+    let existing_map: HashMap<String, PlaybookDefinition> = existing
+        .iter()
+        .map(|p| (p.id.clone(), p.clone()))
+        .collect();
     let existing_ids: HashSet<String> = existing.iter().map(|p| p.id.clone()).collect();
     let mut next_playbooks: Vec<PlaybookDefinition> =
         if replace_mode { Vec::new() } else { existing };
     let mut seen_ids = HashSet::new();
 
     for raw in incoming_playbooks {
+        if let Some(id) = extract_portable_item_id("playbook", raw) {
+            if should_keep_local(resolutions, "playbook", &id) {
+                *conflicts_skipped += 1;
+                if replace_mode && seen_ids.insert(id.clone()) {
+                    if let Some(prev) = existing_map.get(&id) {
+                        next_playbooks.push(prev.clone());
+                    }
+                }
+                continue;
+            }
+        }
         let scrubbed = scrub_portable_value(raw, skipped_sensitive_count);
         let Ok(def) = serde_json::from_value::<PlaybookDefinition>(scrubbed) else {
             warnings.push("Skipped malformed playbook entry in portable config snapshot.".into());
@@ -1646,8 +1685,10 @@ fn apply_campaigns_section(
     incoming_campaigns: &[Value],
     replace_mode: bool,
     dry_run: bool,
+    resolutions: &HashMap<String, ConflictResolution>,
     counts: &mut ConfigSyncCounts,
     skipped_sensitive_count: &mut usize,
+    conflicts_skipped: &mut usize,
     warnings: &mut Vec<String>,
 ) -> Result<(), String> {
     let existing_list = {
@@ -1665,6 +1706,15 @@ fn apply_campaigns_section(
     let mut seen_ids = HashSet::new();
 
     for raw in incoming_campaigns {
+        if let Some(id) = extract_portable_item_id("campaign", raw) {
+            if should_keep_local(resolutions, "campaign", &id) {
+                *conflicts_skipped += 1;
+                if replace_mode && existing_map.contains_key(&id) {
+                    seen_ids.insert(id);
+                }
+                continue;
+            }
+        }
         let mut scrubbed = scrub_portable_value(raw, skipped_sensitive_count);
         sanitize_campaign_references(&mut scrubbed);
         let Ok(mut camp) = serde_json::from_value::<EvolutionCampaign>(scrubbed) else {
@@ -2013,69 +2063,34 @@ pub fn apply_portable_config_snapshot_with_resolutions(
     let mut conflicts_skipped = 0usize;
     let mut warnings = Vec::new();
 
-    // Filter out KeepLocal resolved agents/playbooks/campaigns before applying those sections.
-    let filtered_agents: Vec<Value> = snapshot
-        .agents
-        .iter()
-        .filter(|item| {
-            let keep = extract_portable_item_id("agent", item)
-                .is_some_and(|id| should_keep_local(resolutions, "agent", &id));
-            if keep {
-                conflicts_skipped += 1;
-            }
-            !keep
-        })
-        .cloned()
-        .collect();
-    let filtered_playbooks: Vec<Value> = snapshot
-        .playbooks
-        .iter()
-        .filter(|item| {
-            let keep = extract_portable_item_id("playbook", item)
-                .is_some_and(|id| should_keep_local(resolutions, "playbook", &id));
-            if keep {
-                conflicts_skipped += 1;
-            }
-            !keep
-        })
-        .cloned()
-        .collect();
-    let filtered_campaigns: Vec<Value> = snapshot
-        .campaigns
-        .iter()
-        .filter(|item| {
-            let keep = extract_portable_item_id("campaign", item)
-                .is_some_and(|id| should_keep_local(resolutions, "campaign", &id));
-            if keep {
-                conflicts_skipped += 1;
-            }
-            !keep
-        })
-        .cloned()
-        .collect();
-
     apply_agents_section(
-        &filtered_agents,
+        &snapshot.agents,
         replace_mode,
         dry_run,
+        resolutions,
         &mut counts,
         &mut skipped_sensitive_count,
+        &mut conflicts_skipped,
         &mut warnings,
     )?;
     apply_playbooks_section(
-        &filtered_playbooks,
+        &snapshot.playbooks,
         replace_mode,
         dry_run,
+        resolutions,
         &mut counts,
         &mut skipped_sensitive_count,
+        &mut conflicts_skipped,
         &mut warnings,
     )?;
     apply_campaigns_section(
-        &filtered_campaigns,
+        &snapshot.campaigns,
         replace_mode,
         dry_run,
+        resolutions,
         &mut counts,
         &mut skipped_sensitive_count,
+        &mut conflicts_skipped,
         &mut warnings,
     )?;
     apply_routines_section(
@@ -2775,5 +2790,84 @@ mod tests {
             *guard = prev_routines;
         }
         crate::persist::persist();
+    }
+
+    #[test]
+    fn redact_known_secret_prefixes_strips_multiple_pem_blocks() {
+        let raw = "first:\n-----BEGIN PRIVATE KEY-----\nSECRET_ONE\n-----END PRIVATE KEY-----\nmiddle\n-----BEGIN RSA PRIVATE KEY-----\nSECRET_TWO\n-----END RSA PRIVATE KEY-----\nend";
+        let clean = redact_known_secret_prefixes(raw);
+        assert!(!clean.contains("SECRET_ONE"));
+        assert!(!clean.contains("SECRET_TWO"));
+        assert_eq!(clean.matches("[REDACTED_PEM]").count(), 2);
+        assert!(clean.contains("middle"));
+        assert!(clean.contains("end"));
+    }
+
+    #[test]
+    fn replace_mode_preserves_keep_local_playbooks_instead_of_deleting_them() {
+        let _guard = test_sync_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let dir = app_data_dir();
+        let prev_playbooks = load_playbooks_at(&dir);
+        let keep_id = format!("pb-keep-replace-{}", Uuid::new_v4().simple());
+        let remote_id = format!("pb-remote-replace-{}", Uuid::new_v4().simple());
+
+        let local_keep: PlaybookDefinition = serde_json::from_value(json!({
+            "id": keep_id,
+            "name": "Local Canonical Playbook",
+            "description": "Must survive replace mode when KeepLocal",
+            "stages": [],
+            "createdAtUnixMs": 1,
+            "updatedAtUnixMs": 1
+        }))
+        .expect("build local playbook");
+        save_playbooks_at(&dir, &[local_keep]).expect("seed local playbook");
+
+        let incoming = vec![
+            json!({
+                "id": keep_id,
+                "name": "Remote Overwrite",
+                "description": "Should be skipped",
+                "stages": [],
+                "createdAtUnixMs": 2,
+                "updatedAtUnixMs": 2
+            }),
+            json!({
+                "id": remote_id,
+                "name": "Remote Added",
+                "description": "Added via replace",
+                "stages": [],
+                "createdAtUnixMs": 2,
+                "updatedAtUnixMs": 2
+            }),
+        ];
+        let mut resolutions = HashMap::new();
+        resolutions.insert(format!("playbook:{keep_id}"), ConflictResolution::KeepLocal);
+        let mut counts = ConfigSyncCounts::default();
+        let mut skipped_sensitive = 0usize;
+        let mut conflicts_skipped = 0usize;
+        let mut warnings = Vec::new();
+
+        apply_playbooks_section(
+            &incoming,
+            true,
+            false,
+            &resolutions,
+            &mut counts,
+            &mut skipped_sensitive,
+            &mut conflicts_skipped,
+            &mut warnings,
+        )
+        .expect("apply playbooks replace mode");
+
+        let after = load_playbooks_at(&dir);
+        let kept = after
+            .iter()
+            .find(|p| p.id == keep_id)
+            .expect("KeepLocal playbook must NOT be deleted in replace mode");
+        assert_eq!(kept.name, "Local Canonical Playbook");
+        assert!(after.iter().any(|p| p.id == remote_id));
+        assert_eq!(conflicts_skipped, 1);
+
+        let _ = save_playbooks_at(&dir, &prev_playbooks);
     }
 }

@@ -39,6 +39,8 @@ pub fn is_remote_terminal(session_id: &str) -> bool {
         .contains_key(session_id)
 }
 
+const MAX_PTY_EVENT_CHUNK_BYTES: usize = 16 * 1024;
+
 /// Called from `crate::terminal::lifecycle::spawn_pty_reader` whenever raw PTY bytes arrive.
 /// Uses an atomic fast-path so local-only sessions incur zero lock overhead.
 pub fn on_pty_output(session_id: &str, bytes: &[u8]) {
@@ -52,16 +54,23 @@ pub fn on_pty_output(session_id: &str, bytes: &[u8]) {
     let Some(entry) = entry else {
         return;
     };
-    let seq = entry.seq.fetch_add(1, Ordering::Relaxed) + 1;
-    entry.events.publish(
-        "terminal.output",
-        json!({
-            "sessionId": session_id,
-            "seq": seq,
-            "data": String::from_utf8_lossy(bytes),
-            "bytesBase64": crate::terminal::to_base64(bytes),
-        }),
-    );
+    for chunk in bytes.chunks(MAX_PTY_EVENT_CHUNK_BYTES) {
+        let seq = entry.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let payload = match std::str::from_utf8(chunk) {
+            Ok(utf8) => json!({
+                "sessionId": session_id,
+                "seq": seq,
+                "data": utf8,
+            }),
+            Err(_) => json!({
+                "sessionId": session_id,
+                "seq": seq,
+                "data": String::from_utf8_lossy(chunk),
+                "bytesBase64": crate::terminal::to_base64(chunk),
+            }),
+        };
+        entry.events.publish("terminal.output", payload);
+    }
 }
 
 /// Called from `crate::terminal::lifecycle::spawn_pty_reader` when a PTY exits naturally.

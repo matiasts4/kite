@@ -98,7 +98,7 @@ impl RemoteEventBus {
             return;
         }
         let Some(app) = crate::get_app_handle() else {
-            self.governance_bridge_installed.store(false, Ordering::SeqCst);
+            // Headless mode routes governance events directly via `forward_internal_governance_event`.
             return;
         };
         let Some(bus) = self.self_weak.get().and_then(Weak::upgrade) else {

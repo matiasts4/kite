@@ -207,15 +207,23 @@ async fn http_health_pair_errors_and_cors() {
 
     let health = client.get(format!("{base}/api/v1/health")).send().await.unwrap();
     assert_eq!(health.status(), reqwest::StatusCode::OK);
-    assert_eq!(health.headers().get("access-control-allow-origin").unwrap(), "*");
+    assert!(health.headers().get("access-control-allow-origin").is_none());
     let hjson: Value = health.json().await.unwrap();
     assert_eq!(hjson["ok"], true);
     assert_eq!(hjson["protocol"], "kite-remote/v1");
     assert_eq!(hjson["pairingActive"], false);
 
-    let preflight = client.request(reqwest::Method::OPTIONS, format!("{base}/api/v1/pair")).send().await.unwrap();
+    let preflight = client
+        .request(reqwest::Method::OPTIONS, format!("{base}/api/v1/pair"))
+        .header("Origin", "http://127.0.0.1:5173")
+        .send()
+        .await
+        .unwrap();
     assert_eq!(preflight.status(), reqwest::StatusCode::NO_CONTENT);
-    assert_eq!(preflight.headers().get("access-control-allow-origin").unwrap(), "*");
+    assert_eq!(
+        preflight.headers().get("access-control-allow-origin").unwrap(),
+        "http://127.0.0.1:5173"
+    );
 
     let no_session = client.post(format!("{base}/api/v1/pair"))
         .json(&json!({ "code": "123456", "secret": "abc", "deviceName": "Phone", "platform": "android" }))
@@ -284,6 +292,26 @@ async fn ws_rejects_unauthorized_with_401() {
             other => panic!("expected HTTP 401 error, got {other:?}"),
         }
     }
+}
+
+async fn connect_ws_bearer(
+    addr: SocketAddr,
+    token: &str,
+) -> Result<
+    (
+        tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+        tokio_tungstenite::tungstenite::http::Response<Option<Vec<u8>>>,
+    ),
+    WsError,
+> {
+    let mut req = format!("ws://{addr}/ws")
+        .into_client_request()
+        .expect("ws request");
+    req.headers_mut().insert(
+        AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {token}")).expect("bearer header"),
+    );
+    tokio_tungstenite::connect_async(req).await
 }
 
 async fn ws_rpc_call(
@@ -405,7 +433,7 @@ async fn ws_rpc_end_to_end_revocation_and_clean_shutdown() {
     .unwrap_or(false);
     assert!(closed_cleanly, "revoked WS should disconnect immediately");
 
-    let err_after_revoke = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={token}"))
+    let err_after_revoke = connect_ws_bearer(addr, &token)
         .await
         .unwrap_err();
     match err_after_revoke {
@@ -732,9 +760,17 @@ async fn http_mobile_update_auth_streaming_and_rpc() {
     assert_eq!(ujson["manifest"]["versionCode"], 12);
     assert_eq!(ujson["latest"]["sha256"], apk_sha);
 
-    // Query token auth + up-to-date check
-    let uptodate_resp = client
+    // Query token auth must be rejected; Bearer auth + up-to-date check succeeds.
+    let rejected_query = client
         .get(format!("{base}/api/v1/mobile/update?token={token}&currentVersionCode=12"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected_query.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let uptodate_resp = client
+        .get(format!("{base}/api/v1/mobile/update?currentVersionCode=12"))
+        .bearer_auth(&token)
         .send()
         .await
         .unwrap();
@@ -743,9 +779,10 @@ async fn http_mobile_update_auth_streaming_and_rpc() {
     assert_eq!(utjson["available"], true);
     assert_eq!(utjson["updateAvailable"], false);
 
-    // Stream APK and verify headers + exact byte contents
+    // Stream APK with Bearer auth and verify headers + exact byte contents
     let apk_resp = client
-        .get(format!("{base}/api/v1/mobile/update/apk?token={token}"))
+        .get(format!("{base}/api/v1/mobile/update/apk"))
+        .bearer_auth(&token)
         .send()
         .await
         .unwrap();
@@ -769,12 +806,12 @@ async fn http_mobile_update_auth_streaming_and_rpc() {
         format!("\"{apk_sha}\"")
     );
     assert_eq!(apk_resp.headers().get("cache-control").unwrap(), "no-store");
-    assert_eq!(apk_resp.headers().get("access-control-allow-origin").unwrap(), "*");
+    assert!(apk_resp.headers().get("access-control-allow-origin").is_none());
     let downloaded = apk_resp.bytes().await.unwrap();
     assert_eq!(downloaded.as_ref(), apk_payload.as_slice());
 
     // WS RPCs: mobile.update.check, system.bootstrap, voice.tts, voice.transcribe validation
-    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={token}"))
+    let (ws, _) = connect_ws_bearer(addr, &token)
         .await
         .expect("authorized WS");
     let (mut ws_tx, mut ws_rx) = ws.split();
@@ -989,7 +1026,7 @@ async fn voice_stt_streaming_rpc_lifecycle_and_validation() {
         .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Pixel 9", "android")
         .unwrap();
 
-    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={token}"))
+    let (ws, _) = connect_ws_bearer(addr, &token)
         .await
         .expect("authorized WS");
     let (mut ws_tx, mut ws_rx) = ws.split();
@@ -1347,7 +1384,7 @@ async fn workspace_file_preview_markdown_resolution_and_truncation() {
         .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Pixel 9", "android")
         .unwrap();
 
-    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={token}"))
+    let (ws, _) = connect_ws_bearer(addr, &token)
         .await
         .expect("authorized WS");
     let (mut ws_tx, mut ws_rx) = ws.split();
@@ -1507,7 +1544,7 @@ async fn workspace_file_preview_image_rpc_and_http_raw_streaming() {
         .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Pixel 9", "android")
         .unwrap();
 
-    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={token}"))
+    let (ws, _) = connect_ws_bearer(addr, &token)
         .await
         .expect("authorized WS");
     let (mut ws_tx, mut ws_rx) = ws.split();
@@ -1562,9 +1599,8 @@ async fn workspace_file_preview_image_rpc_and_http_raw_streaming() {
         ok_resp.headers().get("cache-control").unwrap(),
         "private, max-age=30"
     );
-    assert_eq!(
-        ok_resp.headers().get("access-control-allow-origin").unwrap(),
-        "*"
+    assert!(
+        ok_resp.headers().get("access-control-allow-origin").is_none()
     );
     let body = ok_resp.bytes().await.unwrap();
     assert_eq!(body.as_ref(), png_bytes.as_slice());
@@ -1615,7 +1651,7 @@ async fn workspace_file_preview_image_rpc_and_http_raw_streaming() {
     assert_eq!(preview_json["rawPath"], raw_path);
     assert_eq!(preview_json["sizeBytes"], png_bytes.len());
 
-    // Query token auth + JPG mime type.
+    // Single-use ticket auth + JPG mime type (for browser <img> tags).
     let jpg_rpc = ws_rpc_call(
         &mut ws_tx,
         &mut ws_rx,
@@ -1627,8 +1663,17 @@ async fn workspace_file_preview_image_rpc_and_http_raw_streaming() {
     assert_eq!(jpg_rpc["ok"], true);
     assert_eq!(jpg_rpc["result"]["mimeType"], "image/jpeg");
     let jpg_raw = jpg_rpc["result"]["rawPath"].as_str().unwrap();
+    let ticket_resp = client
+        .post(format!("{base}/api/v1/ws-ticket"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ticket_resp.status(), reqwest::StatusCode::OK);
+    let ticket_json: Value = ticket_resp.json().await.unwrap();
+    let ticket = ticket_json["ticket"].as_str().unwrap();
     let jpg_resp = client
-        .get(format!("{base}{jpg_raw}&token={token}"))
+        .get(format!("{base}{jpg_raw}&ticket={ticket}"))
         .send()
         .await
         .unwrap();
@@ -1709,7 +1754,7 @@ async fn workspace_file_preview_security_rejections() {
         .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Pixel 9", "android")
         .unwrap();
 
-    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={token}"))
+    let (ws, _) = connect_ws_bearer(addr, &token)
         .await
         .expect("authorized WS");
     let (mut ws_tx, mut ws_rx) = ws.split();
@@ -3131,7 +3176,7 @@ async fn preview_rpc_and_authenticated_reverse_proxy_end_to_end() {
         }
     });
 
-    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={token}"))
+    let (ws, _) = connect_ws_bearer(addr, &token)
         .await
         .expect("authorized WS");
     let (mut ws_tx, mut ws_rx) = ws.split();
@@ -3636,7 +3681,7 @@ async fn http_thread_attachments_staging_and_visual_proof_raw_containment() {
 
     // 11. thread.send validation rejects empty prompt without attachments AND rejects arbitrary unverified host paths,
     // while chat_attachments::parse_attachments resolves the staged payload cleanly.
-    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={token}"))
+    let (ws, _) = connect_ws_bearer(addr, &token)
         .await
         .expect("authorized WS");
     let (mut ws_tx, mut ws_rx) = ws.split();
@@ -3736,7 +3781,7 @@ async fn ws_campaign_and_agent_hitl_rpcs_and_evidence_auth() {
     );
 
     // Connect WS and verify campaign.* + agent.suggestions.list + agent.items.list RPCs.
-    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={token}"))
+    let (ws, _) = connect_ws_bearer(addr, &token)
         .await
         .expect("authorized WS");
     let (mut ws_tx, mut ws_rx) = ws.split();
@@ -3855,7 +3900,7 @@ async fn ws_agent_hitl_list_preserves_sensitive_approval_fields() {
     )
     .unwrap();
 
-    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={token}"))
+    let (ws, _) = connect_ws_bearer(addr, &token)
         .await
         .expect("authorized WS");
     let (mut ws_tx, mut ws_rx) = ws.split();
@@ -3923,7 +3968,7 @@ async fn ws_voice_realtime_start_rejects_when_desktop_session_active_and_isolate
         .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Pixel 9", "android")
         .unwrap();
 
-    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={token}"))
+    let (ws, _) = connect_ws_bearer(addr, &token)
         .await
         .expect("authorized WS");
     let (mut ws_tx, mut ws_rx) = ws.split();
@@ -5100,7 +5145,7 @@ async fn kite_remote_v3_action_ledger_remote_nodes_and_marketplace_http() {
         .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Pixel 9", "android")
         .unwrap();
 
-    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={token}"))
+    let (ws, _) = connect_ws_bearer(addr, &token)
         .await
         .expect("authorized WS");
     let (mut ws_tx, mut ws_rx) = ws.split();
@@ -5200,4 +5245,500 @@ async fn kite_remote_v3_action_ledger_remote_nodes_and_marketplace_http() {
 
     // 6. Preview proxy reserves /api/v1/marketplace
     assert!(super::preview_proxy::is_reserved_control_path("/api/v1/marketplace/characters/sprite"));
+}
+
+#[tokio::test]
+async fn s1_headless_event_bridge_delivers_campaign_and_agent_events_without_app_handle() {
+    assert!(crate::get_app_handle().is_none(), "expected headless test environment");
+    let (bus, active) = super::boot_headless_event_bridge_for_test();
+    assert!(active, "headless event bridge must stay active without AppHandle");
+
+    let mut rx = bus.subscribe_events();
+
+    let _ = crate::host_events::emit_gui_and_remote_event(
+        "kite:agent-campaigns-changed",
+        "campaign.updated",
+        &json!({ "campaignId": "camp-headless-1" }),
+    );
+    let _ = crate::host_events::emit_gui_and_remote_event(
+        "kite:agent-items-changed",
+        "agent.items_updated",
+        &json!({ "agentId": "argos", "count": 2 }),
+    );
+    super::publish_remote_event(
+        "kite:agent-suggestions-changed",
+        json!({ "agentId": "argos", "count": 1 }),
+    );
+
+    let mut seen = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while seen.len() < 3 && tokio::time::Instant::now() < deadline {
+        if let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(250), rx.recv()).await {
+            if matches!(
+                ev.event.as_str(),
+                "campaign.updated" | "agent.items_updated" | "agent.suggestions_updated"
+            ) {
+                seen.push((ev.event, ev.payload));
+            }
+        }
+    }
+
+    assert!(seen.iter().any(|(e, p)| e == "campaign.updated" && p["campaignId"] == "camp-headless-1"));
+    assert!(seen.iter().any(|(e, p)| e == "agent.items_updated" && p["agentId"] == "argos"));
+    assert!(seen.iter().any(|(e, p)| e == "agent.suggestions_updated" && p["count"] == 1));
+}
+
+#[tokio::test]
+async fn s2_estop_fanout_activates_connected_and_queues_pending_on_reconnect() {
+    let _estop_guard = crate::estop::EstopTestGuard::acquire();
+    let _ = crate::estop::resume_estop_inner();
+
+    let dir_srv = TempDirGuard::new();
+    let (auth_srv, _events_srv, addr, _srv) = spawn_test_gateway(&dir_srv).await;
+    let pairing_a = auth_srv.create_pairing(Some(addr.port())).unwrap();
+    let (dev_a, tok_a) = auth_srv
+        .verify_and_consume_pairing(&pairing_a.code, &pairing_a.secret, "Desktop A", "web")
+        .unwrap();
+    let pairing_b = auth_srv.create_pairing(Some(addr.port())).unwrap();
+    let (dev_b, tok_b) = auth_srv
+        .verify_and_consume_pairing(&pairing_b.code, &pairing_b.secret, "Desktop B", "web")
+        .unwrap();
+
+    let dir_client = TempDirGuard::new();
+    let store = super::client::RemoteNodeStore::new(dir_client.0.join("remote-nodes.json"));
+    let base_url = format!("http://{addr}");
+    let node_conn = store
+        .add_node("Connected Node".to_string(), base_url.clone(), tok_a)
+        .await
+        .expect("add connected node");
+    let node_off = store
+        .add_node("Offline Node".to_string(), base_url, tok_b)
+        .await
+        .expect("add offline node");
+    let _ = (dev_a, dev_b);
+
+    store
+        .connect_node(node_conn.id.clone())
+        .await
+        .expect("connect node_conn");
+
+    store.activate_estop_fanout(Some("safety halt".to_string()), Some("desktop".to_string()));
+
+    // Wait briefly for async RPC to connected node.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let nodes = store.list_nodes();
+        let c = nodes.iter().find(|n| n.id == node_conn.id).unwrap();
+        let o = nodes.iter().find(|n| n.id == node_off.id).unwrap();
+        if c.estop_active && !c.estop_pending && o.estop_pending {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for estop fanout: conn=({}, {}), off=({}, {})",
+            c.estop_active,
+            c.estop_pending,
+            o.estop_active,
+            o.estop_pending
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(crate::estop::is_estop_active(), "gateway ESTOP should be active");
+
+    // Reset local gateway ESTOP before reconnecting offline node so we prove reconnect delivers it.
+    let _ = crate::estop::resume_estop_inner();
+    assert!(!crate::estop::is_estop_active());
+
+    store
+        .connect_node(node_off.id.clone())
+        .await
+        .expect("connect node_off");
+
+    let deadline2 = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let nodes = store.list_nodes();
+        let o = nodes.iter().find(|n| n.id == node_off.id).unwrap();
+        if o.estop_active && !o.estop_pending {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline2,
+            "timed out waiting for pending estop delivery on reconnect"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(crate::estop::is_estop_active(), "pending ESTOP must activate on reconnect");
+    let _ = crate::estop::resume_estop_inner();
+}
+
+#[tokio::test]
+async fn s3_ws_ticket_query_rejection_cors_allowlist_and_rate_limit() {
+    let dir = TempDirGuard::new();
+    let (auth, _events, addr, _srv) = spawn_test_gateway(&dir).await;
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+
+    let pairing = auth.create_pairing(Some(addr.port())).unwrap();
+    let (_dev, token) = auth
+        .verify_and_consume_pairing(&pairing.code, &pairing.secret, "Phone", "ios")
+        .unwrap();
+
+    // 1. Long-lived ?token= rejected on both HTTP and WS
+    let http_q = client
+        .get(format!("{base}/api/v1/session?token={token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(http_q.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let ws_q_err = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={token}"))
+        .await
+        .unwrap_err();
+    match ws_q_err {
+        WsError::Http(resp) => assert_eq!(resp.status(), StatusCode::UNAUTHORIZED),
+        other => panic!("expected 401 for ?token=, got {other:?}"),
+    }
+
+    // 2. Single-use WS ticket endpoint
+    let ticket_unauth = client.post(format!("{base}/api/v1/ws-ticket")).send().await.unwrap();
+    assert_eq!(ticket_unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let ticket_resp = client
+        .post(format!("{base}/api/v1/ws-ticket"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ticket_resp.status(), reqwest::StatusCode::OK);
+    let tjson: Value = ticket_resp.json().await.unwrap();
+    assert_eq!(tjson["ttlSecs"], 60);
+    let ticket = tjson["ticket"].as_str().unwrap().to_string();
+
+    let (ws_ok, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?ticket={ticket}"))
+        .await
+        .expect("single-use ticket connects");
+    drop(ws_ok);
+
+    // Reusing the same ticket must fail
+    let ws_reuse = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?ticket={ticket}"))
+        .await
+        .unwrap_err();
+    match ws_reuse {
+        WsError::Http(resp) => assert_eq!(resp.status(), StatusCode::UNAUTHORIZED),
+        other => panic!("expected 401 on ticket reuse, got {other:?}"),
+    }
+
+    // 3. CORS origin allowlist
+    let allowed_loopback = client
+        .get(format!("{base}/api/v1/health"))
+        .header("Origin", "http://127.0.0.1:5173")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        allowed_loopback.headers().get("access-control-allow-origin").unwrap(),
+        "http://127.0.0.1:5173"
+    );
+    let allowed_ts = client
+        .get(format!("{base}/api/v1/health"))
+        .header("Origin", "https://kite-vps.tailnet.ts.net")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        allowed_ts.headers().get("access-control-allow-origin").unwrap(),
+        "https://kite-vps.tailnet.ts.net"
+    );
+    let evil_origin = client
+        .get(format!("{base}/api/v1/health"))
+        .header("Origin", "https://evil.example.com")
+        .send()
+        .await
+        .unwrap();
+    assert!(evil_origin.headers().get("access-control-allow-origin").is_none());
+
+    // 4. Per-IP exponential rate-limit lockout on failed /api/v1/pair
+    let _p2 = auth.create_pairing(Some(addr.port())).unwrap();
+    let mut got_429 = false;
+    for _ in 0..5 {
+        let resp = client
+            .post(format!("{base}/api/v1/pair"))
+            .json(&json!({
+                "code": "000000",
+                "secret": "wrong",
+                "deviceName": "Attacker",
+                "platform": "web"
+            }))
+            .send()
+            .await
+            .unwrap();
+        if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            got_429 = true;
+            break;
+        }
+    }
+    assert!(got_429, "expected 429 Too Many Requests after repeated failed pair attempts");
+}
+
+#[tokio::test]
+async fn s4_device_scopes_migration_and_rpc_enforcement() {
+    let _estop_guard = crate::estop::EstopTestGuard::acquire();
+    let _ = crate::estop::resume_estop_inner();
+
+    let dir = TempDirGuard::new();
+    // Legacy config without `scopes` field must migrate to full admin scopes.
+    let legacy_json = json!({
+        "enabled": false,
+        "port": DEFAULT_REMOTE_PORT,
+        "bindMode": "lan",
+        "devices": [{
+            "id": "legacy-dev",
+            "name": "Legacy Phone",
+            "platform": "android",
+            "tokenHashSha256": sha256_hex(b"legacy-secret-token"),
+            "createdAtUnixMs": 1000,
+            "lastSeenUnixMs": 1000
+        }]
+    });
+    std::fs::write(dir.config_path(), serde_json::to_string_pretty(&legacy_json).unwrap()).unwrap();
+
+    let auth = Arc::new(AuthStore::new(dir.config_path()));
+    let devices = auth.list_devices();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].scopes, vec!["observe", "steer", "approve", "admin"]);
+
+    // Pair an observe-only device and verify scope enforcement.
+    let pairing = auth.create_pairing(Some(DEFAULT_REMOTE_PORT)).unwrap();
+    let (obs_dev, obs_tok) = auth
+        .verify_and_consume_pairing_with_scopes(
+            &pairing.code,
+            &pairing.secret,
+            "Observer Tablet",
+            "web",
+            Some(vec!["observe".to_string()]),
+        )
+        .unwrap();
+    assert_eq!(obs_dev.scopes, vec!["observe"]);
+
+    let events = RemoteEventBus::new();
+    let handle = start_server(
+        SocketAddr::from(([127, 0, 0, 1], 0)),
+        Arc::clone(&auth),
+        Arc::clone(&events),
+    )
+    .await
+    .unwrap();
+    let addr = handle.local_addr;
+    let _srv = ServerGuard(Some(handle));
+
+    let (ws, _) = connect_ws_bearer(addr, &obs_tok).await.unwrap();
+    let (mut ws_tx, mut ws_rx) = ws.split();
+
+    // Allowed: observe
+    let ping = ws_rpc_call(&mut ws_tx, &mut ws_rx, "s1", "system.ping", json!({})).await;
+    assert_eq!(ping["ok"], true);
+
+    // Allowed: system.estop.activate is allowed for ALL scopes
+    let estop_act = ws_rpc_call(
+        &mut ws_tx,
+        &mut ws_rx,
+        "s2",
+        "system.estop.activate",
+        json!({ "reason": "observer emergency" }),
+    )
+    .await;
+    assert_eq!(estop_act["ok"], true);
+
+    // Forbidden: admin-only & steer-only methods
+    for (id, method, params) in [
+        ("f1", "system.estop.resume", json!({})),
+        ("f2", "config.apply", json!({ "snapshot": {}, "mode": "merge" })),
+        ("f3", "system.node_update", json!({ "action": "status" })),
+        ("f4", "thread.create", json!({ "title": "blocked" })),
+    ] {
+        let res = ws_rpc_call(&mut ws_tx, &mut ws_rx, id, method, params).await;
+        assert_eq!(res["ok"], false, "expected {method} to be forbidden");
+        assert_eq!(res["error"]["code"], "forbidden", "expected forbidden for {method}");
+    }
+    let _ = crate::estop::resume_estop_inner();
+}
+
+#[test]
+fn s5_rpc_method_registry_has_no_unclassified_methods() {
+    let rpc_src = include_str!("rpc.rs");
+    let mut seen_methods = std::collections::HashSet::new();
+    for spec in super::rpc::RPC_METHOD_REGISTRY {
+        assert!(
+            seen_methods.insert(spec.method),
+            "duplicate method '{}' in RPC_METHOD_REGISTRY",
+            spec.method
+        );
+    }
+
+    // Scan rpc.rs for dispatched `"prefix.name"` string literals inside match arms.
+    for line in rpc_src.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix('"') {
+            if let Some((lit, after)) = rest.split_once('"') {
+                let after_t = after.trim_start();
+                if (after_t.starts_with("=>") || after_t.starts_with('|'))
+                    && lit.contains('.')
+                    && !lit.ends_with('.')
+                    && lit.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
+                {
+                    assert!(
+                        super::rpc::find_rpc_method_spec(lit).is_some(),
+                        "RPC method '{lit}' in rpc.rs is missing from RPC_METHOD_REGISTRY"
+                    );
+                }
+            }
+        }
+    }
+
+    // Verify expanded desktop allowlist and excluded voice.* methods.
+    for allowed in [
+        "routine.list",
+        "routine.run",
+        "routine.toggle",
+        "preview.servers",
+        "preview.start",
+        "preview.stop",
+        "system.estop.status",
+        "system.estop.activate",
+        "system.estop.resume",
+        "system.node_update",
+        "thread.queue",
+        "thread.steer",
+        "agent.skills.list",
+        "agent.pending_writes.list",
+        "workspace.git_fetch",
+        "workspace.git_pull",
+        "campaign.save",
+        "campaign.draft_from_roadmap",
+        "campaign.upsert_focus",
+        "campaign.request_launch",
+        "campaign.slice.accept_all",
+    ] {
+        assert!(
+            super::client::is_allowed_remote_rpc_method(allowed),
+            "expected '{allowed}' to be desktop-allowed"
+        );
+    }
+    for excluded in ["voice.tts", "voice.transcribe", "voice.realtime.start"] {
+        assert!(
+            !super::client::is_allowed_remote_rpc_method(excluded),
+            "expected '{excluded}' to be desktop-excluded"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s9_workspace_git_fetch_pull_and_system_node_update() {
+    let dir = TempDirGuard::new();
+    let upstream_dir = dir.0.join("upstream.git");
+    let seed_dir = dir.0.join("seed");
+    let work_dir = dir.0.join("work");
+    std::fs::create_dir_all(&upstream_dir).unwrap();
+    std::fs::create_dir_all(&seed_dir).unwrap();
+
+    let run = |cwd: &std::path::Path, args: &[&str]| {
+        let out = crate::git::run_git(cwd, args).expect("git exec");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    run(&upstream_dir, &["init", "--bare"]);
+    run(&seed_dir, &["init", "-b", "main"]);
+    run(&seed_dir, &["config", "user.email", "test@kite.local"]);
+    run(&seed_dir, &["config", "user.name", "Kite Test"]);
+    std::fs::write(seed_dir.join("README.md"), "v1\n").unwrap();
+    run(&seed_dir, &["add", "."]);
+    run(&seed_dir, &["commit", "-m", "initial"]);
+    run(&seed_dir, &["remote", "add", "origin", &upstream_dir.to_string_lossy()]);
+    run(&seed_dir, &["push", "-u", "origin", "main"]);
+
+    run(&dir.0, &["clone", &upstream_dir.to_string_lossy(), "work"]);
+    run(&work_dir, &["config", "user.email", "test@kite.local"]);
+    run(&work_dir, &["config", "user.name", "Kite Test"]);
+
+    // Advance upstream by one commit.
+    std::fs::write(seed_dir.join("README.md"), "v2\n").unwrap();
+    run(&seed_dir, &["add", "."]);
+    run(&seed_dir, &["commit", "-m", "v2"]);
+    run(&seed_dir, &["push", "origin", "main"]);
+
+    let auth = Arc::new(AuthStore::new(dir.config_path()));
+    let events = RemoteEventBus::new();
+    let ctx = super::rpc::RpcContext {
+        auth,
+        events,
+        subscribed_threads: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        device_id: "test-admin".to_string(),
+        preview_sessions: Arc::new(super::preview_proxy::PreviewSessionStore::new()),
+    };
+    let ws_path = work_dir.to_string_lossy().to_string();
+
+    // 1. system.node_update status sees behind == 1
+    let status = super::rpc::dispatch_method(
+        &ctx,
+        "system.node_update",
+        json!({ "action": "status", "workspaceId": ws_path }),
+    )
+    .await
+    .expect("node_update status");
+    assert_eq!(status["ok"], true);
+    assert_eq!(status["behind"], 1);
+    assert_eq!(status["updateAvailable"], true);
+
+    // 2. Dirty working tree rejects workspace.git_pull cleanly
+    std::fs::write(work_dir.join("dirty.txt"), "uncommitted\n").unwrap();
+    let dirty_err = super::rpc::dispatch_method(
+        &ctx,
+        "workspace.git_pull",
+        json!({ "workspaceId": work_dir.to_string_lossy().to_string() }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(dirty_err.code, "dirty_working_tree");
+    std::fs::remove_file(work_dir.join("dirty.txt")).unwrap();
+
+    // 3. Clean workspace.git_fetch + workspace.git_pull fast-forwards cleanly
+    let fetched = super::rpc::dispatch_method(
+        &ctx,
+        "workspace.git_fetch",
+        json!({ "workspaceId": work_dir.to_string_lossy().to_string() }),
+    )
+    .await
+    .expect("git_fetch");
+    assert_eq!(fetched["fetched"], true);
+
+    let pulled = super::rpc::dispatch_method(
+        &ctx,
+        "workspace.git_pull",
+        json!({ "workspaceId": work_dir.to_string_lossy().to_string() }),
+    )
+    .await
+    .expect("git_pull");
+    assert_eq!(pulled["updated"], true);
+    assert_eq!(pulled["status"], "updated");
+    assert_eq!(
+        std::fs::read_to_string(work_dir.join("README.md")).unwrap(),
+        "v2\n"
+    );
+
+    // 4. system.node_update pull_and_check when up to date
+    let up_to_date = super::rpc::dispatch_method(
+        &ctx,
+        "system.node_update",
+        json!({ "action": "pull_and_check", "workspaceId": work_dir.to_string_lossy().to_string() }),
+    )
+    .await
+    .expect("pull_and_check");
+    assert_eq!(up_to_date["ok"], true);
+    assert_eq!(up_to_date["updated"], false);
+    assert_eq!(up_to_date["pullStatus"], "up_to_date");
 }

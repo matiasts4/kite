@@ -1,4 +1,7 @@
-use crate::remote::auth::{host_name, percent_decode, AuthStore, PairError, PairedDeviceInfo};
+use crate::remote::auth::{
+    host_name, is_tailscale_cgnat, percent_decode, AuthStore, PairError, PairedDeviceInfo,
+    WS_TICKET_TTL_SECS,
+};
 use crate::remote::events::RemoteEventBus;
 use crate::remote::preview_proxy::{
     extract_preview_cookie, handle_preview_bootstrap, is_reserved_control_path, proxy_http_request,
@@ -8,9 +11,9 @@ use crate::remote::rpc::{dispatch_frame, RpcContext};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::SeekFrom;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
@@ -29,6 +32,134 @@ const MAX_ATTACHMENT_DECODED_BYTES: usize = 10 * 1024 * 1024;
 const HEARTBEAT_SECS: u64 = 25;
 const ENDPOINT_WATCHER_INTERVAL_SECS: u64 = 15;
 const MAX_IN_FLIGHT_RPCS: usize = 16;
+const RATE_LIMIT_FREE_ATTEMPTS: u32 = 3;
+const RATE_LIMIT_MAX_BACKOFF_SECS: u64 = 300;
+
+struct FailureRecord {
+    failures: u32,
+    locked_until: Option<Instant>,
+}
+
+#[derive(Default)]
+struct IpRateLimiter {
+    entries: Mutex<HashMap<IpAddr, FailureRecord>>,
+}
+
+impl IpRateLimiter {
+    fn check(&self, ip: Option<IpAddr>) -> Option<u64> {
+        let ip = ip?;
+        let now = Instant::now();
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let rec = guard.get(&ip)?;
+        if let Some(until) = rec.locked_until {
+            if until > now {
+                let secs = until.saturating_duration_since(now).as_secs().max(1);
+                return Some(secs);
+            }
+        }
+        let _ = guard.get_mut(&ip);
+        None
+    }
+
+    fn record_failure(&self, ip: Option<IpAddr>) {
+        let Some(ip) = ip else { return };
+        let now = Instant::now();
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() > 4096 {
+            guard.retain(|_, v| v.locked_until.is_some_and(|u| u > now));
+        }
+        let rec = guard.entry(ip).or_insert(FailureRecord {
+            failures: 0,
+            locked_until: None,
+        });
+        rec.failures = rec.failures.saturating_add(1);
+        if rec.failures >= RATE_LIMIT_FREE_ATTEMPTS {
+            let exp = (rec.failures - RATE_LIMIT_FREE_ATTEMPTS).min(10);
+            let backoff_secs = (1u64 << exp).min(RATE_LIMIT_MAX_BACKOFF_SECS);
+            rec.locked_until = Some(now + Duration::from_secs(backoff_secs));
+        }
+    }
+
+    fn record_success(&self, ip: Option<IpAddr>) {
+        let Some(ip) = ip else { return };
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&ip);
+    }
+}
+
+fn is_allowed_cors_origin(origin: &str, configured_public_url: Option<&str>) -> bool {
+    let trimmed = origin.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return false;
+    }
+    if trimmed.eq_ignore_ascii_case("tauri://localhost")
+        || trimmed.eq_ignore_ascii_case("http://tauri.localhost")
+        || trimmed.eq_ignore_ascii_case("https://tauri.localhost")
+    {
+        return true;
+    }
+    if let Some(pub_url) = configured_public_url {
+        let pub_norm = pub_url.trim().trim_end_matches('/');
+        if !pub_norm.is_empty() && trimmed.trim_end_matches('/').eq_ignore_ascii_case(pub_norm) {
+            return true;
+        }
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else {
+        return false;
+    };
+    let authority = rest.trim_end_matches('/');
+    if authority.is_empty() || authority.contains('/') || authority.contains('@') {
+        return false;
+    }
+    let host = if authority.starts_with('[') {
+        let Some(end_b) = authority.find(']') else {
+            return false;
+        };
+        &authority[1..end_b]
+    } else if let Some((h, _port)) = authority.split_once(':') {
+        h
+    } else {
+        authority
+    };
+    if matches!(host, "localhost" | "127.0.0.1" | "::1") {
+        return true;
+    }
+    if host.ends_with(".ts.net") {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<Ipv4Addr>() {
+        return is_tailscale_cgnat(ip);
+    }
+    false
+}
+
+fn resolve_cors_origin(raw_headers: &[(String, String)], auth: &AuthStore) -> Option<String> {
+    let origin = raw_headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("origin"))
+        .map(|(_, v)| v.trim())
+        .filter(|v| !v.is_empty())?;
+    let pub_url = auth.config_snapshot().public_url;
+    if is_allowed_cors_origin(origin, pub_url.as_deref()) {
+        Some(origin.to_string())
+    } else {
+        None
+    }
+}
+
+fn format_cors_headers(allowed_origin: Option<&str>) -> String {
+    match allowed_origin {
+        Some(orig) => format!("Access-Control-Allow-Origin: {orig}\r\nVary: Origin\r\n"),
+        None => "Vary: Origin\r\n".to_string(),
+    }
+}
 
 pub struct ServerHandle {
     pub local_addr: SocketAddr,
@@ -65,6 +196,7 @@ pub async fn start_server_with_previews(
     crate::remote::events::spawn_activity_watcher(Arc::clone(&events), shutdown_rx.clone());
 
     let preview_sessions_loop = Arc::clone(&preview_sessions);
+    let rate_limiter = Arc::new(IpRateLimiter::default());
     let join_handle = tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -80,9 +212,10 @@ pub async fn start_server_with_previews(
                             let auth_c = Arc::clone(&auth);
                             let events_c = Arc::clone(&events);
                             let previews_c = Arc::clone(&preview_sessions_loop);
+                            let limiter_c = Arc::clone(&rate_limiter);
                             let shutdown_c = shutdown_rx.clone();
                             tokio::spawn(async move {
-                                handle_connection(stream, auth_c, events_c, previews_c, shutdown_c).await;
+                                handle_connection(stream, auth_c, events_c, previews_c, limiter_c, shutdown_c).await;
                             });
                         }
                         Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
@@ -174,8 +307,10 @@ async fn handle_connection(
     auth: Arc<AuthStore>,
     events: Arc<RemoteEventBus>,
     preview_sessions: Arc<PreviewSessionStore>,
+    rate_limiter: Arc<IpRateLimiter>,
     shutdown_rx: watch::Receiver<bool>,
 ) {
+    let peer_ip = stream.peer_addr().ok().map(|a| a.ip());
     let head = match peek_http_head(&stream).await {
         Some(bytes) => bytes,
         None => return,
@@ -192,9 +327,9 @@ async fn handle_connection(
     });
 
     if is_ws_upgrade && (path == "/ws" || path.starts_with("/ws/")) {
-        handle_ws_connection(stream, auth, events, preview_sessions, shutdown_rx).await;
+        handle_ws_connection(stream, auth, events, preview_sessions, rate_limiter, peer_ip, shutdown_rx).await;
     } else {
-        handle_http_connection(stream, auth, events, preview_sessions).await;
+        handle_http_connection(stream, auth, events, preview_sessions, rate_limiter, peer_ip).await;
     }
 }
 
@@ -228,28 +363,41 @@ fn reject_ws(status: StatusCode, message: &str) -> ErrorResponse {
         .unwrap_or_else(|_| HttpResponse::new(Some(message.to_string())))
 }
 
-fn extract_ws_token(req: &Request) -> Option<String> {
+enum WsAuthCredential {
+    Bearer(String),
+    Ticket(String),
+    RejectedQueryToken,
+}
+
+fn extract_ws_credential(req: &Request) -> Option<WsAuthCredential> {
     if let Some(auth_val) = req.headers().get("authorization").and_then(|v| v.to_str().ok()) {
         let trimmed = auth_val.trim();
         if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
             let tok = trimmed[7..].trim();
             if !tok.is_empty() {
-                return Some(tok.to_string());
+                return Some(WsAuthCredential::Bearer(tok.to_string()));
             }
         }
     }
     let query = req.uri().query()?;
+    let mut has_query_token = false;
     for pair in query.split('&') {
         if let Some((k, v)) = pair.split_once('=') {
-            if k == "token" {
+            if k == "ticket" {
                 let decoded = percent_decode(v);
                 if !decoded.trim().is_empty() {
-                    return Some(decoded.trim().to_string());
+                    return Some(WsAuthCredential::Ticket(decoded.trim().to_string()));
                 }
+            } else if k == "token" && !v.trim().is_empty() {
+                has_query_token = true;
             }
         }
     }
-    None
+    if has_query_token {
+        Some(WsAuthCredential::RejectedQueryToken)
+    } else {
+        None
+    }
 }
 
 struct WsConnectionGuard {
@@ -277,22 +425,44 @@ async fn handle_ws_connection(
     auth: Arc<AuthStore>,
     events: Arc<RemoteEventBus>,
     preview_sessions: Arc<PreviewSessionStore>,
+    rate_limiter: Arc<IpRateLimiter>,
+    peer_ip: Option<IpAddr>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     let authed_slot: Arc<Mutex<Option<(PairedDeviceInfo, bool)>>> = Arc::new(Mutex::new(None));
     let auth_c = Arc::clone(&auth);
+    let limiter_c = Arc::clone(&rate_limiter);
     let slot_c = Arc::clone(&authed_slot);
 
     let ws_res = tokio_tungstenite::accept_hdr_async(stream, move |req: &Request, resp: Response| {
         if req.uri().path() != "/ws" {
             return Err(reject_ws(StatusCode::NOT_FOUND, "WebSocket path must be /ws."));
         }
-        let Some(token) = extract_ws_token(req) else {
+        if let Some(retry_secs) = limiter_c.check(peer_ip) {
+            return Err(reject_ws(
+                StatusCode::TOO_MANY_REQUESTS,
+                &format!("Too many failed auth attempts. Retry in {retry_secs}s."),
+            ));
+        }
+        let Some(cred) = extract_ws_credential(req) else {
             return Err(reject_ws(StatusCode::UNAUTHORIZED, "Missing device token."));
         };
-        let Some((device, needs_persist)) = auth_c.verify_device_token_no_io(&token) else {
+        let verified = match cred {
+            WsAuthCredential::Bearer(token) => auth_c.verify_device_token_no_io(&token),
+            WsAuthCredential::Ticket(ticket) => auth_c.consume_ws_ticket(&ticket),
+            WsAuthCredential::RejectedQueryToken => {
+                limiter_c.record_failure(peer_ip);
+                return Err(reject_ws(
+                    StatusCode::UNAUTHORIZED,
+                    "Query parameter 'token' is not accepted; use Authorization: Bearer or ?ticket=.",
+                ));
+            }
+        };
+        let Some((device, needs_persist)) = verified else {
+            limiter_c.record_failure(peer_ip);
             return Err(reject_ws(StatusCode::UNAUTHORIZED, "Invalid or revoked device token."));
         };
+        limiter_c.record_success(peer_ip);
         *slot_c.lock().unwrap_or_else(|e| e.into_inner()) = Some((device, needs_persist));
         Ok(resp)
     })
@@ -425,6 +595,8 @@ struct PairBody {
     secret: String,
     device_name: String,
     platform: String,
+    #[serde(default)]
+    scopes: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -603,6 +775,8 @@ async fn handle_http_connection(
     auth: Arc<AuthStore>,
     events: Arc<RemoteEventBus>,
     preview_sessions: Arc<PreviewSessionStore>,
+    rate_limiter: Arc<IpRateLimiter>,
+    peer_ip: Option<IpAddr>,
 ) {
     let mut buf = Vec::with_capacity(2048);
     let mut tmp = [0u8; 2048];
@@ -697,6 +871,7 @@ async fn handle_http_connection(
 
     let body_start = header_end + sep_len;
     let initial_body = buf[body_start..].to_vec();
+    let cors_origin = resolve_cors_origin(&raw_headers, &auth);
 
     if method == "GET" && path == PREVIEW_BOOTSTRAP_PATH {
         let session_tok = parse_query_str(raw_query, "session");
@@ -719,9 +894,17 @@ async fn handle_http_connection(
 
     if method == "POST" {
         if let Some(thread_id) = parse_thread_attachments_route(path) {
-            if verify_http_token(&mut stream, &auth, auth_header.as_deref(), raw_query)
-                .await
-                .is_none()
+            if verify_http_token(
+                &mut stream,
+                &auth,
+                &rate_limiter,
+                peer_ip,
+                auth_header.as_deref(),
+                raw_query,
+                cors_origin.as_deref(),
+            )
+            .await
+            .is_none()
             {
                 return;
             }
@@ -880,7 +1063,7 @@ async fn handle_http_connection(
 
     match (method.as_str(), path) {
         ("OPTIONS", p) if is_reserved_control_path(p) || extract_preview_cookie(&raw_headers).is_none() => {
-            let _ = write_http(&mut stream, 204, "No Content", None).await;
+            let _ = write_http_cors(&mut stream, 204, "No Content", None, cors_origin.as_deref()).await;
         }
         ("GET", "/api/v1/health") => {
             let payload = json!({
@@ -890,16 +1073,71 @@ async fn handle_http_connection(
                 "hostName": host_name(),
                 "pairingActive": auth.has_active_pairing(),
             });
-            let _ = write_http(&mut stream, 200, "OK", Some(payload)).await;
+            let _ = write_http_cors(&mut stream, 200, "OK", Some(payload), cors_origin.as_deref()).await;
         }
-        ("GET", "/api/v1/session") => {
-            let Some(device) = verify_http_token(&mut stream, &auth, auth_header.as_deref(), raw_query).await else {
+        ("POST", "/api/v1/ws-ticket") => {
+            let Some(device) = verify_http_bearer_only(
+                &mut stream,
+                &auth,
+                &rate_limiter,
+                peer_ip,
+                auth_header.as_deref(),
+                cors_origin.as_deref(),
+            )
+            .await
+            else {
                 return;
             };
-            let _ = write_http(&mut stream, 200, "OK", Some(json!({ "ok": true, "deviceId": device.id }))).await;
+            let (ticket, expires_at_unix_ms) = auth.issue_ws_ticket(&device.id);
+            let _ = write_http_cors(
+                &mut stream,
+                200,
+                "OK",
+                Some(json!({
+                    "ticket": ticket,
+                    "expiresAtUnixMs": expires_at_unix_ms,
+                    "ttlSecs": WS_TICKET_TTL_SECS,
+                })),
+                cors_origin.as_deref(),
+            )
+            .await;
+        }
+        ("GET", "/api/v1/session") => {
+            let Some(device) = verify_http_token(
+                &mut stream,
+                &auth,
+                &rate_limiter,
+                peer_ip,
+                auth_header.as_deref(),
+                raw_query,
+                cors_origin.as_deref(),
+            )
+            .await
+            else {
+                return;
+            };
+            let _ = write_http_cors(
+                &mut stream,
+                200,
+                "OK",
+                Some(json!({ "ok": true, "deviceId": device.id, "scopes": device.scopes })),
+                cors_origin.as_deref(),
+            )
+            .await;
         }
         ("GET", "/api/v1/mobile/update") => {
-            if verify_http_token(&mut stream, &auth, auth_header.as_deref(), raw_query).await.is_none() {
+            if verify_http_token(
+                &mut stream,
+                &auth,
+                &rate_limiter,
+                peer_ip,
+                auth_header.as_deref(),
+                raw_query,
+                cors_origin.as_deref(),
+            )
+            .await
+            .is_none()
+            {
                 return;
             }
             let current_version_code = parse_query_u32(raw_query, "currentVersionCode");
@@ -920,7 +1158,18 @@ async fn handle_http_connection(
             let _ = write_http(&mut stream, 200, "OK", Some(payload)).await;
         }
         ("GET" | "HEAD", "/api/v1/mobile/update/apk") => {
-            if verify_http_token(&mut stream, &auth, auth_header.as_deref(), raw_query).await.is_none() {
+            if verify_http_token(
+                &mut stream,
+                &auth,
+                &rate_limiter,
+                peer_ip,
+                auth_header.as_deref(),
+                raw_query,
+                cors_origin.as_deref(),
+            )
+            .await
+            .is_none()
+            {
                 return;
             }
             let latest = tokio::task::spawn_blocking(crate::remote::mobile_update::read_latest_manifest)
@@ -972,6 +1221,7 @@ async fn handle_http_connection(
 
             if let Some(raw_if_match) = if_match_header.as_deref() {
                 if !if_match_satisfied(raw_if_match, &safe_sha256) {
+                    let cors_hdrs = format_cors_headers(cors_origin.as_deref());
                     let headers = format!(
                         "HTTP/1.1 412 Precondition Failed\r\n\
                          Accept-Ranges: bytes\r\n\
@@ -979,10 +1229,11 @@ async fn handle_http_connection(
                          X-Kite-Apk-Sha256: {}\r\n\
                          Cache-Control: no-store\r\n\
                          Content-Length: 0\r\n\
-                         Access-Control-Allow-Origin: *\r\n\
+                         {}\
                          Connection: close\r\n\r\n",
                         safe_sha256,
                         safe_sha256,
+                        cors_hdrs,
                     );
                     let _ = stream.write_all(headers.as_bytes()).await;
                     let _ = stream.flush().await;
@@ -1005,6 +1256,7 @@ async fn handle_http_connection(
 
             match effective_range_header.map(|raw| parse_http_byte_range(raw, total_len)) {
                 Some(Err(())) => {
+                    let cors_hdrs = format_cors_headers(cors_origin.as_deref());
                     let headers = format!(
                         "HTTP/1.1 416 Range Not Satisfiable\r\n\
                          Content-Range: bytes */{}\r\n\
@@ -1013,11 +1265,12 @@ async fn handle_http_connection(
                          X-Kite-Apk-Sha256: {}\r\n\
                          Cache-Control: no-store\r\n\
                          Content-Length: 0\r\n\
-                         Access-Control-Allow-Origin: *\r\n\
+                         {}\
                          Connection: close\r\n\r\n",
                         total_len,
                         safe_sha256,
                         safe_sha256,
+                        cors_hdrs,
                     );
                     let _ = stream.write_all(headers.as_bytes()).await;
                     let _ = stream.flush().await;
@@ -1026,6 +1279,7 @@ async fn handle_http_connection(
                 }
                 Some(Ok(Some((start, end)))) => {
                     let range_len = end - start + 1;
+                    let cors_hdrs = format_cors_headers(cors_origin.as_deref());
                     let headers = format!(
                         "HTTP/1.1 206 Partial Content\r\n\
                          Content-Type: application/vnd.android.package-archive\r\n\
@@ -1036,7 +1290,7 @@ async fn handle_http_connection(
                          Content-Disposition: attachment; filename=\"{}\"\r\n\
                          X-Kite-Apk-Sha256: {}\r\n\
                          Cache-Control: no-store\r\n\
-                         Access-Control-Allow-Origin: *\r\n\
+                         {}\
                          Connection: close\r\n\r\n",
                         range_len,
                         start,
@@ -1045,6 +1299,7 @@ async fn handle_http_connection(
                         safe_sha256,
                         safe_filename,
                         safe_sha256,
+                        cors_hdrs,
                     );
                     if is_head {
                         let _ = stream.write_all(headers.as_bytes()).await;
@@ -1060,6 +1315,7 @@ async fn handle_http_connection(
                     }
                 }
                 None | Some(Ok(None)) => {
+                    let cors_hdrs = format_cors_headers(cors_origin.as_deref());
                     let headers = format!(
                         "HTTP/1.1 200 OK\r\n\
                          Content-Type: application/vnd.android.package-archive\r\n\
@@ -1069,12 +1325,13 @@ async fn handle_http_connection(
                          Content-Disposition: attachment; filename=\"{}\"\r\n\
                          X-Kite-Apk-Sha256: {}\r\n\
                          Cache-Control: no-store\r\n\
-                         Access-Control-Allow-Origin: *\r\n\
+                         {}\
                          Connection: close\r\n\r\n",
                         total_len,
                         safe_sha256,
                         safe_filename,
                         safe_sha256,
+                        cors_hdrs,
                     );
                     if is_head {
                         let _ = stream.write_all(headers.as_bytes()).await;
@@ -1089,9 +1346,17 @@ async fn handle_http_connection(
             }
         }
         ("GET", "/api/v1/workspace/file/preview") => {
-            if verify_http_token(&mut stream, &auth, auth_header.as_deref(), raw_query)
-                .await
-                .is_none()
+            if verify_http_token(
+                &mut stream,
+                &auth,
+                &rate_limiter,
+                peer_ip,
+                auth_header.as_deref(),
+                raw_query,
+                cors_origin.as_deref(),
+            )
+            .await
+            .is_none()
             {
                 return;
             }
@@ -1141,9 +1406,17 @@ async fn handle_http_connection(
             }
         }
         ("GET" | "HEAD", "/api/v1/campaigns/evidence") => {
-            if verify_http_token(&mut stream, &auth, auth_header.as_deref(), raw_query)
-                .await
-                .is_none()
+            if verify_http_token(
+                &mut stream,
+                &auth,
+                &rate_limiter,
+                peer_ip,
+                auth_header.as_deref(),
+                raw_query,
+                cors_origin.as_deref(),
+            )
+            .await
+            .is_none()
             {
                 return;
             }
@@ -1238,6 +1511,7 @@ async fn handle_http_connection(
                 return;
             };
             let is_head = method == "HEAD";
+            let cors_hdrs = format_cors_headers(cors_origin.as_deref());
             let headers = format!(
                 "HTTP/1.1 200 OK\r\n\
                  Content-Type: {}\r\n\
@@ -1246,10 +1520,11 @@ async fn handle_http_connection(
                  X-Content-Type-Options: nosniff\r\n\
                  Content-Security-Policy: default-src 'none'\r\n\
                  Cache-Control: private, max-age=30\r\n\
-                 Access-Control-Allow-Origin: *\r\n\
+                 {}\
                  Connection: close\r\n\r\n",
                 mime_type,
                 meta.len(),
+                cors_hdrs,
             );
             if is_head {
                 let _ = stream.write_all(headers.as_bytes()).await;
@@ -1260,9 +1535,17 @@ async fn handle_http_connection(
             }
         }
         ("GET" | "HEAD", "/api/v1/workspace/file/raw") => {
-            if verify_http_token(&mut stream, &auth, auth_header.as_deref(), raw_query)
-                .await
-                .is_none()
+            if verify_http_token(
+                &mut stream,
+                &auth,
+                &rate_limiter,
+                peer_ip,
+                auth_header.as_deref(),
+                raw_query,
+                cors_origin.as_deref(),
+            )
+            .await
+            .is_none()
             {
                 return;
             }
@@ -1340,6 +1623,7 @@ async fn handle_http_connection(
                 return;
             }
             let is_head = method == "HEAD";
+            let cors_hdrs = format_cors_headers(cors_origin.as_deref());
             let headers = format!(
                 "HTTP/1.1 200 OK\r\n\
                  Content-Type: {}\r\n\
@@ -1348,10 +1632,11 @@ async fn handle_http_connection(
                  X-Content-Type-Options: nosniff\r\n\
                  Content-Security-Policy: default-src 'none'\r\n\
                  Cache-Control: private, max-age=30\r\n\
-                 Access-Control-Allow-Origin: *\r\n\
+                 {}\
                  Connection: close\r\n\r\n",
                 resolved.mime_type,
                 meta.len(),
+                cors_hdrs,
             );
             if is_head {
                 let _ = stream.write_all(headers.as_bytes()).await;
@@ -1368,9 +1653,17 @@ async fn handle_http_connection(
             | "/api/v1/marketplace/characters/preview"
             | "/api/v1/marketplace/characters/sprite",
         ) => {
-            if verify_http_token(&mut stream, &auth, auth_header.as_deref(), raw_query)
-                .await
-                .is_none()
+            if verify_http_token(
+                &mut stream,
+                &auth,
+                &rate_limiter,
+                peer_ip,
+                auth_header.as_deref(),
+                raw_query,
+                cors_origin.as_deref(),
+            )
+            .await
+            .is_none()
             {
                 return;
             }
@@ -1440,6 +1733,7 @@ async fn handle_http_connection(
             };
 
             let is_head = method == "HEAD";
+            let cors_hdrs = format_cors_headers(cors_origin.as_deref());
             let headers = format!(
                 "HTTP/1.1 200 OK\r\n\
                  Content-Type: {}\r\n\
@@ -1447,10 +1741,11 @@ async fn handle_http_connection(
                  X-Content-Type-Options: nosniff\r\n\
                  Content-Security-Policy: default-src 'none'\r\n\
                  Cache-Control: private, max-age=86400\r\n\
-                 Access-Control-Allow-Origin: *\r\n\
+                 {}\
                  Connection: close\r\n\r\n",
                 mime_type,
                 bytes.len(),
+                cors_hdrs,
             );
             let _ = stream.write_all(headers.as_bytes()).await;
             if !is_head {
@@ -1460,6 +1755,20 @@ async fn handle_http_connection(
             let _ = stream.shutdown().await;
         }
         ("POST", "/api/v1/pair") => {
+            if let Some(retry_secs) = rate_limiter.check(peer_ip) {
+                let _ = write_http_cors(
+                    &mut stream,
+                    429,
+                    "Too Many Requests",
+                    Some(json!({
+                        "error": format!("Too many failed pairing attempts. Retry in {retry_secs}s."),
+                        "retryAfterSecs": retry_secs,
+                    })),
+                    cors_origin.as_deref(),
+                )
+                .await;
+                return;
+            }
             let body = match read_http_body(
                 &mut stream,
                 initial_body,
@@ -1471,47 +1780,57 @@ async fn handle_http_connection(
             {
                 Ok(b) => b,
                 Err(HttpBodyError::TooLarge) => {
-                    let _ = write_http(&mut stream, 413, "Payload Too Large", Some(json!({ "error": "Body exceeds 64 KiB limit" }))).await;
+                    let _ = write_http_cors(&mut stream, 413, "Payload Too Large", Some(json!({ "error": "Body exceeds 64 KiB limit" })), cors_origin.as_deref()).await;
                     return;
                 }
                 Err(HttpBodyError::Invalid(msg)) => {
-                    let _ = write_http(&mut stream, 400, "Bad Request", Some(json!({ "error": msg }))).await;
+                    let _ = write_http_cors(&mut stream, 400, "Bad Request", Some(json!({ "error": msg })), cors_origin.as_deref()).await;
                     return;
                 }
                 Err(HttpBodyError::Io) => return,
             };
             let Ok(req) = serde_json::from_slice::<PairBody>(&body) else {
-                let _ = write_http(&mut stream, 400, "Bad Request", Some(json!({ "error": "Malformed JSON payload" }))).await;
+                let _ = write_http_cors(&mut stream, 400, "Bad Request", Some(json!({ "error": "Malformed JSON payload" })), cors_origin.as_deref()).await;
                 return;
             };
             let auth_c = Arc::clone(&auth);
             let pair_res = tokio::task::spawn_blocking(move || {
-                auth_c.verify_and_consume_pairing(&req.code, &req.secret, &req.device_name, &req.platform)
+                auth_c.verify_and_consume_pairing_with_scopes(
+                    &req.code,
+                    &req.secret,
+                    &req.device_name,
+                    &req.platform,
+                    req.scopes,
+                )
             })
             .await;
             let Ok(result) = pair_res else {
-                let _ = write_http(&mut stream, 500, "Internal Server Error", Some(json!({ "error": "Pairing worker failed" }))).await;
+                let _ = write_http_cors(&mut stream, 500, "Internal Server Error", Some(json!({ "error": "Pairing worker failed" })), cors_origin.as_deref()).await;
                 return;
             };
             match result {
                 Ok((device, token)) => {
+                    rate_limiter.record_success(peer_ip);
                     events.publish("gateway.devices_changed", json!({ "count": auth.device_count() }));
-                    let _ = write_http(&mut stream, 200, "OK", Some(json!({
+                    let _ = write_http_cors(&mut stream, 200, "OK", Some(json!({
                         "deviceId": device.id,
                         "deviceToken": token,
+                        "scopes": device.scopes,
                         "hostName": host_name(),
                         "protocol": "kite-remote/v1",
                         "wsPath": "/ws",
-                    }))).await;
+                    })), cors_origin.as_deref()).await;
                 }
-                Err(PairError::BadRequest(msg)) => { let _ = write_http(&mut stream, 400, "Bad Request", Some(json!({ "error": msg }))).await; }
+                Err(PairError::BadRequest(msg)) => { let _ = write_http_cors(&mut stream, 400, "Bad Request", Some(json!({ "error": msg })), cors_origin.as_deref()).await; }
                 Err(PairError::Unauthorized(msg)) => {
+                    rate_limiter.record_failure(peer_ip);
                     tokio::time::sleep(Duration::from_millis(250)).await;
-                    let _ = write_http(&mut stream, 401, "Unauthorized", Some(json!({ "error": msg }))).await;
+                    let _ = write_http_cors(&mut stream, 401, "Unauthorized", Some(json!({ "error": msg })), cors_origin.as_deref()).await;
                 }
                 Err(PairError::Gone(msg)) => {
+                    rate_limiter.record_failure(peer_ip);
                     tokio::time::sleep(Duration::from_millis(250)).await;
-                    let _ = write_http(&mut stream, 410, "Gone", Some(json!({ "error": msg }))).await;
+                    let _ = write_http_cors(&mut stream, 410, "Gone", Some(json!({ "error": msg })), cors_origin.as_deref()).await;
                 }
             }
         }
@@ -1570,8 +1889,14 @@ async fn handle_http_connection(
     }
 }
 
-fn extract_http_token(auth_header: Option<&str>, raw_query: &str) -> Option<String> {
-    auth_header
+enum HttpAuthCredential {
+    Bearer(String),
+    Ticket(String),
+    RejectedQueryToken,
+}
+
+fn extract_http_credential(auth_header: Option<&str>, raw_query: &str) -> Option<HttpAuthCredential> {
+    if let Some(tok) = auth_header
         .and_then(|raw| {
             let trimmed = raw.trim();
             if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
@@ -1581,19 +1906,16 @@ fn extract_http_token(auth_header: Option<&str>, raw_query: &str) -> Option<Stri
             }
         })
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            raw_query.split('&').find_map(|kv| {
-                let (k, v) = kv.split_once('=')?;
-                if k == "token" && !v.trim().is_empty() {
-                    let decoded = percent_decode(v.trim());
-                    let tok = decoded.trim();
-                    if tok.is_empty() { None } else { Some(tok.to_string()) }
-                } else {
-                    None
-                }
-            })
-        })
+    {
+        return Some(HttpAuthCredential::Bearer(tok.to_string()));
+    }
+    if let Some(ticket) = parse_query_str(raw_query, "ticket") {
+        return Some(HttpAuthCredential::Ticket(ticket));
+    }
+    if parse_query_str(raw_query, "token").is_some() {
+        return Some(HttpAuthCredential::RejectedQueryToken);
+    }
+    None
 }
 
 fn parse_query_str(raw_query: &str, key: &str) -> Option<String> {
@@ -1625,18 +1947,35 @@ fn parse_query_u32(raw_query: &str, key: &str) -> Option<u32> {
     })
 }
 
-async fn verify_http_token(
+async fn verify_http_bearer_only(
     stream: &mut TcpStream,
     auth: &Arc<AuthStore>,
+    rate_limiter: &IpRateLimiter,
+    peer_ip: Option<IpAddr>,
     auth_header: Option<&str>,
-    raw_query: &str,
+    cors_origin: Option<&str>,
 ) -> Option<PairedDeviceInfo> {
-    let Some(tok) = extract_http_token(auth_header, raw_query) else {
-        let _ = write_http(
+    if let Some(retry_secs) = rate_limiter.check(peer_ip) {
+        let _ = write_http_cors(
+            stream,
+            429,
+            "Too Many Requests",
+            Some(json!({
+                "error": format!("Too many failed auth attempts. Retry in {retry_secs}s."),
+                "retryAfterSecs": retry_secs,
+            })),
+            cors_origin,
+        )
+        .await;
+        return None;
+    }
+    let Some(HttpAuthCredential::Bearer(tok)) = extract_http_credential(auth_header, "") else {
+        let _ = write_http_cors(
             stream,
             401,
             "Unauthorized",
-            Some(json!({ "error": "Missing device token" })),
+            Some(json!({ "error": "Authorization: Bearer <token> header is required" })),
+            cors_origin,
         )
         .await;
         return None;
@@ -1647,13 +1986,98 @@ async fn verify_http_token(
         .ok()
         .flatten();
     if verified.is_none() {
-        let _ = write_http(
+        rate_limiter.record_failure(peer_ip);
+        let _ = write_http_cors(
             stream,
             401,
             "Unauthorized",
             Some(json!({ "error": "Invalid or revoked device token" })),
+            cors_origin,
         )
         .await;
+    } else {
+        rate_limiter.record_success(peer_ip);
+    }
+    verified
+}
+
+async fn verify_http_token(
+    stream: &mut TcpStream,
+    auth: &Arc<AuthStore>,
+    rate_limiter: &IpRateLimiter,
+    peer_ip: Option<IpAddr>,
+    auth_header: Option<&str>,
+    raw_query: &str,
+    cors_origin: Option<&str>,
+) -> Option<PairedDeviceInfo> {
+    if let Some(retry_secs) = rate_limiter.check(peer_ip) {
+        let _ = write_http_cors(
+            stream,
+            429,
+            "Too Many Requests",
+            Some(json!({
+                "error": format!("Too many failed auth attempts. Retry in {retry_secs}s."),
+                "retryAfterSecs": retry_secs,
+            })),
+            cors_origin,
+        )
+        .await;
+        return None;
+    }
+    let Some(cred) = extract_http_credential(auth_header, raw_query) else {
+        let _ = write_http_cors(
+            stream,
+            401,
+            "Unauthorized",
+            Some(json!({ "error": "Missing device token" })),
+            cors_origin,
+        )
+        .await;
+        return None;
+    };
+    let auth_c = Arc::clone(auth);
+    let verified = match cred {
+        HttpAuthCredential::Bearer(tok) => {
+            tokio::task::spawn_blocking(move || auth_c.verify_device_token(&tok))
+                .await
+                .ok()
+                .flatten()
+        }
+        HttpAuthCredential::Ticket(ticket) => tokio::task::spawn_blocking(move || {
+            let (info, should_persist) = auth_c.consume_ws_ticket(&ticket)?;
+            if should_persist {
+                let _ = auth_c.flush_config_to_disk();
+            }
+            Some(info)
+        })
+        .await
+        .ok()
+        .flatten(),
+        HttpAuthCredential::RejectedQueryToken => {
+            rate_limiter.record_failure(peer_ip);
+            let _ = write_http_cors(
+                stream,
+                401,
+                "Unauthorized",
+                Some(json!({ "error": "Query parameter 'token' is not accepted; use Authorization: Bearer or ?ticket=." })),
+                cors_origin,
+            )
+            .await;
+            return None;
+        }
+    };
+    if verified.is_none() {
+        rate_limiter.record_failure(peer_ip);
+        let _ = write_http_cors(
+            stream,
+            401,
+            "Unauthorized",
+            Some(json!({ "error": "Invalid or revoked device token" })),
+            cors_origin,
+        )
+        .await;
+    } else {
+        rate_limiter.record_success(peer_ip);
     }
     verified
 }
@@ -1773,15 +2197,27 @@ async fn stream_http_file(
 }
 
 async fn write_http(stream: &mut TcpStream, status: u16, reason: &str, json_body: Option<Value>) -> std::io::Result<()> {
+    write_http_cors(stream, status, reason, json_body, None).await
+}
+
+async fn write_http_cors(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    json_body: Option<Value>,
+    allowed_origin: Option<&str>,
+) -> std::io::Result<()> {
     let body_bytes = json_body.map(|v| v.to_string().into_bytes()).unwrap_or_default();
     let content_type = if body_bytes.is_empty() { "" } else { "Content-Type: application/json\r\n" };
+    let cors_hdrs = format_cors_headers(allowed_origin);
     let head = format!(
         "HTTP/1.1 {status} {reason}\r\n{content_type}Content-Length: {}\r\n\
-         Access-Control-Allow-Origin: *\r\n\
+         {}\
          Access-Control-Allow-Headers: Content-Type, Authorization, Range, If-Range, If-Match\r\n\
          Access-Control-Allow-Methods: GET, HEAD, POST, OPTIONS\r\n\
          Connection: close\r\n\r\n",
-        body_bytes.len()
+        body_bytes.len(),
+        cors_hdrs,
     );
     stream.write_all(head.as_bytes()).await?;
     if !body_bytes.is_empty() {

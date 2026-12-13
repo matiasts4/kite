@@ -38,11 +38,11 @@ fn clean_optional_text(value: Option<String>) -> Option<String> {
 }
 
 fn emit_estop_changed(status: &EstopStatus) {
-    if let Some(app) = crate::get_app_handle() {
-        use tauri::Emitter;
-        let payload = serde_json::to_value(status).unwrap_or_else(|_| json!({ "active": status.active }));
-        let _ = app.emit(ESTOP_CHANGED_EVENT, payload);
-    }
+    let _ = crate::host_events::emit_gui_and_remote_event(
+        ESTOP_CHANGED_EVENT,
+        "estop_changed",
+        status,
+    );
 }
 
 fn parse_persisted_estop(raw: &str) -> EstopStatus {
@@ -124,6 +124,10 @@ pub fn activate_estop_inner(reason: Option<String>, activated_by: Option<String>
         }
     }
     emit_estop_changed(&next);
+    crate::remote::client::notify_desktop_estop_activated(
+        next.reason.clone(),
+        next.activated_by.clone(),
+    );
     next
 }
 
@@ -148,6 +152,10 @@ pub fn resume_estop_inner() -> EstopStatus {
         }
     }
     emit_estop_changed(&next);
+    crate::remote::client::notify_desktop_estop_activated(
+        next.reason.clone(),
+        next.activated_by.clone(),
+    );
     next
 }
 

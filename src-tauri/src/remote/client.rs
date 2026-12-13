@@ -34,79 +34,7 @@ pub struct RemoteNodeEventEnvelope {
 }
 
 pub fn is_allowed_remote_rpc_method(method: &str) -> bool {
-    matches!(
-        method,
-        "system.ping"
-            | "system.bootstrap"
-            | "workspace.list"
-            | "workspace.branches"
-            | "workspace.changes"
-            | "workspace.file_diff"
-            | "workspace.file_preview"
-            | "thread.list"
-            | "thread.load"
-            | "thread.create"
-            | "thread.send"
-            | "thread.cancel"
-            | "thread.configure"
-            | "thread.approve"
-            | "thread.respond_input"
-            | "thread.mark_read"
-            | "thread.subscribe"
-            | "thread.unsubscribe"
-            | "thread.action_ledger"
-            | "thread.undo_action"
-            | "system.appearance.get"
-            | "system.appearance.set"
-            | "mandates.list"
-            | "mandates.create"
-            | "mandates.approve"
-            | "mandates.reject"
-            | "mandates.update_status"
-            | "mandates.free_budget.get"
-            | "mandates.free_budget.set"
-            | "argos.brief.get"
-            | "argos.brief.batch_answer"
-            | "argos.reminders.list"
-            | "argos.reminders.create"
-            | "argos.reminders.cancel"
-            | "argos.reminders.evaluate"
-            | "marketplace.characters.catalog"
-            | "marketplace.characters.install"
-            | "marketplace.characters.uninstall"
-            | "marketplace.wallpapers.catalog"
-            | "marketplace.wallpapers.install"
-            | "marketplace.wallpapers.uninstall"
-            | "agent.list"
-            | "agent.playbooks.list"
-            | "agent.playbooks.run"
-            | "agent.suggestions.list"
-            | "agent.suggestions.accept"
-            | "agent.suggestions.dismiss"
-            | "agent.items.list"
-            | "agent.items.answer"
-            | "subagent.list"
-            | "subagent.send"
-            | "subagent.stop"
-            | "swarm.state"
-            | "swarm.post"
-            | "swarm.kill"
-            | "campaign.list"
-            | "campaign.digest"
-            | "campaign.start"
-            | "campaign.pause"
-            | "campaign.resume"
-            | "campaign.proposal.approve"
-            | "campaign.slice.accept"
-            | "campaign.slice.reject"
-            | "context.summary"
-            | "roadmap.snapshot"
-            | "project_memory.context"
-            | "project_memory.search"
-            | "provider.models"
-            | "config.snapshot"
-            | "config.apply"
-    )
+    crate::remote::rpc::is_desktop_allowed_rpc_method(method)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -130,6 +58,10 @@ pub struct RemoteNodeInfo {
     pub live_run_count: Option<usize>,
     pub pending_approval_count: Option<usize>,
     pub last_synced_at_unix_ms: Option<u64>,
+    #[serde(default)]
+    pub estop_active: bool,
+    #[serde(default)]
+    pub estop_pending: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -194,6 +126,12 @@ struct RemoteNodeRecord {
     pub auto_connect: bool,
     #[serde(default)]
     pub last_synced_at_unix_ms: Option<u64>,
+    #[serde(default)]
+    pub estop_pending: bool,
+    #[serde(default)]
+    pub estop_pending_reason: Option<String>,
+    #[serde(default)]
+    pub estop_pending_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -212,6 +150,7 @@ struct RuntimeNodeState {
     agent_count: Option<usize>,
     live_run_count: Option<usize>,
     pending_approval_count: Option<usize>,
+    estop_active: bool,
 }
 
 impl Default for RuntimeNodeState {
@@ -224,6 +163,7 @@ impl Default for RuntimeNodeState {
             agent_count: None,
             live_run_count: None,
             pending_approval_count: None,
+            estop_active: false,
         }
     }
 }
@@ -262,6 +202,10 @@ fn default_store() -> &'static Arc<RemoteNodeStore> {
     DEFAULT_STORE.get_or_init(|| Arc::new(RemoteNodeStore::new(RemoteNodeStore::default_path())))
 }
 
+pub fn notify_desktop_estop_activated(reason: Option<String>, activated_by: Option<String>) {
+    default_store().activate_estop_fanout(reason, activated_by);
+}
+
 pub fn reconnect_backoff_secs(attempt: u32) -> u64 {
     let idx = (attempt as usize).min(RECONNECT_BACKOFF_SCHEDULE.len() - 1);
     RECONNECT_BACKOFF_SCHEDULE[idx]
@@ -290,6 +234,7 @@ impl RemoteNodeStore {
                     agent_count: None,
                     live_run_count: None,
                     pending_approval_count: None,
+                    estop_active: false,
                 },
             );
         }
@@ -322,6 +267,121 @@ impl RemoteNodeStore {
             .iter()
             .map(|rec| to_node_info(rec, guard.runtime.get(&rec.id)))
             .collect()
+    }
+
+    pub fn activate_estop_fanout(&self, reason: Option<String>, activated_by: Option<String>) {
+        let mut connected_targets: Vec<(String, mpsc::UnboundedSender<PendingRpcCommand>)> = Vec::new();
+        let mut needs_save = false;
+        {
+            let mut guard = self.lock_state();
+            let senders = guard.active_rpc_senders.clone();
+            for node in &mut guard.nodes {
+                let is_connected = guard
+                    .runtime
+                    .get(&node.id)
+                    .is_some_and(|r| r.status == "connected");
+                if is_connected {
+                    if let Some(tx) = senders.get(&node.id) {
+                        connected_targets.push((node.id.clone(), tx.clone()));
+                        continue;
+                    }
+                }
+                node.estop_pending = true;
+                node.estop_pending_reason = reason.clone();
+                node.estop_pending_by = activated_by.clone();
+                needs_save = true;
+            }
+            if needs_save {
+                let _ = save_nodes_snapshot(&guard.config_path, &guard.nodes);
+            }
+        }
+
+        let params = json!({
+            "reason": reason,
+            "activatedBy": activated_by.clone().unwrap_or_else(|| "desktop".to_string()),
+        });
+        for (node_id, tx) in connected_targets {
+            let (reply_tx, reply_rx) = oneshot::channel();
+            let cmd = PendingRpcCommand {
+                method: "system.estop.activate".to_string(),
+                params: params.clone(),
+                reply_tx,
+            };
+            if tx.send(cmd).is_err() {
+                self.mark_estop_pending(&node_id, reason.clone(), activated_by.clone());
+                continue;
+            }
+            let store_c = self.clone();
+            let reason_c = reason.clone();
+            let by_c = activated_by.clone();
+            spawn_background(async move {
+                match tokio::time::timeout(WS_RPC_TIMEOUT, reply_rx).await {
+                    Ok(Ok(Ok(_))) => {
+                        store_c.clear_pending_estop(&node_id, true);
+                        store_c.emit_nodes_changed();
+                    }
+                    _ => {
+                        store_c.mark_estop_pending(&node_id, reason_c, by_c);
+                        store_c.emit_nodes_changed();
+                    }
+                }
+            });
+        }
+        self.emit_nodes_changed();
+    }
+
+    fn mark_estop_pending(
+        &self,
+        node_id: &str,
+        reason: Option<String>,
+        activated_by: Option<String>,
+    ) {
+        let mut guard = self.lock_state();
+        if let Some(node) = guard.nodes.iter_mut().find(|n| n.id == node_id) {
+            node.estop_pending = true;
+            node.estop_pending_reason = reason;
+            node.estop_pending_by = activated_by;
+            let _ = save_nodes_snapshot(&guard.config_path, &guard.nodes);
+        }
+    }
+
+    fn pending_estop_params(&self, node_id: &str) -> Option<(Option<String>, Option<String>)> {
+        let guard = self.lock_state();
+        guard
+            .nodes
+            .iter()
+            .find(|n| n.id == node_id && n.estop_pending)
+            .map(|n| (n.estop_pending_reason.clone(), n.estop_pending_by.clone()))
+    }
+
+    fn clear_pending_estop(&self, node_id: &str, estop_active: bool) {
+        let mut guard = self.lock_state();
+        if let Some(node) = guard.nodes.iter_mut().find(|n| n.id == node_id) {
+            if node.estop_pending {
+                node.estop_pending = false;
+                node.estop_pending_reason = None;
+                node.estop_pending_by = None;
+                let _ = save_nodes_snapshot(&guard.config_path, &guard.nodes);
+            }
+        }
+        let entry = guard.runtime.entry(node_id.to_string()).or_default();
+        entry.estop_active = estop_active;
+    }
+
+    fn mark_estop_state(&self, node_id: &str, active: bool) {
+        let mut guard = self.lock_state();
+        if active {
+            if let Some(node) = guard.nodes.iter_mut().find(|n| n.id == node_id) {
+                if node.estop_pending {
+                    node.estop_pending = false;
+                    node.estop_pending_reason = None;
+                    node.estop_pending_by = None;
+                    let _ = save_nodes_snapshot(&guard.config_path, &guard.nodes);
+                }
+            }
+        }
+        let entry = guard.runtime.entry(node_id.to_string()).or_default();
+        entry.estop_active = active;
     }
 
     pub async fn add_node(
@@ -358,6 +418,9 @@ impl RemoteNodeStore {
             last_error: None,
             auto_connect: false,
             last_synced_at_unix_ms: None,
+            estop_pending: false,
+            estop_pending_reason: None,
+            estop_pending_by: None,
         };
 
         let info = self.insert_record(record)?;
@@ -480,6 +543,9 @@ impl RemoteNodeStore {
             last_error: None,
             auto_connect: false,
             last_synced_at_unix_ms: None,
+            estop_pending: false,
+            estop_pending_reason: None,
+            estop_pending_by: None,
         };
 
         let info = self.insert_record(record)?;
@@ -894,6 +960,7 @@ impl RemoteNodeStore {
                 agent_count: Some(agent_count),
                 live_run_count: Some(live_run_count),
                 pending_approval_count: Some(pending_approval_count),
+                estop_active: false,
             },
         );
         if let Some(old_tx) = guard.active_sessions.remove(node_id) {
@@ -999,6 +1066,7 @@ impl RemoteNodeStore {
                 agent_count: None,
                 live_run_count: None,
                 pending_approval_count: None,
+                estop_active: false,
             },
         );
         Ok(())
@@ -1031,6 +1099,7 @@ impl RemoteNodeStore {
                 agent_count: None,
                 live_run_count: None,
                 pending_approval_count: None,
+                estop_active: false,
             },
         );
         true
@@ -1108,6 +1177,7 @@ impl RemoteNodeStore {
                     agent_count: None,
                     live_run_count: None,
                     pending_approval_count: None,
+                    estop_active: false,
                 },
             );
             true
@@ -1357,6 +1427,8 @@ fn to_node_info(record: &RemoteNodeRecord, runtime: Option<&RuntimeNodeState>) -
         live_run_count: runtime.and_then(|r| r.live_run_count),
         pending_approval_count: runtime.and_then(|r| r.pending_approval_count),
         last_synced_at_unix_ms: record.last_synced_at_unix_ms,
+        estop_active: runtime.is_some_and(|r| r.estop_active),
+        estop_pending: record.estop_pending,
     }
 }
 
@@ -1516,6 +1588,66 @@ async fn run_persistent_session(
 
         attempt = 0;
         let (mut ws_tx, mut ws_rx) = ws_stream.split();
+
+        if let Some((estop_reason, estop_by)) = store.pending_estop_params(&node_id) {
+            let estop_id = "estop-sync-1";
+            let estop_req = json!({
+                "type": "req",
+                "id": estop_id,
+                "method": "system.estop.activate",
+                "params": {
+                    "reason": estop_reason,
+                    "activatedBy": estop_by.unwrap_or_else(|| "desktop".to_string()),
+                }
+            })
+            .to_string();
+            if ws_tx.send(Message::Text(estop_req)).await.is_err() {
+                needs_bootstrap_on_connect = true;
+                let delay = Duration::from_secs(reconnect_backoff_secs(attempt));
+                attempt = attempt.saturating_add(1);
+                store.mark_reconnecting_for_session(&node_id, session_token, None);
+                if wait_backoff_or_shutdown(&mut shutdown_rx, &mut rpc_rx, delay).await {
+                    break;
+                }
+                continue;
+            }
+            let estop_ack = tokio::time::timeout(WS_RPC_TIMEOUT, async {
+                while let Some(frame) = ws_rx.next().await {
+                    match frame {
+                        Ok(Message::Text(txt)) => {
+                            if let Ok(val) = serde_json::from_str::<Value>(&txt) {
+                                if val.get("type").and_then(Value::as_str) == Some("res")
+                                    && val.get("id").and_then(Value::as_str) == Some(estop_id)
+                                {
+                                    return val.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                                }
+                            }
+                        }
+                        Ok(Message::Ping(p)) => {
+                            let _ = ws_tx.send(Message::Pong(p)).await;
+                        }
+                        Ok(Message::Close(_)) | Err(_) => return false,
+                        _ => {}
+                    }
+                }
+                false
+            })
+            .await
+            .unwrap_or(false);
+            if estop_ack {
+                store.clear_pending_estop(&node_id, true);
+                store.emit_nodes_changed();
+            } else {
+                needs_bootstrap_on_connect = true;
+                let delay = Duration::from_secs(reconnect_backoff_secs(attempt));
+                attempt = attempt.saturating_add(1);
+                store.mark_reconnecting_for_session(&node_id, session_token, None);
+                if wait_backoff_or_shutdown(&mut shutdown_rx, &mut rpc_rx, delay).await {
+                    break;
+                }
+                continue;
+            }
+        }
 
         let mut hb_interval = tokio::time::interval(HEARTBEAT_INTERVAL);
         hb_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1748,6 +1880,12 @@ async fn run_persistent_session(
                                         payload: val.get("payload").cloned().unwrap_or(Value::Null),
                                     };
                                     crate::host_events::emit_gui_event("remote:node-event", &envelope);
+                                    if event_name == "estop_changed" {
+                                        if let Some(active) = envelope.payload.get("active").and_then(Value::as_bool) {
+                                            store.mark_estop_state(&node_id, active);
+                                            store.emit_nodes_changed();
+                                        }
+                                    }
                                     if is_refresh_push_event(event_name) {
                                         let cooldown_elapsed = last_bootstrap_sent_at
                                             .is_none_or(|t| t.elapsed() >= EVENT_REFRESH_DEBOUNCE);
@@ -2684,6 +2822,9 @@ mod tests {
             last_error: None,
             auto_connect: true,
             last_synced_at_unix_ms: Some(1_700_000_000_500),
+            estop_pending: false,
+            estop_pending_reason: None,
+            estop_pending_by: None,
         };
         let info = to_node_info(&rec, None);
         assert!(info.has_token);
@@ -3432,6 +3573,9 @@ mod tests {
                 last_error: None,
                 auto_connect: false,
                 last_synced_at_unix_ms: None,
+                estop_pending: false,
+                estop_pending_reason: None,
+                estop_pending_by: None,
             })
             .expect("insert node_a");
 
@@ -3592,6 +3736,9 @@ mod tests {
                 last_error: None,
                 auto_connect: false,
                 last_synced_at_unix_ms: None,
+                estop_pending: false,
+                estop_pending_reason: None,
+                estop_pending_by: None,
             })
             .expect("insert node");
 

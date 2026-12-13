@@ -795,6 +795,7 @@ pub fn spawn_pty_reader(
             }
             let now_ms = now_unix_ms();
             inst.last_output_ms.store(now_ms as u64, Ordering::Relaxed);
+            crate::remote::terminal::on_pty_output(&session_id, &temp[..n]);
             let _ = capture_terminal_output(&session_id, &inst, &temp[..n], now_ms);
             maybe_handle_agy_pty_exhaustion(&session_id, &inst, &temp[..n], now_ms);
             {
@@ -836,9 +837,11 @@ pub fn spawn_pty_reader(
                 write_scrollback_file(&session_id, &s);
             }
         }
-        if let Some(code) = try_child_exit(&inst) {
+        let exit_code = try_child_exit(&inst);
+        if let Some(code) = exit_code {
             notify_terminal_exit(&session_id, &inst, code);
         }
+        crate::remote::terminal::on_pty_exit(&session_id, exit_code.map(i64::from));
     });
 }
 

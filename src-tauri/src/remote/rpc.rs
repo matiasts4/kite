@@ -183,6 +183,12 @@ pub const RPC_METHOD_REGISTRY: &[RpcMethodSpec] = &[
     RpcMethodSpec { method: "workspace.git_fetch", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
     RpcMethodSpec { method: "workspace.git_pull", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
 
+    // Remote Terminal (S3)
+    RpcMethodSpec { method: "terminal.start", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "terminal.write", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "terminal.resize", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+    RpcMethodSpec { method: "terminal.kill", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Steer },
+
     // Thread
     RpcMethodSpec { method: "thread.list", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
     RpcMethodSpec { method: "thread.load", desktop_policy: RpcDesktopPolicy::DesktopAllowed, required_scope: RpcScopeRequirement::Observe },
@@ -345,6 +351,8 @@ pub async fn dispatch_method(ctx: &RpcContext, method: &str, params: Value) -> R
     enforce_device_scope(ctx, method, spec.required_scope)?;
     if method.starts_with("system.") || method.starts_with("workspace.") {
         handle_system_workspace(ctx, method, params).await
+    } else if method.starts_with("terminal.") {
+        crate::remote::terminal::handle_terminal_rpc(ctx, method, params).await
     } else if method.starts_with("thread.") {
         handle_thread(ctx, method, params).await
     } else if method.starts_with("provider.") {

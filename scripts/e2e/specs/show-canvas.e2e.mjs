@@ -21,6 +21,24 @@ export const meta = {
 
 const SEEDED_THREAD_ID = 'show-thread-alpha';
 
+// Minimal valid 1x1 PNG (RGBA) for local prototype screenshot E2E verification.
+const SAMPLE_PROTOTYPE_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+const SAMPLE_PROTOTYPE_HTML = [
+  '<!doctype html><html><head><meta charset="utf-8"><style>',
+  'body{margin:0;font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;padding:32px;}',
+  '.shell{max-width:1120px;margin:0 auto;display:grid;gap:20px;}',
+  '.hero{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:24px;}',
+  '.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;}',
+  '.card{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:18px;}',
+  '.kpi{font-size:28px;font-weight:700;color:#38bdf8;margin-top:8px;}',
+  '</style></head><body><div class="shell">',
+  '<div class="hero"><h1 style="margin:0 0 8px">Quota Policy Console</h1><p style="margin:0;color:#94a3b8">Sandboxed interactive UI prototype rendered inside Kite Show.</p></div>',
+  '<div class="grid"><div class="card"><div>Daily Cap</div><div class="kpi">100k req</div></div><div class="card"><div>P99 Latency</div><div class="kpi">42 ms</div></div><div class="card"><div>Error Rate</div><div class="kpi">0.08%</div></div></div>',
+  '</div></body></html>',
+].join('');
+
 function buildSeededState(workspaceDir) {
   const baseTs = 1791770000000;
   return {
@@ -98,6 +116,13 @@ function buildSeededState(workspaceDir) {
 export const launchOptions = {
   setupSandbox: async (sandbox) => {
     await prepareFakeDriverSandbox(sandbox, { rules: [] });
+    const stitchDir = path.join(sandbox.workspaceDir, '.stitch');
+    await fs.mkdir(stitchDir, { recursive: true });
+    await fs.writeFile(path.join(stitchDir, 'quota-console.html'), SAMPLE_PROTOTYPE_HTML, 'utf8');
+    await fs.writeFile(
+      path.join(stitchDir, 'quota-console.png'),
+      Buffer.from(SAMPLE_PROTOTYPE_PNG_BASE64, 'base64')
+    );
     const seededState = JSON.stringify(buildSeededState(sandbox.workspaceDir));
     for (const folder of ['Kite Code Dev', 'Kite Code']) {
       const dir = path.join(sandbox.appDataDir, folder);
@@ -178,7 +203,7 @@ async function assertShowFillsRightDock(page, label) {
   }
 }
 
-export async function run({ page, artifactsDir }) {
+export async function run({ page, sandbox, artifactsDir }) {
   await assertNativeTauriShell(page);
   await waitForBootCoverCleared(page);
   await page.setViewportSize({ width: 1366, height: 840 });
@@ -525,64 +550,108 @@ export async function run({ page, artifactsDir }) {
     if (body) body.scrollTop = 0;
   });
 
-  // 3c. Upsert a sandboxed `prototype` block view and verify Live iframe sandbox, mode & viewport toggles,
-  //     round-trip feedback composer, and zero overflow at 1366x840 & 960x680
-  await page.evaluate(async (tid) => {
-    const invoke = window.__TAURI_INTERNALS__.invoke;
-    const sampleHtml = [
-      '<!doctype html><html><head><meta charset="utf-8"><style>',
-      'body{margin:0;font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;padding:32px;}',
-      '.shell{max-width:1120px;margin:0 auto;display:grid;gap:20px;}',
-      '.hero{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:24px;}',
-      '.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;}',
-      '.card{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:18px;}',
-      '.kpi{font-size:28px;font-weight:700;color:#38bdf8;margin-top:8px;}',
-      '</style></head><body><div class="shell">',
-      '<div class="hero"><h1 style="margin:0 0 8px">Quota Policy Console</h1><p style="margin:0;color:#94a3b8">Sandboxed interactive UI prototype rendered inside Kite Show.</p></div>',
-      '<div class="grid"><div class="card"><div>Daily Cap</div><div class="kpi">100k req</div></div><div class="card"><div>P99 Latency</div><div class="kpi">42 ms</div></div><div class="card"><div>Error Rate</div><div class="kpi">0.08%</div></div></div>',
-      '</div></body></html>',
-    ].join('');
-    await invoke('show_upsert_view', {
-      input: {
-        thread_id: tid,
-        pane: 'ui-prototype',
-        title: 'Quota Console Prototype',
-        placement: 'right',
-        blocks: [
-          {
-            type: 'prototype',
-            title: 'Variant A — High Contrast Dashboard',
-            html: sampleHtml,
-            viewport: 'desktop',
-            width: 1280,
-            height: 760,
-            caption: 'Interactive sandboxed HTML prototype preview',
-            source: 'local',
-            variantLabel: 'Variant A',
-            screenId: 'screen-quota-v1',
-            allowExternalAssets: false,
-          },
-        ],
-      },
-    });
-  }, SEEDED_THREAD_ID);
+  // 3c. Upsert a sandboxed `prototype` block (confined local HTML + PNG screenshot + choice) and verify
+  //     strict iframe sandbox, Live/Screenshot/HTML mode toggles, Desktop/Tablet/Mobile viewport scaling,
+  //     round-trip feedback submission, and zero overflow at 1366x840 & 960x680
+  const prototypeHtmlPath = path.join(sandbox.workspaceDir, '.stitch', 'quota-console.html');
+  const prototypePngPath = path.join(sandbox.workspaceDir, '.stitch', 'quota-console.png');
+  await page.evaluate(
+    async ({ tid, htmlPath, screenshotPath }) => {
+      const invoke = window.__TAURI_INTERNALS__.invoke;
+      await invoke('show_upsert_view', {
+        input: {
+          threadId: tid,
+          pane: 'ui-prototype',
+          title: 'Quota Console Prototype',
+          placement: 'right',
+          blocks: [
+            {
+              type: 'prototype',
+              title: 'Variant A — High Contrast Dashboard',
+              htmlPath,
+              screenshotPath,
+              viewport: 'desktop',
+              width: 1280,
+              height: 760,
+              caption: 'Interactive sandboxed HTML prototype preview',
+              source: 'local',
+              variantLabel: 'Variant A',
+              screenId: 'screen-quota-v1',
+              allowExternalAssets: false,
+            },
+            {
+              type: 'choice',
+              title: 'Approve prototype',
+              prompt: 'Pick the direction to implement',
+              options: [
+                {
+                  label: 'Variant A — High Contrast Dashboard',
+                  preview: 'Keep KPI grid and dark header',
+                },
+                {
+                  label: 'Request denser layout',
+                  preview: 'Compact cards for narrow viewports',
+                },
+              ],
+            },
+          ],
+        },
+      });
+    },
+    { tid: SEEDED_THREAD_ID, htmlPath: prototypeHtmlPath, screenshotPath: prototypePngPath }
+  );
 
   const prototypeBlock = page.locator('[data-testid="show-prototype-block"]').first();
   await prototypeBlock.waitFor({ state: 'visible', timeout: 8_000 });
   const protoIframe = page.locator('[data-testid="show-prototype-iframe"]').first();
-  await protoIframe.waitFor({ state: 'visible', timeout: 5_000 });
+  await protoIframe.waitFor({ state: 'visible', timeout: 8_000 });
   const sandboxAttr = await protoIframe.getAttribute('sandbox');
   if (sandboxAttr !== 'allow-scripts') {
     throw new Error(`Expected prototype iframe sandbox="allow-scripts", got "${sandboxAttr}"`);
   }
+  const referrerAttr = await protoIframe.getAttribute('referrerpolicy');
+  if (referrerAttr !== 'no-referrer') {
+    throw new Error(`Expected prototype iframe referrerpolicy="no-referrer", got "${referrerAttr}"`);
+  }
 
-  // Toggle Mobile viewport preset & open inline adjustment composer
-  await page.locator('[data-testid="show-prototype-vp-mobile"]').first().click();
-  await page.waitForTimeout(160);
-  await page.locator('[data-testid="show-prototype-vp-desktop"]').first().click();
-  await page.waitForTimeout(160);
+  // Toggle Mobile, Tablet, and Desktop viewport presets with zero overflow
+  for (const vp of ['mobile', 'tablet', 'desktop']) {
+    await page.locator(`[data-testid="show-prototype-vp-${vp}"]`).first().click();
+    await page.waitForTimeout(140);
+    await assertNoHorizontalOverflow(page, `Show prototype viewport ${vp} (1366x840)`, [
+      '[data-testid="app-browser-sidebar"]',
+      '[data-testid="show-panel"]',
+      '[data-testid="show-prototype-block"]',
+    ]);
+  }
+
+  // Exercise Screenshot and HTML modes, then restore Live mode
+  await page.locator('[data-testid="show-prototype-mode-screenshot"]').first().click();
+  const protoScreenshot = page.locator('[data-testid="show-prototype-screenshot"]').first();
+  await protoScreenshot.waitFor({ state: 'visible', timeout: 6_000 });
+  const screenshotLoaded = await protoScreenshot.evaluate(
+    (img) => img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0
+  );
+  if (!screenshotLoaded) {
+    throw new Error('Expected prototype screenshot image to load with naturalWidth > 0');
+  }
+
+  await page.locator('[data-testid="show-prototype-mode-html"]').first().click();
+  const protoHtmlView = page.locator('[data-testid="show-prototype-html-view"]').first();
+  await protoHtmlView.waitFor({ state: 'visible', timeout: 4_000 });
+  const htmlCodeText = (await protoHtmlView.textContent()) ?? '';
+  if (!htmlCodeText.includes('Quota Policy Console')) {
+    throw new Error('Expected prototype HTML code view to contain local prototype markup');
+  }
+
+  await page.locator('[data-testid="show-prototype-mode-live"]').first().click();
+  await protoIframe.waitFor({ state: 'visible', timeout: 4_000 });
+
+  // Open inline feedback composer, capture screenshot, then submit round-trip feedback
   await page.locator('[data-testid="show-prototype-feedback-toggle"]').first().click();
-  await page.locator('[data-testid="show-prototype-feedback-input"]').first().waitFor({ state: 'visible', timeout: 4_000 });
+  const protoFeedbackInput = page.locator('[data-testid="show-prototype-feedback-input"]').first();
+  await protoFeedbackInput.waitFor({ state: 'visible', timeout: 4_000 });
+  await protoFeedbackInput.fill('Tighten top hero padding and widen KPI spacing');
 
   await assertShowFillsRightDock(page, 'Show prototype block view');
   await assertNoHorizontalOverflow(page, 'Show prototype view (1366x840)', [
@@ -592,11 +661,8 @@ export async function run({ page, artifactsDir }) {
   ]);
   await captureArtifactScreenshot(page, artifactsDir, '03d-show-prototype-1366x840');
 
-  // Verify HTML mode switches cleanly and switch back to Live
-  await page.locator('[data-testid="show-prototype-mode-html"]').first().click();
-  await page.locator('[data-testid="show-prototype-html-view"]').first().waitFor({ state: 'visible', timeout: 4_000 });
-  await page.locator('[data-testid="show-prototype-mode-live"]').first().click();
-  await protoIframe.waitFor({ state: 'visible', timeout: 4_000 });
+  await page.locator('[data-testid="show-prototype-feedback-send"]').first().click();
+  await protoFeedbackInput.waitFor({ state: 'hidden', timeout: 6_000 });
 
   // Verify optional Official Plugin Catalog exposes google-stitch as uninstalled by default (decoupled)
   const stitchCatalogCheck = await page.evaluate(async () => {

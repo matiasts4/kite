@@ -26,8 +26,10 @@ export interface ReviewReadyItem {
   diffData: DiffData | string | null;
   files: GitFileChange[];
   linkedThreadId: string | null;
+  gateKind?: string | null;
   expectedVersion?: number;
   approvalItemId?: string | null;
+  approvalExpectedVersion?: number;
   updatedAtUnixMs: number;
 }
 

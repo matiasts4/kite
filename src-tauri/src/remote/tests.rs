@@ -2089,16 +2089,25 @@ fn config_persists_public_url_and_tailscale_mode() {
     assert_eq!(cleared.tailscale_mode, "off");
 }
 
+fn pair_full_scope_test_device(auth: &AuthStore, name: &str) -> String {
+    let pairing = auth.create_pairing(Some(DEFAULT_REMOTE_PORT)).unwrap();
+    let (dev, _tok) = auth
+        .verify_and_consume_pairing(&pairing.code, &pairing.secret, name, "web")
+        .unwrap();
+    dev.id
+}
+
 #[tokio::test]
 async fn rpc_bootstrap_includes_provider_models_and_provider_models_rpc_validates() {
     let dir = TempDirGuard::new();
     let auth = Arc::new(AuthStore::new(dir.config_path()));
+    let device_id = pair_full_scope_test_device(&auth, "Bootstrap Test");
     let events = RemoteEventBus::new();
     let ctx = super::rpc::RpcContext {
         auth,
         events,
         subscribed_threads: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
-        device_id: "test-device".to_string(),
+        device_id,
         preview_sessions: Arc::new(super::preview_proxy::PreviewSessionStore::new()),
     };
 
@@ -4092,13 +4101,15 @@ async fn ws_voice_realtime_start_rejects_when_desktop_session_active_and_isolate
 }
 
 fn make_rpc_test_ctx() -> crate::remote::rpc::RpcContext {
+    let auth = Arc::new(AuthStore::new(
+        std::env::temp_dir().join(format!("kite_rpc_v2_{}.json", uuid::Uuid::new_v4())),
+    ));
+    let device_id = pair_full_scope_test_device(&auth, "RPC v2 Test");
     crate::remote::rpc::RpcContext {
-        auth: Arc::new(AuthStore::new(
-            std::env::temp_dir().join(format!("kite_rpc_v2_{}.json", uuid::Uuid::new_v4())),
-        )),
+        auth,
         events: RemoteEventBus::new(),
         subscribed_threads: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
-        device_id: "test-device-v2".to_string(),
+        device_id,
         preview_sessions: Arc::new(crate::remote::preview_proxy::PreviewSessionStore::new()),
     }
 }
@@ -5255,28 +5266,40 @@ async fn s1_headless_event_bridge_delivers_campaign_and_agent_events_without_app
 
     let mut rx = bus.subscribe_events();
 
+    // Real subsystem emitters (no AppHandle) must route to RemoteEventBus without dropping.
     let _ = crate::host_events::emit_gui_and_remote_event(
         "kite:agent-campaigns-changed",
         "campaign.updated",
         &json!({ "campaignId": "camp-headless-1" }),
     );
-    let _ = crate::host_events::emit_gui_and_remote_event(
-        "kite:agent-items-changed",
-        "agent.items_updated",
-        &json!({ "agentId": "argos", "count": 2 }),
+    crate::agent_items::emit_agent_items_changed(
+        "argos",
+        &crate::agent_items::AgentItemsRailSummary {
+            needs_you_count: 2,
+            ..Default::default()
+        },
     );
-    super::publish_remote_event(
-        "kite:agent-suggestions-changed",
-        json!({ "agentId": "argos", "count": 1 }),
+    crate::agent_suggestions::emit_agent_suggestions_changed("argos", 1);
+    crate::agent_mind::pending_writes::emit_pending_writes_changed("argos", 3);
+    crate::agent_mind::review_loop::emit_learning_review_finished(
+        "argos",
+        "thread-lr-1",
+        None,
+        Some("completed"),
+        true,
     );
 
     let mut seen = Vec::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    while seen.len() < 3 && tokio::time::Instant::now() < deadline {
+    while seen.len() < 5 && tokio::time::Instant::now() < deadline {
         if let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(250), rx.recv()).await {
             if matches!(
                 ev.event.as_str(),
-                "campaign.updated" | "agent.items_updated" | "agent.suggestions_updated"
+                "campaign.updated"
+                    | "agent.items_updated"
+                    | "agent.suggestions_updated"
+                    | "agent_pending_writes_changed"
+                    | "agent_learning_review_finished"
             ) {
                 seen.push((ev.event, ev.payload));
             }
@@ -5284,8 +5307,10 @@ async fn s1_headless_event_bridge_delivers_campaign_and_agent_events_without_app
     }
 
     assert!(seen.iter().any(|(e, p)| e == "campaign.updated" && p["campaignId"] == "camp-headless-1"));
-    assert!(seen.iter().any(|(e, p)| e == "agent.items_updated" && p["agentId"] == "argos"));
-    assert!(seen.iter().any(|(e, p)| e == "agent.suggestions_updated" && p["count"] == 1));
+    assert!(seen.iter().any(|(e, p)| e == "agent.items_updated" && p["agentId"] == "argos" && p["summary"]["needsYouCount"] == 2));
+    assert!(seen.iter().any(|(e, p)| e == "agent.suggestions_updated" && p["pendingCount"] == 1));
+    assert!(seen.iter().any(|(e, p)| e == "agent_pending_writes_changed" && p["pendingCount"] == 3));
+    assert!(seen.iter().any(|(e, p)| e == "agent_learning_review_finished" && p["threadId"] == "thread-lr-1"));
 }
 
 #[tokio::test]
@@ -5369,6 +5394,12 @@ async fn s2_estop_fanout_activates_connected_and_queues_pending_on_reconnect() {
     }
     assert!(crate::estop::is_estop_active(), "pending ESTOP must activate on reconnect");
     let _ = crate::estop::resume_estop_inner();
+    // Regression: resuming local ESTOP must NOT re-activate ESTOP on remote nodes.
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(
+        !crate::estop::is_estop_active(),
+        "resume_estop_inner must never trigger remote ESTOP activation"
+    );
 }
 
 #[tokio::test]
@@ -5560,6 +5591,23 @@ async fn s4_device_scopes_migration_and_rpc_enforcement() {
         assert_eq!(res["ok"], false, "expected {method} to be forbidden");
         assert_eq!(res["error"]["code"], "forbidden", "expected forbidden for {method}");
     }
+
+    // Revoking the paired device must fail CLOSED on any in-flight/subsequent RPC dispatch
+    // (including system.estop.activate and observe methods).
+    assert!(auth.revoke_device(&obs_dev.id).unwrap());
+    let revoked_ctx = super::rpc::RpcContext {
+        auth: Arc::clone(&auth),
+        events: Arc::clone(&events),
+        subscribed_threads: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        device_id: obs_dev.id.clone(),
+        preview_sessions: Arc::new(super::preview_proxy::PreviewSessionStore::new()),
+    };
+    for method in ["system.ping", "system.estop.activate", "system.node_update"] {
+        let err = super::rpc::dispatch_method(&revoked_ctx, method, json!({}))
+            .await
+            .expect_err("revoked device must fail closed");
+        assert_eq!(err.code, "unauthorized", "expected unauthorized for revoked device on {method}");
+    }
     let _ = crate::estop::resume_estop_inner();
 }
 
@@ -5672,21 +5720,83 @@ async fn s9_workspace_git_fetch_pull_and_system_node_update() {
     run(&seed_dir, &["push", "origin", "main"]);
 
     let auth = Arc::new(AuthStore::new(dir.config_path()));
+    let device_id = pair_full_scope_test_device(&auth, "Node Update Admin");
     let events = RemoteEventBus::new();
     let ctx = super::rpc::RpcContext {
         auth,
         events,
         subscribed_threads: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
-        device_id: "test-admin".to_string(),
+        device_id,
         preview_sessions: Arc::new(super::preview_proxy::PreviewSessionStore::new()),
     };
-    let ws_path = work_dir.to_string_lossy().to_string();
+    let raw_unregistered_path = work_dir.to_string_lossy().to_string();
+
+    // 0. Unregistered raw directory path must be rejected (no arbitrary filesystem traversal).
+    let unreg_err = super::rpc::dispatch_method(
+        &ctx,
+        "workspace.git_fetch",
+        json!({ "workspaceId": raw_unregistered_path }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(unreg_err.code, "not_a_repository");
+
+    // Register work_dir as a managed workspace in persist.
+    let ws_id = format!("ws-s9-{}", uuid::Uuid::new_v4().simple());
+    let _ = crate::persist::remember_workspace(
+        crate::persist::Workspace {
+            id: ws_id.clone(),
+            display_name: "S9 Test Repo".to_string(),
+            created_at_unix_ms: 1,
+            last_opened_at_unix_ms: 1,
+            pinned: false,
+            available: true,
+        },
+        work_dir.clone(),
+    );
+
+    // 0b. Git flag/argument injection attempts must be rejected before executing git.
+    let inject_fetch = super::rpc::dispatch_method(
+        &ctx,
+        "workspace.git_fetch",
+        json!({ "workspaceId": ws_id, "remote": "--upload-pack=echo pwned" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(inject_fetch.code, "invalid_params");
+
+    let inject_remote = super::rpc::dispatch_method(
+        &ctx,
+        "workspace.git_pull",
+        json!({ "workspaceId": ws_id, "remote": "ext::sh -c id" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(inject_remote.code, "invalid_params");
+
+    let inject_branch = super::rpc::dispatch_method(
+        &ctx,
+        "workspace.git_pull",
+        json!({ "workspaceId": ws_id, "remote": "origin", "branch": "--no-ff" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(inject_branch.code, "invalid_params");
+
+    let branch_no_remote = super::rpc::dispatch_method(
+        &ctx,
+        "workspace.git_pull",
+        json!({ "workspaceId": ws_id, "branch": "main" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(branch_no_remote.code, "invalid_params");
 
     // 1. system.node_update status sees behind == 1
     let status = super::rpc::dispatch_method(
         &ctx,
         "system.node_update",
-        json!({ "action": "status", "workspaceId": ws_path }),
+        json!({ "action": "status", "workspaceId": ws_id }),
     )
     .await
     .expect("node_update status");
@@ -5699,18 +5809,18 @@ async fn s9_workspace_git_fetch_pull_and_system_node_update() {
     let dirty_err = super::rpc::dispatch_method(
         &ctx,
         "workspace.git_pull",
-        json!({ "workspaceId": work_dir.to_string_lossy().to_string() }),
+        json!({ "workspaceId": ws_id }),
     )
     .await
     .unwrap_err();
     assert_eq!(dirty_err.code, "dirty_working_tree");
     std::fs::remove_file(work_dir.join("dirty.txt")).unwrap();
 
-    // 3. Clean workspace.git_fetch + workspace.git_pull fast-forwards cleanly
+    // 3. Clean workspace.git_fetch + workspace.git_pull with validated remote/branch fast-forwards cleanly
     let fetched = super::rpc::dispatch_method(
         &ctx,
         "workspace.git_fetch",
-        json!({ "workspaceId": work_dir.to_string_lossy().to_string() }),
+        json!({ "workspaceId": ws_id, "remote": "origin" }),
     )
     .await
     .expect("git_fetch");
@@ -5719,26 +5829,34 @@ async fn s9_workspace_git_fetch_pull_and_system_node_update() {
     let pulled = super::rpc::dispatch_method(
         &ctx,
         "workspace.git_pull",
-        json!({ "workspaceId": work_dir.to_string_lossy().to_string() }),
+        json!({ "workspaceId": ws_id, "remote": "origin", "branch": "main" }),
     )
     .await
     .expect("git_pull");
     assert_eq!(pulled["updated"], true);
     assert_eq!(pulled["status"], "updated");
     assert_eq!(
-        std::fs::read_to_string(work_dir.join("README.md")).unwrap(),
-        "v2\n"
+        std::fs::read_to_string(work_dir.join("README.md"))
+            .unwrap()
+            .trim(),
+        "v2"
     );
 
     // 4. system.node_update pull_and_check when up to date
     let up_to_date = super::rpc::dispatch_method(
         &ctx,
         "system.node_update",
-        json!({ "action": "pull_and_check", "workspaceId": work_dir.to_string_lossy().to_string() }),
+        json!({ "action": "pull_and_check", "workspaceId": ws_id }),
     )
     .await
     .expect("pull_and_check");
     assert_eq!(up_to_date["ok"], true);
     assert_eq!(up_to_date["updated"], false);
     assert_eq!(up_to_date["pullStatus"], "up_to_date");
+
+    // Clean up registered test workspace.
+    crate::persist::workspaces()
+        .lock()
+        .unwrap()
+        .retain(|w| w.id != ws_id);
 }

@@ -2210,7 +2210,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
                 "proactive under {non_full} must keep proposal wording"
             );
             assert!(
-                proactive_ro.contains("file edits, commits, or multi-step mutations require explicit builder approval"),
+                proactive_ro.contains("file edits, commits, external calls, or multi-step mutations require explicit builder approval"),
                 "proactive under {non_full} must keep approval boundary"
             );
             let autonomous_ro =

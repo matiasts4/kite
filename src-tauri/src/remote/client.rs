@@ -275,11 +275,14 @@ impl RemoteNodeStore {
         {
             let mut guard = self.lock_state();
             let senders = guard.active_rpc_senders.clone();
+            let connected_ids: HashSet<String> = guard
+                .runtime
+                .iter()
+                .filter(|(_, r)| r.status == "connected")
+                .map(|(id, _)| id.clone())
+                .collect();
             for node in &mut guard.nodes {
-                let is_connected = guard
-                    .runtime
-                    .get(&node.id)
-                    .is_some_and(|r| r.status == "connected");
+                let is_connected = connected_ids.contains(&node.id);
                 if is_connected {
                     if let Some(tx) = senders.get(&node.id) {
                         connected_targets.push((node.id.clone(), tx.clone()));

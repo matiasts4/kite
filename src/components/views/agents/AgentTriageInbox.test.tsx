@@ -168,6 +168,20 @@ function setupDefaultMocks() {
                 createdAtUnixMs: 1000,
                 updatedAtUnixMs: 4900,
               },
+              {
+                id: 'wi-merge-1',
+                agentId: 'agent-1',
+                title: 'Merge worktree token cleanup',
+                description: 'Scoped token cleanup staged in isolated worktree.',
+                status: 'needs_you',
+                gateKind: 'worktree_merge_approval',
+                worktreeBranch: 'routine/token-cleanup',
+                worktreePath: '/tmp/wt-tokens',
+                linkedThreadId: 'thread-wt-merge-1',
+                version: 2,
+                createdAtUnixMs: 1200,
+                updatedAtUnixMs: 4700,
+              },
             ],
             summary: {
               needsYouCount: 1,
@@ -233,7 +247,10 @@ function setupDefaultMocks() {
               targetNodeId: 'vps-eu-1',
             },
           ],
-          agentRevisions: [],
+          agentRevisions: [
+            { agentId: 'agent-1', revision: 'rev-agent-1' },
+            { agentId: 'agent-2', revision: 'rev-agent-2' },
+          ],
           runNowAvailability: { available: true, reason: '' },
         };
       case 'list_routine_runs':
@@ -396,6 +413,30 @@ describe('AgentTriageInbox', () => {
         reason: 'Discarded via Triage Inbox',
       });
     });
+
+    // Select worktree_merge_approval work item and verify real approve_and_apply / discard optionIds
+    fireEvent.click(screen.getByText('Merge worktree token cleanup'));
+    fireEvent.click(screen.getByRole('button', { name: 'Integrate / Approve' }));
+    await waitFor(() => {
+      expect(mockInvokeCommand).toHaveBeenCalledWith('answer_agent_work_item', {
+        agentId: 'agent-1',
+        itemId: 'wi-merge-1',
+        expectedVersion: 2,
+        optionId: 'approve_and_apply',
+        answer: 'Approved via Triage Inbox',
+      });
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard / Reject' }));
+    await waitFor(() => {
+      expect(mockInvokeCommand).toHaveBeenCalledWith('answer_agent_work_item', {
+        agentId: 'agent-1',
+        itemId: 'wi-merge-1',
+        expectedVersion: 2,
+        optionId: 'discard',
+        answer: 'Discarded via Triage Inbox',
+      });
+    });
   });
 
   it('renders Decisions (Needs You) master-detail and handles option clicks, custom reply, and mandate proposals', async () => {
@@ -459,21 +500,26 @@ describe('AgentTriageInbox', () => {
     expect(screen.getByText('Worktree')).toBeInTheDocument();
     expect(screen.getByText('Audit Only')).toBeInTheDocument();
 
-    // Pause routine-1
+    // Pause routine-1 (must satisfy Rust set_routine_enabled contract)
     const r1 = screen.getByTestId('triage-routine-routine-1');
     fireEvent.click(r1.querySelector('button:last-child')!);
     await waitFor(() => {
       expect(mockInvokeCommand).toHaveBeenCalledWith('set_routine_enabled', {
-        id: 'routine-1',
+        agentId: 'agent-1',
+        routineId: 'routine-1',
+        expectedRevision: 'rev-agent-1',
         enabled: false,
       });
     });
 
-    // Run routine-1 now
+    // Run routine-1 now (must satisfy Rust run_routine_now contract with UUID requestId)
     fireEvent.click(r1.querySelector('button:first-child')!);
     await waitFor(() => {
       expect(mockInvokeCommand).toHaveBeenCalledWith('run_routine_now', {
-        id: 'routine-1',
+        agentId: 'agent-1',
+        routineId: 'routine-1',
+        expectedRevision: 'rev-agent-1',
+        requestId: expect.stringMatching(/^[0-9a-f-]{36}$/i),
       });
     });
 

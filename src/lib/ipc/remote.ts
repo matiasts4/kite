@@ -33,6 +33,7 @@ export interface RemotePairedDevice {
   createdAtUnixMs: number;
   lastSeenUnixMs: number;
   connected?: boolean;
+  scopes?: string[];
 }
 
 export interface MobileUpdateStatus {
@@ -147,6 +148,8 @@ export interface RemoteNodeInfo {
   liveRunCount?: number | null;
   pendingApprovalCount?: number | null;
   lastSyncedAtUnixMs?: number | null;
+  estopActive?: boolean;
+  estopPending?: boolean;
 }
 
 export type RemoteConfigSyncDirection = 'push' | 'pull' | 'merge';

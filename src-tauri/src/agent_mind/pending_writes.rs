@@ -127,12 +127,9 @@ fn save_store_unlocked(
 }
 
 pub(crate) fn emit_pending_writes_changed(agent_id: &str, pending_count: usize) {
-    if let Some(app) = crate::get_app_handle() {
-        use tauri::Emitter;
-        let _ = app.emit(
-            "kite:agent-pending-writes-changed",
-            json!({ "agentId": agent_id, "pendingCount": pending_count }),
-        );
+    let payload = json!({ "agentId": agent_id, "pendingCount": pending_count });
+    if !crate::host_events::emit_gui_event("kite:agent-pending-writes-changed", &payload) {
+        crate::remote::publish_remote_event("agent_pending_writes_changed", payload);
     }
 }
 

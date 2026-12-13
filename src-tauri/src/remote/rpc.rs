@@ -291,13 +291,15 @@ fn enforce_device_scope(
     method: &str,
     required: RpcScopeRequirement,
 ) -> Result<(), RpcError> {
+    let Some(scopes) = ctx.auth.get_device_scopes(&ctx.device_id) else {
+        return Err(RpcError::new(
+            "unauthorized",
+            "Device session is no longer valid or has been revoked.",
+        ));
+    };
     if required == RpcScopeRequirement::Any {
         return Ok(());
     }
-    let Some(scopes) = ctx.auth.get_device_scopes(&ctx.device_id) else {
-        // Synthetic unit-test contexts without a paired AuthStore entry retain default access.
-        return Ok(());
-    };
     let req_str = required.as_str();
     let allowed = scopes.iter().any(|s| s == "admin" || s == req_str);
     if !allowed {
@@ -460,32 +462,66 @@ async fn handle_system_workspace(ctx: &RpcContext, method: &str, params: Value) 
 
 fn resolve_git_workspace_dir(workspace_id: Option<&str>) -> Result<std::path::PathBuf, RpcError> {
     if let Some(ws_id) = workspace_id.map(str::trim).filter(|s| !s.is_empty()) {
-        for ws in crate::persist::list_workspaces_snapshot() {
-            let matches_id = ws.get("id").and_then(Value::as_str) == Some(ws_id);
-            let path_str = ws
-                .get("path")
-                .or_else(|| ws.get("folderPath"))
-                .and_then(Value::as_str);
-            if matches_id {
-                if let Some(p) = path_str {
-                    let pb = std::path::PathBuf::from(p);
-                    if pb.is_dir() {
-                        return Ok(pb);
-                    }
-                }
+        if let Some(path_str) = crate::persist::workspace_path(ws_id) {
+            let pb = std::path::PathBuf::from(path_str);
+            if pb.is_dir() {
+                return Ok(pb);
             }
-        }
-        let direct = std::path::PathBuf::from(ws_id);
-        if direct.is_dir() {
-            return Ok(direct);
         }
         return Err(RpcError::new(
             "not_a_repository",
-            format!("Workspace '{ws_id}' directory was not found."),
+            format!("Workspace '{ws_id}' is not registered or its directory was not found."),
         ));
     }
     std::env::current_dir()
         .map_err(|e| RpcError::internal(format!("Failed resolving current directory: {e}")))
+}
+
+fn validate_configured_git_remote(dir: &std::path::Path, remote: &str) -> Result<String, RpcError> {
+    let trimmed = remote.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || trimmed.starts_with('-')
+        || trimmed.contains("..")
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+    {
+        return Err(RpcError::invalid_params(
+            "Invalid git remote name.",
+        ));
+    }
+    let configured = git_stdout_trimmed(dir, &["remote"]).unwrap_or_default();
+    if !configured.lines().any(|line| line.trim() == trimmed) {
+        return Err(RpcError::invalid_params(format!(
+            "Git remote '{trimmed}' is not configured in this repository."
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_git_branch_name(branch: &str) -> Result<String, RpcError> {
+    let trimmed = branch.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 200
+        || trimmed.starts_with('-')
+        || trimmed.starts_with('/')
+        || trimmed.ends_with('/')
+        || trimmed.starts_with('.')
+        || trimmed.ends_with('.')
+        || trimmed.contains("..")
+        || trimmed.contains("//")
+        || trimmed.contains("@{")
+        || trimmed.ends_with(".lock")
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+    {
+        return Err(RpcError::invalid_params(
+            "Invalid git branch name.",
+        ));
+    }
+    Ok(trimmed.to_string())
 }
 
 fn git_stdout_trimmed(dir: &std::path::Path, args: &[&str]) -> Option<String> {
@@ -520,11 +556,16 @@ async fn handle_workspace_git_fetch(params: Value) -> Result<Value, RpcError> {
     let prune = params.get("prune").and_then(Value::as_bool).unwrap_or(false);
     blocking(move || {
         let dir = resolve_git_workspace_dir(Some(&ws_id))?;
+        let validated_remote = match remote_name {
+            Some(ref r) => Some(validate_configured_git_remote(&dir, r)?),
+            None => None,
+        };
         let mut args: Vec<&str> = vec!["fetch"];
         if prune {
             args.push("--prune");
         }
-        if let Some(ref r) = remote_name {
+        if let Some(ref r) = validated_remote {
+            args.push("--");
             args.push(r.as_str());
         }
         let out = crate::git::run_git(&dir, &args).map_err(|e| RpcError::new(e.code, e.message))?;
@@ -556,8 +597,21 @@ async fn handle_workspace_git_pull(params: Value) -> Result<Value, RpcError> {
     let ws_id = req_str(&params, "workspaceId")?;
     let remote_name = opt_str(&params, "remote");
     let branch_name = opt_str(&params, "branch");
+    if branch_name.is_some() && remote_name.is_none() {
+        return Err(RpcError::invalid_params(
+            "remote is required when branch is specified.",
+        ));
+    }
     blocking(move || {
         let dir = resolve_git_workspace_dir(Some(&ws_id))?;
+        let validated_remote = match remote_name {
+            Some(ref r) => Some(validate_configured_git_remote(&dir, r)?),
+            None => None,
+        };
+        let validated_branch = match branch_name {
+            Some(ref b) => Some(validate_git_branch_name(b)?),
+            None => None,
+        };
         let porcelain = git_stdout_trimmed(&dir, &["status", "--porcelain"]);
         if let Some(dirty_list) = porcelain {
             let dirty_count = dirty_list.lines().count();
@@ -568,9 +622,10 @@ async fn handle_workspace_git_pull(params: Value) -> Result<Value, RpcError> {
         }
         let (_, before_sha, _, _, _) = read_git_repo_status(&dir);
         let mut args: Vec<&str> = vec!["pull", "--ff-only"];
-        if let Some(ref r) = remote_name {
+        if let Some(ref r) = validated_remote {
+            args.push("--");
             args.push(r.as_str());
-            if let Some(ref b) = branch_name {
+            if let Some(ref b) = validated_branch {
                 args.push(b.as_str());
             }
         }

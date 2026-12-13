@@ -79,6 +79,24 @@ function formatActionError(err: unknown, fallback: string): string {
   return fallback;
 }
 
+function generateRoutineRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = Math.floor(Math.random() * 16);
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+function isRoutineConflictError(err: unknown): boolean {
+  if (typeof err === 'object' && err !== null && 'code' in err) {
+    return (err as { code?: unknown }).code === 'routine_conflict';
+  }
+  return false;
+}
+
 export const AgentTriageInbox: React.FC<AgentTriageInboxProps> = ({
   agents,
   initialTab = 'ready',
@@ -102,6 +120,7 @@ export const AgentTriageInbox: React.FC<AgentTriageInboxProps> = ({
   const [dismissedRoutineRunIds, setDismissedRoutineRunIds] = useState<Set<string>>(() => new Set());
 
   const loadSeqRef = useRef(0);
+  const routineRevisionsRef = useRef<Map<string, string>>(new Map());
 
   const refreshAll = useCallback(async () => {
     const seq = ++loadSeqRef.current;
@@ -242,9 +261,11 @@ export const AgentTriageInbox: React.FC<AgentTriageInboxProps> = ({
 
     // 3. AgentWorkItems -> needs_you (Decisions) + staged worktree items (Ready to Review)
     const now = Date.now();
+    const workItemVersionById = new Map<string, number>();
     for (const resp of workItemResponses) {
       if (!resp || !Array.isArray(resp.items)) continue;
       for (const item of resp.items as AgentWorkItem[]) {
+        workItemVersionById.set(item.id, item.version);
         const agentName = resolveAgentName(agents, item.agentId);
         const isSnoozed = item.snoozeUntilUnixMs != null && item.snoozeUntilUnixMs > now;
         if (item.status === 'needs_you' && !isSnoozed) {
@@ -266,6 +287,7 @@ export const AgentTriageInbox: React.FC<AgentTriageInboxProps> = ({
               diffData: null,
               files: [],
               linkedThreadId: item.linkedThreadId ?? null,
+              gateKind: item.gateKind ?? null,
               expectedVersion: item.version,
               updatedAtUnixMs: item.updatedAtUnixMs,
             });
@@ -315,6 +337,13 @@ export const AgentTriageInbox: React.FC<AgentTriageInboxProps> = ({
 
     // 4. Routine runs with worktreeBranch -> Ready to Review; quiet runs -> archived counter
     const routines = routinesRes?.routines ?? [];
+    const nextRevisions = new Map<string, string>();
+    for (const rev of routinesRes?.agentRevisions ?? []) {
+      if (rev?.agentId && rev?.revision) {
+        nextRevisions.set(rev.agentId, rev.revision);
+      }
+    }
+    routineRevisionsRef.current = nextRevisions;
     const routineMap = new Map(routines.map((r) => [r.id, r]));
     const runs = routineRunsRes?.runs ?? [];
     let quietCount = 0;
@@ -349,6 +378,9 @@ export const AgentTriageInbox: React.FC<AgentTriageInboxProps> = ({
           files: [],
           linkedThreadId: run.threadId ?? null,
           approvalItemId: run.approvalItemId ?? null,
+          approvalExpectedVersion: run.approvalItemId
+            ? workItemVersionById.get(run.approvalItemId)
+            : undefined,
           updatedAtUnixMs: run.finishedAtUnixMs ?? run.startedAtUnixMs,
         });
       }
@@ -426,7 +458,7 @@ export const AgentTriageInbox: React.FC<AgentTriageInboxProps> = ({
             agentId: item.agentId,
             itemId: item.sourceId,
             expectedVersion: item.expectedVersion ?? 1,
-            optionId: 'approve',
+            optionId: 'approve_and_apply',
             answer: 'Approved via Triage Inbox',
           });
         } else if (item.source === 'routine_run') {
@@ -434,8 +466,8 @@ export const AgentTriageInbox: React.FC<AgentTriageInboxProps> = ({
             await answerAgentWorkItem({
               agentId: item.agentId,
               itemId: item.approvalItemId,
-              expectedVersion: 1,
-              optionId: 'approve',
+              expectedVersion: item.approvalExpectedVersion ?? 1,
+              optionId: 'approve_and_apply',
               answer: 'Approved via Triage Inbox',
             });
           }
@@ -464,10 +496,19 @@ export const AgentTriageInbox: React.FC<AgentTriageInboxProps> = ({
             agentId: item.agentId,
             itemId: item.sourceId,
             expectedVersion: item.expectedVersion ?? 1,
-            optionId: 'deny',
+            optionId: 'discard',
             answer: 'Discarded via Triage Inbox',
           });
         } else if (item.source === 'routine_run') {
+          if (item.approvalItemId) {
+            await answerAgentWorkItem({
+              agentId: item.agentId,
+              itemId: item.approvalItemId,
+              expectedVersion: item.approvalExpectedVersion ?? 1,
+              optionId: 'discard',
+              answer: 'Discarded via Triage Inbox',
+            });
+          }
           setDismissedRoutineRunIds((prev) => new Set(prev).add(item.sourceId));
         }
         await refreshAll();
@@ -583,11 +624,49 @@ export const AgentTriageInbox: React.FC<AgentTriageInboxProps> = ({
     [refreshAll, t],
   );
 
+  const resolveRoutineRevision = useCallback(async (agentId: string): Promise<string> => {
+    const cached = routineRevisionsRef.current.get(agentId);
+    if (cached) return cached;
+    const latest = await invokeCommand<RoutineCollection>('list_routines');
+    const nextMap = new Map<string, string>();
+    for (const rev of latest?.agentRevisions ?? []) {
+      if (rev?.agentId && rev?.revision) {
+        nextMap.set(rev.agentId, rev.revision);
+      }
+    }
+    routineRevisionsRef.current = nextMap;
+    return nextMap.get(agentId) ?? '';
+  }, []);
+
+  const runRoutineMutationWithRetry = useCallback(
+    async (agentId: string, mutate: (expectedRevision: string) => Promise<unknown>) => {
+      const rev = await resolveRoutineRevision(agentId);
+      try {
+        await mutate(rev);
+      } catch (err) {
+        if (!isRoutineConflictError(err)) throw err;
+        routineRevisionsRef.current.delete(agentId);
+        const freshRev = await resolveRoutineRevision(agentId);
+        await mutate(freshRev);
+      }
+    },
+    [resolveRoutineRevision],
+  );
+
   const handleToggleRoutine = useCallback(
     async (routineId: string, nextEnabled: boolean) => {
       setActionError(null);
+      const entry = automations.find((a) => a.routine.id === routineId);
+      if (!entry) return;
       try {
-        await invokeCommand('set_routine_enabled', { id: routineId, enabled: nextEnabled });
+        await runRoutineMutationWithRetry(entry.routine.agentId, (expectedRevision) =>
+          invokeCommand('set_routine_enabled', {
+            agentId: entry.routine.agentId,
+            routineId,
+            expectedRevision,
+            enabled: nextEnabled,
+          }),
+        );
         await refreshAll();
       } catch (err) {
         setActionError(
@@ -595,14 +674,24 @@ export const AgentTriageInbox: React.FC<AgentTriageInboxProps> = ({
         );
       }
     },
-    [refreshAll, t],
+    [automations, refreshAll, runRoutineMutationWithRetry, t],
   );
 
   const handleRunRoutineNow = useCallback(
     async (routineId: string) => {
       setActionError(null);
+      const entry = automations.find((a) => a.routine.id === routineId);
+      if (!entry) return;
+      const requestId = generateRoutineRequestId();
       try {
-        await invokeCommand('run_routine_now', { id: routineId });
+        await runRoutineMutationWithRetry(entry.routine.agentId, (expectedRevision) =>
+          invokeCommand('run_routine_now', {
+            agentId: entry.routine.agentId,
+            routineId,
+            expectedRevision,
+            requestId,
+          }),
+        );
         await refreshAll();
       } catch (err) {
         setActionError(
@@ -610,7 +699,7 @@ export const AgentTriageInbox: React.FC<AgentTriageInboxProps> = ({
         );
       }
     },
-    [refreshAll, t],
+    [automations, refreshAll, runRoutineMutationWithRetry, t],
   );
 
   const handleUndoAction = useCallback(
